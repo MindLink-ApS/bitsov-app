@@ -73,6 +73,18 @@ describe('the peak limiter', () => {
   it('turns a sample that is not a finite number into silence', () => {
     expect([...new PeakLimiter(RATE).process(new Float32Array([0.2, Number.NaN, Number.POSITIVE_INFINITY, -0.2]))]).toEqual([expect.closeTo(0.2, 6), 0, 0, expect.closeTo(-0.2, 6)]);
   });
+
+  it('eases back over samples that are not finite numbers as it does over silence', () => {
+    const after = (gap: number) => {
+      const limiter = new PeakLimiter(RATE);
+      limiter.process(tone(1.4, 0, RATE / 10));
+      limiter.process(new Float32Array(RATE / 10).fill(gap));
+      return limiter.process(tone(0.5, 0, 480));
+    };
+    // 100 ms of NaN after a loud stretch: the next voice comes out as after 100 ms of silence.
+    expect(after(Number.NaN)).toEqual(after(0));
+    expect(peak(after(Number.NaN))).toBeGreaterThan(0.45);
+  });
 });
 
 /** Plays `frames` 20 ms frames of a tone through the real playout worklet; returns the output. */
@@ -158,6 +170,58 @@ describe('capture', () => {
     // mu-law's own clipping is never used.
     for (const pcm of decoded.slice(1)) expect(peak(pcm)).toBeLessThan(0.95);
     await audio.close();
+  });
+});
+
+describe('capture with Opus', () => {
+  it('limits a microphone past full scale before the Opus encoder', async () => {
+    const encoded: Float32Array[] = [];
+    class Encoder {
+      static isConfigSupported = async () => ({ supported: true });
+      state = 'configured';
+      constructor(private init: { output: (chunk: { byteLength: number; copyTo: (b: Uint8Array) => void }) => void }) {}
+      configure() {}
+      encode(data: { pcm: Float32Array }) { encoded.push(Float32Array.from(data.pcm)); this.init.output({ byteLength: 4, copyTo: () => {} }); }
+      close() { this.state = 'closed'; }
+    }
+    class Decoder {
+      static isConfigSupported = async () => ({ supported: true });
+      state = 'configured';
+      configure() {}
+      decode() {}
+      close() { this.state = 'closed'; }
+    }
+    vi.stubGlobal('AudioEncoder', Encoder);
+    vi.stubGlobal('AudioDecoder', Decoder);
+    // Keeps the PCM handed to the encoder, so the test sees what Opus would encode.
+    vi.stubGlobal('AudioData', class { pcm: Float32Array; constructor(init: { data: Float32Array }) { this.pcm = init.data; } close() {} });
+    vi.stubGlobal('EncodedAudioChunk', class {});
+    try {
+      const sent: Uint8Array[] = [];
+      const audio = createCallAudio({
+        stream: { getTracks: () => [], getAudioTracks: () => [], getVideoTracks: () => [] } as unknown as MediaStream,
+        transport: { send: (payload) => sent.push(payload) },
+        audioContext: () => ({
+          sampleRate: RATE, currentTime: 0, destination: new FakeNode(), audioWorklet: { addModule: async () => {} },
+          resume: async () => {}, close: async () => {}, createMediaStreamSource: () => new FakeNode(), createGain: () => new FakeNode(),
+        }) as unknown as AudioContext,
+        workletUrl: 'worklet.js',
+      });
+      await audio.ready;
+      audio.feed(encodeFrame(0, helloPayload(CAP_OPUS | CAP_PCMU)));
+      const capture = [...made].reverse().find((m) => m.name === CAPTURE_PROCESSOR)!.node;
+      for (let f = 0; f < 50; f++) capture.port.onmessage!({ data: { type: 'frame', pcm: tone(1.4, f * 960, 960) } });
+      await audio.close();
+      expect(encoded).toHaveLength(50);
+      // The limiter's attack is instant: not even the first frame passes the ceiling.
+      for (const pcm of encoded) expect(peak(pcm)).toBeLessThanOrEqual(LIMIT_CEILING + 1e-6);
+      // Limited, not silenced.
+      expect(peak(encoded[49])).toBeGreaterThan(0.85);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.stubGlobal('sampleRate', RATE);
+      vi.stubGlobal('AudioWorkletNode', FakeWorkletNode);
+    }
   });
 });
 
