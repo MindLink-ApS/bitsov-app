@@ -35,7 +35,7 @@ import { decodeMuLaw, encodeMuLaw, PCMU_RATE } from './g711';
 import { Framer, SequencedResampler, StreamResampler, frameSamples } from './pcm';
 import { JitterBuffer, type JitterStats } from './jitterBuffer';
 import { AudioStatsRecorder, micSettings, ROW_MS, type AudioStatRow, type HostQueueStats } from './callAudioStats';
-import { CAPTURE_PROCESSOR, PLAYOUT_PROCESSOR, type CaptureMessage, type PlayoutMessage, type PlayoutReport } from './callAudioShared';
+import { CAPTURE_PROCESSOR, PLAYOUT_PROCESSOR, PeakLimiter, type CaptureMessage, type PlayoutMessage, type PlayoutReport } from './callAudioShared';
 
 export const OPUS_RATE = 48_000;
 export const OPUS_BITRATE = 24_000;
@@ -220,6 +220,10 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
 
   let zeroFrames = 0;
   let silent = false;
+  /** Brings the microphone down to -1 dBFS before encoding; made with the context. */
+  let uplinkLimiter: PeakLimiter | null = null;
+  /** The same at mu-law's 8 kHz, after resampling. */
+  let pcmuLimiter: PeakLimiter | null = null;
   /** Count exact-zero frames from the microphone; our own mute is no evidence either way. */
   const listen = (pcm: Float32Array) => {
     if (!deps.onSilence) return;
@@ -238,13 +242,22 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
     if (closed || !context) return;
     rec?.captured(pcm);
     listen(pcm);
-    const frame = muted ? new Float32Array(pcm.length) : pcm;
+    // A microphone (or its gain control) driving past full scale is brought
+    // down to -1 dBFS before the encoder, which would clip it hard. Measured
+    // above (raw), sent limited.
+    if (!uplinkLimiter) uplinkLimiter = new PeakLimiter(context.sampleRate);
+    // Muted, nothing passes the limiter, but its level still eases back over the time.
+    if (muted) uplinkLimiter.idle(pcm.length);
+    const frame = muted ? new Float32Array(pcm.length) : uplinkLimiter.process(pcm);
     sending = encoder ? chooseCodec(localCaps, peerCaps) : 'pcmu';
     if (sending === 'opus' && encoder) {
       try {
         encoder.encode(frame);
         sentCodecs.add('opus');
         lastSent = 'opus';
+        // The 8 kHz limiter hears nothing while Opus is sent; it eases back over the time,
+        // so a later switch to mu-law does not start turned down for an old peak.
+        pcmuLimiter?.idle(Math.round((frame.length * PCMU_RATE) / context.sampleRate));
         return;
       } catch {
         encoderFailed();
@@ -256,7 +269,10 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
     else if (lastSent !== 'pcmu') uplink.reset();
     lastSent = 'pcmu';
     sentCodecs.add('mulaw');
-    send(audioPayload('pcmu', encodeMuLaw(uplink.push(frame))));
+    // The 48 -> 8 kHz filter can ring a limited signal back past full scale
+    // (a fast edge at the ceiling); limit again at 8 kHz, just before mu-law.
+    if (!pcmuLimiter) pcmuLimiter = new PeakLimiter(PCMU_RATE);
+    send(audioPayload('pcmu', encodeMuLaw(pcmuLimiter.process(uplink.push(frame)))));
   };
 
   const makeOpus = (rate: number): { encoder: Encoder; decoder: Decoder } => {
@@ -348,16 +364,25 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
     sink.gain.value = 0;
     source.connect(processor).connect(sink).connect(ctx.destination);
     const jitter = new JitterBuffer<Float32Array>();
+    // The worklet's own playout limits its output; this path does the same.
+    const limiter = new PeakLimiter(ctx.sampleRate);
     let nextAt = 0;
     const frameSeconds = size / ctx.sampleRate;
     const tick = () => {
       // Keep up to three frames scheduled ahead of the clock.
       while (nextAt < ctx.currentTime + 3 * frameSeconds) {
-        if (nextAt < ctx.currentTime) nextAt = ctx.currentTime;
+        if (nextAt < ctx.currentTime) {
+          // Slots the timer slept through: no audio went out, the limiter eases back.
+          limiter.idle(Math.round((ctx.currentTime - nextAt) * ctx.sampleRate));
+          nextAt = ctx.currentTime;
+        }
         const pulled = jitter.pull();
+        if (!pulled.frame) limiter.idle(size);
         if (pulled.frame) {
           const buffer = ctx.createBuffer(1, size, ctx.sampleRate);
-          buffer.getChannelData(0).set(pulled.frame);
+          const channel = buffer.getChannelData(0);
+          channel.set(pulled.frame);
+          limiter.process(channel);
           const node = ctx.createBufferSource();
           node.buffer = buffer;
           node.connect(ctx.destination);
