@@ -47,8 +47,9 @@ export class PeakLimiter {
   process(pcm: Float32Array): Float32Array {
     let envelope = this.envelope;
     for (let i = 0; i < pcm.length; i++) {
-      const v = pcm[i];
-      if (!Number.isFinite(v)) { pcm[i] = 0; continue; }
+      let v = pcm[i];
+      // Silence, which still lets the level ease back like any quiet sample.
+      if (!Number.isFinite(v)) { v = 0; pcm[i] = 0; }
       const a = v < 0 ? -v : v;
       // The peak so far, decaying; never below this sample.
       const decayed = envelope * this.release;
