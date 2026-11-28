@@ -190,7 +190,13 @@ pub struct Host {
     /// The key the phone-book handles are made with; `None` means channel
     /// reads stay counts only.
     handle_key: Option<std::sync::Arc<super::handles::HandleKey>>,
+    /// While the endpoint is off: moves rows that a call still in flight
+    /// adds to the audit log (see [`Host::set_late_audit`]).
+    late_audit: Option<LateAudit>,
 }
+
+/// Moves the host's audit rows to the audit log. Called without the host lock.
+pub type LateAudit = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// A pairing window: open for one request until `until_ms`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -502,6 +508,18 @@ impl Host {
     /// Take the audit rows to move them to the audit log.
     pub fn take_audit(&mut self) -> Vec<AuditRow> {
         std::mem::take(&mut self.audit)
+    }
+
+    /// Set while the endpoint is off, so a call that was still running when
+    /// it stopped has its rows written by `late` instead of waiting in
+    /// memory for a tick that no longer runs. `None` while a tick runs.
+    pub fn set_late_audit(&mut self, late: Option<LateAudit>) {
+        self.late_audit = late;
+    }
+
+    /// The hook to call once the host lock is dropped, if rows wait for it.
+    pub fn late_audit_due(&self) -> Option<LateAudit> {
+        if self.audit.is_empty() { None } else { self.late_audit.clone() }
     }
 
     /// Tests elsewhere in the module: the pairing requests, directly.

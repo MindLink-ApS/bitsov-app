@@ -172,20 +172,28 @@ pub fn serve_timed<S: Read + ReadTimeout>(
     }
 }
 
-/// One frame through the host: locked for the start and the end, not for the read.
-fn handle_frame(host: &Mutex<Host>, source: &dyn ReadSource, conn: &mut Conn, frame: &[u8], now_ms: u64) -> io::Result<Step> {
-    let begun = {
+/// One frame through the host: locked for the start and the end, not for the
+/// read. Rows added while the endpoint is off are written right after, by the
+/// host's late-audit hook, with the lock dropped.
+pub(super) fn handle_frame(host: &Mutex<Host>, source: &dyn ReadSource, conn: &mut Conn, frame: &[u8], now_ms: u64) -> io::Result<Step> {
+    let (begun, late) = {
         let mut host = lock(host)?;
-        host.begin_frame(conn, frame, now_ms)
+        let begun = host.begin_frame(conn, frame, now_ms);
+        (begun, host.late_audit_due())
     };
-    Ok(match begun {
-        Begin::Done(step) => step,
+    let (step, late) = match begun {
+        Begin::Done(step) => (step, late),
         Begin::Read(pending) => {
             let read = pending.read(source);
             let mut host = lock(host)?;
-            host.finish_frame(conn, pending, read)
+            let step = host.finish_frame(conn, pending, read);
+            (step, host.late_audit_due())
         }
-    })
+    };
+    if let Some(late) = late {
+        late();
+    }
+    Ok(step)
 }
 
 /// Write the step's reply. False when the connection is to close.
@@ -273,6 +281,7 @@ mod live {
     use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
 
     use super::super::endpoint::{Host, ReadSource};
     use super::{Deadlines, Phase, MAX_CONNECTIONS, READY_PER_CLIENT};
@@ -375,8 +384,16 @@ mod live {
 
         /// Close every live connection and wait for every connection thread.
         /// Called once the accept thread has ended, so none can be added.
+        #[cfg_attr(target_os = "macos", allow(dead_code))]
         pub(super) fn close_all_and_join(&self) {
-            let workers = match self.live.lock() {
+            for worker in self.close_all() {
+                let _ = worker.join();
+            }
+        }
+
+        /// Close every live connection and take their threads.
+        fn close_all(&self) -> Vec<JoinHandle<()>> {
+            match self.live.lock() {
                 Ok(mut live) => {
                     for conn in live.conns.values() {
                         (conn.close)();
@@ -384,11 +401,32 @@ mod live {
                     std::mem::take(&mut live.workers)
                 }
                 Err(_) => Vec::new(),
-            };
-            for worker in workers {
-                let _ = worker.join();
             }
         }
+
+        /// [`Shared::close_all_and_join`], waiting at most `wait` in all for
+        /// the connection threads. A thread still running then (a read the
+        /// node has not answered) is left to end on its own: its connection is
+        /// already closed, so it serves nothing more.
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+        pub(super) fn close_all_and_join_within(&self, wait: Duration) {
+            let deadline = Instant::now() + wait;
+            for worker in self.close_all() {
+                join_until(worker, deadline);
+            }
+        }
+    }
+
+    /// Join `thread` if it ends before `deadline`; otherwise leave it running.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(super) fn join_until(thread: JoinHandle<()>, deadline: Instant) {
+        while !thread.is_finished() {
+            if Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = thread.join();
     }
 
     /// Start serving a new connection on its own thread. When
@@ -558,6 +596,11 @@ mod macos {
     use super::live::{self, Shared, Spawn};
     use super::{now_ms, serve_timed, Deadlines, Phase};
 
+    /// How often the accept thread looks at the stop flag between connections.
+    const ACCEPT_POLL: Duration = Duration::from_millis(50);
+    /// The longest [`Runner::stop`] waits for the threads to end.
+    pub const STOP_WAIT: Duration = Duration::from_secs(2);
+
     /// The macOS listener: the owner-only socket in `dir` and its threads.
     /// Dropping it is [`Runner::stop`].
     pub struct Runner {
@@ -604,6 +647,9 @@ mod macos {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, "a deadline must not be zero"));
             }
             let listener = unix::bind(dir)?;
+            // Polled, never blocked on: the accept thread sees the stop flag by
+            // itself and needs no wake-up connection through the socket path.
+            listener.set_nonblocking(true)?;
             let socket = dir.join(unix::SOCKET_NAME);
             let shared = Arc::new(Shared::new(host, source, deadlines, spawn));
             let accepting = shared.clone();
@@ -624,22 +670,20 @@ mod macos {
         }
 
         /// Stop accepting, close every live connection and remove the socket
-        /// file. Returns once every connection thread has ended. A second call
+        /// file. Always returns, within about [`STOP_WAIT`], whatever is at the
+        /// socket path: live sessions are closed first, so no frame is served
+        /// after the switch-off, and the accept thread stops by itself (it
+        /// polls the flag). A thread still in a slow node read then is left
+        /// to end on its own, on a connection already closed. A second call
         /// does nothing.
         pub fn stop(&mut self) {
             let Some(accept) = self.accept.take() else { return };
             self.shared.stopping.store(true, Ordering::SeqCst);
-            // Wake the accept thread with a connection of our own; it sees the
-            // flag and ends, closing the listener. Kept open until then so the
-            // accept sees a live peer. If the socket can no longer be reached
-            // (its file was removed by someone else), the accept thread is left
-            // blocked with the listener until the app exits; it admits nothing,
-            // because the flag is checked after every accept.
-            if let Ok(wake) = UnixStream::connect(&self.socket) {
-                let _ = accept.join();
-                drop(wake);
-            }
-            self.shared.close_all_and_join();
+            let deadline = Instant::now() + STOP_WAIT;
+            self.shared.close_all_and_join_within(STOP_WAIT);
+            live::join_until(accept, deadline);
+            // A connection admitted just before the flag was seen.
+            self.shared.close_all_and_join_within(deadline.saturating_duration_since(Instant::now()));
             remove_socket(&self.socket);
         }
     }
@@ -661,14 +705,22 @@ mod macos {
 
     fn accept_loop(shared: &Arc<Shared>, listener: &UnixListener) {
         loop {
-            let accepted = unix::accept_owner(listener);
             if shared.stopping.load(Ordering::SeqCst) {
                 return;
             }
-            match accepted {
-                Ok(stream) => admit(shared, stream),
-                // Out of descriptors and the like: wait a little, keep serving.
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            match unix::accept_owner(listener) {
+                Ok(stream) => {
+                    if shared.stopping.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    // The listener polls; each connection blocks as before.
+                    if stream.set_nonblocking(false).is_ok() {
+                        admit(shared, stream);
+                    }
+                }
+                // Nothing waiting, or out of descriptors and the like: wait a
+                // little, keep serving.
+                Err(_) => std::thread::sleep(ACCEPT_POLL),
             }
         }
     }
@@ -1067,6 +1119,19 @@ mod tests {
             matches!(stream.read(&mut byte), Ok(0))
         }
 
+        /// The app ended the session: the end of the stream, or the
+        /// connection reset or broken. A read that timed out did not end it.
+        fn session_ended(reader: &mut BufReader<UnixStream>) -> bool {
+            match read_frame(reader, MAX_FRAME_BYTES) {
+                Ok(None) => true,
+                Ok(Some(_)) => false,
+                Err(error) => matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted | io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
+                ),
+            }
+        }
+
         fn send(writer: &mut UnixStream, line: &str) {
             writer.write_all(line.as_bytes()).unwrap();
             writer.write_all(b"\n").unwrap();
@@ -1324,6 +1389,57 @@ mod tests {
             assert!(!dir.join(SOCKET_NAME).exists(), "the socket file is removed");
             assert!(UnixStream::connect(dir.join(SOCKET_NAME)).is_err(), "nothing listens");
             runner.stop();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn stop_completes_and_ends_live_sessions_when_the_socket_path_was_replaced() {
+            use std::os::unix::net::UnixListener;
+            let dir = dir("stoprepl");
+            let runner = start(&dir, Arc::new(Instant), IDLE_TIMEOUT);
+            let key = pair(&runner, &dir);
+            let (mut reader, mut writer) = session(&dir, &key);
+            send(&mut writer, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+            assert_eq!(receive(&mut reader)["result"], json!({}));
+            // Something else now sits at the socket path.
+            let socket = dir.join(SOCKET_NAME);
+            std::fs::remove_file(&socket).unwrap();
+            let other = UnixListener::bind(&socket).unwrap();
+
+            let (done, finished) = mpsc::channel();
+            let started = Clock::now();
+            std::thread::spawn(move || {
+                let mut runner = runner;
+                runner.stop();
+                let _ = done.send(runner.live());
+            });
+            let live = finished.recv_timeout(WAIT).expect("switching off completes");
+            assert_eq!(live, 0);
+            // The session that was ready before is ended, and serves nothing.
+            let _ = writer.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"read_node\"}}\n");
+            assert!(session_ended(&mut reader), "the live session ended");
+            assert!(started.elapsed() < crate::mcp::runner::macos::STOP_WAIT + Duration::from_secs(2), "{:?}", started.elapsed());
+            drop(other);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn stop_completes_while_a_read_has_not_returned() {
+            let dir = dir("stopslow");
+            let (entered_tx, entered) = mpsc::channel();
+            let gate = Arc::new(Gate { entered: Mutex::new(entered_tx), open: (Mutex::new(false), Condvar::new()) });
+            let mut runner = start(&dir, gate.clone(), IDLE_TIMEOUT);
+            let key = pair(&runner, &dir);
+            let (mut reader, mut writer) = session(&dir, &key);
+            send(&mut writer, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_node"}}"#);
+            entered.recv_timeout(WAIT).expect("the read started");
+            let started = Clock::now();
+            runner.stop();
+            assert!(session_ended(&mut reader), "the session is closed");
+            assert!(started.elapsed() < crate::mcp::runner::macos::STOP_WAIT + Duration::from_secs(2), "{:?}", started.elapsed());
+            let (open, ready) = &gate.open;
+            *open.lock().unwrap() = true;
+            ready.notify_all();
             let _ = std::fs::remove_dir_all(&dir);
         }
 
