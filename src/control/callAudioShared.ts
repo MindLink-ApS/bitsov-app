@@ -58,4 +58,13 @@ export class PeakLimiter {
     this.envelope = envelope;
     return pcm;
   }
+
+  /**
+   * Time passed with no audio through the limiter (mute, a playout gap): the
+   * level eases back as it would over that many samples of silence, so the
+   * first sound afterwards is not turned down for a peak long gone.
+   */
+  idle(samples: number) {
+    if (samples > 0 && Number.isFinite(samples)) this.envelope *= Math.pow(this.release, samples);
+  }
 }

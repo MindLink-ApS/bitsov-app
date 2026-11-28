@@ -1,6 +1,6 @@
 // The call audio limiter: nothing past -1 dBFS reaches the speakers or the
 // encoder, and audio below that passes bit for bit.
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createCallAudio } from '../src/control/callAudio';
 import {
   CAPTURE_PROCESSOR,
@@ -11,8 +11,8 @@ import {
   type PlayoutMessage,
   type PlayoutReport,
 } from '../src/control/callAudioShared';
-import { decodeMuLaw } from '../src/control/g711';
-import { parsePayload } from '../src/control/mediaFrame';
+import { decodeMuLaw, encodeMuLaw } from '../src/control/g711';
+import { audioPayload, encodeFrame, parsePayload } from '../src/control/mediaFrame';
 
 const RATE = 48_000;
 const QUANTUM = 128;
@@ -104,7 +104,39 @@ describe('playout', () => {
   });
 });
 
+/** Mu-law frames the real engine sends for `frames` 20 ms frames of `wave`, decoded. */
+async function muLawSent(wave: (from: number, length: number) => Float32Array, frames = 50) {
+  const sent: Uint8Array[] = [];
+  const audio = createCallAudio({
+    stream: { getTracks: () => [], getAudioTracks: () => [], getVideoTracks: () => [] } as unknown as MediaStream,
+    transport: { send: (payload) => sent.push(payload) },
+    audioContext: () => ({
+      sampleRate: RATE, currentTime: 0, destination: new FakeNode(), audioWorklet: { addModule: async () => {} },
+      resume: async () => {}, close: async () => {}, createMediaStreamSource: () => new FakeNode(), createGain: () => new FakeNode(),
+    }) as unknown as AudioContext,
+    workletUrl: 'worklet.js',
+    opus: false,
+  });
+  await audio.ready;
+  const capture = [...made].reverse().find((m) => m.name === CAPTURE_PROCESSOR)!.node;
+  for (let f = 0; f < frames; f++) capture.port.onmessage!({ data: { type: 'frame', pcm: wave(f * 960, 960) } });
+  await audio.close();
+  return sent.map((p) => parsePayload(p)).filter((p) => p?.type === 'audio' && p.codec === 'pcmu').map((p) => decodeMuLaw((p as { data: Uint8Array }).data));
+}
+
+/** A square wave: the fastest edges the 48 -> 8 kHz filter can be asked to pass. */
+const square = (amplitude: number) => (from: number, length: number) =>
+  Float32Array.from({ length }, (_, i) => (Math.sin((2 * Math.PI * 400 * (from + i)) / RATE) >= 0 ? amplitude : -amplitude));
+
 describe('capture', () => {
+  it('limits again after the 48 -> 8 kHz filter, whose ringing would pass full scale', async () => {
+    // The capture limiter holds the square at the ceiling; the filter's ringing at
+    // each edge (Gibbs) would carry it past full scale into mu-law's own clipping.
+    const decoded = await muLawSent(square(1.4));
+    expect(decoded.length).toBeGreaterThan(40);
+    for (const pcm of decoded.slice(1)) expect(peak(pcm)).toBeLessThan(0.95);
+  });
+
   it('limits a microphone past full scale before it is encoded', async () => {
     const sent: Uint8Array[] = [];
     const audio = createCallAudio({
@@ -126,5 +158,86 @@ describe('capture', () => {
     // mu-law's own clipping is never used.
     for (const pcm of decoded.slice(1)) expect(peak(pcm)).toBeLessThan(0.95);
     await audio.close();
+  });
+});
+
+describe('the limiter after quiet time', () => {
+  it('lets a voice through at full level right after unmuting a loud microphone', async () => {
+    const sent: Uint8Array[] = [];
+    const audio = createCallAudio({
+      stream: { getTracks: () => [], getAudioTracks: () => [], getVideoTracks: () => [] } as unknown as MediaStream,
+      transport: { send: (payload) => sent.push(payload) },
+      audioContext: () => ({
+        sampleRate: RATE, currentTime: 0, destination: new FakeNode(), audioWorklet: { addModule: async () => {} },
+        resume: async () => {}, close: async () => {}, createMediaStreamSource: () => new FakeNode(), createGain: () => new FakeNode(),
+      }) as unknown as AudioContext,
+      workletUrl: 'worklet.js',
+      opus: false,
+    });
+    await audio.ready;
+    const capture = [...made].reverse().find((m) => m.name === CAPTURE_PROCESSOR)!.node;
+    const frameAt = (f: number, amplitude: number) => capture.port.onmessage!({ data: { type: 'frame', pcm: tone(amplitude, f * 960, 960) } });
+    // Loud (the limiter's level at 1.4), then 200 ms muted (twice its release), then a normal voice.
+    for (let f = 0; f < 20; f++) frameAt(f, 1.4);
+    audio.setMuted(true);
+    for (let f = 20; f < 30; f++) frameAt(f, 1.4);
+    audio.setMuted(false);
+    for (let f = 30; f < 35; f++) frameAt(f, 0.5);
+    await audio.close();
+    const decoded = sent.map((p) => parsePayload(p)).filter((p) => p?.type === 'audio' && p.codec === 'pcmu').map((p) => decodeMuLaw((p as { data: Uint8Array }).data));
+    expect(decoded).toHaveLength(35);
+    // The first frame after unmuting is not turned down for the peak before the mute.
+    expect(peak(decoded[30])).toBeGreaterThan(0.47);
+  });
+
+  describe('on webviews without AudioWorklet', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('plays at full level after an underrun that followed a loud stretch', async () => {
+      vi.useFakeTimers();
+      const scheduled: { at: number; pcm: Float32Array }[] = [];
+      const ctx = {
+        sampleRate: RATE, currentTime: 0, destination: new FakeNode(),
+        resume: async () => {}, close: async () => {},
+        createMediaStreamSource: () => new FakeNode(), createGain: () => new FakeNode(),
+        createScriptProcessor: () => Object.assign(new FakeNode(), { onaudioprocess: null }),
+        createBuffer: (_channels: number, length: number) => { const data = new Float32Array(length); return { getChannelData: () => data }; },
+        createBufferSource: () => ({ buffer: null as null | { getChannelData: () => Float32Array }, connect() {}, start(at: number) { scheduled.push({ at, pcm: Float32Array.from(this.buffer!.getChannelData()) }); } }),
+      };
+      const audio = createCallAudio({
+        stream: { getTracks: () => [], getAudioTracks: () => [], getVideoTracks: () => [] } as unknown as MediaStream,
+        transport: { send: () => {} },
+        audioContext: () => ctx as unknown as AudioContext,
+        opus: false,
+      });
+      await audio.ready;
+      let seq = 0;
+      // One 20 ms mu-law frame at 8 kHz of a tone at `amplitude`.
+      const feed = (amplitude: number) => {
+        const pcm = Float32Array.from({ length: 160 }, (_, i) => amplitude * Math.sin((2 * Math.PI * TONE * (seq * 160 + i)) / 8000));
+        audio.feed(encodeFrame(seq++, audioPayload('pcmu', encodeMuLaw(pcm))));
+      };
+      const step = async (frames: number, amplitude: number | null) => {
+        for (let i = 0; i < frames; i++) {
+          if (amplitude !== null) feed(amplitude);
+          ctx.currentTime += 0.02;
+          await vi.advanceTimersByTimeAsync(20);
+        }
+      };
+      await step(50, 1); // loud: mu-law's top, past the ceiling
+      await step(50, null); // one second with nothing to play
+      // The voice comes back on a new stretch of sequence numbers (as after the
+      // link reopened), so the buffer starts over and nothing loud is left in it.
+      seq += 1000;
+      const from = scheduled.length;
+      await step(30, 0.6); // a normal voice
+      // The first 4 ms of the new voice (before the limiter could ease back on its
+      // own) play at its level, not turned down for the loud stretch a second ago.
+      const voice = scheduled.slice(from).filter((s) => peak(s.pcm) < 0.8);
+      expect(voice.length).toBeGreaterThan(10);
+      // With the limiter eased back over the gap: 0.61; held at the old peak: 0.57.
+      expect(peak(voice[0].pcm.subarray(0, 192))).toBeGreaterThan(0.59);
+      await audio.close();
+    });
   });
 });

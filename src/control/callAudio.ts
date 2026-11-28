@@ -222,6 +222,8 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
   let silent = false;
   /** Brings the microphone down to -1 dBFS before encoding; made with the context. */
   let uplinkLimiter: PeakLimiter | null = null;
+  /** The same at mu-law's 8 kHz, after resampling. */
+  let pcmuLimiter: PeakLimiter | null = null;
   /** Count exact-zero frames from the microphone; our own mute is no evidence either way. */
   const listen = (pcm: Float32Array) => {
     if (!deps.onSilence) return;
@@ -244,6 +246,8 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
     // down to -1 dBFS before the encoder, which would clip it hard. Measured
     // above (raw), sent limited.
     if (!uplinkLimiter) uplinkLimiter = new PeakLimiter(context.sampleRate);
+    // Muted, nothing passes the limiter, but its level still eases back over the time.
+    if (muted) uplinkLimiter.idle(pcm.length);
     const frame = muted ? new Float32Array(pcm.length) : uplinkLimiter.process(pcm);
     sending = encoder ? chooseCodec(localCaps, peerCaps) : 'pcmu';
     if (sending === 'opus' && encoder) {
@@ -262,7 +266,10 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
     else if (lastSent !== 'pcmu') uplink.reset();
     lastSent = 'pcmu';
     sentCodecs.add('mulaw');
-    send(audioPayload('pcmu', encodeMuLaw(uplink.push(frame))));
+    // The 48 -> 8 kHz filter can ring a limited signal back past full scale
+    // (a fast edge at the ceiling); limit again at 8 kHz, just before mu-law.
+    if (!pcmuLimiter) pcmuLimiter = new PeakLimiter(PCMU_RATE);
+    send(audioPayload('pcmu', encodeMuLaw(pcmuLimiter.process(uplink.push(frame)))));
   };
 
   const makeOpus = (rate: number): { encoder: Encoder; decoder: Decoder } => {
@@ -361,8 +368,13 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
     const tick = () => {
       // Keep up to three frames scheduled ahead of the clock.
       while (nextAt < ctx.currentTime + 3 * frameSeconds) {
-        if (nextAt < ctx.currentTime) nextAt = ctx.currentTime;
+        if (nextAt < ctx.currentTime) {
+          // Slots the timer slept through: no audio went out, the limiter eases back.
+          limiter.idle(Math.round((ctx.currentTime - nextAt) * ctx.sampleRate));
+          nextAt = ctx.currentTime;
+        }
         const pulled = jitter.pull();
+        if (!pulled.frame) limiter.idle(size);
         if (pulled.frame) {
           const buffer = ctx.createBuffer(1, size, ctx.sampleRate);
           const channel = buffer.getChannelData(0);
