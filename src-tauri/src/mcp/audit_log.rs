@@ -29,7 +29,9 @@
 //!   owner's own rows are never cut to make room for rows nobody proved.
 //!   A `NotAuthorised` line starts with [`UNPROVEN_PREFIX`] outside the seal,
 //!   so a cut sorts lines without opening them; the sealed outcome must agree
-//!   with the prefix, or the line is skipped on read. [`MAX_FILE_BYTES`] is only a hard ceiling for a file
+//!   with the prefix, or the line is skipped on read. Version 1 records,
+//!   written before the marking, carry none and are still read; a cut treats
+//!   them like proven rows, so they are kept, never dropped first. [`MAX_FILE_BYTES`] is only a hard ceiling for a file
 //!   damaged or grown outside the log; it is sized at [`MAX_ROWS`] lines of the
 //!   longest length written ([`MAX_LINE_BYTES`]), so rows always cut first.
 //!
@@ -94,7 +96,10 @@ pub const MAX_FILE_BYTES: usize = MAX_ROWS * (MAX_LINE_BYTES + 1);
 pub const TRIM_TO_BYTES: usize = KEEP_ROWS * (MAX_LINE_BYTES + 1);
 
 /// Format version inside each sealed record.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+/// Records written before the [`UNPROVEN_PREFIX`] marking: no line carries
+/// it, whatever its outcome. Still read, never written.
+const LEGACY_VERSION: u32 = 1;
 const WINDOW_MS: u64 = 60_000;
 /// Field caps applied again here, so no caller can make a line grow unbounded.
 const MAX_CLIENT: usize = 128;
@@ -338,12 +343,15 @@ impl<'s, I: AppendIo> AuditLog<'s, I> {
         let sealed = STANDARD.decode(line).ok()?;
         let plain = self.sealer.open(AUDIT_PURPOSE, &sealed).ok()?;
         let record: Record = serde_json::from_slice(&plain).ok()?;
-        if record.v != VERSION {
-            return None;
-        }
         let outcome = outcome_parse(&record.outcome)?;
-        // The prefix decides what a cut drops first, so it must tell the truth.
-        if unproven != (outcome == Outcome::NotAuthorised) {
+        let marked_right = match record.v {
+            // The prefix decides what a cut drops first, so it must tell the truth.
+            VERSION => unproven == (outcome == Outcome::NotAuthorised),
+            // Written before the marking existed: never marked.
+            LEGACY_VERSION => !unproven,
+            _ => false,
+        };
+        if !marked_right {
             return None;
         }
         Some(AuditRow { at_ms: record.at_ms, client: record.client, tool: record.tool, arguments: record.arguments, outcome })
@@ -1114,8 +1122,8 @@ mod tests {
     fn a_prefix_that_disagrees_with_the_sealed_outcome_is_skipped() {
         let sealer = MemorySealer;
         let mut log = AuditLog::new(&sealer, MemoryFile::default());
-        let read = sealer.seal(AUDIT_PURPOSE, br#"{"v":1,"at_ms":1,"client":"x","tool":"t","arguments":"","outcome":"read"}"#).unwrap();
-        let refused = sealer.seal(AUDIT_PURPOSE, br#"{"v":1,"at_ms":2,"client":"x","tool":"t","arguments":"","outcome":"not_authorised"}"#).unwrap();
+        let read = sealer.seal(AUDIT_PURPOSE, br#"{"v":2,"at_ms":1,"client":"x","tool":"t","arguments":"","outcome":"read"}"#).unwrap();
+        let refused = sealer.seal(AUDIT_PURPOSE, br#"{"v":2,"at_ms":2,"client":"x","tool":"t","arguments":"","outcome":"not_authorised"}"#).unwrap();
         // A proven row passed off as unproven, and an unproven row passed off as proven.
         log.io.append_line(&[UNPROVEN_PREFIX, STANDARD.encode(&read).as_bytes()].concat()).unwrap();
         log.io.append_line(STANDARD.encode(&refused).as_bytes()).unwrap();
@@ -1125,6 +1133,53 @@ mod tests {
         let tail = log.last(SHOW_ROWS).unwrap();
         assert_eq!(tail.skipped, 2);
         assert_eq!(tail.rows.iter().map(|r| r.at_ms).collect::<Vec<_>>(), vec![1, 2]);
+    }
+
+    #[test]
+    fn a_file_written_before_the_marking_is_still_read_and_extended() {
+        let sealer = MemorySealer;
+        // Version 1 lines, as the log wrote them before: no marking on any,
+        // a refused handshake and its summary row included.
+        let v1 = |at_ms: u64, tool: &str, arguments: &str, outcome: &str| {
+            let plain = format!(r#"{{"v":1,"at_ms":{at_ms},"client":"c1","tool":"{tool}","arguments":"{arguments}","outcome":"{outcome}"}}"#);
+            STANDARD.encode(sealer.seal(AUDIT_PURPOSE, plain.as_bytes()).unwrap())
+        };
+        let mut io = MemoryFile { exists: true, ..MemoryFile::default() };
+        for line in [
+            v1(1, "read_node", "", "read"),
+            v1(2, HANDSHAKE_TOOL, "unknown client", "not_authorised"),
+            v1(3, SUMMARY_TOOL, "25 not-authorised attempts not logged", "not_authorised"),
+            v1(4, "client_removed", "Desk", "removed"),
+        ] {
+            io.append_line(line.as_bytes()).unwrap();
+        }
+        // A version 1 record never carried the marking, so one that does is not genuine.
+        io.append_line(&[UNPROVEN_PREFIX, v1(5, HANDSHAKE_TOOL, "", "not_authorised").as_bytes()].concat()).unwrap();
+        let mut log = AuditLog::new(&sealer, io);
+        let tail = log.last(SHOW_ROWS).unwrap();
+        assert_eq!(tail.skipped, 1);
+        let outcomes = [Outcome::Read, Outcome::NotAuthorised, Outcome::NotAuthorised, Outcome::Removed];
+        assert_eq!(tail.rows.iter().map(|r| r.outcome).collect::<Vec<_>>(), outcomes);
+        assert_eq!(tail.rows[2].arguments, "25 not-authorised attempts not logged");
+        // New rows follow in the new form, and old and new read back together.
+        log.append(handshake(6));
+        log.append(row(7, "read_node", Outcome::Read));
+        assert!(lines(&log.io)[5].starts_with(UNPROVEN_PREFIX));
+        let tail = log.last(SHOW_ROWS).unwrap();
+        assert_eq!(tail.rows.iter().map(|r| r.at_ms).collect::<Vec<_>>(), vec![1, 2, 3, 4, 6, 7]);
+        // Refused handshakes, one every 12 s (all within the allowance), until a cut.
+        let mut t = 60_000;
+        loop {
+            let before = lines(&log.io).len();
+            log.append(handshake(t));
+            t += 12_000;
+            if lines(&log.io).len() < before {
+                break;
+            }
+        }
+        // The cut took newer marked rows and kept the old unmarked ones.
+        let rows = log.last(usize::MAX).unwrap().rows;
+        assert_eq!(rows.iter().take(4).map(|r| r.at_ms).collect::<Vec<_>>(), vec![1, 2, 3, 4], "the version 1 rows survive the cut");
     }
 
     #[test]
