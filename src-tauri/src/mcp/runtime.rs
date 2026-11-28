@@ -545,6 +545,10 @@ impl Runtime {
             self.start_error = Some(code::START_FAILED);
             return Err(code::START_FAILED);
         };
+        // The tick moves rows again.
+        if let Ok(mut host) = self.host.lock() {
+            host.set_late_audit(None);
+        }
         self.start_error = None;
         self.running = Some(Running { listener, tick: Some(tick), stop_tick });
         self.notify();
@@ -552,8 +556,14 @@ impl Runtime {
     }
 
     fn switch_off(&mut self, now_ms: u64) {
+        let late = self.running.as_ref().and(self.audit.as_ref()).map(|audit| self.late_audit(audit));
         if let Ok(mut host) = self.host.lock() {
             host.close_pairing(now_ms);
+            // Set before the listener stops: a call it leaves running writes
+            // its rows when it ends, not only at the next switch-on.
+            if late.is_some() {
+                host.set_late_audit(late);
+            }
         }
         let Some(mut running) = self.running.take() else { return };
         running.listener.stop();
@@ -574,6 +584,20 @@ impl Runtime {
             }
         }
         self.notify();
+    }
+
+    /// Writes rows that reach the host while the endpoint is off. Holds the
+    /// host weakly: the host holds this hook.
+    fn late_audit(&self, audit: &Arc<Mutex<Log>>) -> crate::mcp::endpoint::LateAudit {
+        let (host, audit, clock) = (Arc::downgrade(&self.host), audit.clone(), self.config.clock.clone());
+        Arc::new(move || {
+            let Some(host) = host.upgrade() else { return };
+            let now = clock();
+            drain(&host, &audit, now);
+            if let Ok(mut log) = audit.lock() {
+                log.flush(now);
+            }
+        })
     }
 
     /// "Stop all": the switch goes off; the clients stay on file.
@@ -1623,6 +1647,95 @@ mod tests {
             assert_eq!(lists_tools(&mut again), 1, "on again, the same client works");
             rt.set_enabled(false, now_ms()).unwrap();
         }
+    }
+
+    /// The audit file, shared with the test so it can be read past the runtime.
+    #[derive(Clone, Default)]
+    struct SharedAudit(Arc<Mutex<MemoryFile>>);
+    impl SharedAudit {
+        fn lines(&self) -> usize {
+            self.0.lock().unwrap().bytes.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()).count()
+        }
+    }
+    impl AppendIo for SharedAudit {
+        fn append_line(&mut self, line: &[u8]) -> io::Result<u64> {
+            self.0.lock().unwrap().append_line(line)
+        }
+        fn read_tail(&self, max_bytes: usize) -> io::Result<Option<crate::mcp::audit_log::TailBytes>> {
+            self.0.lock().unwrap().read_tail(max_bytes)
+        }
+        fn replace_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+            self.0.lock().unwrap().replace_all(bytes)
+        }
+    }
+
+    /// A read that waits until the test lets it finish.
+    struct Held {
+        entered: Mutex<std::sync::mpsc::Sender<()>>,
+        open: (Mutex<bool>, Condvar),
+    }
+    impl Held {
+        fn release(&self) {
+            *self.open.0.lock().unwrap() = true;
+            self.open.1.notify_all();
+        }
+    }
+    impl Reads for Held {
+        fn read(&self, _topic: Topic, _since_ms: Option<u64>) -> Result<Value, ReadFailed> {
+            let _ = self.entered.lock().unwrap().send(());
+            let (open, ready) = &self.open;
+            // Bounded, so a failing test cannot leave the thread waiting for ever.
+            drop(ready.wait_timeout_while(open.lock().unwrap(), Duration::from_secs(10), |open| !*open).unwrap());
+            Ok(json!({ "ok": true }))
+        }
+    }
+    impl ReadSource for Held {
+        fn reads_for(&self, _preset: R2Preset) -> Box<dyn Reads + '_> {
+            Box::new(HeldRef(self))
+        }
+    }
+    struct HeldRef<'a>(&'a Held);
+    impl Reads for HeldRef<'_> {
+        fn read(&self, topic: Topic, since_ms: Option<u64>) -> Result<Value, ReadFailed> {
+            self.0.read(topic, since_ms)
+        }
+    }
+
+    #[test]
+    fn a_read_still_running_at_switch_off_is_written_to_the_audit_log_when_it_ends() {
+        let (file, counts) = (SharedFile::default(), Arc::new(Counts::default()));
+        let mut rt = runtime(&file, &counts);
+        let audit_file = SharedAudit::default();
+        let opened = audit_file.clone();
+        rt.config.open_audit = Box::new(move |_| Ok(Box::new(opened.clone()) as Box<dyn AppendIo + Send>));
+        let (id, secret) = approved(&mut rt, R2Preset::Counts);
+        let mut conn = Conn::Start;
+        {
+            let mut host = rt.host().lock().unwrap();
+            let step = host.on_frame(&mut conn, json!({"hello": id}).to_string().as_bytes(), 10, &Quiet);
+            let reply: Value = serde_json::from_slice(step.reply.unwrap().strip_suffix(b"\n").unwrap()).unwrap();
+            let challenge: [u8; 32] = hex::decode(reply["challenge"].as_str().unwrap()).unwrap().try_into().unwrap();
+            let signature = json!({"signature": hex::encode(sign(&secret, &id, &challenge))}).to_string();
+            host.on_frame(&mut conn, signature.as_bytes(), 11, &Quiet);
+        }
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let held = Arc::new(Held { entered: Mutex::new(entered_tx), open: (Mutex::new(false), Condvar::new()) });
+        let (host, source) = (rt.host().clone(), held.clone());
+        let call = std::thread::spawn(move || {
+            let frame = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_node"}}"#;
+            super::super::runner::handle_frame(&host, source.as_ref(), &mut conn, frame, 12).unwrap();
+        });
+        entered.recv_timeout(Duration::from_secs(10)).expect("the read started");
+
+        rt.set_enabled(false, 13).unwrap();
+        let written = audit_file.lines();
+        held.release();
+        call.join().unwrap();
+
+        assert!(rt.host().lock().unwrap().audit_rows().is_empty(), "no row waits in memory after the switch-off");
+        assert_eq!(audit_file.lines(), written + 1, "the read's row is in the audit file");
+        let page = rt.audit(14).unwrap();
+        assert_eq!((page.rows[0].tool.as_str(), page.rows[0].outcome), ("read_node", "read"));
     }
 
     #[test]

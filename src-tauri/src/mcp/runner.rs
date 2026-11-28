@@ -163,20 +163,28 @@ pub fn serve_timed<S: Read + ReadTimeout>(
     }
 }
 
-/// One frame through the host: locked for the start and the end, not for the read.
-fn handle_frame(host: &Mutex<Host>, source: &dyn ReadSource, conn: &mut Conn, frame: &[u8], now_ms: u64) -> io::Result<Step> {
-    let begun = {
+/// One frame through the host: locked for the start and the end, not for the
+/// read. Rows added while the endpoint is off are written right after, by the
+/// host's late-audit hook, with the lock dropped.
+pub(super) fn handle_frame(host: &Mutex<Host>, source: &dyn ReadSource, conn: &mut Conn, frame: &[u8], now_ms: u64) -> io::Result<Step> {
+    let (begun, late) = {
         let mut host = lock(host)?;
-        host.begin_frame(conn, frame, now_ms)
+        let begun = host.begin_frame(conn, frame, now_ms);
+        (begun, host.late_audit_due())
     };
-    Ok(match begun {
-        Begin::Done(step) => step,
+    let (step, late) = match begun {
+        Begin::Done(step) => (step, late),
         Begin::Read(pending) => {
             let read = pending.read(source);
             let mut host = lock(host)?;
-            host.finish_frame(conn, pending, read)
+            let step = host.finish_frame(conn, pending, read);
+            (step, host.late_audit_due())
         }
-    })
+    };
+    if let Some(late) = late {
+        late();
+    }
+    Ok(step)
 }
 
 /// Write the step's reply. False when the connection is to close.
@@ -1055,6 +1063,19 @@ mod tests {
             matches!(stream.read(&mut byte), Ok(0))
         }
 
+        /// The app ended the session: the end of the stream, or the
+        /// connection reset or broken. A read that timed out did not end it.
+        fn session_ended(reader: &mut BufReader<UnixStream>) -> bool {
+            match read_frame(reader, MAX_FRAME_BYTES) {
+                Ok(None) => true,
+                Ok(Some(_)) => false,
+                Err(error) => matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted | io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
+                ),
+            }
+        }
+
         fn send(writer: &mut UnixStream, line: &str) {
             writer.write_all(line.as_bytes()).unwrap();
             writer.write_all(b"\n").unwrap();
@@ -1316,11 +1337,11 @@ mod tests {
                 let _ = done.send(runner.live());
             });
             let live = finished.recv_timeout(WAIT).expect("switching off completes");
-            assert!(started.elapsed() < crate::mcp::runner::macos::STOP_WAIT + Duration::from_secs(2), "{:?}", started.elapsed());
             assert_eq!(live, 0);
             // The session that was ready before is ended, and serves nothing.
             let _ = writer.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"read_node\"}}\n");
-            assert_eq!(read_frame(&mut reader, MAX_FRAME_BYTES).unwrap_or(None), None, "the live session ended");
+            assert!(session_ended(&mut reader), "the live session ended");
+            assert!(started.elapsed() < crate::mcp::runner::macos::STOP_WAIT + Duration::from_secs(2), "{:?}", started.elapsed());
             drop(other);
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -1337,8 +1358,8 @@ mod tests {
             entered.recv_timeout(WAIT).expect("the read started");
             let started = Clock::now();
             runner.stop();
+            assert!(session_ended(&mut reader), "the session is closed");
             assert!(started.elapsed() < crate::mcp::runner::macos::STOP_WAIT + Duration::from_secs(2), "{:?}", started.elapsed());
-            assert_eq!(read_frame(&mut reader, MAX_FRAME_BYTES).unwrap_or(None), None, "the session is closed");
             let (open, ready) = &gate.open;
             *open.lock().unwrap() = true;
             ready.notify_all();
