@@ -12,7 +12,7 @@ import {
   type PlayoutReport,
 } from '../src/control/callAudioShared';
 import { decodeMuLaw, encodeMuLaw } from '../src/control/g711';
-import { audioPayload, encodeFrame, parsePayload } from '../src/control/mediaFrame';
+import { CAP_OPUS, CAP_PCMU, audioPayload, encodeFrame, helloPayload, parsePayload } from '../src/control/mediaFrame';
 
 const RATE = 48_000;
 const QUANTUM = 128;
@@ -188,6 +188,66 @@ describe('the limiter after quiet time', () => {
     expect(decoded).toHaveLength(35);
     // The first frame after unmuting is not turned down for the peak before the mute.
     expect(peak(decoded[30])).toBeGreaterThan(0.47);
+  });
+
+  it('sends mu-law at full level after a stretch of Opus that followed a loud mu-law start', async () => {
+    // Stand-in WebCodecs: Opus encodes (to a dummy packet) until told to fail.
+    let failEncode = false;
+    class Encoder {
+      static isConfigSupported = async () => ({ supported: true });
+      state = 'configured';
+      constructor(private init: { output: (chunk: { byteLength: number; copyTo: (b: Uint8Array) => void }) => void }) {}
+      configure() {}
+      encode() { if (failEncode) throw new Error('encoder broke'); this.init.output({ byteLength: 4, copyTo: () => {} }); }
+      close() { this.state = 'closed'; }
+    }
+    class Decoder {
+      static isConfigSupported = async () => ({ supported: true });
+      state = 'configured';
+      configure() {}
+      decode() {}
+      close() { this.state = 'closed'; }
+    }
+    vi.stubGlobal('AudioEncoder', Encoder);
+    vi.stubGlobal('AudioDecoder', Decoder);
+    vi.stubGlobal('AudioData', class { close() {} });
+    vi.stubGlobal('EncodedAudioChunk', class {});
+    try {
+      const sent: Uint8Array[] = [];
+      const audio = createCallAudio({
+        stream: { getTracks: () => [], getAudioTracks: () => [], getVideoTracks: () => [] } as unknown as MediaStream,
+        transport: { send: (payload) => sent.push(payload) },
+        audioContext: () => ({
+          sampleRate: RATE, currentTime: 0, destination: new FakeNode(), audioWorklet: { addModule: async () => {} },
+          resume: async () => {}, close: async () => {}, createMediaStreamSource: () => new FakeNode(), createGain: () => new FakeNode(),
+        }) as unknown as AudioContext,
+        workletUrl: 'worklet.js',
+      });
+      await audio.ready;
+      const capture = [...made].reverse().find((m) => m.name === CAPTURE_PROCESSOR)!.node;
+      const frameAt = (f: number, wave: (from: number, length: number) => Float32Array) => capture.port.onmessage!({ data: { type: 'frame', pcm: wave(f * 960, 960) } });
+      const pcmu = () => sent.map((p) => parsePayload(p)).filter((p) => p?.type === 'audio' && p.codec === 'pcmu');
+      // Before the peer's HELLO: mu-law, loud (the 8 kHz filter's ringing sets that limiter's level).
+      for (let f = 0; f < 20; f++) frameAt(f, square(1.4));
+      expect(pcmu()).toHaveLength(20);
+      // The peer decodes Opus: one second of Opus at a normal level.
+      audio.feed(encodeFrame(0, helloPayload(CAP_OPUS | CAP_PCMU)));
+      for (let f = 20; f < 70; f++) frameAt(f, (from, length) => tone(0.5, from, length));
+      expect(pcmu()).toHaveLength(20);
+      // The encoder breaks: mu-law again, and its first frame is not turned down.
+      failEncode = true;
+      for (let f = 70; f < 73; f++) frameAt(f, (from, length) => tone(0.5, from, length));
+      await audio.close();
+      const after = pcmu().slice(20).map((p) => decodeMuLaw((p as { data: Uint8Array }).data));
+      expect(after.length).toBeGreaterThan(1);
+      // Its first 5 ms (before the limiter eases back on its own within the frame).
+      // Eased back over the Opus stretch: 0.51; held at the old peak: 0.44.
+      expect(peak(after[0].subarray(0, 40))).toBeGreaterThan(0.48);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.stubGlobal('sampleRate', RATE);
+      vi.stubGlobal('AudioWorkletNode', FakeWorkletNode);
+    }
   });
 
   describe('on webviews without AudioWorklet', () => {

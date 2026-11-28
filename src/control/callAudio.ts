@@ -255,6 +255,9 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
         encoder.encode(frame);
         sentCodecs.add('opus');
         lastSent = 'opus';
+        // The 8 kHz limiter hears nothing while Opus is sent; it eases back over the time,
+        // so a later switch to mu-law does not start turned down for an old peak.
+        pcmuLimiter?.idle(Math.round((frame.length * PCMU_RATE) / context.sampleRate));
         return;
       } catch {
         encoderFailed();
