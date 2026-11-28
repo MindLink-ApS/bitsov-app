@@ -317,7 +317,8 @@ describe('the limiter after quiet time', () => {
   describe('on webviews without AudioWorklet', () => {
     afterEach(() => { vi.useRealTimers(); });
 
-    it('plays at full level after an underrun that followed a loud stretch', async () => {
+    /** A call on a fake context without AudioWorklet; `scheduled` is every buffer it plays. */
+    async function fallbackCall() {
       vi.useFakeTimers();
       const scheduled: { at: number; pcm: Float32Array }[] = [];
       const ctx = {
@@ -348,11 +349,27 @@ describe('the limiter after quiet time', () => {
           await vi.advanceTimersByTimeAsync(20);
         }
       };
+      return { audio, scheduled, step, skip: (n: number) => { seq += n; } };
+    }
+
+    it('sends nothing past -1 dBFS to the speakers', async () => {
+      const { audio, scheduled, step } = await fallbackCall();
+      // One second at mu-law's top, past the ceiling, through the 8 -> 48 kHz filter.
+      await step(50, 1);
+      await audio.close();
+      expect(scheduled.length).toBeGreaterThan(40);
+      for (const s of scheduled) expect(peak(s.pcm)).toBeLessThanOrEqual(LIMIT_CEILING + 1e-6);
+      // Limited, not silenced.
+      expect(peak(scheduled[scheduled.length - 1].pcm)).toBeGreaterThan(0.85);
+    });
+
+    it('plays at full level after an underrun that followed a loud stretch', async () => {
+      const { audio, scheduled, step, skip } = await fallbackCall();
       await step(50, 1); // loud: mu-law's top, past the ceiling
       await step(50, null); // one second with nothing to play
       // The voice comes back on a new stretch of sequence numbers (as after the
       // link reopened), so the buffer starts over and nothing loud is left in it.
-      seq += 1000;
+      skip(1000);
       const from = scheduled.length;
       await step(30, 0.6); // a normal voice
       // The first 4 ms of the new voice (before the limiter could ease back on its
