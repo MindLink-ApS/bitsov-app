@@ -16,11 +16,11 @@ class ProductionPinTests(unittest.TestCase):
     def test_published_pins_are_complete_and_match_signed_release(self):
         # Literal entries authenticated from the published SHA256SUMS. Exercise
         # the production lookup, without the fixture's replacement pin table.
-        expected = """1c0cf1ac08d96460a91c1e820b17fead423cab623ded33b36823cee23db41937  bitsov-darwin-aarch64
-bcae78831d47f46233e5f5a028badc6498222740002ff30a2406dbfbbe76c2d4  bitsov-darwin-x86_64
-f82e16ab46b0d4395a5fd3b17d95b47f17d1c4597ec6ac6f3bada0829d63cdcb  bitsov-linux-aarch64
-6cb4c5961e86ed6575e616906de3664bbac6fb976ddb86b3005cb807e74f9536  bitsov-linux-x86_64
-c3770d102bd137bad045daf33eacfac04f259580586562e1f56356022bebcf68  bitsov-windows-x86_64"""
+        expected = """13caae92a92e88b85eb698fdb3e2913c71e7cf55ef20d797187f08f01c609768  bitsov-darwin-aarch64
+e96ac52dda4c2f819aa7cd08b515082da8137cf4adf6f08c66be1f5eda1aa8c7  bitsov-darwin-x86_64
+4443cc62598660ef971aa3e686e43462def8a6720b8c65d8e65971a2973d0e69  bitsov-linux-aarch64
+65e1ffc7b9565c706a68069020a64753130eaae006e8118fac36ae7e4412d563  bitsov-linux-x86_64
+e0aec218935abe787b0847b40ef73268b0408836aaa95313bab862c7f95635c8  bitsov-windows-x86_64"""
         result = subprocess.run([
             "bash", "-c",
             'source scripts/fetch-node-sidecar.sh; require_complete_checksum_pin; '

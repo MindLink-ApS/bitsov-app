@@ -1,6 +1,6 @@
 # macOS package (ad-hoc signed by default)
 
-**Signed pin:** rc24 is published, and all five binary pins come from its
+**Signed pin:** rc25 is published, and all five binary pins come from its
 verified signed `SHA256SUMS`. Fetch and pre-bundle verification enforce those pins.
 Runtime, packaging and hardware acceptance remain separate gates.
 See the [pinned release verifier](../scripts/fetch-node-sidecar.sh).
@@ -8,7 +8,7 @@ See the [pinned release verifier](../scripts/fetch-node-sidecar.sh).
 Internal native build of `BitSov.app` for Apple Silicon or Intel. By default it has a valid
 ad-hoc signature, no Developer ID identity, and no notarization. It is not published. It is for internal testers who accept a
 Gatekeeper warning. It is not a public download. The protocol pin stays
-`v0.3.0-rc24`. Windows packaging is out of scope.
+`v0.3.0-rc25`. Windows packaging is out of scope.
 
 See [the assistant-page packaging policy](#deviation-release-excludes-the-assistant-page)
 for the release bundle's frontend boundary.
@@ -60,7 +60,7 @@ Outputs are isolated under `<target-dir>/<triple>/release/bundle/`:
 | Apple Silicon | `src-tauri/bin/konsensus-aarch64-apple-darwin` | `macos/BitSov.app` | `dmg/BitSov_<version>_aarch64.dmg` |
 
 The native fetcher already maps these names to `bitsov-darwin-x86_64` and
-`bitsov-darwin-aarch64` in the signed rc24 `SHA256SUMS`. There is no renamed
+`bitsov-darwin-aarch64` in the signed rc25 `SHA256SUMS`. There is no renamed
 or combined universal sidecar. Existing-sidecar mode still authenticates
 every installed sidecar. Before signing, the checker requires the app and
 node to be thin Mach-O executables of the selected architecture and compares
@@ -166,7 +166,7 @@ What the script does:
 
 1. **Sidecar.** Deletes every `src-tauri/bin/konsensus-*`. Then it runs
    `scripts/fetch-node-sidecar.sh` with a throwaway `GNUPGHOME`. That script
-   fetches the pinned rc24 release and checks its signature and hash fail-closed.
+   fetches the pinned rc25 release and checks its signature and hash fail-closed.
    For local dev, `--use-existing-sidecar` (or
    `BITSOV_USE_EXISTING_SIDECAR=1`) keeps an existing
    `src-tauri/bin/konsensus-aarch64-apple-darwin` and skips the fetch. The
@@ -260,7 +260,7 @@ requires running the package script on macOS.
 Built on macOS 26.6.2 arm64 with Node 22.19.0 using
 `bash scripts/package-mac.sh --dmg --use-existing-sidecar` after the fetch
 script authenticated rc14’s signed checksum manifest. This is historical rc14
-evidence, not rc24 acceptance. The unchanged source
+evidence, not rc25 acceptance. The unchanged source
 node SHA256 was
 `1b8fdecb87a308aff657a476eb92c5b100496c64076e90a45e3bee0fb2301305`.
 
@@ -396,7 +396,7 @@ gates together and removes the matching checks.
 was 10.13, while the rc7 arm64 sidecar's Mach-O minimum is 11.0 (spike,
 2026-09-14). JSON has no comments, so this note is the record.
 `package-mac.sh` prints the sidecar `minos`. 11.0 is the build floor, not a
-tested support claim. Recheck the rc24 sidecar minos in CI using its published signed assets; the historical rc7 inspection is not rc24 binary evidence. No macOS version has runtime evidence yet.
+tested support claim. Recheck the rc25 sidecar minos in CI using its published signed assets; the historical rc7 inspection is not rc25 binary evidence. No macOS version has runtime evidence yet.
 
 ## CI artifact
 
@@ -498,7 +498,7 @@ the optional Developer ID/notarization hooks.
 | Gatekeeper on a clean machine | `spctl -a -vv` and a first launch on a machine that has never seen the app, with no existing node or wallet |
 | Publishing | No release, tag, website download, or release metadata until a signed and notarized build exists. `/bitsov/app` stays a waitlist. |
 | PR #13 | `factory/mac-package-spike` stays open. A human decides whether to close it. |
-| Pin | `v0.3.0-rc24`; fetch and verify signed checksums before packaging. |
+| Pin | `v0.3.0-rc25`; fetch and verify signed checksums before packaging. |
 
 Set `BITSOV_MAC_PROVISION_PROFILE` to the Developer ID provisioning profile
 authorized for the app and its private Keychain group. Packaging validates its
