@@ -260,20 +260,25 @@ mod tests {
         assert!(matches!(compare_recorded(&shim, &there), Recorded::Moved { .. }));
         // The recorded path runs through a folder that is gone: it no longer
         // resolves, though folding `..` makes it read like today's path.
-        let (temp2, exe2) = app(Some(b"shim"));
-        let current = shim_beside(&exe2).unwrap();
-        let old = temp2.path().join("old");
-        std::fs::create_dir(&old).unwrap();
-        let through_old = old.join("..").join("BitSov.app/Contents/MacOS").join(SHIM_FILE);
-        assert_eq!(compare_recorded(&through_old, &current), Recorded::Current, "resolves while the folder is there");
-        std::fs::remove_dir(&old).unwrap();
-        assert_eq!(normal(&through_old), normal(&current), "reads the same once folded");
-        assert_eq!(
-            compare_recorded(&through_old, &current),
-            Recorded::Moved { from: through_old.clone(), to: current.clone() },
-            "a recorded path that no longer resolves is never current"
-        );
-        assert!(matches!(compare_recorded(&current, &through_old), Recorded::Moved { .. }), "either way round");
+        // Unix only: Windows folds `old\..` before the lookup, so there the
+        // path still resolves and is rightly current.
+        #[cfg(unix)]
+        {
+            let (temp2, exe2) = app(Some(b"shim"));
+            let current = shim_beside(&exe2).unwrap();
+            let old = temp2.path().join("old");
+            std::fs::create_dir(&old).unwrap();
+            let through_old = old.join("..").join("BitSov.app/Contents/MacOS").join(SHIM_FILE);
+            assert_eq!(compare_recorded(&through_old, &current), Recorded::Current, "resolves while the folder is there");
+            std::fs::remove_dir(&old).unwrap();
+            assert_eq!(normal(&through_old), normal(&current), "reads the same once folded");
+            assert_eq!(
+                compare_recorded(&through_old, &current),
+                Recorded::Moved { from: through_old.clone(), to: current.clone() },
+                "a recorded path that no longer resolves is never current"
+            );
+            assert!(matches!(compare_recorded(&current, &through_old), Recorded::Moved { .. }), "either way round");
+        }
         // Neither exists: compared as written.
         assert_eq!(compare_recorded(Path::new("/gone/a/../b/bitsov-mcp"), Path::new("/gone/b/bitsov-mcp")), Recorded::Current);
         assert!(matches!(compare_recorded(Path::new("/gone/a/bitsov-mcp"), Path::new("/gone/b/bitsov-mcp")), Recorded::Moved { .. }));
