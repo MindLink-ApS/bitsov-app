@@ -449,6 +449,14 @@ mod live {
             close();
             return;
         };
+        // Switching off has begun: stop() sets the flag before it takes this
+        // lock to close everything, so a connection that reaches here after
+        // that sweep is closed and never registered, even when the accept
+        // thread passed its own check earlier and was left behind.
+        if shared.stopping.load(Ordering::SeqCst) {
+            close();
+            return;
+        }
         live.workers.retain(|worker| !worker.is_finished());
         let key = live.next;
         if live.conns.len() >= MAX_CONNECTIONS && live.to_make_room(key).is_none() {
@@ -577,6 +585,98 @@ mod live {
         assert_eq!(live.ready_as(4, "mcp-0a"), Some(1), "a third closes that client's oldest");
         assert_eq!(live.ready_as(4, "mcp-0a"), None, "reported again, nothing more");
         assert_eq!(live.ready_as(99, "mcp-0a"), None, "a connection no longer live");
+    }
+
+    /// A [`Shared`] whose connections never read.
+    #[cfg(test)]
+    fn shared_for_test() -> Arc<Shared> {
+        struct Unused;
+        impl ReadSource for Unused {
+            fn reads_for(&self, _preset: crate::mcp::store::R2Preset) -> Box<dyn crate::mcp::server::Reads + '_> {
+                unreachable!("no read in this test")
+            }
+        }
+        Arc::new(Shared::new(Arc::new(Mutex::new(Host::default())), Arc::new(Unused), Deadlines::default(), spawn_thread))
+    }
+
+    /// Wait for `thread` up to `wait`; true when it ended.
+    #[cfg(test)]
+    fn ended_within(thread: JoinHandle<()>, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        while !thread.is_finished() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        thread.join().is_ok()
+    }
+
+    /// The accept thread has passed its stop check and is held there (as a
+    /// slow scheduler might hold it) until both of stop()'s sweeps have run
+    /// and stop() has left it behind. The connection it then brings is
+    /// closed and never registered or served.
+    #[cfg(test)]
+    #[test]
+    fn a_connection_that_arrives_after_switching_off_began_is_closed_and_never_served() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+        const WAIT: Duration = Duration::from_secs(10);
+        let shared = shared_for_test();
+        let (closed, served) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let (passed_tx, passed) = mpsc::channel();
+        let (go_tx, go) = mpsc::channel::<()>();
+        let accept = {
+            let (shared, closed, served) = (shared.clone(), closed.clone(), served.clone());
+            std::thread::spawn(move || {
+                if shared.stopping.load(Ordering::SeqCst) {
+                    return;
+                }
+                passed_tx.send(()).unwrap();
+                go.recv().unwrap();
+                let close: Close = Box::new(move || {
+                    closed.fetch_add(1, Ordering::SeqCst);
+                });
+                admit(&shared, close, move |_, _| served.store(true, Ordering::SeqCst));
+            })
+        };
+        passed.recv_timeout(WAIT).expect("the accept thread passed its stop check");
+        // What stop() does, with the accept thread left behind.
+        shared.stopping.store(true, Ordering::SeqCst);
+        shared.close_all_and_join_within(Duration::ZERO);
+        shared.close_all_and_join_within(Duration::ZERO);
+        go_tx.send(()).unwrap();
+        assert!(ended_within(accept, WAIT), "admitting returns");
+        let live = shared.live.lock().unwrap();
+        assert!(live.conns.is_empty() && live.workers.is_empty(), "never registered, no thread started");
+        assert_eq!(closed.load(Ordering::SeqCst), 1, "the connection is closed");
+        assert!(!served.load(Ordering::SeqCst), "nothing is served");
+    }
+
+    /// The other order: admitted just before switching off began. The
+    /// sweep closes it, its thread ends, and its place is free.
+    #[cfg(test)]
+    #[test]
+    fn a_connection_admitted_just_before_switching_off_is_served_then_closed() {
+        use std::sync::mpsc;
+        const WAIT: Duration = Duration::from_secs(10);
+        let shared = shared_for_test();
+        let (closed_tx, closed) = mpsc::channel::<()>();
+        let (served_tx, served) = mpsc::channel::<()>();
+        let close: Close = Box::new(move || {
+            let _ = closed_tx.send(());
+        });
+        admit(&shared, close, move |_, _| {
+            served_tx.send(()).unwrap();
+            // Served until the connection is closed.
+            closed.recv_timeout(WAIT).expect("closed by the sweep");
+        });
+        served.recv_timeout(WAIT).expect("served");
+        assert_eq!(shared.live(), 1);
+        shared.stopping.store(true, Ordering::SeqCst);
+        shared.close_all_and_join_within(WAIT);
+        let live = shared.live.lock().unwrap();
+        assert!(live.conns.is_empty() && live.workers.is_empty(), "closed, its thread joined, its place free");
     }
 }
 
