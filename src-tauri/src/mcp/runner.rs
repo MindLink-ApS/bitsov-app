@@ -23,7 +23,9 @@
 //! the deadlines, and at most [`MAX_CONNECTIONS`] are live. At the cap the
 //! oldest connection still in the handshake makes room, then the oldest
 //! pairing request; a ready client never does, and when all are ready a new
-//! connection is closed at once. [`Runner::stop`] closes
+//! connection is closed at once. One client holds at most
+//! [`READY_PER_CLIENT`] ready connections: a further one closes that client's
+//! oldest. [`Runner::stop`] closes
 //! everything and removes the socket file (on Windows, releases the pipe name).
 
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -48,6 +50,9 @@ pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
 /// after it was accepted (the pairing request's own lifetime). It must still
 /// send its frames within [`FRAME_DEADLINE`] and [`IDLE_TIMEOUT`].
 pub const PAIRING_DEADLINE: Duration = Duration::from_millis(REQUEST_TTL_MS);
+/// Ready connections one client may hold at once. A further one closes that
+/// client's oldest, so the places stay open to other clients and to pairing.
+pub const READY_PER_CLIENT: usize = 2;
 
 /// The deadlines one connection lives by (see the constants).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +150,7 @@ pub fn serve_timed<S: Read + ReadTimeout>(
     now_ms: &dyn Fn() -> u64,
     deadlines: Deadlines,
     accepted: Instant,
-    phase: &dyn Fn(Phase),
+    phase: &dyn Fn(Phase, Option<&str>),
 ) -> io::Result<()> {
     let mut conn = Conn::Start;
     loop {
@@ -156,7 +161,11 @@ pub fn serve_timed<S: Read + ReadTimeout>(
         };
         let Some(frame) = read_frame_by(reader, MAX_FRAME_BYTES, deadlines, until)? else { return Ok(()) };
         let step = handle_frame(host, source, &mut conn, &frame, now_ms())?;
-        phase(Phase::of(&conn));
+        let client = match &conn {
+            Conn::Ready { client } => Some(client.as_str()),
+            _ => None,
+        };
+        phase(Phase::of(&conn), client);
         if !send(writer, &step)? {
             return Ok(());
         }
@@ -266,7 +275,7 @@ mod live {
     use std::thread::JoinHandle;
 
     use super::super::endpoint::{Host, ReadSource};
-    use super::{Deadlines, Phase, MAX_CONNECTIONS};
+    use super::{Deadlines, Phase, MAX_CONNECTIONS, READY_PER_CLIENT};
 
     pub(super) struct Shared {
         pub(super) host: Arc<Mutex<Host>>,
@@ -293,6 +302,8 @@ mod live {
         close: Close,
         /// The connection's [`Phase`], as its thread last reported it.
         phase: Arc<AtomicU8>,
+        /// The client it proved, once ready.
+        client: Option<String>,
     }
 
     const HANDSHAKE: u8 = 0;
@@ -310,6 +321,26 @@ mod live {
     }
 
     impl Live {
+        /// Connection `key` is now ready as `client`. If that client then holds
+        /// more than [`READY_PER_CLIENT`] ready connections, its oldest other
+        /// one is the one to close, so one client can never hold every place.
+        fn ready_as(&mut self, key: u64, client: &str) -> Option<u64> {
+            let conn = self.conns.get_mut(&key)?;
+            if conn.client.as_deref() == Some(client) {
+                return None;
+            }
+            conn.client = Some(client.to_owned());
+            let theirs: Vec<u64> = self.conns.iter()
+                .filter(|(_, c)| c.client.as_deref() == Some(client) && c.phase.load(Ordering::SeqCst) == READY)
+                .map(|(k, _)| *k)
+                .collect();
+            // `key` is among them: its phase was stored as ready before this call.
+            if theirs.len() <= READY_PER_CLIENT {
+                return None;
+            }
+            theirs.into_iter().filter(|k| *k != key).min()
+        }
+
         /// The connection to close to make room: the oldest one still in the
         /// handshake, else the oldest one waiting for a pairing decision. A
         /// ready client, or one sending its last reply (a pairing secret,
@@ -374,7 +405,7 @@ mod live {
     pub(super) fn admit<T: 'static>(
         shared: &Arc<Shared>,
         close: Close,
-        serve: impl FnOnce(&Shared, &dyn Fn(Phase)) -> T + Send + 'static,
+        serve: impl FnOnce(&Shared, &dyn Fn(Phase, Option<&str>)) -> T + Send + 'static,
     ) {
         let Ok(mut live) = shared.live.lock() else {
             close();
@@ -388,13 +419,23 @@ mod live {
         }
         live.next += 1;
         let phase = Arc::new(AtomicU8::new(HANDSHAKE));
-        live.conns.insert(key, LiveConn { close, phase: phase.clone() });
+        live.conns.insert(key, LiveConn { close, phase: phase.clone(), client: None });
         let place = Place { shared: shared.clone(), key };
         // The thread is spawned with the lock released: if the spawn fails,
         // the place is dropped here and its drop takes this same lock.
         drop(live);
         let spawned = (shared.spawn)(Box::new(move || {
-            let report = |now: Phase| phase.store(phase_code(now), Ordering::SeqCst);
+            let report = |now: Phase, client: Option<&str>| {
+                phase.store(phase_code(now), Ordering::SeqCst);
+                let Some(client) = client else { return };
+                let mut live = place.shared.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(oldest) = live.ready_as(place.key, client) {
+                    // Its thread ends on the closed connection; its place is free at once.
+                    if let Some(closed) = live.conns.remove(&oldest) {
+                        (closed.close)();
+                    }
+                }
+            };
             let kept = serve(&place.shared, &report);
             drop(place);
             drop(kept);
@@ -459,7 +500,7 @@ mod live {
         let close: Close = Box::new(move || {
             let _ = served.shutdown(Shutdown::Both);
         });
-        shared.live.lock().unwrap().conns.insert(7, LiveConn { close, phase: Arc::new(AtomicU8::new(HANDSHAKE)) });
+        shared.live.lock().unwrap().conns.insert(7, LiveConn { close, phase: Arc::new(AtomicU8::new(HANDSHAKE)), client: None });
         let place = Place { shared: shared.clone(), key: 7 };
         let ended = std::thread::spawn(move || {
             let _place = place;
@@ -475,7 +516,7 @@ mod live {
     fn room_is_made_by_the_oldest_handshake_then_pairing_never_ready_or_closing() {
         let mut live = Live::default();
         for (key, code) in [(1, READY), (2, CLOSING), (3, PAIRING), (4, HANDSHAKE), (5, PAIRING), (6, HANDSHAKE)] {
-            live.conns.insert(key, LiveConn { close: Box::new(|| {}), phase: Arc::new(AtomicU8::new(code)) });
+            live.conns.insert(key, LiveConn { close: Box::new(|| {}), phase: Arc::new(AtomicU8::new(code)), client: None });
         }
         assert_eq!(live.to_make_room(99), Some(4), "the oldest handshake first");
         assert_eq!(live.to_make_room(4), Some(6), "never the one excepted");
@@ -483,6 +524,21 @@ mod live {
         assert_eq!(live.to_make_room(99), Some(3), "then the oldest pairing request");
         live.conns.retain(|_, conn| conn.phase.load(Ordering::SeqCst) != PAIRING);
         assert_eq!(live.to_make_room(99), None, "a ready or closing connection never makes room");
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn one_client_holds_at_most_two_ready_connections() {
+        let mut live = Live::default();
+        for key in 1..=4 {
+            live.conns.insert(key, LiveConn { close: Box::new(|| {}), phase: Arc::new(AtomicU8::new(READY)), client: None });
+        }
+        assert_eq!(live.ready_as(1, "mcp-0a"), None);
+        assert_eq!(live.ready_as(2, "mcp-0a"), None, "two of one client are fine");
+        assert_eq!(live.ready_as(3, "mcp-0b"), None, "another client has its own two");
+        assert_eq!(live.ready_as(4, "mcp-0a"), Some(1), "a third closes that client's oldest");
+        assert_eq!(live.ready_as(4, "mcp-0a"), None, "reported again, nothing more");
+        assert_eq!(live.ready_as(99, "mcp-0a"), None, "a connection no longer live");
     }
 }
 
@@ -711,7 +767,7 @@ mod macos {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn run_connection(shared: &Shared, stream: UnixStream, accepted: Instant, report: &dyn Fn(Phase)) {
+    fn run_connection(shared: &Shared, stream: UnixStream, accepted: Instant, report: &dyn Fn(Phase, Option<&str>)) {
         let Ok(read_half) = stream.try_clone() else { return };
         let mut reader = BufReader::new(read_half);
         let mut writer = stream;
@@ -1106,12 +1162,33 @@ mod tests {
         }
 
         #[test]
+        fn one_client_holds_at_most_two_ready_connections_and_another_still_gets_in() {
+            let dir = dir("per");
+            let mut runner = start(&dir, Arc::new(Instant), IDLE_TIMEOUT);
+            let key = pair(&runner, &dir);
+            let other = pair(&runner, &dir);
+            let mut first = session(&dir, &key);
+            let mut second = session(&dir, &key);
+            let mut third = session(&dir, &key);
+            assert!(closed_by_app(&mut first.1), "the client's oldest connection is closed");
+            assert!(lists_tools(&mut second.0, &mut second.1));
+            assert!(lists_tools(&mut third.0, &mut third.1));
+            wait_until("two live connections", || runner.live() == 2);
+            let mut theirs = session(&dir, &other);
+            assert!(lists_tools(&mut theirs.0, &mut theirs.1), "another client is served");
+            runner.stop();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
         fn at_the_cap_stalled_handshakes_make_room_first_and_a_ready_client_never_does() {
             let dir = dir("cap");
             let mut runner = start(&dir, Arc::new(Instant), IDLE_TIMEOUT);
-            let key = pair(&runner, &dir);
+            // Four clients with two ready connections each fill the places.
+            let keys: Vec<_> = (0..MAX_CONNECTIONS / READY_PER_CLIENT).map(|_| pair(&runner, &dir)).collect();
+            let key = &keys[0];
             let (mut waiting_r, mut waiting_w) = ask_pairing(&runner, &dir);
-            let (mut ready_r, mut ready_w) = session(&dir, &key);
+            let (mut ready_r, mut ready_w) = session(&dir, key);
             let mut stalled: Vec<_> = (0..MAX_CONNECTIONS - 2).map(|_| connect(&dir)).collect();
             wait_until("eight live connections", || runner.live() == MAX_CONNECTIONS);
 
@@ -1127,9 +1204,9 @@ mod tests {
             // Only ready clients and the pairing request left: the pairing request makes room.
             drop(stalled);
             wait_until("two live connections", || runner.live() == 2);
-            let mut sessions: Vec<_> = (0..MAX_CONNECTIONS - 2).map(|_| session(&dir, &key)).collect();
+            let mut sessions: Vec<_> = (0..MAX_CONNECTIONS - 2).map(|i| session(&dir, &keys[(1 + i) / READY_PER_CLIENT])).collect();
             assert_eq!(runner.live(), MAX_CONNECTIONS);
-            let mut last = session(&dir, &key);
+            let mut last = session(&dir, &keys[(MAX_CONNECTIONS - 1) / READY_PER_CLIENT]);
             assert_eq!(read_frame(&mut waiting_r, MAX_FRAME_BYTES).unwrap(), None, "the pairing request made room");
             assert!(lists_tools(&mut last.0, &mut last.1));
 
@@ -1278,7 +1355,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(served.try_clone().unwrap());
                     let mut writer = Noting { inner: served, log: log.clone() };
-                    let report = move |phase: Phase| log.lock().unwrap().push(format!("{phase:?}"));
+                    let report = move |phase: Phase, _client: Option<&str>| log.lock().unwrap().push(format!("{phase:?}"));
                     serve_timed(&host, &Instant, &mut reader, &mut writer, &now_ms, Deadlines::default(), Clock::now(), &report)
                 })
             };
@@ -1618,10 +1695,12 @@ mod tests {
         fn at_the_cap_stalled_handshakes_make_room_first_and_a_ready_client_never_does() {
             let name = pipe("cap");
             let mut runner = start(&name, Deadlines::default());
-            let key = pair(&runner, &name);
+            // Four clients with two ready connections each fill the places.
+            let keys: Vec<_> = (0..MAX_CONNECTIONS / READY_PER_CLIENT).map(|_| pair(&runner, &name)).collect();
+            let key = &keys[0];
             wait_until("the pairing connection to end", || runner.live() == 0);
             let mut waiting = ask_pairing(&runner, &name);
-            let mut ready = session(&name, &key);
+            let mut ready = session(&name, key);
             let mut stalled: Vec<Client> = (0..MAX_CONNECTIONS - 2).map(|_| connect(&name)).collect();
             wait_until("eight live connections", || runner.live() == MAX_CONNECTIONS);
 
@@ -1637,9 +1716,9 @@ mod tests {
             // Only ready clients and the pairing request left: the pairing request makes room.
             drop(stalled);
             wait_until("two live connections", || runner.live() == 2);
-            let mut sessions: Vec<Client> = (0..MAX_CONNECTIONS - 2).map(|_| session(&name, &key)).collect();
+            let mut sessions: Vec<Client> = (0..MAX_CONNECTIONS - 2).map(|i| session(&name, &keys[(1 + i) / READY_PER_CLIENT])).collect();
             assert_eq!(runner.live(), MAX_CONNECTIONS);
-            let mut last = session(&name, &key);
+            let mut last = session(&name, &keys[(MAX_CONNECTIONS - 1) / READY_PER_CLIENT]);
             assert_eq!(read_frame(&mut waiting.0, MAX_FRAME_BYTES).unwrap(), None, "the pairing request made room");
             assert!(lists_tools(&mut last));
 
