@@ -600,3 +600,43 @@ async fn an_unreachable_node_is_not_a_refusal() {
     assert!(!state.pairing_snapshot().refused);
     assert!(serde_json::to_value(state.pairing_snapshot()).unwrap().get("refused").is_none());
 }
+
+/// A phone that has not paired yet never dials its default node API. On a phone
+/// simulator that loopback address is the host computer's own, where a desktop
+/// app's proxy may be listening, so an unpaired phone must leave it alone.
+#[tokio::test]
+async fn unpaired_phone_never_dials_its_default_loopback_api() {
+    let mut state = crate::profile::as_phone_build(|| {
+        NodeState::for_profile(crate::profile::AppProfile::for_identifier("tech.mindlink.bitsov"))
+    });
+    // The phone keeps the shared loopback default and is not remote-only, so
+    // only the startup paths below keep it from dialing that address.
+    assert_eq!(state.api_base, API_BASE);
+    assert!(state.signet_only && !state.remote_only);
+    // Stand in for the default address with a listener that counts every dial.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    state.api_base = format!("http://127.0.0.1:{}/api/v1", listener.local_addr().unwrap().port());
+    let dir = tempfile::tempdir().unwrap();
+
+    // What a first launch runs before any pairing link exists: the phone
+    // bootstrap, the status poll, the foreground resume and the owner's
+    // Try again.
+    connect_remote_at(&state, dir.path(), true).await.unwrap();
+    home_unlock::refresh(&state).await;
+    let _ = state.status_snapshot();
+    resume_remote_at(&state, dir.path()).await.unwrap();
+    let _ = pairing_retry_at(&state, dir.path()).await;
+    // Screens that read the node before pairing are refused without a request.
+    for (method, path) in [(reqwest::Method::GET, "/status"), (reqwest::Method::POST, "/messages/compose")] {
+        assert!(call_api(&state, method, path, None).await.is_err());
+    }
+    // The live feed opens nothing until the node is ready.
+    assert!(!*state.ready.lock().unwrap());
+
+    assert!(!state.remote_mode.load(Ordering::SeqCst));
+    assert!(state.remote_proxy.lock().unwrap().is_none());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), listener.accept()).await.is_err(),
+        "an unpaired phone dialed its default node API"
+    );
+}
