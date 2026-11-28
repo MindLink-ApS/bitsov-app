@@ -23,8 +23,13 @@
 //!   summary row a minute per client.
 //! - the file is cut by row count, not by bytes, so the history kept does not
 //!   depend on how large one sealed line is (a DPAPI line is several times a
-//!   test line): above [`MAX_ROWS`] rows it is cut back to the newest
-//!   [`KEEP_ROWS`]. [`MAX_FILE_BYTES`] is only a hard ceiling for a file
+//!   test line): above [`MAX_ROWS`] rows it is cut back to [`KEEP_ROWS`].
+//!   A cut drops the oldest `NotAuthorised` rows first, and only then the
+//!   oldest of the rest, so rows of clients that proved their key and the
+//!   owner's own rows are never cut to make room for rows nobody proved.
+//!   A `NotAuthorised` line starts with [`UNPROVEN_PREFIX`] outside the seal,
+//!   so a cut sorts lines without opening them; the sealed outcome must agree
+//!   with the prefix, or the line is skipped on read. [`MAX_FILE_BYTES`] is only a hard ceiling for a file
 //!   damaged or grown outside the log; it is sized at [`MAX_ROWS`] lines of the
 //!   longest length written ([`MAX_LINE_BYTES`]), so rows always cut first.
 //!
@@ -57,7 +62,10 @@ pub const FILE_NAME: &str = "mcp-audit.log";
 /// Rows the UI shows.
 pub const SHOW_ROWS: usize = 200;
 /// `NotAuthorised` rows written in any 60 s, all clients together.
-pub const NOT_AUTHORISED_ROWS_PER_MINUTE: usize = 30;
+pub const NOT_AUTHORISED_ROWS_PER_MINUTE: usize = 5;
+/// The start of every `NotAuthorised` line, before the base64. `:` is not in
+/// the base64 alphabet, so no other line can start this way.
+pub const UNPROVEN_PREFIX: &[u8] = b"u:";
 /// `Refused` and `RateLimited` rows written per client in any 60 s.
 pub const REFUSED_ROWS_PER_CLIENT_PER_MINUTE: usize = 30;
 /// Clients with their own allowance; later ones share one.
@@ -66,7 +74,8 @@ pub const MAX_TRACKED_CLIENTS: usize = 32;
 pub const HANDSHAKE_TOOL: &str = "handshake";
 /// The tool name of a row that counts rows not written.
 pub const SUMMARY_TOOL: &str = "rows_not_logged";
-/// Longest line written or read (base64 of the sealed record, without `\n`).
+/// Longest line written or read (base64 of the sealed record and any
+/// [`UNPROVEN_PREFIX`], without `\n`).
 pub const MAX_LINE_BYTES: usize = 8 * 1024;
 /// Rows kept by a cut. More than [`SHOW_ROWS`], so the UI always has a full page.
 #[cfg(not(windows))]
@@ -322,19 +331,22 @@ impl<'s, I: AppendIo> AuditLog<'s, I> {
         if line.is_empty() || line.len() > MAX_LINE_BYTES {
             return None;
         }
+        let (unproven, line) = match line.strip_prefix(UNPROVEN_PREFIX) {
+            Some(rest) => (true, rest),
+            None => (false, line),
+        };
         let sealed = STANDARD.decode(line).ok()?;
         let plain = self.sealer.open(AUDIT_PURPOSE, &sealed).ok()?;
         let record: Record = serde_json::from_slice(&plain).ok()?;
         if record.v != VERSION {
             return None;
         }
-        Some(AuditRow {
-            at_ms: record.at_ms,
-            client: record.client,
-            tool: record.tool,
-            arguments: record.arguments,
-            outcome: outcome_parse(&record.outcome)?,
-        })
+        let outcome = outcome_parse(&record.outcome)?;
+        // The prefix decides what a cut drops first, so it must tell the truth.
+        if unproven != (outcome == Outcome::NotAuthorised) {
+            return None;
+        }
+        Some(AuditRow { at_ms: record.at_ms, client: record.client, tool: record.tool, arguments: record.arguments, outcome })
     }
 
     fn encode(&self, row: &AuditRow) -> Option<Vec<u8>> {
@@ -348,7 +360,8 @@ impl<'s, I: AppendIo> AuditLog<'s, I> {
         };
         let plain = zeroize::Zeroizing::new(serde_json::to_vec(&record).ok()?);
         let sealed = self.sealer.seal(AUDIT_PURPOSE, &plain).ok()?;
-        let line = STANDARD.encode(sealed).into_bytes();
+        let mut line = if row.outcome == Outcome::NotAuthorised { UNPROVEN_PREFIX.to_vec() } else { Vec::new() };
+        line.extend_from_slice(STANDARD.encode(sealed).as_bytes());
         (line.len() <= MAX_LINE_BYTES).then_some(line)
     }
 
@@ -380,23 +393,35 @@ impl<'s, I: AppendIo> AuditLog<'s, I> {
         Ok(tail.map_or(0, |t| whole_lines(&t).iter().filter(|b| **b == b'\n').count()))
     }
 
-    /// Keep the newest [`KEEP_ROWS`] whole lines, and at most
-    /// [`TRIM_TO_BYTES`] of them.
+    /// Keep at most [`KEEP_ROWS`] whole lines, so at most [`TRIM_TO_BYTES`].
+    /// The oldest `NotAuthorised` lines go first; only when none is left does
+    /// the cut reach the oldest of the others. Empty lines and lines longer
+    /// than any the log writes never decode, so they are dropped too.
     fn trim(&mut self) -> io::Result<()> {
-        let Some(tail) = self.io.read_tail(TRIM_TO_BYTES + 1)? else {
+        let Some(tail) = self.io.read_tail(READ_LIMIT)? else {
             self.rows = Some(0);
             return Ok(());
         };
-        let lines = whole_lines(&tail);
-        let total = lines.iter().filter(|b| **b == b'\n').count();
-        let skip = total.saturating_sub(KEEP_ROWS);
-        let start = if skip == 0 {
-            0
-        } else {
-            lines.iter().enumerate().filter(|(_, b)| **b == b'\n').nth(skip - 1).map_or(lines.len(), |(i, _)| i + 1)
-        };
-        self.io.replace_all(&lines[start..])?;
-        self.rows = Some(total - skip);
+        let lines: Vec<&[u8]> = whole_lines(&tail)
+            .split_inclusive(|b| *b == b'\n')
+            .filter(|line| line.ends_with(b"\n") && line.len() > 1 && line.len() <= MAX_LINE_BYTES + 1)
+            .collect();
+        let mut excess = lines.len().saturating_sub(KEEP_ROWS);
+        let mut keep = vec![true; lines.len()];
+        for unproven_first in [true, false] {
+            for (line, kept) in lines.iter().zip(keep.iter_mut()) {
+                if excess == 0 {
+                    break;
+                }
+                if *kept && (!unproven_first || line.starts_with(UNPROVEN_PREFIX)) {
+                    *kept = false;
+                    excess -= 1;
+                }
+            }
+        }
+        let kept: Vec<u8> = lines.iter().zip(&keep).filter(|(_, kept)| **kept).flat_map(|(line, _)| line.iter().copied()).collect();
+        self.io.replace_all(&kept)?;
+        self.rows = Some(lines.len().min(KEEP_ROWS));
         Ok(())
     }
 }
@@ -797,10 +822,10 @@ mod tests {
             }
         }
         assert_eq!(lines(&log.io).len(), NOT_AUTHORISED_ROWS_PER_MINUTE + 1);
-        assert_eq!(log.held_rows(), 70);
+        assert_eq!(log.held_rows(), 100 - NOT_AUTHORISED_ROWS_PER_MINUTE);
         // Still inside the minute: more are held, no summary yet.
         log.append(handshake(69_000));
-        assert_eq!(log.held_rows(), 71);
+        assert_eq!(log.held_rows(), 101 - NOT_AUTHORISED_ROWS_PER_MINUTE);
         assert_eq!(lines(&log.io).len(), NOT_AUTHORISED_ROWS_PER_MINUTE + 1);
         // Once the minute since the first held row has passed: one summary
         // row, then the new handshake, which the freed window admits.
@@ -809,7 +834,7 @@ mod tests {
         assert_eq!(rows.len(), NOT_AUTHORISED_ROWS_PER_MINUTE + 3);
         let summary = &rows[rows.len() - 2];
         assert_eq!(summary.tool, SUMMARY_TOOL);
-        assert_eq!(summary.arguments, "71 not-authorised attempts not logged");
+        assert_eq!(summary.arguments, format!("{} not-authorised attempts not logged", 101 - NOT_AUTHORISED_ROWS_PER_MINUTE));
         assert_eq!(summary.at_ms, 70_100);
         assert_eq!(rows.last().unwrap(), &handshake(70_100));
         assert_eq!(log.held_rows(), 0);
@@ -1070,6 +1095,78 @@ mod tests {
         assert!(log.io.bytes.len() <= TRIM_TO_BYTES);
         assert_eq!(log.last(1).unwrap().rows[0].at_ms, 7);
         assert_eq!(log.write_failures(), 0);
+    }
+
+    #[test]
+    fn only_not_authorised_lines_carry_the_unproven_prefix() {
+        let sealer = MemorySealer;
+        let mut log = AuditLog::new(&sealer, MemoryFile::default());
+        let outcomes = [Outcome::Read, Outcome::ReadFailed, Outcome::Refused, Outcome::RateLimited, Outcome::NotAuthorised, Outcome::Removed];
+        for (i, outcome) in outcomes.iter().enumerate() {
+            log.append(row(i as u64, "t", *outcome));
+        }
+        let prefixed: Vec<bool> = lines(&log.io).iter().map(|line| line.starts_with(UNPROVEN_PREFIX)).collect();
+        assert_eq!(prefixed, [false, false, false, false, true, false]);
+        assert_eq!(log.last(SHOW_ROWS).unwrap().rows.iter().map(|r| r.outcome).collect::<Vec<_>>(), outcomes);
+    }
+
+    #[test]
+    fn a_prefix_that_disagrees_with_the_sealed_outcome_is_skipped() {
+        let sealer = MemorySealer;
+        let mut log = AuditLog::new(&sealer, MemoryFile::default());
+        let read = sealer.seal(AUDIT_PURPOSE, br#"{"v":1,"at_ms":1,"client":"x","tool":"t","arguments":"","outcome":"read"}"#).unwrap();
+        let refused = sealer.seal(AUDIT_PURPOSE, br#"{"v":1,"at_ms":2,"client":"x","tool":"t","arguments":"","outcome":"not_authorised"}"#).unwrap();
+        // A proven row passed off as unproven, and an unproven row passed off as proven.
+        log.io.append_line(&[UNPROVEN_PREFIX, STANDARD.encode(&read).as_bytes()].concat()).unwrap();
+        log.io.append_line(STANDARD.encode(&refused).as_bytes()).unwrap();
+        // The same records with the right marking do open.
+        log.io.append_line(STANDARD.encode(&read).as_bytes()).unwrap();
+        log.io.append_line(&[UNPROVEN_PREFIX, STANDARD.encode(&refused).as_bytes()].concat()).unwrap();
+        let tail = log.last(SHOW_ROWS).unwrap();
+        assert_eq!(tail.skipped, 2);
+        assert_eq!(tail.rows.iter().map(|r| r.at_ms).collect::<Vec<_>>(), vec![1, 2]);
+    }
+
+    #[test]
+    fn a_long_flood_of_unproven_rows_never_cuts_proven_or_owner_rows() {
+        let sealer = MemorySealer;
+        let mut log = AuditLog::new(&sealer, MemoryFile::default());
+        log.append(AuditRow { at_ms: 0, client: "c1".into(), tool: "client_removed".into(), arguments: "Desk".into(), outcome: Outcome::Removed });
+        log.append(row(1, "read_node", Outcome::Read));
+        // A refused handshake every 500 ms, long enough for several cuts.
+        let minutes = 3 * MAX_ROWS as u64 / (NOT_AUTHORISED_ROWS_PER_MINUTE as u64 + 1) + 1;
+        for t in (2..minutes * 60_000).step_by(500) {
+            log.append(handshake(t));
+        }
+        log.flush(minutes * 60_000);
+        assert!(lines(&log.io).len() <= MAX_ROWS, "the file was cut");
+        let rows = log.last(usize::MAX).unwrap().rows;
+        assert_eq!(rows[0].outcome, Outcome::Removed, "the owner's row is still the oldest");
+        assert_eq!(rows[1].outcome, Outcome::Read, "the proven read is still there");
+        assert!(rows[2..].iter().all(|r| r.outcome == Outcome::NotAuthorised));
+        assert!(rows.len() > KEEP_ROWS / 2, "newest unproven rows are kept too");
+        assert_eq!(rows.last().unwrap().tool, SUMMARY_TOOL, "the last minute is summarised");
+    }
+
+    #[test]
+    fn a_cut_drops_newer_unproven_rows_before_older_proven_ones() {
+        let sealer = MemorySealer;
+        let mut log = AuditLog::new(&sealer, MemoryFile::default());
+        let unproven = NOT_AUTHORISED_ROWS_PER_MINUTE as u64;
+        let reads = MAX_ROWS as u64 + 1 - unproven;
+        for t in 0..reads {
+            log.append(row(t, "read_node", Outcome::Read));
+        }
+        // The newest rows are unproven; the last of them makes MAX_ROWS + 1 rows and cuts.
+        for t in reads..reads + unproven {
+            log.append(handshake(t));
+        }
+        assert_eq!(log.rows, Some(KEEP_ROWS));
+        let rows = log.last(usize::MAX).unwrap().rows;
+        assert_eq!(rows.len(), KEEP_ROWS);
+        assert!(rows.iter().all(|r| r.outcome == Outcome::Read), "every unproven row went first");
+        assert_eq!(rows.last().unwrap().at_ms, reads - 1);
+        assert!(rows.windows(2).all(|w| w[1].at_ms == w[0].at_ms + 1), "the proven rows kept are the newest, whole");
     }
 
     #[test]
