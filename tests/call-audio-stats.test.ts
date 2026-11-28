@@ -80,8 +80,10 @@ describe('LevelMeter', () => {
     // quanta, so a quantum the microphone left empty sits at offset 0 or 64
     // in a frame, or straddles two frames. Each is one hole.
     const quanta = 1125; // 150 frames, 3 s
-    // Quanta 8..14 of every 15 start 64 samples into a 128-block of their frame.
-    const holes = new Set(Array.from({ length: 8 }, (_, m) => 15 * m + 8 + (m % 7)));
+    // Quanta 8..14 of every 15 start 64 samples into a 128-block of their
+    // frame; quantum 7 of every 15 starts 64 samples before a frame ends, so
+    // it straddles two frames. One hole of each kind.
+    const holes = new Set(Array.from({ length: 8 }, (_, m) => 15 * m + 7 + m));
     const stream = new Float32Array(quanta * QUANTUM);
     for (let q = 0; q < quanta; q++) {
       if (holes.has(q)) continue;
@@ -90,6 +92,23 @@ describe('LevelMeter', () => {
     const m = new LevelMeter();
     for (let at = 0; at + 960 <= stream.length; at += 960) m.push(stream.subarray(at, at + 960), true);
     expect(m.take().zeroQuanta).toBe(holes.size);
+  });
+
+  it('counts a hole split across two rows once, in the row where it completes', () => {
+    // The meter: 64 zeros end one row, 64 more start the next.
+    const tail = new Float32Array(960).fill(0.3); tail.fill(0, 896);
+    const head = new Float32Array(960).fill(0.3); head.fill(0, 0, 64);
+    const m = new LevelMeter();
+    m.push(tail, true);
+    expect(m.take().zeroQuanta).toBe(0);
+    m.push(head, true);
+    expect(m.take().zeroQuanta).toBe(1);
+    // The same through the recorder's row close.
+    const r = new AudioStatsRecorder(0);
+    r.captured(tail);
+    expect(r.close(5000, extras()).capture.zeroQuanta).toBe(0);
+    r.captured(head);
+    expect(r.close(10_000, extras()).capture.zeroQuanta).toBe(1);
   });
 
   it('does not count quanta for playout levels', () => {
