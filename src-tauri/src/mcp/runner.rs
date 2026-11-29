@@ -295,6 +295,10 @@ mod live {
         pub(super) stopping: AtomicBool,
         live: Mutex<Live>,
         spawn: Spawn,
+        /// Tests: called by a connection that is about to take the live lock to
+        /// become ready, after its phase is stored.
+        #[cfg(test)]
+        before_ready_lock: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     }
 
     /// Ends one live connection from another thread; the client sees the end.
@@ -382,7 +386,16 @@ mod live {
 
     impl Shared {
         pub(super) fn new(host: Arc<Mutex<Host>>, source: Arc<dyn ReadSource + Send + Sync>, deadlines: Deadlines, spawn: Spawn) -> Self {
-            Self { host, source, deadlines, stopping: AtomicBool::new(false), live: Mutex::default(), spawn }
+            Self {
+                host,
+                source,
+                deadlines,
+                stopping: AtomicBool::new(false),
+                live: Mutex::default(),
+                spawn,
+                #[cfg(test)]
+                before_ready_lock: std::sync::OnceLock::new(),
+            }
         }
 
         /// How many connections are live now.
@@ -498,6 +511,10 @@ mod live {
                 // Until then it shows as proved, so it is not closed to make room.
                 if phase.load(Ordering::SeqCst) != READY {
                     phase.store(PROVED, Ordering::SeqCst);
+                }
+                #[cfg(test)]
+                if let Some(hook) = place.shared.before_ready_lock.get() {
+                    hook();
                 }
                 let mut live = place.shared.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 phase.store(phase_code(now), Ordering::SeqCst);
@@ -653,14 +670,17 @@ mod live {
         use std::sync::mpsc;
         const WAIT: Duration = Duration::from_secs(10);
         let shared = shared_for_test();
-        let (reached_tx, reached) = mpsc::channel::<()>();
+        let (at_lock_tx, at_lock) = mpsc::channel::<()>();
+        let (reported_tx, reported) = mpsc::channel::<()>();
         let (go_tx, go) = mpsc::channel::<()>();
         let (done_tx, done) = mpsc::channel::<()>();
+        // Signalled by the connection once its phase is stored and it is about to take the live lock.
+        assert!(shared.before_ready_lock.set(Box::new(move || at_lock_tx.send(()).unwrap())).is_ok());
         // A3, on a real connection thread: once told, it reports ready as `mcp-0a`.
         admit(&shared, Box::new(|| {}), move |_, report: &dyn Fn(Phase, Option<&str>)| {
             go.recv().unwrap();
-            reached_tx.send(()).unwrap();
             report(Phase::Ready, Some("mcp-0a"));
+            reported_tx.send(()).unwrap();
             let _ = done.recv_timeout(WAIT);
         });
         let a3 = 0;
@@ -673,21 +693,14 @@ mod live {
         live.conns.insert(b2, LiveConn { close: Box::new(|| {}), phase: Arc::new(AtomicU8::new(HANDSHAKE)), client: None });
         // A3 reports while this thread holds the lock: it is held up at the lock.
         go_tx.send(()).unwrap();
-        reached.recv_timeout(WAIT).unwrap();
-        let started = Instant::now();
-        while live.conns[&a3].phase.load(Ordering::SeqCst) != READY && started.elapsed() < Duration::from_millis(300) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        at_lock.recv_timeout(WAIT).expect("A3 is at the lock");
         // B2 decides under the lock, as its own report does.
         live.conns[&b2].phase.store(READY, Ordering::SeqCst);
         assert_eq!(live.ready_as(b2, "mcp-0b"), None, "B2 fits: A3 has not been counted before its own decision");
         drop(live);
         // A3 then takes the lock and replaces its client's oldest.
-        let started = Instant::now();
-        while shared.live.lock().unwrap().conns.contains_key(&100) {
-            assert!(started.elapsed() < WAIT, "A3 replaced its client's oldest");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        reported.recv_timeout(WAIT).expect("A3 decided");
+        assert!(!shared.live.lock().unwrap().conns.contains_key(&100), "A3 replaced its client's oldest");
         let live = shared.live.lock().unwrap();
         assert!(live.conns.contains_key(&b2) && live.conns.contains_key(&a3));
         assert_eq!(live.conns.values().filter(|c| c.phase.load(Ordering::SeqCst) == READY).count(), MAX_READY);
@@ -707,9 +720,12 @@ mod live {
         use std::sync::mpsc;
         const WAIT: Duration = Duration::from_secs(10);
         let shared = shared_for_test();
-        let (reached_tx, reached) = mpsc::channel::<()>();
+        let (at_lock_tx, at_lock) = mpsc::channel::<()>();
+        let (reported_tx, reported) = mpsc::channel::<()>();
         let (go_tx, go) = mpsc::channel::<()>();
         let (done_tx, done) = mpsc::channel::<()>();
+        // Signalled by the connection once its phase is stored and it is about to take the live lock.
+        assert!(shared.before_ready_lock.set(Box::new(move || at_lock_tx.send(()).unwrap())).is_ok());
         let finishing_closed = Arc::new(AtomicBool::new(false));
         let close: Close = {
             let finishing_closed = finishing_closed.clone();
@@ -718,8 +734,8 @@ mod live {
         // The finishing connection, on a real connection thread: once told, it reports ready as `mcp-0a`.
         admit(&shared, close, move |_, report: &dyn Fn(Phase, Option<&str>)| {
             go.recv().unwrap();
-            reached_tx.send(()).unwrap();
             report(Phase::Ready, Some("mcp-0a"));
+            reported_tx.send(()).unwrap();
             let _ = done.recv_timeout(WAIT);
         });
         let finishing = 0;
@@ -731,20 +747,13 @@ mod live {
         assert_eq!(live.conns.len(), MAX_CONNECTIONS);
         // It reports while this thread holds the lock, so it waits at the lock.
         go_tx.send(()).unwrap();
-        reached.recv_timeout(WAIT).unwrap();
-        let started = Instant::now();
-        while live.conns[&finishing].phase.load(Ordering::SeqCst) == HANDSHAKE && started.elapsed() < Duration::from_millis(300) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        at_lock.recv_timeout(WAIT).expect("it is at the lock");
         // A newcomer at the cap: what admit decides under the lock. Nothing may make room.
         assert_eq!(live.to_make_room(live.next), None, "a session past its key proof is not a handshake to close");
         drop(live);
         // It then becomes ready, replaces its client's oldest, and stays.
-        let started = Instant::now();
-        while shared.live.lock().unwrap().conns.contains_key(&100) {
-            assert!(started.elapsed() < WAIT, "it replaced its client's oldest");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        reported.recv_timeout(WAIT).expect("it decided");
+        assert!(!shared.live.lock().unwrap().conns.contains_key(&100), "it replaced its client's oldest");
         let live = shared.live.lock().unwrap();
         assert!(live.conns.contains_key(&finishing) && !finishing_closed.load(Ordering::SeqCst));
         assert_eq!(live.conns.values().filter(|c| c.phase.load(Ordering::SeqCst) == READY).count(), MAX_READY);
