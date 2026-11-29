@@ -113,6 +113,18 @@ app=$(make_app noreasons bitsov-build-profile=release "")
 plutil -replace NSPrivacyAccessedAPITypes.0.NSPrivacyAccessedAPITypeReasons -json '[]' "$app/PrivacyInfo.xcprivacy"
 expect_refused "$app" "needs a non-empty array of reason strings" "an API entry with no reasons is refused"
 
+app=$(make_app unknowncode bitsov-build-profile=release "")
+plutil -replace NSPrivacyAccessedAPITypes.0.NSPrivacyAccessedAPITypeReasons -json '["ZZZZ.9"]' "$app/PrivacyInfo.xcprivacy"
+expect_refused "$app" "unknown reason code ZZZZ.9" "an unknown reason code is refused"
+
+app=$(make_app wrongcategory bitsov-build-profile=release "")
+plutil -replace NSPrivacyAccessedAPITypes.0.NSPrivacyAccessedAPITypeReasons -json '["35F9.1"]' "$app/PrivacyInfo.xcprivacy"
+expect_refused "$app" "reason 35F9.1 belongs to NSPrivacyAccessedAPICategorySystemBootTime" "a reason code from another category is refused"
+
+app=$(make_app unknowncategory bitsov-build-profile=release "")
+plutil -replace NSPrivacyAccessedAPITypes.0.NSPrivacyAccessedAPIType -string NSPrivacyAccessedAPICategoryMadeUp "$app/PrivacyInfo.xcprivacy"
+expect_refused "$app" "unknown required-reason API category NSPrivacyAccessedAPICategoryMadeUp" "an unknown API category is refused"
+
 # A symbol scan that cannot run is refused, never read as "imports nothing".
 mkdir -p "$work/broken-tools"
 for tool in nm otool; do
