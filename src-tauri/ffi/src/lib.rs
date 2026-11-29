@@ -66,6 +66,14 @@ pub mod call_audio;
 #[cfg(target_os = "ios")]
 pub mod file_protection;
 
+/// The app-switcher cover over the app's windows while it is not active.
+#[cfg(target_os = "ios")]
+pub mod privacy_cover;
+
+/// Web links handed to the system browser.
+#[cfg(target_os = "ios")]
+pub mod external_link;
+
 /// Latency-critical activity while a call is live. The Swift bridge is built
 /// only on a macOS desktop build.
 #[cfg(all(target_os = "macos", not(feature = "mobile")))]

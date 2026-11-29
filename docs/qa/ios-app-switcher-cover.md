@@ -1,0 +1,54 @@
+# iPhone app-switcher cover and main-window navigation
+
+## App-switcher cover
+
+### Implementation
+
+`native/privacy_cover.swift` is built into the `bitsov-ffi` static Swift bridge
+on iOS. The app installs it once, before the event loop starts
+(`bitsov_ffi::privacy_cover::install`). The bridge registers two observers on
+the main queue:
+
+- `UIApplication.willResignActiveNotification`: a plain view in the system
+  background colour is added over every window of every connected scene. The
+  system takes its app-switcher snapshot after this notification, so the
+  snapshot shows the plain cover instead of the screen.
+- `UIApplication.didBecomeActiveNotification`: the covers are removed.
+
+The cover is a native view on top of the web view, so it does not depend on the
+web view repainting before the snapshot. It takes no input and keeps no state
+beyond the views themselves. Screen recording and mirroring while the app is
+active are not covered.
+
+### Manual check (device or simulator)
+
+1. Open BitSov and go to a screen with private content: the balance, a
+   contact's messages, or a live call card.
+2. Swipe up and hold to open the app switcher. BitSov's card shows a plain
+   cover, with no balance, names or messages.
+3. Tap BitSov's card. The cover is gone at once and the same screen is back,
+   still scrolled where it was.
+4. Repeat with Control Center pulled down over BitSov (the app resigns active
+   without going to the background). The cover shows while Control Center is
+   open and goes when it is closed.
+5. Lock the phone with BitSov in front, then unlock. The cover goes as soon
+   as BitSov is active again.
+6. During a live call, open the app switcher and return. The call stays live
+   and its audio does not stop; only the picture is covered.
+
+## Main-window navigation
+
+`src-tauri/src/navigation_guard.rs` adds a plugin that checks every top-level
+navigation of the main window:
+
+- the app's own pages (and, in a debug build, the development server) stay;
+- a blank page and the app's own `blob:` files stay;
+- `http` and `https` links are refused in the window and handed to the system
+  browser instead (desktop: the shell opener; iOS: `UIApplication.open`
+  through `native/external_link.swift`; Android: refused only, as there is no
+  opener there yet);
+- everything else (`file:`, `data:`, `javascript:`, other schemes, other
+  hosts or ports of the app scheme) is refused.
+
+The assistant window keeps its own guard. Unit tests cover the allowlist
+(`cargo test -p bitsov-app --lib navigation_guard`).

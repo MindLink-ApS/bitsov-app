@@ -37,6 +37,9 @@
 #[path = "price_floor.rs"]
 mod price_floor;
 
+#[path = "navigation_guard.rs"]
+mod navigation_guard;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12426,6 +12429,8 @@ async fn call_audio_session(window: WebviewWindow<impl tauri::Runtime>, live: bo
 pub(super) fn entry() {
     #[cfg(target_os = "ios")]
     bitsov_ffi::pairing_link::install(|url| crate::pairing_link_ios::receive([url]));
+    #[cfg(target_os = "ios")]
+    bitsov_ffi::privacy_cover::install();
     run();
 }
 
@@ -12568,7 +12573,8 @@ fn resume_ios_startup(app: &AppHandle) -> bool {
 
 /// Normal CS-1 / CS-2 desktop shell: NodeState, wallet commands, bootstrap.
 fn app_builder() -> tauri::Builder<tauri::Wry> {
-    let builder = tauri::Builder::default();
+    // The main window stays on the app's own pages; web links open in the system browser.
+    let builder = tauri::Builder::default().plugin(navigation_guard::init());
     #[cfg(all(any(target_os = "macos", target_os = "windows", target_os = "linux"), not(feature = "mobile")))]
     let builder = builder.plugin(tauri_plugin_notification::init());
     #[cfg(all(desktop, not(feature = "mobile")))]
