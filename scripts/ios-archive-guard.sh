@@ -144,6 +144,28 @@ for entry in manifest["NSPrivacyAccessedAPITypes"]:
     reasons = entry.get("NSPrivacyAccessedAPITypeReasons")
     if not isinstance(reasons, list) or not reasons or not all(isinstance(r, str) and r for r in reasons):
         fail(f"{entry['NSPrivacyAccessedAPIType']} needs a non-empty array of reason strings")
+
+# The reason codes Apple accepts for each category ("Describing use of
+# required reason API"). A code outside its category's list is refused.
+ALLOWED_REASONS = {
+    "NSPrivacyAccessedAPICategoryFileTimestamp": {"DDA9.1", "C617.1", "3B52.1", "0A2A.1"},
+    "NSPrivacyAccessedAPICategorySystemBootTime": {"35F9.1", "8FFB.1", "3D61.1"},
+    "NSPrivacyAccessedAPICategoryDiskSpace": {"85F4.1", "E174.1", "7D9E.1", "B728.1"},
+    "NSPrivacyAccessedAPICategoryActiveKeyboards": {"3EC4.1", "54BD.1"},
+    "NSPrivacyAccessedAPICategoryUserDefaults": {"CA92.1", "1C8F.1", "C56D.1", "AC6B.1"},
+}
+for entry in manifest["NSPrivacyAccessedAPITypes"]:
+    category = entry["NSPrivacyAccessedAPIType"]
+    allowed = ALLOWED_REASONS.get(category)
+    if allowed is None:
+        fail(f"unknown required-reason API category {category}")
+    for reason in entry["NSPrivacyAccessedAPITypeReasons"]:
+        if reason in allowed:
+            continue
+        owner = next((other for other, codes in ALLOWED_REASONS.items() if reason in codes), None)
+        if owner:
+            fail(f"reason {reason} belongs to {owner}, not {category}")
+        fail(f"unknown reason code {reason} for {category}")
 # "_stat$INODE64" and the like are the same call.
 imports = {line.strip().split("$INODE64")[0] for line in open(sys.argv[2]) if line.strip()}
 selectors = set(re.findall(r"[A-Za-z_][A-Za-z0-9_:]*", open(sys.argv[3]).read()))
