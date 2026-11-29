@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - 'src-tauri/**'
+      - 'scripts/ios-archive-guard.sh'
       - 'src/**'
       - 'public/**'
       - 'third_party/fonts/**'
@@ -58,6 +59,22 @@ jobs:
       # as is (tauri merges Info.ios.plist into the bundle's Info.plist).
       - name: Build iOS Simulator preview
         run: npm run tauri -- ios build --ci --debug --target aarch64-sim
+      # This is a debug build: the TestFlight guard must refuse it, for that
+      # reason, which also shows the build-profile marker survives linking.
+      # The privacy manifest must be in the bundle.
+      - name: Archive guard refuses this debug build; the manifest is bundled
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apps=(src-tauri/gen/apple/build/arm64-sim/*.app)
+          test "${#apps[@]}" -eq 1
+          test -f "${apps[0]}/PrivacyInfo.xcprivacy"
+          if out=$(bash scripts/ios-archive-guard.sh "${apps[0]}" 2>&1); then
+            echo "::error::the archive guard accepted a debug build"
+            exit 1
+          fi
+          echo "$out"
+          grep -qF "a debug build" <<< "$out"
       - name: Pack the preview app
         env:
           PREVIEW_SHA: ${{ github.sha }}

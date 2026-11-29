@@ -38,5 +38,13 @@ The last written upgrade note is [rc19.2 release gates](NODE_RC19_2_UPGRADE.md).
   signing, notarization, and clean-machine Gatekeeper checks. An unsigned test
   artifact is not a public release. Preserve G1 evidence for the input sidecar
   before any later code-signing operation changes its bytes.
+- [ ] iPhone (TestFlight): build the archive in the Release configuration, export
+  it, and run `bash scripts/ios-archive-guard.sh <exported .ipa>` on the file you
+  are about to upload. It refuses a debug build, a web-inspectable build (the
+  inspector linked in, or signed with `get-task-allow`), and a bundle whose
+  `PrivacyInfo.xcprivacy` is missing, declares tracking, or leaves out a
+  required-reason API the binary imports. Upload only after it prints `ok`. The
+  guard only reads: it never builds, signs or uploads. Its tests:
+  `bash scripts/test-ios-archive-guard.sh`.
 - [ ] Keep public downloads disabled until the signed and notarized release
   requirements and the applicable authority gates are satisfied.

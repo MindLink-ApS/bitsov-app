@@ -61,9 +61,17 @@ mod pairing_link_mobile;
 #[cfg(any(target_os = "ios", test))]
 mod pairing_link_ios;
 
+/// Which profile built this binary, kept in it for `scripts/ios-archive-guard.sh`:
+/// a TestFlight archive must say release. A debug build turns on the web view
+/// inspector (wry enables it with debug assertions).
+#[used]
+static BUILD_PROFILE: &str = if cfg!(debug_assertions) { "bitsov-build-profile=debug" } else { "bitsov-build-profile=release" };
+
 /// Start the desktop shell or mobile client.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Referenced here so the linker keeps the marker in every app binary.
+    std::hint::black_box(BUILD_PROFILE);
     app::entry();
 }
 

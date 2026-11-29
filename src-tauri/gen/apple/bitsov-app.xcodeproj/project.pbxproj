@@ -10,6 +10,7 @@
 		0BE3E21E21376347E4DB9C66 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 69716815B3C62D25EC6DD7D9 /* Security.framework */; };
 		0FCBAA064DC53AA69B227166 /* assets in Resources */ = {isa = PBXBuildFile; fileRef = 0CC53DF2725D50FD1A0F3E05 /* assets */; };
 		7A1D0C5E2B3F4A6D8E9F0A11 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 7A1D0C5E2B3F4A6D8E9F0A12 /* InfoPlist.strings */; };
+		7A1D0C5E2B3F4A6D8E9F0A21 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 7A1D0C5E2B3F4A6D8E9F0A22 /* PrivacyInfo.xcprivacy */; };
 		1827319EA1E50B2C15C90018 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 3C5137FE888BDB2E7B703786 /* LaunchScreen.storyboard */; };
 		303A174DFB2032DB03592F86 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 49C8F95C5BAEA3EA51D91AFE /* MetalKit.framework */; };
 		54B2EBB29455F7E781D5D502 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FBACB6D6696EAB0CB78662AC /* Assets.xcassets */; };
@@ -23,6 +24,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		7A1D0C5E2B3F4A6D8E9F0A22 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		01825FD71396AF974B4F8589 /* spend_journal.rs */ = {isa = PBXFileReference; path = spend_journal.rs; sourceTree = "<group>"; };
 		0583B0FC3621912483217E51 /* sit_mock.rs */ = {isa = PBXFileReference; path = sit_mock.rs; sourceTree = "<group>"; };
 		0B84167BBD49E4B9908B566E /* app.rs */ = {isa = PBXFileReference; path = app.rs; sourceTree = "<group>"; };
@@ -307,6 +309,7 @@
 				2BBC9029910DBFA8FCB0440E /* bitsov-app_iOS.entitlements */,
 				B209D31F6F56FF367D27F527 /* Info.plist */,
 				7A1D0C5E2B3F4A6D8E9F0A12 /* InfoPlist.strings */,
+				7A1D0C5E2B3F4A6D8E9F0A22 /* PrivacyInfo.xcprivacy */,
 			);
 			path = "bitsov-app_iOS";
 			sourceTree = "<group>";
@@ -450,6 +453,7 @@
 				1827319EA1E50B2C15C90018 /* LaunchScreen.storyboard in Resources */,
 				0FCBAA064DC53AA69B227166 /* assets in Resources */,
 				7A1D0C5E2B3F4A6D8E9F0A11 /* InfoPlist.strings in Resources */,
+				7A1D0C5E2B3F4A6D8E9F0A21 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

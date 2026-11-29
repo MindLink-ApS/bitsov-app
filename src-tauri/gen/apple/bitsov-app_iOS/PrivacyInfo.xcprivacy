@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  BitSov's privacy manifest. No tracking, no tracking domains, no data
+  collected by the app's developer.
+
+  Required-reason APIs, from the symbols the app imports:
+  - File timestamp (stat, fstat, lstat, fstatat, setattrlist): the Rust
+    standard library and the file crates read the size and times of the app's
+    own files. Reason C617.1: files inside the app container.
+  - System boot time (systemUptime): the device-key bridge
+    (src-tauri/native/device_key.swift) times how long a Face ID approval stays
+    usable. Reason 35F9.1: elapsed time between events in the app.
+
+  scripts/ios-archive-guard.sh fails an archive that imports a required-reason
+  API not declared here, so a new one cannot ship unstated.
+-->
+<plist version="1.0">
+<dict>
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
