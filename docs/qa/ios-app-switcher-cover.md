@@ -6,19 +6,31 @@
 
 `native/privacy_cover.swift` is built into the `bitsov-ffi` static Swift bridge
 on iOS. The app installs it once, before the event loop starts
-(`bitsov_ffi::privacy_cover::install`). The bridge registers two observers on
-the main queue:
+(`bitsov_ffi::privacy_cover::install`). The bridge registers its observers
+with `queue: nil`, so each runs on the posting thread before the post returns;
+a notice posted off the main thread is handed to main, where UIKit runs:
 
 - `UIApplication.willResignActiveNotification`: a plain view in the system
-  background colour is added over every window of every connected scene. The
-  system takes its app-switcher snapshot after this notification, so the
-  snapshot shows the plain cover instead of the screen.
+  background colour is added over every window of every connected scene, and
+  each window is laid out (`layoutIfNeeded`) before the notice returns. The
+  system takes its app-switcher snapshot after this notice, in the same
+  main-thread turn, so the snapshot shows the plain cover instead of the screen.
+- `UIApplication.didEnterBackgroundNotification`: a second chance; the cover
+  goes on here if it is not on yet.
 - `UIApplication.didBecomeActiveNotification`: the covers are removed.
 
 The cover is a native view on top of the web view, so it does not depend on the
 web view repainting before the snapshot. It takes no input and keeps no state
 beyond the views themselves. Screen recording and mirroring while the app is
 active are not covered.
+
+### Headless check
+
+`scripts/test-ios-privacy-cover.sh` builds the notice handling on the Mac with a
+private notification center (no UIKit) and checks that the cover runs inside
+the post on the main thread, for both the resign and the background notice,
+that the uncover runs inside its post, and that a notice posted off the main
+thread runs later on main, never on the posting thread.
 
 ### Manual check (device or simulator)
 
