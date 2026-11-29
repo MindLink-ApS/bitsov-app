@@ -365,12 +365,12 @@ async fn beta_init_passes_network_signet_when_supported() {
 }
 
 #[tokio::test]
-async fn product_init_args_unchanged() {
+async fn product_init_passes_network_signet() {
     let (app, _dir, config, calls) = fixture_for_identifier("", "tech.mindlink.bitsov");
     std::fs::remove_file(&config).unwrap();
     init_node(app.handle(), config.parent().unwrap(), None).await.unwrap();
     let args = std::fs::read_to_string(&calls).unwrap();
-    assert_eq!(args.lines().collect::<Vec<_>>(), ["init", "--dir", config.parent().unwrap().to_str().unwrap(), "--non-interactive", "--tier", "full"]);
+    assert_eq!(args.lines().collect::<Vec<_>>(), ["init", "--dir", config.parent().unwrap().to_str().unwrap(), "--non-interactive", "--tier", "full", "--network", "signet"]);
 }
 
 #[test]
@@ -391,10 +391,26 @@ fn beta_identifier_exact_match() {
 fn product_bootstrap_config_byte_identical() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("konsensus.toml");
-    local_owner::write_bootstrap_config_for_network(&config, "bitcoin").unwrap();
+    local_owner::write_bootstrap_config_for_network(&config, "signet").unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let expected = include_str!("bootstrap-product.toml").replace("NODE_DIRECTORY", root.to_str().unwrap());
     assert_eq!(std::fs::read_to_string(config).unwrap(), expected);
+}
+
+#[test]
+fn explicit_bitcoin_bootstrap_is_not_the_product_template() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("konsensus.toml");
+    local_owner::write_bootstrap_config_for_network(&config, "bitcoin").unwrap();
+    let value: toml::Value = toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(value["lightning"]["network"].as_str(), Some("bitcoin"));
+    assert_eq!(value["lightning"]["esplora_url"].as_str(), Some("https://blockstream.info/api"));
+    assert_eq!(value["lightning"]["esplora_url_fallback"].as_str(), Some("https://mempool.space/api"));
+    assert_eq!(value["chain"]["api_url"].as_str(), Some("https://blockstream.info"));
+    assert_eq!(value["chain"]["esplora_url_fallback"].as_str(), Some("https://mempool.space"));
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let product = include_str!("bootstrap-product.toml").replace("NODE_DIRECTORY", root.to_str().unwrap());
+    assert_ne!(std::fs::read_to_string(config).unwrap(), product);
 }
 
 #[test]

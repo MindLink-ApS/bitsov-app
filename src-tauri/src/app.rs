@@ -1216,7 +1216,7 @@ async fn init_node(
     state.require_local_setup()?;
     let data_dir = data_dir.to_string_lossy();
     let mut args = vec!["init", "--dir", &data_dir, "--non-interactive", "--tier", "full"];
-    if state.signet_only { args.extend(["--network", "signet"]); }
+    if state.init_network_supported() { args.extend(["--network", "signet"]); }
     // Tests run a scripted stand-in; never a real node.
     #[cfg(all(test, desktop, not(feature = "mobile")))]
     let test_sidecar = state.test_sidecar.lock().unwrap().clone();
@@ -1361,11 +1361,7 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
     #[cfg(all(test, desktop, not(feature = "mobile")))]
     let program = state.test_sidecar.lock().unwrap().clone().unwrap_or(program);
     let password = if local_owner {
-        Some(if state.signet_only {
-            local_owner::prepare_launch_for_network(config, "signet", owner_password::load)?
-        } else {
-            local_owner::prepare_launch(config, owner_password::load)?
-        })
+        Some(local_owner::prepare_launch_for_network(config, "signet", owner_password::load)?)
     } else { None };
     state.require_signet_config(config)?;
     let mut cmd = std::process::Command::new(&program);

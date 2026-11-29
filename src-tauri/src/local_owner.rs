@@ -725,8 +725,9 @@ pub fn launch_enabled(enabled: bool, config: &Path) -> Result<bool, String> {
     Ok(!path.try_exists().map_err(|_| "Cannot inspect the existing identity")?)
 }
 
-/// Prepare owner startup while the directory is still observably fresh.
-/// rc25 `init --tier full` defaults to signet; keep the app writer in lockstep.
+/// Test helper. Production launch always names the network via
+/// `prepare_launch_for_network` so a later node-default change cannot drift it.
+#[cfg(test)]
 pub fn prepare_launch(
     config: &Path,
     load: impl FnOnce(&Path, bool) -> Result<Zeroizing<Vec<u8>>, String>,
@@ -763,8 +764,9 @@ pub fn prepare_launch_for_network(
 /// relying on node serde defaults except where the constructor differs. No seed,
 /// marker, database or identity directory is created. Keep in sync with the node
 /// when promoting the gated sidecar pin (see docs/LOCAL_OWNER_CEREMONY.md).
-/// Mirrors rc25 `init --tier full` (signet Esplora endpoints), with a 10-minute
-/// call limit for the app budget.
+/// Product first-run mirrors rc25 `init --tier full --network signet`
+/// (signet Esplora endpoints), with a 10-minute call limit for the app budget.
+/// Bitcoin remains an explicit `--network bitcoin` fixture only.
 fn write_bootstrap_config(config: &Path) -> Result<(), Box<dyn std::error::Error>> {
     write_bootstrap_config_for_network(config, "signet")
 }
@@ -883,6 +885,7 @@ mod lifecycle_tests {
             dir.join("identity/mnemonic.txt").to_str()
         );
         assert_eq!(value["lightning"]["backend"].as_str(), Some("ldk"));
+        assert_eq!(value["lightning"]["network"].as_str(), Some("signet"));
         assert_eq!(value["network"]["tier"].as_str(), Some("T2"));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         prepare_launch(&config, |_, fresh| {
