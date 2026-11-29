@@ -327,6 +327,9 @@ mod live {
     const PAIRING: u8 = 1;
     const READY: u8 = 2;
     const CLOSING: u8 = 3;
+    /// Its key is proved and it waits for the live lock to become ready: never
+    /// closed to make room, and not yet counted ready by another connection.
+    const PROVED: u8 = 4;
 
     fn phase_code(phase: Phase) -> u8 {
         match phase {
@@ -364,8 +367,9 @@ mod live {
 
         /// The connection to close to make room: the oldest one still in the
         /// handshake, else the oldest one waiting for a pairing decision. A
-        /// ready client, or one sending its last reply (a pairing secret,
-        /// perhaps), is never closed to make room. `except` is never chosen.
+        /// ready client, one that has proved its key and waits to become
+        /// ready, or one sending its last reply (a pairing secret, perhaps), is
+        /// never closed to make room. `except` is never chosen.
         fn to_make_room(&self, except: u64) -> Option<u64> {
             [HANDSHAKE, PAIRING].into_iter().find_map(|wanted| {
                 self.conns.iter()
@@ -491,6 +495,10 @@ mod live {
                 // Ready is published under the live lock, with the decision on
                 // the caps: no other connection may count this one ready while
                 // its own decision (perhaps closing its client's oldest) waits.
+                // Until then it shows as proved, so it is not closed to make room.
+                if phase.load(Ordering::SeqCst) != READY {
+                    phase.store(PROVED, Ordering::SeqCst);
+                }
                 let mut live = place.shared.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 phase.store(phase_code(now), Ordering::SeqCst);
                 if let Some(closing) = live.ready_as(place.key, client) {
@@ -682,6 +690,63 @@ mod live {
         }
         let live = shared.live.lock().unwrap();
         assert!(live.conns.contains_key(&b2) && live.conns.contains_key(&a3));
+        assert_eq!(live.conns.values().filter(|c| c.phase.load(Ordering::SeqCst) == READY).count(), MAX_READY);
+        drop(live);
+        done_tx.send(()).unwrap();
+        shared.stopping.store(true, Ordering::SeqCst);
+        shared.close_all_and_join_within(WAIT);
+    }
+
+    /// Seven are ready; an eighth connection has proved its key (as a client's
+    /// third session) and waits for the live lock to become ready. A newcomer
+    /// at the cap must not close it to make room: it is past the handshake.
+    /// Once it has the lock it replaces its client's oldest and stays.
+    #[cfg(test)]
+    #[test]
+    fn a_session_past_its_key_proof_is_never_closed_to_make_room() {
+        use std::sync::mpsc;
+        const WAIT: Duration = Duration::from_secs(10);
+        let shared = shared_for_test();
+        let (reached_tx, reached) = mpsc::channel::<()>();
+        let (go_tx, go) = mpsc::channel::<()>();
+        let (done_tx, done) = mpsc::channel::<()>();
+        let finishing_closed = Arc::new(AtomicBool::new(false));
+        let close: Close = {
+            let finishing_closed = finishing_closed.clone();
+            Box::new(move || finishing_closed.store(true, Ordering::SeqCst))
+        };
+        // The finishing connection, on a real connection thread: once told, it reports ready as `mcp-0a`.
+        admit(&shared, close, move |_, report: &dyn Fn(Phase, Option<&str>)| {
+            go.recv().unwrap();
+            reached_tx.send(()).unwrap();
+            report(Phase::Ready, Some("mcp-0a"));
+            let _ = done.recv_timeout(WAIT);
+        });
+        let finishing = 0;
+        let mut live = shared.live.lock().unwrap();
+        let ready_conn = |client: &str| LiveConn { close: Box::new(|| {}), phase: Arc::new(AtomicU8::new(READY)), client: Some(client.to_owned()) };
+        for (key, client) in [(100, "mcp-0a"), (101, "mcp-0a"), (102, "mcp-0b"), (103, "mcp-0b"), (104, "mcp-0c"), (105, "mcp-0c"), (106, "mcp-0d")] {
+            live.conns.insert(key, ready_conn(client));
+        }
+        assert_eq!(live.conns.len(), MAX_CONNECTIONS);
+        // It reports while this thread holds the lock, so it waits at the lock.
+        go_tx.send(()).unwrap();
+        reached.recv_timeout(WAIT).unwrap();
+        let started = Instant::now();
+        while live.conns[&finishing].phase.load(Ordering::SeqCst) == HANDSHAKE && started.elapsed() < Duration::from_millis(300) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // A newcomer at the cap: what admit decides under the lock. Nothing may make room.
+        assert_eq!(live.to_make_room(live.next), None, "a session past its key proof is not a handshake to close");
+        drop(live);
+        // It then becomes ready, replaces its client's oldest, and stays.
+        let started = Instant::now();
+        while shared.live.lock().unwrap().conns.contains_key(&100) {
+            assert!(started.elapsed() < WAIT, "it replaced its client's oldest");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let live = shared.live.lock().unwrap();
+        assert!(live.conns.contains_key(&finishing) && !finishing_closed.load(Ordering::SeqCst));
         assert_eq!(live.conns.values().filter(|c| c.phase.load(Ordering::SeqCst) == READY).count(), MAX_READY);
         drop(live);
         done_tx.send(()).unwrap();
