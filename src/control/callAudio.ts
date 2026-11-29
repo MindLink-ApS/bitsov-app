@@ -114,6 +114,13 @@ export type CallAudio = {
   feed: (frame: Uint8Array) => void;
   /** The owner's own mute: sends silence, and is no evidence of a silenced microphone. */
   setMuted: (muted: boolean) => void;
+  /**
+   * The send path has just opened. A HELLO sent before then was lost (ours, or our answer to the
+   * peer's), so say it again now, once. If the one-second repeat is still running it counts from
+   * here, so it never lands together with this one. Before the graph is up this does nothing: its
+   * own first HELLO comes when it is.
+   */
+  hello?: () => void;
   /** The codec this app sends with right now, and what each side offered. */
   codecs: () => { sending: Codec; localCaps: number; peerCaps: number | null };
   /** Which codecs carried audio each way, and the context rate. */
@@ -149,6 +156,8 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
   let encoder: Encoder | null = null;
   let decoder: Decoder | null = null;
   let helloTimer: ReturnType<typeof setInterval> | undefined;
+  /** The graph is up and has said its first HELLO. */
+  let greeted = false;
   let failed = false;
   /** Opus frames received with no decoder to play them. */
   let undecodable = 0;
@@ -203,6 +212,12 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
   };
   const send = (payload: Uint8Array) => { if (!closed) deps.transport.send(payload); };
   const sayHello = () => send(helloPayload(localCaps));
+  /** Every second until the peer's HELLO arrives. */
+  const repeatHello = () => {
+    if (peerCaps === null) { sayHello(); return; }
+    clearInterval(helloTimer);
+    helloTimer = undefined;
+  };
 
   /** The Opus encoder broke: send mu-law from now on (every peer decodes it). */
   const encoderFailed = () => {
@@ -422,13 +437,14 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
       }
     }
     if (closed) return;
+    greeted = true;
     sayHello();
     if (rec && !failed) {
       rowTimer = setInterval(() => void closeRow(), ROW_MS);
       rec.startTicking(clock());
       loopTimer = setInterval(() => rec.tick(clock()), 20);
     }
-    helloTimer = setInterval(() => { if (peerCaps === null) sayHello(); else { clearInterval(helloTimer); helloTimer = undefined; } }, HELLO_INTERVAL_MS);
+    helloTimer = setInterval(repeatHello, HELLO_INTERVAL_MS);
   })();
   ready.catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
 
@@ -485,6 +501,15 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
         silent = false;
         deps.onSilence?.(false);
       }
+    },
+    hello: () => {
+      // Before the graph is up, its own first HELLO is still to come, on the open session.
+      if (closed || failed || !greeted) return;
+      // Our HELLO, or our answer to theirs, went out before the session opened and was dropped.
+      sayHello();
+      if (helloTimer === undefined) return;
+      clearInterval(helloTimer);
+      helloTimer = setInterval(repeatHello, HELLO_INTERVAL_MS);
     },
     codecs: () => ({ sending, localCaps, peerCaps }),
     diagnostics: () => ({ sent: [...sentCodecs], received: [...receivedCodecs], contextRate }),
