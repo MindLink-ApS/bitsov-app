@@ -105,6 +105,30 @@ app=$(make_app notimestamp bitsov-build-profile=release "")
 plutil -remove NSPrivacyAccessedAPITypes.0 "$app/PrivacyInfo.xcprivacy"
 expect_refused "$app" "_stat but declares no reason for NSPrivacyAccessedAPICategoryFileTimestamp" "an undeclared file-timestamp API is refused"
 
+app=$(make_app malformed bitsov-build-profile=release "")
+plutil -insert NSPrivacyAccessedAPITypes.0 -string bogus "$app/PrivacyInfo.xcprivacy"
+expect_refused "$app" "each NSPrivacyAccessedAPITypes entry must be a dictionary" "a manifest entry of the wrong type is refused"
+
+app=$(make_app noreasons bitsov-build-profile=release "")
+plutil -replace NSPrivacyAccessedAPITypes.0.NSPrivacyAccessedAPITypeReasons -json '[]' "$app/PrivacyInfo.xcprivacy"
+expect_refused "$app" "needs a non-empty array of reason strings" "an API entry with no reasons is refused"
+
+# A symbol scan that cannot run is refused, never read as "imports nothing".
+mkdir -p "$work/broken-tools"
+for tool in nm otool; do
+  printf '#!/bin/sh\necho "%s: cannot read this file" >&2\nexit 1\n' "$tool" > "$work/broken-tools/$tool"
+  chmod +x "$work/broken-tools/$tool"
+done
+for tool in nm otool; do
+  mkdir -p "$work/only-$tool"
+  cp "$work/broken-tools/$tool" "$work/only-$tool/$tool"
+  if out=$(PATH="$work/only-$tool:$PATH" bash "$guard" "$release" 2>&1); then
+    fail "a failed $tool scan was accepted"
+  fi
+  grep -qF "($tool)" <<< "$out" || fail "a failed $tool scan was refused for another reason: $out"
+  ok "a failed $tool scan is refused"
+done
+
 # The entitlement rule: get-task-allow true is refused; false or absent is not.
 plutil -create xml1 "$work/none.plist"
 cp "$work/none.plist" "$work/allow.plist"

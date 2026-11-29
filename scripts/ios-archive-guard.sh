@@ -105,13 +105,45 @@ if [[ ! -f $manifest ]]; then
 elif ! plutil -lint -s "$manifest" > /dev/null; then
   refuse "PrivacyInfo.xcprivacy is not a valid property list"
 else
-  nm -u "$bin" 2> /dev/null > "$work/imports.txt" || : > "$work/imports.txt"
-  otool -v -s __TEXT __objc_methname "$bin" 2> /dev/null > "$work/selectors.txt" || : > "$work/selectors.txt"
-  plutil -convert json -o "$work/manifest.json" "$manifest"
-  if ! problems=$(python3 -I - "$work/manifest.json" "$work/imports.txt" "$work/selectors.txt" <<'PY'
+  # A scan that could not run proves nothing: refuse rather than read it as empty.
+  scanned=1
+  if ! nm -u "$bin" > "$work/imports.txt" 2> "$work/nm.err"; then
+    refuse "could not read the imported symbols (nm): $(head -1 "$work/nm.err")"
+    scanned=0
+  fi
+  if ! otool -v -s __TEXT __objc_methname "$bin" > "$work/selectors.txt" 2> "$work/otool.err"; then
+    refuse "could not read the Objective-C selectors (otool): $(head -1 "$work/otool.err")"
+    scanned=0
+  fi
+  if ! plutil -convert json -o "$work/manifest.json" "$manifest" 2> "$work/plutil.err"; then
+    refuse "could not read PrivacyInfo.xcprivacy: $(head -1 "$work/plutil.err")"
+    scanned=0
+  fi
+fi
+if [[ ${scanned:-0} -eq 1 ]]; then
+  status=0
+  problems=$(python3 -I - "$work/manifest.json" "$work/imports.txt" "$work/selectors.txt" <<'PY'
 import json, re, sys
 
+def fail(message):
+    print(message)
+    sys.exit(1)
+
 manifest = json.load(open(sys.argv[1]))
+# The shape Apple documents; anything else is refused, never skipped.
+if not isinstance(manifest, dict):
+    fail("the manifest is not a dictionary")
+for key in ("NSPrivacyTrackingDomains", "NSPrivacyCollectedDataTypes", "NSPrivacyAccessedAPITypes"):
+    if not isinstance(manifest.get(key), list):
+        fail(f"{key} must be an array")
+for entry in manifest["NSPrivacyAccessedAPITypes"]:
+    if not isinstance(entry, dict):
+        fail("each NSPrivacyAccessedAPITypes entry must be a dictionary")
+    if not isinstance(entry.get("NSPrivacyAccessedAPIType"), str):
+        fail("each NSPrivacyAccessedAPITypes entry needs a NSPrivacyAccessedAPIType string")
+    reasons = entry.get("NSPrivacyAccessedAPITypeReasons")
+    if not isinstance(reasons, list) or not reasons or not all(isinstance(r, str) and r for r in reasons):
+        fail(f"{entry['NSPrivacyAccessedAPIType']} needs a non-empty array of reason strings")
 # "_stat$INODE64" and the like are the same call.
 imports = {line.strip().split("$INODE64")[0] for line in open(sys.argv[2]) if line.strip()}
 selectors = set(re.findall(r"[A-Za-z_][A-Za-z0-9_:]*", open(sys.argv[3]).read()))
@@ -142,11 +174,10 @@ CATEGORIES = {
 problems = []
 if manifest.get("NSPrivacyTracking") is not False:
     problems.append("NSPrivacyTracking must be false")
-if manifest.get("NSPrivacyTrackingDomains", []) != []:
+if manifest["NSPrivacyTrackingDomains"] != []:
     problems.append("NSPrivacyTrackingDomains must be empty")
-declared = {}
-for entry in manifest.get("NSPrivacyAccessedAPITypes", []):
-    declared[entry.get("NSPrivacyAccessedAPIType")] = entry.get("NSPrivacyAccessedAPITypeReasons", [])
+declared = {entry["NSPrivacyAccessedAPIType"]: entry["NSPrivacyAccessedAPITypeReasons"]
+            for entry in manifest["NSPrivacyAccessedAPITypes"]}
 for category, (symbols, sels) in CATEGORIES.items():
     hits = sorted((imports & symbols) | (selectors & sels))
     if hits and not declared.get(category):
@@ -154,7 +185,10 @@ for category, (symbols, sels) in CATEGORIES.items():
 print("\n".join(problems))
 sys.exit(1 if problems else 0)
 PY
-  ); then
+  ) || status=$?
+  if [[ $status -ne 0 ]]; then
+    # Any non-zero exit refuses, with or without a message (a crash has none).
+    [[ -n $problems ]] || problems="the manifest check failed (exit $status)"
     while IFS= read -r line; do [[ -n $line ]] && refuse "privacy manifest: $line"; done <<< "$problems"
   fi
 fi
