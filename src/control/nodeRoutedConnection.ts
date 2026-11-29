@@ -395,7 +395,11 @@ export class NodeRoutedConnection {
     const open = () => (video
       ? this.deps.bridge.open(callId, peer, onFrame, onLink, undefined, true)
       : this.deps.bridge.open(callId, peer, onFrame, onLink, this.sealing || undefined))
-      .catch(() => this.onLink({ link: 'ended', detail: 'media_link_refused' }));
+      .then(
+        // A HELLO the audio sent before the session opened was dropped: it says it again now.
+        () => { if (audio && this.audio === audio && !this.closed) audio.hello?.(); },
+        () => this.onLink({ link: 'ended', detail: 'media_link_refused' }),
+      );
     const admitted = this.deps.admitted;
     if (!admitted) { void open(); return; }
     // Opening before the first minute is paid would be refused and end the call.
