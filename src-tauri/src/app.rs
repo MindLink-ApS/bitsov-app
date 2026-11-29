@@ -23636,11 +23636,14 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 }).await.expect("End's first read reached the node");
                 *node.state.node_id.lock().unwrap() = Some(C.into());
                 switched.store(true, Ordering::SeqCst);
-                // Until End is done, or a retry reached the node.
-                for _ in 0..2000 {
-                    if done.load(Ordering::SeqCst) || attempts.load(Ordering::SeqCst) > 1 { break; }
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
+                // Until End is done, or a retry reached the node. Bounded by
+                // End's own wait, which began before its first read: End is
+                // done by then, so this bound is never what ends the wait.
+                tokio::time::timeout(END_WAIT_MAX, async {
+                    while !done.load(Ordering::SeqCst) && attempts.load(Ordering::SeqCst) <= 1 {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                }).await.expect("End returned within its own wait, or its read was tried again");
                 *node.state.node_id.lock().unwrap() = Some(OWN.into());
                 restored.store(true, Ordering::SeqCst);
             }

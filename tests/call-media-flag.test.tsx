@@ -271,13 +271,20 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
     const offer = host.used('call_signal').find((c) => (c.args as { kind: number }).kind === 400)!;
     const callId = JSON.parse((offer.args as { plaintext: string }).plaintext).call_id as string;
+    // The call audio's repeating timers (its HELLO every second) are stepped by hand below.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     host.emitLive({ type: 'message', room_id: null, message: { id: 'ans', kind: 401, sender: A, recipient: OWN, timestamp: Date.now(), plaintext: JSON.stringify({ v: 1, call_id: callId, sdp: nodeRoutedSdp('answer', callId) }), payment_amount_msat: 1000 } });
     await vi.waitFor(() => expect(host.used('call_media_open')).toHaveLength(1));
     // The node admits the socket only for (peer, call_id): both travel to the host.
     expect(host.used('call_media_open')[0].args).toMatchObject({ call_id: callId, peer: A });
     expect($('[data-call-panel="connecting"]')).not.toBeNull();
-    // The audio graph is up (HELLO went out through the host) before the link opens.
-    await vi.waitFor(() => expect(host.used('call_media_send').length).toBeGreaterThan(0));
+    // The audio graph is up (HELLO went out through the host) before the link opens. Its first
+    // HELLO can go out before the host has opened the session, which drops it; the audio says
+    // HELLO again every second until the peer answers. Step that second instead of waiting it out.
+    await vi.waitFor(() => {
+      if (host.used('call_media_send').length === 0) vi.advanceTimersByTime(1_000);
+      expect(host.used('call_media_send').length).toBeGreaterThan(0);
+    });
     expect(host.used('call_media_send')[0].args).toBeInstanceOf(Uint8Array);
     host.media({ link: 'connecting', detail: null });
     host.media({ link: 'open', detail: null });
