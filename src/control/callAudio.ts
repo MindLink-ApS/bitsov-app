@@ -115,10 +115,10 @@ export type CallAudio = {
   /** The owner's own mute: sends silence, and is no evidence of a silenced microphone. */
   setMuted: (muted: boolean) => void;
   /**
-   * The send path has just opened. A HELLO sent before then was lost, so say it again now, once,
-   * unless the peer has already said its own; the one-second repeat then counts from here, so it
-   * never lands together with this one. Before the graph is up this does nothing: its own first
-   * HELLO comes when it is.
+   * The send path has just opened. A HELLO sent before then was lost (ours, or our answer to the
+   * peer's), so say it again now, once. If the one-second repeat is still running it counts from
+   * here, so it never lands together with this one. Before the graph is up this does nothing: its
+   * own first HELLO comes when it is.
    */
   hello?: () => void;
   /** The codec this app sends with right now, and what each side offered. */
@@ -156,6 +156,8 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
   let encoder: Encoder | null = null;
   let decoder: Decoder | null = null;
   let helloTimer: ReturnType<typeof setInterval> | undefined;
+  /** The graph is up and has said its first HELLO. */
+  let greeted = false;
   let failed = false;
   /** Opus frames received with no decoder to play them. */
   let undecodable = 0;
@@ -435,6 +437,7 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
       }
     }
     if (closed) return;
+    greeted = true;
     sayHello();
     if (rec && !failed) {
       rowTimer = setInterval(() => void closeRow(), ROW_MS);
@@ -500,9 +503,11 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
       }
     },
     hello: () => {
-      // No repeat running: the graph is not up yet, or the peer has already said its HELLO.
-      if (closed || failed || helloTimer === undefined || peerCaps !== null) return;
+      // Before the graph is up, its own first HELLO is still to come, on the open session.
+      if (closed || failed || !greeted) return;
+      // Our HELLO, or our answer to theirs, went out before the session opened and was dropped.
       sayHello();
+      if (helloTimer === undefined) return;
       clearInterval(helloTimer);
       helloTimer = setInterval(repeatHello, HELLO_INTERVAL_MS);
     },
