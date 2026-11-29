@@ -25,7 +25,9 @@
 //! pairing request; a ready client never does, and when all are ready a new
 //! connection is closed at once. One client holds at most
 //! [`READY_PER_CLIENT`] ready connections: a further one closes that client's
-//! oldest. [`Runner::stop`] closes
+//! oldest. At most `MAX_CONNECTIONS - 1` connections are ready at once, so one
+//! place always stays open to a handshake or a pairing request: a connection
+//! that would be one ready too many is closed itself. [`Runner::stop`] closes
 //! everything and removes the socket file (on Windows, releases the pipe name).
 
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -293,6 +295,10 @@ mod live {
         pub(super) stopping: AtomicBool,
         live: Mutex<Live>,
         spawn: Spawn,
+        /// Tests: called by a connection that is about to take the live lock to
+        /// become ready, after its phase is stored.
+        #[cfg(test)]
+        before_ready_lock: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     }
 
     /// Ends one live connection from another thread; the client sees the end.
@@ -315,10 +321,19 @@ mod live {
         client: Option<String>,
     }
 
+    /// Ready connections at once, all clients together. One place fewer than
+    /// [`MAX_CONNECTIONS`], so a new handshake or a pairing request can always
+    /// get in (the oldest handshake, else the oldest pairing request, makes
+    /// room for it).
+    pub(super) const MAX_READY: usize = MAX_CONNECTIONS - 1;
+
     const HANDSHAKE: u8 = 0;
     const PAIRING: u8 = 1;
     const READY: u8 = 2;
     const CLOSING: u8 = 3;
+    /// Its key is proved and it waits for the live lock to become ready: never
+    /// closed to make room, and not yet counted ready by another connection.
+    const PROVED: u8 = 4;
 
     fn phase_code(phase: Phase) -> u8 {
         match phase {
@@ -330,9 +345,12 @@ mod live {
     }
 
     impl Live {
-        /// Connection `key` is now ready as `client`. If that client then holds
-        /// more than [`READY_PER_CLIENT`] ready connections, its oldest other
-        /// one is the one to close, so one client can never hold every place.
+        /// Connection `key` is now ready as `client`; the connection to close,
+        /// if any. If that client then holds more than [`READY_PER_CLIENT`]
+        /// ready connections, its oldest other one is closed, so one client can
+        /// never hold every place. Otherwise, if more than [`MAX_READY`] are
+        /// ready, `key` itself is closed: an older ready session is never
+        /// closed for a newer one of another client.
         fn ready_as(&mut self, key: u64, client: &str) -> Option<u64> {
             let conn = self.conns.get_mut(&key)?;
             if conn.client.as_deref() == Some(client) {
@@ -343,17 +361,19 @@ mod live {
                 .filter(|(_, c)| c.client.as_deref() == Some(client) && c.phase.load(Ordering::SeqCst) == READY)
                 .map(|(k, _)| *k)
                 .collect();
-            // `key` is among them: its phase was stored as ready before this call.
-            if theirs.len() <= READY_PER_CLIENT {
-                return None;
+            // `key` is among them: its phase was stored as ready, under this lock, before this call.
+            if theirs.len() > READY_PER_CLIENT {
+                return theirs.into_iter().filter(|k| *k != key).min();
             }
-            theirs.into_iter().filter(|k| *k != key).min()
+            let ready = self.conns.values().filter(|c| c.phase.load(Ordering::SeqCst) == READY).count();
+            (ready > MAX_READY).then_some(key)
         }
 
         /// The connection to close to make room: the oldest one still in the
         /// handshake, else the oldest one waiting for a pairing decision. A
-        /// ready client, or one sending its last reply (a pairing secret,
-        /// perhaps), is never closed to make room. `except` is never chosen.
+        /// ready client, one that has proved its key and waits to become
+        /// ready, or one sending its last reply (a pairing secret, perhaps), is
+        /// never closed to make room. `except` is never chosen.
         fn to_make_room(&self, except: u64) -> Option<u64> {
             [HANDSHAKE, PAIRING].into_iter().find_map(|wanted| {
                 self.conns.iter()
@@ -366,7 +386,16 @@ mod live {
 
     impl Shared {
         pub(super) fn new(host: Arc<Mutex<Host>>, source: Arc<dyn ReadSource + Send + Sync>, deadlines: Deadlines, spawn: Spawn) -> Self {
-            Self { host, source, deadlines, stopping: AtomicBool::new(false), live: Mutex::default(), spawn }
+            Self {
+                host,
+                source,
+                deadlines,
+                stopping: AtomicBool::new(false),
+                live: Mutex::default(),
+                spawn,
+                #[cfg(test)]
+                before_ready_lock: std::sync::OnceLock::new(),
+            }
         }
 
         /// How many connections are live now.
@@ -472,12 +501,26 @@ mod live {
         drop(live);
         let spawned = (shared.spawn)(Box::new(move || {
             let report = |now: Phase, client: Option<&str>| {
-                phase.store(phase_code(now), Ordering::SeqCst);
-                let Some(client) = client else { return };
+                let Some(client) = client else {
+                    phase.store(phase_code(now), Ordering::SeqCst);
+                    return;
+                };
+                // Ready is published under the live lock, with the decision on
+                // the caps: no other connection may count this one ready while
+                // its own decision (perhaps closing its client's oldest) waits.
+                // Until then it shows as proved, so it is not closed to make room.
+                if phase.load(Ordering::SeqCst) != READY {
+                    phase.store(PROVED, Ordering::SeqCst);
+                }
+                #[cfg(test)]
+                if let Some(hook) = place.shared.before_ready_lock.get() {
+                    hook();
+                }
                 let mut live = place.shared.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(oldest) = live.ready_as(place.key, client) {
+                phase.store(phase_code(now), Ordering::SeqCst);
+                if let Some(closing) = live.ready_as(place.key, client) {
                     // Its thread ends on the closed connection; its place is free at once.
-                    if let Some(closed) = live.conns.remove(&oldest) {
+                    if let Some(closed) = live.conns.remove(&closing) {
                         (closed.close)();
                     }
                 }
@@ -585,6 +628,139 @@ mod live {
         assert_eq!(live.ready_as(4, "mcp-0a"), Some(1), "a third closes that client's oldest");
         assert_eq!(live.ready_as(4, "mcp-0a"), None, "reported again, nothing more");
         assert_eq!(live.ready_as(99, "mcp-0a"), None, "a connection no longer live");
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn one_place_is_never_given_to_a_ready_connection() {
+        fn table() -> Live {
+            let mut live = Live::default();
+            for key in 0..MAX_CONNECTIONS as u64 {
+                live.conns.insert(key, LiveConn { close: Box::new(|| {}), phase: Arc::new(AtomicU8::new(HANDSHAKE)), client: None });
+            }
+            live
+        }
+        // As a connection thread does: the phase is stored, then the client reported.
+        fn ready(live: &mut Live, key: u64, client: &str) -> Option<u64> {
+            live.conns[&key].phase.store(READY, Ordering::SeqCst);
+            live.ready_as(key, client)
+        }
+        let clients = ["mcp-0a", "mcp-0b", "mcp-0c", "mcp-0d"];
+        let last = MAX_READY as u64;
+        let mut live = table();
+        for key in 0..last {
+            assert_eq!(ready(&mut live, key, clients[key as usize / READY_PER_CLIENT]), None, "{key} fits");
+        }
+        assert_eq!(ready(&mut live, last, "mcp-0d"), Some(last), "one too many: the newcomer itself, not an older one");
+        // The per-client rule comes first: a client's third replaces its own oldest.
+        let mut live = table();
+        for key in 0..last {
+            ready(&mut live, key, clients[key as usize / READY_PER_CLIENT]);
+        }
+        assert_eq!(ready(&mut live, last, "mcp-0a"), Some(0));
+    }
+
+    /// A3 (a client's third session) and B2 (another client's second) become
+    /// ready together while six are ready. A3 waits for the live lock while
+    /// B2 decides under it: B2 must not count A3 as ready yet, since A3 will
+    /// replace its own oldest and B2 fits.
+    #[cfg(test)]
+    #[test]
+    fn a_session_that_fits_is_never_closed_for_one_still_deciding() {
+        use std::sync::mpsc;
+        const WAIT: Duration = Duration::from_secs(10);
+        let shared = shared_for_test();
+        let (at_lock_tx, at_lock) = mpsc::channel::<()>();
+        let (reported_tx, reported) = mpsc::channel::<()>();
+        let (go_tx, go) = mpsc::channel::<()>();
+        let (done_tx, done) = mpsc::channel::<()>();
+        // Signalled by the connection once its phase is stored and it is about to take the live lock.
+        assert!(shared.before_ready_lock.set(Box::new(move || at_lock_tx.send(()).unwrap())).is_ok());
+        // A3, on a real connection thread: once told, it reports ready as `mcp-0a`.
+        admit(&shared, Box::new(|| {}), move |_, report: &dyn Fn(Phase, Option<&str>)| {
+            go.recv().unwrap();
+            report(Phase::Ready, Some("mcp-0a"));
+            reported_tx.send(()).unwrap();
+            let _ = done.recv_timeout(WAIT);
+        });
+        let a3 = 0;
+        let mut live = shared.live.lock().unwrap();
+        let ready_conn = |client: &str| LiveConn { close: Box::new(|| {}), phase: Arc::new(AtomicU8::new(READY)), client: Some(client.to_owned()) };
+        for (key, client) in [(100, "mcp-0a"), (101, "mcp-0a"), (102, "mcp-0b"), (103, "mcp-0c"), (104, "mcp-0c"), (105, "mcp-0d")] {
+            live.conns.insert(key, ready_conn(client));
+        }
+        let b2 = 106;
+        live.conns.insert(b2, LiveConn { close: Box::new(|| {}), phase: Arc::new(AtomicU8::new(HANDSHAKE)), client: None });
+        // A3 reports while this thread holds the lock: it is held up at the lock.
+        go_tx.send(()).unwrap();
+        at_lock.recv_timeout(WAIT).expect("A3 is at the lock");
+        // B2 decides under the lock, as its own report does.
+        live.conns[&b2].phase.store(READY, Ordering::SeqCst);
+        assert_eq!(live.ready_as(b2, "mcp-0b"), None, "B2 fits: A3 has not been counted before its own decision");
+        drop(live);
+        // A3 then takes the lock and replaces its client's oldest.
+        reported.recv_timeout(WAIT).expect("A3 decided");
+        assert!(!shared.live.lock().unwrap().conns.contains_key(&100), "A3 replaced its client's oldest");
+        let live = shared.live.lock().unwrap();
+        assert!(live.conns.contains_key(&b2) && live.conns.contains_key(&a3));
+        assert_eq!(live.conns.values().filter(|c| c.phase.load(Ordering::SeqCst) == READY).count(), MAX_READY);
+        drop(live);
+        done_tx.send(()).unwrap();
+        shared.stopping.store(true, Ordering::SeqCst);
+        shared.close_all_and_join_within(WAIT);
+    }
+
+    /// Seven are ready; an eighth connection has proved its key (as a client's
+    /// third session) and waits for the live lock to become ready. A newcomer
+    /// at the cap must not close it to make room: it is past the handshake.
+    /// Once it has the lock it replaces its client's oldest and stays.
+    #[cfg(test)]
+    #[test]
+    fn a_session_past_its_key_proof_is_never_closed_to_make_room() {
+        use std::sync::mpsc;
+        const WAIT: Duration = Duration::from_secs(10);
+        let shared = shared_for_test();
+        let (at_lock_tx, at_lock) = mpsc::channel::<()>();
+        let (reported_tx, reported) = mpsc::channel::<()>();
+        let (go_tx, go) = mpsc::channel::<()>();
+        let (done_tx, done) = mpsc::channel::<()>();
+        // Signalled by the connection once its phase is stored and it is about to take the live lock.
+        assert!(shared.before_ready_lock.set(Box::new(move || at_lock_tx.send(()).unwrap())).is_ok());
+        let finishing_closed = Arc::new(AtomicBool::new(false));
+        let close: Close = {
+            let finishing_closed = finishing_closed.clone();
+            Box::new(move || finishing_closed.store(true, Ordering::SeqCst))
+        };
+        // The finishing connection, on a real connection thread: once told, it reports ready as `mcp-0a`.
+        admit(&shared, close, move |_, report: &dyn Fn(Phase, Option<&str>)| {
+            go.recv().unwrap();
+            report(Phase::Ready, Some("mcp-0a"));
+            reported_tx.send(()).unwrap();
+            let _ = done.recv_timeout(WAIT);
+        });
+        let finishing = 0;
+        let mut live = shared.live.lock().unwrap();
+        let ready_conn = |client: &str| LiveConn { close: Box::new(|| {}), phase: Arc::new(AtomicU8::new(READY)), client: Some(client.to_owned()) };
+        for (key, client) in [(100, "mcp-0a"), (101, "mcp-0a"), (102, "mcp-0b"), (103, "mcp-0b"), (104, "mcp-0c"), (105, "mcp-0c"), (106, "mcp-0d")] {
+            live.conns.insert(key, ready_conn(client));
+        }
+        assert_eq!(live.conns.len(), MAX_CONNECTIONS);
+        // It reports while this thread holds the lock, so it waits at the lock.
+        go_tx.send(()).unwrap();
+        at_lock.recv_timeout(WAIT).expect("it is at the lock");
+        // A newcomer at the cap: what admit decides under the lock. Nothing may make room.
+        assert_eq!(live.to_make_room(live.next), None, "a session past its key proof is not a handshake to close");
+        drop(live);
+        // It then becomes ready, replaces its client's oldest, and stays.
+        reported.recv_timeout(WAIT).expect("it decided");
+        assert!(!shared.live.lock().unwrap().conns.contains_key(&100), "it replaced its client's oldest");
+        let live = shared.live.lock().unwrap();
+        assert!(live.conns.contains_key(&finishing) && !finishing_closed.load(Ordering::SeqCst));
+        assert_eq!(live.conns.values().filter(|c| c.phase.load(Ordering::SeqCst) == READY).count(), MAX_READY);
+        drop(live);
+        done_tx.send(()).unwrap();
+        shared.stopping.store(true, Ordering::SeqCst);
+        shared.close_all_and_join_within(WAIT);
     }
 
     /// A [`Shared`] whose connections never read.
@@ -1180,6 +1356,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     mod macos {
         use super::*;
+        use crate::mcp::runner::live::MAX_READY;
         use crate::ai::Preset;
         use crate::mcp::endpoint::unix::SOCKET_NAME;
         use crate::mcp::store::testing::{MemFile, TagSealer};
@@ -1346,6 +1523,31 @@ mod tests {
         }
 
         #[test]
+        fn with_seven_ready_sessions_an_eighth_is_closed_and_pairing_still_gets_in() {
+            let dir = dir("keep");
+            let mut runner = start(&dir, Arc::new(Instant), IDLE_TIMEOUT);
+            let keys: Vec<_> = (0..MAX_CONNECTIONS / READY_PER_CLIENT).map(|_| pair(&runner, &dir)).collect();
+            wait_until("the pairing connections to end", || runner.live() == 0);
+            let mut sessions: Vec<_> = (0..MAX_READY).map(|i| session(&dir, &keys[i / READY_PER_CLIENT])).collect();
+            assert_eq!(runner.live(), MAX_READY);
+            // The fourth client's second session would make eight ready: it is closed itself.
+            let mut eighth = connect(&dir);
+            let opened = bitsov_mcp::open_session(&mut eighth.0, &mut eighth.1, &keys[MAX_READY / READY_PER_CLIENT]);
+            assert!(opened.is_err() || closed_by_app(&mut eighth.1), "an eighth ready session is closed");
+            wait_until("seven live connections", || runner.live() == MAX_READY);
+            // The place kept open takes a pairing request, and the seven keep working.
+            let (mut asked_r, mut asked_w) = ask_pairing(&runner, &dir);
+            assert_eq!(runner.live(), MAX_CONNECTIONS);
+            send(&mut asked_w, r#"{"pair_status":true}"#);
+            assert_eq!(receive(&mut asked_r)["pair"], "waiting");
+            for (reader, writer) in &mut sessions {
+                assert!(lists_tools(reader, writer));
+            }
+            runner.stop();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
         fn at_the_cap_stalled_handshakes_make_room_first_and_a_ready_client_never_does() {
             let dir = dir("cap");
             let mut runner = start(&dir, Arc::new(Instant), IDLE_TIMEOUT);
@@ -1371,14 +1573,18 @@ mod tests {
             wait_until("two live connections", || runner.live() == 2);
             let mut sessions: Vec<_> = (0..MAX_CONNECTIONS - 2).map(|i| session(&dir, &keys[(1 + i) / READY_PER_CLIENT])).collect();
             assert_eq!(runner.live(), MAX_CONNECTIONS);
-            let mut last = session(&dir, &keys[(MAX_CONNECTIONS - 1) / READY_PER_CLIENT]);
+            // An eighth session: the pairing request makes room for its handshake, but
+            // once ready it is one ready too many, so it is closed itself.
+            let mut last = connect(&dir);
+            let opened = bitsov_mcp::open_session(&mut last.0, &mut last.1, &keys[(MAX_CONNECTIONS - 1) / READY_PER_CLIENT]);
             assert_eq!(read_frame(&mut waiting_r, MAX_FRAME_BYTES).unwrap(), None, "the pairing request made room");
-            assert!(lists_tools(&mut last.0, &mut last.1));
+            assert!(opened.is_err() || closed_by_app(&mut last.1), "an eighth ready session is closed");
+            wait_until("seven live connections", || runner.live() == MAX_READY);
 
-            // Eight ready clients: a new connection is closed at once, and all eight keep working.
-            let (_, mut refused) = connect(&dir);
-            assert!(closed_by_app(&mut refused), "no ready client is closed to make room");
-            assert_eq!(runner.live(), MAX_CONNECTIONS);
+            // Seven ready clients: a new connection still gets in, and all seven keep working.
+            let (mut next_r, mut next_w) = connect(&dir);
+            send(&mut next_w, r#"{"hello":"mcp-00"}"#);
+            assert_eq!(receive(&mut next_r)["error"], "unknown client", "the eighth place is open");
             assert!(lists_tools(&mut ready_r, &mut ready_w));
             for (reader, writer) in &mut sessions {
                 assert!(lists_tools(reader, writer));
@@ -1709,6 +1915,7 @@ mod tests {
     #[cfg(windows)]
     mod windows_runner_tests {
         use super::*;
+        use crate::mcp::runner::live::MAX_READY;
         use crate::ai::Preset;
         use crate::mcp::endpoint::MAX_CONNECTIONS;
         use crate::mcp::store::testing::{MemFile, TagSealer};
@@ -1761,14 +1968,6 @@ mod tests {
         /// True once the app has closed this connection.
         fn closed_by_app(reader: &mut BufReader<PipeHalf>) -> bool {
             matches!(reader.read(&mut [0u8; 1]), Ok(0))
-        }
-
-        /// Refused at once: the pipe cut it before or right after it opened.
-        fn refused(name: &str) -> bool {
-            match try_connect(name) {
-                Ok((mut reader, _)) => closed_by_app(&mut reader),
-                Err(_) => true,
-            }
         }
 
         fn send(writer: &mut PipeHalf, line: &str) {
@@ -1908,6 +2107,30 @@ mod tests {
         }
 
         #[test]
+        fn with_seven_ready_sessions_an_eighth_is_closed_and_pairing_still_gets_in() {
+            let name = pipe("keep");
+            let mut runner = start(&name, Deadlines::default());
+            let keys: Vec<_> = (0..MAX_CONNECTIONS / READY_PER_CLIENT).map(|_| pair(&runner, &name)).collect();
+            wait_until("the pairing connections to end", || runner.live() == 0);
+            let mut sessions: Vec<Client> = (0..MAX_READY).map(|i| session(&name, &keys[i / READY_PER_CLIENT])).collect();
+            assert_eq!(runner.live(), MAX_READY);
+            // The fourth client's second session would make eight ready: it is closed itself.
+            let mut eighth = connect(&name);
+            let opened = bitsov_mcp::open_session(&mut eighth.0, &mut eighth.1, &keys[MAX_READY / READY_PER_CLIENT]);
+            assert!(opened.is_err() || closed_by_app(&mut eighth.0), "an eighth ready session is closed");
+            wait_until("seven live connections", || runner.live() == MAX_READY);
+            // The place kept open takes a pairing request, and the seven keep working.
+            let mut asked = ask_pairing(&runner, &name);
+            assert_eq!(runner.live(), MAX_CONNECTIONS);
+            send(&mut asked.1, r#"{"pair_status":true}"#);
+            assert_eq!(receive(&mut asked.0)["pair"], "waiting");
+            for client in &mut sessions {
+                assert!(lists_tools(client));
+            }
+            runner.stop();
+        }
+
+        #[test]
         fn at_the_cap_stalled_handshakes_make_room_first_and_a_ready_client_never_does() {
             let name = pipe("cap");
             let mut runner = start(&name, Deadlines::default());
@@ -1934,13 +2157,18 @@ mod tests {
             wait_until("two live connections", || runner.live() == 2);
             let mut sessions: Vec<Client> = (0..MAX_CONNECTIONS - 2).map(|i| session(&name, &keys[(1 + i) / READY_PER_CLIENT])).collect();
             assert_eq!(runner.live(), MAX_CONNECTIONS);
-            let mut last = session(&name, &keys[(MAX_CONNECTIONS - 1) / READY_PER_CLIENT]);
+            // An eighth session: the pairing request makes room for its handshake, but
+            // once ready it is one ready too many, so it is closed itself.
+            let mut last = connect(&name);
+            let opened = bitsov_mcp::open_session(&mut last.0, &mut last.1, &keys[(MAX_CONNECTIONS - 1) / READY_PER_CLIENT]);
             assert_eq!(read_frame(&mut waiting.0, MAX_FRAME_BYTES).unwrap(), None, "the pairing request made room");
-            assert!(lists_tools(&mut last));
+            assert!(opened.is_err() || closed_by_app(&mut last.0), "an eighth ready session is closed");
+            wait_until("seven live connections", || runner.live() == MAX_READY);
 
-            // Eight ready clients: a new connection is refused at once, and all eight keep working.
-            assert!(refused(&name), "no ready client is closed to make room");
-            assert_eq!(runner.live(), MAX_CONNECTIONS);
+            // Seven ready clients: a new connection still gets in, and all seven keep working.
+            let mut next = connect(&name);
+            send(&mut next.1, r#"{"hello":"mcp-00"}"#);
+            assert_eq!(receive(&mut next.0)["error"], "unknown client", "the eighth place is open");
             assert!(lists_tools(&mut ready));
             for client in &mut sessions {
                 assert!(lists_tools(client));
