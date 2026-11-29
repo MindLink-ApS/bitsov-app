@@ -354,7 +354,7 @@ mod live {
                 .filter(|(_, c)| c.client.as_deref() == Some(client) && c.phase.load(Ordering::SeqCst) == READY)
                 .map(|(k, _)| *k)
                 .collect();
-            // `key` is among them: its phase was stored as ready before this call.
+            // `key` is among them: its phase was stored as ready, under this lock, before this call.
             if theirs.len() > READY_PER_CLIENT {
                 return theirs.into_iter().filter(|k| *k != key).min();
             }
@@ -484,9 +484,15 @@ mod live {
         drop(live);
         let spawned = (shared.spawn)(Box::new(move || {
             let report = |now: Phase, client: Option<&str>| {
-                phase.store(phase_code(now), Ordering::SeqCst);
-                let Some(client) = client else { return };
+                let Some(client) = client else {
+                    phase.store(phase_code(now), Ordering::SeqCst);
+                    return;
+                };
+                // Ready is published under the live lock, with the decision on
+                // the caps: no other connection may count this one ready while
+                // its own decision (perhaps closing its client's oldest) waits.
                 let mut live = place.shared.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                phase.store(phase_code(now), Ordering::SeqCst);
                 if let Some(closing) = live.ready_as(place.key, client) {
                     // Its thread ends on the closed connection; its place is free at once.
                     if let Some(closed) = live.conns.remove(&closing) {
@@ -627,6 +633,60 @@ mod live {
             ready(&mut live, key, clients[key as usize / READY_PER_CLIENT]);
         }
         assert_eq!(ready(&mut live, last, "mcp-0a"), Some(0));
+    }
+
+    /// A3 (a client's third session) and B2 (another client's second) become
+    /// ready together while six are ready. A3 waits for the live lock while
+    /// B2 decides under it: B2 must not count A3 as ready yet, since A3 will
+    /// replace its own oldest and B2 fits.
+    #[cfg(test)]
+    #[test]
+    fn a_session_that_fits_is_never_closed_for_one_still_deciding() {
+        use std::sync::mpsc;
+        const WAIT: Duration = Duration::from_secs(10);
+        let shared = shared_for_test();
+        let (reached_tx, reached) = mpsc::channel::<()>();
+        let (go_tx, go) = mpsc::channel::<()>();
+        let (done_tx, done) = mpsc::channel::<()>();
+        // A3, on a real connection thread: once told, it reports ready as `mcp-0a`.
+        admit(&shared, Box::new(|| {}), move |_, report: &dyn Fn(Phase, Option<&str>)| {
+            go.recv().unwrap();
+            reached_tx.send(()).unwrap();
+            report(Phase::Ready, Some("mcp-0a"));
+            let _ = done.recv_timeout(WAIT);
+        });
+        let a3 = 0;
+        let mut live = shared.live.lock().unwrap();
+        let ready_conn = |client: &str| LiveConn { close: Box::new(|| {}), phase: Arc::new(AtomicU8::new(READY)), client: Some(client.to_owned()) };
+        for (key, client) in [(100, "mcp-0a"), (101, "mcp-0a"), (102, "mcp-0b"), (103, "mcp-0c"), (104, "mcp-0c"), (105, "mcp-0d")] {
+            live.conns.insert(key, ready_conn(client));
+        }
+        let b2 = 106;
+        live.conns.insert(b2, LiveConn { close: Box::new(|| {}), phase: Arc::new(AtomicU8::new(HANDSHAKE)), client: None });
+        // A3 reports while this thread holds the lock: it is held up at the lock.
+        go_tx.send(()).unwrap();
+        reached.recv_timeout(WAIT).unwrap();
+        let started = Instant::now();
+        while live.conns[&a3].phase.load(Ordering::SeqCst) != READY && started.elapsed() < Duration::from_millis(300) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // B2 decides under the lock, as its own report does.
+        live.conns[&b2].phase.store(READY, Ordering::SeqCst);
+        assert_eq!(live.ready_as(b2, "mcp-0b"), None, "B2 fits: A3 has not been counted before its own decision");
+        drop(live);
+        // A3 then takes the lock and replaces its client's oldest.
+        let started = Instant::now();
+        while shared.live.lock().unwrap().conns.contains_key(&100) {
+            assert!(started.elapsed() < WAIT, "A3 replaced its client's oldest");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let live = shared.live.lock().unwrap();
+        assert!(live.conns.contains_key(&b2) && live.conns.contains_key(&a3));
+        assert_eq!(live.conns.values().filter(|c| c.phase.load(Ordering::SeqCst) == READY).count(), MAX_READY);
+        drop(live);
+        done_tx.send(()).unwrap();
+        shared.stopping.store(true, Ordering::SeqCst);
+        shared.close_all_and_join_within(WAIT);
     }
 
     /// A [`Shared`] whose connections never read.
