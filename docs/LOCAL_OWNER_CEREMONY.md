@@ -84,9 +84,12 @@ refused. Finalize's node-owned alignment changes the mnemonic path to `.enc`.
 
 `local_owner::config_tests::bootstrap_config_matches_node_init` guards this mirror
 against the node binary itself. It shares discovery with the real lifecycle test
-below, runs `init --tier full --non-interactive --dir <scratch>`, and compares parsed
-TOML with the production bootstrap writer. Both scratch directories are removed
-afterward; init's disposable mnemonic and stdout/stderr never enter test logs.
+below, runs `init --tier full --non-interactive --network <signet|bitcoin> --dir <scratch>`
+for each explicit network, and compares parsed TOML with
+`write_bootstrap_config_for_network`. Product first-run also passes `--network signet`
+so a later node-default change cannot silently retarget the wallet. Both scratch
+directories are removed afterward; init's disposable mnemonic and stdout/stderr
+never enter test logs.
 The test explicitly lists every permitted difference: absolute scratch roots,
 `mnemonic.txt` versus the owner's `identity/mnemonic.txt`, and the exact serde
 defaults intentionally omitted by the app (including the empty identity

@@ -639,7 +639,7 @@ async fn fresh_profile_startup_creates_nothing_until_the_owner_chooses_this_mac(
     assert_eq!(lines.len(), 2, "{log}");
     assert_eq!(
         lines[0],
-        format!("init --dir {} --non-interactive --tier full", app_data.display())
+        format!("init --dir {} --non-interactive --tier full --network signet", app_data.display())
     );
     assert!(lines[1].starts_with("start --config "), "{log}");
     assert_eq!(created_node_files(&app_data).len(), 5);

@@ -124,7 +124,7 @@ mod owner_contact;
 /// this; only a debug `dev-node` build may move the port (`dev_node::api_base`).
 const API_BASE: &str = "http://127.0.0.1:3141/api/v1";
 
-/// Pinned onboarding contract (BitSov-bitsov `v0.3.0-rc24`): the funding
+/// Pinned onboarding contract (BitSov-bitsov `v0.3.0-rc25`): the funding
 /// state machine moves to this step once the node has observed the required deposit
 /// in its own wallet. Kept host-side so the renderer never re-implements the contract.
 const FUNDING_SEEN: &str = "funding-seen";
@@ -1219,7 +1219,7 @@ async fn init_node(
     state.require_local_setup()?;
     let data_dir = data_dir.to_string_lossy();
     let mut args = vec!["init", "--dir", &data_dir, "--non-interactive", "--tier", "full"];
-    if state.signet_only { args.extend(["--network", "signet"]); }
+    if state.init_network_supported() { args.extend(["--network", "signet"]); }
     // Tests run a scripted stand-in; never a real node.
     #[cfg(all(test, desktop, not(feature = "mobile")))]
     let test_sidecar = state.test_sidecar.lock().unwrap().clone();
@@ -1364,11 +1364,7 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
     #[cfg(all(test, desktop, not(feature = "mobile")))]
     let program = state.test_sidecar.lock().unwrap().clone().unwrap_or(program);
     let password = if local_owner {
-        Some(if state.signet_only {
-            local_owner::prepare_launch_for_network(config, "signet", owner_password::load)?
-        } else {
-            local_owner::prepare_launch(config, owner_password::load)?
-        })
+        Some(local_owner::prepare_launch_for_network(config, "signet", owner_password::load)?)
     } else { None };
     state.require_signet_config(config)?;
     let mut cmd = std::process::Command::new(&program);

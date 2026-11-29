@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 //   into the app config. Older pins can omit these fields too. New fields and
 //   changed defaults must fail until deliberately reviewed here. The three
 //   known rc7/owner-node web default differences are listed separately below.
-// Defaults validated against the signed rc24 binary. LAN setup
+// Defaults validated against the signed rc25 binary. LAN setup
 // limits are internal constants; grant breakers live in pairing records, not TOML.
 const OMITTED_DEFAULTS: &str = r#"
 disk_free_floor_bytes = 2147483648
@@ -112,7 +112,7 @@ rotation_count = 24
 listen_addr = "127.0.0.1:3141"
 rate_limit_rps = 60
 cors_enabled = true
-# rc24: the owner API stays loopback-only without an explicit opt-in.
+# rc25: the owner API stays loopback-only without an explicit opt-in.
 allow_non_loopback_bind = false
 
 [remote_access]
@@ -142,7 +142,7 @@ kits_per_day = 2
 enabled = false
 
 [calls]
-# rc24: inherited per-direction media limits; no bulk-lane dropping by default.
+# rc25: inherited per-direction media limits; no bulk-lane dropping by default.
 media_max_frames_per_second = 100
 media_max_bytes_per_second = 65536
 media_drop_bulk_over_share = false
@@ -256,6 +256,12 @@ fn bootstrap_config_matches_node_init() {
     let Some(binary) = super::process_tests::real_node_binary() else {
         return;
     };
+    for network in ["signet", "bitcoin"] {
+        assert_bootstrap_matches_node_init(&binary, network);
+    }
+}
+
+fn assert_bootstrap_matches_node_init(binary: &Path, network: &str) {
     let scratch = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(scratch.path()).unwrap();
     let node_dir = root.join("node");
@@ -264,18 +270,19 @@ fn bootstrap_config_matches_node_init() {
 
     // init creates a disposable seed, unlike bootstrap. Close stdin and suppress
     // all output so neither prompts nor generated mnemonic words reach CI logs.
+    // Always pass --network so the guard cannot silently follow a later node default.
     let status = Command::new(binary)
-        .args(["init", "--tier", "full", "--non-interactive", "--dir"])
+        .args(["init", "--tier", "full", "--non-interactive", "--network", network, "--dir"])
         .arg(&node_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .expect("run real node init");
-    assert!(status.success(), "node init failed: {status}");
+    assert!(status.success(), "node init --network {network} failed: {status}");
 
     let app_config = app_dir.join("konsensus.toml");
-    write_bootstrap_config(&app_config).unwrap();
+    write_bootstrap_config_for_network(&app_config, network).unwrap();
     assert_eq!(std::fs::read_dir(&app_dir).unwrap().count(), 1);
     let read = |path: &Path| -> toml::Value {
         toml::from_str(&std::fs::read_to_string(path).unwrap())
@@ -297,6 +304,6 @@ fn bootstrap_config_matches_node_init() {
     );
     assert_eq!(
         app, node,
-        "bootstrap defaults drifted from konsensus init --tier full"
+        "bootstrap defaults drifted from konsensus init --tier full --network {network}"
     );
 }

@@ -11,21 +11,21 @@ scb_dir = "NODE_DIRECTORY/backups"
 max_call_minutes = 10
 
 [chain]
-api_url = "https://blockstream.info"
+api_url = "https://mempool.space/signet"
 backend = "esplora"
-esplora_url_fallback = "https://mempool.space"
+esplora_url_fallback = "https://blockstream.info/signet"
 
 [identity]
 mnemonic_file = "NODE_DIRECTORY/identity/mnemonic.txt"
 
 [lightning]
 backend = "ldk"
-esplora_url = "https://blockstream.info/api"
-esplora_url_fallback = "https://mempool.space/api"
+esplora_url = "https://mempool.space/signet/api"
+esplora_url_fallback = "https://blockstream.info/signet/api"
 listening_address = "0.0.0.0:9735"
 max_channel_capacity_sats = 1000000
 max_total_channel_capacity_sats = 2000000
-network = "bitcoin"
+network = "signet"
 
 [network]
 listen_addr = "0.0.0.0:9736"

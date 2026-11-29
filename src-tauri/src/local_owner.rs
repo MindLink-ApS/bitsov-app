@@ -182,7 +182,7 @@ mod tests {
 // Deliberate release lock. Update only together with the verified sidecar pin.
 pub const BUNDLED_NODE_SUPPORTS_LOCAL_OWNER: bool = true;
 // Update only together with a verified sidecar pin that supports init --network.
-pub const BUNDLED_NODE_SUPPORTS_INIT_NETWORK: bool = false;
+pub const BUNDLED_NODE_SUPPORTS_INIT_NETWORK: bool = true;
 fn gate(build: bool, runtime: bool, dev_sidecar: bool, debug: bool) -> bool {
     build && runtime && (BUNDLED_NODE_SUPPORTS_LOCAL_OWNER || (debug && dev_sidecar))
 }
@@ -725,12 +725,14 @@ pub fn launch_enabled(enabled: bool, config: &Path) -> Result<bool, String> {
     Ok(!path.try_exists().map_err(|_| "Cannot inspect the existing identity")?)
 }
 
-/// Prepare owner startup while the directory is still observably fresh.
+/// Test helper. Production launch always names the network via
+/// `prepare_launch_for_network` so a later node-default change cannot drift it.
+#[cfg(test)]
 pub fn prepare_launch(
     config: &Path,
     load: impl FnOnce(&Path, bool) -> Result<Zeroizing<Vec<u8>>, String>,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
-    prepare_launch_for_network(config, "bitcoin", load)
+    prepare_launch_for_network(config, "signet", load)
 }
 
 pub fn prepare_launch_for_network(
@@ -749,7 +751,7 @@ pub fn prepare_launch_for_network(
         if !fresh {
             return Err("The existing node directory has no config. Restore its config before starting; owner setup will not replace existing node state.".into());
         }
-        let write = if network == "bitcoin" { write_bootstrap_config(config) }
+        let write = if network == "signet" { write_bootstrap_config(config) }
             else { write_bootstrap_config_for_network(config, network) };
         write.map_err(|_| {
             "Could not durably write the bootstrap config; the node was not started."
@@ -762,9 +764,11 @@ pub fn prepare_launch_for_network(
 /// relying on node serde defaults except where the constructor differs. No seed,
 /// marker, database or identity directory is created. Keep in sync with the node
 /// when promoting the gated sidecar pin (see docs/LOCAL_OWNER_CEREMONY.md).
-/// Mirrors rc24 init defaults, with a 10-minute call limit for the app budget.
+/// Product first-run mirrors rc25 `init --tier full --network signet`
+/// (signet Esplora endpoints), with a 10-minute call limit for the app budget.
+/// Bitcoin remains an explicit `--network bitcoin` fixture only.
 fn write_bootstrap_config(config: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    write_bootstrap_config_for_network(config, "bitcoin")
+    write_bootstrap_config_for_network(config, "signet")
 }
 
 pub(super) fn write_bootstrap_config_for_network(config: &Path, network: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -796,7 +800,7 @@ pub(super) fn write_bootstrap_config_for_network(config: &Path, network: &str) -
         "storage": {"backend": "sqlite", "path": dir.join("konsensus.db")},
         "backup": {"scb_dir": dir.join("backups")},
         "api": {"audit_log_path": dir.join("audit.jsonl"), "operator_probes_enabled": false},
-        // rc24 init defaults; cap call duration to the app budget.
+        // rc25 init defaults; cap call duration to the app budget.
         "pricing": {"call_block_msat": 10_000},
         "calls": {"max_call_minutes": 10},
         "pairing": {"second_device_claim_v1": true, "second_device_enrollment": false},
@@ -881,6 +885,7 @@ mod lifecycle_tests {
             dir.join("identity/mnemonic.txt").to_str()
         );
         assert_eq!(value["lightning"]["backend"].as_str(), Some("ldk"));
+        assert_eq!(value["lightning"]["network"].as_str(), Some("signet"));
         assert_eq!(value["network"]["tier"].as_str(), Some("T2"));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         prepare_launch(&config, |_, fresh| {
