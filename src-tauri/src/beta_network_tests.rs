@@ -61,6 +61,7 @@ async fn beta_init_without_network_flag_support_offers_no_local_setup() {
     std::fs::remove_file(&config).unwrap();
     let data_dir = config.parent().unwrap();
     let state = app.state::<NodeState>();
+    *state.test_init_network_support.lock().unwrap() = Some(false);
     start_local_node(app.handle(), data_dir, data_dir, None, false).await;
     let status = serde_json::to_value(state.status_snapshot()).unwrap();
     assert_eq!(status["network_refusal"], "local_unavailable");
