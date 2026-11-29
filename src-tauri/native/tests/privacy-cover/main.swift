@@ -40,4 +40,13 @@ precondition(covered == 3 && coverThreadWasMain, "run later, on main")
 for observer in observers { center.removeObserver(observer) }
 center.post(name: resign, object: nil)
 precondition(covered == 3)
-print("privacy cover: covers inside the notice on main, hands off-main notices to main")
+// Which windows get a cover: scene windows and the application's own (the
+// legacy lifecycle this app runs keeps its window outside any scene), each once.
+final class Window {}
+let main = Window(), sceneOnly = Window(), legacyOnly = Window()
+precondition(windowsToCover(sceneWindows: [Window](), applicationWindows: [legacyOnly]).map(ObjectIdentifier.init) == [ObjectIdentifier(legacyOnly)],
+             "a window in no scene is still covered")
+let both = windowsToCover(sceneWindows: [main, sceneOnly], applicationWindows: [main, legacyOnly, main])
+precondition(both.map(ObjectIdentifier.init) == [main, sceneOnly, legacyOnly].map(ObjectIdentifier.init), "each window once")
+precondition(windowsToCover(sceneWindows: [Window](), applicationWindows: [Window]()).isEmpty)
+print("privacy cover: covers inside the notice on main, hands off-main notices to main, covers scene and application windows once each")

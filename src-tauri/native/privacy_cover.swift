@@ -22,6 +22,14 @@ func installPrivacyCover(
         + uncoverOn.map { center.addObserver(forName: $0, object: nil, queue: nil, using: onMain(uncover)) }
 }
 
+/// Every window to cover, each once: those of the connected scenes, and the
+/// application's own windows, which an app on the legacy (scene-less)
+/// lifecycle keeps outside any scene.
+func windowsToCover<Window: AnyObject>(sceneWindows: [Window], applicationWindows: [Window]) -> [Window] {
+    var seen = Set<ObjectIdentifier>()
+    return (sceneWindows + applicationWindows).filter { seen.insert(ObjectIdentifier($0)).inserted }
+}
+
 #if os(iOS)
 import UIKit
 
@@ -30,17 +38,21 @@ private var covers: [UIView] = []
 
 private func coverWindows() {
     guard covers.isEmpty else { return }
-    for scene in UIApplication.shared.connectedScenes {
-        guard let windowScene = scene as? UIWindowScene else { continue }
-        for window in windowScene.windows {
-            let cover = UIView(frame: window.bounds)
-            cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            cover.backgroundColor = .systemBackground
-            window.addSubview(cover)
-            // In the window's laid-out hierarchy before the notice returns.
-            window.layoutIfNeeded()
-            covers.append(cover)
-        }
+    let application = UIApplication.shared
+    let sceneWindows = application.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
+    // The app has no UIApplicationSceneManifest, so it runs the legacy lifecycle:
+    // its window is the application's, not a scene's. `windows` is deprecated
+    // for scene apps; it is the list that holds a legacy app's windows.
+    var applicationWindows = application.windows
+    if let delegateWindow = application.delegate?.window ?? nil { applicationWindows.append(delegateWindow) }
+    for window in windowsToCover(sceneWindows: sceneWindows, applicationWindows: applicationWindows) {
+        let cover = UIView(frame: window.bounds)
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        cover.backgroundColor = .systemBackground
+        window.addSubview(cover)
+        // In the window's laid-out hierarchy before the notice returns.
+        window.layoutIfNeeded()
+        covers.append(cover)
     }
 }
 
