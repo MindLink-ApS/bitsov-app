@@ -15,8 +15,8 @@ export const appEn = {
   obDeviceSetupHelp: "Device setup could not finish. Ask your node’s owner for help, then try again.",
 
   obTicketWhere: "On the new device, open BitSov and choose “A home node (Pi/Umbrel)” on a computer, then scan or paste this ticket. It works once and expires in five minutes.",
-  obMacOnlyHint: isMacOS() ? "Only this Mac can use this node. A phone can join a home node or a separately configured Mac that stays on." : "Only this computer can use this node. A phone can join a home node or a separately configured Mac that stays on.",
-  obComputerAtHome: "A home node (Pi/Umbrel)",
+  obMacOnlyHint: isMacOS() ? "Only this Mac can use this box. A phone can join a box at home, or a Mac set up separately that stays on." : "Only this computer can use this box. A phone can join a box at home, or a Mac set up separately that stays on.",
+  obComputerAtHome: "A box at home (Pi/Umbrel)",
   obHomeComputerHint: isMacOS() ? "Already have a Pi, Umbrel, or a Mac configured as a home node? Connect to it here. It must stay on for your Mac and phone to use it. Its keys stay on that computer." : "Already have a Pi, Umbrel, or a Mac configured as a home node? Connect to it here. It must stay on for your computer and phone to use it. Its keys stay on that computer.",
 
   "notificationGranted": isMacOS() ? "Allowed in BitSov. macOS controls delivery and sound; if alerts are missing, check System Settings → Notifications → BitSov." : "Allowed in BitSov. Your system controls delivery and sound; if alerts are missing, check its notification settings for BitSov.",
@@ -44,7 +44,7 @@ export const appEn = {
   "phoneCalls": "Calls",
   "phoneNavigation": "Main navigation",
   "phoneShare": "Share my card / QR",
-  "phoneAddSats": "Add sats",
+  "phoneAddSats": "Add money",
   "phoneAddDevice": "Add a device",
   "phoneOpenChat": "Open chat",
   "ownerApprovalListTitle": "Approvals waiting for you",
@@ -968,8 +968,8 @@ export const appDa: Record<keyof typeof appEn, string> = {
   obDeviceSetupHelp: "Enheden kunne ikke sættes op. Bed nodens ejer om hjælp, og prøv igen.",
 
   obTicketWhere: "Åbn BitSov på den nye enhed. På en computer vælger du “En hjemmenode (Pi/Umbrel)”. Scan eller indsæt så dette parringslink. Det kan bruges én gang og udløber efter fem minutter.",
-  obMacOnlyHint: isMacOS() ? "Kun denne Mac kan bruge denne node. En telefon kan tilsluttes en hjemmenode eller en Mac, der er sat op særskilt som hjemmenode og bliver ved med at være tændt." : "Kun denne computer kan bruge denne node. En telefon kan tilsluttes en hjemmenode eller en Mac, der er sat op særskilt som hjemmenode og bliver ved med at være tændt.",
-  obComputerAtHome: "En hjemmenode (Pi/Umbrel)",
+  obMacOnlyHint: isMacOS() ? "Kun denne Mac kan bruge denne boks. En telefon kan tilsluttes en boks derhjemme eller en Mac, der er sat op særskilt og bliver ved med at være tændt." : "Kun denne computer kan bruge denne boks. En telefon kan tilsluttes en boks derhjemme eller en Mac, der er sat op særskilt og bliver ved med at være tændt.",
+  obComputerAtHome: "En boks derhjemme (Pi/Umbrel)",
   obHomeComputerHint: isMacOS() ? "Har du allerede en Pi, Umbrel eller en Mac sat op som hjemmenode? Tilslut den her. Den skal være tændt, så din Mac og telefon kan bruge den. Nøglerne bliver på den computer." : "Har du allerede en Pi, Umbrel eller en Mac sat op som hjemmenode? Tilslut den her. Den skal være tændt, så din computer og telefon kan bruge den. Nøglerne bliver på den computer.",
 
   "approvalSetupReason": isMacOS() ? "Touch ID-godkendelser er ikke indstillet på denne enhed. Indstil dem her for at godkende i appen. Indtil da skal din nodes ejer godkende på noden." : "Enhedsgodkendelser er ikke indstillet på denne enhed. Indstil dem her for at godkende i appen. Indtil da skal din nodes ejer godkende på noden.",
@@ -997,7 +997,7 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "phoneCalls": "Opkald",
   "phoneNavigation": "Hovednavigation",
   "phoneShare": "Del mit kort / QR",
-  "phoneAddSats": "Tilføj sats",
+  "phoneAddSats": "Indsæt penge",
   "phoneAddDevice": "Tilføj en enhed",
   "phoneOpenChat": "Åbn chat",
   "ownerApprovalListTitle": "Godkendelser, der venter på dig",

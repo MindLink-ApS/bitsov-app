@@ -345,10 +345,11 @@ describe('pairing panel', () => {
     expect(el.querySelector('[data-short-code]')).toBeNull();
   });
 
-  it('paired shows read + receive and the code as a tripwire, not a control', () => {
+  it('paired shows read and receive in plain words and the code as a tripwire, not a control', () => {
     const el = show(paired, ready);
     const panel = el.querySelector('[data-pairing="paired"]')!;
-    expect(panel.textContent).toContain('read + receive');
+    expect(panel.textContent).toContain('This app can: read and receive');
+    expect(panel.textContent).not.toContain('read + receive');
     const code = el.querySelector('[data-short-code]')!;
     expect(code.textContent).toContain('ABCD-EFGH');
     expect(code.textContent).toContain('matches what your node printed');
@@ -443,14 +444,14 @@ describe('pairing panel', () => {
     expect(panel.textContent).toContain('older node');
     expect(panel.textContent).not.toContain('bundled node');
     expect(panel.textContent).toContain('/auth/local');
-    expect(panel.textContent).not.toContain('read + receive');
+    expect(panel.textContent).not.toContain('read and receive');
     expect(el.querySelector('[data-short-code]')).toBeNull();
   });
 
   it('identity-free node describes local restore', () => {
     const el = show({ ...paired, scopes: ['read', 'receive', 'identity'], bootstrap: 'bootstrap' });
     const panel = el.querySelector('[data-pairing="paired"]')!;
-    expect(panel.textContent).toContain('read + receive + identity');
+    expect(panel.textContent).toContain('read, receive and set up your identity');
     expect(el.textContent).toContain('identity-free');
     expect(el.textContent).toContain('restore an existing identity');
   });
@@ -525,7 +526,7 @@ describe('pairing panel', () => {
     const el = show(starting, booting);
     expect(el.querySelector('[data-target="local"]')).not.toBeNull();
     expect(el.querySelector('h1')!.textContent).toBe('Where should your box run?');
-    expect(el.querySelector('[data-target="network"] strong')!.textContent).toBe('A home node (Pi/Umbrel)');
+    expect(el.querySelector('[data-target="network"] strong')!.textContent).toBe('A box at home (Pi/Umbrel)');
     expect(el.querySelector('[data-target="network"]')!.closest('details')).toBeNull();
   });
 
@@ -546,7 +547,7 @@ describe('pairing panel', () => {
     expect(local.getAttribute('aria-checked')).toBe('true');
     expect(local.textContent).toContain('awake and BitSov must stay open');
     // Said at the fork: a node on this Mac is for this Mac only (no box or sticker assumed).
-    expect(local.querySelector('[data-local-only]')!.textContent).toBe('Only this Mac can use this node. A phone can join a home node or a separately configured Mac that stays on.');
+    expect(local.querySelector('[data-local-only]')!.textContent).toBe('Only this Mac can use this box. A phone can join a box at home, or a Mac set up separately that stays on.');
     const home = el.querySelector<HTMLButtonElement>('[data-target="network"]')!;
     expect(home.parentElement).toBe(local.parentElement);
     expect(home.closest('details')).toBeNull();
@@ -897,7 +898,7 @@ describe('pairing panel', () => {
     // Three visible stage labels; pairing is announced but not a separate stage.
     const visible = [...first.querySelectorAll('.stepper .step-label:not(.sr-only)')].map((s) =>
       [...s.childNodes].filter((n) => !(n instanceof HTMLElement && n.classList.contains('sr-only'))).map((n) => n.textContent).join(''));
-    expect(visible).toEqual(['Your box', 'Your identity', 'Add sats (optional)']);
+    expect(visible).toEqual(['Your box', 'Your identity', 'Add money (optional)']);
     dispose?.();
     mount?.remove();
 
@@ -914,7 +915,7 @@ describe('pairing panel', () => {
     expect(head.textContent).not.toContain('restore it now');
     expect(head.textContent).toContain('Restore your existing identity on this Mac');
     const access = el.querySelector('[data-pairing="paired"] .pairing-access')!;
-    expect(access.textContent).toContain('read + receive');
+    expect(access.textContent).toContain('read and receive');
     expect(access.closest('details')).toBeNull();
     dispose?.();
     mount?.remove();
