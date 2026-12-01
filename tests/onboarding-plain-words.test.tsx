@@ -11,7 +11,7 @@ afterEach(() => setLanguagePref('en'));
 
 const FIRST_RUN_KEYS: CopyKey[] = [
   'obAddSats', 'caAddSats', 'phoneAddSats',
-  'obMacOnlyHint', 'obComputerAtHome',
+  'obMacOnlyHint', 'obComputerAtHome', 'obHomeComputerHint',
   'obSetUpMacExplain', 'obSetUpMacOther', 'obSetUpMacConfirm',
   'obCreateIdentityBelow', 'obReadTrust', 'obRestoreOnMac', 'obRestoreAtNode',
   'obRecoveryControlsIdentity',
