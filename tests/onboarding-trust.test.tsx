@@ -157,8 +157,8 @@ it('a Danish trust save failure shows the Danish message, not the raw error', as
 // The phrase is shown once in the setup ceremonies (RemoteOwnerCeremony, LocalOwnerCeremony)
 // and a typed restore phrase is forwarded to the node, so the disclosure must not promise
 // that BitSov never shows or copies it.
-const KEYS_EN = 'Your keys stay in the node. BitSov shows a new recovery phrase only once, during setup, so you can write it down. A phrase you type to restore goes straight to the node. The app keeps no copy.';
-const KEYS_DA = 'Dine nøgler bliver i noden. BitSov viser en ny gendannelsessætning kun én gang, under opsætningen, så du kan skrive den ned. En sætning, du skriver for at gendanne, går direkte til noden. Appen gemmer ingen kopi.';
+const KEYS_EN = 'Your keys stay in your box. BitSov shows a new recovery phrase only once, during setup, so you can write it down. A phrase you type to restore goes straight to your box. The app keeps no copy.';
+const KEYS_DA = 'Dine nøgler bliver i din boks. BitSov viser en ny gendannelsessætning kun én gang, under opsætningen, så du kan skrive den ned. En sætning, du skriver for at gendanne, går direkte til din boks. Appen gemmer ingen kopi.';
 
 it.each([true, false])('the English G6 disclosure describes the one-time phrase display, not a never-shown promise (remote=%s)', async remote => {
   setLanguagePref('en');
@@ -192,7 +192,7 @@ it.each([true, false])('renders the G6 disclosure and its button in Danish (remo
   }
   expect(text).toContain(KEYS_DA);
   expect(text).not.toContain('viser dig aldrig');
-  for (const english of ['read this before you deposit', 'Your keys stay in the node', 'Only fund a node']) expect(text).not.toContain(english);
+  for (const english of ['read this before you deposit', 'Your keys stay in your box', 'Only fund a node']) expect(text).not.toContain(english);
   const buttons = [...document.querySelectorAll('button')].map(b => b.textContent?.trim());
   expect(buttons).toContain('Jeg forstår — fortsæt');
   expect(buttons).not.toContain('I understand — continue');

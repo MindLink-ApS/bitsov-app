@@ -57,7 +57,7 @@ describe('scopeWords', () => {
   it('says it in Danish', () => {
     setLanguagePref('da');
     expect(scopeWords(['read', 'receive', 'spend'])).toBe('læse, modtage og betale');
-    expect(scopeWords(['read', 'receive', 'identity'])).toBe('læse, modtage og oprette din identitet');
+    expect(scopeWords(['read', 'receive', 'identity'])).toBe('læse, modtage og sætte din identitet op');
   });
 
   it('keeps a scope without a plain word as the node names it', () => {
