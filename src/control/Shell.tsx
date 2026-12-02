@@ -4,7 +4,7 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { MicAccessNote } from './MicAccessNote';
-import { knownCallLimit, RingBudgetNote } from './ringBudget';
+import { currentCallLimit, knownCallLimit, RingBudgetNote } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
@@ -1466,8 +1466,8 @@ export function ControlCenter(props: Props) {
     setCallSeal(state);
     setCallWords(words ?? null);
   });
-  // This session, never stored: the call limit (`max_call_minutes`) the box last pinned on one
-  // of our reservations, else the one its `/status` reports (absent on older nodes). The
+  // This session, never stored: the call limit (`max_call_minutes`) the box's latest `/status`
+  // reports, else the one it last pinned on one of our reservations (older nodes). The
   // contact-budget line in the call confirm and the pre-Ring hold check use it; while it is
   // unknown neither does anything and the node stays the authority.
   const [seenCallLimit, setSeenCallLimit] = createSignal<{ node: string; minutes: number } | null>(null);
@@ -1476,12 +1476,7 @@ export function ControlCenter(props: Props) {
     const node = ownId();
     if (node && minutes !== null) setSeenCallLimit({ node, minutes });
   });
-  const callLimitMinutes = () => {
-    const s = seenCallLimit();
-    if (s && s.node === ownId()) return s.minutes;
-    const o = overview();
-    return o && o.node_id === ownId() ? knownCallLimit(o.max_call_minutes) : null;
-  };
+  const callLimitMinutes = () => currentCallLimit(ownId(), overview(), seenCallLimit());
   const [waitingCalls, setWaitingCalls] = createSignal<CallView[]>([]);
   const waitingPanels = new Map<string, HTMLElement>();
   const isIncoming = (peer: string, id: string) => [callView(), ...waitingCalls()].some(v => v.peer === peer && v.callId === id && v.phase === 'incoming' && !v.silenced);

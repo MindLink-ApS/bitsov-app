@@ -31,6 +31,22 @@ export const knownCallLimit = (minutes: number | null | undefined): number | nul
   typeof minutes === 'number' && Number.isInteger(minutes) && minutes >= 1 && minutes <= 240 ? minutes : null;
 
 /**
+ * The call limit a new call of this node is checked against: the one its
+ * latest `/status` reports (the node pins that on a new call's hold), else the
+ * one it pinned on an earlier hold this session (an older node that does not
+ * report it). Only this node's values count; null while neither is known.
+ */
+export function currentCallLimit(
+  ownId: string,
+  status: { node_id: string; max_call_minutes?: number | null } | null | undefined,
+  seen: { node: string; minutes: number } | null | undefined,
+): number | null {
+  if (!ownId) return null;
+  const reported = status && status.node_id === ownId ? knownCallLimit(status.max_call_minutes) : null;
+  return reported ?? (seen && seen.node === ownId ? knownCallLimit(seen.minutes) : null);
+}
+
+/**
  * What this call would hold with the node's call limit known (display only):
  * minutes × (per-minute price + per-minute routing allowance) + offer + offer
  * routing cap + closing allowance (hangup + its routing cap, at least the

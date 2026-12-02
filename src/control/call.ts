@@ -1601,20 +1601,17 @@ export function createCallEngine(deps: CallDeps) {
       // Bounded by the grant's remaining budget; the node enforces the call's
       // own per-block ceiling, and the grant's per-call maximum only when the
       // owner chose it (never the node's messaging clamp).
-      const grant = deps.grant?.();
-      if (grant && q.call_total_msat > grant.remaining_msat) {
-        set({ ...IDLE, phase: 'ended', peer, error: tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(q.call_total_msat, 'up'), amount(grant.remaining_msat, 'down')), endWords: ((total, left) => () => tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(total, 'up'), amount(left, 'down')))(q.call_total_msat, grant.remaining_msat) });
-        deps.onBudgetNeeded?.(q.call_total_msat);
-        return;
-      }
       // M6: the node reserves the call's minutes with the offer, under its own call limit. With that
-      // limit known, a grant that cannot hold it is said before Ring, with the amount to ask for:
-      // nothing is sent. An unknown limit leaves the node the authority, as before.
+      // limit known, the call needs that hold (offer and closing hangup included); a grant that cannot
+      // hold it is said before Ring, with the amount to ask for: nothing is sent. An unknown limit
+      // leaves the node the authority for the minutes, and the offer and hangup are checked, as before.
       const hold = deps.minutes ? callHoldMsat(q, deps.callLimitMinutes?.() ?? null) : null;
-      if (grant && hold !== null && hold > grant.remaining_msat) {
+      const needed = Math.max(q.call_total_msat, hold ?? 0);
+      const grant = deps.grant?.();
+      if (grant && needed > grant.remaining_msat) {
         const left = grant.remaining_msat;
-        set({ ...IDLE, phase: 'ended', peer, error: tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(hold, 'up'), amount(left, 'down')), endWords: () => tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(hold, 'up'), amount(left, 'down')) });
-        deps.onBudgetNeeded?.(hold);
+        set({ ...IDLE, phase: 'ended', peer, error: tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(needed, 'up'), amount(left, 'down')), endWords: () => tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(needed, 'up'), amount(left, 'down')) });
+        deps.onBudgetNeeded?.(needed);
         return;
       }
       const perPayment = grant ? callPerPaymentMax(grant) : null;
@@ -1703,7 +1700,7 @@ export function createCallEngine(deps: CallDeps) {
         return;
       }
       if (!r.ok) {
-        if (r.error.code === 'grant_exhausted') deps.onBudgetNeeded?.(hold ?? q.call_total_msat);
+        if (r.error.code === 'grant_exhausted') deps.onBudgetNeeded?.(needed);
         // A refusal the app words itself stays the line; the node's own text goes under Details.
         const plain = session ? refusalWords(r.error) : null;
         if (plain) endSaying(plain, r.error.message, callRefusal(r.error));

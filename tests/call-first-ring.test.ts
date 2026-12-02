@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCallEngine, RING_WATCH_MS, type CallDeps, type CallView } from '../src/control/call';
 import { STATUS_POLL_MS, type MinutesDeps } from '../src/control/callMinutes';
-import { callHoldMsat } from '../src/control/ringBudget';
+import { callHoldMsat, currentCallLimit } from '../src/control/ringBudget';
 import { setLanguagePref } from '../src/i18n';
 import type { ActionError, CallQuote, CallReceipt, CallStatus, NodeGrantSummary } from '../src/control/types';
 
@@ -118,6 +118,23 @@ describe('the first Ring: the hold the node will make is checked against the gra
     await e.engine.hangup();
   });
 
+  it('a grant below even the offer and hangup asks for the whole hold, not the offer and hangup alone', async () => {
+    for (const left of [0, QUOTE.call_total_msat! - 1]) {
+      const e = engine({ minutes: idleMinutes(), grant: grantOf(left), limit: LIMIT });
+      await e.engine.place(A, 'audio', QUOTE);
+      expect(e.signals).toEqual([]);
+      expect(e.budgetNeeded[e.budgetNeeded.length - 1]).toBe(HOLD);
+      expect(e.last().error).toMatch(/^This call needs up to 921 sats\. Your node grant has (about )?(0|20) sats remaining\./);
+    }
+  });
+
+  it('with the limit unknown, a grant below the offer and hangup still asks for those, as before', async () => {
+    const e = engine({ minutes: idleMinutes(), grant: grantOf(0), limit: null });
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(e.signals).toEqual([]);
+    expect(e.budgetNeeded[e.budgetNeeded.length - 1]).toBe(QUOTE.call_total_msat);
+  });
+
   it('an unknown call limit leaves the node the authority, as before: the offer goes out', async () => {
     const e = engine({ minutes: idleMinutes(), grant: grantOf(500_000), limit: null });
     await e.engine.place(A, 'audio', QUOTE);
@@ -190,5 +207,37 @@ describe('a ringing call follows the node', () => {
     expect(settled - reads).toBeLessThanOrEqual(1);
     await vi.advanceTimersByTimeAsync(RING_WATCH_MS * 3);
     expect(vi.mocked(minutes.status).mock.calls.length).toBe(settled);
+  });
+});
+
+describe('which call limit a new call is checked against', () => {
+  const OWN = 'b'.repeat(64);
+  it('the node’s current /status limit wins over one seen on an earlier hold', () => {
+    // The box lowered its limit from 60 to 10 minutes after a call this session.
+    expect(currentCallLimit(OWN, { node_id: OWN, max_call_minutes: 10 }, { node: OWN, minutes: 60 })).toBe(10);
+    expect(currentCallLimit(OWN, { node_id: OWN, max_call_minutes: 120 }, { node: OWN, minutes: 60 })).toBe(120);
+  });
+
+  it('a lowered limit lets a grant that covers the real hold ring', async () => {
+    const limit = currentCallLimit(OWN, { node_id: OWN, max_call_minutes: 10 }, { node: OWN, minutes: 60 });
+    const e = engine({ minutes: idleMinutes(), grant: grantOf(500_000), limit });
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(e.signals).toEqual([400]);
+    await e.engine.hangup();
+  });
+
+  it('the seen limit is only a fallback: an older node without the field, or an out-of-range value', () => {
+    expect(currentCallLimit(OWN, { node_id: OWN }, { node: OWN, minutes: 60 })).toBe(60);
+    expect(currentCallLimit(OWN, { node_id: OWN, max_call_minutes: null }, { node: OWN, minutes: 60 })).toBe(60);
+    expect(currentCallLimit(OWN, { node_id: OWN, max_call_minutes: 0 }, { node: OWN, minutes: 60 })).toBe(60);
+    expect(currentCallLimit(OWN, null, { node: OWN, minutes: 60 })).toBe(60);
+  });
+
+  it('only this node’s values count; nothing known is unknown', () => {
+    const other = 'c'.repeat(64);
+    expect(currentCallLimit(OWN, { node_id: other, max_call_minutes: 10 }, { node: other, minutes: 60 })).toBeNull();
+    expect(currentCallLimit(OWN, { node_id: other, max_call_minutes: 10 }, { node: OWN, minutes: 60 })).toBe(60);
+    expect(currentCallLimit(OWN, null, null)).toBeNull();
+    expect(currentCallLimit('', { node_id: '', max_call_minutes: 10 }, null)).toBeNull();
   });
 });
