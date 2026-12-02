@@ -59,6 +59,20 @@ export function callHoldMsat(q: CallQuote | null, callLimitMinutes: number | nul
   return minutes * (q.block_msat + (q.block_max_routing_fee_msat ?? 0)) + q.offer_msat + q.offer_max_routing_fee_msat + closing;
 }
 
+/**
+ * The least a call can take from the budget with the node's call limit known:
+ * minutes × per-minute price + the closing hangup (its price, at least the
+ * node's minimum) + the offer, with no routing allowance at all (a direct
+ * channel pins every fee to zero). Below this the node refuses the call
+ * whatever the route; between this and `callHoldMsat` it depends on the
+ * route. Null when the limit or a price is unknown.
+ */
+export function callMinHoldMsat(q: CallQuote | null, callLimitMinutes: number | null): number | null {
+  const minutes = knownCallLimit(callLimitMinutes);
+  if (!q || minutes === null || q.block_msat == null || q.offer_msat == null) return null;
+  return minutes * q.block_msat + Math.max(q.signal_msat, MIN_CLOSING_MSAT) + q.offer_msat;
+}
+
 /** The contact's remainder and the call's hold when the hold is higher; otherwise null. */
 export function ringBudgetShort(grant: NodeGrantSummary | null, peer: string, q: CallQuote | null, callLimitMinutes: number | null, now: number): RingBudgetShort | null {
   if (!grant || grant.expires_at_ms <= now) return null;

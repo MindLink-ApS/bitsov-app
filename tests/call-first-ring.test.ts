@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCallEngine, RING_WATCH_MS, type CallDeps, type CallView } from '../src/control/call';
 import { STATUS_POLL_MS, type MinutesDeps } from '../src/control/callMinutes';
-import { callHoldMsat, currentCallLimit } from '../src/control/ringBudget';
+import { callHoldMsat, callMinHoldMsat, currentCallLimit } from '../src/control/ringBudget';
 import { setLanguagePref } from '../src/i18n';
 import type { ActionError, CallQuote, CallReceipt, CallStatus, NodeGrantSummary } from '../src/control/types';
 
@@ -100,15 +100,35 @@ describe('the first Ring: the hold the node will make is checked against the gra
     expect(e.last().error).toBe('Dette opkald kræver højst 921 sats. Din nodes tilladelse har 500 sats tilbage. Ejeren skal godkende nok resterende budget til den grænse. Intet blev sendt eller betalt.');
   });
 
-  it('at the exact boundary the call is placed: a grant of the whole hold rings, one msat less does not', async () => {
-    const short = engine({ minutes: idleMinutes(), grant: grantOf(HOLD - 1), limit: LIMIT });
+  it('a direct channel pins no routing fee: a 700-sat grant covers the 601-sat direct hold plus the offer, and rings', async () => {
+    // The node's direct hold for 60 minutes: 60 × 10 sats + 1 sat closing = 601 sats; the offer (10 sats) is paid beside it.
+    expect(callMinHoldMsat(QUOTE, LIMIT)).toBe(60 * BLOCK + 1_000 + 10_000);
+    const e = engine({ minutes: idleMinutes(), grant: grantOf(700_000), limit: LIMIT });
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(e.signals).toEqual([400]);
+    expect(e.budgetNeeded.filter((x) => x !== null)).toEqual([]);
+    await e.engine.hangup();
+  });
+
+  it('the gate is the least the node can hold: one msat below it stops before Ring and asks for the full upper bound', async () => {
+    const MIN = callMinHoldMsat(QUOTE, LIMIT)!;
+    const short = engine({ minutes: idleMinutes(), grant: grantOf(MIN - 1), limit: LIMIT });
     await short.engine.place(A, 'audio', QUOTE);
     expect(short.signals).toEqual([]);
-    const enough = engine({ minutes: idleMinutes(), grant: grantOf(HOLD), limit: LIMIT });
+    expect(short.budgetNeeded[short.budgetNeeded.length - 1]).toBe(HOLD);
+    expect(short.last().error).toMatch(/^This call needs up to 921 sats\./);
+    const enough = engine({ minutes: idleMinutes(), grant: grantOf(MIN), limit: LIMIT });
     await enough.engine.place(A, 'audio', QUOTE);
     expect(enough.signals).toEqual([400]);
-    expect(enough.budgetNeeded.filter((x) => x !== null)).toEqual([]);
     await enough.engine.hangup();
+  });
+
+  it('the least hold: limit × price + closing (at least 1 sat) + offer, no routing allowance; unknown without a limit or price', () => {
+    expect(callMinHoldMsat({ ...QUOTE, signal_msat: 3_000 }, 10)).toBe(10 * BLOCK + 3_000 + 10_000);
+    expect(callMinHoldMsat(QUOTE, null)).toBeNull();
+    expect(callMinHoldMsat({ ...QUOTE, block_msat: null }, LIMIT)).toBeNull();
+    expect(callMinHoldMsat({ ...QUOTE, offer_msat: null }, LIMIT)).toBeNull();
+    expect(callMinHoldMsat(QUOTE, LIMIT)!).toBeLessThan(callHoldMsat(QUOTE, LIMIT)!);
   });
 
   it('a box with a shorter call limit needs less: 10 minutes fit a 500-sat grant', async () => {

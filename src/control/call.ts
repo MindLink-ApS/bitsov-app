@@ -18,7 +18,7 @@ import { provenUnpaid } from './paymentOutcome';
 import { asActionError, messagePerPaymentMax } from './state';
 import { amount } from './format';
 import { createCallMinutes, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
-import { callHoldMsat } from './ringBudget';
+import { callHoldMsat, callMinHoldMsat } from './ringBudget';
 import { SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
 import type { AudioCodecName, CallAudioDiagnostics } from './callAudio';
 import type { ActionError, CallQuote, CallReceipt, CallStatus, Message, MinutesConsent, NodeGrantSummary, OpView } from './types';
@@ -1602,13 +1602,17 @@ export function createCallEngine(deps: CallDeps) {
       // own per-block ceiling, and the grant's per-call maximum only when the
       // owner chose it (never the node's messaging clamp).
       // M6: the node reserves the call's minutes with the offer, under its own call limit. With that
-      // limit known, the call needs that hold (offer and closing hangup included); a grant that cannot
-      // hold it is said before Ring, with the amount to ask for: nothing is sent. An unknown limit
-      // leaves the node the authority for the minutes, and the offer and hangup are checked, as before.
-      const hold = deps.minutes ? callHoldMsat(q, deps.callLimitMinutes?.() ?? null) : null;
+      // limit known, a grant below the least the node can hold (no routing fee, as on a direct
+      // channel) cannot carry the call whatever the route: that is said before Ring and nothing is
+      // sent. The amount asked for is the upper bound (every routing allowance included), so an
+      // approval funds the call on any route. An unknown limit leaves the node the authority for the
+      // minutes, and the offer and hangup are checked, as before.
+      const limit = deps.minutes ? deps.callLimitMinutes?.() ?? null : null;
+      const hold = deps.minutes ? callHoldMsat(q, limit) : null;
+      const least = deps.minutes ? callMinHoldMsat(q, limit) : null;
       const needed = Math.max(q.call_total_msat, hold ?? 0);
       const grant = deps.grant?.();
-      if (grant && needed > grant.remaining_msat) {
+      if (grant && Math.max(q.call_total_msat, least ?? 0) > grant.remaining_msat) {
         const left = grant.remaining_msat;
         set({ ...IDLE, phase: 'ended', peer, error: tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(needed, 'up'), amount(left, 'down')), endWords: () => tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(needed, 'up'), amount(left, 'down')) });
         deps.onBudgetNeeded?.(needed);
