@@ -552,8 +552,11 @@ describe('app shell pairing wiring', () => {
     } else {
       expect(panel.textContent).toContain('Loopback authenticated. Ordinary pairing is file-backed on this Mac.');
       expect(gate.textContent).toContain('Your box trusts every program on this computer.');
-      // Plain words for a first-time owner: no loopback address in the disclosure.
-      expect(gate.textContent).not.toContain('127.0.0.1');
+      // Plain words for a first-time owner: the loopback address is named only
+      // under Details, never in the sentence that states the full-access risk.
+      expect(gate.textContent).toContain('can ask it for full access');
+      expect(gate.querySelector('[data-local-trust-address] code')?.textContent).toBe('127.0.0.1');
+      for (const p of gate.querySelectorAll(':scope > p')) expect(p.textContent).not.toContain('127.0.0.1');
       expect(mount.querySelector('[data-step="identity"]')?.getAttribute('data-status')).toBe('active');
     }
     // Knowing the identity must not bypass the funding disclosure.

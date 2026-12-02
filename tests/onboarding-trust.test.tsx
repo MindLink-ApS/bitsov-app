@@ -187,8 +187,13 @@ it.each([true, false])('renders the G6 disclosure and its button in Danish (remo
     expect(disclosure.querySelector('h2')!.textContent).toBe('Lokal tillid — læs dette, før du indsætter penge');
     expect(text).toContain('Din boks kan kun nås, mens denne Mac er vågen, og BitSov er åben.');
     expect(text).toContain('Din boks stoler på alle programmer på denne computer. Alt, der kører under din brugerkonto, kan bede den om fuld adgang: nok til at bruge de penge, du sætter ind, og læse din historik. Sæt kun penge ind i en boks på en computer, du selv styrer.');
-    expect(text).not.toContain('127.0.0.1');
-    expect(disclosure.querySelector('code')).toBeNull();
+    // The address is a technical detail: only under Detaljer, never in the plain sentence.
+    const address = disclosure.querySelector('[data-local-trust-address]')!;
+    expect(address.querySelector('summary')!.textContent).toBe('Detaljer');
+    expect(address.textContent).toContain('Programmer på denne computer når din boks på computerens egen adresse');
+    expect(address.querySelector('code')!.textContent).toBe('127.0.0.1');
+    expect([...disclosure.querySelectorAll('code')]).toEqual([address.querySelector('code')]);
+    for (const p of disclosure.querySelectorAll(':scope > p')) expect(p.textContent).not.toContain('127.0.0.1');
   }
   expect(text).toContain(KEYS_DA);
   expect(text).not.toContain('viser dig aldrig');
