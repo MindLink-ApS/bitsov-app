@@ -8,12 +8,12 @@
  * (`max_call_minutes`) × the shown per-minute price and routing allowance,
  * plus the offer and the closing hangup, each with its routing cap. The node
  * reserves that closing allowance inside the hold, so it counts here too. The
- * host does not report that limit
- * before Ring, so the only known value is the one the box pinned on an
- * earlier call's reservation this session (kept in memory, never stored).
+ * limit is the one the box pinned on an earlier call's reservation this
+ * session, else the one its `/status` reports (kept in memory, never stored).
  *
  * Nothing here is sent anywhere or gates anything: Ring stays enabled and the
- * node remains the authority. An unknown limit, an unknown remainder, an
+ * node remains the authority. (The call engine uses `callHoldMsat` to stop a
+ * Ring the whole node grant cannot hold, before anything is sent.) An unknown limit, an unknown remainder, an
  * expired grant or a quote without a per-minute price shows nothing.
  */
 import { Show } from 'solid-js';

@@ -1,0 +1,194 @@
+/**
+ * The first Ring of a node-routed call. The caller's node reserves the call's
+ * minutes with the offer, under its own call limit (`max_call_minutes`); a
+ * grant that cannot hold that is said before Ring, with the amount to ask
+ * for, and nothing is sent. While the call rings, the card follows the node:
+ * a call the node ended (no answer, callee unreachable) does not keep ringing.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createCallEngine, RING_WATCH_MS, type CallDeps, type CallView } from '../src/control/call';
+import { STATUS_POLL_MS, type MinutesDeps } from '../src/control/callMinutes';
+import { callHoldMsat } from '../src/control/ringBudget';
+import { setLanguagePref } from '../src/i18n';
+import type { ActionError, CallQuote, CallReceipt, CallStatus, NodeGrantSummary } from '../src/control/types';
+
+const A = 'a'.repeat(64);
+const ID = '0123456789abcdef0123456789abcdef';
+const BLOCK = 10_000;
+const FEE = 5_000;
+const QUOTE: CallQuote = {
+  offer_msat: 10_000, offer_max_routing_fee_msat: 5_000, signal_msat: 1_000, signal_max_routing_fee_msat: 5_000, call_total_msat: 21_000,
+  block_msat: BLOCK, block_max_routing_fee_msat: FEE, reservation_max_msat: 240 * (BLOCK + FEE), minutes_payable: true,
+};
+// The node's default call limit (60 minutes): 60 × (10 + 5) sats, plus the offer and its routing cap (15) and
+// the closing hangup and its routing cap (6): 921 sats at most.
+const LIMIT = 60;
+const HOLD = 921_000;
+
+type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
+const ok = <T,>(value: T): Outcome<T> => ({ ok: true, value });
+const fail = (code: string, message = `refused: ${code}`): Outcome<never> => ({ ok: false, error: { code, message } as ActionError });
+const grantOf = (remainingMsat: number): NodeGrantSummary => ({
+  budget_msat: 500_000, remaining_msat: remainingMsat, per_call_max_msat: 500_000, expires_at_ms: Date.now() + 86_400_000, envelopes: null,
+} as NodeGrantSummary);
+const ringing = (state: string): CallStatus => ({ id: ID, state, direction: 'outgoing', paid_until_ms: null, next_block_seq: 0, next_block_due_ms: null, reservation: null });
+
+function engine(opts: { minutes: MinutesDeps; grant?: NodeGrantSummary; limit?: number | null; refuse?: () => Promise<Outcome<CallReceipt>> }) {
+  const views: CallView[] = [];
+  const signals: number[] = [];
+  const budgetNeeded: (number | null)[] = [];
+  const stream = () => {
+    const tracks = [{ kind: 'audio', enabled: true, stop: vi.fn() }];
+    return { getTracks: () => tracks, getAudioTracks: () => tracks, getVideoTracks: () => [], addTrack: () => {}, removeTrack: () => {} } as unknown as MediaStream;
+  };
+  const deps: CallDeps = {
+    routed: true,
+    minutes: opts.minutes,
+    ...(opts.grant ? { grant: () => opts.grant! } : {}),
+    callLimitMinutes: () => opts.limit ?? null,
+    onBudgetNeeded: (amount) => budgetNeeded.push(amount),
+    quote: async () => ok(QUOTE),
+    signal: async (_peer, kind) => {
+      signals.push(kind);
+      if (kind === 400 && opts.refuse) return opts.refuse();
+      return ok({ operation_id: `op-${kind}`, message_id: 'm', kind, amount_msat: 1, total_msat: 1, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: 0 });
+    },
+    getUserMedia: async () => stream(),
+    peerConnection: () => {
+      const conn = { connectionState: 'new', onconnectionstatechange: null, localDescription: null as unknown };
+      return Object.assign(conn, {
+        iceGatheringState: 'complete', iceConnectionState: 'new',
+        addTrack: () => ({}), createOffer: async () => ({ type: 'offer', sdp: 'x' }), createAnswer: async () => ({ type: 'answer', sdp: 'x' }),
+        setLocalDescription: async (d: unknown) => { conn.localDescription = d; },
+        setRemoteDescription: async () => {}, addIceCandidate: async () => {}, getStats: async () => new Map(), close: () => {}, restartIce: () => {},
+        addEventListener: () => {}, removeEventListener: () => {},
+      }) as unknown as RTCPeerConnection;
+    },
+    now: () => Date.now(),
+    onView: (v) => views.push(v),
+    onStreams: () => {},
+    newCallId: () => ID,
+    endCall: async () => ok({ op_id: 'end', kind: 'call_hangup', peer: A, call_id: ID, state: 'settled', cap_msat: 6_000, paid_msat: 0, message_id: 'h' } as never),
+  };
+  return { engine: createCallEngine(deps), views, signals, budgetNeeded, last: () => views[views.length - 1] };
+}
+const idleMinutes = (): MinutesDeps => ({ status: vi.fn(async () => ok(ringing('ringing'))), hold: vi.fn(async () => ok(ringing('ringing'))), pay: vi.fn() });
+
+afterEach(() => { setLanguagePref('en'); vi.useRealTimers(); });
+
+describe('the first Ring: the hold the node will make is checked against the grant before anything is sent', () => {
+  it('the hold under a known call limit is the amount this check uses', () => {
+    expect(callHoldMsat(QUOTE, LIMIT)).toBe(HOLD);
+  });
+
+  it('a 500-sat grant cannot hold a 60-minute call: nothing is sent, the card names the amount, and the budget request opens with it', async () => {
+    const minutes = idleMinutes();
+    const e = engine({ minutes, grant: grantOf(500_000), limit: LIMIT });
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(e.signals).toEqual([]);
+    expect(minutes.hold).not.toHaveBeenCalled();
+    expect(minutes.pay).not.toHaveBeenCalled();
+    expect(e.last()).toMatchObject({ phase: 'ended' });
+    expect(e.last().error).toBe('This call needs up to 921 sats. Your node grant has 500 sats remaining. The owner would need to approve enough remaining budget for that ceiling. Nothing was sent or paid.');
+    expect(e.budgetNeeded[e.budgetNeeded.length - 1]).toBe(HOLD);
+  });
+
+  it('in Danish too', async () => {
+    setLanguagePref('da');
+    const e = engine({ minutes: idleMinutes(), grant: grantOf(500_000), limit: LIMIT });
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(e.last().error).toBe('Dette opkald kræver højst 921 sats. Din nodes tilladelse har 500 sats tilbage. Ejeren skal godkende nok resterende budget til den grænse. Intet blev sendt eller betalt.');
+  });
+
+  it('at the exact boundary the call is placed: a grant of the whole hold rings, one msat less does not', async () => {
+    const short = engine({ minutes: idleMinutes(), grant: grantOf(HOLD - 1), limit: LIMIT });
+    await short.engine.place(A, 'audio', QUOTE);
+    expect(short.signals).toEqual([]);
+    const enough = engine({ minutes: idleMinutes(), grant: grantOf(HOLD), limit: LIMIT });
+    await enough.engine.place(A, 'audio', QUOTE);
+    expect(enough.signals).toEqual([400]);
+    expect(enough.budgetNeeded.filter((x) => x !== null)).toEqual([]);
+    await enough.engine.hangup();
+  });
+
+  it('a box with a shorter call limit needs less: 10 minutes fit a 500-sat grant', async () => {
+    const e = engine({ minutes: idleMinutes(), grant: grantOf(500_000), limit: 10 });
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(e.signals).toEqual([400]);
+    await e.engine.hangup();
+  });
+
+  it('an unknown call limit leaves the node the authority, as before: the offer goes out', async () => {
+    const e = engine({ minutes: idleMinutes(), grant: grantOf(500_000), limit: null });
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(e.signals).toEqual([400]);
+    await e.engine.hangup();
+  });
+
+  it('the node refusing the reservation for the budget asks for the hold, not the offer and hangup alone', async () => {
+    const known = engine({ minutes: idleMinutes(), grant: grantOf(1_000_000), limit: 61, refuse: async () => fail('grant_exhausted', 'budget') });
+    await known.engine.place(A, 'audio', QUOTE);
+    expect(known.signals).toEqual([400]);
+    expect(known.budgetNeeded[known.budgetNeeded.length - 1]).toBe(callHoldMsat(QUOTE, 61));
+    const unknown = engine({ minutes: idleMinutes(), grant: grantOf(1_000_000), limit: null, refuse: async () => fail('grant_exhausted', 'budget') });
+    await unknown.engine.place(A, 'audio', QUOTE);
+    expect(unknown.budgetNeeded[unknown.budgetNeeded.length - 1]).toBe(QUOTE.call_total_msat);
+  });
+});
+
+describe('a ringing call follows the node', () => {
+  beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); });
+
+  it('the node ended the call while it rang (callee unreachable, timeout): the card ends, no Ringing… left behind', async () => {
+    let state = 'ringing';
+    const minutes: MinutesDeps = { status: vi.fn(async () => ok(ringing(state))), hold: vi.fn(async () => ok(ringing(state))), pay: vi.fn() };
+    const e = engine({ minutes, grant: grantOf(1_000_000), limit: LIMIT });
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(e.last().phase).toBe('ringing');
+    await vi.advanceTimersByTimeAsync(RING_WATCH_MS * 2);
+    expect(e.last().phase).toBe('ringing');
+    state = 'ended';
+    // One ended read may be their hangup on its way; the next one ends the card.
+    await vi.advanceTimersByTimeAsync(RING_WATCH_MS);
+    expect(e.last().phase).toBe('ringing');
+    await vi.advanceTimersByTimeAsync(RING_WATCH_MS);
+    expect(e.last()).toMatchObject({ phase: 'ended', error: 'Your node ended the call.' });
+    expect(minutes.pay).not.toHaveBeenCalled();
+  });
+
+  it('a call the node no longer lists ends the card the same way', async () => {
+    let listed = true;
+    const minutes: MinutesDeps = { status: vi.fn(async () => ok(listed ? ringing('ringing') : null)), hold: vi.fn(async () => ok(ringing('ringing'))), pay: vi.fn() };
+    const e = engine({ minutes, grant: grantOf(1_000_000), limit: LIMIT });
+    await e.engine.place(A, 'audio', QUOTE);
+    listed = false;
+    await vi.advanceTimersByTimeAsync(RING_WATCH_MS * 2);
+    expect(e.last()).toMatchObject({ phase: 'ended', error: 'Your node ended the call.' });
+  });
+
+  it('a failed read is no evidence: the card keeps ringing', async () => {
+    const minutes: MinutesDeps = { status: vi.fn(async () => fail('node_unreachable')), hold: vi.fn(async () => ok(ringing('ringing'))), pay: vi.fn() };
+    const e = engine({ minutes, grant: grantOf(1_000_000), limit: LIMIT });
+    await e.engine.place(A, 'audio', QUOTE);
+    await vi.advanceTimersByTimeAsync(RING_WATCH_MS * 4);
+    expect(e.last().phase).toBe('ringing');
+    await e.engine.hangup();
+  });
+
+  it('reads no faster than the running-cost poll, and stops reading once the card has ended', async () => {
+    const minutes = idleMinutes();
+    const e = engine({ minutes, grant: grantOf(1_000_000), limit: LIMIT });
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(RING_WATCH_MS).toBeGreaterThanOrEqual(STATUS_POLL_MS);
+    await vi.advanceTimersByTimeAsync(RING_WATCH_MS * 3);
+    const reads = vi.mocked(minutes.status).mock.calls.length;
+    expect(reads).toBeLessThanOrEqual(3);
+    await e.engine.hangup();
+    // After the end, the minutes session reads the node until it releases the hold; the ring watch reads no more.
+    await vi.advanceTimersByTimeAsync(RING_WATCH_MS);
+    const settled = vi.mocked(minutes.status).mock.calls.length;
+    expect(settled - reads).toBeLessThanOrEqual(1);
+    await vi.advanceTimersByTimeAsync(RING_WATCH_MS * 3);
+    expect(vi.mocked(minutes.status).mock.calls.length).toBe(settled);
+  });
+});
