@@ -423,6 +423,9 @@ function AppScreen() {
   // pairing_status, nothing else.
   return (
     <>
+    <Show when={status().regtest_test_build === true}>
+      <p class="regtest-test-build" role="status" data-regtest-test-build>{t('obRegtestTestBuild')}</p>
+    </Show>
     <Show when={networkRefused()}>
       <div class="panel" role="alert" data-network-refusal>
         <p>{t(status().network_refusal === 'local_unavailable' ? 'obBetaLocalUnavailable'

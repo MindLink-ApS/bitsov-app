@@ -896,6 +896,7 @@ impl NodeState {
             local_setup_needed,
             initialization_repair: *self.initialization_repair.lock().unwrap(),
             network_refusal: *self.network_refusal.lock().unwrap(),
+            regtest_test_build: crate::network_policy::REGTEST_TEST_BUILD,
             retry_after_secs,
             // A transport cooldown pauses reads; it does not revoke pairing.
             ready: *self.ready.lock().unwrap(),
@@ -1036,6 +1037,8 @@ struct Status {
     local_setup_needed: bool,
     initialization_repair: InitializationRepair,
     network_refusal: crate::network_policy::NetworkRefusal,
+    /// A debug build with the `regtest-test` feature; the app says it is a test build.
+    regtest_test_build: bool,
     retry_after_secs: Option<u64>,
     ready: bool,
     node_id: Option<String>,

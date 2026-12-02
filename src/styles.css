@@ -1366,6 +1366,16 @@ input[type='checkbox'], input[type='radio'] { width: auto; flex: none; padding: 
 .hub-channel-confirm { display: flex; flex-direction: column; gap: var(--s-3); }
 .hub-channel-confirm .row { flex-wrap: wrap; }
 
+/* Debug `regtest-test` builds say so on every screen. */
+.regtest-test-build {
+  margin: 0;
+  padding: var(--s-2) max(var(--s-3), var(--safe-area-right, 0px)) var(--s-2) max(var(--s-3), var(--safe-area-left, 0px));
+  padding-top: max(var(--s-2), env(safe-area-inset-top, 0px));
+  background: var(--warn);
+  color: #1a1405;
+  font-size: var(--t-sm);
+}
+
 /* Incoming intents never replace the current screen. */
 .pairing-link-banner {
   position: fixed;

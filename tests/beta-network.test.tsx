@@ -8,9 +8,9 @@ let dispose: (() => void) | undefined;
 let root: HTMLElement;
 afterEach(() => { dispose?.(); root?.remove(); vi.unstubAllGlobals(); localStorage.clear(); setLanguagePref('en'); });
 
-function show(refusal: string, remote = true) {
+function show(refusal: string, remote = true, extra: Record<string, unknown> = {}) {
   const invoke = vi.fn(async (cmd: string) => {
-    if (cmd === 'node_status') return { ready: false, node_id: null, error: null, network_refusal: refusal };
+    if (cmd === 'node_status') return { ready: false, node_id: null, error: null, network_refusal: refusal, ...extra };
     if (cmd === 'pairing_status') return { ...INITIAL_PAIRING, remote };
     throw new Error('unavailable');
   });
@@ -53,4 +53,23 @@ it('does not show a refusal for the product status', async () => {
   show('none', false);
   await vi.waitFor(() => expect(root.querySelector('[data-target="local"]')).not.toBeNull());
   expect(root.querySelector('[data-network-refusal]')).toBeNull();
+});
+
+it.each(['en', 'da'] as const)('says a regtest-test build is a test build in %s', async lang => {
+  setLanguagePref(lang);
+  show('none', false, { regtest_test_build: true });
+  await vi.waitFor(() => expect(root.querySelector('[data-regtest-test-build]')?.textContent).toContain(
+    lang === 'en' ? 'Test build for a local regtest network.' : 'Testversion til et lokalt regtest-netværk.'));
+  expect(root.querySelector('[data-regtest-test-build]')?.getAttribute('role')).toBe('status');
+  expect(root.querySelector('[data-network-refusal]')).toBeNull();
+});
+
+it('shows no test-build note for the product status', async () => {
+  show('none', false, { regtest_test_build: false });
+  await vi.waitFor(() => expect(root.querySelector('[data-target="local"]')).not.toBeNull());
+  expect(root.querySelector('[data-regtest-test-build]')).toBeNull();
+  dispose?.(); root.remove();
+  show('none', false);
+  await vi.waitFor(() => expect(root.querySelector('[data-target="local"]')).not.toBeNull());
+  expect(root.querySelector('[data-regtest-test-build]')).toBeNull();
 });
