@@ -46,9 +46,7 @@ pub(crate) struct AppProfile {
 /// `regtest-test` build restricts every profile: it accepts signet and regtest
 /// only and refuses mainnet everywhere.
 pub(crate) fn signet_only_for(identifier: &str, mobile: bool) -> bool {
-    crate::network_policy::REGTEST_TEST_BUILD
-        || mobile
-        || matches!(identifier, BETA_IDENTIFIER | REMOTE_TEST_IDENTIFIER)
+    crate::network_policy::REGTEST_TEST_BUILD || mobile || matches!(identifier, BETA_IDENTIFIER | REMOTE_TEST_IDENTIFIER)
 }
 
 impl AppProfile {
