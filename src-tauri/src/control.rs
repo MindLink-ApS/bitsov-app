@@ -1247,6 +1247,9 @@ pub async fn run_live_feed<F, Fut>(
                 }
                 Err(error) => Some(error),
             };
+            // The reasons carry no URL or token. Logged so a feed that stays
+            // down names its cause.
+            if let Some(detail) = &detail { eprintln!("[live] feed closed: {detail}"); }
             emit(LiveEvent::Link { state: LinkState::Closed, detail });
             tokio::time::sleep(backoff(attempt)).await;
             attempt = attempt.saturating_add(1);

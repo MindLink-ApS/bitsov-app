@@ -1040,6 +1040,8 @@ header > .money-notice { position: fixed; top: max(var(--s-2), env(safe-area-ins
 /* ---- calls (regtest prototype) ---- */
 .track > .call-network-note { margin: 0; max-width: none; flex: none; padding: var(--s-2) var(--s-6); font-size: var(--t-xs); color: var(--faint); border-bottom: 1px solid var(--line); }
 .call-buttons { display: flex; gap: var(--s-2); flex: none; }
+/* Why the call buttons are off (a lost connection): short, beside them, wraps on a phone. */
+.call-buttons .call-blocked { align-self: center; max-width: 11rem; line-height: 1.25; }
 .track-head:has(.call-confirm) { position: relative; }
 /* Call / Video call ask first: a small confirm under the header buttons, with the price. */
 /* Above the stream and composer (2), below every menu, sheet and modal (avatar 6+, settings 20/21, wallet 18). */

@@ -50,6 +50,9 @@ const MAX_LOCAL_CONNECTIONS: usize = 8;
 /// Of those, slots only a call media socket may use, so a full HTTP pool
 /// plus the live WebSocket cannot starve a call's audio.
 const RESERVED_MEDIA_CONNECTIONS: usize = 1;
+/// And one only the live-event socket may use: when it drops, the HTTP polling
+/// that fills the shared slots must not turn its reconnect away until relaunch.
+const RESERVED_LIVE_CONNECTIONS: usize = 1;
 /// A proxied request waits at most this long for its remote tunnel (handshake
 /// queue included). Shorter than the slowest local caller's own timeout, so a
 /// request is never forwarded after that caller has given up.
@@ -2473,15 +2476,24 @@ async fn caller_gone(local: &mut TcpStream, http: &mut LocalHttpSanitizer, held:
 
 /// A call media WebSocket upgrade (`/api/v1/calls/<id>/media`), which may use
 /// the reserved slots.
-fn is_call_media_upgrade(http: &LocalHttpSanitizer, initial: &[u8]) -> bool {
+/// The path of a WebSocket upgrade, or `None` for any other request.
+fn upgrade_path<'a>(http: &LocalHttpSanitizer, initial: &'a [u8]) -> Option<&'a str> {
+    if !matches!(http.state, LocalHttpState::Upgraded) { return None; }
     let line = initial.split(|byte| *byte == b'\r').next().unwrap_or_default();
-    let Some(target) = std::str::from_utf8(line).ok()
-        .and_then(|line| line.strip_prefix("GET "))
-        .and_then(|line| line.strip_suffix(" HTTP/1.1")) else { return false };
-    let path = target.split('?').next().unwrap_or_default();
-    matches!(http.state, LocalHttpState::Upgraded)
-        && path.strip_prefix("/api/v1/calls/").and_then(|rest| rest.strip_suffix("/media"))
-            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    let target = std::str::from_utf8(line).ok()?
+        .strip_prefix("GET ")?
+        .strip_suffix(" HTTP/1.1")?;
+    target.split('?').next()
+}
+
+fn is_call_media_upgrade(http: &LocalHttpSanitizer, initial: &[u8]) -> bool {
+    upgrade_path(http, initial)
+        .and_then(|path| path.strip_prefix("/api/v1/calls/")).and_then(|rest| rest.strip_suffix("/media"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
+fn is_live_event_upgrade(http: &LocalHttpSanitizer, initial: &[u8]) -> bool {
+    upgrade_path(http, initial) == Some("/api/v1/ws")
 }
 
 struct AuthenticatedLocal {
@@ -2631,7 +2643,7 @@ pub fn loopback_addr(api_base: &str) -> Result<SocketAddr, RemoteError> {
 pub fn http_client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(2))
-        .pool_max_idle_per_host(MAX_LOCAL_CONNECTIONS - RESERVED_MEDIA_CONNECTIONS - 1)
+        .pool_max_idle_per_host(MAX_LOCAL_CONNECTIONS - RESERVED_MEDIA_CONNECTIONS - RESERVED_LIVE_CONNECTIONS - 1)
         .pool_idle_timeout(Duration::from_secs(55))
         .timeout(Duration::from_secs(15))
         .no_proxy()
@@ -2664,8 +2676,9 @@ pub async fn start_proxy(
     // HTTP keep-alive and WebSocket connections each retain one remote
     // TCP/Noise tunnel. Independent byte streams are never interleaved; this
     // bounded set is the safe reusable pool without adding a mux wire protocol.
-    let tunnel_permits = Arc::new(Semaphore::new(MAX_LOCAL_CONNECTIONS - RESERVED_MEDIA_CONNECTIONS));
+    let tunnel_permits = Arc::new(Semaphore::new(MAX_LOCAL_CONNECTIONS - RESERVED_MEDIA_CONNECTIONS - RESERVED_LIVE_CONNECTIONS));
     let media_permits = Arc::new(Semaphore::new(RESERVED_MEDIA_CONNECTIONS));
+    let live_permits = Arc::new(Semaphore::new(RESERVED_LIVE_CONNECTIONS));
     let auth_permits = Arc::new(Semaphore::new(MAX_PENDING_LOCAL_AUTH));
     let last_error = Arc::new(Mutex::new(None));
 
@@ -2722,6 +2735,7 @@ pub async fn start_proxy(
                         let last_error = last_error.clone();
                         let tunnel_permits = tunnel_permits.clone();
                         let media_permits = media_permits.clone();
+                        let live_permits = live_permits.clone();
                         let retry = retry.clone();
                         let mut connection_stopped = stopped.clone();
                         connections.spawn(async move {
@@ -2748,6 +2762,8 @@ pub async fn start_proxy(
                             drop(auth_permit);
                             let reserved = if is_call_media_upgrade(&local_http, &initial_local) {
                                 media_permits.try_acquire_owned().ok()
+                            } else if is_live_event_upgrade(&local_http, &initial_local) {
+                                live_permits.try_acquire_owned().ok()
                             } else { None };
                             let Some(tunnel_permit) = reserved.or_else(|| tunnel_permits.try_acquire_owned().ok()) else {
                                 write_proxy_error(
@@ -5168,7 +5184,7 @@ mod tests {
             "GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\n{LOCAL_AUTH_HEADER}: {local_auth}\r\n\r\n"
         );
         let mut held_local = Vec::new();
-        for _ in 0..MAX_LOCAL_CONNECTIONS - RESERVED_MEDIA_CONNECTIONS {
+        for _ in 0..MAX_LOCAL_CONNECTIONS - RESERVED_MEDIA_CONNECTIONS - RESERVED_LIVE_CONNECTIONS {
             let mut stream = TcpStream::connect(proxy.local_addr()).await.unwrap();
             stream.write_all(request.as_bytes()).await.unwrap();
             held_local.push(stream);
@@ -5211,10 +5227,45 @@ mod tests {
         let _ = tokio::time::timeout(Duration::from_secs(1), second_media.read_to_end(&mut response)).await.unwrap();
         assert!(String::from_utf8(response).unwrap().contains("remote_proxy_busy"));
 
+        // The live-event socket has a slot of its own too. When it drops, the
+        // HTTP polling that keeps every shared slot busy must not turn its
+        // reconnect away again and again.
+        let live = format!(
+            "GET /api/v1/ws?token=t HTTP/1.1\r\nHost: localhost\r\n\
+             Connection: Upgrade\r\nUpgrade: websocket\r\n{LOCAL_AUTH_HEADER}: {local_auth}\r\n\r\n"
+        );
+        let mut live_feed = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        live_feed.write_all(live.as_bytes()).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(200), live_feed.read(&mut byte)).await.is_err(),
+            "the live-event socket must not be turned away while HTTP holds every shared slot");
+        let mut second_live = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        second_live.write_all(live.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(1), second_live.read_to_end(&mut response)).await.unwrap();
+        assert!(String::from_utf8(response).unwrap().contains("remote_proxy_busy"));
+
+        drop(live_feed);
         drop(call_media);
         drop(held_local);
         drop(proxy);
         remote_server.abort();
+    }
+
+    #[test]
+    fn only_the_live_event_upgrade_takes_the_live_slot() {
+        let auth = "a".repeat(64);
+        let classify = |request: &str| {
+            let mut http = LocalHttpSanitizer::new(&auth);
+            let forwarded = http.push(request.as_bytes()).unwrap();
+            is_live_event_upgrade(&http, &forwarded)
+        };
+        let upgrade = |target: &str| format!(
+            "GET {target} HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n{LOCAL_AUTH_HEADER}: {auth}\r\n\r\n");
+        assert!(classify(&upgrade("/api/v1/ws?token=t")));
+        assert!(classify(&upgrade("/api/v1/ws")));
+        assert!(!classify(&upgrade("/api/v1/ws/other")));
+        assert!(!classify(&upgrade("/api/v1/calls/0123456789abcdef0123456789abcdef/media")));
+        assert!(!classify(&format!("GET /api/v1/ws HTTP/1.1\r\nHost: localhost\r\n{LOCAL_AUTH_HEADER}: {auth}\r\n\r\n")));
     }
 
     #[tokio::test]

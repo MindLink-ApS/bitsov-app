@@ -4,8 +4,8 @@ import { isMacOS } from './platform';
  * {0}, {1}, … insert values verbatim (especially money and recipients). */
 export const appEn = {
   obBetaUnknown: 'BitSov could not confirm that this node uses signet, so it stopped. Nothing was changed.',
-  obBetaRemoteMainnet: "This test version of BitSov works only with signet test nodes. This box uses Bitcoin mainnet, so BitSov stopped and forgot this box. The box may still list this device as paired; you can remove it in the box's paired devices.",
-  obBetaRemoteOther: "This test version of BitSov works only with signet test nodes. This box uses another network, so BitSov stopped and forgot this box. The box may still list this device as paired; you can remove it in the box's paired devices.",
+  obBetaRemoteMainnet: "This test version of BitSov works only with signet test nodes. This box uses Bitcoin mainnet, so BitSov stopped and forgot this box. The box may still list this device as paired; you can remove it in the box’s paired devices.",
+  obBetaRemoteOther: "This test version of BitSov works only with signet test nodes. This box uses another network, so BitSov stopped and forgot this box. The box may still list this device as paired; you can remove it in the box’s paired devices.",
   obBetaLocalConfig: 'The node files in this test version are set up for Bitcoin mainnet. BitSov will not start them or change them.',
   obBetaLocalUnavailable: 'This test version cannot create a node on this computer yet. Connect to a signet node instead.',
   obBetaConnectSignet: 'Connect to a signet node',
@@ -926,6 +926,7 @@ export const appEn = {
   "walletPaidDirect": "Paid a node directly",
   "walletInvoiceNote": "Invoice · {0}",
   "waitingConnection": "Waiting for the connection. Your node will retry automatically.",
+  "callReconnectingToBox": "Reconnecting to your box…",
   "moneyNotReady": "Money is not ready yet. Your box will retry automatically.",
   "chainPublicService": "Your box follows the Bitcoin network through a public service. Nothing is needed from you.",
   "chainUseOwn": "Use your own instead (advanced)",
@@ -1880,6 +1881,7 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "walletPaidDirect": "Betalte direkte til en node",
   "walletInvoiceNote": "Faktura · {0}",
   "waitingConnection": "Venter på forbindelsen. Din node prøver automatisk igen.",
+  "callReconnectingToBox": "Genopretter forbindelsen til din boks…",
   "moneyNotReady": "Betalinger er ikke klar endnu. Din boks prøver automatisk igen.",
   "chainPublicService": "Din boks følger Bitcoin-netværket via en offentlig tjeneste. Du behøver ikke gøre noget.",
   "chainUseOwn": "Brug din egen i stedet (avanceret)",
