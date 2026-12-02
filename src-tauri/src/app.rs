@@ -124,6 +124,36 @@ mod owner_contact;
 /// this; only a debug `dev-node` build may move the port (`dev_node::api_base`).
 const API_BASE: &str = "http://127.0.0.1:3141/api/v1";
 
+/// The shared, fixed loopback API root that the desktop app's node or home-node
+/// proxy binds. A debug `regtest-test` build never uses it: this is `None` at
+/// compile time, so that build cannot probe or connect to another app's proxy on
+/// a shared loopback (the iOS simulator shares the Mac's) and cannot be switched
+/// back at runtime. Every other build: `Some(API_BASE)`, unchanged.
+const fn shared_loopback_api_base() -> Option<&'static str> {
+    if crate::network_policy::REGTEST_TEST_BUILD { None } else { Some(API_BASE) }
+}
+
+/// The API root of a phone's own loopback proxy, the only local address its
+/// requests go to; the proxy forwards to the node in the pairing ticket.
+#[cfg_attr(all(desktop, not(feature = "mobile")), allow(dead_code))]
+fn phone_api_base() -> String {
+    match shared_loopback_api_base() {
+        Some(base) => base.to_string(),
+        None => private_loopback_api_base(),
+    }
+}
+
+/// A fresh ephemeral loopback port for a `regtest-test` phone build. If none is
+/// available the root carries port 0, which the proxy refuses (fail closed).
+#[cfg_attr(all(desktop, not(feature = "mobile")), allow(dead_code))]
+fn private_loopback_api_base() -> String {
+    let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .and_then(|listener| listener.local_addr())
+        .map(|addr| addr.port())
+        .unwrap_or(0);
+    format!("http://127.0.0.1:{port}/api/v1")
+}
+
 /// Pinned onboarding contract (BitSov-bitsov `v0.3.0-rc25`): the funding
 /// state machine moves to this step once the node has observed the required deposit
 /// in its own wallet. Kept host-side so the renderer never re-implements the contract.
@@ -720,8 +750,9 @@ impl Default for NodeState {
             eprintln!("[dev-node] {e}");
             std::process::exit(2)
         });
+        // A `regtest-test` phone build uses its own ephemeral loopback port instead.
         #[cfg(any(mobile, feature = "mobile"))]
-        let api_base = API_BASE.to_string();
+        let api_base = phone_api_base();
         Self::for_api(api_base)
     }
 }
@@ -899,6 +930,7 @@ impl NodeState {
             local_setup_needed,
             initialization_repair: *self.initialization_repair.lock().unwrap(),
             network_refusal: *self.network_refusal.lock().unwrap(),
+            regtest_test_build: crate::network_policy::REGTEST_TEST_BUILD,
             retry_after_secs,
             // A transport cooldown pauses reads; it does not revoke pairing.
             ready: *self.ready.lock().unwrap(),
@@ -1040,6 +1072,8 @@ struct Status {
     local_setup_needed: bool,
     initialization_repair: InitializationRepair,
     network_refusal: crate::network_policy::NetworkRefusal,
+    /// A debug build with the `regtest-test` feature; the app says it is a test build.
+    regtest_test_build: bool,
     retry_after_secs: Option<u64>,
     ready: bool,
     node_id: Option<String>,
@@ -12869,7 +12903,8 @@ mod phone_signet_gate_tests {
     #[test]
     fn phone_product_build_is_signet_only() {
         assert!(phone_state().signet_only);
-        assert!(!NodeState::for_profile(AppProfile::for_platform("tech.mindlink.bitsov", false)).signet_only);
+        assert_eq!(NodeState::for_profile(AppProfile::for_platform("tech.mindlink.bitsov", false)).signet_only,
+            crate::network_policy::REGTEST_TEST_BUILD);
     }
 
     #[tokio::test]
@@ -13614,6 +13649,54 @@ mod node_start_args_tests {
             node_start_args(config, true),
             ["start", "--config", "/tmp/dev/konsensus.toml", "--owner-control"]
         );
+    }
+}
+
+#[cfg(test)]
+mod regtest_loopback_tests {
+    use super::{phone_api_base, shared_loopback_api_base, API_BASE};
+    use crate::remote_access::loopback_addr;
+
+    fn port(base: &str) -> u16 { loopback_addr(base).expect("a loopback proxy root").port() }
+
+    /// Default and release builds: the phone proxy keeps the shared API root.
+    #[cfg(not(feature = "regtest-test"))]
+    #[test]
+    fn default_build_keeps_the_shared_loopback_api_base() {
+        assert_eq!(shared_loopback_api_base(), Some(API_BASE));
+        assert_eq!(phone_api_base(), API_BASE);
+    }
+
+    /// The gate is a compile-time constant, evaluated in a const context: deciding
+    /// "disabled" opens no socket, and nothing at runtime can flip it.
+    #[cfg(all(debug_assertions, feature = "regtest-test"))]
+    #[test]
+    fn regtest_test_build_never_uses_the_shared_loopback_api_base() {
+        const DISABLED: bool = shared_loopback_api_base().is_none();
+        const { assert!(DISABLED) };
+        for _ in 0..8 {
+            let base = phone_api_base();
+            assert_ne!(base, API_BASE);
+            assert_ne!(port(&base), port(API_BASE), "{base}");
+            assert!(loopback_addr(&base).unwrap().ip().is_loopback());
+        }
+    }
+
+    /// Every phone build keeps a root the proxy can bind on loopback.
+    #[test]
+    fn phone_api_base_is_a_loopback_proxy_root() {
+        let base = phone_api_base();
+        assert!(loopback_addr(&base).unwrap().ip().is_loopback());
+        assert_ne!(port(&base), 0);
+    }
+
+    /// The phone state itself (the `mobile` path of `NodeState::default`).
+    #[cfg(any(mobile, feature = "mobile"))]
+    #[test]
+    fn phone_state_follows_the_gate() {
+        let base = super::NodeState::default().api_base;
+        assert_eq!(base == API_BASE, shared_loopback_api_base().is_some(), "{base}");
+        assert!(loopback_addr(&base).unwrap().ip().is_loopback());
     }
 }
 

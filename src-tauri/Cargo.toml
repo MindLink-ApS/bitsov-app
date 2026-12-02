@@ -108,6 +108,10 @@ sit-mock = ["dep:mock-node"]
 # `konsensus` via BITSOV_DEV_SIDECAR instead of the signature-verified sidecar.
 # A compile error in release builds. Never add this to `default`.
 dev-node = []
+# DEV ONLY (src/network_policy.rs, CONTRIBUTING.md): a test build that also accepts
+# a local `regtest` node, so the app can be driven end to end on a local mesh.
+# Mainnet stays refused. A compile error in release builds. Never add this to `default`.
+regtest-test = []
 # Not wired (src/mcp.rs, docs/AI-MCP-DESIGN.md): MCP client grant checker only.
 # No command, listener or payment path uses it. Off by default.
 mcp-grant = []
