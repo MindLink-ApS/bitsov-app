@@ -19,7 +19,7 @@
 import { Show } from 'solid-js';
 import { t as tr } from '../i18n';
 import { amount as fmtAmount } from './format';
-import type { CallQuote, NodeGrantSummary } from './types';
+import type { CallQuote, Channel, NodeGrantSummary } from './types';
 
 /** The node's minimum closing reserve: a hold always funds at least this for its hangup. */
 const MIN_CLOSING_MSAT = 1_000;
@@ -71,6 +71,25 @@ export function callMinHoldMsat(q: CallQuote | null, callLimitMinutes: number | 
   const minutes = knownCallLimit(callLimitMinutes);
   if (!q || minutes === null || q.block_msat == null || q.offer_msat == null) return null;
   return minutes * q.block_msat + Math.max(q.signal_msat, MIN_CLOSING_MSAT) + q.offer_msat;
+}
+
+/**
+ * Whether the callee is a direct channel peer, as the node judges it before an
+ * offer: the peer's Lightning key (node-reported on the contact) is the
+ * counterparty of an active channel whose outbound side carries the offer and
+ * one minute. Then the node pins every routing fee to zero. Null when the app
+ * cannot tell (no key reported, no channel list, no price): a call is then
+ * treated as routed.
+ */
+export function directChannelTo(
+  peer: { ln_pubkey?: string | null } | null | undefined,
+  channels: readonly Channel[] | null | undefined,
+  q: CallQuote | null,
+): boolean | null {
+  const key = peer?.ln_pubkey?.toLowerCase();
+  if (!key || !channels || !q || q.offer_msat == null || q.block_msat == null) return null;
+  const need = q.offer_msat + q.block_msat;
+  return channels.some((c) => c.active && c.peer_pubkey.toLowerCase() === key && c.local_balance_msat >= need);
 }
 
 /** The contact's remainder and the call's hold when the hold is higher; otherwise null. */

@@ -424,6 +424,8 @@ export type CallDeps = {
   grant?: () => NodeGrantSummary | null;
   /** This box's call limit in minutes, once seen on one of its holds; null while unknown. */
   callLimitMinutes?: () => number | null;
+  /** Whether the callee is a direct channel peer (the node then pins no routing fee); null when the app cannot tell. */
+  directChannel?: (peer: string, q: CallQuote) => boolean | null;
   /**
    * Our node keeps an admitted call after its grant ends (`call_continuity_v1`):
    * no call window before Ring or Accept. Absent or false: the window stays.
@@ -1602,17 +1604,18 @@ export function createCallEngine(deps: CallDeps) {
       // own per-block ceiling, and the grant's per-call maximum only when the
       // owner chose it (never the node's messaging clamp).
       // M6: the node reserves the call's minutes with the offer, under its own call limit. With that
-      // limit known, a grant below the least the node can hold (no routing fee, as on a direct
-      // channel) cannot carry the call whatever the route: that is said before Ring and nothing is
-      // sent. The amount asked for is the upper bound (every routing allowance included), so an
-      // approval funds the call on any route. An unknown limit leaves the node the authority for the
-      // minutes, and the offer and hangup are checked, as before.
+      // limit known, a grant that cannot hold it is said before Ring and nothing is sent. The hold
+      // checked is the routed one (every routing allowance), unless the app can tell the callee is a
+      // direct channel peer: then the node pins every fee to zero and the least hold is checked.
+      // The amount asked for is always the routed upper bound, so an approval funds the call on any
+      // route. An unknown limit leaves the node the authority for the minutes, and the offer and
+      // hangup are checked, as before.
       const limit = deps.minutes ? deps.callLimitMinutes?.() ?? null : null;
       const hold = deps.minutes ? callHoldMsat(q, limit) : null;
-      const least = deps.minutes ? callMinHoldMsat(q, limit) : null;
+      const least = deps.minutes && deps.directChannel?.(peer, q) === true ? callMinHoldMsat(q, limit) : null;
       const needed = Math.max(q.call_total_msat, hold ?? 0);
       const grant = deps.grant?.();
-      if (grant && Math.max(q.call_total_msat, least ?? 0) > grant.remaining_msat) {
+      if (grant && Math.max(q.call_total_msat, least ?? hold ?? 0) > grant.remaining_msat) {
         const left = grant.remaining_msat;
         set({ ...IDLE, phase: 'ended', peer, error: tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(needed, 'up'), amount(left, 'down')), endWords: () => tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(needed, 'up'), amount(left, 'down')) });
         deps.onBudgetNeeded?.(needed);

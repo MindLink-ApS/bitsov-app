@@ -4,7 +4,7 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { MicAccessNote } from './MicAccessNote';
-import { currentCallLimit, knownCallLimit, RingBudgetNote } from './ringBudget';
+import { currentCallLimit, directChannelTo, knownCallLimit, RingBudgetNote } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
@@ -1616,6 +1616,9 @@ export function ControlCenter(props: Props) {
     },
     grant: () => budget()?.node_grant ?? null,
     callLimitMinutes,
+    // A direct channel peer only when the node reported their Lightning key and the wallet lists an
+    // active channel to it; otherwise unknown, and the pre-Ring check uses the routed hold.
+    directChannel: (peer, q) => directChannelTo(peerById().get(peer.toLowerCase()), wallet()?.channels ?? null, q),
     // Only by the exact names our node and the caller's node advertise; an older node lists neither.
     callContinuity: () => callContinuity(overview()?.capabilities),
     freeReply: (peer) => freeReplies(overview()?.capabilities, peerById().get(peer.toLowerCase())),

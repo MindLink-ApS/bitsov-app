@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCallEngine, RING_WATCH_MS, type CallDeps, type CallView } from '../src/control/call';
 import { STATUS_POLL_MS, type MinutesDeps } from '../src/control/callMinutes';
-import { callHoldMsat, callMinHoldMsat, currentCallLimit } from '../src/control/ringBudget';
+import { callHoldMsat, callMinHoldMsat, currentCallLimit, directChannelTo } from '../src/control/ringBudget';
 import { setLanguagePref } from '../src/i18n';
 import type { ActionError, CallQuote, CallReceipt, CallStatus, NodeGrantSummary } from '../src/control/types';
 
@@ -33,7 +33,7 @@ const grantOf = (remainingMsat: number): NodeGrantSummary => ({
 } as NodeGrantSummary);
 const ringing = (state: string): CallStatus => ({ id: ID, state, direction: 'outgoing', paid_until_ms: null, next_block_seq: 0, next_block_due_ms: null, reservation: null });
 
-function engine(opts: { minutes: MinutesDeps; grant?: NodeGrantSummary; limit?: number | null; refuse?: () => Promise<Outcome<CallReceipt>> }) {
+function engine(opts: { minutes: MinutesDeps; grant?: NodeGrantSummary; limit?: number | null; direct?: boolean | null; refuse?: () => Promise<Outcome<CallReceipt>> }) {
   const views: CallView[] = [];
   const signals: number[] = [];
   const budgetNeeded: (number | null)[] = [];
@@ -46,6 +46,7 @@ function engine(opts: { minutes: MinutesDeps; grant?: NodeGrantSummary; limit?: 
     minutes: opts.minutes,
     ...(opts.grant ? { grant: () => opts.grant! } : {}),
     callLimitMinutes: () => opts.limit ?? null,
+    directChannel: () => opts.direct ?? null,
     onBudgetNeeded: (amount) => budgetNeeded.push(amount),
     quote: async () => ok(QUOTE),
     signal: async (_peer, kind) => {
@@ -100,24 +101,38 @@ describe('the first Ring: the hold the node will make is checked against the gra
     expect(e.last().error).toBe('Dette opkald kræver højst 921 sats. Din nodes tilladelse har 500 sats tilbage. Ejeren skal godkende nok resterende budget til den grænse. Intet blev sendt eller betalt.');
   });
 
-  it('a direct channel pins no routing fee: a 700-sat grant covers the 601-sat direct hold plus the offer, and rings', async () => {
+  it('a known direct channel pins no routing fee: a 700-sat grant covers the 601-sat direct hold plus the offer, and rings', async () => {
     // The node's direct hold for 60 minutes: 60 × 10 sats + 1 sat closing = 601 sats; the offer (10 sats) is paid beside it.
     expect(callMinHoldMsat(QUOTE, LIMIT)).toBe(60 * BLOCK + 1_000 + 10_000);
-    const e = engine({ minutes: idleMinutes(), grant: grantOf(700_000), limit: LIMIT });
+    const e = engine({ minutes: idleMinutes(), grant: grantOf(700_000), limit: LIMIT, direct: true });
     await e.engine.place(A, 'audio', QUOTE);
     expect(e.signals).toEqual([400]);
     expect(e.budgetNeeded.filter((x) => x !== null)).toEqual([]);
     await e.engine.hangup();
   });
 
-  it('the gate is the least the node can hold: one msat below it stops before Ring and asks for the full upper bound', async () => {
+  it('a routed call, or one whose route the app cannot tell, is checked against the full routed hold: 700 sats stop before Ring and ask for 921', async () => {
+    for (const direct of [false, null]) {
+      const e = engine({ minutes: idleMinutes(), grant: grantOf(700_000), limit: LIMIT, direct });
+      await e.engine.place(A, 'audio', QUOTE);
+      expect(e.signals).toEqual([]);
+      expect(e.budgetNeeded[e.budgetNeeded.length - 1]).toBe(HOLD);
+      expect(e.last().error).toMatch(/^This call needs up to 921 sats\./);
+    }
+    const covered = engine({ minutes: idleMinutes(), grant: grantOf(HOLD), limit: LIMIT, direct: null });
+    await covered.engine.place(A, 'audio', QUOTE);
+    expect(covered.signals).toEqual([400]);
+    await covered.engine.hangup();
+  });
+
+  it('on a known direct channel the gate is the least the node can hold: one msat below it stops before Ring and asks for the full upper bound', async () => {
     const MIN = callMinHoldMsat(QUOTE, LIMIT)!;
-    const short = engine({ minutes: idleMinutes(), grant: grantOf(MIN - 1), limit: LIMIT });
+    const short = engine({ minutes: idleMinutes(), grant: grantOf(MIN - 1), limit: LIMIT, direct: true });
     await short.engine.place(A, 'audio', QUOTE);
     expect(short.signals).toEqual([]);
     expect(short.budgetNeeded[short.budgetNeeded.length - 1]).toBe(HOLD);
     expect(short.last().error).toMatch(/^This call needs up to 921 sats\./);
-    const enough = engine({ minutes: idleMinutes(), grant: grantOf(MIN), limit: LIMIT });
+    const enough = engine({ minutes: idleMinutes(), grant: grantOf(MIN), limit: LIMIT, direct: true });
     await enough.engine.place(A, 'audio', QUOTE);
     expect(enough.signals).toEqual([400]);
     await enough.engine.hangup();
@@ -259,5 +274,30 @@ describe('which call limit a new call is checked against', () => {
     expect(currentCallLimit(OWN, { node_id: other, max_call_minutes: 10 }, { node: OWN, minutes: 60 })).toBe(60);
     expect(currentCallLimit(OWN, null, null)).toBeNull();
     expect(currentCallLimit('', { node_id: '', max_call_minutes: 10 }, null)).toBeNull();
+  });
+});
+
+describe('whether the callee is a direct channel peer', () => {
+  const LN = '02' + 'd'.repeat(64);
+  const chan = (over: Partial<{ peer_pubkey: string; active: boolean; local_balance_msat: number }> = {}) => ({
+    channel_id: 'c1', peer_pubkey: LN, capacity_msat: 500_000_000, local_balance_msat: 400_000_000, remote_balance_msat: 100_000_000, active: true, ...over,
+  });
+  it('true only with the peer’s Lightning key from the node and an active channel to it that carries the offer and one minute', () => {
+    expect(directChannelTo({ ln_pubkey: LN }, [chan()], QUOTE)).toBe(true);
+    expect(directChannelTo({ ln_pubkey: LN.toUpperCase() }, [chan()], QUOTE)).toBe(true);
+    expect(directChannelTo({ ln_pubkey: LN }, [chan({ local_balance_msat: 10_000 + BLOCK })], QUOTE)).toBe(true);
+  });
+  it('false when the node lists channels and none is a usable direct one', () => {
+    expect(directChannelTo({ ln_pubkey: LN }, [chan({ active: false })], QUOTE)).toBe(false);
+    expect(directChannelTo({ ln_pubkey: LN }, [chan({ peer_pubkey: '03' + 'e'.repeat(64) })], QUOTE)).toBe(false);
+    expect(directChannelTo({ ln_pubkey: LN }, [chan({ local_balance_msat: 10_000 + BLOCK - 1 })], QUOTE)).toBe(false);
+    expect(directChannelTo({ ln_pubkey: LN }, [], QUOTE)).toBe(false);
+  });
+  it('unknown (null) without the key (current nodes do not report it), the channel list or the prices', () => {
+    expect(directChannelTo({ ln_pubkey: null }, [chan()], QUOTE)).toBeNull();
+    expect(directChannelTo({}, [chan()], QUOTE)).toBeNull();
+    expect(directChannelTo(undefined, [chan()], QUOTE)).toBeNull();
+    expect(directChannelTo({ ln_pubkey: LN }, null, QUOTE)).toBeNull();
+    expect(directChannelTo({ ln_pubkey: LN }, [chan()], { ...QUOTE, block_msat: null })).toBeNull();
   });
 });
