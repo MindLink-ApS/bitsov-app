@@ -42,6 +42,10 @@ tempfile = "3"
 base64 = "0.22"
 zeroize = { version = "1", features = ["serde"] }
 snow = "0.10"
+# snow 0.10 resolves its own chacha20poly1305 0.11, and that copy ships with
+# `zeroize` off, so its keys stay in memory after drop. Depending on the same
+# version turns the feature on for that copy. Call sealing keeps the 0.10 crate.
+chacha20poly1305-011 = { package = "chacha20poly1305", version = "=0.11.0", features = ["zeroize"] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 # Call sealing (src/control/call_seal.rs), only with the `call-seal` feature. Same version the Noise tunnel already locks.
 chacha20poly1305 = { version = "0.10", optional = true }
