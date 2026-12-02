@@ -2633,8 +2633,7 @@ static RESERVED_LOOPBACK: Mutex<Vec<tokio::net::TcpSocket>> = Mutex::new(Vec::ne
 /// Hold a fresh ephemeral IPv4 loopback port for a later `start_proxy` and
 /// return its address. The socket stays bound for the life of the process.
 pub fn reserve_loopback_port() -> std::io::Result<SocketAddr> {
-    let socket = tokio::net::TcpSocket::new_v4()?;
-    socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+    let socket = bind_held_loopback(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
     let addr = socket.local_addr()?;
     hold_loopback(addr, socket);
     Ok(addr)
@@ -2652,20 +2651,42 @@ fn take_reserved_loopback(addr: SocketAddr) -> Option<tokio::net::TcpSocket> {
     Some(held.swap_remove(index))
 }
 
+/// SO_REUSEADDR as `TcpListener::bind` sets it: on everywhere but Windows,
+/// where it would let another socket take the port.
+fn set_listener_reuseaddr(socket: &tokio::net::TcpSocket, on: bool) -> std::io::Result<()> {
+    if cfg!(windows) { return Ok(()); }
+    socket.set_reuseaddr(on)
+}
+
+/// Bind a socket to hold `addr`. SO_REUSEADDR is on for the bind, so a closed
+/// connection lingering in TIME_WAIT does not block it, and off while the
+/// socket is held: on Linux two unlistened SO_REUSEADDR sockets can share a
+/// port, so a held port with it on would be open to another socket.
+fn bind_held_loopback(addr: SocketAddr) -> std::io::Result<tokio::net::TcpSocket> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    set_listener_reuseaddr(&socket, true)?;
+    socket.bind(addr)?;
+    set_listener_reuseaddr(&socket, false)?;
+    Ok(socket)
+}
+
 /// Hold the port again after a proxy on a reserved port stopped, so a restart
-/// finds it held. Best effort: without SO_REUSEADDR (which would let another
-/// socket share the port on some systems) the bind can fail while a closed
-/// connection lingers; the next `start_proxy` then binds the address itself.
+/// finds it held. Best effort: if the bind still fails, the next `start_proxy`
+/// binds the address itself.
 fn rereserve_loopback(addr: SocketAddr) {
-    let Ok(socket) = tokio::net::TcpSocket::new_v4() else { return };
-    if socket.bind(addr).is_ok() { hold_loopback(addr, socket); }
+    if let Ok(socket) = bind_held_loopback(addr) { hold_loopback(addr, socket); }
 }
 
 /// The proxy's listener: the held socket when `addr` was reserved (true),
 /// otherwise a fresh bind of the configured address (false).
 async fn bind_proxy_listener(addr: SocketAddr) -> std::io::Result<(TcpListener, bool)> {
     match take_reserved_loopback(addr) {
-        Some(socket) => socket.listen(1024).map(|listener| (listener, true)),
+        // Listen with SO_REUSEADDR on, as a fresh bind would: the accepted
+        // connections inherit it, so after a stop they do not block holding
+        // or binding the port again.
+        Some(socket) => set_listener_reuseaddr(&socket, true)
+            .and_then(|()| socket.listen(1024))
+            .map(|listener| (listener, true)),
         None => TcpListener::bind(addr).await.map(|listener| (listener, false)),
     }
 }
@@ -5477,6 +5498,48 @@ mod tests {
         assert!(std::net::TcpListener::bind(addr).is_err(), "the port was left free after the stop");
         let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
         assert!(reserved);
+        assert_eq!(listener.local_addr().unwrap(), addr);
+    }
+
+    /// SO_REUSEADDR of a listener, read through tokio's socket wrapper (no unsafe).
+    #[cfg(unix)]
+    fn reuse_address(listener: TcpListener) -> bool {
+        let fd: std::os::fd::OwnedFd = listener.into_std().unwrap().into();
+        tokio::net::TcpSocket::from_std_stream(std::net::TcpStream::from(fd)).reuseaddr().unwrap()
+    }
+
+    /// The listener on a reserved port carries the same SO_REUSEADDR setting as a
+    /// fresh `TcpListener::bind`, so connections it accepted and closed do not
+    /// keep the port from being held or bound again on restart.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reserved_listener_reuses_the_address_like_a_fresh_bind() {
+        let fresh = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await.unwrap();
+        let addr = reserve_loopback_port().unwrap();
+        let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
+        assert!(reserved);
+        assert_eq!(reuse_address(listener), reuse_address(fresh));
+    }
+
+    /// A proxy stopped after it closed a connection first (its side lingers in
+    /// TIME_WAIT) still holds its port again, and the held port stays exclusive.
+    #[tokio::test]
+    async fn stopped_proxy_holds_its_port_again_while_a_closed_connection_lingers() {
+        use tokio::io::AsyncReadExt;
+        let addr = reserve_loopback_port().unwrap();
+        let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
+        assert!(reserved);
+        let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let mut client = client.unwrap();
+        drop(accepted.unwrap().0);
+        let mut rest = Vec::new();
+        client.read_to_end(&mut rest).await.unwrap();
+        drop(client);
+        drop(listener);
+        rereserve_loopback(addr);
+        assert!(std::net::TcpListener::bind(addr).is_err(), "the held port is open to another socket");
+        let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
+        assert!(reserved, "the stopped proxy did not hold its port again");
         assert_eq!(listener.local_addr().unwrap(), addr);
     }
 
