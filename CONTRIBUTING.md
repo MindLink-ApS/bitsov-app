@@ -36,6 +36,9 @@ policy to every profile, the desktop product profile included: it accepts nodes
 that report `signet` or `regtest`, refuses mainnet in configuration, reported
 network and wallet paths, and shows a "Test build for a local regtest network"
 note on every screen. A release build with this feature is a compile error.
+On a phone or the simulator, the feature build's own loopback proxy uses a fresh
+ephemeral port, never the fixed API port a desktop app on the same machine
+binds, so it only reaches the node in its pairing link.
 
 iOS simulator:
 
