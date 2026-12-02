@@ -784,6 +784,13 @@ impl NodeState {
     }
 
     fn refuse_network_at_epoch(&self, epoch: &mut u64, refusal: crate::network_policy::NetworkRefusal) -> String {
+        self.refuse_network_under(epoch, refusal, true)
+    }
+
+    /// `current`: the refusal is for the credential `epoch` still authorizes.
+    /// Only then may the box's own report retire its saved link. A report read
+    /// for an earlier credential may arrive after a replacement link is saved.
+    fn refuse_network_under(&self, epoch: &mut u64, refusal: crate::network_policy::NetworkRefusal, current: bool) -> String {
         *epoch = epoch.wrapping_add(1);
         *self.network_refusal.lock().unwrap() = refusal;
         *self.ready.lock().unwrap() = false;
@@ -793,7 +800,9 @@ impl NodeState {
         let error = refusal.message().to_owned();
         *self.pairing_view.lock().unwrap() = PairingView::from_outcome(&Err(PairError::Local(error.clone())));
         set_error(self, error.clone());
-        if self.remote_mode.load(Ordering::SeqCst) && refusal.reported_by_node() {
+        if current && self.remote_mode.load(Ordering::SeqCst) && refusal.reported_by_node() {
+            // Still under the network authority: Connect ends that authority
+            // before it saves a new link, so this forgets only the refused one.
             self.retire_refused_remote();
         }
         error
@@ -2483,7 +2492,11 @@ async fn require_signet_report_for(state: &NodeState, bootstrap: bool, epoch: u6
     };
     let result = report.map_err(|_| crate::network_policy::NetworkRefusal::Unknown)
         .and_then(|network| crate::network_policy::NetworkRefusal::reported(network.as_deref()));
-    if let Err(refusal) = result { return Err(state.refuse_network(refusal)); }
+    if let Err(refusal) = result {
+        let mut authority = state.network_auth_epoch.lock().unwrap();
+        let current = *authority == epoch;
+        return Err(state.refuse_network_under(&mut authority, refusal, current));
+    }
     if cfg!(test) { pause_points::at(&state.api_base, "before_report_accept").await; }
     let authority = state.network_auth_epoch.lock().unwrap();
     if *authority != epoch { return Err("The connection changed during its network check.".into()); }
@@ -3802,8 +3815,15 @@ async fn remote_access_connect_at<R: tauri::Runtime>(
         .is_none_or(|old| remote_access::replaces_another_node(old, &next));
     state.remote_connect_generation.send_modify(|generation| *generation = generation.wrapping_add(1));
     let _recovery = state.remote_recovery.lock().await;
+    // End the old credential's network authority before the new link is saved:
+    // a refusal still in flight for the old box can then no longer forget the
+    // saved link. A failed import reconnects, and that re-runs the check.
+    { let mut authority = state.network_auth_epoch.lock().unwrap(); *authority = authority.wrapping_add(1); }
     let result = match remote_access::import_pairing_link(dir, link.trim()) {
-        Ok(result) => result,
+        Ok(result) => {
+            if cfg!(test) { pause_points::at(&state.api_base, "after_link_saved").await; }
+            result
+        }
         Err(error) => {
             // Join teardown under remote_change/recovery, outside the spawned
             // task's cancellation select. A second Connect/Forget must wait for

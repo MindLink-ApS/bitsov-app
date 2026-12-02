@@ -871,3 +871,16 @@ async fn local_network_refusal_leaves_remote_recovery_alone() {
 
 #[path = "beta_network_renewal_tests.rs"]
 pub(super) mod renewal_tests;
+#[tokio::test]
+async fn an_earlier_credentials_refusal_never_forgets_a_replacement_link() {
+    let (state, _control, _app_dir, link, _server) = remote_refusal_fixture(ReportReply::network(Some("bitcoin"))).await;
+    // A status read taken for the old credential is still in flight when the
+    // owner confirms a new link: its authority ends, then the new link is saved.
+    let earlier = *state.network_auth_epoch.lock().unwrap();
+    { let mut authority = state.network_auth_epoch.lock().unwrap(); *authority = authority.wrapping_add(1); }
+    std::fs::write(&link, b"replacement pairing link").unwrap();
+    assert!(require_signet_report_for(&state, false, earlier).await.is_err());
+    assert_eq!(std::fs::read(&link).unwrap(), b"replacement pairing link", "the replacement link must stay saved");
+    assert!(!state.remote_retry.is_refused(), "an earlier credential's report must not stop the replacement's recovery");
+}
+
