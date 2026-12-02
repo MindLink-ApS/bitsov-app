@@ -922,7 +922,7 @@ fn parse_pairing_link_at(link: &str, now: i64) -> Result<RemoteDescriptor, Remot
     validate_link(link, now)
 }
 
-fn config_path(app_data_dir: &Path) -> PathBuf {
+pub(crate) fn config_path(app_data_dir: &Path) -> PathBuf {
     app_data_dir
         .join(REMOTE_CONFIG_DIR)
         .join(REMOTE_CONFIG_FILE)

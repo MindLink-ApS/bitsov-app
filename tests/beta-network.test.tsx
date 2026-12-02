@@ -26,7 +26,8 @@ it.each(['en', 'da'] as const)('renders each beta refusal in %s without a conver
     ['mainnet', true, lang === 'en' ? 'This test version of BitSov works only with signet test nodes.' : 'Denne testversion af BitSov virker kun med signet-testnoder.'],
     ['mainnet', false, lang === 'en' ? 'The node files in this test version are set up for Bitcoin mainnet.' : 'Nodefilerne i denne testversion er sat op til Bitcoin mainnet.'],
     ['unknown', true, lang === 'en' ? 'BitSov could not confirm that this node uses signet' : 'BitSov kunne ikke bekræfte, at noden bruger signet'],
-    ['other', true, lang === 'en' ? 'BitSov could not confirm that this node uses signet' : 'BitSov kunne ikke bekræfte, at noden bruger signet'],
+    ['other', true, lang === 'en' ? 'This box uses another network' : 'Boksen bruger et andet netværk'],
+    ['other', false, lang === 'en' ? 'BitSov could not confirm that this node uses signet' : 'BitSov kunne ikke bekræfte, at noden bruger signet'],
     ['local_unavailable', false, lang === 'en' ? 'This test version cannot create a node on this computer yet.' : 'Denne testversion kan endnu ikke oprette en node på denne computer.'],
   ] as const;
   for (const [refusal, remote, text] of cases) {
@@ -53,4 +54,23 @@ it('does not show a refusal for the product status', async () => {
   show('none', false);
   await vi.waitFor(() => expect(root.querySelector('[data-target="local"]')).not.toBeNull());
   expect(root.querySelector('[data-network-refusal]')).toBeNull();
+});
+
+// A remote box redeems the pairing ticket before it can report its network, so a
+// refusal there must not claim nothing changed: it says the link was forgotten
+// and where to remove the pairing.
+it.each(['en', 'da'] as const)('says a refused remote box keeps this pairing in %s', async lang => {
+  setLanguagePref(lang);
+  for (const refusal of ['mainnet', 'other'] as const) {
+    show(refusal, true);
+    await vi.waitFor(() => expect(root.querySelector('[data-network-refusal]')).not.toBeNull());
+    const text = root.querySelector('[data-network-refusal]')!.textContent ?? '';
+    expect(text).not.toMatch(lang === 'en' ? /Nothing was changed/ : /ikke ændret noget/);
+    expect(text).toContain(lang === 'en' ? 'forgot this box' : 'glemt denne boks');
+    expect(text).toContain(lang === 'en' ? 'still list this device' : 'stadig vise denne enhed');
+    dispose?.(); root.remove();
+  }
+  // A local or unread network keeps its own wording.
+  show('unknown', true);
+  await vi.waitFor(() => expect(root.querySelector('[data-network-refusal]')?.textContent).toContain(lang === 'en' ? 'could not confirm' : 'kunne ikke bekræfte'));
 });

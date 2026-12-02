@@ -426,7 +426,8 @@ function AppScreen() {
     <Show when={networkRefused()}>
       <div class="panel" role="alert" data-network-refusal>
         <p>{t(status().network_refusal === 'local_unavailable' ? 'obBetaLocalUnavailable'
-          : status().network_refusal === 'mainnet' ? (pairing().remote ? 'obBetaMainnet' : 'obBetaLocalConfig')
+          : status().network_refusal === 'mainnet' ? (pairing().remote ? 'obBetaRemoteMainnet' : 'obBetaLocalConfig')
+          : status().network_refusal === 'other' && pairing().remote ? 'obBetaRemoteOther'
           : 'obBetaUnknown')}</p>
       </div>
     </Show>

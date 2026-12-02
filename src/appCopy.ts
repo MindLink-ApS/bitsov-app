@@ -3,8 +3,9 @@ import { isMacOS } from './platform';
 /** First migrated app surfaces. Values are display copy, never protocol tokens.
  * {0}, {1}, … insert values verbatim (especially money and recipients). */
 export const appEn = {
-  obBetaMainnet: 'This test version of BitSov works only with signet test nodes. This node uses Bitcoin mainnet, so BitSov stopped before connecting. Nothing was changed on the node.',
   obBetaUnknown: 'BitSov could not confirm that this node uses signet, so it stopped. Nothing was changed.',
+  obBetaRemoteMainnet: "This test version of BitSov works only with signet test nodes. This box uses Bitcoin mainnet, so BitSov stopped and forgot this box. The box may still list this device as paired; you can remove it in the box's paired devices.",
+  obBetaRemoteOther: "This test version of BitSov works only with signet test nodes. This box uses another network, so BitSov stopped and forgot this box. The box may still list this device as paired; you can remove it in the box's paired devices.",
   obBetaLocalConfig: 'The node files in this test version are set up for Bitcoin mainnet. BitSov will not start them or change them.',
   obBetaLocalUnavailable: 'This test version cannot create a node on this computer yet. Connect to a signet node instead.',
   obBetaConnectSignet: 'Connect to a signet node',
@@ -956,8 +957,9 @@ export const appEn = {
 };
 
 export const appDa: Record<keyof typeof appEn, string> = {
-  obBetaMainnet: 'Denne testversion af BitSov virker kun med signet-testnoder. Noden bruger Bitcoin mainnet, så BitSov stoppede, før den forbandt. Der blev ikke ændret noget på noden.',
   obBetaUnknown: 'BitSov kunne ikke bekræfte, at noden bruger signet, så den stoppede. Der blev ikke ændret noget.',
+  obBetaRemoteMainnet: 'Denne testversion af BitSov virker kun med signet-testnoder. Boksen bruger Bitcoin mainnet, så BitSov stoppede og har glemt denne boks. Boksen kan stadig vise denne enhed som parret; du kan fjerne den under boksens parrede enheder.',
+  obBetaRemoteOther: 'Denne testversion af BitSov virker kun med signet-testnoder. Boksen bruger et andet netværk, så BitSov stoppede og har glemt denne boks. Boksen kan stadig vise denne enhed som parret; du kan fjerne den under boksens parrede enheder.',
   obBetaLocalConfig: 'Nodefilerne i denne testversion er sat op til Bitcoin mainnet. BitSov starter dem ikke og ændrer dem ikke.',
   obBetaLocalUnavailable: 'Denne testversion kan endnu ikke oprette en node på denne computer. Forbind til en signet-node i stedet.',
   obBetaConnectSignet: 'Forbind til en signet-node',

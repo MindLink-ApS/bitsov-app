@@ -759,7 +759,25 @@ impl NodeState {
         let error = refusal.message().to_owned();
         *self.pairing_view.lock().unwrap() = PairingView::from_outcome(&Err(PairError::Local(error.clone())));
         set_error(self, error.clone());
+        if self.remote_mode.load(Ordering::SeqCst) && refusal.reported_by_node() {
+            self.retire_refused_remote();
+        }
         error
+    }
+
+    /// The box answered with a network this build refuses, after its ticket was
+    /// already redeemed. Status probes, token refresh and the live feed must not
+    /// sign in again every few seconds, and the next launch must not dial it:
+    /// only the owner's action (Try again, a new link) dials again. The box keeps
+    /// its record of this pairing; this app has no authority to remove it there.
+    fn retire_refused_remote(&self) {
+        self.remote_retry.refuse();
+        let dir = self.app_dir.lock().unwrap().clone();
+        if let Some(dir) = dir {
+            if let Err(error) = remote_access::forget_persisted(&dir) {
+                eprintln!("[remote] could not forget the refused box's link: {error}");
+            }
+        }
     }
 
     fn reset_network_policy(&self) {
