@@ -831,7 +831,10 @@ async fn remote_refusal_fixture(reply: ReportReply) -> (NodeState, Arc<ReportCon
 
 #[tokio::test]
 async fn remote_network_refusal_after_pairing_stops_reauth_and_forgets_the_link() {
-    for network in ["regtest", "bitcoin", "testnet"] {
+    // A `regtest-test` build accepts regtest, so that case is not a refusal there.
+    let refused = ["regtest", "bitcoin", "testnet"].into_iter()
+        .filter(|network| !(crate::network_policy::REGTEST_TEST_BUILD && *network == "regtest"));
+    for network in refused {
         let (state, control, _app_dir, link, _server) = remote_refusal_fixture(ReportReply::network(Some(network))).await;
         assert!(require_signet_report(&state, false).await.is_err(), "{network}");
         assert!(!state.status_snapshot().ready);
@@ -863,14 +866,14 @@ async fn remote_unreadable_network_report_keeps_recovering() {
 
 #[tokio::test]
 async fn local_network_refusal_leaves_remote_recovery_alone() {
-    let (state, dir, _server) = auth_fixture(Some("regtest".into()));
+    // Mainnet is refused by every build, `regtest-test` included.
+    let (state, dir, _server) = auth_fixture(Some("bitcoin".into()));
     finish_auth(&state, dir.path()).await;
     assert!(!state.status_snapshot().ready);
+    assert_ne!(serde_json::to_value(state.status_snapshot()).unwrap()["network_refusal"], "none");
     assert!(!state.remote_retry.is_refused());
 }
 
-#[path = "beta_network_renewal_tests.rs"]
-pub(super) mod renewal_tests;
 #[tokio::test]
 async fn an_earlier_credentials_refusal_never_forgets_a_replacement_link() {
     let (state, _control, _app_dir, link, _server) = remote_refusal_fixture(ReportReply::network(Some("bitcoin"))).await;
@@ -884,3 +887,5 @@ async fn an_earlier_credentials_refusal_never_forgets_a_replacement_link() {
     assert!(!state.remote_retry.is_refused(), "an earlier credential's report must not stop the replacement's recovery");
 }
 
+#[path = "beta_network_renewal_tests.rs"]
+pub(super) mod renewal_tests;
