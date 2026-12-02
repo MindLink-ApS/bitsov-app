@@ -2624,6 +2624,52 @@ pub fn loopback_addr(api_base: &str) -> Result<SocketAddr, RemoteError> {
     Ok(address)
 }
 
+/// Loopback ports held for a proxy that starts later: bound but not listening,
+/// so no other process can bind the port and a connect to it is refused until
+/// the proxy listens. `start_proxy` listens on the held socket itself, so there
+/// is no window between choosing the port and serving it.
+static RESERVED_LOOPBACK: Mutex<Vec<tokio::net::TcpSocket>> = Mutex::new(Vec::new());
+
+/// Hold a fresh ephemeral IPv4 loopback port for a later `start_proxy` and
+/// return its address. The socket stays bound for the life of the process.
+pub fn reserve_loopback_port() -> std::io::Result<SocketAddr> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+    let addr = socket.local_addr()?;
+    hold_loopback(addr, socket);
+    Ok(addr)
+}
+
+fn hold_loopback(addr: SocketAddr, socket: tokio::net::TcpSocket) {
+    let mut held = RESERVED_LOOPBACK.lock().unwrap_or_else(|e| e.into_inner());
+    held.retain(|s| s.local_addr().ok() != Some(addr));
+    held.push(socket);
+}
+
+fn take_reserved_loopback(addr: SocketAddr) -> Option<tokio::net::TcpSocket> {
+    let mut held = RESERVED_LOOPBACK.lock().unwrap_or_else(|e| e.into_inner());
+    let index = held.iter().position(|s| s.local_addr().ok() == Some(addr))?;
+    Some(held.swap_remove(index))
+}
+
+/// Hold the port again after a proxy on a reserved port stopped, so a restart
+/// finds it held. Best effort: without SO_REUSEADDR (which would let another
+/// socket share the port on some systems) the bind can fail while a closed
+/// connection lingers; the next `start_proxy` then binds the address itself.
+fn rereserve_loopback(addr: SocketAddr) {
+    let Ok(socket) = tokio::net::TcpSocket::new_v4() else { return };
+    if socket.bind(addr).is_ok() { hold_loopback(addr, socket); }
+}
+
+/// The proxy's listener: the held socket when `addr` was reserved (true),
+/// otherwise a fresh bind of the configured address (false).
+async fn bind_proxy_listener(addr: SocketAddr) -> std::io::Result<(TcpListener, bool)> {
+    match take_reserved_loopback(addr) {
+        Some(socket) => socket.listen(1024).map(|listener| (listener, true)),
+        None => TcpListener::bind(addr).await.map(|listener| (listener, false)),
+    }
+}
+
 /// Each HTTP connection occupies a Noise tunnel. Retain a bounded warm pool,
 /// leaving one shared slot for the live WebSocket (the reserved media slot is
 /// out of reach for HTTP anyway). Local connect stays bounded, while WAN
@@ -2650,7 +2696,7 @@ pub async fn start_proxy(
     retry: Arc<RemoteRetry>,
 ) -> Result<RemoteProxy, RemoteError> {
     let local_addr = loopback_addr(api_base)?;
-    let listener = TcpListener::bind(local_addr)
+    let (listener, reserved) = bind_proxy_listener(local_addr)
         .await
         .map_err(|e| RemoteError::Local(format!("cannot bind remote loopback proxy: {e}")))?;
     let actual_addr = listener
@@ -2793,6 +2839,7 @@ pub async fn start_proxy(
             drop(listener);
             connections.abort_all();
             while connections.join_next().await.is_some() {}
+            if reserved { rereserve_loopback(actual_addr); }
             let _ = closed.send(());
         }
     });
@@ -4454,6 +4501,33 @@ mod tests {
         (proxy, app_dir, pairing_store)
     }
 
+    /// `start_proxy` on a reserved root serves the held socket (no rebind) and,
+    /// once stopped, leaves the port held for the next start.
+    #[tokio::test]
+    async fn start_proxy_serves_a_reserved_port_and_holds_it_after_stop() {
+        let box_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let secret = [71u8; 32];
+        let node = SigningKey::from_bytes(&[72u8; 32]);
+        let public = X25519PublicKey::from(&StaticSecret::from(secret)).to_bytes();
+        let descriptor = parse_pairing_link(&signed_link(
+            box_listener.local_addr().unwrap().to_string(), &node, public, &test_code(73),
+        )).unwrap();
+        let reserved = reserve_loopback_port().unwrap();
+        let base = format!("http://127.0.0.1:{}/api/v1", reserved.port());
+        let app_dir = tempfile::tempdir().unwrap();
+        persist_at(&config_path(app_dir.path()), &descriptor).unwrap();
+        let pairing_store = tempfile::tempdir().unwrap();
+        let key = Arc::new(ClientKey::load_or_create(pairing_store.path()).unwrap());
+        let local_auth: Arc<str> = Arc::from(new_local_auth_token().unwrap());
+        let proxy = start_proxy(&base, app_dir.path(), descriptor, key, "BitSov test",
+            pairing_store.path().to_path_buf(), local_auth, Arc::new(RemoteRetry::default())).await.unwrap();
+        assert_eq!(proxy.local_addr(), reserved);
+        TcpStream::connect(reserved).await.expect("the proxy listens on the reserved port");
+        proxy.stop_and_wait().await;
+        assert!(std::net::TcpListener::bind(reserved).is_err(), "the port was left free after the stop");
+        assert!(take_reserved_loopback(reserved).is_some(), "the next start finds the port held");
+    }
+
     // The caller gives up while the tunnel is still being set up (here: the
     // box holds the handshake). The buffered request must not be sent later.
     #[tokio::test]
@@ -5372,6 +5446,47 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.to_string(), "Remote connection limited; waiting 60 s");
         server.await.unwrap();
+    }
+
+    /// A reserved port stays held from reservation until the proxy listens on the
+    /// same socket: no other socket can bind it and a connect is refused meanwhile.
+    #[tokio::test]
+    async fn reserved_loopback_port_is_held_until_the_proxy_listens_on_it() {
+        let addr = reserve_loopback_port().unwrap();
+        assert!(addr.ip().is_loopback());
+        assert_ne!(addr.port(), 0);
+        assert!(std::net::TcpListener::bind(addr).is_err(), "another socket took the reserved port");
+        assert!(TcpStream::connect(addr).await.is_err(), "nothing listens before the proxy starts");
+        let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
+        assert!(reserved);
+        assert_eq!(listener.local_addr().unwrap(), addr);
+        let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        client.unwrap();
+        accepted.unwrap();
+        assert!(take_reserved_loopback(addr).is_none(), "the proxy consumed the reservation");
+    }
+
+    /// A proxy restart finds the reserved port held again once the old listener is closed.
+    #[tokio::test]
+    async fn stopped_proxy_holds_its_reserved_port_again() {
+        let addr = reserve_loopback_port().unwrap();
+        let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
+        assert!(reserved);
+        drop(listener);
+        rereserve_loopback(addr);
+        assert!(std::net::TcpListener::bind(addr).is_err(), "the port was left free after the stop");
+        let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
+        assert!(reserved);
+        assert_eq!(listener.local_addr().unwrap(), addr);
+    }
+
+    /// An address that was never reserved (every default build) binds as before.
+    #[tokio::test]
+    async fn unreserved_address_binds_directly() {
+        let addr = loopback_addr(&super::test_ports::proxy_api_base()).unwrap();
+        let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
+        assert!(!reserved);
+        assert_eq!(listener.local_addr().unwrap(), addr);
     }
 
     #[test]
