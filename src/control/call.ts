@@ -17,10 +17,11 @@ import { MESSAGE_PAYMENT_CAP_MSAT } from './ownerApproval';
 import { provenUnpaid } from './paymentOutcome';
 import { asActionError, messagePerPaymentMax } from './state';
 import { amount } from './format';
-import { createCallMinutes, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
+import { createCallMinutes, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
+import { callHoldMsat, callMinHoldMsat } from './ringBudget';
 import { SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
 import type { AudioCodecName, CallAudioDiagnostics } from './callAudio';
-import type { ActionError, CallQuote, CallReceipt, Message, MinutesConsent, NodeGrantSummary, OpView } from './types';
+import type { ActionError, CallQuote, CallReceipt, CallStatus, Message, MinutesConsent, NodeGrantSummary, OpView } from './types';
 
 export const CALL_OFFER = 400;
 export const CALL_ANSWER = 401;
@@ -28,6 +29,11 @@ export const CALL_ICE = 402;
 export const CALL_HANGUP = 403;
 /** How long an offer rings before either side gives up (genome: 60 s). */
 export const RING_MS = 60_000;
+/**
+ * M6: how often an outgoing call that rings reads its node's view of it. The
+ * node can end it first (no answer, callee unreachable); the card follows.
+ */
+export const RING_WATCH_MS = STATUS_POLL_MS;
 /** Bound the renderer wait; the host journal still owns any unresolved payment. */
 export const SIGNAL_TIMEOUT_MS = 30_000;
 /** Backoff before a reconnect's price is read again after a failed read; then no more for that drop. */
@@ -418,6 +424,8 @@ export type CallDeps = {
   grant?: () => NodeGrantSummary | null;
   /** This box's call limit in minutes, once seen on one of its holds; null while unknown. */
   callLimitMinutes?: () => number | null;
+  /** Whether the callee is a direct channel peer (the node then pins no routing fee); null when the app cannot tell. */
+  directChannel?: (peer: string, q: CallQuote) => boolean | null;
   /**
    * Our node keeps an admitted call after its grant ends (`call_continuity_v1`):
    * no call window before Ring or Accept. Absent or false: the window stays.
@@ -593,6 +601,8 @@ export function createCallEngine(deps: CallDeps) {
   let restartAnswerPending = false;
   let restartTimer: ReturnType<typeof setTimeout> | undefined;
   let ringTimer: ReturnType<typeof setTimeout> | undefined;
+  /** M6: reads the node while an outgoing call rings (`watchRinging`). */
+  let ringWatch: ReturnType<typeof setTimeout> | undefined;
   let dropTimer: ReturnType<typeof setTimeout> | undefined;
   /** Display only: a refused recovery's text that a heal left showing, cleared when the next drop starts. */
   let healedRefusal: string | null = null;
@@ -774,6 +784,8 @@ export function createCallEngine(deps: CallDeps) {
     diagnosticTimer = undefined;
     clearTimeout(ringTimer);
     ringTimer = undefined;
+    clearTimeout(ringWatch);
+    ringWatch = undefined;
     clearTimeout(dropTimer);
     dropTimer = undefined;
     clearStop();
@@ -1402,6 +1414,29 @@ export function createCallEngine(deps: CallDeps) {
     }
   };
 
+  /**
+   * M6: while an outgoing call rings, read the node's view of it. The node may
+   * end it first (no answer in time, the callee unreachable): two reads in a
+   * row that show it ended or no longer listed end the card (the first may be
+   * their hangup on its way). A failed read is no evidence. Read-only: nothing
+   * is paid here.
+   */
+  const watchRinging = (peer: string, callId: string) => {
+    clearTimeout(ringWatch);
+    let gone = 0;
+    const still = () => view.callId === callId && view.outgoing && view.phase === 'ringing';
+    const poll = async () => {
+      ringWatch = undefined;
+      if (!still() || !deps.minutes) return;
+      let r: Outcome<CallStatus | null>;
+      try { r = await deps.minutes.status(peer, callId); } catch (error) { r = { ok: false, error: asActionError(error) }; }
+      if (!still()) return;
+      if (r.ok) gone = r.value === null || r.value.state === 'ended' ? gone + 1 : 0;
+      if (gone >= 2) { endSaying(() => tr('caMinutesNodeEnded')); return; }
+      ringWatch = setTimeout(() => void poll(), RING_WATCH_MS);
+    };
+    ringWatch = setTimeout(() => void poll(), RING_WATCH_MS);
+  };
   /** M6 A2: one paid-minutes session per call; its view and its stop belong to that call only. */
   const startMinutes = (peer: string, callId: string, agreedBlockMsat: number, reservationMaxMsat: number | null, pays: boolean) => {
     minutes?.dispose();
@@ -1568,10 +1603,22 @@ export function createCallEngine(deps: CallDeps) {
       // Bounded by the grant's remaining budget; the node enforces the call's
       // own per-block ceiling, and the grant's per-call maximum only when the
       // owner chose it (never the node's messaging clamp).
+      // M6: the node reserves the call's minutes with the offer, under its own call limit. With that
+      // limit known, a grant that cannot hold it is said before Ring and nothing is sent. The hold
+      // checked is the routed one (every routing allowance), unless the app can tell the callee is a
+      // direct channel peer: then the node pins every fee to zero and the least hold is checked.
+      // The amount asked for is always the routed upper bound, so an approval funds the call on any
+      // route. An unknown limit leaves the node the authority for the minutes, and the offer and
+      // hangup are checked, as before.
+      const limit = deps.minutes ? deps.callLimitMinutes?.() ?? null : null;
+      const hold = deps.minutes ? callHoldMsat(q, limit) : null;
+      const least = deps.minutes && deps.directChannel?.(peer, q) === true ? callMinHoldMsat(q, limit) : null;
+      const needed = Math.max(q.call_total_msat, hold ?? 0);
       const grant = deps.grant?.();
-      if (grant && q.call_total_msat > grant.remaining_msat) {
-        set({ ...IDLE, phase: 'ended', peer, error: tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(q.call_total_msat, 'up'), amount(grant.remaining_msat, 'down')), endWords: ((total, left) => () => tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(total, 'up'), amount(left, 'down')))(q.call_total_msat, grant.remaining_msat) });
-        deps.onBudgetNeeded?.(q.call_total_msat);
+      if (grant && Math.max(q.call_total_msat, least ?? hold ?? 0) > grant.remaining_msat) {
+        const left = grant.remaining_msat;
+        set({ ...IDLE, phase: 'ended', peer, error: tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(needed, 'up'), amount(left, 'down')), endWords: () => tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(needed, 'up'), amount(left, 'down')) });
+        deps.onBudgetNeeded?.(needed);
         return;
       }
       const perPayment = grant ? callPerPaymentMax(grant) : null;
@@ -1660,7 +1707,7 @@ export function createCallEngine(deps: CallDeps) {
         return;
       }
       if (!r.ok) {
-        if (r.error.code === 'grant_exhausted') deps.onBudgetNeeded?.(q.call_total_msat);
+        if (r.error.code === 'grant_exhausted') deps.onBudgetNeeded?.(needed);
         // A refusal the app words itself stays the line; the node's own text goes under Details.
         const plain = session ? refusalWords(r.error) : null;
         if (plain) endSaying(plain, r.error.message, callRefusal(r.error));
@@ -1674,6 +1721,7 @@ export function createCallEngine(deps: CallDeps) {
         set({ phase: 'ringing' });
         // An answer can arrive before our offer's receipt; never regress it.
         ringTimer = setTimeout(() => { if (view.callId === callId && view.phase === 'ringing') end('timeout'); }, RING_MS);
+        if (session) watchRinging(peer, callId);
       }
     }),
 

@@ -14,6 +14,8 @@
 #
 # The overlay must select a signet-only profile (src-tauri/src/profile.rs), bundle
 # no node (externalBin: []) and build only the nsis target, or the script refuses.
+# The profile may also restrict every identifier in a debug `regtest-test` build,
+# but only through the constant src-tauri/src/network_policy.rs gates off in release.
 #
 # Nothing is downloaded unless --allow-downloads is given: Cargo runs offline,
 # node_modules must already exist, and the cargo-xwin SDK cache and the Tauri NSIS
@@ -54,9 +56,9 @@ command -v node >/dev/null 2>&1 || die "node is required"
 # ---- 1. The overlay must be signet-only, node-free and NSIS-only ---------------
 # The accepted identifiers are read from profile.rs, so this check follows the app.
 validate_overlay() {
-  node - "$OVERLAY" "$ROOT/src-tauri/src/profile.rs" <<'NODE'
+  node - "$OVERLAY" "$ROOT/src-tauri/src/profile.rs" "$ROOT/src-tauri/src/network_policy.rs" <<'NODE'
 const fs = require("fs");
-const [overlayPath, profilePath] = process.argv.slice(2);
+const [overlayPath, profilePath, policyPath] = process.argv.slice(2);
 const fail = (why) => { console.error(`build-windows-remote: refusing overlay: ${why}`); process.exit(3); };
 let config;
 try { config = JSON.parse(fs.readFileSync(overlayPath, "utf8")); } catch (e) { fail(`not valid JSON (${e.message})`); }
@@ -87,19 +89,22 @@ const lex = (src) => {
   }
   return toks;
 };
-const T = lex(fs.readFileSync(profilePath, "utf8"));
-const open = [];
-T.forEach((t, n) => { // t.up: index of the innermost enclosing bracket, -1 at top level
-  t.up = open.length ? open[open.length - 1] : -1;
-  if (t.k !== "p") return;
-  if ("([{".includes(t.v)) open.push(n);
-  else if (")]}".includes(t.v) && (!open.length || T[open.pop()].v !== "([{"[")]}".indexOf(t.v)])) fail(`${POLICY} (unbalanced brackets)`);
-});
-if (open.length) fail(`${POLICY} (unbalanced brackets)`);
+const nest = (T) => {
+  const open = [];
+  T.forEach((t, n) => { // t.up: index of the innermost enclosing bracket, -1 at top level
+    t.up = open.length ? open[open.length - 1] : -1;
+    if (t.k !== "p") return;
+    if ("([{".includes(t.v)) open.push(n);
+    else if (")]}".includes(t.v) && (!open.length || T[open.pop()].v !== "([{"[")]}".indexOf(t.v)])) fail(`${POLICY} (unbalanced brackets)`);
+  });
+  if (open.length) fail(`${POLICY} (unbalanced brackets)`);
+  return T;
+};
+const T = nest(lex(fs.readFileSync(profilePath, "utf8")));
 // The one `fn`/`const`/`impl` definition of the name in `text`, anywhere in the file: it
 // must sit directly in `parent` (-1: top level), carry no attribute, and consist of
 // exactly the tokens of `text`. Returns the index after it, or -1.
-const item = (text, parent) => {
+const item = (text, parent, T = profileTokens) => {
   const want = lex(text);
   const key = want.findIndex((t) => ["fn", "const", "impl"].includes(t.v));
   const hits = T.flatMap((t, n) => (t.v === want[key].v && T[n + 1] && T[n + 1].v === want[key + 1].v ? [n - key] : []));
@@ -113,18 +118,36 @@ const constant = (name) => {
   if (end < 0 || !lit || lit.k !== "s" || !/^"[^"\\]*"$/.test(lit.v) || !semi || semi.v !== ";") fail(`profile.rs no longer defines ${name}`);
   return lit.v.slice(1, -1);
 };
+const profileTokens = T;
 const beta = constant("BETA_IDENTIFIER");
 const remote = constant("REMOTE_TEST_IDENTIFIER");
 // for_platform must build exactly this struct, with either the inline policy or the shared
 // helper (desktop builds are not mobile, so its `mobile ||` cannot loosen the beta ids).
+// The helper may start with `crate::network_policy::REGTEST_TEST_BUILD ||`: that only adds
+// identifiers to the restricted set, and network_policy.rs must make it false outside a
+// debug `regtest-test` build (checked below), so a release installer never accepts regtest.
 const ids = "matches!(identifier, BETA_IDENTIFIER | REMOTE_TEST_IDENTIFIER)";
+const REGTEST = "crate::network_policy::REGTEST_TEST_BUILD";
 const ctor = (expr) => `pub(crate) fn for_platform(identifier: &str, mobile: bool) -> Self { Self {
   remote_only: identifier == REMOTE_TEST_IDENTIFIER, signet_only: ${expr}, beta_storage: identifier == BETA_IDENTIFIER, } }`;
 const impl = item("impl AppProfile {", -1);
 const method = (text) => impl >= 0 && item(text, impl - 1) >= 0;
+// network_policy.rs: REGTEST_TEST_BUILD is exactly the debug-and-feature cfg, and the
+// feature without debug_assertions is a compile error. No macro shadowing in that file.
+function regtestGated() {
+  let P;
+  try { P = nest(lex(fs.readFileSync(policyPath, "utf8"))); } catch (e) { return false; }
+  const constant = item('pub(crate) const REGTEST_TEST_BUILD: bool = cfg!(all(debug_assertions, feature = "regtest-test"));', -1, P) >= 0;
+  const guard = lex('#[cfg(all(feature = "regtest-test", not(debug_assertions)))] compile_error!(');
+  const guards = P.filter((t, n) => t.up === -1 && guard.every((g, k) => P[n + k] && P[n + k].k === g.k && P[n + k].v === g.v)).length;
+  const plainPolicy = P.every((t, n) => !["macro_rules", "macro_use", "extern"].includes(t.v) && !(t.v === "#" && P[n + 1] && P[n + 1].v === "!"));
+  return constant && guards === 1 && plainPolicy;
+}
 const policy = method("pub(crate) fn for_identifier(identifier: &str) -> Self { Self::for_platform(identifier, phone_build()) }")
   && (method(ctor(ids)) || (method(ctor("signet_only_for(identifier, mobile)"))
-    && item(`pub(crate) fn signet_only_for(identifier: &str, mobile: bool) -> bool { mobile || ${ids} }`, -1) >= 0));
+    && (item(`pub(crate) fn signet_only_for(identifier: &str, mobile: bool) -> bool { mobile || ${ids} }`, -1) >= 0
+      || (item(`pub(crate) fn signet_only_for(identifier: &str, mobile: bool) -> bool { ${REGTEST} || mobile || ${ids} }`, -1) >= 0
+        && regtestGated()))));
 // `matches!` must be the standard macro: no macro definitions, macro imports, inner
 // attributes or top-level imports other than the current one.
 const plain = T.every((t, n) => !["macro_rules", "macro_use", "extern"].includes(t.v)

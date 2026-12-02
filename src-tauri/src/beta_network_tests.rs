@@ -29,7 +29,11 @@ fn digest(config: &Path) -> Vec<u8> {
 }
 
 fn assert_refused(text: &str, refusal: &str) {
-    let (app, _dir, config, calls) = fixture(text);
+    assert_refused_for(BETA, text, refusal);
+}
+
+fn assert_refused_for(identifier: &str, text: &str, refusal: &str) {
+    let (app, _dir, config, calls) = fixture_for_identifier(text, identifier);
     let before = digest(&config);
     let result = spawn_node(app.handle(), &config);
     assert!(result.is_err(), "the config must be refused before a child starts");
@@ -75,6 +79,8 @@ async fn beta_init_without_network_flag_support_offers_no_local_setup() {
 #[test]
 fn beta_refuses_other_or_garbage_network() {
     for network in ["'testnet'", "'regtest'", "'SIGNET'", "''", "42", "'garbage'"] {
+        // A `regtest-test` build accepts regtest; see the tests below.
+        if network == "'regtest'" && crate::network_policy::REGTEST_TEST_BUILD { continue; }
         let refusal = if network == "42" || network == "''" { "unknown" } else { "other" };
         assert_refused(&format!("[lightning]\nbackend = 'ldk'\nnetwork = {network}\n"), refusal);
     }
@@ -109,6 +115,7 @@ fn beta_never_writes_node_files() {
     for text in ["[lightning]\nbackend='ldk'\n", "[lightning]\nbackend='ldk'\nnetwork='bitcoin'\n",
         "[lightning]\nbackend='ldk'\nnetwork='signet'\n[node]\nallow_mainnet=true\n",
         "[lightning]\nbackend='ldk'\nnetwork='regtest'\n", "[lightning"] {
+        if text.contains("'regtest'") && crate::network_policy::REGTEST_TEST_BUILD { continue; }
         let (app, _dir, config, calls) = fixture(text);
         let before = digest(&config);
         let node_dir = config.parent().unwrap();
@@ -293,6 +300,7 @@ pub(super) fn auth_fixture_controlled_for_state(state: NodeState, network: Optio
 #[tokio::test]
 async fn beta_auth_refuses_non_signet_status() {
     for network in [Some("bitcoin"), Some("mainnet"), Some("testnet"), Some("regtest"), None, Some("SIGNET"), Some("garbage")] {
+        if network == Some("regtest") && crate::network_policy::REGTEST_TEST_BUILD { continue; }
         let (state, dir, _server) = auth_fixture(network.map(serde_json::Value::from));
         *state.configured_network.lock().unwrap() = Some("signet".into());
         finish_auth(&state, dir.path()).await;
@@ -312,6 +320,38 @@ async fn beta_auth_signet_status_ready() {
     assert!(matches!(*state.auth.lock().unwrap(), AuthMode::Paired(_)));
 }
 
+/// Regtest is refused unless this is a debug `regtest-test` build. Mainnet is
+/// refused either way (`beta_auth_refuses_non_signet_status` runs in both builds).
+#[tokio::test]
+async fn beta_auth_regtest_status_follows_the_regtest_test_build() {
+    let (state, dir, _server) = auth_fixture(Some("regtest".into()));
+    finish_auth(&state, dir.path()).await;
+    let status = serde_json::to_value(state.status_snapshot()).unwrap();
+    assert_eq!(status["regtest_test_build"], crate::network_policy::REGTEST_TEST_BUILD);
+    if crate::network_policy::REGTEST_TEST_BUILD {
+        assert_eq!(status["ready"], true, "{:?}", status["error"]);
+        assert_eq!(status["network_refusal"], "none");
+        assert!(matches!(*state.auth.lock().unwrap(), AuthMode::Paired(_)));
+    } else {
+        assert_eq!(status["ready"], false);
+        assert_eq!(status["network_refusal"], "other");
+        assert!(state.token.lock().unwrap().is_none());
+        assert!(matches!(*state.auth.lock().unwrap(), AuthMode::Unauthenticated));
+    }
+}
+
+#[test]
+fn regtest_config_follows_the_regtest_test_build() {
+    let config = "[lightning]\nbackend = 'ldk'\nnetwork = 'regtest'\n";
+    if crate::network_policy::REGTEST_TEST_BUILD {
+        assert_spawns(BETA, "regtest");
+    } else {
+        assert_refused(config, "other");
+    }
+    // Mainnet stays refused in every build.
+    assert_refused("[lightning]\nbackend = 'ldk'\nnetwork = 'bitcoin'\n", "mainnet");
+}
+
 #[tokio::test]
 async fn beta_local_path_requires_verified_local_node() {
     let (state, dir, _server) = auth_fixture(Some("signet".into()));
@@ -329,7 +369,69 @@ fn beta_signet_config_spawns() {
 
 #[test]
 fn product_profile_mainnet_config_unchanged_behaviour() {
+    // A `regtest-test` build restricts every profile; see the tests below.
+    if crate::network_policy::REGTEST_TEST_BUILD { return; }
     assert_spawns("tech.mindlink.bitsov", "bitcoin");
+}
+
+/// Desktop identifiers that are unrestricted in a product build.
+const OPEN_DESKTOP_IDENTIFIERS: [&str; 2] = ["tech.mindlink.bitsov", "app.bitsov.desktop"];
+
+/// A `regtest-test` build shows the mainnet-refusal note, so every desktop
+/// profile, the product one included, must refuse mainnet config before a child starts.
+#[cfg(all(debug_assertions, feature = "regtest-test"))]
+#[test]
+fn regtest_test_build_refuses_mainnet_config_in_every_desktop_profile() {
+    for identifier in OPEN_DESKTOP_IDENTIFIERS.into_iter().chain([BETA]) {
+        assert!(NodeState::for_profile(crate::profile::AppProfile::for_platform(identifier, false)).signet_only, "{identifier}");
+        for text in ["[lightning]\nbackend = 'ldk'\nnetwork = 'bitcoin'\n", "[lightning]\nbackend = 'ldk'\nnetwork = 'mainnet'\n",
+            "[lightning]\nbackend = 'ldk'\nnetwork = 'regtest'\n[node]\nallow_mainnet = true\n"] {
+            assert_refused_for(identifier, text, "mainnet");
+        }
+        assert_refused_for(identifier, "[lightning]\nbackend = 'ldk'\nnetwork = 'testnet'\n", "other");
+        assert_spawns(identifier, "regtest");
+        assert_spawns(identifier, "signet");
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "regtest-test"))]
+fn desktop_fixture(identifier: &str, network: &str, control: Arc<ReportControl>) -> (NodeState, tempfile::TempDir, StatusServer) {
+    let state = NodeState::for_profile(crate::profile::AppProfile::for_platform(identifier, false));
+    auth_fixture_controlled_for_state(state, Some(network.into()), mock_node::pairing::PairRoutes::Live, None, control)
+}
+
+/// Reported network and wallet dispatch on the product desktop profile.
+#[cfg(all(debug_assertions, feature = "regtest-test"))]
+#[tokio::test]
+async fn regtest_test_build_refuses_reported_mainnet_and_wallet_on_the_product_desktop_profile() {
+    for identifier in OPEN_DESKTOP_IDENTIFIERS {
+        for network in ["bitcoin", "mainnet"] {
+            let control = Arc::new(ReportControl::default());
+            let (state, dir, _server) = desktop_fixture(identifier, network, control.clone());
+            finish_auth(&state, dir.path()).await;
+            let status = serde_json::to_value(state.status_snapshot()).unwrap();
+            assert_eq!(status["ready"], false, "{identifier} {network}");
+            assert_eq!(status["network_refusal"], "mainnet", "{identifier} {network}");
+            assert!(state.token.lock().unwrap().is_none(), "{identifier} {network}");
+            assert_no_wallet_dispatch(&state, &control).await;
+        }
+        for network in ["regtest", "signet"] {
+            let (state, dir, _server) = desktop_fixture(identifier, network, Arc::new(ReportControl::default()));
+            finish_auth(&state, dir.path()).await;
+            let status = serde_json::to_value(state.status_snapshot()).unwrap();
+            assert_eq!(status["ready"], true, "{identifier} {network}: {:?}", status["error"]);
+            assert_eq!(status["regtest_test_build"], true);
+        }
+    }
+}
+
+/// The product desktop profile keeps its unrestricted behaviour without the feature.
+#[cfg(not(feature = "regtest-test"))]
+#[test]
+fn product_desktop_profile_is_unrestricted_without_the_feature() {
+    for identifier in OPEN_DESKTOP_IDENTIFIERS {
+        assert!(!NodeState::for_profile(crate::profile::AppProfile::for_platform(identifier, false)).signet_only, "{identifier}");
+    }
 }
 
 fn assert_spawns(identifier: &str, network: &str) {
@@ -382,7 +484,7 @@ fn beta_identifier_exact_match() {
     }
     for identifier in ["tech.mindlink.bitsov", "tech.mindlink.bitsov.beta.extra", "tech.mindlink.bitsov.betax", "TECH.MINDLINK.BITSOV.BETA"] {
         let profile = crate::profile::AppProfile::for_identifier(identifier);
-        assert!(!profile.signet_only());
+        assert_eq!(profile.signet_only(), crate::network_policy::REGTEST_TEST_BUILD, "{identifier}");
         assert_eq!(profile.keychain_service("service"), "service");
     }
 }
@@ -439,6 +541,7 @@ fn beta_refuses_unreadable_config() {
 #[tokio::test]
 async fn beta_bootstrap_refuses_unverified_network_before_identity_setup() {
     for network in [None, Some("bitcoin"), Some("SIGNET"), Some("regtest")] {
+        if network == Some("regtest") && crate::network_policy::REGTEST_TEST_BUILD { continue; }
         let (state, dir, _server) = auth_fixture_with_options(network.map(serde_json::Value::from), mock_node::pairing::PairRoutes::Bootstrap, None);
         finish_auth(&state, dir.path()).await;
         assert!(!state.status_snapshot().ready);
@@ -464,7 +567,9 @@ async fn beta_restart_adoption_requires_reported_signet() {
         let (state, dir, _server) = auth_fixture(network.map(serde_json::Value::from));
         authenticate(&state, dir.path()).await.unwrap();
         let result = adopt_matching_identity(&state, mock_node::NODE_ID).await;
-        if network == Some("signet") { assert!(result.unwrap()); }
+        let accepted = network == Some("signet")
+            || (network == Some("regtest") && crate::network_policy::REGTEST_TEST_BUILD);
+        if accepted { assert!(result.unwrap(), "{network:?}"); }
         else {
             assert!(!matches!(result, Ok(true)), "{network:?}");
             assert!(!state.status_snapshot().ready);
@@ -524,6 +629,22 @@ fn phone_fixture(control: Arc<ReportControl>) -> (NodeState, tempfile::TempDir, 
     let state = NodeState::for_profile(crate::profile::AppProfile::for_platform("tech.mindlink.bitsov", true));
     assert!(state.signet_only);
     auth_fixture_controlled_for_state(state, Some("bitcoin".into()), mock_node::pairing::PairRoutes::Live, None, control)
+}
+
+/// The phone path the simulator uses: regtest only in a `regtest-test` build;
+/// mainnet refused in every build.
+#[tokio::test]
+async fn phone_regtest_follows_the_regtest_test_build_and_mainnet_stays_refused() {
+    for (network, accepted) in [("regtest", crate::network_policy::REGTEST_TEST_BUILD), ("bitcoin", false), ("mainnet", false), ("signet", true)] {
+        let state = NodeState::for_profile(crate::profile::AppProfile::for_platform("tech.mindlink.bitsov", true));
+        assert!(state.signet_only);
+        let (state, dir, _server) = auth_fixture_controlled_for_state(state, Some(network.into()), mock_node::pairing::PairRoutes::Live, None, Arc::new(ReportControl::default()));
+        finish_auth(&state, dir.path()).await;
+        let status = serde_json::to_value(state.status_snapshot()).unwrap();
+        assert_eq!(status["ready"], accepted, "{network}: {:?}", status["error"]);
+        let refusal = match (accepted, network) { (true, _) => "none", (false, "regtest") => "other", _ => "mainnet" };
+        assert_eq!(status["network_refusal"], refusal, "{network}");
+    }
 }
 
 async fn assert_no_wallet_dispatch(state: &NodeState, control: &ReportControl) {

@@ -8,9 +8,9 @@ let dispose: (() => void) | undefined;
 let root: HTMLElement;
 afterEach(() => { dispose?.(); root?.remove(); vi.unstubAllGlobals(); localStorage.clear(); setLanguagePref('en'); });
 
-function show(refusal: string, remote = true) {
+function show(refusal: string, remote = true, extra: Record<string, unknown> = {}) {
   const invoke = vi.fn(async (cmd: string) => {
-    if (cmd === 'node_status') return { ready: false, node_id: null, error: null, network_refusal: refusal };
+    if (cmd === 'node_status') return { ready: false, node_id: null, error: null, network_refusal: refusal, ...extra };
     if (cmd === 'pairing_status') return { ...INITIAL_PAIRING, remote };
     throw new Error('unavailable');
   });
@@ -73,4 +73,28 @@ it.each(['en', 'da'] as const)('says a refused remote box keeps this pairing in 
   // A local or unread network keeps its own wording.
   show('unknown', true);
   await vi.waitFor(() => expect(root.querySelector('[data-network-refusal]')?.textContent).toContain(lang === 'en' ? 'could not confirm' : 'kunne ikke bekræfte'));
+});
+
+it.each(['en', 'da'] as const)('says a regtest-test build is a test build in %s', async lang => {
+  setLanguagePref(lang);
+  show('none', false, { regtest_test_build: true });
+  await vi.waitFor(() => expect(root.querySelector('[data-regtest-test-build]')?.textContent).toContain(
+    lang === 'en' ? 'Test build for a local regtest network.' : 'Testversion til et lokalt regtest-netværk.'));
+  expect(root.querySelector('[data-regtest-test-build]')?.getAttribute('role')).toBe('status');
+  expect(root.querySelector('[data-network-refusal]')).toBeNull();
+  // The root reserves a row for the note while it is shown (styles.css).
+  expect(document.documentElement.dataset.regtestNote).toBe('true');
+  dispose?.(); dispose = undefined;
+  expect(document.documentElement.dataset.regtestNote).toBeUndefined();
+});
+
+it('shows no test-build note for the product status', async () => {
+  show('none', false, { regtest_test_build: false });
+  await vi.waitFor(() => expect(root.querySelector('[data-target="local"]')).not.toBeNull());
+  expect(root.querySelector('[data-regtest-test-build]')).toBeNull();
+  dispose?.(); root.remove();
+  show('none', false);
+  await vi.waitFor(() => expect(root.querySelector('[data-target="local"]')).not.toBeNull());
+  expect(root.querySelector('[data-regtest-test-build]')).toBeNull();
+  expect(document.documentElement.dataset.regtestNote).toBeUndefined();
 });

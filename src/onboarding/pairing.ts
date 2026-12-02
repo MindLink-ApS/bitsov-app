@@ -53,6 +53,8 @@ export type NodeStatus = {
   local_setup_needed?: boolean;
   initialization_repair?: 'none' | 'required' | 'repairing' | 'price_floor_required' | 'price_floor_repairing';
   network_refusal?: NetworkRefusal;
+  /** Debug build with the `regtest-test` feature: it also accepts regtest nodes. */
+  regtest_test_build?: boolean;
   retry_after_secs?: number | null;
   ready: boolean;
   node_id: string | null;

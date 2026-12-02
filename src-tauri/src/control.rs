@@ -268,6 +268,10 @@ pub struct NodeStatusResponse {
     /// Where the node's seed lives (node REMOTE-SIGNER.md §2); absent before it.
     #[serde(default)]
     pub custody_mode: Option<String>,
+    /// `[calls] max_call_minutes`: the call limit a new outgoing call
+    /// reserves against. Read-only; absent on older nodes.
+    #[serde(default)]
+    pub max_call_minutes: Option<u16>,
 }
 
 // ---- organism reads (O1 v2: genome N1 + N2) ----------------------------------
@@ -622,6 +626,11 @@ pub struct NodeOverview {
     /// Where the seed lives, as the badge shows it: see [`custody_mode`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custody_mode: Option<&'static str>,
+    /// The node's call limit in minutes (1-240), so the app knows before Ring
+    /// what a call will hold. Display and pre-Ring checks only; the node's
+    /// reservation stays the authority. Absent when unknown or out of range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_call_minutes: Option<u16>,
     /// Unix ms when the host read it, for the freshness line.
     pub read_at: u64,
 }
@@ -738,6 +747,7 @@ impl NodeOverview {
                 Some("remote_signer") => Some("remote_signer"),
                 _ => None,
             },
+            max_call_minutes: status.max_call_minutes.filter(|m| (1..=CALL_MAX_BLOCKS).contains(&u64::from(*m))),
             read_at,
         }
     }
@@ -1988,6 +1998,21 @@ mod tests {
         }
         assert_eq!(custody_mode(Some("remote_signer"), false), Some("remote_signer"));
         assert_eq!(custody_mode(Some("money_signer"), false), Some("money_signer"));
+    }
+
+    #[test]
+    fn call_limit_is_projected_only_within_the_node_range() {
+        let read = |extra: &str| {
+            let s: NodeStatusResponse = serde_json::from_str(&format!(r#"{{"status":"ok","node_id":"x"{extra}}}"#)).unwrap();
+            serde_json::to_value(NodeOverview::from_status(s, 1)).unwrap()
+        };
+        assert!(read("").get("max_call_minutes").is_none(), "an older node reports none");
+        assert_eq!(read(r#","max_call_minutes":60"#)["max_call_minutes"], 60);
+        assert_eq!(read(r#","max_call_minutes":1"#)["max_call_minutes"], 1);
+        assert_eq!(read(r#","max_call_minutes":240"#)["max_call_minutes"], 240);
+        for out in ["0", "241"] {
+            assert!(read(&format!(r#","max_call_minutes":{out}"#)).get("max_call_minutes").is_none(), "{out}");
+        }
     }
 
     #[test]

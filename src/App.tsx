@@ -3,6 +3,7 @@ import { hostText } from './control/hostCopy';
 import { invoke } from '@tauri-apps/api/core';
 import { PhoneTrust } from './onboarding/PhoneTrust';
 import { PhoneOnboarding } from './onboarding/PhoneOnboarding';
+import { RegtestTestBuildNote } from './onboarding/RegtestTestBuildNote';
 import { appPlatform, deviceWord, isMobilePlatform } from './platform';
 import { pollWatchBatch, statusWatchSamples, watchPoller, type WatchSamples, type WatchUpdates } from './control/watches';
 import type { AssistantId } from './control/assistants';
@@ -423,6 +424,9 @@ function AppScreen() {
   // pairing_status, nothing else.
   return (
     <>
+    <Show when={status().regtest_test_build === true}>
+      <RegtestTestBuildNote />
+    </Show>
     <Show when={networkRefused()}>
       <div class="panel" role="alert" data-network-refusal>
         <p>{t(status().network_refusal === 'local_unavailable' ? 'obBetaLocalUnavailable'

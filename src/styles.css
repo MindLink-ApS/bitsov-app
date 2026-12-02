@@ -1368,6 +1368,25 @@ input[type='checkbox'], input[type='radio'] { width: auto; flex: none; padding: 
 .hub-channel-confirm { display: flex; flex-direction: column; gap: var(--s-3); }
 .hub-channel-confirm .row { flex-wrap: wrap; }
 
+/* Debug `regtest-test` builds say so on every screen. The note owns its own
+   row and the top safe area; the active screen gets the remaining height. */
+.regtest-test-build {
+  margin: 0;
+  padding: var(--s-2) max(var(--s-3), var(--safe-area-right, 0px)) var(--s-2) max(var(--s-3), var(--safe-area-left, 0px));
+  padding-top: max(var(--s-2), env(safe-area-inset-top, 0px));
+  background: var(--warn);
+  color: #1a1405;
+  font-size: var(--t-sm);
+}
+html[data-regtest-note] #root { display: flex; flex-direction: column; }
+html[data-regtest-note] #root > * { flex-shrink: 0; }
+html[data-regtest-note] :is(#root > .cc, #root > .phone-flow-host, [data-app-screen] > .cc, [data-app-screen] > .phone-flow-host) {
+  flex: 1 1 0; min-height: 0; height: auto;
+  --safe-area-top: 0px;
+}
+/* The note already covers the top safe area. */
+html[data-regtest-note] .phone-flow-host .phone-onboarding { padding-top: 28px; }
+
 /* Incoming intents never replace the current screen. */
 .pairing-link-banner {
   position: fixed;
