@@ -429,6 +429,9 @@ struct NodeState {
     /// This node's call limit (`max_call_minutes`) as last seen on one of its
     /// holds, for the call-window check before a paid offer or answer.
     call_limit_seen: Mutex<Option<(String, u16)>>,
+    /// This node's call limit as its latest `/status` reported it (1-240), for
+    /// the same check; preferred over `call_limit_seen`, as the app does.
+    call_limit_reported: Mutex<Option<(String, u16)>>,
     /// Desktop: the file that carries the budget ask across the restart that
     /// follows an imported link, removed once the ask is sent or not needed.
     budget_ask_marker: Mutex<Option<PathBuf>>,
@@ -976,6 +979,7 @@ impl NodeState {
             budget_after_pairing: AtomicBool::new(false),
             elevation_create: tokio::sync::Mutex::new(()),
             call_limit_seen: Mutex::new(None),
+            call_limit_reported: Mutex::new(None),
             budget_ask_marker: Mutex::new(None),
             media: Mutex::new(None),
             #[cfg(feature = "call-seal")]
@@ -4295,6 +4299,7 @@ async fn read_node_overview(state: &NodeState) -> Result<control::NodeOverview, 
     // An invalid report is unknown, never permission to use a different chain.
     let network_reported = status.network.is_some();
     let mut overview = control::NodeOverview::from_status(status, now_ms());
+    remember_reported_call_limit(state, &overview);
     // Local seed labels need verified provenance, not a loopback URL alone.
     overview.custody_mode =
         control::custody_mode(overview.custody_mode, verified_local_node(state));
@@ -11286,15 +11291,23 @@ const CALL_LIMIT_MAX_MINUTES: u64 = 240;
 const CALL_WINDOW_MARGIN_MS: u64 = 60_000;
 const CALL_WINDOW_SHORT: &str = "Your box’s approval ends before this call could end, and the call would stop there. Nothing was sent or paid. Ask the person who set up your box for a new approval.";
 
+/// Keep the call limit the node's `/status` reported (or that it reports none).
+fn remember_reported_call_limit(state: &NodeState, overview: &control::NodeOverview) {
+    *state.call_limit_reported.lock().unwrap() = overview.max_call_minutes.map(|m| (overview.node_id.clone(), m));
+}
+
 /// A node-routed call lives only as long as the box approval. Refuse, before
 /// anything is sent or paid, a paid offer or answer whose freshly read grant
 /// ends before this node's call limit could (the most any node allows while
 /// that limit is not known yet).
 fn call_window_fits(state: &NodeState, grant_expires_at_ms: u64) -> Result<(), ActionError> {
     let node = state.node_id.lock().unwrap().clone();
-    let limit = state.call_limit_seen.lock().unwrap().as_ref()
-        .filter(|(seen, _)| node.as_deref() == Some(seen.as_str()))
-        .map_or(CALL_LIMIT_MAX_MINUTES, |(_, minutes)| u64::from(*minutes).max(1));
+    let own = |pair: &Option<(String, u16)>| pair.as_ref()
+        .filter(|(id, minutes)| node.as_deref() == Some(id.as_str()) && (1..=CALL_LIMIT_MAX_MINUTES).contains(&u64::from(*minutes)))
+        .map(|(_, minutes)| u64::from(*minutes));
+    // The same order as the app: the node's latest report, else a limit seen on a hold, else the most any node allows.
+    let reported = own(&state.call_limit_reported.lock().unwrap());
+    let limit = reported.or_else(|| own(&state.call_limit_seen.lock().unwrap())).unwrap_or(CALL_LIMIT_MAX_MINUTES);
     let needed = now_ms().saturating_add(limit * 60_000 + CALL_WINDOW_MARGIN_MS);
     if grant_expires_at_ms < needed {
         return Err(ActionError::new("call_window_short", CALL_WINDOW_SHORT));
@@ -30025,6 +30038,37 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(call_window_fits(&node.state, minutes(60)).unwrap_err().code, "call_window_short");
         *node.state.call_limit_seen.lock().unwrap() = Some(("another-node".into(), 60));
         assert_eq!(call_window_fits(&node.state, minutes(62)).unwrap_err().code, "call_window_short");
+    }
+
+    /// The host checks a call against the same limit the app does: the one the
+    /// node's latest `/status` reports, else one seen on a hold (older nodes),
+    /// else the most any node allows. Only this node's values count.
+    #[test]
+    fn the_call_window_prefers_the_limit_the_node_reports_on_status() {
+        let node = fake(AuthMode::Unauthenticated, happy());
+        let own = node.state.node_id.lock().unwrap().clone().unwrap_or_default();
+        let minutes = |m: u64| now_ms() + m * 60_000;
+        let status = |id: &str, limit: Option<u16>| control::NodeOverview::from_status(serde_json::from_value(serde_json::json!({
+            "status": "ok", "node_id": id, "max_call_minutes": limit,
+        })).unwrap(), 1);
+        // Reported 10 minutes: an 11-minute approval is enough, before any hold was seen.
+        remember_reported_call_limit(&node.state, &status(&own, Some(10)));
+        assert!(call_window_fits(&node.state, minutes(12)).is_ok());
+        assert_eq!(call_window_fits(&node.state, minutes(10)).unwrap_err().code, "call_window_short");
+        // The node lowered its limit after a 60-minute hold was seen: the report wins.
+        *node.state.call_limit_seen.lock().unwrap() = Some((own.clone(), 60));
+        assert!(call_window_fits(&node.state, minutes(12)).is_ok());
+        // A node that reports none (older) or another node's report: the seen limit, else 240.
+        remember_reported_call_limit(&node.state, &status(&own, None));
+        assert_eq!(call_window_fits(&node.state, minutes(12)).unwrap_err().code, "call_window_short");
+        assert!(call_window_fits(&node.state, minutes(62)).is_ok());
+        remember_reported_call_limit(&node.state, &status("another-node", Some(10)));
+        assert!(call_window_fits(&node.state, minutes(62)).is_ok());
+        *node.state.call_limit_seen.lock().unwrap() = None;
+        assert_eq!(call_window_fits(&node.state, minutes(200)).unwrap_err().code, "call_window_short");
+        // Out of range is unknown.
+        remember_reported_call_limit(&node.state, &status(&own, Some(0)));
+        assert_eq!(call_window_fits(&node.state, minutes(200)).unwrap_err().code, "call_window_short");
     }
 
     /// A read that fails while the request is prepared (the budget proposal,
