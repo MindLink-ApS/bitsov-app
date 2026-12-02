@@ -2310,7 +2310,7 @@ async fn run_local_node(
     let _ = std::fs::create_dir_all(data_dir);
 
     let owner_enabled = match local_owner::launch_enabled(
-        local_owner::enabled(dev_sidecar.is_some()), config,
+        local_owner::enabled_for(state, dev_sidecar.is_some()), config,
     ) {
         Ok(enabled) => enabled,
         Err(error) => return set_error(state, error),

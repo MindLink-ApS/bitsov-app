@@ -87,6 +87,27 @@ mod tests {
         serde_json::json!({"ceremony_id":"a".repeat(32), "node_id":"b".repeat(64), "mnemonic":"abandon ability able about above absent absorb abstract absurd abuse access accident", "backup_check":[0,4,9], "expires_at":9999999999i64}).to_string()
     }
     #[test]
+    fn runtime_default_is_on_and_only_an_explicit_off_disables_it() {
+        // No variable at all: the person never opened a terminal. Setup runs in the app.
+        assert!(runtime_opt_in(None));
+        for on in ["1", "", "yes", "true", "on"] {
+            assert!(runtime_opt_in(Some(on)), "{on:?}");
+        }
+        for off in ["0", "off", "OFF", " false ", "no"] {
+            assert!(!runtime_opt_in(Some(off)), "{off:?}");
+        }
+    }
+    #[test]
+    fn a_build_with_the_ceremony_runs_it_without_any_variable() {
+        for debug in [false, true] {
+            for dev in [false, true] {
+                assert!(gate(true, runtime_opt_in(None), dev, debug));
+                assert!(!gate(true, runtime_opt_in(Some("0")), dev, debug));
+                assert!(!gate(false, runtime_opt_in(None), dev, debug));
+            }
+        }
+    }
+    #[test]
     fn bundled_rc9_requires_both_build_and_runtime_opt_in() {
         for debug in [false, true] {
             for dev in [false, true] {
@@ -186,11 +207,30 @@ pub const BUNDLED_NODE_SUPPORTS_INIT_NETWORK: bool = true;
 fn gate(build: bool, runtime: bool, dev_sidecar: bool, debug: bool) -> bool {
     build && runtime && (BUNDLED_NODE_SUPPORTS_LOCAL_OWNER || (debug && dev_sidecar))
 }
+/// A build with the ceremony runs it by default: a person setting up this Mac
+/// must never need a terminal to set a variable first. Only an explicit "off"
+/// value keeps the older first-run path (developer use).
+fn runtime_opt_in(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+/// `enabled` for the app-run node of this state.
+pub fn enabled_for(state: &NodeState, dev_sidecar: bool) -> bool {
+    #[cfg(test)]
+    if state.owner.test_older_first_run.load(Ordering::SeqCst) {
+        return false;
+    }
+    let _ = state;
+    enabled(dev_sidecar)
+}
 pub fn enabled(dev_sidecar: bool) -> bool {
+    let runtime = std::env::var("BITSOV_LOCAL_OWNER_CEREMONY").ok();
     cfg!(target_os = "macos")
         && gate(
             cfg!(feature = "local-owner-ceremony"),
-            std::env::var("BITSOV_LOCAL_OWNER_CEREMONY").as_deref() == Ok("1"),
+            runtime_opt_in(runtime.as_deref()),
             dev_sidecar,
             cfg!(debug_assertions),
         )
@@ -203,6 +243,10 @@ pub struct OwnerState {
     pending: Mutex<Option<Metadata>>,
     #[cfg(test)]
     test_completion_dependencies: AtomicBool,
+    /// Tests of the older first-run `init` path pin it here, so they never
+    /// reach the owner setup (and its Keychain) now that it is on by default.
+    #[cfg(test)]
+    pub test_older_first_run: AtomicBool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
