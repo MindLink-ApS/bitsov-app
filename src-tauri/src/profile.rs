@@ -42,9 +42,13 @@ pub(crate) struct AppProfile {
 }
 
 /// Test-network policy for an identifier on this kind of build. Phone builds
-/// share the product identifier, so the platform decides for them.
+/// share the product identifier, so the platform decides for them. A debug
+/// `regtest-test` build restricts every profile: it accepts signet and regtest
+/// only and refuses mainnet everywhere.
 pub(crate) fn signet_only_for(identifier: &str, mobile: bool) -> bool {
-    mobile || matches!(identifier, BETA_IDENTIFIER | REMOTE_TEST_IDENTIFIER)
+    crate::network_policy::REGTEST_TEST_BUILD
+        || mobile
+        || matches!(identifier, BETA_IDENTIFIER | REMOTE_TEST_IDENTIFIER)
 }
 
 impl AppProfile {
@@ -125,6 +129,18 @@ mod tests {
         }
     }
 
+    #[cfg(all(debug_assertions, feature = "regtest-test"))]
+    #[test]
+    fn regtest_test_build_restricts_every_profile() {
+        for identifier in ["tech.mindlink.bitsov", BETA_IDENTIFIER, REMOTE_TEST_IDENTIFIER, "tech.mindlink.bitsov.dev", ""] {
+            for mobile in [false, true] {
+                assert!(signet_only_for(identifier, mobile), "{identifier} {mobile}");
+                assert!(AppProfile::for_platform(identifier, mobile).signet_only(), "{identifier} {mobile}");
+            }
+        }
+    }
+
+    #[cfg(not(feature = "regtest-test"))]
     #[test]
     fn desktop_signet_policy_is_unchanged() {
         assert!(!signet_only_for("tech.mindlink.bitsov", false));

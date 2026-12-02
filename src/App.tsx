@@ -3,6 +3,7 @@ import { hostText } from './control/hostCopy';
 import { invoke } from '@tauri-apps/api/core';
 import { PhoneTrust } from './onboarding/PhoneTrust';
 import { PhoneOnboarding } from './onboarding/PhoneOnboarding';
+import { RegtestTestBuildNote } from './onboarding/RegtestTestBuildNote';
 import { appPlatform, deviceWord, isMobilePlatform } from './platform';
 import { pollWatchBatch, statusWatchSamples, watchPoller, type WatchSamples, type WatchUpdates } from './control/watches';
 import type { AssistantId } from './control/assistants';
@@ -424,7 +425,7 @@ function AppScreen() {
   return (
     <>
     <Show when={status().regtest_test_build === true}>
-      <p class="regtest-test-build" role="status" data-regtest-test-build>{t('obRegtestTestBuild')}</p>
+      <RegtestTestBuildNote />
     </Show>
     <Show when={networkRefused()}>
       <div class="panel" role="alert" data-network-refusal>

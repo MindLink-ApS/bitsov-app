@@ -29,7 +29,11 @@ fn digest(config: &Path) -> Vec<u8> {
 }
 
 fn assert_refused(text: &str, refusal: &str) {
-    let (app, _dir, config, calls) = fixture(text);
+    assert_refused_for(BETA, text, refusal);
+}
+
+fn assert_refused_for(identifier: &str, text: &str, refusal: &str) {
+    let (app, _dir, config, calls) = fixture_for_identifier(text, identifier);
     let before = digest(&config);
     let result = spawn_node(app.handle(), &config);
     assert!(result.is_err(), "the config must be refused before a child starts");
@@ -365,7 +369,69 @@ fn beta_signet_config_spawns() {
 
 #[test]
 fn product_profile_mainnet_config_unchanged_behaviour() {
+    // A `regtest-test` build restricts every profile; see the tests below.
+    if crate::network_policy::REGTEST_TEST_BUILD { return; }
     assert_spawns("tech.mindlink.bitsov", "bitcoin");
+}
+
+/// Desktop identifiers that are unrestricted in a product build.
+const OPEN_DESKTOP_IDENTIFIERS: [&str; 2] = ["tech.mindlink.bitsov", "app.bitsov.desktop"];
+
+/// A `regtest-test` build shows the mainnet-refusal note, so every desktop
+/// profile, the product one included, must refuse mainnet config before a child starts.
+#[cfg(all(debug_assertions, feature = "regtest-test"))]
+#[test]
+fn regtest_test_build_refuses_mainnet_config_in_every_desktop_profile() {
+    for identifier in OPEN_DESKTOP_IDENTIFIERS.into_iter().chain([BETA]) {
+        assert!(NodeState::for_profile(crate::profile::AppProfile::for_platform(identifier, false)).signet_only, "{identifier}");
+        for text in ["[lightning]\nbackend = 'ldk'\nnetwork = 'bitcoin'\n", "[lightning]\nbackend = 'ldk'\nnetwork = 'mainnet'\n",
+            "[lightning]\nbackend = 'ldk'\nnetwork = 'regtest'\n[node]\nallow_mainnet = true\n"] {
+            assert_refused_for(identifier, text, "mainnet");
+        }
+        assert_refused_for(identifier, "[lightning]\nbackend = 'ldk'\nnetwork = 'testnet'\n", "other");
+        assert_spawns(identifier, "regtest");
+        assert_spawns(identifier, "signet");
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "regtest-test"))]
+fn desktop_fixture(identifier: &str, network: &str, control: Arc<ReportControl>) -> (NodeState, tempfile::TempDir, StatusServer) {
+    let state = NodeState::for_profile(crate::profile::AppProfile::for_platform(identifier, false));
+    auth_fixture_controlled_for_state(state, Some(network.into()), mock_node::pairing::PairRoutes::Live, None, control)
+}
+
+/// Reported network and wallet dispatch on the product desktop profile.
+#[cfg(all(debug_assertions, feature = "regtest-test"))]
+#[tokio::test]
+async fn regtest_test_build_refuses_reported_mainnet_and_wallet_on_the_product_desktop_profile() {
+    for identifier in OPEN_DESKTOP_IDENTIFIERS {
+        for network in ["bitcoin", "mainnet"] {
+            let control = Arc::new(ReportControl::default());
+            let (state, dir, _server) = desktop_fixture(identifier, network, control.clone());
+            finish_auth(&state, dir.path()).await;
+            let status = serde_json::to_value(state.status_snapshot()).unwrap();
+            assert_eq!(status["ready"], false, "{identifier} {network}");
+            assert_eq!(status["network_refusal"], "mainnet", "{identifier} {network}");
+            assert!(state.token.lock().unwrap().is_none(), "{identifier} {network}");
+            assert_no_wallet_dispatch(&state, &control).await;
+        }
+        for network in ["regtest", "signet"] {
+            let (state, dir, _server) = desktop_fixture(identifier, network, Arc::new(ReportControl::default()));
+            finish_auth(&state, dir.path()).await;
+            let status = serde_json::to_value(state.status_snapshot()).unwrap();
+            assert_eq!(status["ready"], true, "{identifier} {network}: {:?}", status["error"]);
+            assert_eq!(status["regtest_test_build"], true);
+        }
+    }
+}
+
+/// The product desktop profile keeps its unrestricted behaviour without the feature.
+#[cfg(not(feature = "regtest-test"))]
+#[test]
+fn product_desktop_profile_is_unrestricted_without_the_feature() {
+    for identifier in OPEN_DESKTOP_IDENTIFIERS {
+        assert!(!NodeState::for_profile(crate::profile::AppProfile::for_platform(identifier, false)).signet_only, "{identifier}");
+    }
 }
 
 fn assert_spawns(identifier: &str, network: &str) {
@@ -418,7 +484,7 @@ fn beta_identifier_exact_match() {
     }
     for identifier in ["tech.mindlink.bitsov", "tech.mindlink.bitsov.beta.extra", "tech.mindlink.bitsov.betax", "TECH.MINDLINK.BITSOV.BETA"] {
         let profile = crate::profile::AppProfile::for_identifier(identifier);
-        assert!(!profile.signet_only());
+        assert_eq!(profile.signet_only(), crate::network_policy::REGTEST_TEST_BUILD, "{identifier}");
         assert_eq!(profile.keychain_service("service"), "service");
     }
 }

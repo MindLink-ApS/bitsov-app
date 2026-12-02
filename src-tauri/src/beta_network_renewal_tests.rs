@@ -57,6 +57,8 @@ async fn renew(state: &NodeState, action: Renewal) -> Result<(), String> {
 
 async fn renewal_case(product: bool, legacy: bool, remote: bool, action: Renewal, reply: ReportReply) {
     let (state, _dir, _server, control) = established(product, legacy, remote).await;
+    // A `regtest-test` build restricts the product profile too.
+    let product = product && !crate::network_policy::REGTEST_TEST_BUILD;
     open_approvals(&state);
     let previous = state.token.lock().unwrap().clone();
     let epoch = *state.network_auth_epoch.lock().unwrap();

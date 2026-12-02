@@ -31,10 +31,11 @@ binaries that open application windows.
 
 Product and beta builds accept signet nodes only, so a local regtest mesh is
 refused. For end-to-end runs against your own regtest nodes, build a debug app
-with the non-default `regtest-test` Cargo feature. It accepts nodes that report
-`regtest`, still refuses mainnet, and shows a "Test build for a local regtest
-network" note on every screen. A release build with this feature is a compile
-error.
+with the non-default `regtest-test` Cargo feature. It applies the test-network
+policy to every profile, the desktop product profile included: it accepts nodes
+that report `signet` or `regtest`, refuses mainnet in configuration, reported
+network and wallet paths, and shows a "Test build for a local regtest network"
+note on every screen. A release build with this feature is a compile error.
 
 iOS simulator:
 

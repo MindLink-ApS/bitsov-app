@@ -62,6 +62,10 @@ it.each(['en', 'da'] as const)('says a regtest-test build is a test build in %s'
     lang === 'en' ? 'Test build for a local regtest network.' : 'Testversion til et lokalt regtest-netværk.'));
   expect(root.querySelector('[data-regtest-test-build]')?.getAttribute('role')).toBe('status');
   expect(root.querySelector('[data-network-refusal]')).toBeNull();
+  // The root reserves a row for the note while it is shown (styles.css).
+  expect(document.documentElement.dataset.regtestNote).toBe('true');
+  dispose?.(); dispose = undefined;
+  expect(document.documentElement.dataset.regtestNote).toBeUndefined();
 });
 
 it('shows no test-build note for the product status', async () => {
@@ -72,4 +76,5 @@ it('shows no test-build note for the product status', async () => {
   show('none', false);
   await vi.waitFor(() => expect(root.querySelector('[data-target="local"]')).not.toBeNull());
   expect(root.querySelector('[data-regtest-test-build]')).toBeNull();
+  expect(document.documentElement.dataset.regtestNote).toBeUndefined();
 });

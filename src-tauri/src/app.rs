@@ -12859,7 +12859,8 @@ mod phone_signet_gate_tests {
     #[test]
     fn phone_product_build_is_signet_only() {
         assert!(phone_state().signet_only);
-        assert!(!NodeState::for_profile(AppProfile::for_platform("tech.mindlink.bitsov", false)).signet_only);
+        assert_eq!(NodeState::for_profile(AppProfile::for_platform("tech.mindlink.bitsov", false)).signet_only,
+            crate::network_policy::REGTEST_TEST_BUILD);
     }
 
     #[tokio::test]
