@@ -646,6 +646,16 @@ impl SealedMedia {
         self.link_opened.get_or_insert(now);
     }
 
+    /// [`SealedMedia::seal`] after `missing` frames that never reached the
+    /// seal: once sending, their `stream_seq` numbers stay unused, so the
+    /// receiver sees the gap.
+    pub fn seal_after(&mut self, missing: u32, payload: &[u8], now: Instant) -> Result<Option<Vec<u8>>, SealError> {
+        if self.send.is_some() {
+            self.stream_seq = self.stream_seq.wrapping_add(missing);
+        }
+        self.seal(payload, now)
+    }
+
     /// Seal one renderer payload. `Ok(None)`: not sent, because the keys are
     /// not here yet or the frame is too large. Never returns plaintext.
     pub fn seal(&mut self, payload: &[u8], now: Instant) -> Result<Option<Vec<u8>>, SealError> {
@@ -1207,6 +1217,16 @@ mod tests {
         assert_eq!(callee.counters().opened, 3);
         let back = callee.seal(&[0x00, 0x03], now).unwrap().unwrap();
         assert_eq!(caller.receive(&back, now).unwrap().unwrap(), vec![0, 0, 0, 0, 0x00, 0x03]);
+    }
+
+    #[test]
+    fn frames_lost_before_the_seal_leave_their_stream_seq_unused() {
+        let (mut caller, mut callee) = pair();
+        let now = Instant::now();
+        let first = caller.seal_after(0, &[0x02, 0xAA], now).unwrap().unwrap();
+        let second = caller.seal_after(3, &[0x02, 0xBB], now).unwrap().unwrap();
+        assert_eq!(callee.receive(&first, now).unwrap().unwrap(), vec![0, 0, 0, 0, 0x02, 0xAA]);
+        assert_eq!(callee.receive(&second, now).unwrap().unwrap(), vec![0, 0, 0, 4, 0x02, 0xBB]);
     }
 
     #[test]
