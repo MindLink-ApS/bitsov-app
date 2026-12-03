@@ -4,7 +4,7 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { MicAccessNote } from './MicAccessNote';
-import { currentCallLimit, directChannelTo, knownCallLimit, RingBudgetNote } from './ringBudget';
+import { CallMinutesFitNote, callMinutesFit, callMinutesRequest, currentCallLimit, directChannelTo, knownCallLimit, RingBudgetNote } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
@@ -369,6 +369,10 @@ export type Actions = {
   callLimitMinutes?: () => number | null;
   /** Our node keeps an admitted call after its grant ends (`call_continuity_v1`). */
   callContinuity?: () => boolean;
+  /** Our node takes the minutes a call may last on its offer (`call_minutes_request_v1`). */
+  callMinutesRequest?: () => boolean;
+  /** Open the existing budget request for calls (the box approval), with this amount suggested. Pays nothing. */
+  askLongerCalls?: (amountMsat: number | null) => void;
   callView?: () => CallView;
   /** Open the meeting planner with this contact picked. Pays nothing. */
   planMeeting: (peer: string) => void;
@@ -1621,6 +1625,7 @@ export function ControlCenter(props: Props) {
     directChannel: (peer, q) => directChannelTo(peerById().get(peer.toLowerCase()), wallet()?.channels ?? null, q),
     // Only by the exact names our node and the caller's node advertise; an older node lists neither.
     callContinuity: () => callContinuity(overview()?.capabilities),
+    callMinutesRequest: () => callMinutesRequest(overview()?.capabilities),
     freeReply: (peer) => freeReplies(overview()?.capabilities, peerById().get(peer.toLowerCase())),
     sendFree: (peer, kind, plaintext) => act(() => source.callFreeReply(peer, kind, plaintext)),
     quote: (peer) => act(() => source.callQuote(peer)),
@@ -1779,6 +1784,8 @@ export function ControlCenter(props: Props) {
     callActive: () => !['idle', 'ended'].includes(callView().phase) || meetingOn(),
     callLimitMinutes,
     callContinuity: () => callContinuity(overview()?.capabilities),
+    callMinutesRequest: () => callMinutesRequest(overview()?.capabilities),
+    askLongerCalls: showCallBudgetRequest,
     callGrant: () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) ? null : budget()?.node_grant ?? null,
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
     planMeeting: (peer) => {
@@ -3879,6 +3886,14 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // and only from a session whose node keeps a reservation for its minutes.
   const noMinutePrice = () => nodeRoutedAudio() && cost() !== null && ((quote()?.block_msat ?? null) === null || (quote()?.reservation_max_msat ?? null) === null);
   const noMinutesPaid = () => nodeRoutedAudio() && cost() !== null && !noMinutePrice() && quote()?.minutes_payable !== true;
+  // A node that takes asked minutes: the minutes this box can hold for the call now, when fewer than its limit.
+  const minutesFit = () => {
+    if (!nodeRoutedAudio() || props.actions.callMinutesRequest?.() !== true) return null;
+    const fit = callMinutesFit(props.actions.callGrant?.() ?? null, props.peer, quote(), props.actions.callLimitMinutes?.() ?? null, Date.now());
+    return fit !== null && fit.minutes < fit.limit ? fit : null;
+  };
+  // Not even one minute fits: the confirm stays open to say why, with "Allow longer calls"; only Ring is off.
+  const noMinutesFit = () => minutesFit()?.minutes === 0;
   const off = () => props.blocked || cost() === null || props.actions.callActive() || noMinutePrice() || noMinutesPaid();
   const title = () =>
     why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
@@ -3990,7 +4005,9 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             </Show>
             <Show when={priceReady() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
               <MinutesConsent quote={q()} />
-              <RingBudgetNote grant={props.actions.callGrant?.() ?? null} peer={props.peer} name={props.name} quote={q()} callLimitMinutes={props.actions.callLimitMinutes?.() ?? null} />
+              <Show when={minutesFit()} fallback={<RingBudgetNote grant={props.actions.callGrant?.() ?? null} peer={props.peer} name={props.name} quote={q()} callLimitMinutes={props.actions.callLimitMinutes?.() ?? null} />}>
+                {(fit) => <CallMinutesFitNote fit={fit()} name={props.name} quote={q()} limitMinutes={props.actions.callLimitMinutes?.() ?? null} ask={props.actions.askLongerCalls} />}
+              </Show>
             </>}</Show>
             {/* The route finder's address is technical: only under Details. */}
             <details class="quiet-detail" data-call-stun-detail>
@@ -3999,7 +4016,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             </details>
             <div class="call-confirm-actions">
               <button type="button" class="soft" data-call-confirm-cancel onClick={() => disarm()}>{tr('uiCancel')}</button>
-              <button ref={ringBtn} type="button" class="primary soft money" data-call-confirm={media()} disabled={off() || !priceReady()} onClick={() => { if (off() || !priceReady()) return; const m = media(); setArmed(null); place(m); }}>{tr('uiRing')}</button>
+              <button ref={ringBtn} type="button" class="primary soft money" data-call-confirm={media()} disabled={off() || !priceReady() || noMinutesFit()} onClick={() => { if (off() || !priceReady() || noMinutesFit()) return; const m = media(); setArmed(null); place(m); }}>{tr('uiRing')}</button>
             </div>
           </div>
         )}
