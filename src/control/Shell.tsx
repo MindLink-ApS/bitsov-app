@@ -45,13 +45,14 @@ import { WelcomeHome } from './WelcomeHome';
 import { ChainNotice } from './ChainNotice';
 import { DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
+import { afterGrowth, nearEnd } from './streamScroll';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
 import { batch, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
 import { createStore, produce, reconcile } from 'solid-js/store';
 import { qrSvg } from '../qr';
 import type { Proposal } from './ai';
 import { AiTrack, createAiSession } from './AiTrack';
-import { amount as fmtAmount, shownTotal, estimatedSats, exactAmount, wholeSats, paidAmount, budgetNote, allIn, clock, day, feeCeiling, routingFee, sats, satsWhole, satUnit, shortId, uptime, type Rounding } from './format';
+import { amount as fmtAmount, shownTotal, estimatedSats, exactAmount, wholeSats, paidAmount, budgetNote, allIn, badgeCount, clock, day, dayLabel, feeCeiling, routingFee, sats, satsWhole, satUnit, shortId, uptime, type Rounding } from './format';
 import { ambiguousThousands, amountText, inPaymentBounds, MAX_PAYMENT_MSAT, MIN_PAYMENT_MSAT, parseAmount } from './amountInput';
 import { Organism } from './BodyPanel';
 import { SoftError } from './SoftError';
@@ -142,6 +143,7 @@ import {
   spendLine,
   streamItems,
   trackKey,
+  byRecent,
   type BudgetStand as BudgetStandT,
   type Deliveries,
   type Threads,
@@ -489,7 +491,8 @@ export function ControlCenter(props: Props) {
   const [wallet, setWallet] = createSignal<WalletOverview | null>(null);
   const [link, setLink] = createSignal<LinkState | null>(null);
   const seenEntrances = new Set<string>();
-  const [threads, setThreads] = createStore<{ t: Threads; unread: Unread; fresh: Record<string, true> }>({ t: {}, unread: {}, fresh: {} });
+  /** `recent`: each chat's latest live message this session (orders the contact list). */
+  const [threads, setThreads] = createStore<{ t: Threads; unread: Unread; fresh: Record<string, true>; recent: Record<string, number> }>({ t: {}, unread: {}, fresh: {}, recent: {} });
   /**
    * Each chat's CURRENT history read (the latest attempt only): only a read that
    * succeeded may say "no messages"; a reopen or reconnect starts pending again.
@@ -699,6 +702,8 @@ export function ControlCenter(props: Props) {
 
   const ownId = () => props.ownId ?? overview()?.node_id ?? '';
   const missedCalls = createMissedCalls(ownId);
+  /** New messages and missed calls per chat: the contact list badges and the phone Chats tab. */
+  const chatUnread = createMemo(() => Object.entries(missedCalls.unread()).reduce<Unread>((all, [key, count]) => ({ ...all, [key]: (all[key] ?? 0) + count }), { ...threads.unread }));
   const peerById = createMemo(() => new Map(peers().map((p) => [p.node_id.toLowerCase(), p])));
   const caps = createMemo(() => organismCaps(overview()), undefined, { equals: (a, b) => a.energy === b.energy && a.membrane === b.membrane });
   /** First contacts at the door this session (never added to peers), newest first. */
@@ -1113,6 +1118,7 @@ export function ControlCenter(props: Props) {
                 s.t = next.threads;
                 s.unread = next.unread;
                 if (event.type === 'message' && !echoed) s.fresh[event.message.id] = true;
+                if (event.type === 'message') s.recent[next.key!] = Math.max(s.recent[next.key!] ?? 0, Date.now());
               }),
             );
           })
@@ -2336,7 +2342,8 @@ export function ControlCenter(props: Props) {
         onNewRoom={() => setRoomPlan(true)}
         knocks={knocks()}
         nameOf={nameOf}
-        unread={Object.entries(missedCalls.unread()).reduce((all, [key, count]) => ({ ...all, [key]: (all[key] ?? 0) + count }), { ...threads.unread })}
+        unread={chatUnread()}
+        recent={threads.recent}
         openKey={openKey()}
         ownId={ownId()}
         onOpen={(next) => phoneShell() ? openPhoneTrack(next) : setTrack(next)}
@@ -2575,7 +2582,8 @@ export function ControlCenter(props: Props) {
             </button>}</For>
           </section>
         </Show>
-        <PhoneTabs selected={phoneTab()} calls={callPeers().length > 0} onSelect={selectPhoneTab} behind={contextOpen() || phoneGuard.blocked()} />
+        <PhoneTabs selected={phoneTab()} calls={callPeers().length > 0} onSelect={selectPhoneTab} behind={contextOpen() || phoneGuard.blocked()}
+          chatsUnread={Object.values(chatUnread()).reduce((sum, n) => sum + (n > 0 ? n : 0), 0)} />
       </Show>
 
       {/* Profile / settings: Body, Node, Wallet, Budget and display prefs. Always
@@ -3017,6 +3025,8 @@ function Rail(props: {
   knocks: string[];
   nameOf: (id: string) => string;
   unread: Unread;
+  /** Latest live message per chat this session: newest contacts first. */
+  recent?: Record<string, number>;
   openKey: string | null;
   ownId: string | null;
   onOpen: (t: TrackRef) => void;
@@ -3064,7 +3074,7 @@ function Rail(props: {
       >
         <span class="name">{typeof name === 'function' ? name() : name}<Show when={sub?.()}>{(s) => <span class="track-claimed" data-track-claimed>{s()}</span>}</Show></span>
         <Show when={(props.unread[key] ?? 0) > 0} fallback={meta}>
-          <span class="badge" aria-label={tr('uiNew', props.unread[key])}>{props.unread[key]}</span>
+          <span class="badge" aria-label={tr('uiNew', props.unread[key])}>{badgeCount(props.unread[key])}</span>
         </Show>
       </button>
     );
@@ -3095,13 +3105,20 @@ function Rail(props: {
           <Show when={props.peersError && !props.peersErrorInMain}>
             <SoftError message={props.peersError!} summary={tr('caCouldNotLoadContacts')} onReconnect={props.onReconnect} />
           </Show>
-          <For each={props.peers} fallback={
+          <For each={byRecent(props.peers, props.recent ?? {})} fallback={
             <Show when={!props.peersPending && !props.peersError} fallback={
               <Show when={props.peersPending && !props.peersError}><DelayedSpinner /></Show>
-            }><p class="track-empty">{tr('uiNoContactsYet')}</p></Show>
+            }>
+              {/* Say what to do next, with the one action that does it (not only "no contacts"). */}
+              <div class="track-empty" data-contacts-empty>
+                <p>{tr('uiNoContactsYet')}</p>
+                <p class="hint">{tr('uiNoContactsYetHint')}</p>
+                <button type="button" class="track-link new-track" data-contacts-empty-add onClick={() => props.onOpen({ kind: 'new' })}>{tr('caAddAContact')}</button>
+              </div>
+            </Show>
           }>
             {(p) =>
-              item({ kind: 'peer', id: p.node_id.toLowerCase() }, () => peerName(p, p.node_id), <span class={`dot ${p.connected ? 'ok' : ''}`} title={p.connected ? tr('uiConnected') : tr('uiOffline')} />,
+              item({ kind: 'peer', id: p.node_id.toLowerCase() }, () => peerName(p, p.node_id), <span class={`dot ${p.connected ? 'ok' : ''}`} role="img" title={p.connected ? tr('uiConnected') : tr('uiOffline')} aria-label={p.connected ? tr('uiConnected') : tr('uiOffline')} />,
                 () => !petnameOf(p.node_id) && claimedName(p) ? tr('contactCallsThemselves', claimedName(p)!) : null)
             }
           </For>
@@ -3146,7 +3163,7 @@ function Rail(props: {
               >
                 <span class="name id">{shortId(id)}</span>
                 <Show when={(props.unread[`peer:${id}`] ?? 0) > 0} fallback={<span class="meta">{tr('uiPaid')}</span>}>
-                  <span class="badge">{props.unread[`peer:${id}`]}</span>
+                  <span class="badge" aria-label={tr('uiNew', props.unread[`peer:${id}`])}>{badgeCount(props.unread[`peer:${id}`])}</span>
                 </Show>
               </button>
             )}
@@ -3420,18 +3437,40 @@ function Conversation(props: {
     item.type === 'message' ? `message:${item.message.id}` : `artifact:${item.artifact.id}`, item,
   ])));
 
+  // Scrolled up to read? A new incoming message is counted on "new below" instead of
+  // pulling the list down; the owner's own sends and an open chat still go to the latest.
+  let atEnd = true;
+  const [newBelow, setNewBelow] = createSignal(0);
+  const toLatest = () => {
+    stream?.scrollTo?.({ top: stream.scrollHeight });
+    atEnd = true;
+    setNewBelow(0);
+  };
   createEffect(
     on(
-      () => props.messages.length + props.artifacts.length,
-      () => queueMicrotask(() => stream?.scrollTo?.({ top: stream.scrollHeight })),
+      () => [trackKey(props.track), props.messages.length + props.artifacts.length] as const,
+      ([key, n], prev) => {
+        const all = untrack(items);
+        const newest = all[all.length - 1];
+        const step = prev && prev[0] === key
+          ? afterGrowth({ before: prev[1], after: n, atEnd, newestIncoming: newest?.type === 'message' && !isOutgoing(newest.message, props.ownId) })
+          : { follow: true as const };
+        if (step.follow) queueMicrotask(toLatest);
+        else setNewBelow((c) => c + step.count);
+      },
     ),
   );
+  const onStreamScroll = () => {
+    if (!stream) return;
+    atEnd = nearEnd(stream);
+    if (atEnd) setNewBelow(0);
+  };
 
   const sub = () =>
     props.track.kind === 'peer' ? (
       <span class="row" style={{ gap: 'var(--s-2)' }}>
         {/* The node key lives on the contact sheet under Technical, not next to the name. */}
-        <span class={`dot ${props.peer?.connected ? 'ok' : ''}`} />
+        <span class={`dot ${props.peer?.connected ? 'ok' : ''}`} role="img" aria-label={props.peer?.connected ? tr('uiConnected') : tr('uiOffline')} />
       </span>
     ) : (
       <span class="id">
@@ -3469,7 +3508,7 @@ function Conversation(props: {
         <p class="hint thread-read-status" role="status" data-thread-not-read>{tr('caChatNotReadYet')}</p>
       </Show>
       <StreamFrame>
-      <div class="stream" ref={stream} data-stream>
+      <div class="stream" ref={stream} data-stream onScroll={onStreamScroll}>
         <div class="chat-column">
         <Show when={props.track.kind === 'peer' && props.peer && !petnameOf(props.track.id) ? props.peer : null}>
           {(p) => (
@@ -3541,7 +3580,7 @@ function Conversation(props: {
             return (
               <>
                 <Show when={newDay()}>
-                  <p class="day">{day(item().at)}</p>
+                  <p class="day">{dayLabel(item().at, props.now)}</p>
                 </Show>
                 <Switch>
                   <Match when={message()}>
@@ -3581,6 +3620,11 @@ function Conversation(props: {
         </Show>
         </div>
       </div>
+      <Show when={newBelow() > 0}>
+        <button type="button" class="new-below" data-new-below aria-label={tr('chatNewBelowLabel', newBelow())} onClick={toLatest}>
+          {tr('chatNewBelow', badgeCount(newBelow()))} <span aria-hidden="true">↓</span>
+        </button>
+      </Show>
       </StreamFrame>
 
       <Composer
@@ -5928,11 +5972,18 @@ function Composer(props: {
 
   const room = () => props.track.kind === 'room';
   const modes = (): Mode[] => (room() ? ['message'] : ['message', 'pay', 'request', 'file']);
+  // Unsent words wait in their own chat: switching chats keeps each chat's text (in memory
+  // only, never stored, and never sent by itself). Everything else starts clean.
+  const drafts = new Map<string, string>();
+  let draftKey = untrack(() => trackKey(props.track));
   // A new track starts in message mode with a clean composer.
   createEffect(
     on(
       () => trackKey(props.track),
-      () => {
+      (key) => {
+        const left = untrack(draft);
+        if (left.trim()) drafts.set(draftKey, left); else drafts.delete(draftKey);
+        draftKey = key;
         cancelOwner(true);
         setOwnerExpired(false);
         setBreakerFromSend(null);
@@ -5955,6 +6006,8 @@ function Composer(props: {
         setMemo('');
         setDrafted(false);
         setFirstPick(null);
+        const kept = drafts.get(key);
+        if (kept) { drafts.delete(key); setDraft(kept); }
       },
       { defer: true },
     ),
