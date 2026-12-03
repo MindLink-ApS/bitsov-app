@@ -251,7 +251,7 @@ export function Onboarding(props: {
             <h1>{phone() && !props.pairing().bootstrap ? t('obPhoneAlmostDone') : t('obYourIdentity')}</h1>
             <Show
               when={!props.pairing().bootstrap}
-              fallback={<Show when={props.status().local_owner && !props.pairing().remote} fallback={<p class="lede">{t('obNoIdentity')}{' '}{props.pairing().remote ? t('obRestoreAtNode') : t('obRestoreOnMac')} {t('obCreateNotAvailable')}</p>}><p class="lede">{t('obCreateIdentityBelow')}</p></Show>}
+              fallback={<Show when={props.status().local_owner && !props.pairing().remote} fallback={<p class="lede">{t('obNoIdentity')}{' '}{props.pairing().remote ? t('obRestoreAtNode') : t('obRestoreOnMac')} {t('obCreateNotAvailable')}</p>}><p class="lede">{props.status().owner_no_touch_id ? t('obCreateIdentityBelowNoTouchId') : t('obCreateIdentityBelow')}</p></Show>}
             >
               <p class="lede">{phone() ? t('obPhoneTrustLede') : t('obReadTrust')}</p>
             </Show>

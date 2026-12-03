@@ -14,6 +14,23 @@ first-time owner never sets a variable in a terminal. Only an explicit
 `init` path, for development. External and remote nodes cannot use the ceremony.
 Builds without the feature (plain `tauri dev`, Linux, Windows) are unchanged.
 
+**Macs without Touch ID.** Touch ID is checked before the setup starts, never
+after the recovery phrase is shown. A node still waiting for its identity on a
+Mac without usable Touch ID (no sensor, none enrolled) starts with
+`--password-fd 0` but without `--local-owner-device`, so the node does not ask
+for a device. The setup is the same (phrase on screen, three words back,
+password in Keychain) and finalize sends no device. The owner screen says before
+anything is created that this Mac cannot approve spending; the app keeps that
+note after setup. A committed identity starts with the device flag as before.
+If Touch ID goes away after a device-enrolling node started, "Create identity"
+refuses before any phrase exists and names the way on.
+
+**Restore with the setup on.** The owner screen also offers "Restore an existing
+identity". The phrase goes once to the node's first-run restore route, which
+keeps it under the same Keychain password; the app then restarts its own child
+and checks the identity. A restore enrolls no device, so the app says that this
+Mac cannot approve spending yet. Refusals never repeat the node's text.
+
 Fresh local directories use the encrypted two-phase flow. Retained plaintext
 identities use ordinary startup, bypassing Keychain password lookup, so marker
 repair and then price-floor consent remain reachable. They never receive a new

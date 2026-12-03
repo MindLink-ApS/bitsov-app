@@ -28,14 +28,14 @@ function onScreen(root: HTMLElement): string {
   ])].join(' ');
 }
 
-function freshMac() {
-  const host = { phase: 'fresh' as 'fresh' | 'bootstrap' | 'saved', submitted: [] as string[] };
+function freshMac(mac: { noTouchId?: boolean } = {}) {
+  const host = { phase: 'fresh' as 'fresh' | 'bootstrap' | 'saved', submitted: [] as string[], restored: [] as string[] };
   const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     switch (cmd) {
       case 'node_status':
         return host.phase === 'fresh'
           ? { ready: false, node_id: null, error: null, local_setup_needed: true }
-          : { ready: false, node_id: null, error: null, local_owner: true, owner_warning: null };
+          : { ready: false, node_id: null, error: null, local_owner: true, owner_warning: null, owner_no_touch_id: !!mac.noTouchId };
       case 'pairing_status':
         return host.phase === 'fresh' ? INITIAL_PAIRING
           : { ...INITIAL_PAIRING, state: 'paired', remote: false, scopes: ['identity'], bootstrap: host.phase === 'bootstrap' ? 'bootstrap' : null };
@@ -51,6 +51,12 @@ function freshMac() {
         host.submitted = [...(args?.backup_words as string[])];
         host.phase = 'saved';
         return;
+      case 'identity_restore':
+        // With the owner setup on, the host hands the words to the node, which
+        // keeps them under this Mac's Keychain password, then restarts it.
+        host.restored.push(args?.mnemonic as string);
+        host.phase = 'saved';
+        return { node_id: 'a'.repeat(64), restart_required: true, restarted: true };
       default:
         throw new Error('unavailable');
     }
@@ -111,6 +117,58 @@ describe.each(['en', 'da'] as const)('setting up this Mac with no terminal step 
       expect(screen).not.toMatch(/\bseed\b|\bfrø/i);
     }
     expect(mount.querySelectorAll('input').length).toBe(0);
+  });
+});
+
+describe.each(['en', 'da'] as const)('a Mac without Touch ID (%s)', lang => {
+  it('is told before setup that it cannot approve spending, and still keeps its recovery phrase', async () => {
+    setLanguagePref(lang);
+    const { host, invoke } = freshMac({ noTouchId: true });
+    await press(() => mount.querySelector<HTMLButtonElement>('[data-local-setup-confirm]'));
+    // The note is on screen before any recovery words are made.
+    await vi.waitFor(() => expect(mount.querySelector('[data-owner-no-touch-id]')).not.toBeNull());
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain('local_owner_create');
+    const before = onScreen(mount);
+    expect(before).not.toMatch(CLI);
+    expect(mount.querySelector('[data-local-owner]')!.textContent).not.toMatch(/Touch ID (for|til) /);
+    await press(() => mount.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)'));
+    await vi.waitFor(() => expect(mount.textContent).toContain('abandon'));
+    await press(() => mount.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)'));
+    await vi.waitFor(() => expect(mount.querySelectorAll('[data-local-owner] input')).toHaveLength(3));
+    const inputs = [...mount.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
+    ['abandon', 'above', 'abuse'].forEach((word, i) => {
+      inputs[i].value = word; inputs[i].dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const confirm = mount.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!;
+    // No Touch ID prompt is promised on a Mac that has none.
+    expect(confirm.textContent).not.toContain('Touch ID');
+    confirm.click();
+    await vi.waitFor(() => expect(host.submitted).toEqual(['abandon', 'above', 'abuse']));
+    expect(onScreen(mount)).not.toMatch(/\bseed\b|\bfrø/i);
+  });
+});
+
+describe.each(['en', 'da'] as const)('restoring on a fresh Mac with the owner setup on (%s)', lang => {
+  it('offers restore from a recovery phrase in the app, sends it once and clears it', async () => {
+    setLanguagePref(lang);
+    const { host, invoke } = freshMac();
+    await press(() => mount.querySelector<HTMLButtonElement>('[data-local-setup-confirm]'));
+    await vi.waitFor(() => expect(mount.querySelector('[data-local-owner]')).not.toBeNull());
+    await press(() => mount.querySelector<HTMLButtonElement>('[data-owner-restore-open]'));
+    const input = await vi.waitFor(() => {
+      const found = mount.querySelector<HTMLInputElement>('[data-local-owner] input[type=password]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(onScreen(mount)).not.toMatch(CLI);
+    expect(onScreen(mount)).not.toMatch(/\bseed\b|\bfrø/i);
+    input.value = phrase; input.dispatchEvent(new Event('input', { bubbles: true }));
+    await press(() => mount.querySelector<HTMLButtonElement>('[data-owner-restore-submit]'));
+    await vi.waitFor(() => expect(host.restored).toEqual([phrase]));
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'identity_restore')).toHaveLength(1);
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain('local_owner_create');
+    await vi.waitFor(() => expect(mount.querySelector('[data-local-owner] input')).toBeNull());
+    expect(mount.textContent).not.toContain('abandon');
   });
 });
 

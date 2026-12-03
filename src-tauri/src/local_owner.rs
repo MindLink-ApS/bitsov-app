@@ -18,6 +18,15 @@ mod tests {
     pub(super) fn mock(
         replies: Vec<(&'static str, u16, String)>,
     ) -> (NodeState, std::thread::JoinHandle<()>) {
+        let (state, server, _) = mock_recording(replies);
+        (state, server)
+    }
+    /// `mock`, also keeping each request body the node received, in order.
+    pub(super) fn mock_recording(
+        replies: Vec<(&'static str, u16, String)>,
+    ) -> (NodeState, std::thread::JoinHandle<()>, Arc<Mutex<Vec<String>>>) {
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let received = bodies.clone();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let state = NodeState::for_api(format!(
             "http://127.0.0.1:{}/api/v1",
@@ -58,6 +67,7 @@ mod tests {
                     }
                 }
                 let request = String::from_utf8_lossy(&bytes);
+                received.lock().unwrap().push(request.split("\r\n\r\n").nth(1).unwrap_or("").to_string());
                 assert!(
                     request.starts_with(path),
                     "unexpected route: {}",
@@ -66,19 +76,23 @@ mod tests {
                 if path.starts_with("POST /api/v1/identity/finalize") {
                     let body: serde_json::Value =
                         serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-                    assert_eq!(body.as_object().unwrap().len(), 3);
+                    // A Mac without Touch ID finalizes with no device at all.
+                    let device = body.get("device").is_some();
+                    assert_eq!(body.as_object().unwrap().len(), if device { 3 } else { 2 });
                     assert_eq!(
                         body["backup_words"],
                         serde_json::json!(["abandon", "above", "abuse"])
                     );
                     assert!(body.get("password").is_none());
                     assert!(body.get("mnemonic").is_none());
-                    assert_eq!(body["device"]["proof"], "mock-der-proof");
+                    if device {
+                        assert_eq!(body["device"]["proof"], "mock-der-proof");
+                    }
                 }
                 write!(stream, "HTTP/1.1 {status} Reply\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
-        (state, thread)
+        (state, thread, bodies)
     }
     fn open(pending: bool) -> String {
         serde_json::json!({"state":"bootstrap", "local_owner":{"available":true,"enroll_device":true,"pending":pending}}).to_string()
@@ -105,6 +119,110 @@ mod tests {
                 assert!(!gate(true, runtime_opt_in(Some("0")), dev, debug));
                 assert!(!gate(false, runtime_opt_in(None), dev, debug));
             }
+        }
+    }
+    fn no_device_open() -> String {
+        serde_json::json!({"state":"bootstrap", "local_owner":{"available":true,"enroll_device":false,"pending":false}}).to_string()
+    }
+    #[tokio::test]
+    async fn create_checks_touch_id_before_any_phrase_is_made() {
+        // Touch ID went away after the node started for an owner device (for
+        // example, it is locked out). Nothing listens on port 1: the check must
+        // refuse before any request, so no recovery words are ever shown.
+        let state = NodeState::for_api("http://127.0.0.1:1/api/v1");
+        state.owner.active.store(true, Ordering::SeqCst);
+        *state.owner.test_touch_id.lock().unwrap() = Some(false);
+        let error = create(&state).await.unwrap_err();
+        assert!(error.contains("Touch ID is not available on this Mac right now"), "{error}");
+        assert!(error.contains("nothing was created"), "{error}");
+        assert!(!error.to_lowercase().contains("seed"));
+        assert!(state.owner.pending.lock().unwrap().is_none());
+    }
+    #[tokio::test]
+    async fn without_touch_id_the_words_are_shown_and_finalize_sends_no_device() {
+        let (state, server, bodies) = mock_recording(vec![
+            ("GET /api/v1/bootstrap/state", 200, no_device_open()),
+            ("POST /api/v1/identity/create-pending", 200, phrase()),
+            (
+                "POST /api/v1/identity/finalize",
+                200,
+                serde_json::json!({"node_id":"b".repeat(64),"restart_required":true,"device_key_id":null}).to_string(),
+            ),
+        ]);
+        // The node started without device enrollment because this Mac had no Touch ID.
+        state.owner.no_touch_id.store(true, Ordering::SeqCst);
+        *state.owner.test_touch_id.lock().unwrap() = Some(false);
+        let pending = create(&state).await.unwrap();
+        assert_eq!(pending.mnemonic.split_whitespace().count(), 12);
+        let mut metadata = metadata(&pending).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let words = ["abandon", "above", "abuse"].map(|s| Zeroizing::new(s.to_string()));
+        submit(&state, dir.path(), &mut metadata, None, &words).await.unwrap();
+        server.join().unwrap();
+        let finalize: serde_json::Value =
+            serde_json::from_str(&bodies.lock().unwrap()[2]).unwrap();
+        assert!(finalize.get("device").is_none(), "{finalize}");
+        assert_eq!(finalize["backup_words"], serde_json::json!(["abandon", "above", "abuse"]));
+    }
+    #[tokio::test]
+    async fn the_node_must_match_this_macs_touch_id_choice() {
+        // Started without Touch ID enrollment, but the node asks for a device.
+        let (state, server) = mock(vec![("GET /api/v1/bootstrap/state", 200, open(false))]);
+        state.owner.no_touch_id.store(true, Ordering::SeqCst);
+        assert!(create(&state).await.unwrap_err().contains("not accepting"));
+        server.join().unwrap();
+        // Started for Touch ID, but the node does not enroll a device.
+        let (state, server) = mock(vec![("GET /api/v1/bootstrap/state", 200, no_device_open())]);
+        assert!(create(&state).await.unwrap_err().contains("not accepting"));
+        server.join().unwrap();
+    }
+    fn restorable(pending: bool) -> String {
+        serde_json::json!({"state":"bootstrap", "can_restore":true, "local_owner":{"available":true,"enroll_device":true,"pending":pending}}).to_string()
+    }
+    #[tokio::test]
+    async fn restore_with_owner_mode_on_hands_the_phrase_to_the_node_once() {
+        let (state, server, bodies) = mock_recording(vec![
+            ("GET /api/v1/bootstrap/state", 200, restorable(true)),
+            ("DELETE /api/v1/identity/pending/current", 204, String::new()),
+            (
+                "POST /api/v1/identity/restore",
+                200,
+                serde_json::json!({"node_id":"b".repeat(64),"restart_required":true}).to_string(),
+            ),
+        ]);
+        *state.owner.pending.lock().unwrap() = Some(Metadata {
+            ceremony_id: "a".repeat(32),
+            node_id: "c".repeat(64),
+            submitted: false,
+        });
+        let phrase = Zeroizing::new("abandon ability able about above absent absorb abstract absurd abuse access accident".to_string());
+        assert_eq!(restore_request(&state, &phrase).await.unwrap(), "b".repeat(64));
+        server.join().unwrap();
+        // The phrase went to the node once, alone, and the app kept none of it.
+        let sent: serde_json::Value = serde_json::from_str(&bodies.lock().unwrap()[2]).unwrap();
+        assert_eq!(sent, serde_json::json!({"mnemonic": phrase.as_str()}));
+        assert!(state.owner.pending.lock().unwrap().is_none());
+    }
+    #[tokio::test]
+    async fn restore_refusals_name_the_next_step_and_never_echo_words() {
+        let (state, server) = mock(vec![
+            ("GET /api/v1/bootstrap/state", 200, restorable(false)),
+            ("POST /api/v1/identity/restore", 400, "invalid mnemonic: abandon ability is not valid".into()),
+        ]);
+        let phrase = Zeroizing::new("abandon ability able about above absent absorb abstract absurd abuse access accident".to_string());
+        let error = restore_request(&state, &phrase).await.unwrap_err();
+        assert!(error.contains("recovery phrase was not accepted"), "{error}");
+        assert!(error.contains("Nothing was restored"), "{error}");
+        assert!(!error.contains("abandon"));
+        server.join().unwrap();
+        // A node that already has an identity, or offers no restore: nothing is sent.
+        for reply in [
+            serde_json::json!({"state":"initialized", "can_restore":false, "local_owner":{"available":false,"enroll_device":false,"pending":false}}),
+            serde_json::json!({"state":"bootstrap", "can_restore":false, "local_owner":{"available":true,"enroll_device":true,"pending":false}}),
+        ] {
+            let (state, server) = mock(vec![("GET /api/v1/bootstrap/state", 200, reply.to_string())]);
+            assert!(restore_request(&state, &phrase).await.unwrap_err().contains("Nothing was restored"));
+            server.join().unwrap();
         }
     }
     #[test]
@@ -235,6 +353,35 @@ pub fn enabled(dev_sidecar: bool) -> bool {
             cfg!(debug_assertions),
         )
 }
+/// Shown when this Mac was set up without Touch ID approvals.
+pub const NO_TOUCH_ID_NOTE: &str = "This Mac has no Touch ID that BitSov can use, so it cannot approve spending. Your recovery phrase still controls your identity.";
+/// Shown after an in-app restore: the node has the identity, but this Mac was
+/// not enrolled for approvals (a restore enrolls no device).
+pub const RESTORED_NOTE: &str = "Your identity was restored from its recovery phrase. Touch ID approvals are not set up on this Mac, so it cannot approve spending.";
+const TOUCH_ID_GONE: &str = "Touch ID is not available on this Mac right now, so setup did not start and nothing was created. Turn on Touch ID, or quit and reopen BitSov to set up this Mac without Touch ID approvals.";
+const RESTORE_REFUSED: &str = "The recovery phrase was not accepted. Check that it has all 12 or 24 words, spelled right and in order. Nothing was restored.";
+const RESTORE_CLOSED: &str = "This node is not accepting a restore. Nothing was restored.";
+
+/// Whether this Mac can approve with Touch ID right now. Tests never ask the
+/// system (and never reach the Keychain): they set `test_touch_id`.
+pub fn touch_id_available(state: &NodeState) -> bool {
+    #[cfg(test)]
+    return state.owner.test_touch_id.lock().unwrap().unwrap_or(true);
+    #[cfg(not(test))]
+    device_available(state)
+}
+/// The startup warning for an owner Mac whose device check failed. A Mac with
+/// no usable Touch ID gets the plain reason instead of an enrollment error.
+pub fn device_warning(state: &NodeState, error: String) -> String {
+    if touch_id_available(state) { error } else { NO_TOUCH_ID_NOTE.into() }
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Approvals {
+    TouchId,
+    NoTouchId,
+    Restored,
+}
+
 #[derive(Default)]
 pub struct OwnerState {
     pub active: AtomicBool,
@@ -247,6 +394,10 @@ pub struct OwnerState {
     /// reach the owner setup (and its Keychain) now that it is on by default.
     #[cfg(test)]
     pub test_older_first_run: AtomicBool,
+    /// This launch's node runs the setup without enrolling this Mac.
+    pub no_touch_id: AtomicBool,
+    #[cfg(test)]
+    pub test_touch_id: Mutex<Option<bool>>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -271,6 +422,8 @@ impl std::fmt::Debug for Pending {
 #[derive(Deserialize)]
 struct Bootstrap {
     state: String,
+    #[serde(default)]
+    can_restore: bool,
     local_owner: Availability,
 }
 #[derive(Deserialize)]
@@ -384,11 +537,17 @@ fn metadata(reply: &Pending) -> Result<Metadata, String> {
 }
 pub async fn create(state: &NodeState) -> Result<Pending, String> {
     guard(state)?;
+    // Checked before any recovery phrase exists: finalize would otherwise
+    // refuse only after the words were shown and checked.
+    let enroll = !state.owner.no_touch_id.load(Ordering::SeqCst);
+    if enroll && !touch_id_available(state) {
+        return Err(TOUCH_ID_GONE.into());
+    }
     let _operation = state.owner.operation.lock().await;
     let state_reply = bootstrap(state).await?;
     if state_reply.state != "bootstrap"
         || !state_reply.local_owner.available
-        || !state_reply.local_owner.enroll_device
+        || state_reply.local_owner.enroll_device != enroll
     {
         return Err("This node is not accepting local owner setup. Nothing was created.".into());
     }
@@ -435,6 +594,62 @@ pub async fn cancel(state: &NodeState, ceremony_id: Option<&str>) -> Result<(), 
     }
     Ok(())
 }
+/// In-app restore while the owner setup is on. The node is in its first-run
+/// state and keeps the restored identity under this Mac's Keychain password,
+/// as it does for a new one. A restore enrolls no device, so this Mac then
+/// says plainly that it cannot approve spending.
+pub async fn restore(
+    app: &AppHandle<impl tauri::Runtime>,
+    state: &NodeState,
+    phrase: &str,
+) -> Result<String, String> {
+    guard(state)?;
+    let _operation = state.owner.operation.lock().await;
+    let node_id = send_restore(state, phrase).await?;
+    restart_and_verify_with(app, state, &node_id, Approvals::Restored).await?;
+    Ok(node_id)
+}
+/// The node half of `restore`: the phrase goes to the node once and is never
+/// kept, logged or echoed. Refusals never repeat a node body.
+pub async fn restore_request(state: &NodeState, phrase: &str) -> Result<String, String> {
+    guard(state)?;
+    let _operation = state.owner.operation.lock().await;
+    send_restore(state, phrase).await
+}
+async fn send_restore(state: &NodeState, phrase: &str) -> Result<String, String> {
+    let reply = bootstrap(state).await?;
+    if reply.state != "bootstrap" || !reply.can_restore {
+        return Err(RESTORE_CLOSED.into());
+    }
+    if reply.local_owner.pending {
+        // A phrase from an abandoned "create" would block the restore.
+        request(state, reqwest::Method::DELETE, "/identity/pending/current", None).await?;
+    }
+    *state.owner.pending.lock().unwrap() = None;
+    let body = Zeroizing::new(serde_json::json!({ "mnemonic": phrase }).to_string());
+    let bytes = match request(state, reqwest::Method::POST, "/identity/restore", Some(&body)).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.starts_with("Local owner setup refused (HTTP 400,") => {
+            return Err(RESTORE_REFUSED.into())
+        }
+        Err(error) => return Err(error),
+    };
+    drop(body);
+    #[derive(Deserialize)]
+    struct Reply {
+        node_id: String,
+        restart_required: bool,
+    }
+    let reply: Reply = serde_json::from_slice(&bytes)
+        .map_err(|_| "The node returned an invalid restore response. Check the node before retrying.")?;
+    if reply.node_id.len() != 64
+        || !reply.node_id.bytes().all(|b| b.is_ascii_hexdigit())
+        || !reply.restart_required
+    {
+        return Err("The node returned an invalid restore response. Check the node before retrying.".into());
+    }
+    Ok(reply.node_id)
+}
 fn fingerprint(node_id: &str) -> String {
     let hash = blake3::keyed_hash(
         blake3::hash(b"bitsov-identity-fingerprint-v1").as_bytes(),
@@ -473,10 +688,17 @@ pub async fn finalize(
         }
         _ => return Err("A bootstrap pairing with identity authority is required.".into()),
     };
-    if !device_available(state) {
+    let store = device_store(state).map_err(|e| e.message)?;
+    if state.owner.no_touch_id.load(Ordering::SeqCst) {
+        // This node was started without device enrollment: no device key, no
+        // Touch ID prompt, and nothing for a biometric Keychain item to protect.
+        submit(state, &store, &mut pending, None, &words).await?;
+        drop(words);
+        return restart_and_verify(app, state, &pending.node_id).await;
+    }
+    if !touch_id_available(state) {
         return Err("Touch ID is unavailable. Cancel setup or enable Touch ID on this Mac; no identity was committed.".into());
     }
-    let store = device_store(state).map_err(|e| e.message)?;
     let (blob, mut record) = match local_key(state, &store).map_err(|e| e.message)? {
         Some(key) => key,
         None => {
@@ -530,7 +752,7 @@ pub async fn finalize(
     if !matches!(saved, Ok(Ok(()))) {
         eprintln!("[local-owner] biometric unlock password not saved; remote unlock stays unavailable on this Mac");
     }
-    submit(state, &store, &mut pending, &record, &proof, &words).await?;
+    submit(state, &store, &mut pending, Some((&record, &proof)), &words).await?;
     drop(words);
     restart_and_verify(app, state, &pending.node_id).await
 }
@@ -539,8 +761,7 @@ async fn submit(
     state: &NodeState,
     store: &Path,
     pending: &mut Metadata,
-    record: &device::Record,
-    proof: &str,
+    device: Option<(&device::Record, &str)>,
     words: &[Zeroizing<String>; 3],
 ) -> Result<(), String> {
     // All durable data here is public. This receipt survives a lost reply/app exit.
@@ -564,17 +785,18 @@ async fn submit(
     struct Body<'a> {
         ceremony_id: &'a str,
         backup_words: &'a [Zeroizing<String>; 3],
-        device: Device<'a>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        device: Option<Device<'a>>,
     }
     let body = Zeroizing::new(
         serde_json::to_string(&Body {
             ceremony_id: &pending.ceremony_id,
             backup_words: words,
-            device: Device {
+            device: device.map(|(record, proof)| Device {
                 public_key: &record.public_key,
                 name: "BitSov app on this Mac",
                 proof,
-            },
+            }),
         })
         .map_err(|_| "Could not encode backup confirmation")?,
     );
@@ -596,7 +818,7 @@ async fn submit(
         .map_err(|_| "Finalize returned an invalid response. Check the node before retrying.")?;
     if reply.node_id != pending.node_id
         || !reply.restart_required
-        || reply.device_key_id != record.key_id
+        || reply.device_key_id != device.and_then(|(record, _)| record.key_id.clone())
     {
         return Err(
             "Finalize returned a different identity or device. Check the node before retrying."
@@ -642,6 +864,19 @@ async fn restart_and_verify(
     state: &NodeState,
     expected: &str,
 ) -> Result<(), String> {
+    let approvals = if state.owner.no_touch_id.load(Ordering::SeqCst) {
+        Approvals::NoTouchId
+    } else {
+        Approvals::TouchId
+    };
+    restart_and_verify_with(app, state, expected, approvals).await
+}
+pub(crate) async fn restart_and_verify_with(
+    app: &AppHandle<impl tauri::Runtime>,
+    state: &NodeState,
+    expected: &str,
+    approvals: Approvals,
+) -> Result<(), String> {
     // Own only our child; do not use restore's legacy listener-adoption/kill path.
     *state.ready.lock().unwrap() = false;
     *state.token.lock().unwrap() = None;
@@ -669,6 +904,17 @@ async fn restart_and_verify(
             "The running identity does not match the ceremony. Owner setup is not confirmed."
                 .into(),
         );
+    }
+    if approvals != Approvals::TouchId {
+        // No device was enrolled: say so in plain words and go live.
+        let note = if approvals == Approvals::Restored && touch_id_available(state) {
+            RESTORED_NOTE
+        } else {
+            NO_TOUCH_ID_NOTE
+        };
+        mark_live(state, expected).await?;
+        *state.owner.warning.lock().unwrap() = Some(note.into());
+        return Ok(());
     }
     let device = if substitute_dependencies { Ok(()) } else { verify_device(state).await };
     if let Err(error) = device {
@@ -733,14 +979,33 @@ pub async fn verify_device(state: &NodeState) -> Result<(), String> {
     Ok(())
 }
 
-pub fn start_args(config: &Path, dev: bool, owner: bool) -> Vec<std::ffi::OsString> {
+/// Checked before the owner setup starts: a Mac without Touch ID still gets the
+/// setup (recovery phrase on screen, three words back, password in Keychain),
+/// but its node is not asked to enroll this Mac as an approving device. Only a
+/// node still waiting for its identity starts this way; an existing identity
+/// starts exactly as before.
+pub fn launch_without_touch_id(owner: bool, config: &Path, touch_id: bool) -> Result<bool, String> {
+    Ok(owner && !touch_id && awaiting_identity(config)?)
+}
+/// No identity was committed yet: no config, or a config whose recovery file
+/// does not exist. A committed owner identity names its encrypted file.
+pub fn awaiting_identity(config: &Path) -> Result<bool, String> {
+    if !config.try_exists().map_err(|_| "Cannot inspect the node config")? {
+        return Ok(true);
+    }
+    let path = identity_file(config)?;
+    if path.extension().is_some_and(|ext| ext == "enc") {
+        return Ok(false);
+    }
+    Ok(!path.try_exists().map_err(|_| "Cannot inspect the existing identity")?)
+}
+pub fn start_args(config: &Path, dev: bool, owner: bool, device: bool) -> Vec<std::ffi::OsString> {
     let mut args = node_start_args(config, dev && !owner);
     if owner {
-        args.extend([
-            "--password-fd".into(),
-            "0".into(),
-            "--local-owner-device".into(),
-        ]);
+        args.extend(["--password-fd".into(), "0".into()]);
+        if device {
+            args.push("--local-owner-device".into());
+        }
     }
     args
 }
@@ -751,6 +1016,13 @@ pub fn launch_enabled(enabled: bool, config: &Path) -> Result<bool, String> {
     if !enabled || !config.try_exists().map_err(|_| "Cannot inspect the node config")? {
         return Ok(enabled);
     }
+    let path = identity_file(config)?;
+    if path.extension().is_some_and(|ext| ext == "enc") {
+        return Ok(true);
+    }
+    Ok(!path.try_exists().map_err(|_| "Cannot inspect the existing identity")?)
+}
+fn identity_file(config: &Path) -> Result<PathBuf, String> {
     let text = std::fs::read_to_string(config).map_err(|_| "Cannot read the node config")?;
     let value: toml::Value = toml::from_str(&text).map_err(|_| "Cannot parse the node config")?;
     let mnemonic = value.get("identity").and_then(|v| v.get("mnemonic_file"))
@@ -758,15 +1030,11 @@ pub fn launch_enabled(enabled: bool, config: &Path) -> Result<bool, String> {
     let path = Path::new(mnemonic);
     // Retained configs may name a seed relative to their own directory. Checking
     // the app's cwd would mistake an existing plaintext identity for a fresh one.
-    let path = if path.is_relative() {
+    Ok(if path.is_relative() {
         config.parent().ok_or("node config directory is unknown")?.join(path)
     } else {
         path.to_path_buf()
-    };
-    if path.extension().is_some_and(|ext| ext == "enc") {
-        return Ok(true);
-    }
-    Ok(!path.try_exists().map_err(|_| "Cannot inspect the existing identity")?)
+    })
 }
 
 /// Test helper. Production launch always names the network via
@@ -909,6 +1177,33 @@ mod lifecycle_tests {
         assert!(!launch_enabled(false, &config).unwrap());
     }
     #[test]
+    fn only_a_node_still_waiting_for_its_identity_starts_without_touch_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("konsensus.toml");
+        // Fresh Mac, no Touch ID: checked before the node starts, so the owner
+        // setup runs without asking the node to enroll this Mac.
+        assert!(launch_without_touch_id(true, &config, false).unwrap());
+        assert!(!launch_without_touch_id(true, &config, true).unwrap());
+        assert!(!launch_without_touch_id(false, &config, false).unwrap());
+        // Bootstrap config written, identity not created yet (setup interrupted).
+        let words_file = dir.path().join("identity").join(["mnemonic", "txt"].join("."));
+        std::fs::write(&config, format!("[identity]\nmnemonic_file = {:?}\n", words_file)).unwrap();
+        assert!(launch_without_touch_id(true, &config, false).unwrap());
+        // Once an identity exists the node starts as before.
+        std::fs::create_dir_all(words_file.parent().unwrap()).unwrap();
+        let enc = dir.path().join("identity").join(["mnemonic", "enc"].join("."));
+        std::fs::write(&enc, b"encrypted").unwrap();
+        std::fs::write(&config, format!("[identity]\nmnemonic_file = {:?}\n", enc)).unwrap();
+        assert!(!launch_without_touch_id(true, &config, false).unwrap());
+        // The device flag is the only difference in the node's arguments.
+        let path = Path::new("/tmp/node/konsensus.toml");
+        assert_eq!(
+            start_args(path, false, true, false),
+            ["start", "--config", "/tmp/node/konsensus.toml", "--password-fd", "0"]
+                .map(std::ffi::OsString::from)
+        );
+    }
+    #[test]
     fn fresh_owner_launch_persists_only_config_after_password() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("quoted \" node");
@@ -1009,14 +1304,14 @@ mod lifecycle_tests {
         }
         let config = Path::new("/tmp/node/konsensus.toml");
         assert_eq!(
-            start_args(config, false, false),
+            start_args(config, false, false, true),
             node_start_args(config, false)
         );
         assert_eq!(
-            start_args(config, true, false),
+            start_args(config, true, false, true),
             node_start_args(config, true)
         );
-        let args = start_args(config, true, true);
+        let args = start_args(config, true, true, true);
         assert_eq!(
             args,
             [
@@ -1046,7 +1341,7 @@ mod lifecycle_tests {
             let mut pending = Metadata { ceremony_id:"a".repeat(32), node_id:"b".repeat(64), submitted:false };
             let record = device::Record { public_key:"04".into(), key_id:Some("key".into()), ..Default::default() };
             let words = ["abandon", "above", "abuse"].map(|s| Zeroizing::new(s.to_string()));
-            let result = submit(&state, dir.path(), &mut pending, &record, "mock-der-proof", &words).await;
+            let result = submit(&state, dir.path(), &mut pending, Some((&record, "mock-der-proof")), &words).await;
             if let Some(error) = expected_error { assert!(result.unwrap_err().contains(error)); } else { result.unwrap(); }
             let receipt = std::fs::read_to_string(dir.path().join("local-owner-attempt.json")).unwrap();
             for secret in ["abandon", "above", "abuse", "mnemonic", "password", "mock-der-proof"] { assert!(!receipt.contains(secret)); }
@@ -1071,8 +1366,7 @@ mod lifecycle_tests {
             &state,
             dir.path(),
             &mut pending,
-            &record,
-            "mock-der-proof",
+            Some((&record, "mock-der-proof")),
             &words,
         )
         .await
