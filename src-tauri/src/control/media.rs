@@ -15,11 +15,14 @@
 //! way down; the payload itself is opaque here (the renderer's codec, see
 //! `src/control/mediaFrame.ts`). Both directions go through bounded queues
 //! that drop the OLDEST frame under backpressure: for live audio a stale
-//! frame is worth less than a fresh one.
+//! frame is worth less than a fresh one. A frame lost on the way up before
+//! it was written (dropped from the queue, or given up on by [`SendOrder`])
+//! still takes its `seq`, so the receiver sees the gap and conceals it
+//! instead of joining the audio either side of it with a click.
 //!
 //! A session opened with a [`VideoPath`] also carries video on the same
 //! socket, with its own queues, its own `seq` counter and a pacer: audio goes
-//! first both ways, audio's `seq` stays gapless for its jitter buffer, and a
+//! first both ways, video never takes a number from audio's `seq`, and a
 //! key frame cannot burst past the node's budget. Without a video path nothing
 //! here differs from an audio-only session, byte for byte.
 
@@ -66,7 +69,7 @@ mod no_seal {
         pub fn receive(&mut self, _: &[u8], _: Instant) -> Result<Option<Vec<u8>>, NoSeal> {
             match *self {}
         }
-        pub fn seal(&mut self, _: &[u8], _: Instant) -> Result<Option<Vec<u8>>, NoSeal> {
+        pub fn seal_after(&mut self, _: u32, _: &[u8], _: Instant) -> Result<Option<Vec<u8>>, NoSeal> {
             match *self {}
         }
         pub fn take_first_authentic(&mut self) -> bool {
@@ -226,17 +229,29 @@ pub fn media_url(api_base: &str, call_id: &str, peer: &str) -> Result<String, St
 /// Bounded frame queue shared between the IPC side and the socket task. When
 /// full, `push` drops the oldest frame and reports it, so a stalled consumer
 /// costs at most `capacity` frames of delay, never unbounded memory.
+///
+/// Each frame carries how many frames went missing right before it (dropped
+/// here, or never queued: see [`FrameQueue::missed`]), so the writer can leave
+/// that many `seq` numbers unused.
 pub struct FrameQueue {
-    frames: Mutex<VecDeque<Vec<u8>>>,
+    frames: Mutex<Frames>,
     capacity: usize,
     notify: tokio::sync::Notify,
     dropped: AtomicU64,
 }
 
+#[derive(Default)]
+struct Frames {
+    /// Each frame, with the count of frames missing right before it.
+    queued: VecDeque<(u32, Vec<u8>)>,
+    /// Missing frames that go before the next frame pushed.
+    missing: u32,
+}
+
 impl FrameQueue {
     pub fn new(capacity: usize) -> Self {
         Self {
-            frames: Mutex::new(VecDeque::with_capacity(capacity.max(1))),
+            frames: Mutex::new(Frames { queued: VecDeque::with_capacity(capacity.max(1)), missing: 0 }),
             capacity: capacity.max(1),
             notify: tokio::sync::Notify::new(),
             dropped: AtomicU64::new(0),
@@ -247,13 +262,21 @@ impl FrameQueue {
     pub fn push(&self, frame: Vec<u8>) -> bool {
         let dropped = {
             let mut frames = self.frames.lock().unwrap();
-            let dropped = if frames.len() >= self.capacity {
-                frames.pop_front();
+            let mut missing = std::mem::take(&mut frames.missing);
+            let dropped = if frames.queued.len() >= self.capacity {
+                // The dropped frame, and whatever was missing before it, now
+                // go missing before the frame that follows it.
+                let (before, _) = frames.queued.pop_front().expect("a full queue has a frame");
+                let lost = before.saturating_add(1);
+                match frames.queued.front_mut() {
+                    Some((next, _)) => *next = next.saturating_add(lost),
+                    None => missing = missing.saturating_add(lost),
+                }
                 true
             } else {
                 false
             };
-            frames.push_back(frame);
+            frames.queued.push_back((missing, frame));
             dropped
         };
         if dropped {
@@ -263,19 +286,36 @@ impl FrameQueue {
         dropped
     }
 
+    /// `count` frames that will never be queued (given up on before they got
+    /// here) belong before the next frame pushed.
+    pub fn missed(&self, count: u32) {
+        let mut frames = self.frames.lock().unwrap();
+        frames.missing = frames.missing.saturating_add(count);
+    }
+
     pub fn try_pop(&self) -> Option<Vec<u8>> {
-        self.frames.lock().unwrap().pop_front()
+        self.try_pop_counted().map(|(_, frame)| frame)
+    }
+
+    /// The oldest queued frame, with how many frames went missing right before it.
+    pub fn try_pop_counted(&self) -> Option<(u32, Vec<u8>)> {
+        self.frames.lock().unwrap().queued.pop_front()
     }
 
     /// Size of the oldest queued frame.
     fn front_len(&self) -> Option<usize> {
-        self.frames.lock().unwrap().front().map(Vec::len)
+        self.frames.lock().unwrap().queued.front().map(|(_, frame)| frame.len())
     }
 
     /// The oldest queued frame, waiting for one if the queue is empty.
     pub async fn pop(&self) -> Vec<u8> {
+        self.pop_counted().await.1
+    }
+
+    /// [`FrameQueue::pop`], with how many frames went missing right before it.
+    pub async fn pop_counted(&self) -> (u32, Vec<u8>) {
         loop {
-            if let Some(frame) = self.try_pop() {
+            if let Some(frame) = self.try_pop_counted() {
                 return frame;
             }
             self.notify.notified().await;
@@ -283,7 +323,7 @@ impl FrameQueue {
     }
 
     pub fn len(&self) -> usize {
-        self.frames.lock().unwrap().len()
+        self.frames.lock().unwrap().queued.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -291,7 +331,9 @@ impl FrameQueue {
     }
 
     pub fn clear(&self) {
-        self.frames.lock().unwrap().clear();
+        let mut frames = self.frames.lock().unwrap();
+        frames.queued.clear();
+        frames.missing = 0;
     }
 
     /// Frames dropped as the oldest so far.
@@ -370,10 +412,20 @@ impl SendOrder {
         if order > next && state.held.len() <= SEND_ORDER_HOLD {
             return;
         }
-        let mut next = if order == next { next } else { *state.held.keys().next().expect("a frame is held") };
+        let mut next = if order == next {
+            next
+        } else {
+            let first = *state.held.keys().next().expect("a frame is held");
+            queue.missed(skipped(next, first));
+            first
+        };
         while let Some(payload) = state.held.remove(&next) {
-            if let Some(payload) = payload {
-                queue.push(payload);
+            match payload {
+                Some(payload) => {
+                    queue.push(payload);
+                }
+                // A send that failed its checks is a frame missing all the same.
+                None => queue.missed(1),
             }
             // The order comes from the renderer, so it may sit at the top of
             // the range: nothing counts past it.
@@ -384,7 +436,9 @@ impl SendOrder {
             next = after;
             // Too many waited behind a gap: skip it.
             if !state.held.contains_key(&next) && state.held.len() > SEND_ORDER_HOLD {
-                next = *state.held.keys().next().expect("a frame is held");
+                let first = *state.held.keys().next().expect("a frame is held");
+                queue.missed(skipped(next, first));
+                next = first;
             }
         }
         state.next = Some(next);
@@ -394,6 +448,11 @@ impl SendOrder {
     pub fn held(&self) -> usize {
         self.state.lock().unwrap().held.len()
     }
+}
+
+/// Frames given up on between the count expected and the first one held.
+fn skipped(next: u64, first: u64) -> u32 {
+    u32::try_from(first.saturating_sub(next)).unwrap_or(u32::MAX)
 }
 
 /// What the video path may send per second: a token bucket, so in any one
@@ -934,10 +993,15 @@ pub async fn run_media_session_full(
                     Err(_) => return Err(dropped("the media socket dropped")),
                 }
             }
-            payload = uplink.pop() => {
+            (missing, payload) = uplink.pop_counted() => {
+                // Frames lost before this one keep their numbers, so the far
+                // side hears a gap it can conceal, not a splice.
                 let payload = match seal.as_mut() {
-                    None => payload,
-                    Some(seal) => match seal.media.seal(&payload, std::time::Instant::now()) {
+                    None => {
+                        *next_seq = next_seq.wrapping_add(missing);
+                        payload
+                    }
+                    Some(seal) => match seal.media.seal_after(missing, &payload, std::time::Instant::now()) {
                         Ok(Some(sealed)) => sealed,
                         // No keys yet: this frame is not sent at all, in any form.
                         Ok(None) => continue,
@@ -1200,6 +1264,50 @@ mod tests {
 
     fn drain(queue: &FrameQueue) -> Vec<u8> {
         std::iter::from_fn(|| queue.try_pop()).map(|frame| frame[0]).collect()
+    }
+
+    /// Each frame's first byte, with the count of frames missing right before it.
+    fn drain_counted(queue: &FrameQueue) -> Vec<(u32, u8)> {
+        std::iter::from_fn(|| queue.try_pop_counted()).map(|(missing, frame)| (missing, frame[0])).collect()
+    }
+
+    #[test]
+    fn a_dropped_frame_is_counted_before_the_frame_that_follows_it() {
+        let queue = FrameQueue::new(3);
+        for byte in 1..=5 {
+            queue.push(vec![byte]);
+        }
+        assert_eq!(drain_counted(&queue), [(2, 3), (0, 4), (0, 5)]);
+        // Frames that never reached the queue go before the next one pushed.
+        queue.push(vec![6]);
+        queue.missed(2);
+        queue.push(vec![7]);
+        assert_eq!(drain_counted(&queue), [(0, 6), (2, 7)]);
+        // With room for one, what was missing before a dropped frame carries on too.
+        let one = FrameQueue::new(1);
+        one.missed(1);
+        one.push(vec![1]);
+        one.push(vec![2]);
+        assert_eq!(drain_counted(&one), [(2, 2)]);
+        one.missed(4);
+        one.clear();
+        one.push(vec![3]);
+        assert_eq!(drain_counted(&one), [(0, 3)], "a new session owes nothing to the last");
+    }
+
+    #[test]
+    fn sends_given_up_on_are_counted_as_missing() {
+        let order = SendOrder::starting_at(Some(0));
+        let queue = FrameQueue::new(QUEUE_FRAMES);
+        order.admit(Some(0), Some(vec![0]), &queue);
+        for count in 2..3 + SEND_ORDER_HOLD as u64 {
+            order.admit(Some(count), Some(vec![count as u8]), &queue);
+        }
+        assert_eq!(drain_counted(&queue), [(0, 0), (1, 2), (0, 3), (0, 4), (0, 5), (0, 6)]);
+        // A failed send frees its place, and is missing all the same.
+        order.admit(Some(8), Some(vec![8]), &queue);
+        order.admit(Some(7), None, &queue);
+        assert_eq!(drain_counted(&queue), [(1, 8)]);
     }
 
     #[test]
@@ -1887,6 +1995,40 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_session_leaves_a_seq_unused_for_each_frame_lost_before_the_write() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(media_server(listener, std::sync::Arc::new(Mutex::new(Vec::new()))));
+        let url = media_url(&format!("http://127.0.0.1:{port}/api/v1"), "0123456789abcdef0123456789abcdef", PEER).unwrap();
+        let uplink = FrameQueue::new(QUEUE_FRAMES);
+        let downlink = FrameQueue::new(QUEUE_FRAMES);
+        uplink.push(vec![1]);
+        uplink.missed(2);
+        uplink.push(vec![4]);
+        let stop = AtomicBool::new(false);
+        let mut next_seq = 5u32;
+        let stopping = || stop.load(Ordering::Relaxed);
+        let result = {
+            let session = run_media_session(&url, "tok.1", None, &uplink, &downlink, &mut next_seq, &stopping, &|| {});
+            tokio::pin!(session);
+            tokio::select! {
+                r = &mut session => r,
+                _ = async {
+                    while downlink.len() < 2 { tokio::time::sleep(Duration::from_millis(10)).await; }
+                    stop.store(true, Ordering::Relaxed);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                } => Err(SessionEnd::Dropped("test timed out".into())),
+            }
+        };
+        assert_eq!(result, Err(SessionEnd::Stopped));
+        // 5, then two numbers left unused, then 8; the server echoes 2 * seq + 1.
+        assert_eq!(next_seq, 9);
+        let echoed: Vec<u32> = std::iter::from_fn(|| downlink.try_pop()).map(|bytes| MediaFrame::decode(&bytes).unwrap().seq).collect();
+        assert_eq!(echoed, vec![11, 17]);
+        server.abort();
     }
 
     #[tokio::test]
