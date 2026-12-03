@@ -923,4 +923,9 @@ describe('pairing panel', () => {
     const normal = show(paired, ready);
     expect(normal.querySelector('[data-ob-head="trust"]')!.textContent).toContain('restore it now');
   });
+  it('still shows the paired screen when the box names a scope that matches a built-in object name', () => {
+    const el = show({ ...paired, scopes: ['read', 'constructor', 'toString', '__proto__'] }, ready);
+    const access = el.querySelector('[data-pairing="paired"] .pairing-access')!;
+    expect(access.textContent).toContain('read, constructor, toString and __proto__');
+  });
 });

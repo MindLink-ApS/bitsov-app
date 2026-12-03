@@ -11,7 +11,7 @@ afterEach(() => setLanguagePref('en'));
 
 const FIRST_RUN_KEYS: CopyKey[] = [
   'obAddSats', 'caAddSats', 'phoneAddSats',
-  'obMacOnlyHint', 'obComputerAtHome', 'obHomeComputerHint',
+  'obMacOnlyHint', 'obComputerAtHome', 'obHomeComputerHint', 'obTicketWhere',
   'obSetUpMacExplain', 'obSetUpMacOther', 'obSetUpMacConfirm',
   'obCreateIdentityBelow', 'obReadTrust', 'obRestoreOnMac', 'obRestoreAtNode',
   'obRecoveryControlsIdentity',
@@ -63,5 +63,15 @@ describe('scopeWords', () => {
   it('keeps a scope without a plain word as the node names it', () => {
     setLanguagePref('en');
     expect(scopeWords(['read', 'front_door'])).toBe('read and front_door');
+  });
+
+  it('keeps scopes named like built-in object properties as the node names them', () => {
+    for (const lang of ['en', 'da'] as const) {
+      setLanguagePref(lang);
+      for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf']) {
+        expect(scopeWords([name])).toBe(name);
+      }
+      expect(scopeWords(['constructor', '__proto__'])).toBe(`constructor ${copy[lang].obScopeAnd} __proto__`);
+    }
   });
 });
