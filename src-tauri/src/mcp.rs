@@ -353,3 +353,5 @@ pub mod shim_path;
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, target_os = "macos"))]
+mod stdio_tests;

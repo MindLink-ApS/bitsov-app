@@ -1474,7 +1474,7 @@ mod tests {
             let (mut reader, mut writer) = session(&dir, &key);
             send(&mut writer, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
             assert_eq!(receive(&mut reader)["result"]["tools"].as_array().unwrap().len(), 1, "only the approved topic");
-            send(&mut writer, r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_node"}}"#);
+            send(&mut writer, r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bitsov_status"}}"#);
             assert_eq!(receive(&mut reader)["result"]["isError"], false);
             assert_eq!(runner.host().lock().unwrap().audit_rows().len(), 1, "the call is audited");
             runner.stop();
@@ -1722,7 +1722,7 @@ mod tests {
             let live = finished.recv_timeout(WAIT).expect("switching off completes");
             assert_eq!(live, 0);
             // The session that was ready before is ended, and serves nothing.
-            let _ = writer.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"read_node\"}}\n");
+            let _ = writer.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"bitsov_status\"}}\n");
             assert!(session_ended(&mut reader), "the live session ended");
             assert!(started.elapsed() < crate::mcp::runner::macos::STOP_WAIT + Duration::from_secs(2), "{:?}", started.elapsed());
             drop(other);
@@ -1737,7 +1737,7 @@ mod tests {
             let mut runner = start(&dir, gate.clone(), IDLE_TIMEOUT);
             let key = pair(&runner, &dir);
             let (mut reader, mut writer) = session(&dir, &key);
-            send(&mut writer, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_node"}}"#);
+            send(&mut writer, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bitsov_status"}}"#);
             entered.recv_timeout(WAIT).expect("the read started");
             let started = Clock::now();
             runner.stop();
@@ -1823,7 +1823,7 @@ mod tests {
                 let mut runner = start(&dir, source, IDLE_TIMEOUT);
                 let key = pair(&runner, &dir);
                 let (mut reader, mut writer) = session(&dir, &key);
-                send(&mut writer, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_node"}}"#);
+                send(&mut writer, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bitsov_status"}}"#);
                 assert_eq!(receive(&mut reader)["result"]["isError"], true, "{tag}: the client is told the read failed");
                 let audit = runner.host().lock().unwrap().audit_rows().to_vec();
                 assert_eq!(audit.iter().map(|row| row.outcome).collect::<Vec<_>>(), [Outcome::ReadFailed], "{tag}: audited");
@@ -1892,7 +1892,7 @@ mod tests {
             let key = pair(&runner, &dir);
 
             let (mut slow_reader, mut slow) = session(&dir, &key);
-            send(&mut slow, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_node"}}"#);
+            send(&mut slow, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bitsov_status"}}"#);
             entered.recv_timeout(WAIT).expect("the read started");
 
             // While that read waits, a second connection completes the whole
@@ -2032,7 +2032,7 @@ mod tests {
             let (mut reader, mut writer) = session(&name, &key);
             send(&mut writer, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
             assert_eq!(receive(&mut reader)["result"]["tools"].as_array().unwrap().len(), 1, "only the approved topic");
-            send(&mut writer, r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_node"}}"#);
+            send(&mut writer, r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bitsov_status"}}"#);
             assert_eq!(receive(&mut reader)["result"]["isError"], false);
             assert_eq!(runner.host().lock().unwrap().audit_rows().len(), 1, "the call is audited");
             runner.stop();

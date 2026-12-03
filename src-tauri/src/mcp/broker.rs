@@ -111,7 +111,17 @@ where
                         .collect::<Result<_, _>>()
                         .map_err(|_| ReadFailed)?,
                 };
+                // The envelope's `as_of` and `stale` (lifted by the server):
+                // when the oldest read was made, and fresh only when every
+                // route was and the node did not say otherwise.
+                let as_of = freshness.age_ms.and_then(|age| {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+                    u64::try_from(now.checked_sub(u128::from(age))? / 1000).ok()
+                });
+                let stale = freshness.state != "fresh" || freshness.node_stale;
                 Ok(json!({
+                    "as_of": as_of,
+                    "stale": stale,
                     "shared": self.preset,
                     "freshness": {
                         "state": freshness.state,
@@ -144,7 +154,7 @@ mod tests {
 
     const TOKEN: &str = "mcp-broker-test-token";
     const ALL: [Topic; 6] = [Topic::Node, Topic::Channels, Topic::Prices, Topic::Balance, Topic::Payments, Topic::Inbox];
-    const TOOLS: [&str; 4] = ["read_node", "read_channels", "read_prices", "read_inbox_counts"];
+    const TOOLS: [&str; 4] = bitsov_mcp_wire::READ_TOOLS;
 
     struct Quiet;
     impl AuditSink for Quiet {
@@ -188,6 +198,16 @@ mod tests {
             assert_eq!(data["shared"], "counts", "{tool}");
             assert!(!data["data"].as_array().unwrap().is_empty(), "{tool}");
             assert!(data["freshness"]["state"].is_string(), "{tool}");
+            // The envelope: version, when the node was read, and whether it is stale.
+            let wrapped: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(wrapped["v"], 1, "{tool}");
+            assert!(wrapped["stale"].is_boolean(), "{tool}");
+            assert_eq!(wrapped["stale"], data["freshness"]["state"] != "fresh" || data["freshness"]["node_stale"] == true, "{tool}");
+            if data["freshness"]["age_seconds"].is_u64() {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+                let as_of = wrapped["as_of"].as_u64().expect("a time when the age is known");
+                assert!(as_of <= now && now - as_of <= 60 + data["freshness"]["age_seconds"].as_u64().unwrap(), "{tool}: {as_of} vs {now}");
+            }
             let text = reply.to_string();
             // Counts keep no amount, id or message text from the node.
             assert!(!text.contains(&balance) && !text.contains(&balance_sats), "{tool} leaked the balance");
@@ -237,7 +257,7 @@ mod tests {
         assert_eq!(read_count.get(), 0, "refused before any read");
 
         // A channel read: the list is only its length; no amount and no id survives.
-        let reply = ask(&mut sessions, &registry, &reads, &mut audit, "read_channels");
+        let reply = ask(&mut sessions, &registry, &reads, &mut audit, "bitsov_contacts");
         let data = data(&reply);
         assert_eq!(data["shared"], "counts");
         let report = &data["data"][0]["report"]["value"];
@@ -283,7 +303,7 @@ mod tests {
         let mut registry = Registry::default();
         registry.add("desk", "Desk assistant", &ALL);
         let (mut sessions, mut audit) = (Sessions::default(), Vec::new());
-        let reply = ask(&mut sessions, &registry, &reads, &mut audit, "read_channels");
+        let reply = ask(&mut sessions, &registry, &reads, &mut audit, "bitsov_contacts");
         let data = data(&reply);
         // The mock node has three channels with three peers: two active, one not.
         let mut expected = vec![
@@ -328,7 +348,7 @@ mod tests {
             assert!(!text.contains(canary), "{canary} leaked");
         }
         // The same read again gives the same handles.
-        assert_eq!(data["data"], self::data(&ask(&mut sessions, &registry, &reads, &mut audit, "read_channels"))["data"]);
+        assert_eq!(data["data"], self::data(&ask(&mut sessions, &registry, &reads, &mut audit, "bitsov_contacts"))["data"]);
     }
 
     #[test]
@@ -411,7 +431,7 @@ mod tests {
         let mut registry = Registry::default();
         registry.add("desk", "Desk assistant", &host.stored()[0].topics);
         let (mut sessions, mut audit) = (Sessions::default(), Vec::new());
-        let reply = ask(&mut sessions, &registry, &reads, &mut audit, "read_channels");
+        let reply = ask(&mut sessions, &registry, &reads, &mut audit, "bitsov_contacts");
         let data = data(&reply);
         assert_eq!(data["shared"], "counts");
         let text = reply.to_string();
@@ -436,7 +456,7 @@ mod tests {
         for source in sources {
             let reads = BrokerReads::new(source);
             let (mut sessions, mut audit) = (Sessions::default(), Vec::new());
-            let reply = ask(&mut sessions, &registry, &reads, &mut audit, "read_node");
+            let reply = ask(&mut sessions, &registry, &reads, &mut audit, "bitsov_status");
             assert_eq!(reply["result"]["isError"], true);
             assert_eq!(reply["result"]["content"][0]["text"], "The read failed.");
             assert_eq!(audit[0].outcome, Outcome::ReadFailed);
