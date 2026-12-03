@@ -1146,7 +1146,7 @@ mod tests {
         };
         let mut io = MemoryFile { exists: true, ..MemoryFile::default() };
         for line in [
-            v1(1, "read_node", "", "read"),
+            v1(1, "bitsov_status", "", "read"),
             v1(2, HANDSHAKE_TOOL, "unknown client", "not_authorised"),
             v1(3, SUMMARY_TOOL, "25 not-authorised attempts not logged", "not_authorised"),
             v1(4, "client_removed", "Desk", "removed"),
@@ -1163,7 +1163,7 @@ mod tests {
         assert_eq!(tail.rows[2].arguments, "25 not-authorised attempts not logged");
         // New rows follow in the new form, and old and new read back together.
         log.append(handshake(6));
-        log.append(row(7, "read_node", Outcome::Read));
+        log.append(row(7, "bitsov_status", Outcome::Read));
         assert!(lines(&log.io)[5].starts_with(UNPROVEN_PREFIX));
         let tail = log.last(SHOW_ROWS).unwrap();
         assert_eq!(tail.rows.iter().map(|r| r.at_ms).collect::<Vec<_>>(), vec![1, 2, 3, 4, 6, 7]);
@@ -1187,7 +1187,7 @@ mod tests {
         let sealer = MemorySealer;
         let mut log = AuditLog::new(&sealer, MemoryFile::default());
         log.append(AuditRow { at_ms: 0, client: "c1".into(), tool: "client_removed".into(), arguments: "Desk".into(), outcome: Outcome::Removed });
-        log.append(row(1, "read_node", Outcome::Read));
+        log.append(row(1, "bitsov_status", Outcome::Read));
         // A refused handshake every 500 ms, long enough for several cuts.
         let minutes = 3 * MAX_ROWS as u64 / (NOT_AUTHORISED_ROWS_PER_MINUTE as u64 + 1) + 1;
         for t in (2..minutes * 60_000).step_by(500) {
@@ -1210,7 +1210,7 @@ mod tests {
         let unproven = NOT_AUTHORISED_ROWS_PER_MINUTE as u64;
         let reads = MAX_ROWS as u64 + 1 - unproven;
         for t in 0..reads {
-            log.append(row(t, "read_node", Outcome::Read));
+            log.append(row(t, "bitsov_status", Outcome::Read));
         }
         // The newest rows are unproven; the last of them makes MAX_ROWS + 1 rows and cuts.
         for t in reads..reads + unproven {
