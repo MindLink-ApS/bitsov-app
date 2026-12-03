@@ -10,7 +10,7 @@ T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/root/scripts" "$T/root/src-tauri/src" "$T/root/packaging/windows" "$T/bin" "$T/cache"
 cp scripts/build-windows-remote.sh "$T/root/scripts/"
-cp src-tauri/src/profile.rs "$T/root/src-tauri/src/"
+cp src-tauri/src/profile.rs src-tauri/src/network_policy.rs "$T/root/src-tauri/src/"
 cp packaging/windows/tauri.windows-beta.conf.json "$T/root/packaging/windows/"
 cp package-lock.json "$T/root/"
 cp scripts/xwin-marker-lists.mjs "$T/root/scripts/"
@@ -114,11 +114,14 @@ NL=$'\n'
 POLICY="no longer maps the beta identifiers"
 IDS="matches!(identifier, BETA_IDENTIFIER | REMOTE_TEST_IDENTIFIER)"
 BODY="mobile || $IDS"
+# The current helper body also restricts every identifier in a debug regtest-test build.
+REGTEST="crate::network_policy::REGTEST_TEST_BUILD"
+RBODY="$REGTEST || $BODY"
 FIELD="signet_only: signet_only_for(identifier, mobile),"
 IFIELD="signet_only: $IDS,"
 SIG="pub(crate) fn signet_only_for(identifier: &str, mobile: bool) -> bool {"
-HELPER="$SIG$NL    $BODY$NL}"
-GOODHELPER="$SIG $BODY }"
+HELPER="$SIG$NL    $RBODY$NL}"
+GOODHELPER="$SIG $RBODY }"
 CTOR="pub(crate) fn for_platform(identifier: &str, mobile: bool) -> Self {"
 CTOR_END="beta_storage: identifier == BETA_IDENTIFIER,$NL        }"
 FWD="Self::for_platform(identifier, phone_build())"
@@ -269,6 +272,43 @@ refuse "$H" N24_unbalanced_paren "$BODY" "$BODY)"
 refuse "$H" N24_open_comment "$BETA_DECL" "/* $BETA_DECL"
 refuse "$H" N24_open_raw_string "$IMPL" "const _X: &str = r#\"abc\";$NL$IMPL"
 refuse "$H" N24_open_char "$IMPL" "const _X: char = '\\u{7d;$NL$IMPL"
+
+# N26: the debug regtest-test form of the helper. The current helper starts with
+# `$REGTEST ||`; the plain helper stays accepted. Anything else, or a network_policy.rs
+# that no longer gates the constant off in release builds, refuses.
+POLICY_RS="$T/root/src-tauri/src/network_policy.rs"
+cp "$POLICY_RS" "$T/network_policy.rs"
+RCONST='pub(crate) const REGTEST_TEST_BUILD: bool = cfg!(all(debug_assertions, feature = "regtest-test"));'
+RGUARD='#[cfg(all(feature = "regtest-test", not(debug_assertions)))]'
+grep -qF "$RBODY" "$H" || { echo "FAIL: profile.rs helper is not the regtest-test form"; FAILS=$((FAILS + 1)); }
+accept "$H" P07_plain_helper "$RBODY" "$BODY"
+refuse "$H" N26_regtest_and "$RBODY" "$REGTEST && $BODY"
+refuse "$H" N26_regtest_not "$RBODY" "!$REGTEST || $BODY"
+refuse "$H" N26_regtest_other_path "$RBODY" "other::REGTEST_TEST_BUILD || $BODY"
+refuse "$H" N26_regtest_true "$RBODY" "true || $BODY"
+refuse "$H" N26_regtest_suffix "$RBODY" "$BODY || $REGTEST"
+refuse "$H" N26_regtest_drops_ids "$RBODY" "$REGTEST || mobile"
+# policy_mutate <case> <from> <to>: profile.rs stays current; network_policy.rs changes.
+policy_mutate() {
+  CASE="$1"; cp "$H" "$PROFILE"
+  if ! node -e 'const fs=require("fs");const [f,a,b]=process.argv.slice(1);const s=fs.readFileSync(f,"utf8");if(s.split(a).length!==2)process.exit(1);fs.writeFileSync(f,s.replace(a,()=>b));' "$POLICY_RS" "$2" "$3"; then
+    echo "FAIL: $CASE: network_policy.rs mutation did not apply"; FAILS=$((FAILS + 1))
+  fi
+  both 3 "$POLICY"
+  cp "$T/network_policy.rs" "$POLICY_RS"
+}
+policy_mutate N27_const_true "$RCONST" 'pub(crate) const REGTEST_TEST_BUILD: bool = true;'
+policy_mutate N27_const_feature_only "$RCONST" 'pub(crate) const REGTEST_TEST_BUILD: bool = cfg!(feature = "regtest-test");'
+policy_mutate N27_const_any "$RCONST" 'pub(crate) const REGTEST_TEST_BUILD: bool = cfg!(any(debug_assertions, feature = "regtest-test"));'
+policy_mutate N27_const_in_comment "$RCONST" "// $RCONST"
+policy_mutate N27_const_cfg_attr "$RCONST" "#[cfg(not(windows))]$NL$RCONST"
+policy_mutate N28_guard_removed "$RGUARD" "#[cfg(any())]"
+policy_mutate N28_guard_in_comment "$RGUARD" "// $RGUARD"
+policy_mutate N28_shadow_cfg "$RCONST" "macro_rules! cfg { (\$(\$t:tt)*) => { false } }$NL$RCONST"
+CASE=N29_policy_missing; cp "$H" "$PROFILE"; mv "$POLICY_RS" "$T/np.moved"; both 3 "$POLICY"; mv "$T/np.moved" "$POLICY_RS"
+# Without the regtest prefix, network_policy.rs is not needed.
+CASE=P08_plain_helper_without_policy_file; mutate "$H" P08 "$RBODY" "$BODY"; mv "$POLICY_RS" "$T/np.moved"; both 0 "check only: nothing built"; mv "$T/np.moved" "$POLICY_RS"
+cp "$H" "$PROFILE"
 
 # N25: a mutation that does not apply, or would hit the wrong occurrence, fails the suite.
 for n25 in "absent:no such fragment" "ambiguous:signet_only_for(identifier"; do

@@ -8,7 +8,7 @@ import { DeviceApprovals } from './DeviceApprovals';
 import { SoftError } from '../control/SoftError';
 import { softenError } from '../control/userFacing';
 import { createEffect, createSignal, For, Match, onMount, Show, Switch } from 'solid-js';
-import { normalizePairingLink, onboardingDiagnostic, pairingProblem, withoutErrorPrefix, type PairingProblem, onboardingSteps, scopeList, SECURE_STORAGE_KEPT, type NodeStatus, type PairingView } from './pairing';
+import { normalizePairingLink, onboardingDiagnostic, pairingProblem, withoutErrorPrefix, type PairingProblem, onboardingSteps, scopeWords, SECURE_STORAGE_KEPT, type NodeStatus, type PairingView } from './pairing';
 import type { DeviceView } from '../control/types';
 import type { RemoteImportView, RemotePreviewView } from '../control/source';
 import { usePairingActivity } from '../pairingActivity';
@@ -465,7 +465,7 @@ export function Onboarding(props: {
 
             {/* What this app may do stays in view (not behind the details). A phone keeps it in the details. */}
             <p class="pairing-access" hidden={phone()}>
-              {t('obAccess')}{' '}<strong>{scopeList(props.pairing().scopes)}</strong>
+              {t('obAccess')}{' '}<strong>{scopeWords(props.pairing().scopes)}</strong>
             </p>
 
 

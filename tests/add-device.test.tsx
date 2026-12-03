@@ -1,4 +1,4 @@
-import { setLanguagePref } from '../src/i18n';
+import { copy, setLanguagePref } from '../src/i18n';
 import { DeviceApprovals } from '../src/onboarding/DeviceApprovals';
 import { render } from 'solid-js/web';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -35,7 +35,7 @@ it('shows the QR, polls for SAS and never approves without an explicit tap', asy
   expect(root.querySelector('svg[role="img"]')).not.toBeNull();
   expect(root.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('bitsov://pair/test');
   // Where to go on the new device, and the code it will ask for (no box or console jargon).
-  expect(root.querySelector('[data-ticket-where]')!.textContent).toContain('choose “A home node (Pi/Umbrel)” on a computer, then scan or paste this ticket');
+  expect(root.querySelector('[data-ticket-where]')!.textContent).toContain('choose “A box at home (Pi/Umbrel)” on a computer, then scan or paste this ticket');
   expect(root.querySelector('[data-ticket-claim-warning]')!.textContent).toContain('18-character claim code');
   expect(root.textContent).not.toContain('konsensus ');
   await vi.advanceTimersByTimeAsync(2000); await flush();
@@ -284,4 +284,9 @@ it.each([['en', 'string'], ['en', 'object'], ['da', 'string'], ['da', 'object']]
   await flush();
   expect(root.querySelector('[role="alert"]')!.textContent).toContain(lang === 'en' ? 'Cancel the pending setup before trying again' : 'Annullér den igangværende opsætning');
   expect(root.textContent).not.toContain('konsensus ');
+});
+it('ticket instructions name the choice the new device shows, in both languages', () => {
+  for (const lang of ['en', 'da'] as const) {
+    expect(copy[lang].obTicketWhere).toContain(`“${copy[lang].obComputerAtHome}”`);
+  }
 });

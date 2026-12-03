@@ -157,8 +157,8 @@ it('a Danish trust save failure shows the Danish message, not the raw error', as
 // The phrase is shown once in the setup ceremonies (RemoteOwnerCeremony, LocalOwnerCeremony)
 // and a typed restore phrase is forwarded to the node, so the disclosure must not promise
 // that BitSov never shows or copies it.
-const KEYS_EN = 'Your keys stay in the node. BitSov shows a new recovery phrase only once, during setup, so you can write it down. A phrase you type to restore goes straight to the node. The app keeps no copy.';
-const KEYS_DA = 'Dine nøgler bliver i noden. BitSov viser en ny gendannelsessætning kun én gang, under opsætningen, så du kan skrive den ned. En sætning, du skriver for at gendanne, går direkte til noden. Appen gemmer ingen kopi.';
+const KEYS_EN = 'Your keys stay in your box. BitSov shows a new recovery phrase only once, during setup, so you can write it down. A phrase you type to restore goes straight to your box. The app keeps no copy.';
+const KEYS_DA = 'Dine nøgler bliver i din boks. BitSov viser en ny gendannelsessætning kun én gang, under opsætningen, så du kan skrive den ned. En sætning, du skriver for at gendanne, går direkte til din boks. Appen gemmer ingen kopi.';
 
 it.each([true, false])('the English G6 disclosure describes the one-time phrase display, not a never-shown promise (remote=%s)', async remote => {
   setLanguagePref('en');
@@ -185,16 +185,22 @@ it.each([true, false])('renders the G6 disclosure and its button in Danish (remo
     expect(text).toContain('Denne nodes nøgler ligger på fjernmaskinen. Alle med adgang — alle, der kan logge ind på den computer — kan bruge det, du indsætter. Indsæt kun penge på en node, hvis vært du stoler på.');
   } else {
     expect(disclosure.querySelector('h2')!.textContent).toBe('Lokal tillid — læs dette, før du indsætter penge');
-    expect(text).toContain('Din node kan kun nås, mens denne Mac er vågen, og BitSov er åben.');
-    expect(text).toContain('Denne node stoler på alle programmer på denne computer. Alt, der kører under din brugerkonto, kan bede den om fuld adgang via 127.0.0.1 — nok til at bruge det, du indsætter, og læse din historik. Indsæt kun penge på en node på en maskine, du selv styrer.');
-    expect(disclosure.querySelector('code')!.textContent).toBe('127.0.0.1');
+    expect(text).toContain('Din boks kan kun nås, mens denne Mac er vågen, og BitSov er åben.');
+    expect(text).toContain('Din boks stoler på alle programmer på denne computer. Alt, der kører under din brugerkonto, kan bede den om fuld adgang: nok til at bruge de penge, du sætter ind, og læse din historik. Sæt kun penge ind i en boks på en computer, du selv styrer.');
+    // The address is a technical detail: only under Detaljer, never in the plain sentence.
+    const address = disclosure.querySelector('[data-local-trust-address]')!;
+    expect(address.querySelector('summary')!.textContent).toBe('Detaljer');
+    expect(address.textContent).toContain('Programmer på denne computer når din boks på computerens egen adresse');
+    expect(address.querySelector('code')!.textContent).toBe('127.0.0.1');
+    expect([...disclosure.querySelectorAll('code')]).toEqual([address.querySelector('code')]);
+    for (const p of disclosure.querySelectorAll(':scope > p')) expect(p.textContent).not.toContain('127.0.0.1');
   }
   expect(text).toContain(KEYS_DA);
   expect(text).not.toContain('viser dig aldrig');
-  for (const english of ['read this before you deposit', 'Your keys stay in the node', 'Only fund a node']) expect(text).not.toContain(english);
+  for (const english of ['read this before you deposit', 'Your keys stay in your box', 'Only fund a node']) expect(text).not.toContain(english);
   const buttons = [...document.querySelectorAll('button')].map(b => b.textContent?.trim());
-  expect(buttons).toContain('Jeg forstår — fortsæt til indbetaling');
-  expect(buttons).not.toContain('I understand — continue to funding');
+  expect(buttons).toContain('Jeg forstår — fortsæt');
+  expect(buttons).not.toContain('I understand — continue');
 });
 
 it('a successful restore clears an earlier failed trust save', async () => {
