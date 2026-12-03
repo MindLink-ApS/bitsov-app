@@ -7295,8 +7295,19 @@ async fn check_node_grant_with_envelope_ids(state: &NodeState, path: &str, body:
         drop_grant(state);
         return Err(grant::ended());
     };
+    // A room send: each member's leg under the message cap, the whole send
+    // under the room cap, and each member's own budget, as the node does.
+    if cap == grant::PaymentCap::Grant && body["is_room"].as_bool() == Some(true) {
+        // Unreadable caps: no legs, so the total is checked as one payment.
+        let legs: std::collections::BTreeMap<String, u64> = body["max_recipient_msat"].as_object()
+            .and_then(|caps| caps.iter().map(|(member, cap)| Some((member.to_ascii_lowercase(), cap.as_u64()?))).collect())
+            .unwrap_or_default();
+        let checked = g.check_room(&legs, max_msat, now);
+        *state.node_grant.lock().unwrap() = Some(g.clone());
+        return checked.map(|()| Some(g));
+    }
     // The node keys a peer message or file by node id and a keysend by
-    // `dest_pubkey`; rooms and invoices are checked member by member there.
+    // `dest_pubkey`; invoices are checked payee by payee there.
     let recipient = match path {
         "/payments/keysend" => body["dest_pubkey"].as_str(),
         "/payments/pay" => None,
@@ -27645,6 +27656,36 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         *g1.grant.lock().unwrap() = g1_grant(3600, 5_000_000, 500);
         assert_eq!(do_budget_status(&node.state).await.unwrap().node_grant.unwrap().remaining_msat, 500);
         assert_eq!(check_node_grant(&node.state, "/messages/compose", &serde_json::json!({"recipient": A}), 1000).await.unwrap_err().code, "grant_exhausted");
+    }
+
+    #[tokio::test]
+    async fn room_send_grant_check_caps_each_member_under_the_room_total() {
+        let (node, _dir, g1) = g1_node(&["read", "receive", "spend"]);
+        let mut live = g1_grant(3600, 500_000, 500_000);
+        live["per_call_max_msat"] = serde_json::json!(6_000);
+        live["message_per_payment_max_msat"] = serde_json::json!(6_000);
+        *g1.grant.lock().unwrap() = live;
+        do_budget_status(&node.state).await.unwrap();
+        let room = |legs: &[(&str, u64)]| {
+            let caps: serde_json::Map<String, serde_json::Value> = legs.iter().map(|(m, v)| (m.repeat(64), serde_json::json!(v))).collect();
+            serde_json::json!({"recipient": "room", "is_room": true, "max_recipient_msat": caps})
+        };
+        // Three members at 2,001 msat: 6,003 in all, above one message's cap.
+        check_node_grant(&node.state, "/messages/compose", &room(&[("b", 2_001), ("c", 2_001), ("d", 2_001)]), 6_003).await.unwrap();
+        check_node_grant(&node.state, "/messages/compose", &room(&[("b", 6_000), ("c", 6_000), ("d", 6_000)]), 18_000).await.unwrap();
+        // One member over 6 sats, or a room over 18 sats: refused with the reason.
+        let leg = check_node_grant(&node.state, "/messages/compose", &room(&[("b", 2_001), ("c", 6_001), ("d", 2_001)]), 10_003).await.unwrap_err();
+        assert_eq!(leg.code, "grant_per_call");
+        assert!(leg.message.starts_with("One person in this room costs"), "{}", leg.message);
+        let total = check_node_grant(&node.state, "/messages/compose", &room(&[("b", 5_000), ("c", 5_000), ("d", 5_000), ("e", 5_000)]), 20_000).await.unwrap_err();
+        assert_eq!(total.code, "grant_per_call");
+        assert!(total.message.starts_with("This room costs"), "{}", total.message);
+        // A one-to-one message keeps the single-payment cap.
+        assert_eq!(check_node_grant(&node.state, "/messages/compose", &serde_json::json!({"recipient": A}), 6_003).await.unwrap_err().code, "grant_per_call");
+        // Unreadable member caps: the total is checked as one payment.
+        let odd = serde_json::json!({"recipient": "room", "is_room": true, "max_recipient_msat": {"b": "2001"}});
+        assert_eq!(check_node_grant(&node.state, "/messages/compose", &odd, 6_003).await.unwrap_err().code, "grant_per_call");
+        assert!(node.posts().is_empty(), "nothing is sent by a refused check");
     }
 
     #[tokio::test]

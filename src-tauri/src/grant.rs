@@ -45,11 +45,18 @@ pub const MIN_TTL_SECS: u64 = 60;
 /// Most per-recipient budgets one proposal may carry.
 pub const MAX_RECIPIENT_BUDGETS: usize = 256;
 
-/// The most any non-call payment (a message, file, room send or plain
-/// payment) may pay under a grant, whatever per-payment limit the owner
+/// The most any non-call payment (a message, file, one room member's leg or
+/// plain payment) may pay under a grant, whatever per-payment limit the owner
 /// signed. Mirrors the node: each such payment is capped at
 /// `min(per_call_max_msat, this)`. Calls are not bound by it.
 pub const MESSAGING_PER_CALL_MAX_MSAT: u64 = 6_000;
+
+/// The most one room send may pay across all its members, fees included.
+/// Mirrors the node: each member's leg is held to the message cap and the
+/// whole send to this, as one all-or-nothing reservation. A room has at most
+/// 4 members, so at most 3 paid legs. The owner approved this rule on
+/// 3 Dec 2026; before it, the node summed every leg under the message cap.
+pub const ROOM_SEND_MAX_MSAT: u64 = 18_000;
 
 /// `GET /pair/grant` → `grant`: the caller's live grant, as the node reports it.
 #[derive(Deserialize, Clone, Debug, PartialEq, Eq, Default)]
@@ -133,10 +140,40 @@ impl NodeGrant {
     }
 
     /// Refuse before any request what the node would refuse. `recipient` is the
-    /// node id of a single-peer message or file; rooms and payments pass None
-    /// (the node checks each member or payee itself).
+    /// node id of a single-peer message or file; payments pass None (the node
+    /// checks each payee itself). A room send uses [`Self::check_room`].
     pub fn check(&self, max_msat: u64, recipient: Option<&str>, now_ms: u64) -> Result<(), ActionError> {
         self.check_under(PaymentCap::Grant, max_msat, recipient, now_ms)
+    }
+
+    /// As `check`, for a room send. `legs` is each other member's all-in cap,
+    /// by node id, as the node will hold them; `max_msat` the send's total
+    /// cap. Refuses, before any request, a member whose leg is above the
+    /// message cap, a send above [`ROOM_SEND_MAX_MSAT`], and what the node
+    /// would refuse for one member (its budget or envelope) or for the total
+    /// (what is left). Without legs the total is checked as one payment.
+    pub fn check_room(&self, legs: &BTreeMap<String, u64>, max_msat: u64, now_ms: u64) -> Result<(), ActionError> {
+        if legs.is_empty() {
+            return self.check(max_msat, None, now_ms);
+        }
+        if !self.live(now_ms) {
+            return Err(ended());
+        }
+        let leg_max = self.per_payment_max(PaymentCap::Grant).unwrap_or(0);
+        if let Some(leg) = legs.values().copied().filter(|leg| *leg > leg_max).max() {
+            return Err(room_leg(leg, leg_max));
+        }
+        let send_msat = legs.values().fold(0u64, |sum, leg| sum.saturating_add(*leg)).min(max_msat);
+        if send_msat > ROOM_SEND_MAX_MSAT {
+            return Err(room_total(send_msat));
+        }
+        if send_msat > self.remaining_msat {
+            return Err(total(self.remaining_msat));
+        }
+        for (member, leg) in legs {
+            self.check(*leg, Some(member), now_ms)?;
+        }
+        Ok(())
     }
 
     /// As `check`, for one call payment (an offer, a signal or a call block).
@@ -428,6 +465,22 @@ pub fn per_call(max_msat: u64) -> ActionError {
     )
 }
 
+/// One room member's leg of `leg_msat` is above the message cap of `max_msat`.
+pub fn room_leg(leg_msat: u64, max_msat: u64) -> ActionError {
+    ActionError::new(
+        "grant_per_call",
+        format!("One person in this room costs {} per message, more than the {} per person your node allows. Nothing was sent or paid.", amount(leg_msat), amount(max_msat)),
+    )
+}
+
+/// A room send of `total_msat` is above [`ROOM_SEND_MAX_MSAT`].
+pub fn room_total(total_msat: u64) -> ActionError {
+    ActionError::new(
+        "grant_per_call",
+        format!("This room costs {} per message, more than the {} per room message your node allows. Nothing was sent or paid.", amount(total_msat), amount(ROOM_SEND_MAX_MSAT)),
+    )
+}
+
 fn total(remaining_msat: u64) -> ActionError {
     ActionError::new(
         "grant_exhausted",
@@ -593,6 +646,74 @@ mod tests {
         low.remaining_msat = 500;
         assert_eq!(low.check(1_000, None, now).unwrap_err().code, "grant_exhausted");
         assert_eq!(g.check(1, None, 2_000_000).unwrap_err().code, "grant_ended", "expiry is absolute");
+    }
+
+    fn room_grant() -> NodeGrant {
+        NodeGrant {
+            expires_at: 2_000,
+            budget_msat: 500_000,
+            remaining_msat: 500_000,
+            per_call_max_msat: 6_000,
+            message_per_payment_max_msat: Some(6_000),
+            ..Default::default()
+        }
+    }
+
+    fn legs(amounts: &[(&str, u64)]) -> BTreeMap<String, u64> {
+        amounts.iter().map(|(m, v)| (m.repeat(64), *v)).collect()
+    }
+
+    #[test]
+    fn room_send_is_capped_per_leg_under_a_room_total() {
+        let now = 1_000_000;
+        let g = room_grant();
+        // Three legs at 2,001 msat: 6,003 in all, above the old summed cap.
+        let three = legs(&[("a", 2_001), ("b", 2_001), ("c", 2_001)]);
+        g.check_room(&three, 6_003, now).unwrap();
+        assert_eq!(g.check(6_003, None, now).unwrap_err().code, "grant_per_call", "one payment keeps the cap");
+        // Three routed legs at the cap fill the room total exactly.
+        g.check_room(&legs(&[("a", 6_000), ("b", 6_000), ("c", 6_000)]), 18_000, now).unwrap();
+        // A single leg over 6,000 msat.
+        let over = g.check_room(&legs(&[("a", 2_001), ("b", 6_001), ("c", 2_001)]), 10_003, now).unwrap_err();
+        assert_eq!(over.code, "grant_per_call");
+        assert!(over.message.starts_with("One person in this room costs"), "{}", over.message);
+        assert!(over.message.contains("Nothing was sent or paid."), "{}", over.message);
+        // A total over 18,000 msat, every leg under the cap.
+        let total = g.check_room(&legs(&[("a", 5_000), ("b", 5_000), ("c", 5_000), ("d", 5_000)]), 20_000, now).unwrap_err();
+        assert_eq!(total.code, "grant_per_call");
+        assert!(total.message.starts_with("This room costs"), "{}", total.message);
+        // A lower signed limit binds each leg.
+        let small = NodeGrant { per_call_max_msat: 1_999, message_per_payment_max_msat: Some(1_999), ..g.clone() };
+        small.check_room(&legs(&[("a", 1_000), ("b", 1_000)]), 2_000, now).unwrap();
+        assert_eq!(small.check_room(&legs(&[("a", 2_000)]), 2_000, now).unwrap_err().code, "grant_per_call");
+    }
+
+    #[test]
+    fn room_send_refuses_whole_when_one_member_or_the_total_does_not_fit() {
+        let now = 1_000_000;
+        let mut g = room_grant();
+        let three = legs(&[("a", 2_001), ("b", 2_001), ("c", 2_001)]);
+        // One member's budget is short: the whole send is refused.
+        g.per_recipient_msat = BTreeMap::from([("c".repeat(64), 1_000)]);
+        assert_eq!(g.check_room(&three, 6_003, now).unwrap_err().code, "grant_recipient");
+        g.per_recipient_msat.clear();
+        // What is left covers each leg but not the send.
+        g.remaining_msat = 5_000;
+        assert_eq!(g.check_room(&three, 6_003, now).unwrap_err().code, "grant_exhausted");
+        g.remaining_msat = 500_000;
+        // A relation grant without an envelope for one member.
+        let mut r = NodeGrant { recipients_only: true, ..g.clone() };
+        for m in ["a", "b"] {
+            r.recipient_expires_at.insert(m.repeat(64), 3_000);
+            r.per_act_max_by_recipient.insert(m.repeat(64), 6_000);
+        }
+        assert_eq!(r.check_room(&three, 6_003, now).unwrap_err().code, "grant_no_envelope");
+        r.recipient_expires_at.insert("c".repeat(64), 3_000);
+        r.per_act_max_by_recipient.insert("c".repeat(64), 6_000);
+        r.check_room(&three, 6_003, now).unwrap();
+        // Ended, and no legs at all (an older caller): checked as one payment.
+        assert_eq!(g.check_room(&three, 6_003, 3_000_000).unwrap_err().code, "grant_ended");
+        assert_eq!(g.check_room(&BTreeMap::new(), 6_003, now).unwrap_err().code, "grant_per_call");
     }
 
     #[test]

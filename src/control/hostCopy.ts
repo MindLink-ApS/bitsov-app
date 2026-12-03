@@ -102,6 +102,8 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Your node accepted the approval, but its spend grant for this contact could not be confirmed. Nothing was opened; try again.', 'Din boks tog imod godkendelsen, men forbrugsbudgettet til denne kontakt kunne ikke bekræftes. Intet blev åbnet; prøv igen.'],
   ['Your node paused spending after failed payments. Nothing was sent.', 'Din boks satte forbrug på pause efter mislykkede betalinger. Intet blev sendt.'],
   ['This is more than the {} per payment your node allows. Nothing was sent.', 'Det er mere end de {0} pr. betaling, din boks tillader. Intet blev sendt.'],
+  ['One person in this room costs {} per message, more than the {} per person your node allows. Nothing was sent or paid.', 'Én person i dette rum koster {0} pr. besked, mere end de {1} pr. person, din boks tillader. Intet blev sendt eller betalt.'],
+  ['This room costs {} per message, more than the {} per room message your node allows. Nothing was sent or paid.', 'Dette rum koster {0} pr. besked, mere end de {1} pr. rumbesked, din boks tillader. Intet blev sendt eller betalt.'],
   ['Too many payments this hour. Nothing was sent. Wait before trying again.', 'For mange betalinger i denne time. Intet blev sendt. Vent, før du prøver igen.'],
   ['Too many payments this minute. Nothing was sent. Wait a little before trying again.', 'For mange betalinger i dette minut. Intet blev sendt. Vent lidt, før du prøver igen.'],
   ["This contact reconnected and asks to be admitted again. Your node's budget does not cover them yet, so it needs your OK once. Nothing was sent.", 'Denne kontakt har forbundet igen og beder om adgang igen. Din boks’ budget dækker dem ikke endnu, så den skal have dit OK én gang. Intet blev sendt.'],

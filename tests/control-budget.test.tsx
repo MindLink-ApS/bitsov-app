@@ -7,7 +7,8 @@ import type { PairingView } from '../src/onboarding/pairing';
 import { sampleSource, SAMPLE_PEERS, SAMPLE_PRESETS } from '../src/control/sample';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { setShowLegacyIntroductionUi, setShowLegacyRoomsUi } from '../src/control/Shell';
-import { budgetStand, messagesWorth } from '../src/control/state';
+import { budgetStand, messagesWorth, roomGrantLimit, ROOM_SEND_MAX_MSAT } from '../src/control/state';
+import { t as tr } from '../src/i18n';
 import type { BudgetRow, BudgetView, SpendView } from '../src/control/types';
 
 // B2, invisible payments: inside the owner's budget a message just goes. The
@@ -2106,6 +2107,47 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(sentTexts(host)).toEqual(['one', 'two']);
   }, 30_000);
 
+});
+
+describe('room sends under a node grant', () => {
+  const grant = { expires_at_ms: Date.now() + 86_400_000, budget_msat: 500_000, remaining_msat: 500_000,
+    per_call_max_msat: 6_000, message_per_payment_max_msat: 6_000, envelopes: null };
+  const view = open([{ target: ROOM, room: true, limit_msat: 100_000, spent_msat: 0 }], { node_grant: grant });
+  it('caps each member, not the sum: three members at 2,001 msat send', () => {
+    expect(roomGrantLimit(grant, [2_001, 2_001, 2_001])).toBeNull();
+    expect(budgetStand(view, ROOM, true, 6_003, false, [2_001, 2_001, 2_001])).toMatchObject({ kind: 'ok' });
+    // Three routed members at the 6 sat cap fill the room total exactly.
+    expect(roomGrantLimit(grant, [6_000, 6_000, 6_000])).toBeNull();
+    expect(ROOM_SEND_MAX_MSAT).toBe(18_000);
+    // A one-to-one message keeps the single-payment cap.
+    const peer = open([{ target: ROBIN, room: false, limit_msat: 100_000, spent_msat: 0 }], { node_grant: grant });
+    expect(budgetStand(peer, ROBIN, false, 6_003)).toEqual({ kind: 'grant_limited' });
+  });
+  it('refuses one member over 6 sats, or a room over 18 sats, with the reason', () => {
+    expect(budgetStand(view, ROOM, true, 10_003, false, [2_001, 6_001, 2_001]))
+      .toEqual({ kind: 'grant_limited', room: { why: 'leg', msat: 6_001, max: 6_000 } });
+    expect(budgetStand(view, ROOM, true, 20_000, false, [5_000, 5_000, 5_000, 5_000]))
+      .toEqual({ kind: 'grant_limited', room: { why: 'total', msat: 20_000, max: 18_000 } });
+    // A lower signed limit binds each member.
+    const small = { ...grant, per_call_max_msat: 1_999, message_per_payment_max_msat: 1_999 };
+    expect(roomGrantLimit(small, [1_000, 1_000])).toBeNull();
+    expect(roomGrantLimit(small, [2_000, 1_000])).toEqual({ why: 'leg', msat: 2_000, max: 1_999 });
+    // Without the members' prices (no quote yet), the whole cost is checked as one payment, as the host does.
+    expect(budgetStand(view, ROOM, true, 6_003)).toEqual({ kind: 'grant_limited', room: { why: 'leg', msat: 6_003, max: 6_000 } });
+    expect(budgetStand(view, ROOM, true, 6_000)).toMatchObject({ kind: 'ok' });
+    // What is left still bounds the whole send.
+    const low = open([{ target: ROOM, room: true, limit_msat: 100_000, spent_msat: 0 }], { node_grant: { ...grant, remaining_msat: 5_000 } });
+    expect(budgetStand(low, ROOM, true, 6_003, false, [2_001, 2_001, 2_001])).toEqual({ kind: 'grant_limited' });
+  });
+  it('says why in plain words, in English and Danish', () => {
+    setLanguagePref('en');
+    expect(tr('uiRoomLegOverGrant', '7 sats', '6 sats')).toBe('One person in this room costs 7 sats per message, more than the 6 sats per person your node allows. Nothing is sent or paid.');
+    expect(tr('uiRoomTotalOverGrant', '20 sats', '18 sats')).toBe('This room costs 20 sats per message, more than the 18 sats per room message your node allows. Nothing is sent or paid.');
+    setLanguagePref('da');
+    expect(tr('uiRoomLegOverGrant', '7 sats', '6 sats')).toBe('Én person i dette rum koster 7 sats pr. besked, mere end de 6 sats pr. person, din node tillader. Intet bliver sendt eller betalt.');
+    expect(tr('uiRoomTotalOverGrant', '20 sats', '18 sats')).toBe('Dette rum koster 20 sats pr. besked, mere end de 18 sats pr. rumbesked, din node tillader. Intet bliver sendt eller betalt.');
+    setLanguagePref('en');
+  });
 });
 
 describe('budget rules', () => {
