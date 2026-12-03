@@ -812,5 +812,80 @@ async fn beta_earlier_network_report_never_approves_a_replacement_credential() {
     assert_eq!(control.count("/payments/invoice"), 1);
 }
 
+/// A remote box that already took this app's pairing, then reports a network
+/// this build refuses. `link` is a stand-in for the saved pairing link.
+async fn remote_refusal_fixture(reply: ReportReply) -> (NodeState, Arc<ReportControl>, tempfile::TempDir, PathBuf, StatusServer) {
+    let control = Arc::new(ReportControl::default());
+    let (state, dir, server) = auth_fixture_controlled(Some("signet".into()), mock_node::pairing::PairRoutes::Live, None, control.clone());
+    authenticate(&state, dir.path()).await.unwrap();
+    state.remote_mode.store(true, Ordering::SeqCst);
+    let app_dir = tempfile::tempdir().unwrap();
+    let link = crate::remote_access::config_path(app_dir.path());
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::fs::write(&link, b"saved pairing link").unwrap();
+    *state.app_dir.lock().unwrap() = Some(app_dir.path().to_path_buf());
+    *control.reply.lock().unwrap() = Some(reply);
+    std::mem::forget(dir);
+    (state, control, app_dir, link, server)
+}
+
+#[tokio::test]
+async fn remote_network_refusal_after_pairing_stops_reauth_and_forgets_the_link() {
+    // A `regtest-test` build accepts regtest, so that case is not a refusal there.
+    let refused = ["regtest", "bitcoin", "testnet"].into_iter()
+        .filter(|network| !(crate::network_policy::REGTEST_TEST_BUILD && *network == "regtest"));
+    for network in refused {
+        let (state, control, _app_dir, link, _server) = remote_refusal_fixture(ReportReply::network(Some(network))).await;
+        assert!(require_signet_report(&state, false).await.is_err(), "{network}");
+        assert!(!state.status_snapshot().ready);
+        assert_ne!(serde_json::to_value(state.status_snapshot()).unwrap()["network_refusal"], "none", "{network}");
+        assert_eq!(state.pairing_snapshot().state, "failed");
+        // Automatic paths (status probe, token refresh, live feed) stay quiet.
+        assert!(state.remote_retry.is_refused(), "{network}: the refusal must stop automatic re-authentication");
+        assert!(hold_refused(&state));
+        let challenges = control.count("/pair/challenge") + control.count("/pair/token");
+        assert!(refresh_paired(&state).await.is_err());
+        assert!(reconnect_remote_background(&state).await.is_ok());
+        assert_eq!(control.count("/pair/challenge") + control.count("/pair/token"), challenges, "{network}: no token exchange after the refusal");
+        // The network message stays: the generic refused-pairing text must not replace it.
+        assert!(state.pairing_snapshot().reason.as_deref().unwrap_or("").contains("signet"), "{:?}", state.pairing_snapshot().reason);
+        // The next launch must not dial the refused box again.
+        assert!(!link.exists(), "{network}: the refused box's saved link must be forgotten");
+    }
+}
+
+#[tokio::test]
+async fn remote_unreadable_network_report_keeps_recovering() {
+    // An outage while reading the report is not a refusal by the box.
+    let (state, _control, _app_dir, link, _server) = remote_refusal_fixture(ReportReply { network: None, status: 503, raw: None }).await;
+    assert!(require_signet_report(&state, false).await.is_err());
+    assert!(!state.status_snapshot().ready);
+    assert!(!state.remote_retry.is_refused(), "a transient read failure must keep automatic recovery");
+    assert!(link.exists(), "a transient read failure must keep the saved link");
+}
+
+#[tokio::test]
+async fn local_network_refusal_leaves_remote_recovery_alone() {
+    // Mainnet is refused by every build, `regtest-test` included.
+    let (state, dir, _server) = auth_fixture(Some("bitcoin".into()));
+    finish_auth(&state, dir.path()).await;
+    assert!(!state.status_snapshot().ready);
+    assert_ne!(serde_json::to_value(state.status_snapshot()).unwrap()["network_refusal"], "none");
+    assert!(!state.remote_retry.is_refused());
+}
+
+#[tokio::test]
+async fn an_earlier_credentials_refusal_never_forgets_a_replacement_link() {
+    let (state, _control, _app_dir, link, _server) = remote_refusal_fixture(ReportReply::network(Some("bitcoin"))).await;
+    // A status read taken for the old credential is still in flight when the
+    // owner confirms a new link: its authority ends, then the new link is saved.
+    let earlier = *state.network_auth_epoch.lock().unwrap();
+    { let mut authority = state.network_auth_epoch.lock().unwrap(); *authority = authority.wrapping_add(1); }
+    std::fs::write(&link, b"replacement pairing link").unwrap();
+    assert!(require_signet_report_for(&state, false, earlier).await.is_err());
+    assert_eq!(std::fs::read(&link).unwrap(), b"replacement pairing link", "the replacement link must stay saved");
+    assert!(!state.remote_retry.is_refused(), "an earlier credential's report must not stop the replacement's recovery");
+}
+
 #[path = "beta_network_renewal_tests.rs"]
 pub(super) mod renewal_tests;

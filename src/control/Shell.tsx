@@ -398,6 +398,8 @@ export function ControlCenter(props: Props) {
   const [overview, setOverview] = createSignal<NodeOverview | null>(null);
   const [readinessRefused, setReadinessRefused] = createSignal(false);
   const moneyBlocked = () => !live() || readinessRefused() || overview()?.money_ready === false;
+  // Said on a disabled call in plain words: a lost connection recovers by itself.
+  const blockedReason = () => (moneyBlocked() && !live() ? tr('callReconnectingToBox') : null);
   // The node's own STUN responder, if `/status` reports one (offered in Settings).
   const ownStun = createMemo<OwnStun | null>(() => {
     const o = overview();
@@ -2513,6 +2515,7 @@ export function ControlCenter(props: Props) {
                   <Conversation
                     nodeRooms={nodeRooms()}
                     moneyBlocked={moneyBlocked()}
+                    blockedReason={blockedReason()}
                     track={t()}
                     name={trackName(t())}
                     peer={t().kind === 'peer' ? peerById().get((t() as { id: string }).id) : undefined}
@@ -3332,6 +3335,8 @@ function Bolt() {
 function Conversation(props: {
   nodeRooms: boolean;
   moneyBlocked: boolean;
+  /** Plain words for why calling is off right now, when there is one to say. */
+  blockedReason?: string | null;
   track: TrackRef;
   name: string;
   peer: Peer | undefined;
@@ -3446,7 +3451,7 @@ function Conversation(props: {
         sub={sub()}
         extra={
           <Show when={props.track.kind === 'peer' && props.peer ? props.track.id : null}>
-            {(peer) => <CallButtons peer={peer()} name={props.name} blocked={props.moneyBlocked} actions={props.actions} offline={props.peer?.connected === false} />}
+            {(peer) => <CallButtons peer={peer()} name={props.name} blocked={props.moneyBlocked} blockedReason={props.blockedReason} actions={props.actions} offline={props.peer?.connected === false} />}
           </Show>
         }
         onContext={props.onContext}
@@ -3852,7 +3857,10 @@ const callStunLabel = () => effectiveStun()
  * Call and video buttons. The price is read (never paid) first and shown on
  * the button: offer + hangup, with room for one fresh admission on recovery.
  */
-function CallButtons(props: { peer: string; name: string; blocked: boolean; actions: Actions; callbackMedia?: CallMedia; offline?: boolean }) {
+function CallButtons(props: { peer: string; name: string; blocked: boolean; blockedReason?: string | null; actions: Actions; callbackMedia?: CallMedia; offline?: boolean }) {
+  // Why the buttons are off, said next to them: a tooltip alone never shows on a phone.
+  const blockedWhy = () => (props.blocked ? props.blockedReason ?? null : null);
+  const blockedId = `call-blocked-${createUniqueId()}`;
   const [quote, setQuote] = createSignal<CallQuote | null>(null);
   const [why, setWhy] = createSignal<string | null>(null);
   const [refreshing, setRefreshing] = createSignal(false);
@@ -3881,7 +3889,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const noMinutesPaid = () => nodeRoutedAudio() && cost() !== null && !noMinutePrice() && quote()?.minutes_payable !== true;
   const off = () => props.blocked || cost() === null || props.actions.callActive() || noMinutePrice() || noMinutesPaid();
   const title = () =>
-    why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
+    blockedWhy() ?? why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
       ? tr('uiUpToToRingTheirCallPricePlus', fmtAmount(cost()!, 'up'), fmtAmount(quote()!.offer_msat! + quote()!.offer_max_routing_fee_msat, 'up'), feeCeiling(quote()!.offer_max_routing_fee_msat), fmtAmount(signalCost(quote()!), 'up'), fmtAmount(callCost(quote()!)!, 'up'), callStunLabel())
       : tr('uiReadingTheirCallPrice'));
   const priceReady = () => !refreshing() && why() === null;
@@ -3946,24 +3954,27 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const callWord = (media: CallMedia) => (media === 'video' ? tr('uiVideoCall') : tr('uiCall'));
   return (
     <div class="call-buttons" data-call-buttons ref={wrap}>
-      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} disabled={buttonOff()} title={title()} aria-label={props.callbackMedia ? tr('incomingCallBack') : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
+      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} disabled={buttonOff()} title={title()} aria-describedby={blockedWhy() ? blockedId : undefined} aria-label={props.callbackMedia ? tr('incomingCallBack') : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" /></svg>
         <Show when={props.callbackMedia}>{tr('incomingCallBack')}</Show>
       </button>
       {/* Node-routed video, when this build has it: the same price and the same path as the audio. */}
       <Show when={!props.callbackMedia && nodeRoutedVideo()}>
-      <button type="button" class="soft call-button icon-btn" data-call="video" disabled={buttonOff()} title={title()} aria-haspopup="dialog" aria-expanded={armed() === 'video'} onClick={() => arm('video')} aria-label={tr('uiVideoCall')}>
+      <button type="button" class="soft call-button icon-btn" data-call="video" disabled={buttonOff()} title={title()} aria-describedby={blockedWhy() ? blockedId : undefined} aria-haspopup="dialog" aria-expanded={armed() === 'video'} onClick={() => arm('video')} aria-label={tr('uiVideoCall')}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="12" height="12" rx="2" /><path d="m15 10 6-3v10l-6-3z" /></svg>
       </button>
       </Show>
       {/* Video and meetings are app-to-app media: hidden while calls are node-routed (M6). */}
       <Show when={!props.callbackMedia && !nodeRoutedAudio()}>
-      <button type="button" class="soft call-button icon-btn" data-call="video" disabled={buttonOff()} title={title()} aria-haspopup="dialog" aria-expanded={armed() === 'video'} onClick={() => arm('video')} aria-label={tr('uiVideoCall98', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) : '')}>
+      <button type="button" class="soft call-button icon-btn" data-call="video" disabled={buttonOff()} title={title()} aria-describedby={blockedWhy() ? blockedId : undefined} aria-haspopup="dialog" aria-expanded={armed() === 'video'} onClick={() => arm('video')} aria-label={tr('uiVideoCall98', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) : '')}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="12" height="12" rx="2" /><path d="m15 10 6-3v10l-6-3z" /></svg>
       </button>
       <button type="button" class="soft call-button icon-btn quiet" data-call="meeting" disabled={off()} title={tr('uiStartAMeetingWithAndUpToMore', props.name, MAX_PARTICIPANTS - 2)} aria-label={tr('uiStartAMeetingWith', props.name)} onClick={() => props.actions.planMeeting(props.peer)}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3" /><path d="M3 20a6 6 0 0 1 12 0" /><circle cx="17" cy="9" r="2.5" /><path d="M17 14a5 5 0 0 1 4 5" /></svg>
       </button>
+      </Show>
+      <Show when={blockedWhy()}>
+        {(words) => <span class="hint call-blocked" id={blockedId} data-call-blocked role="status">{words()}</span>}
       </Show>
       <Show when={armed()}>
         {(media) => (
