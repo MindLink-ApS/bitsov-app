@@ -662,7 +662,7 @@ export type NodeGrantSummary = {
   per_call_max_msat: number;
   /** The limit on each call payment (the signed per-payment value); null for a relation grant, where each envelope's per-act maximum binds. Absent on older hosts. */
   call_per_payment_max_msat?: number | null;
-  /** The cap on each non-call payment (messages, files, rooms, payments): at most 6 sats. Absent on older hosts. */
+  /** The cap on each non-call payment (messages, files, each room member, payments): at most 6 sats. A whole room send is also held to 18 sats. Absent on older hosts. */
   message_per_payment_max_msat?: number;
   /** A Touch ID relation grant: each contact with an envelope → when it ends (ms). Absent for a console grant. */
   envelopes?: Record<string, number> | null;

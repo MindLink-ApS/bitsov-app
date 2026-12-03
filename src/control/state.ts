@@ -270,7 +270,7 @@ export type BudgetStand =
   | { kind: 'paused' }
   | { kind: 'waiting' }
   | { kind: 'off' }
-  | { kind: 'grant_limited' }
+  | { kind: 'grant_limited'; room?: RoomGrantLimit }
   | { kind: 'first'; suggest: number; ceiling: number; again?: boolean }
   | { kind: 'contact_used'; limit: number; spent: number; raiseTo: number | null }
   | { kind: 'total_used'; ceiling: number; spent: number; raiseTo: number | null }
@@ -289,14 +289,43 @@ export type BudgetStand =
 export const messagePerPaymentMax = (grant: NodeGrantSummary): number =>
   grant.message_per_payment_max_msat ?? grant.per_call_max_msat;
 
-export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false): BudgetStand {
+/**
+ * The most one room send may pay across all its members, fees included. As
+ * the node: each member's leg is held to the message cap and the whole send to
+ * this, as one all-or-nothing payment (at most 3 paid members).
+ */
+export const ROOM_SEND_MAX_MSAT = 18_000;
+
+/** Why a grant cannot cover a room send: one member's leg, or the whole send. */
+export type RoomGrantLimit = { why: 'leg' | 'total'; msat: number; max: number };
+
+/** The room rule for each member's all-in price (`legs`); null when the grant's caps allow the send. */
+export function roomGrantLimit(grant: NodeGrantSummary, legs: readonly number[]): RoomGrantLimit | null {
+  const max = messagePerPaymentMax(grant);
+  const top = legs.reduce((a, b) => Math.max(a, b), 0);
+  if (top > max) return { why: 'leg', msat: top, max };
+  const total = legs.reduce((a, b) => a + b, 0);
+  if (total > ROOM_SEND_MAX_MSAT) return { why: 'total', msat: total, max: ROOM_SEND_MAX_MSAT };
+  return null;
+}
+
+/**
+ * `legs`: for a room, each member's all-in price. A room is checked per leg
+ * under the room total; without legs (no quote yet) its whole cost is checked
+ * as one payment, as the host does.
+ */
+export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false, legs?: readonly number[]): BudgetStand {
   if (!view) return { kind: 'unknown' };
   if (view.paused) return { kind: 'paused' };
   if (view.waiting_for_owner) return { kind: 'waiting' };
   if (view.autopay.state !== 'open') return { kind: 'off' };
   const cost = costMsat ?? 0;
   const grant = view.node_grant;
-  if (grant && (grant.remaining_msat === 0 || messagePerPaymentMax(grant) === 0 || cost > grant.remaining_msat || cost > messagePerPaymentMax(grant))) {
+  if (grant && room) {
+    const limit = roomGrantLimit(grant, legs ?? [cost]);
+    if (limit) return { kind: 'grant_limited', room: limit };
+  }
+  if (grant && (grant.remaining_msat === 0 || messagePerPaymentMax(grant) === 0 || cost > grant.remaining_msat || (!room && cost > messagePerPaymentMax(grant)))) {
     return { kind: 'grant_limited' };
   }
   const ceiling = Math.min(view.autopay.ceiling_msat ?? 0, view.ceiling_msat);

@@ -6100,7 +6100,9 @@ function Composer(props: {
   // A resume replaces a held charge. Only the host knows its fee allowance,
   // so let it check the replacement against the book rather than counting
   // the full cap twice here. Approval, pause and grant gates still apply.
-  const stand = () => budgetStand(budget(), target(), room(), mode() === 'message' && props.admissionResume ? 0 : shown().msat, readmit());
+  /** A room's legs: each member's all-in price, as the node holds them. */
+  const roomLegs = () => room() && props.roomQuote ? props.roomQuote.members.map((m) => m.msat) : undefined;
+  const stand = () => budgetStand(budget(), target(), room(), mode() === 'message' && props.admissionResume ? 0 : shown().msat, readmit(), roomLegs());
   createEffect(() => {
     if (props.moneyBlocked) { setDoor(null); return; }
     if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && firstSpendOpen()))) return;
@@ -6519,7 +6521,8 @@ function Composer(props: {
   const BUDGET_SHORT = () => tr('uiAllowedButYourBudgetDoesNotCoverThis');
   const PRICE_MOVED = () => tr('uiTheMessagePriceChangedBeforeItWasSent');
   /** The budget stand for an approved message at the price it was approved at (whatever the composer's mode now). */
-  const standFor = (p: Pressed) => budgetStand(budget(), (p.track as { id: string }).id, p.track.kind === 'room', p.msat, p.track.kind !== 'room' && readmit()).kind;
+  const standFor = (p: Pressed) => budgetStand(budget(), (p.track as { id: string }).id, p.track.kind === 'room', p.msat, p.track.kind !== 'room' && readmit(),
+    p.track.kind === 'room' && props.roomQuote ? props.roomQuote.members.map((m) => m.msat) : undefined).kind;
   /**
    * Does this grant read cover one message at `msat` for `peer`? Per call, the
    * whole grant, and the contact's own remainder when named. The host omits a
@@ -8164,6 +8167,15 @@ function BudgetBar(props: {
                 </For>
               </div>
             </div>
+          )}
+        </Match>
+        <Match when={props.stand.kind === 'grant_limited' && (props.stand as Extract<BudgetStandT, { kind: 'grant_limited' }>).room}>
+          {(over) => (
+            <p class="spend-line" data-node-grant-limit data-room-grant-limit={over().why}>
+              {over().why === 'leg'
+                ? tr('uiRoomLegOverGrant', fmtAmount(over().msat, 'up'), fmtAmount(over().max, 'down'))
+                : tr('uiRoomTotalOverGrant', fmtAmount(over().msat, 'up'), fmtAmount(over().max, 'down'))}
+            </p>
           )}
         </Match>
         <Match when={props.stand.kind === 'grant_limited'}>
