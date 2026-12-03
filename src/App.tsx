@@ -689,9 +689,11 @@ function IdentityGate(props: {
           <section class="panel disclosure" data-gate="g6-local-trust">
             <h2>{t('obLocalTrustTitle')}</h2>
             <p>{t('obLocalTrustAwake')}</p>
-            <p>
-              {t('obLocalTrustProgramsBefore')} <code>127.0.0.1</code> {t('obLocalTrustProgramsAfter')}
-            </p>
+            <p>{t('obLocalTrustPrograms')}</p>
+            <details class="node-details" data-local-trust-address>
+              <summary>{t('obLocalTrustDetails')}</summary>
+              <p>{t('obLocalTrustAddress')} <code>127.0.0.1</code></p>
+            </details>
             <p>{t('obTrustKeysStay')}</p>
           </section>
         }

@@ -18,7 +18,7 @@ for FEATURES in regtest-test regtest-test,mobile; do
   if cargo check --release --features "$FEATURES" --bin bitsov-app >"$log" 2>&1; then
     cat "$log"; echo "FAIL: release + $FEATURES compiled"; exit 1
   fi
-  if ! grep -q 'feature `regtest-test` is DEV ONLY' "$log"; then
+  if ! grep -qF "feature \`regtest-test\` is DEV ONLY" "$log"; then
     cat "$log"; echo "FAIL: release + $FEATURES failed, but not on the regtest-test guard"; exit 1
   fi
   echo "PASS: release + $FEATURES is a compile error"

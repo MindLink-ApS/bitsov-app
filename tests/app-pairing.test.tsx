@@ -509,7 +509,7 @@ describe('app shell pairing wiring', () => {
       expect(text).not.toContain('restore it now');
       expect(text).toContain('Restore your existing identity on this Mac');
       expect(text).not.toContain('waiting on a genome release');
-      expect(text).not.toContain('I understand — continue to funding');
+      expect(text).not.toContain('I understand — continue');
     } else {
       expect(mount.querySelector('[data-restore-open]')?.textContent).toContain('Restore an existing identity');
       expect(text).toContain('restore it now');
@@ -551,8 +551,12 @@ describe('app shell pairing wiring', () => {
       expect(mount.textContent).not.toContain('This app connects to the box on this Mac.');
     } else {
       expect(panel.textContent).toContain('Loopback authenticated. Ordinary pairing is file-backed on this Mac.');
-      expect(gate.textContent).toContain('This node trusts every program on this computer.');
-      expect(gate.textContent).toContain('127.0.0.1');
+      expect(gate.textContent).toContain('Your box trusts every program on this computer.');
+      // Plain words for a first-time owner: the loopback address is named only
+      // under Details, never in the sentence that states the full-access risk.
+      expect(gate.textContent).toContain('can ask it for full access');
+      expect(gate.querySelector('[data-local-trust-address] code')?.textContent).toBe('127.0.0.1');
+      for (const p of gate.querySelectorAll(':scope > p')) expect(p.textContent).not.toContain('127.0.0.1');
       expect(mount.querySelector('[data-step="identity"]')?.getAttribute('data-status')).toBe('active');
     }
     // Knowing the identity must not bypass the funding disclosure.
@@ -583,7 +587,7 @@ describe('app shell pairing wiring', () => {
     dispose = render(() => <App />, mount);
     await vi.waitFor(() => expect(requestedPairing).toBe(true));
     expect(mount.querySelector('[data-gate]')).toBeNull();
-    expect(mount.textContent).not.toContain('I understand — continue to funding');
+    expect(mount.textContent).not.toContain('I understand — continue');
     expect(calls).not.toContain('fund_state');
 
     if (reply === 'delayed') {
@@ -616,7 +620,7 @@ describe('app shell pairing wiring', () => {
     dispose = render(() => <App />, mount);
     await vi.waitFor(() => expect(pairingReads).toBe(2), { timeout: 2500 });
     expect(mount.querySelector('[data-gate]')).toBeNull();
-    expect(mount.textContent).not.toContain('I understand — continue to funding');
+    expect(mount.textContent).not.toContain('I understand — continue');
     resolvePairing({ ...paired, remote: true });
     await vi.waitFor(() => expect(mount!.querySelector('[data-gate="g6-remote-trust"]')).not.toBeNull());
   });

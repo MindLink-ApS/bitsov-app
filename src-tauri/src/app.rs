@@ -143,14 +143,13 @@ fn phone_api_base() -> String {
     }
 }
 
-/// A fresh ephemeral loopback port for a `regtest-test` phone build. If none is
-/// available the root carries port 0, which the proxy refuses (fail closed).
+/// A fresh ephemeral loopback port for a `regtest-test` phone build, held bound
+/// from now until the proxy listens on that same socket, so no other process can
+/// take it in between. If none is available the root carries port 0, which the
+/// proxy refuses (fail closed).
 #[cfg_attr(all(desktop, not(feature = "mobile")), allow(dead_code))]
 fn private_loopback_api_base() -> String {
-    let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .and_then(|listener| listener.local_addr())
-        .map(|addr| addr.port())
-        .unwrap_or(0);
+    let port = crate::remote_access::reserve_loopback_port().map(|addr| addr.port()).unwrap_or(0);
     format!("http://127.0.0.1:{port}/api/v1")
 }
 
@@ -13679,6 +13678,8 @@ mod regtest_loopback_tests {
             assert_ne!(base, API_BASE);
             assert_ne!(port(&base), port(API_BASE), "{base}");
             assert!(loopback_addr(&base).unwrap().ip().is_loopback());
+            // Held from the moment it is chosen: no other socket can take it.
+            assert!(std::net::TcpListener::bind(loopback_addr(&base).unwrap()).is_err(), "{base}");
         }
     }
 

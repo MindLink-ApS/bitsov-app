@@ -1384,6 +1384,13 @@ html[data-regtest-note] :is(#root > .cc, #root > .phone-flow-host, [data-app-scr
 }
 /* The note already covers the top safe area. */
 html[data-regtest-note] .phone-flow-host .phone-onboarding { padding-top: 28px; }
+/* Fixed full-screen wallet surfaces (desktop Wallet, the phone Starter layer)
+   start below the note, so it stays readable over them. */
+html[data-regtest-note] .wallet-page { top: var(--regtest-note-h, 0px); }
+html[data-regtest-note][data-platform='ios'] .wallet-page { top: calc(var(--visible-top) + var(--regtest-note-h, 0px)); }
+html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc[data-phone-shell='true'] .wallet-page[data-wallet-overlay='true'] {
+  top: calc(var(--visible-top, 0px) + var(--regtest-note-h, 0px));
+}
 
 /* Incoming intents never replace the current screen. */
 .pairing-link-banner {
