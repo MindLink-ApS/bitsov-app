@@ -52,6 +52,34 @@ missing. The Release app then fails to link with `Undefined symbols … _log_std
 to start without the tool and rebuilds the two Swift packages each time, so an
 archive made before the tool was installed is never reused.
 
+## Archiving from Xcode
+
+Xcode's **Build Rust Code** step asks the running tauri command for its
+options. Start Xcode with `scripts/ios-testflight.sh -- --open` (or
+`npx tauri ios build --open`) and leave that Terminal window open until the
+archive is done. If it is closed, the archive fails with `failed to read
+…/.tauri/cli-options-server.json; the tauri ios dev or tauri ios build command
+must be running`.
+
+The project's build configurations are named `debug` and `release` (lower
+case). **Product → Archive** uses `release` through the scheme. A hand-written
+`xcodebuild -configuration Release` does not match it and quietly builds the
+debug configuration instead.
+
+## Check without signing
+
+Anyone can check that the release app builds for iPhone, with no Apple account:
+
+```sh
+scripts/ios-testflight.sh -- --no-sign --archive-only
+```
+
+This makes an unsigned `src-tauri/gen/apple/build/bitsov-app_iOS.xcarchive`
+(arm64, release profile, default features only). It cannot be uploaded.
+`bash scripts/ios-archive-guard.sh <that archive>/Products/Applications/BitSov.app`
+then refuses it only for being unsigned; any other refusal is a real problem.
+Discard the build number written into `Info.plist` afterwards (step 3 below).
+
 ## Each build
 
 1. Commit or stash local changes, then run:
