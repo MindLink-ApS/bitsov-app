@@ -1,6 +1,8 @@
 # In-app daily budget approval for a single-owner box (design)
 
-Status: **design, docs only.** Nothing here is built. The owner decided
+Status: **V2 built for the box's own app on the same Mac** (section 11);
+phones and other remote owner devices are not built. The text below is the
+design as reviewed. The owner decided
 **yes**: on a box with one owner and no second owner device, the daily budget
 (the node's spend grant) is approved inside the app, replacing "run
 `konsensus grant` on the node's computer". This document says how, and what
@@ -419,3 +421,25 @@ All four items are decided.
    the normal review gate, and a node-repository requirement (section 6). Until
    that setting ships, these flows do not work on such a box. Both real test
    boxes run this way today: they log `seed_password_not_typed`.
+
+## 11. V2 as built (the box's own app on the same Mac)
+
+Built in the node and the app. Where this document was silent, the safer
+option was chosen; each choice is listed here for review.
+
+| Topic | As built | Why |
+|---|---|---|
+| Where it is offered | Only on a node started with local owner authority (`--local-owner-device`), with device approvals on: the box's own app on the same computer. The routes are on the local API only, not on the remote listener. A phone that is the only owner device is not covered yet. | The narrowest case that removes the terminal for the first-time Mac owner. |
+| Routes | A separate family: `GET /pair/self-grant` (eligibility, room left, recent self grants), `POST /pair/self-grant-request`, `GET /pair/self-grant/{op_id}`, `POST /pair/self-grant/{op_id}/approve`. | Owner approval v1 routes, pending list and receipts stay byte-identical; nothing v1 can pick up a self request. |
+| Message | `bitsov-owner-present-grant-v1`, fields as in section 5.2, `recipient:-` always. | Own domain: a v1 signature never verifies as a self approval or the reverse. |
+| Recipient | None: a self grant is for any contact, bounded by its total, the per-payment limit and the ceiling. | Section 5.2's per-recipient sums are not needed when no recipient budget can be asked for. |
+| Limits | 2,500 sats over any 24 hours across self grants, 50 sats per payment, 3 days after an owner key change, one live self grant, at most 24 h. Fixed node defaults in V2. | An owner-changeable setting is follow-up work; it must be changeable only at the console or by a v1 approval, never by anything the app can write. |
+| Cooldown start | The key enrolled together with a brand-new identity (the setup's own enrolment) is the starting point, not a change. Any later addition or removal of an owner key, including a re-enrolment, a revocation and a restore (which clears the keys), starts the 3 days. A node upgraded from a store without this record starts a cooldown if it holds keys. | Without this, a new box could not pay for 3 days after setup. The cooldown guards an existing identity against a thief who re-enrols. **Needs explicit review: section 5.1 lists "a new enrolment" without saying whether the first one counts.** |
+| Eligibility | Checked at request and again when the signature arrives, under one lock. | Section 5.3. |
+| Grant | Written as the console writes it (console default breakers, no liquidity fees, not recipients-only), with its own signed receipt. The receipt is re-verified whenever the grant is used. | Breakers unchanged; a tampered record authorizes nothing. |
+| Ending | Revoking the key ends its self grant. A node started without local owner authority does not honour a self grant. | Section 5.5. |
+| Audit | The node's audit log records each approval and refusal (no signature); the app can read the last two days of self grants. | Section 5.3. |
+| App | The renderer only asks "may I offer this?" and "approve", and may name a smaller daily amount. The host reads the node's terms, checks the node's message field by field and byte for byte, builds the Touch ID text from the node's fields, re-reads the request before the prompt, signs the node's bytes and re-checks the pairing after the prompt. In the composer, the first Send on a contact raises the Touch ID dialog, and the message goes once the approval shows. | Section 5.2, shown bytes = signed bytes. |
+| No Touch ID | A Mac set up without Touch ID approvals, or with Touch ID unavailable, is never offered the button; it says in plain words that this Mac cannot approve here. Today's path is unchanged. | Section 4, R4. |
+| Touch ID text | English only, built by the host. | Host-built prompt text, as for every other device prompt today. |
+

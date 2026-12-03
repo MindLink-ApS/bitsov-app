@@ -1099,6 +1099,9 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
       device = { available: true, state: 'none', fingerprint: null, owner_action: null, expires_at_ms: null };
       return ok(device);
     },
+    // The sample has no box on this Mac: today's path, unchanged.
+    selfGrantOffer: () => ok({ offered: false, available: false, reason: null, budget_msat: 0, per_call_max_msat: 0, cooldown_until_ms: null }),
+    selfGrantApprove: () => refuse('self_grant_unavailable', tr('selfGrantOff')),
     relationApprove: () => {
       if (device.state !== 'registered') return refuse('device_not_registered', tr('caSetUpTouchIDApprovalsFirst'));
       if (book.paused) return refuse('budget_paused', tr('caPaymentsArePausedResumeThemFirst'));

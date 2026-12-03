@@ -115,6 +115,8 @@ mod device;
 mod add_device;
 #[path = "owner_approval.rs"]
 mod owner_approval;
+#[path = "self_grant.rs"]
+mod self_grant;
 #[path = "owner_contact.rs"]
 mod owner_contact;
 
@@ -7293,6 +7295,23 @@ fn open_fenced(state: &NodeState, fence: (u64, u64), want: Want, basis: act::Spe
     Ok(())
 }
 
+/// Open the window and today's budget over one node grant, under one fence:
+/// what the owner approved with Touch ID for the day.
+fn open_window_and_budget(state: &NodeState, fence: (u64, u64), grant: &NodeGrant) -> Result<(), ActionError> {
+    if budget_paused(state)? {
+        return Err(ActionError::new("budget_paused", "Payments are paused. Resume them first."));
+    }
+    let mut spend = state.spend.lock().unwrap();
+    let mut autopay = state.autopay.lock().unwrap();
+    if (spend.generation(), autopay.generation()) != fence {
+        return Err(fence_broken());
+    }
+    arm_want(&mut spend, &mut autopay, Want::Window, act::SpendBasis::NodeGrant, Some(grant));
+    arm_want(&mut spend, &mut autopay, Want::Budget(grant.budget_msat), act::SpendBasis::NodeGrant, Some(grant));
+    *state.node_grant.lock().unwrap() = Some(grant.clone());
+    Ok(())
+}
+
 /// The node grant is gone: close everything that was opened under it.
 fn drop_grant(state: &NodeState) {
     state.autopay.lock().unwrap().lock();
@@ -10674,6 +10693,33 @@ async fn owner_approval_approve(
     owner_approval::approve(state.inner(), &op_id, &approval_message).await
 }
 
+/// Whether this Mac can approve today's amount with Touch ID. Never prompts.
+#[tauri::command(rename_all = "snake_case")]
+async fn self_grant_offer(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+) -> Result<self_grant::Offer, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    self_grant::offer(state.inner()).await
+}
+
+/// Approve today's amount with Touch ID. The renderer may only name a smaller
+/// daily amount; every term comes from the node.
+#[tauri::command(rename_all = "snake_case")]
+async fn self_grant_approve(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    budget_msat: Option<u64>,
+) -> Result<act::SpendView, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    if budget_msat.is_some_and(|n| n == 0 || n > budget::MAX_DAILY_MSAT) {
+        return Err(ActionError::invalid("the requested amount must be positive and within the app total limit"));
+    }
+    self_grant::approve(state.inner(), budget_msat).await
+}
+
 #[tauri::command]
 async fn owner_device_keys(
     window: WebviewWindow<impl tauri::Runtime>,
@@ -12746,6 +12792,8 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             owner_approval_status,
             owner_approvals_pending,
             owner_approval_approve,
+            self_grant_offer,
+            self_grant_approve,
             owner_device_keys,
             add_device,
             join_device,
@@ -27754,6 +27802,241 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     /// fake node reports a message cap as wide as the budget. The cap itself
     /// (reported, and the 6-sat fallback for an older node) is covered by
     /// `g1_what_the_grant_would_refuse_is_refused_before_any_payment`.
+    /// Owner-present self grant (approve today's amount on this Mac). The node
+    /// is simulated with its exact message format; the signer is a software
+    /// P-256 key, so no test reaches the Keychain or a biometric prompt.
+    mod self_grant_flow {
+        use super::*;
+        use ring::signature::{EcdsaKeyPair, KeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING};
+
+        pub(super) struct SelfNode {
+            pub status: Arc<Mutex<serde_json::Value>>,
+            pub view: Arc<Mutex<Option<serde_json::Value>>>,
+            /// Changes the stored message between the request and the re-read.
+            pub tamper: Arc<std::sync::atomic::AtomicBool>,
+            pub approvals: Arc<AtomicUsize>,
+            pub capability: Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        pub(super) fn software_key() -> (Arc<EcdsaKeyPair>, String, String) {
+            let rng = ring::rand::SystemRandom::new();
+            let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+            let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+            let public = hex::encode(key.public_key().as_ref());
+            let key_id = hex::encode(&blake3::hash(key.public_key().as_ref()).as_bytes()[..16]);
+            (Arc::new(key), public, key_id)
+        }
+
+        fn node_message(v: &serde_json::Value) -> String {
+            format!("bitsov-owner-present-grant-v1\nkind:spend_grant\nmessage_version:1\nnode:{}\nclient:{}\ndevice:{}\nepoch:{}\nop:{}\nbudget_msat:{}\nper_call_max_msat:{}\nwindow_secs:{}\nrecipient:-\nexpires_at:{}\nnonce:{}",
+                v["node"].as_str().unwrap(), v["client_id"].as_str().unwrap(), v["key_id"].as_str().unwrap(), v["epoch"], v["op_id"].as_str().unwrap(),
+                v["budget_msat"], v["per_call_max_msat"], v["window_secs"], v["expires_at"], v["nonce"].as_str().unwrap())
+        }
+
+        pub(super) fn status(available_msat: u64, reason: Option<&str>) -> serde_json::Value {
+            serde_json::json!({"available": reason.is_none(), "reason": reason, "ceiling_msat": 2_500_000, "per_payment_max_msat": 50_000,
+                "used_msat": 2_500_000 - available_msat, "available_msat": available_msat, "cooldown_until": null, "owner_device_count": 1, "recent": []})
+        }
+
+        /// A node that offers self grants to pairing `c1` with this key.
+        pub(super) fn self_node(key_id: String, public: String, g1_grant: Arc<Mutex<serde_json::Value>>) -> (SelfNode, Routes) {
+            let n = SelfNode {
+                status: Arc::new(Mutex::new(status(2_500_000, None))),
+                view: Arc::new(Mutex::new(None)),
+                tamper: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                approvals: Arc::new(AtomicUsize::new(0)),
+                capability: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            };
+            let (st, view, tamper, approvals, capability) = (n.status.clone(), n.view.clone(), n.tamper.clone(), n.approvals.clone(), n.capability.clone());
+            let routes: Routes = Arc::new(move |m: &str, path: &str, b: &str| {
+                let v = match (m, path) {
+                    (_, "/status") => {
+                        let mut caps = vec!["paid_send_caps_v1", "room_terminal_outcomes_v1", "spend_budget_grant_v1"];
+                        if capability.load(Ordering::SeqCst) { caps.push("owner_present_spend_grant_v1"); }
+                        serde_json::json!({"lightning_backend": "mock", "api_capabilities": caps})
+                    }
+                    ("GET", "/pair/device-keys") => serde_json::json!({"node": "fp1", "client_id": "c1", "epoch": 1, "owner_control": false,
+                        "local_owner_device": true, "owner_device_count": 1, "device_approvals": "enabled",
+                        "device_keys": [{"key_id": key_id, "fingerprint": "AAAA", "name": "This Mac", "registered_at": 1}]}),
+                    ("GET", "/pair/grant") if !g1_grant.lock().unwrap().is_null() => serde_json::json!({"grant": g1_grant.lock().unwrap().clone()}),
+                    ("GET", "/pair/grant") => serde_json::json!({"grant": null}),
+                    ("GET", "/pair/self-grant") => st.lock().unwrap().clone(),
+                    ("POST", "/pair/self-grant-request") => {
+                        let asked: serde_json::Value = serde_json::from_str(b).unwrap();
+                        let mut v = serde_json::json!({"op_id": "12345678-1234-1234-1234-123456789abc", "node": "fp1", "client_id": "c1",
+                            "key_id": key_id, "epoch": 1, "budget_msat": asked["budget_msat"], "per_call_max_msat": asked["per_call_max_msat"],
+                            "window_secs": asked["window_secs"], "nonce": "ab".repeat(16), "expires_at": now_unix() + 300, "status": "pending"});
+                        v["approval_message"] = node_message(&v).into();
+                        *view.lock().unwrap() = Some(v.clone());
+                        v
+                    }
+                    ("GET", "/pair/self-grant/12345678-1234-1234-1234-123456789abc") => {
+                        let mut v = view.lock().unwrap().clone().unwrap();
+                        if tamper.load(Ordering::SeqCst) {
+                            v["budget_msat"] = 2_400_000.into();
+                            v["approval_message"] = node_message(&v).into();
+                        }
+                        v
+                    }
+                    ("POST", "/pair/self-grant/12345678-1234-1234-1234-123456789abc/approve") => {
+                        let body: serde_json::Value = serde_json::from_str(b).unwrap();
+                        let v = view.lock().unwrap().clone().unwrap();
+                        let ok = body["approver_key_id"] == serde_json::json!(key_id)
+                            && UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, hex::decode(&public).unwrap())
+                                .verify(v["approval_message"].as_str().unwrap().as_bytes(), &hex::decode(body["signature"].as_str().unwrap()).unwrap())
+                                .is_ok();
+                        if !ok {
+                            return (403, serde_json::json!({"error": "bad", "reason": "approval_signature"}).to_string());
+                        }
+                        approvals.fetch_add(1, Ordering::SeqCst);
+                        let now = now_unix();
+                        *g1_grant.lock().unwrap() = serde_json::json!({"op_id": v["op_id"], "client_id": "c1", "granted_at": now, "expires_at": now + 86_400,
+                            "budget_msat": v["budget_msat"], "used_msat": 0, "remaining_msat": v["budget_msat"], "per_call_max_msat": v["per_call_max_msat"],
+                            "message_per_payment_max_msat": 6_000, "call_per_payment_max_msat": v["per_call_max_msat"],
+                            "per_recipient_msat": {}, "used_by_recipient": {}});
+                        let mut done = v.clone();
+                        done["status"] = "consumed".into();
+                        done
+                    }
+                    _ => return (0, String::new()),
+                };
+                (200, v.to_string())
+            });
+            (n, routes)
+        }
+
+        pub(super) fn this_mac(s: &NodeState, public: &str, key_id: &str) {
+            s.owner.active.store(true, Ordering::SeqCst);
+            *s.owner.test_touch_id.lock().unwrap() = Some(true);
+            let store = device_store(s).unwrap();
+            device::save_record(&store, &device::Record {
+                public_key: public.into(),
+                key_id: Some(key_id.into()),
+                registered: true,
+                ..Default::default()
+            }).unwrap();
+        }
+
+        pub(super) fn signer(key: Arc<EcdsaKeyPair>, prompts: Arc<Mutex<Vec<(String, String)>>>) -> impl FnOnce(String, String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, ActionError>> + Send>> {
+            move |message: String, reason: String| {
+                prompts.lock().unwrap().push((message.clone(), reason));
+                let signature = key.sign(&ring::rand::SystemRandom::new(), message.as_bytes()).unwrap();
+                Box::pin(async move { Ok(hex::encode(signature.as_ref())) })
+            }
+        }
+
+        #[tokio::test]
+        async fn one_touch_id_approval_opens_today_and_the_first_paid_message_goes() {
+            let (key, public, key_id) = software_key();
+            let slot = Arc::new(Mutex::new(serde_json::Value::Null));
+            let (sn, routes) = self_node(key_id.clone(), public.clone(), slot);
+            let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(routes));
+            let s = &node.state;
+            this_mac(s, &public, &key_id);
+            let offer = self_grant::offer(s).await.unwrap();
+            assert_eq!(offer, self_grant::Offer { offered: true, available: true, reason: None, budget_msat: 2_500_000, per_call_max_msat: 50_000, cooldown_until_ms: None });
+            // The offer itself never signs and never asks.
+            assert!(node.posts().iter().all(|(p, _)| !p.starts_with("/pair/self-grant")));
+            let prompts = Arc::new(Mutex::new(Vec::new()));
+            let view = self_grant::approve_with(s, &key_id, None, signer(key.clone(), prompts.clone())).await.unwrap();
+            assert_eq!((view.state, view.basis), (act::SpendState::Open, Some(act::SpendBasis::NodeGrant)));
+            assert_eq!(sn.approvals.load(Ordering::SeqCst), 1);
+            let prompts = prompts.lock().unwrap().clone();
+            assert_eq!(prompts.len(), 1, "exactly one Touch ID prompt");
+            assert_eq!(prompts[0].1, "approve paying up to 2\u{202f}500 sats today, at most 50 sats per payment");
+            assert!(prompts[0].0.starts_with("bitsov-owner-present-grant-v1\n"));
+            // The renderer supplied nothing; the asked terms are the node's room.
+            let asked = node.posts().into_iter().find(|(p, _)| p == "/pair/self-grant-request").unwrap().1;
+            assert_eq!(asked, serde_json::json!({"budget_msat": 2_500_000, "per_call_max_msat": 50_000, "window_secs": 86_400}));
+            // The first paid message goes under the approved amount, at the 6-sat cap,
+            // with the composer's one-time OK for a contact not yet in the book.
+            do_message_send_with(s, A, false, "gm", 6_000, None, Some(200_000)).await.unwrap();
+            // No console command or code was ever asked for.
+            assert!(node.posts().iter().all(|(p, _)| p != "/pair/elevation-request"));
+        }
+
+        #[tokio::test]
+        async fn a_changed_request_is_refused_before_any_prompt() {
+            let (key, public, key_id) = software_key();
+            let slot = Arc::new(Mutex::new(serde_json::Value::Null));
+            let (sn, routes) = self_node(key_id.clone(), public.clone(), slot);
+            let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(routes));
+            *g1.grant.lock().unwrap() = serde_json::Value::Null;
+            let s = &node.state;
+            this_mac(s, &public, &key_id);
+            sn.tamper.store(true, Ordering::SeqCst);
+            let prompts = Arc::new(Mutex::new(Vec::new()));
+            let err = self_grant::approve_with(s, &key_id, None, signer(key, prompts.clone())).await.unwrap_err();
+            assert_eq!(err.code, "approval_changed");
+            assert!(prompts.lock().unwrap().is_empty(), "no prompt for a changed request");
+            assert_eq!(sn.approvals.load(Ordering::SeqCst), 0);
+        }
+
+        #[tokio::test]
+        async fn node_limits_are_plain_reasons_and_never_prompt() {
+            for (reason, plain, code) in [
+                ("approval_over_ceiling", "over_ceiling", "self_grant_over_ceiling"),
+                ("approval_key_cooldown", "cooldown", "self_grant_cooldown"),
+                ("approval_not_single_owner", "second_device", "self_grant_second_device"),
+                ("approval_self_grant_live", "running", "self_grant_running"),
+            ] {
+                let (key, public, key_id) = software_key();
+                let slot = Arc::new(Mutex::new(serde_json::Value::Null));
+                let (sn, routes) = self_node(key_id.clone(), public.clone(), slot);
+                let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(routes));
+                let s = &node.state;
+                this_mac(s, &public, &key_id);
+                *sn.status.lock().unwrap() = status(0, Some(reason));
+                let offer = self_grant::offer(s).await.unwrap();
+                assert!(offer.offered && !offer.available, "{reason}");
+                assert_eq!(offer.reason.as_deref(), Some(plain));
+                let prompts = Arc::new(Mutex::new(Vec::new()));
+                let err = self_grant::approve_with(s, &key_id, None, signer(key, prompts.clone())).await.unwrap_err();
+                assert_eq!(err.code, code);
+                assert!(prompts.lock().unwrap().is_empty());
+                assert!(node.posts().iter().all(|(p, _)| p != "/pair/self-grant-request"));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_mac_without_touch_id_keeps_the_console_path_with_a_plain_reason() {
+            let (_key, public, key_id) = software_key();
+            let slot = Arc::new(Mutex::new(serde_json::Value::Null));
+            let (_sn, routes) = self_node(key_id.clone(), public.clone(), slot);
+            let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(routes));
+            let s = &node.state;
+            this_mac(s, &public, &key_id);
+            *s.owner.test_touch_id.lock().unwrap() = Some(false);
+            let offer = self_grant::offer(s).await.unwrap();
+            assert_eq!(offer, self_grant::Offer { reason: Some("no_touch_id".into()), ..Default::default() });
+            assert_eq!(self_grant::approve(s, None).await.unwrap_err().code, "self_grant_no_touch_id");
+            // A Mac set up without Touch ID approvals says the same.
+            *s.owner.test_touch_id.lock().unwrap() = Some(true);
+            s.owner.no_touch_id.store(true, Ordering::SeqCst);
+            assert_eq!(self_grant::offer(s).await.unwrap().reason.as_deref(), Some("no_touch_id"));
+            assert!(node.targets().iter().all(|t| !t.contains("/pair/self-grant")));
+        }
+
+        #[tokio::test]
+        async fn remote_external_and_older_nodes_are_not_offered_anything() {
+            let (_key, public, key_id) = software_key();
+            let slot = Arc::new(Mutex::new(serde_json::Value::Null));
+            let (sn, routes) = self_node(key_id.clone(), public.clone(), slot);
+            let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(routes));
+            let s = &node.state;
+            this_mac(s, &public, &key_id);
+            sn.capability.store(false, Ordering::SeqCst);
+            assert_eq!(self_grant::offer(s).await.unwrap(), self_grant::Offer::default());
+            sn.capability.store(true, Ordering::SeqCst);
+            s.remote_mode.store(true, Ordering::SeqCst);
+            assert_eq!(self_grant::offer(s).await.unwrap(), self_grant::Offer::default());
+            assert_eq!(self_grant::approve(s, None).await.unwrap_err().code, "self_grant_unavailable");
+            s.remote_mode.store(false, Ordering::SeqCst);
+            s.owner.active.store(false, Ordering::SeqCst);
+            assert_eq!(self_grant::offer(s).await.unwrap(), self_grant::Offer::default());
+        }
+    }
+
     fn g1_grant(expires_in_secs: i64, budget_msat: u64, remaining_msat: u64) -> serde_json::Value {
         let now = now_unix();
         serde_json::json!({"op_id": "ab12", "client_id": "c1", "granted_at": now, "expires_at": now + expires_in_secs,
@@ -31830,6 +32113,8 @@ mod assistant_acl_tests {
                 "owner_approval_status",
                 "owner_approvals_pending",
                 "owner_approval_approve",
+                "self_grant_offer",
+                "self_grant_approve",
                 "owner_device_keys",
                 "add_device",
                 "join_device",

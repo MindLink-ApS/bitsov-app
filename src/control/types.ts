@@ -448,6 +448,8 @@ export type ActionError = {
     | 'grant_paused' | 'grant_failures_pending' | 'grant_rate_limited' | 'grant_velocity'
     // This Mac's Touch ID approvals (device key).
     | 'device_not_registered' | 'device_biometry' | 'device_cancelled' | 'device_unavailable' | 'device_invalid' | 'device_key' | 'device_unsupported' | 'device_remote_unsupported'
+    // Today's amount approved on this Mac (owner-present self grant), refused before any prompt or payment.
+    | 'self_grant_unavailable' | 'self_grant_no_touch_id' | 'self_grant_over_ceiling' | 'self_grant_cooldown' | 'self_grant_second_device' | 'self_grant_running'
     | 'room_unreachable'
     // Paid, not delivered (node 502 `payment_settled_send_incomplete`), and its retry.
     | 'payment_settled_undelivered' | 'retry_unavailable' | 'retry_needs_admission' | 'undelivered_pending'
@@ -593,6 +595,22 @@ export type DeviceView = {
 export type SpendLapse = 'expired' | 'lost';
 
 /** `spend_status` / `spend_request` / `spend_lock`. */
+/**
+ * Approving today's amount on this Mac with Touch ID (owner-present self
+ * grant). Public numbers only; the host and the node hold every term.
+ */
+export type SelfGrantOffer = {
+  /** This Mac approves on this box. False: today's path is unchanged. */
+  offered: boolean;
+  /** One Touch ID approval would be accepted now. */
+  available: boolean;
+  /** Why not: no_touch_id, over_ceiling, cooldown, second_device, running, off. */
+  reason: 'no_touch_id' | 'over_ceiling' | 'cooldown' | 'second_device' | 'running' | 'off' | null;
+  budget_msat: number;
+  per_call_max_msat: number;
+  cooldown_until_ms: number | null;
+};
+
 export type SpendView = {
   /** Verified node request this action acts on; null without a node request. */
   request_id?: string | null;

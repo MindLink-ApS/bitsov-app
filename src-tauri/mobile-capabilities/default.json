@@ -88,6 +88,8 @@
     "allow-device-key-register",
     "allow-device-key-cancel",
     "allow-relation-approve",
+    "allow-self-grant-offer",
+    "allow-self-grant-approve",
     "allow-spend-reconcile",
     "allow-op-list",
     "allow-op-end-call",

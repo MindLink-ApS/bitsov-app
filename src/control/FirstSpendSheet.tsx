@@ -28,6 +28,8 @@ export function FirstSpendSheet(props: {
   dailyExpired?: boolean;
   onRetry?: () => void;
   onSetupApprovals?: () => void;
+  /** This Mac approves today's amount with Touch ID: at most this much today, and per payment. */
+  touch?: { budgetMsat: number; perCallMsat: number };
   costLine: string;
   blockedReason: string | null;
   onPreset: (id: PresetId) => void;
@@ -39,9 +41,9 @@ export function FirstSpendSheet(props: {
   const [amount, setAmount] = createSignal('');
   const preset = () => props.presets.find(p => p.id === picked()) ?? props.presets.find(p => p.id === 'careful') ?? props.presets[0];
   const chosen = () => custom() ? parseAmount(amount(), 'sats') : preset()?.ceiling_msat ?? null;
-  const withinGrant = (n: number) => Math.min(n, props.grant?.budget_msat ?? Infinity);
+  const withinGrant = (n: number) => Math.min(n, props.grant?.budget_msat ?? Infinity, props.touch?.budgetMsat ?? Infinity);
   const ceiling = () => chosen() === null ? null : withinGrant(chosen()!);
-  const maximum = () => Math.min(props.maxDailyMsat, props.grant?.budget_msat ?? Infinity);
+  const maximum = () => Math.min(props.maxDailyMsat, props.grant?.budget_msat ?? Infinity, props.touch?.budgetMsat ?? Infinity);
   const distinctPresets = createMemo(() => {
     const seen = new Set<number>();
     return props.presets.filter(p => {
@@ -121,10 +123,12 @@ export function FirstSpendSheet(props: {
           onPointerCancel={() => { dragY = null; }} />
         <h2 id={titleId}>{daily() === null ? t('firstSpendTitleUnavailable') : t('firstSpendTitle', daily()!)}</h2>
         <Show when={props.startsNow} fallback={
-          <Show when={props.mayStartNow} fallback={<>
+          <Show when={props.mayStartNow} fallback={<Show when={props.touch} fallback={<>
             <p>{t('firstSpendOwnerBox')}</p>
             <p class="hint">{t('firstSpendApprovalOnly')}</p>
-          </>}>
+          </>}>{touch => (
+            <p data-first-spend-touch>{t('selfGrantSheetLine', budgetAmount(ceiling() ?? touch().budgetMsat), budgetAmount(Math.min(touch().perCallMsat, ceiling() ?? Infinity)))}</p>
+          )}</Show>}>
             <p class="first-spend-may-start-now">{daily() === null ? t('firstSpendMayStartNowUnavailable') : t('firstSpendMayStartNow', daily()!)}</p>
           </Show>
         }>

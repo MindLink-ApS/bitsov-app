@@ -13,6 +13,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { NodeStatus, PairingView } from '../onboarding/pairing';
 import type {
+  SelfGrantOffer,
   OwnerContactApproval,
   OpList,
   OpView,
@@ -216,6 +217,10 @@ export interface Source {
   /** One contact's envelope, signed with Touch ID; null takes the host default. */
   /** The host names the contact in the Touch ID dialog from the node's own peer list. */
   relationApprove(peer: string, budgetMsat: number | null, perActMaxMsat: number | null): Promise<SpendView>;
+  /** Whether this Mac can approve today's amount with Touch ID. Never prompts. */
+  selfGrantOffer(): Promise<SelfGrantOffer>;
+  /** Approve today's amount with Touch ID; a smaller daily amount at most. The host builds every term from the node. */
+  selfGrantApprove(budgetMsat?: number): Promise<SpendView>;
   spendReconcile(): Promise<string>;
   /** H1 read-only history of this app's paid operations, optionally for one peer. */
   opList(peer?: string): Promise<OpList>;
@@ -402,6 +407,8 @@ export const hostSource: Source = {
   deviceKeyCancel: () => invoke<DeviceView>('device_key_cancel'),
   relationApprove: (peer, budgetMsat, perActMaxMsat) =>
     invoke<SpendView>('relation_approve', { peer, budget_msat: budgetMsat, per_act_max_msat: perActMaxMsat }),
+  selfGrantOffer: () => invoke<SelfGrantOffer>('self_grant_offer'),
+  selfGrantApprove: (budgetMsat) => invoke<SpendView>('self_grant_approve', budgetMsat === undefined ? {} : { budget_msat: budgetMsat }),
   spendReconcile: () => invoke<string>('spend_reconcile'),
   opList: (peer) => invoke<OpList>('op_list', { peer: peer ?? null }),
   opEndCall: (callId, maxMsat) => invoke<OpView>('op_end_call', { call_id: callId, ...(maxMsat === undefined ? {} : { max_msat: maxMsat }) }),
