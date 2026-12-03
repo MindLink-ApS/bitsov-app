@@ -139,7 +139,15 @@ export function onboardingSteps(status: NodeStatus, pairing: PairingView, trustA
   ];
 }
 
-export const scopeList = (scopes: string[]) => scopes.join(' + ');
+const SCOPE_WORD = { read: 'obScopeRead', receive: 'obScopeReceive', spend: 'obScopeSpend', identity: 'obScopeIdentity' } as const;
+
+/** What a pairing lets this app do, in plain words ("read, receive and pay").
+ * A scope without a plain word stays as the node names it. */
+export function scopeWords(scopes: string[]): string {
+  const words = scopes.map(s => s in SCOPE_WORD ? t(SCOPE_WORD[s as keyof typeof SCOPE_WORD]) : s);
+  if (words.length < 2) return words.join('');
+  return `${words.slice(0, -1).join(', ')} ${t('obScopeAnd')} ${words[words.length - 1]}`;
+}
 
 /** Older hosts can include terminal instructions, even in diagnostic details. */
 export function onboardingDiagnostic(message: string, help: string): string {
