@@ -1,14 +1,14 @@
 # macOS package (ad-hoc signed by default)
 
-**Signed pin:** rc19.2 is published, and all five binary pins come from its
+**Signed pin:** rc25 is published, and all five binary pins come from its
 verified signed `SHA256SUMS`. Fetch and pre-bundle verification enforce those pins.
 Runtime, packaging and hardware acceptance remain separate gates.
-See [rc19.2 release gates](NODE_RC19_2_UPGRADE.md).
+See the [pinned release verifier](../scripts/fetch-node-sidecar.sh).
 
-Internal build of `BitSov.app` for Apple Silicon. By default it has a valid
+Internal native build of `BitSov.app` for Apple Silicon or Intel. By default it has a valid
 ad-hoc signature, no Developer ID identity, and no notarization. It is not published. It is for internal testers who accept a
 Gatekeeper warning. It is not a public download. The protocol pin stays
-`v0.3.0-rc19.2`. Windows packaging is out of scope.
+`v0.3.0-rc25`. Windows packaging is out of scope.
 
 See [the assistant-page packaging policy](#deviation-release-excludes-the-assistant-page)
 for the release bundle's frontend boundary.
@@ -32,7 +32,7 @@ See [HOME_NODE_UNLOCK.md](HOME_NODE_UNLOCK.md) for wrapping and migration detail
 
 ## Build locally
 
-Needs macOS arm64, Node 22, Rust, Apple command-line tools, `gh`, and `gpg`.
+Needs macOS arm64 or x86_64, Node 22, Rust, Apple command-line tools, `gh`, and `gpg`.
 Use a checkout that is not the tree your running app was built from.
 
 ```bash
@@ -40,11 +40,133 @@ bash scripts/package-mac.sh            # .app only
 bash scripts/package-mac.sh --dmg      # .app and .dmg
 ```
 
+### Explicit native architecture
+
+Use a matching native host. Cross builds, Rosetta builds and universal packages are refused:
+
+```bash
+bash scripts/package-mac.sh --arch x86_64 --dmg  # Intel host
+bash scripts/package-mac.sh --arch arm64 --dmg   # Apple Silicon host
+```
+
+An explicit `--arch` passes `--target x86_64-apple-darwin` or
+`--target aarch64-apple-darwin` to Tauri. These builds honor
+`CARGO_TARGET_DIR` (default `src-tauri/target`), including paths with spaces.
+Outputs are isolated under `<target-dir>/<triple>/release/bundle/`:
+
+| Architecture | Source sidecar | App | DMG |
+|---|---|---|---|
+| Intel | `src-tauri/bin/konsensus-x86_64-apple-darwin` | `macos/BitSov.app` | `dmg/BitSov_<version>_x86_64.dmg` |
+| Apple Silicon | `src-tauri/bin/konsensus-aarch64-apple-darwin` | `macos/BitSov.app` | `dmg/BitSov_<version>_aarch64.dmg` |
+
+The native fetcher already maps these names to `bitsov-darwin-x86_64` and
+`bitsov-darwin-aarch64` in the signed rc25 `SHA256SUMS`. There is no renamed
+or combined universal sidecar. Existing-sidecar mode still authenticates
+every installed sidecar. Before signing, the checker requires the app and
+node to be thin Mach-O executables of the selected architecture and compares
+the bundled node to its authenticated source bytes.
+
+On Intel, omitting `--arch` also selects the Intel target path. The original
+implicit ARM command retains its original arguments, fixed target root and
+`src-tauri/target/release/bundle/` output for existing callers. Use explicit
+`--arch arm64` to select a custom Cargo target root on Apple Silicon.
+Explicit target build logs are `<target-dir>/package-mac-<triple>.log`.
+
+For a separate pre-signing check, use
+`bash scripts/check-mac-bundle.sh --arch x86_64` (or `arm64`). It selects the
+same target-specific app and source-sidecar defaults and honors
+`CARGO_TARGET_DIR`; `--app`, `--sidecar` and `--dist` can override paths.
+The checker requires `--arch`, including when all paths are supplied. For the
+implicit ARM package, also pass
+`--app src-tauri/target/release/bundle/macos/BitSov.app`.
+
+### Local Intel remote-only archive build
+
+The local preview uses the existing `tech.mindlink.bitsov.remotetest` identifier
+and `BitSov Remote Test` product. That immutable identifier selects the existing
+signet-only, remote-only policy. `--beta` is a different profile and still
+bundles a node. The local wrapper passes `--remote-only` to the existing package
+script; it neither downloads nor bundles a node and needs no GitHub credentials.
+
+On the source-producing checkout, choose the exact reviewed commit and create a
+source archive, recording its full SHA separately:
+
+```bash
+source_sha=$(git rev-parse HEAD)
+git archive --format=tar "$source_sha" | gzip > "bitsov-source-$source_sha.tar.gz"
+printf '%s\n' "$source_sha"
+```
+
+Transfer that archive and SHA through the approved private channel. On the
+native Intel build host, extract it into an otherwise empty directory and run:
+
+```bash
+export CARGO_BUILD_JOBS=2
+export CARGO_TARGET_DIR="$PWD/local-target"
+bash scripts/build-local-mac-intel.sh <full-source-sha>
+```
+
+Replace `<full-source-sha>` with the producer's full 40-character lowercase SHA.
+The extracted source needs no `.git` directory. The argument records producer
+provenance; it cannot authenticate an archive by itself. The operator must
+supply the exact reviewed archive. Requires native Intel macOS, Node 22,
+Rust/Cargo with the `x86_64-apple-darwin` target, Python 3, and Apple Command Line
+Tools (`xcrun clang`, `codesign`, `ditto`, `otool`, `hdiutil`, and `plutil`). Full
+Xcode, `gh`, `gpg`, Rustup and Git are not required on this build path. Package
+installation still needs registry access for locked npm/Cargo dependencies.
+
+The wrapper refuses other hosts, Rosetta, failed translation probes, missing or
+malformed SHAs, the wrong profile configuration, wrong bundle identity, and a
+node anywhere in the remote-only bundle. It always selects ad-hoc signing and
+no notarization, regardless of inherited `BITSOV_MAC_*` signing settings. The
+existing resource-seal and strict signature verification run before packaging.
+It never launches the app or node and never uploads artifacts.
+
+Outputs sit together in
+`<target-dir>/x86_64-apple-darwin/release/bundle/dmg/`:
+
+- `BitSov_<version>_x86_64.dmg`
+- `BitSov-remote-test-macos-x86_64.app.zip`
+- `build-info.txt`: supplied full source SHA, actual bundle identifier/product,
+  checked app architecture, plist deployment minimum, each Mach-O deployment
+  minimum (including legacy load commands), Node/npm/Rust/Cargo/Clang/macOS
+  versions, selected profile, and SHA256 hashes of its source selector/config.
+- `SHA256SUMS`: DMG, app ZIP and build-info hashes, verified before success.
+
+Verify the same manifest again after copying the artifacts:
+
+```bash
+shasum -a 256 -c SHA256SUMS
+```
+
+Stop on any mismatch. Missing deployment-minimum metadata or failed toolchain
+version collection also stops the wrapper. The receipt reports build evidence;
+it does not establish runtime compatibility or protected-storage support.
+Keep artifacts private for no more than seven days. Local build operation is
+limited to one run at a time, eight runs per day across platforms and 90 minutes
+per run; the operator stops and records an overlong run.
+
+### Manual Intel CI artifact (separate product path)
+
+The existing `.github/workflows/mac-package-intel.yml` remains manual-only and
+builds the ordinary product profile. It is not the remote-only local preview.
+Do not dispatch it for local preview work: no hosted runner is authorized for
+this path. No workflow triggers or permissions are changed.
+
+`python3 scripts/test-package-mac-arch.py` exercises native target selection,
+custom output roots, source-asset selection and architecture refusals offline.
+The existing packaging and bundle-checker tests remain unchanged.
+
+For a test build with sealed call audio, add `--call-seal` (with or without
+`--dmg`). It adds `--features call-seal` and sets
+`VITE_CALL_SEAL=sealed` for the build, matching the enabled CI configuration.
+Without this option, the build arguments and environment stay unchanged.
+
 What the script does:
 
 1. **Sidecar.** Deletes every `src-tauri/bin/konsensus-*`. Then it runs
    `scripts/fetch-node-sidecar.sh` with a throwaway `GNUPGHOME`. That script
-   fetches the pinned rc19.2 release and checks its signature and hash fail-closed.
+   fetches the pinned rc25 release and checks its signature and hash fail-closed.
    For local dev, `--use-existing-sidecar` (or
    `BITSOV_USE_EXISTING_SIDECAR=1`) keeps an existing
    `src-tauri/bin/konsensus-aarch64-apple-darwin` and skips the fetch. The
@@ -53,6 +175,12 @@ What the script does:
    SHA256SUMS from the pinned release. Neither the flag nor the environment
    variable bypasses verification. Unknown targets or mismatched hashes stop
    packaging with expected/actual sha256 diagnostics.
+1b. **MCP shim.** Except for the remote-only profile, deletes every
+   `src-tauri/bin/bitsov-mcp-*` and builds `bitsov-mcp` from this checkout
+   (`cargo build --locked --release -p bitsov-mcp --target <triple>`) into
+   `src-tauri/bin/bitsov-mcp-<triple>`. Tauri bundles it as the second
+   `externalBin`, at `Contents/MacOS/bitsov-mcp`: the path an AI app's
+   settings point to.
 2. **Build.** Runs `npm ci --ignore-scripts --no-audit --no-fund`. It deletes
    `src-tauri/target/release/bundle` so a stale bundle cannot be checked or
    uploaded. Then it runs
@@ -65,11 +193,11 @@ What the script does:
    Build output is retained in `src-tauri/target/package-mac.log`.
 3. **Pre-signing static checks.** Runs `scripts/check-mac-bundle.sh` (below),
    including a byte-for-byte comparison of the bundled node with the
-   authenticated source. This comparison must run **before** re-signing,
+   authenticated source, and of the bundled MCP shim with the one just built. This comparison must run **before** re-signing,
    which changes the bundled Mach-O bytes. The source in `src-tauri/bin/`
    stays untouched and remains verifiable against the release manifest.
 4. **Final signing.** Signs nested Mach-O files (including
-   `Contents/MacOS/konsensus` and framework binaries), then their containing
+   `Contents/MacOS/konsensus`, `Contents/MacOS/bitsov-mcp` and framework binaries), then their containing
    code bundles/frameworks, deepest first. Symlinks are not followed. Finally
    signs the outer app with `codesign --force --sign -`. The main executable
    is signed as part of the outer app. There are no bundle edits after this
@@ -132,7 +260,7 @@ requires running the package script on macOS.
 Built on macOS 26.6.2 arm64 with Node 22.19.0 using
 `bash scripts/package-mac.sh --dmg --use-existing-sidecar` after the fetch
 script authenticated rc14’s signed checksum manifest. This is historical rc14
-evidence, not rc19.2 acceptance. The unchanged source
+evidence, not rc25 acceptance. The unchanged source
 node SHA256 was
 `1b8fdecb87a308aff657a476eb92c5b100496c64076e90a45e3bee0fb2301305`.
 
@@ -185,14 +313,17 @@ variables do not opt this script into signing/notarization: Tauri runs with
 
 ## Bundle checks
 
-`scripts/check-mac-bundle.sh [--app PATH] [--sidecar PATH] [--dist PATH]`
+`scripts/check-mac-bundle.sh --arch arm64|x86_64 [--app PATH] [--sidecar PATH] [--dist PATH]`
 runs on the **pre-signing** app and reads files only. Re-signing the sidecar
 changes its bytes, so use `codesign --verify --deep --strict` on the final app
-instead of rerunning the source-byte comparison. Any failure means exit 1 and `MAC BUNDLE CHECK: FAIL`.
+instead of rerunning the source-byte comparison. A failed bundle check means
+exit 1 and `MAC BUNDLE CHECK: FAIL`. Missing, empty or unsupported `--arch`
+means exit 2 before bundle inspection.
 
 | Check | Why |
 |---|---|
 | `Contents/MacOS/bitsov-app` and `Contents/MacOS/konsensus` are executable | The app and the bundled node exist |
+| Both executables are thin Mach-O files of the selected architecture | Wrong-architecture and universal binaries are refused |
 | `cmp` of the bundled `konsensus` against the verified sidecar | The output must contain the exact bytes accepted by the pre-bundle release check |
 | `Contents/Resources/icon.icns` is non-empty | Icon packaging (spike blocker) |
 | `Info.plist` lints (`plutil -lint`, or `plistlib` off macOS) | Well-formed bundle |
@@ -215,11 +346,15 @@ Binary markers:
 literal into every build.
 
 `scripts/test-check-mac-bundle.sh` tests the checker on fake bundle trees.
-It uses no network and builds nothing. It has 19 cases: the good tree passes,
+It uses no network and builds nothing. It has 20 cases: the good tree passes,
 and each of these fails: missing or mismatched sidecar, missing verified
 sidecar, missing or non-executable app, missing icon, malformed plist,
 10.13 minimum, a `*.sb` file, the assistant page or chunk in dist, missing
-dist, a loose `assistant.html`, and each of the four binary markers.
+dist, a loose `assistant.html`, and each of the four binary markers. Omitting
+`--arch` is refused even with an otherwise valid bundle and explicit paths.
+`scripts/test-package-mac-arch.py` also covers the implicit ARM build's
+arguments, fixed target root, bundle and image paths, and native checks with
+both fetched and existing sidecars, including a conflicting caller target root.
 Authority Check runs it on Linux, together with `shellcheck` on the three
 scripts. Mac Package runs it on macOS.
 
@@ -261,12 +396,12 @@ gates together and removes the matching checks.
 was 10.13, while the rc7 arm64 sidecar's Mach-O minimum is 11.0 (spike,
 2026-09-14). JSON has no comments, so this note is the record.
 `package-mac.sh` prints the sidecar `minos`. 11.0 is the build floor, not a
-tested support claim. Recheck the rc19.2 sidecar minos in CI using its published signed assets; the historical rc7 inspection is not rc19.2 binary evidence. No macOS version has runtime evidence yet.
+tested support claim. Recheck the rc25 sidecar minos in CI using its published signed assets; the historical rc7 inspection is not rc25 binary evidence. No macOS version has runtime evidence yet.
 
 ## CI artifact
 
 `.github/workflows/mac-package.yml` ("Mac Package") does not run on every
-push to `main`. macos-14 is billed at 10× Linux, so the ad-hoc signed Tauri
+push to `main`. The ad-hoc signed app
 bundle runs nightly (05:00 UTC, default branch), on `v*` tags, on
 `workflow_dispatch`, and on a pull request when `full-ci` is added. The
 label sticks: later pushes to that PR build again. Adding or removing any
@@ -280,7 +415,7 @@ unsupported previews. These packaging jobs are not required checks.
   `contents: read` only. It uses `github.token` read-only for `gh release download`.
 - Fetches the pinned sidecar and explicitly re-verifies all sidecars before
   `scripts/package-mac.sh --dmg --use-existing-sidecar`. The offline checker
-  unit tests run on Linux in Authority Check, not on this 10× runner. The
+  unit tests run on Linux. The
   package script and Tauri hook re-check the sidecars too.
   The package script compares the bundled node to the source before signing.
   Before zipping, CI requires the resource seal and repeats strict signature
@@ -324,6 +459,32 @@ and the remaining release requirements.
 The app starts a local node on port 3141 and uses the normal application data
 directory. Do not run it next to another BitSov app instance.
 
+## Intel Mac tester install (not ready yet)
+
+> **Installation remains on hold.** The local remote-only build path above
+> produces private operator artifacts, not a tester handoff. No successful
+> native build or physical Intel acceptance is established by these instructions.
+
+Use the [local Intel archive path](#local-intel-remote-only-archive-build) for
+packaging. Do not substitute an ARM artifact, the ordinary product app, or the
+separate `--beta` profile. A handoff needs the exact reviewed source SHA,
+verified `SHA256SUMS`, matching remote test identifier/product, and both plist
+and Mach-O minimum-OS evidence for the intended machine.
+
+The initial build host has Intel i7 hardware, macOS 13.7.8, Apple T1 and Command
+Line Tools only. The intended host toolchain is Homebrew Rust 1.99.1 and Node
+22.17.1. These are build inputs, not evidence of a completed build or a supported
+minimum OS. T1 does not provide the T2/Secure Enclave pairing path. Building a
+package does not authorize pairing, installation or a fallback store on that
+host; protected-storage support remains a separate prerequisite.
+
+After an approved handoff on supported hardware, follow the
+[signet pairing instructions](../README.md#pair-with-your-own-signet-node) with
+the designated signet node and its owner-approved spending limit. First launch,
+pair/quit/reopen, messaging and separately authorized signet payments still
+need physical acceptance. An ad-hoc signature is not notarization or independent
+proof of provenance. Stop on an unexplained integrity or storage failure.
+
 ## HUMAN
 
 These remain release-operator responsibilities; the default CI does not enable
@@ -337,7 +498,7 @@ the optional Developer ID/notarization hooks.
 | Gatekeeper on a clean machine | `spctl -a -vv` and a first launch on a machine that has never seen the app, with no existing node or wallet |
 | Publishing | No release, tag, website download, or release metadata until a signed and notarized build exists. `/bitsov/app` stays a waitlist. |
 | PR #13 | `factory/mac-package-spike` stays open. A human decides whether to close it. |
-| Pin | `v0.3.0-rc19.2` (`04fe65e03aad949ade90c10c8e8ccf36daf2b0f6`); fetch and verify signed checksums before packaging. |
+| Pin | `v0.3.0-rc25`; fetch and verify signed checksums before packaging. |
 
 Set `BITSOV_MAC_PROVISION_PROFILE` to the Developer ID provisioning profile
 authorized for the app and its private Keychain group. Packaging validates its

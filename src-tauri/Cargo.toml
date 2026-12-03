@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 ring = "0.17"
 tauri = { version = "2", features = [] }
-tauri-plugin-barcode-scanner = { version = "=2.5.0", optional = true }
+tauri-plugin-barcode-scanner = { version = "=2.5.3", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -31,19 +31,27 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # Pairing client (#77 ceremony, src/pairing): the app-held Ed25519 client key, the
 # node's BLAKE3 short-code derivation for the tripwire, and a CSPRNG for the seed.
-ed25519-dalek = "2"
+ed25519-dalek = "3"
+# The MCP endpoint's wire format, shared with the bitsov-mcp shim.
+bitsov-mcp-wire = { path = "crates/mcp-wire" }
 blake3 = "1"
 bip39 = { version = "2.2.2", default-features = false, features = ["std"] }
-getrandom = "0.2"
+getrandom = "0.4"
 hex = "0.4"
 tempfile = "3"
 base64 = "0.22"
 zeroize = { version = "1", features = ["serde"] }
-snow = "0.9"
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+snow = "0.10"
+# snow 0.10 resolves its own chacha20poly1305 0.11, and that copy ships with
+# `zeroize` off, so its keys stay in memory after drop. Depending on the same
+# version turns the feature on for that copy. Call sealing keeps the 0.10 crate.
+chacha20poly1305-011 = { package = "chacha20poly1305", version = "=0.11.0", features = ["zeroize"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+# Call sealing (src/control/call_seal.rs), only with the `call-seal` feature. Same version the Noise tunnel already locks.
+chacha20poly1305 = { version = "0.10", optional = true }
 # Decode BOLT 11 invoices exactly as the node's payment path does (genome
 # dac01c8 locks lightning-invoice 0.34.1 via ldk-node 0.7.0). Keep in lockstep.
-lightning-invoice = "=0.34.1"
+lightning-invoice = "=0.34.2"
 
 # GATE G1 (docs/ARCHITECTURE_BOUNDARY.md): NO konsensus-* dependency here — the node
 # is a bundled BINARY (see tauri.conf.json `externalBin`), never a linked crate. A
@@ -58,11 +66,24 @@ libc = "0.2"
 bitsov-ffi = { path = "ffi" }
 shared_child = "1.1"
 tauri-plugin-shell = "2"
-rfd = "0.15"
+rfd = "0.18"
 
-# Local approval notifications on the Mac only (official Tauri 2 plugin).
-[target.'cfg(target_os = "macos")'.dependencies]
-tauri-plugin-notification = "=2.7.0"
+# Local notifications (official Tauri 2 plugin): owner approvals and calls on the
+# Mac, ordinary message notifications on the Mac, Windows and Linux.
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+tauri-plugin-notification = "=2.8.1"
+
+# Phones: local notifications only (generic lines, while the app runs in the
+# background). No push, no action types. Same pinned version as desktop.
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+tauri-plugin-notification = "=2.8.1"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+blake3 = { version = "1", features = ["zeroize"] }
+chacha20poly1305 = "=0.10.1"
+poly1305 = { version = "=0.8.0", features = ["zeroize"] }
+secret-service = { version = "=5.2.0", default-features = false, features = ["rt-async-io-crypto-rust"] }
+zbus = { version = "=5.19.0", default-features = false, features = ["blocking-api", "async-io"] }
 
 # iOS uses the same safe Apple enclave bridge, without desktop supervision.
 [target.'cfg(target_os = "ios")'.dependencies]
@@ -70,7 +91,7 @@ bitsov-ffi = { path = "ffi" }
 
 # Pairing QR scan on both mobile targets (mobile-capabilities grants its permissions).
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
-tauri-plugin-barcode-scanner = "=2.5.0"
+tauri-plugin-barcode-scanner = "=2.5.3"
 
 [features]
 default = []
@@ -87,12 +108,25 @@ sit-mock = ["dep:mock-node"]
 # `konsensus` via BITSOV_DEV_SIDECAR instead of the signature-verified sidecar.
 # A compile error in release builds. Never add this to `default`.
 dev-node = []
+# DEV ONLY (src/network_policy.rs, CONTRIBUTING.md): a test build that also accepts
+# a local `regtest` node, so the app can be driven end to end on a local mesh.
+# Mainnet stays refused. A compile error in release builds. Never add this to `default`.
+regtest-test = []
+# Not wired (src/mcp.rs, docs/AI-MCP-DESIGN.md): MCP client grant checker only.
+# No command, listener or payment path uses it. Off by default.
+mcp-grant = []
+# Sealed call audio, a test build only (src/control/call_seal.rs). Off by default.
+# Build with VITE_CALL_SEAL=sealed as well: build.rs refuses one without the other.
+# Without it, no seal command, permission, capability or direct dependency exists.
+call-seal = ["dep:chacha20poly1305", "blake3/zeroize", "x25519-dalek/zeroize"]
 
 [dependencies.mock-node]
 path = "crates/mock-node"
 optional = true
 
 [dev-dependencies]
+# The shim, driven against the real endpoint host in tests.
+bitsov-mcp = { path = "crates/mcp-shim" }
 tokio = { version = "1", features = ["test-util"] }
 # `tauri::test` (MockRuntime + IPC) is feature-gated. Cargo enables this for
 # `cargo test` only; `cargo check` / `cargo build` keep the default features.
@@ -107,6 +141,6 @@ required-features = ["sit-mock"]
 # Jarvis Phase 1 test bed. The app binary does not link it. `cargo test`
 # in this directory builds it, and the broker tests above use it in-process.
 [workspace]
-members = [".", "crates/mock-node", "ffi"]
-default-members = [".", "crates/mock-node", "ffi"]
+members = [".", "crates/mock-node", "crates/mcp-wire", "crates/mcp-shim", "ffi"]
+default-members = [".", "crates/mock-node", "crates/mcp-wire", "crates/mcp-shim", "ffi"]
 resolver = "2"

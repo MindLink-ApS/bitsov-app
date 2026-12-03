@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import ts from 'typescript';
+import ts from 'typescript-api';
 import { expect, it } from 'vitest';
 import { SAMPLE_ROOMS, SAMPLE_ROOM_ID } from '../src/control/sample';
 
@@ -14,22 +14,30 @@ const consentScopes = new Set(['sats', 'span', 'approvalDate', 'termLines', 'app
 // translate at the display boundary. No file-wide or component-wide exemption.
 const protocol: Record<string, Record<string, string[]>> = {
   'control/Shell.tsx': {
-    NOT_A_VOICE_NOTE: ['not a voice note'], FILE_TOO_LARGE: ['file over 1.4 MB'], FILE_NOT_STORED: ['not stored'],
+    NOT_A_VOICE_NOTE: ['not a voice note'], FILE_TOO_LARGE: ['file over 1.4 MB'], FILE_RESPONSE_TOO_LARGE: ['response too large to load safely'], FILE_NOT_STORED: ['not stored'],
   },
   'control/call.ts': { createCallEngine: ['NotFoundError'], RECOVERY_CLOSING: ['Your last call is still closing. End it, then call again.'] },
   // M6 A1: the placeholder session description that carries the node-routed marker (wire bytes, never shown).
+  // The per-5 s audio figures appended to the call report: fixed English keys, numbers only.
+  'control/callAudioStats.ts': {
+    audioStatsLines: ['audio_stats: one row per 5 s, numbers only, this device; dB values are tenths of dBFS (-312 = -31.2); u = unavailable'],
+  },
   'control/nodeRoutedConnection.ts': { nodeRoutedSdp: ['o=bitsov 0 0 IN IP4 0.0.0.0', 'c=IN IP4 0.0.0.0'] },
-  'control/readiness.ts': { readinessSource: ['not_ready'], MONEY_NOT_READY: ['Money is not ready yet. Your node will retry automatically.'] },
+  // M6 P3: the copied call report is a fixed English record set beside the node journal (the button and confirmation are translated).
+  'control/callReport.ts': {
+    callReportLines: ['BitSov call report', 'app record; compare with the node journal', 'clock: this device', 'block_receipts: count and sum only; seq, amount and time of each are in the node journal'],
+  },
+  'control/readiness.ts': { readinessSource: ['not_ready'], MONEY_NOT_READY: ['Money is not ready yet. Your box will retry automatically.'] },
   'control/polling.ts': { pollingSource: ['Shell closed', 'Shell stopped'] },
   'control/wallet.ts': { artifactActivity: ['Paid an invoice', 'Paid a node directly', 'Invoice · {0}'], activityLabel: ['Invoice · '] },
   'control/StarterBalance.tsx': { StarterStep: ['storage', 'request', 'read'] },
-  'control/Shell.tsx#errors': { ReceivedFile: ['large', 'gone', 'save'] },
+  'control/Shell.tsx#errors': { ReceivedFile: ['large', 'response', 'gone', 'save'] },
   'control/sample.ts': {
     SAMPLE_PEERS: ['Gamma VM'],
     SAMPLE_READS: ['GET /api/v1/messages?limit=50', 'GET /api/v1/messages?peer=… ({0} contacts)'],
     // Fixed model instructions are payload bytes, shown verbatim in the preview.
     SAMPLE_SYSTEM: ["You answer a person's question about their own BitSov node, using only the JSON they send. Amounts are millisatoshis unless a field says sats. \"withheld\" and \"rounded\" mean the person chose not to share the exact value: do not guess it. If the data does not answer the question, say so in one sentence. Do not ask for more data, keys or passwords. Do not tell them to send or pay anything; the app does that only when they ask it to. Answer in at most four short sentences."],
-    sampleSource: ['api v2', 'konsensus grant --op 5a3f0c9e21d4b7a8e6f10c2d', 'front_door_invalid: the node dialed an address this front door does not allow', '# Sample only: no real gift request or owner command.', 'konsensus device approve --op 7c2e91d04b5a3f6e8d1c0b2a --config /Users/you/bitsov/konsensus.toml', '/messages/compose failed (400): Recipient is offline. Message will be queued and sent when they reconnect.', 'insufficient payment: required 2000 msat, got 1000 msat', 'payment not found', 'voice note not stored on this node', 'file not stored on this node', 'file over 1.4 MB'],
+    sampleSource: ['api v2', 'konsensus grant --op 5a3f0c9e21d4b7a8e6f10c2d', 'front_door_invalid: the node dialed an address this front door does not allow', '# Sample only: no real gift request or owner command.', 'konsensus device approve --op 7c2e91d04b5a3f6e8d1c0b2a --config bitsov/konsensus.toml', '/messages/compose failed (400): Recipient is offline. Message will be queued and sent when they reconnect.', 'insufficient payment: required 2000 msat, got 1000 msat', 'payment not found', 'voice note not stored on this box', 'file not stored on this box', 'file over 1.4 MB'],
   },
 };
 

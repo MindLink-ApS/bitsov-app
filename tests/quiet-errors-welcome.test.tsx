@@ -44,7 +44,7 @@ describe('quiet errors', () => {
   });
 
   it('never replaces a money warning with a generic summary or a reconnect action', () => {
-    start(() => <SoftError message="spend_unknown: connection refused" summary="Your node is unavailable." onReconnect={() => {}} />);
+    start(() => <SoftError message="spend_unknown: connection refused" summary="Your box is unavailable." onReconnect={() => {}} />);
     expect(mount.querySelector('[data-soft-summary]')!.textContent).toMatch(/spend.*unknown/i);
     expect(mount.querySelector('details')).toBeNull();
     expect(mount.querySelector('button')).toBeNull();
@@ -52,7 +52,7 @@ describe('quiet errors', () => {
 
   it.each(['budget_exhausted', 'budget_exhausted: connection refused', 'ceiling_exhausted', 'ceiling_exhausted: connection refused'])('keeps the full budget stop visible: %s', raw => {
     expect(softenError(raw)).toEqual({ summary: raw, detail: null, money: true });
-    start(() => <SoftError message={raw} summary="Your node is unavailable." onReconnect={() => {}} />);
+    start(() => <SoftError message={raw} summary="Your box is unavailable." onReconnect={() => {}} />);
     expect(mount.querySelector('[data-soft-summary]')!.textContent).toBe(raw);
     expect(mount.querySelector('details')).toBeNull();
     expect(mount.querySelector('button')).toBeNull();
@@ -185,7 +185,7 @@ describe('welcome home', () => {
     await vi.waitFor(() => expect(mount.querySelector('[data-fd-edit-name]')).not.toBeNull());
     expect(mount.querySelector('[data-settings-open="true"]')).not.toBeNull();
     mount.querySelector<HTMLButtonElement>('[data-settings-close]')?.click();
-    button('Add sats').click();
+    button('Add money').click();
     await vi.waitFor(() => expect(mount.querySelector('[data-wallet-receive]')).not.toBeNull());
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     button('Paste a contact’s card').click();
@@ -213,7 +213,7 @@ describe('welcome home', () => {
     start(() => <ControlCenter source={source} active={active()} ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />);
     await vi.waitFor(() => expect(mount.querySelector('[data-welcome]')).not.toBeNull());
     await vi.waitFor(() => expect(button('Share my card / QR').disabled).toBe(true));
-    for (const label of ['Share my card / QR', 'Add sats']) {
+    for (const label of ['Share my card / QR', 'Add money']) {
       const b = button(label);
       expect(b.disabled).toBe(true);
       expect(document.getElementById(b.getAttribute('aria-describedby')!)!.textContent!.length).toBeGreaterThan(10);
@@ -222,7 +222,7 @@ describe('welcome home', () => {
     source.nodeOverview = async () => overview;
     setActive(false); setActive(true);
     await vi.waitFor(() => expect(button('Share my card / QR').disabled).toBe(false));
-    expect(button('Add sats').disabled).toBe(false);
+    expect(button('Add money').disabled).toBe(false);
   });
 
   it('waits for the contact list before claiming an empty home', async () => {

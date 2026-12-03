@@ -49,7 +49,7 @@ function stubHost(overrides: Record<string, Reply> = {}) {
       node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
       lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
     }),
-    peers_list: () => [{ node_id: A, addr: null, label: 'Maya', connected: true, fingerprint: null }],
+    peers_list: () => [{ node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null }],
     rooms_list: () => [],
     messages_list: () => [],
     price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
@@ -118,6 +118,44 @@ describe('received files and emoji in the thread', () => {
     await vi.waitFor(() => expect($(`[data-track="peer:${A}"]`)?.getAttribute('aria-current')).toBe('true'));
   }
 
+  it('names an oversized response without claiming the file is over the cap', async () => {
+    stubHost({
+      messages_list: () => [
+        { id: BIG_ID, kind: 200, sender: A, recipient: OWN, timestamp: Date.now() - 500, plaintext: '[file: long-name.bin]', payment_amount_msat: 3000 },
+      ],
+      file_save: () => { throw 'response too large to load safely'; },
+    });
+    await openShell();
+    await vi.waitFor(() => expect($(`[data-received-file="${BIG_ID}"] [data-file-save]`)).not.toBeNull());
+    $<HTMLButtonElement>(`[data-received-file="${BIG_ID}"] [data-file-save]`)!.click();
+    await vi.waitFor(() => expect(text(`[data-received-file="${BIG_ID}"] [data-file-meta]`)).toBe('Too large to load safely · not saved'));
+    expect(text(`[data-received-file="${BIG_ID}"] [data-file-meta]`)).not.toMatch(/1\.4 MB/);
+    expect($(`[data-received-file="${BIG_ID}"] [data-file-save]`)).toBeNull();
+  });
+
+  it.each([
+    ['an iPad', 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1', true],
+    ['a computer', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15', false],
+  ] as const)('on %s, a saved file says where it went only when there was no save dialog', async (_device, userAgent, says) => {
+    const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
+    try {
+    stubHost({
+      messages_list: () => [
+        { id: IN_ID, kind: 200, sender: A, recipient: OWN, timestamp: Date.now() - 500, plaintext: '[file: brief.txt]', payment_amount_msat: 3000 },
+      ],
+      file_save: () => ({ saved: true, filename: 'brief.txt', mime_type: 'text/plain', size_bytes: 2 }),
+    });
+    await openShell();
+    await vi.waitFor(() => expect($(`[data-received-file="${IN_ID}"] [data-file-save]`)).not.toBeNull());
+    expect($(`[data-received-file="${IN_ID}"] [data-file-saved-where]`)).toBeNull();
+    $<HTMLButtonElement>(`[data-received-file="${IN_ID}"] [data-file-save]`)!.click();
+    await vi.waitFor(() => expect(text(`[data-received-file="${IN_ID}"] [data-file-save]`)).toBe('Saved'));
+    const where = $(`[data-received-file="${IN_ID}"] [data-file-saved-where]`);
+    if (says) expect(where?.textContent).toBe('In the Files app, under BitSov.');
+    else expect(where).toBeNull();
+    } finally { ua.mockRestore(); }
+  });
+
   it('shows size and type, saves via the host, and previews only safe image mimes as data URLs', async () => {
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
     const host = stubHost({
@@ -131,7 +169,7 @@ describe('received files and emoji in the thread', () => {
         if (id === BIG_ID) throw 'file over 1.4 MB';
         if (id === IMG_ID) return { filename: 'shot.png', mime_type: 'image/png', size_bytes: 68, data_b64: png };
         if (id === IN_ID) return { filename: 'brief.txt', mime_type: 'text/plain', size_bytes: 2, data_b64: 'aGk=' };
-        throw 'file not stored on this node';
+        throw 'file not stored on this box';
       },
       file_save: (args) => {
         const id = String(args!.message_id);
@@ -195,6 +233,35 @@ describe('received files and emoji in the thread', () => {
     await vi.waitFor(() => expect(text(`[data-received-file="${IN_ID}"] [data-file-meta]`)).toMatch(/could not save/));
     expect($(`[data-received-file="${IN_ID}"] [data-file-save]`)).not.toBeNull();
     expect(host.used('file_fetch')).toHaveLength(0);
+  });
+
+  it('says an oversize file is too large when it is picked, without pricing or sending it', async () => {
+    const host = stubHost();
+    await openShell();
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = $<HTMLInputElement>('[data-file-input]')!;
+    const big = new File(['x'], 'holiday.heic', { type: 'image/heic' });
+    Object.defineProperty(big, 'size', { value: 2_000_000 });
+    Object.defineProperty(input, 'files', { configurable: true, value: [big] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(text('[data-composer-note]')).toMatch(/holiday\.heic is over 1\.4 MB.*Nothing was sent or paid/));
+    expect($('[data-file-chip] .file-name')).toBeNull();
+    expect($<HTMLButtonElement>('[data-file-chip] ~ [data-send]')?.disabled ?? true).toBe(true);
+    expect(host.used('file_send')).toHaveLength(0);
+    // The panel stays open: a smaller file goes straight on, and the note clears.
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(text('[data-file-chip] .file-name')).toBe('brief.txt'));
+    expect($('[data-composer-note]')).toBeNull();
+  });
+
+  it('opens the emoji picker inside the message bar, beside its button', async () => {
+    stubHost();
+    await openShell();
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-picker]')).not.toBeNull());
+    expect($('[data-emoji-picker]')!.parentElement).toBe($('[data-emoji]')!.parentElement);
+    expect($('[data-emoji-picker]')!.closest('[data-composer-bar]')).not.toBeNull();
   });
 
   it('inserts a built-in emoji at the cursor in the composer', async () => {

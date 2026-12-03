@@ -25,7 +25,8 @@ scenario = os.environ["SCENARIO"]
 with open(os.environ["TRACE"], "a") as f:
     f.write(json.dumps([name, args, os.environ.get("CI"),
                        os.environ.get("TAURI_BUNDLER_DMG_IGNORE_CI"),
-                       os.environ.get("CARGO_TARGET_DIR")]) + "\n")
+                       os.environ.get("CARGO_TARGET_DIR"),
+                       os.environ.get("VITE_CALL_SEAL")]) + "\n")
 app = pathlib.Path("src-tauri/target/release/bundle/macos/BitSov.app")
 dmg = pathlib.Path("src-tauri/target/release/bundle/dmg/BitSov_0.0.1_aarch64.dmg")
 if name == "uname":
@@ -33,8 +34,10 @@ if name == "uname":
 elif name == "npm":
     if args == ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]:
         sys.exit(17 if scenario == "install-fail" else 0)
-    assert args == ["run", "tauri", "--", "build", "--bundles", "app",
-                    "--no-sign", "--ci", "--", "--locked"], args
+    assert args in (["run", "tauri", "--", "build", "--bundles", "app",
+                     "--no-sign", "--ci", "--", "--locked"],
+                    ["run", "tauri", "--", "build", "--bundles", "app",
+                     "--no-sign", "--ci", "--features", "call-seal", "--", "--locked"]), args
     assert not app.exists() and not dmg.exists(), "stale bundle survived"
     if scenario == "compile-fail":
         print("compilation failed", file=sys.stderr)
@@ -46,6 +49,7 @@ elif name == "npm":
     binary.chmod(0o755)
     import shutil
     shutil.copy2("src-tauri/bin/konsensus-aarch64-apple-darwin", app / "Contents/MacOS/konsensus")
+    shutil.copy2("src-tauri/bin/bitsov-mcp-aarch64-apple-darwin", app / "Contents/MacOS/bitsov-mcp")
     (app / "Contents/Resources/icon.icns").write_bytes(b"icns")
     with (app / "Contents/Info.plist").open("wb") as f:
         plistlib.dump({"LSMinimumSystemVersion": "11.0", "CFBundleIdentifier": "org.example.client"}, f)
@@ -89,7 +93,7 @@ elif name == "plutil":
 elif name == "file":
     if args[0] == "-b":
         print("Mach-O 64-bit executable arm64" if pathlib.Path(args[-1]).name in
-              ("bitsov-app", "konsensus", "Example") else "data")
+              ("bitsov-app", "konsensus", "bitsov-mcp", "Example") else "data")
 elif name == "codesign":
     if "--sign" in args:
         assert "--force" in args and "--deep" not in args, args
@@ -117,6 +121,14 @@ elif name == "codesign":
         if os.environ.get("BITSOV_MAC_SIGNING_IDENTITY") != "-":
             assert (app / "Contents/embedded.provisionprofile").is_file()
         pathlib.Path("verified-app").touch()
+elif name == "cargo":
+    # Only the MCP shim, built from this checkout for the package's target.
+    assert args[:5] == ["build", "--locked", "--release", "--manifest-path", "src-tauri/Cargo.toml"], args
+    assert args[5:8] == ["-p", "bitsov-mcp", "--target"] and len(args) == 9, args
+    built = pathlib.Path(os.environ["CARGO_TARGET_DIR"]) / args[8] / "release/bitsov-mcp"
+    built.parent.mkdir(parents=True, exist_ok=True)
+    built.write_bytes(b"fake shim " + args[8].encode())
+    built.chmod(0o755)
 elif name == "security":
     assert args[:2] == ["cms", "-D"], args
     pathlib.Path(args[args.index("-o") + 1]).write_bytes(pathlib.Path(args[args.index("-i") + 1]).read_bytes())
@@ -143,7 +155,7 @@ class PackagingTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.fixture.close()
 
-    def run_package(self, scenario, dmg=True, signing_env=None):
+    def run_package(self, scenario, dmg=True, signing_env=None, call_seal=False, call_seal_env=None):
         with tempfile.TemporaryDirectory(prefix="package mac test ") as tmp:
             root = Path(tmp)
             (root / "scripts").mkdir()
@@ -185,13 +197,17 @@ class PackagingTests(unittest.TestCase):
                        CARGO_TARGET_DIR=str(root / "wrong-target"))
             env.update(BITSOV_MAC_SIGNING_IDENTITY="-", BITSOV_MAC_NOTARY_PROFILE="",
                        BITSOV_MAC_PROVISION_PROFILE="profile.provisionprofile")
+            env.pop("VITE_CALL_SEAL", None)
+            if call_seal_env is not None:
+                env["VITE_CALL_SEAL"] = call_seal_env
             env.update(signing_env or {})
             result = subprocess.run(
-                ["bash", "scripts/package-mac.sh", "--use-existing-sidecar"] + (["--dmg"] if dmg else []),
+                ["bash", "scripts/package-mac.sh", "--use-existing-sidecar"]
+                + (["--dmg"] if dmg else []) + (["--call-seal"] if call_seal else []),
                 cwd=root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             )
-            events = [json.loads(line) for line in trace.read_text().splitlines()]
-            self.assertTrue(all(e[0] in ("uname", "npm", "hdiutil", "plutil", "file", "otool", "codesign", "spctl", "ditto", "xcrun", "security")
+            events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
+            self.assertTrue(all(e[0] in ("uname", "npm", "hdiutil", "plutil", "file", "otool", "codesign", "spctl", "ditto", "xcrun", "security", "cargo")
                                 for e in events), events)
             image = (root / DMG).read_text() if (root / DMG).exists() else None
             return result, events, image
@@ -283,6 +299,29 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIsNone(image)
         self.assertFalse(any(e[0] == "hdiutil" for e in events))
+
+    def test_call_seal_enables_both_build_flags(self):
+        for dmg in (False, True):
+            for caller_value in (None, "off"):
+                with self.subTest(dmg=dmg, caller_value=caller_value):
+                    result, events, image = self.run_package(
+                        "success", dmg=dmg, call_seal=True, call_seal_env=caller_value)
+                    self.assertEqual(result.returncode, 0, result.stdout)
+                    build = next(e for e in events if e[0] == "npm" and "build" in e[1])
+                    self.assertEqual(build[1], ["run", "tauri", "--", "build", "--bundles", "app",
+                                               "--no-sign", "--ci", "--features", "call-seal", "--", "--locked"])
+                    self.assertEqual(build[5], "sealed")
+                    self.assertEqual(image, "verified image" if dmg else None)
+
+    def test_default_build_preserves_arguments_and_call_seal_environment(self):
+        for caller_value in (None, "off"):
+            with self.subTest(caller_value=caller_value):
+                result, events, _ = self.run_package("success", call_seal_env=caller_value)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                build = next(e for e in events if e[0] == "npm" and "build" in e[1])
+                self.assertEqual(build[1], ["run", "tauri", "--", "build", "--bundles", "app",
+                                           "--no-sign", "--ci", "--", "--locked"])
+                self.assertEqual(build[5], caller_value)
 
     def test_unrelated_failures_never_create_an_image(self):
         for scenario in ("install-fail", "compile-fail", "invalid-app", "other-bundle-fail",

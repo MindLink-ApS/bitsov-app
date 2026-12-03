@@ -5,6 +5,8 @@ import { render } from 'solid-js/web';
 import { ControlCenter, setShowLegacyRoomsUi } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID, SAMPLE_OPEN_ROOM_ID, SAMPLE_PEERS } from '../src/control/sample';
 import { asActionError, nodePill } from '../src/control/state';
+import { provenUnpaid } from '../src/control/paymentOutcome';
+import { setLanguagePref } from '../src/i18n';
 
 let dispose: (() => void) | undefined;
 let mount: HTMLElement;
@@ -106,7 +108,6 @@ describe('node money readiness', () => {
       expect((mount.querySelector('[data-send]') as HTMLButtonElement).disabled).toBe(true);
     }
     expect(mount.querySelectorAll('[data-money-notice]')).toHaveLength(1);
-    vi.useFakeTimers();
     status.money_ready = true;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(mount.querySelector('[data-money-notice]')).toBeNull();
@@ -162,12 +163,54 @@ describe('node money readiness', () => {
   });
 
   it('maps the node refusal to the common calm message', () => {
-    expect(asActionError({ code: 'not_ready', message: 'backend unavailable' }).message).toBe('Money is not ready yet. Your node will retry automatically.');
+    expect(asActionError({ code: 'not_ready', message: 'backend unavailable' }).message).toBe('Money is not ready yet. Your box will retry automatically.');
+  });
+
+  it.each([
+    ['en', 'Hanging up this call would cost more than your node grant allows per message payment, so it could not be ended. The owner would need to approve a larger per-payment limit. Nothing was sent or paid.'],
+    ['da', 'At lægge på i dette opkald ville koste mere, end din nodes tilladelse giver pr. beskedbetaling, så opkaldet ville ikke kunne afsluttes. Ejeren skal godkende en højere grænse pr. betaling. Intet blev sendt eller betalt.'],
+  ] as const)('the host refusing a call it could not end reads in the app language (%s), and nothing was paid', (lang, words) => {
+    setLanguagePref(lang);
+    try {
+      const error = asActionError({ code: 'call_hangup_unpayable', message: 'host words in English' });
+      expect(error).toEqual({ code: 'call_hangup_unpayable', message: words });
+      expect(provenUnpaid(error.code)).toBe(true);
+    } finally {
+      setLanguagePref('en');
+    }
+  });
+
+  it.each([
+    ['en', 'Hanging up this call would cost more than any message payment may carry, so it could not be ended. A larger per-payment limit would not change that. Nothing was sent or paid.'],
+    ['da', 'At lægge på i dette opkald ville koste mere, end en beskedbetaling højst må være, så opkaldet ville ikke kunne afsluttes. En højere grænse pr. betaling ville ikke ændre det. Intet blev sendt eller betalt.'],
+  ] as const)('a hangup above the message maximum reads in the app language (%s), asks for no larger limit, and nothing was paid', (lang, words) => {
+    setLanguagePref(lang);
+    try {
+      const error = asActionError({ code: 'call_hangup_above_message_max', message: 'host words in English' });
+      expect(error).toEqual({ code: 'call_hangup_above_message_max', message: words });
+      expect(provenUnpaid(error.code)).toBe(true);
+    } finally {
+      setLanguagePref('en');
+    }
+  });
+
+  it.each([
+    ['en', 'This permission covers messages and calls. Ask the owner to approve this payment separately. Nothing was paid.'],
+    ['da', 'Denne tilladelse dækker beskeder og opkald. Bed ejeren om at godkende denne betaling særskilt. Intet blev betalt.'],
+  ] as const)('a messaging grant refusing a payment has its own plain words (%s), and nothing was paid', (lang, words) => {
+    setLanguagePref(lang);
+    try {
+      const error = asActionError({ code: 'grant_messaging', message: 'host words' });
+      expect(error).toEqual({ code: 'grant_messaging', message: words });
+      expect(provenUnpaid(error.code)).toBe(true);
+    } finally {
+      setLanguagePref('en');
+    }
   });
 
   it('does not mistake an older node without the field for unavailable money', async () => {
     const source = sampleSource();
-    expect(nodePill({ ready: true, error: null, overview: await source.nodeOverview(), link: 'open', nowMs: Date.now() }).text).toBe('Connected to your node');
+    expect(nodePill({ ready: true, error: null, overview: await source.nodeOverview(), link: 'open', nowMs: Date.now() }).text).toBe('Connected to your box');
   });
 });
 
@@ -198,7 +241,7 @@ describe('shared money guard', () => {
     const refused = vi.fn();
     source.pay = vi.fn().mockRejectedValue({ code: 'not_ready', message: 'offline' });
     const guarded = readinessSource(() => source, () => false, refused);
-    await expect(guarded.pay('invoice', 1000, 6000)).rejects.toMatchObject({ code: 'not_ready', message: 'Money is not ready yet. Your node will retry automatically.' });
+    await expect(guarded.pay('invoice', 1000, 6000)).rejects.toMatchObject({ code: 'not_ready', message: 'Money is not ready yet. Your box will retry automatically.' });
     expect(refused).toHaveBeenCalledTimes(1);
     expect(source.pay).toHaveBeenCalledTimes(1);
   });

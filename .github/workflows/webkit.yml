@@ -2,12 +2,14 @@ name: WebKit
 
 # "WebKit (safe areas + type + keyboard)" is intended as a required check on main.
 # No workflow path filters: even non-UI PRs receive a successful check.
-# Use full-ci to force tests for changes outside the UI paths below.
+# Use full-ci to force tests for changes outside the UI paths below: add the label, then push
+# or close and reopen the PR. Label events do not start this workflow, so every run of the
+# required check has the same fixed job name and a label can never replace its result.
 # Gate regression scenarios: python3 scripts/test-webkit-gate.py
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
   merge_group:
@@ -17,22 +19,28 @@ permissions:
 
 jobs:
   webkit:
-    # A skipped unrelated-label job must not replace the required check result.
-    name: >-
-      ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' &&
-          github.event.label.name != 'full-ci' && 'WebKit (ignored label)' ||
-          'WebKit (safe areas + type + keyboard)' }}
-    if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'full-ci'
+    # Fixed name: branch rules match the required check by this exact name.
+    name: WebKit (safe areas + type + keyboard)
     # Job scope keeps unrelated label events from cancelling active WebKit jobs.
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Playwright's own image for the locked @playwright/test version (1.65.1):
+    # WebKit and every Linux package it needs are already in it, so no apt or
+    # browser download runs here (those alone took up to 12 minutes).
+    # Pinned by digest; bump it together with @playwright/test.
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Change detection needs git history; the image may not ship git.
+      - name: Make sure git is present
+        timeout-minutes: 4
+        run: command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq --no-install-recommends git)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Detect UI changes
@@ -74,7 +82,7 @@ jobs:
           done < "$RUNNER_TEMP/webkit-changed-files"
           echo "No UI changes detected; skipping WebKit setup, install and tests."
           echo "run=false" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.changes.outputs.run != 'false'
         with:
           node-version: 22
@@ -82,15 +90,19 @@ jobs:
       - name: Install locked frontend dependencies
         if: steps.changes.outputs.run != 'false'
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install WebKit and Linux dependencies
+      # The image's browsers must be the locked version; a mismatch fails here,
+      # in seconds, instead of downloading anything.
+      - name: Check the image matches the locked Playwright
         if: steps.changes.outputs.run != 'false'
-        run: npx playwright install --with-deps webkit
+        run: |
+          test "$(node -p "require('@playwright/test/package.json').version")" = "1.65.1"
+          ls -d /ms-playwright/webkit-* >/dev/null
       - name: Safe areas, Dynamic Type, keyboard and inputs
         if: steps.changes.outputs.run != 'false'
         run: npm run test:webkit
       - name: Preserve failure evidence
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: webkit-failures
           path: test-results/webkit/

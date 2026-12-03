@@ -47,11 +47,42 @@ const MAX_LOCAL_REQUEST_PREFIX: usize = 64 * 1024;
 const LOCAL_AUTH_TIMEOUT: Duration = Duration::from_secs(2);
 const REMOTE_READER_QUEUE: usize = 2;
 const MAX_LOCAL_CONNECTIONS: usize = 8;
+/// Of those, slots only a call media socket may use, so a full HTTP pool
+/// plus the live WebSocket cannot starve a call's audio.
+const RESERVED_MEDIA_CONNECTIONS: usize = 1;
+/// A proxied request waits at most this long for its remote tunnel (handshake
+/// queue included). Shorter than the slowest local caller's own timeout, so a
+/// request is never forwarded after that caller has given up.
+const REMOTE_CONNECT_DEADLINE: Duration = Duration::from_secs(60);
+/// Request bytes held for a caller while its tunnel is set up. Beyond this the
+/// rest waits in the socket, and the caller's close is seen once it is read.
+const MAX_HELD_LOCAL_BYTES: usize = 1024 * 1024;
 const MAX_PENDING_LOCAL_AUTH: usize = 16;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 pub const HANDSHAKE_UNAVAILABLE: &str = "remote handshake limit or endpoint unavailable";
+/// Response header naming the code of an error the loopback proxy itself
+/// wrote (the same code is in the JSON body). Node responses never pass
+/// through `write_proxy_error`.
+pub const PROXY_ERROR_HEADER: &str = "x-bitsov-proxy-error";
+/// Proxy-originated codes that only mean "no tunnel right now": worth a retry.
+const TRANSIENT_PROXY_ERRORS: [&str; 5] = [
+    "remote_retry_wait", "remote_proxy_busy", "remote_proxy_auth_busy",
+    "remote_handshake_unavailable", "remote_transport_refused",
+];
+
+/// The code of a transient error written by this proxy, read from its header
+/// or else its JSON body. `None` for anything else, including every response
+/// the node itself sent.
+pub fn transient_proxy_error(header: Option<&str>, body: Option<&[u8]>) -> Option<&'static str> {
+    #[derive(Deserialize)]
+    struct Body { code: String }
+    let body_code = || body.filter(|b| b.len() <= 1024)
+        .and_then(|b| serde_json::from_slice::<Body>(b).ok()).map(|b| b.code);
+    let code = header.map(str::to_owned).or_else(body_code)?;
+    TRANSIENT_PROXY_ERRORS.into_iter().find(|known| *known == code)
+}
 
 /// Longest `hosted_by` label shown, in characters (the node's own limit).
 pub const HOSTED_BY_MAX_CHARS: usize = 64;
@@ -298,6 +329,9 @@ pub enum RemoteError {
     Local(String),
     Transport(String),
     Refused(String),
+    /// The node already holds a pairing for this app's client identity and
+    /// refused only the ticket. The existing pairing still reconnects.
+    AlreadyPaired,
     HandshakeUnavailable,
     Unclaimed,
     LocalNetwork,
@@ -306,6 +340,11 @@ pub enum RemoteError {
     Waiting(u64),
     /// Seconds since the pairing ticket expired.
     Expired(u64),
+    /// This device has no passcode, so its protected identity cannot be stored or read.
+    DeviceUnavailable,
+    /// This Mac has no Secure Enclave: secrets cannot be stored safely here.
+    /// `identity_kept`: an existing identity was left untouched.
+    SecureStorageUnavailable { identity_kept: bool },
 }
 
 fn elapsed_text(seconds: u64) -> String {
@@ -323,16 +362,23 @@ impl fmt::Display for RemoteError {
             Self::Invalid(message) => write!(f, "invalid remote pairing link: {message}"),
             Self::Expired(seconds) => write!(
                 f,
-                "This pairing link expired {} ago. Ask your owner device for a new ticket, or run konsensus pair-ticket on your node, and check this device's clock.",
+                "This pairing link expired {} ago. Make a new code on your computer (for support: konsensus pair-ticket on your box), and check this device's clock.",
                 elapsed_text(*seconds)
             ),
             Self::Local(message) => f.write_str(message),
             Self::Transport(message) => write!(f, "remote transport failed: {message}"),
             Self::Refused(message) => write!(f, "remote node refused pairing: {message}"),
-            Self::Unclaimed => f.write_str("This node isn't set up yet. Finish setup on a Mac, then add this phone."),
+            Self::AlreadyPaired => write!(f, "remote node refused pairing: {ALREADY_PAIRED_MESSAGE}"),
+            Self::Unclaimed => f.write_str("This box isn't set up yet. Finish setup on a Mac, then add this phone."),
             Self::LocalNetwork => f.write_str("Local network access is denied or unavailable. Check BitSov's Local Network permission in Settings and your network connection."),
             Self::AndroidLocalNetwork => f.write_str("Local network access is unavailable. Allow Nearby devices for BitSov in Android Settings, then return to BitSov or tap Reconnect."),
             Self::HandshakeUnavailable => f.write_str(HANDSHAKE_UNAVAILABLE),
+            Self::DeviceUnavailable => f.write_str(PASSCODE_REQUIRED),
+            Self::SecureStorageUnavailable { identity_kept } => {
+                f.write_str(NO_SECURE_ENCLAVE)?;
+                if *identity_kept { f.write_str(IDENTITY_KEPT)?; }
+                Ok(())
+            }
             Self::RateLimited(seconds) => write!(f, "Remote connection limited; waiting {seconds} s"),
             Self::Waiting(seconds) => write!(f, "Remote connection unavailable; waiting {seconds} s"),
         }
@@ -340,6 +386,22 @@ impl fmt::Display for RemoteError {
 }
 
 impl std::error::Error for RemoteError {}
+
+impl RemoteError {
+    /// The node answered and refused this app's saved pairing: an unknown or
+    /// revoked client, a used or expired ticket. Retrying the same link and
+    /// client identity cannot change that answer. Transport errors, timeouts,
+    /// busy replies and `AlreadyPaired` (the pairing itself stands) are never
+    /// definitive.
+    pub fn is_definitive_refusal(&self) -> bool {
+        matches!(self, Self::Refused(_) | Self::Expired(_))
+    }
+}
+
+/// Shown for a pairing the node has already refused while it stays refused.
+pub const REFUSED_PAIRING_MESSAGE: &str = "this app's pairing was refused; pair again from an enrolled device";
+
+const ALREADY_PAIRED_MESSAGE: &str = "This device already has a pairing. Reconnect with its saved pairing; a second-device ticket is for a new device.";
 
 /// Stable renderer contract. Detail is diagnostic copy, never a ticket or key.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -360,10 +422,51 @@ pub enum ConnectionErrorKind {
     Clock,
     Used,
     ClaimMismatch,
+    /// No device passcode (and so no Face ID / Touch ID): protected storage is off.
+    DeviceUnavailable,
+    /// No Secure Enclave on this Mac. Permanent; never the passcode message.
+    SecureStorageUnavailable,
     Other,
 }
 
 pub const USED_TICKET_MESSAGE: &str = "This ticket expired, was already used, or its owner was revoked. Ask an enrolled owner device for a new ticket.";
+pub const EXPIRED_TICKET_MESSAGE: &str = "This ticket has expired. Ask an enrolled owner device for a new ticket.";
+
+/// Stable diagnostic codes. The renderer maps `kind` (and these codes) to copy;
+/// detail never carries peer text or prose meant for the user.
+pub const UNREACHABLE_CODE: &str = "remote_unreachable";
+pub const CONNECTION_FAILED_CODE: &str = "remote_connection_failed";
+pub const PASSCODE_REQUIRED_CODE: &str = "device_passcode_required";
+/// The Apple Keychain bridge's fixed text for a device without a passcode
+/// (`bitsov_ffi::keychain_status::PASSCODE_REQUIRED`, which Android does not
+/// link). Kept here so every target compiles the classification; a test binds
+/// the two copies wherever the bridge exists.
+pub const PASSCODE_REQUIRED: &str = "This device has no passcode, so Face ID and protected storage are off. Turn on a passcode in Settings, then try again.";
+/// A Mac without a Secure Enclave. The renderer shows its own copy for these.
+pub const SECURE_STORAGE_UNAVAILABLE_CODE: &str = "secure_storage_unavailable";
+/// The same, when an existing pairing was kept untouched for its original Mac.
+pub const SECURE_STORAGE_KEPT_CODE: &str = "secure_storage_unavailable_identity_kept";
+/// Mirrors `bitsov_ffi::keychain_status::NO_SECURE_ENCLAVE` (Android links no
+/// bridge); a test binds the two copies wherever the bridge exists.
+pub const NO_SECURE_ENCLAVE: &str = "This Mac has no Secure Enclave, so BitSov cannot store its pairing key safely. Nothing was saved.";
+pub const IDENTITY_KEPT: &str = " Your existing pairing is kept and works again on the Mac it was made on.";
+
+/// Classify the node's refusal of a pairing code by its reason, for every ticket
+/// kind (first pairing, owner, second device, legacy). Only a fixed local
+/// message crosses; the node's text stays out of the renderer.
+fn ticket_refusal(code: &str, message: &str, ticket: Option<&str>) -> Option<&'static str> {
+    if code != "authentication_failed" { return None; }
+    let reason = message.to_ascii_lowercase();
+    // A used, revoked or mismatched code needs a new ticket, whatever its kind.
+    if reason.contains("already used") || reason.contains("did not match") || reason.contains("does not match")
+        || reason.contains("did not verify") {
+        return Some(USED_TICKET_MESSAGE);
+    }
+    if reason.contains("expired") { return Some(EXPIRED_TICKET_MESSAGE); }
+    // Owner and second-device tickets are single use; any other refusal of one
+    // means it can no longer pair this device.
+    ticket.is_some_and(|c| c.starts_with("owner_") || c.starts_with("second_")).then_some(USED_TICKET_MESSAGE)
+}
 
 impl ConnectionError {
     pub fn main_window_only() -> Self {
@@ -400,7 +503,7 @@ impl From<&RemoteError> for ConnectionError {
             RemoteError::Unclaimed => (Unclaimed, error.to_string()),
             RemoteError::LocalNetwork | RemoteError::AndroidLocalNetwork => (LocalNetwork, error.to_string()),
             RemoteError::HandshakeUnavailable | RemoteError::Waiting(_) | RemoteError::Transport(_) =>
-                (Unreachable, "The remote node could not be reached.".into()),
+                (Unreachable, UNREACHABLE_CODE.into()),
             RemoteError::RateLimited(_) => (Busy, "The remote connection is busy. Try again shortly.".into()),
             // A very old expiry can also mean the device clock is wrong. This
             // is a recovery hint, never proof of clock skew or an expiry bypass.
@@ -408,17 +511,29 @@ impl From<&RemoteError> for ConnectionError {
                 (Clock, "Check this device's date and time, or request a fresh pairing link.".into()),
             RemoteError::Expired(_) => (Expired, error.to_string()),
             RemoteError::Refused(message) if message == USED_TICKET_MESSAGE => (Used, USED_TICKET_MESSAGE.into()),
-            _ => (Other, "The remote connection could not be established.".into()),
+            RemoteError::Refused(message) if message == EXPIRED_TICKET_MESSAGE => (Expired, EXPIRED_TICKET_MESSAGE.into()),
+            RemoteError::DeviceUnavailable => (DeviceUnavailable, PASSCODE_REQUIRED_CODE.into()),
+            RemoteError::Local(message) if message == PASSCODE_REQUIRED =>
+                (DeviceUnavailable, PASSCODE_REQUIRED_CODE.into()),
+            RemoteError::SecureStorageUnavailable { identity_kept } => (SecureStorageUnavailable,
+                if *identity_kept { SECURE_STORAGE_KEPT_CODE } else { SECURE_STORAGE_UNAVAILABLE_CODE }.into()),
+            _ => (Other, CONNECTION_FAILED_CODE.into()),
         };
         // Peer text may echo authentication codes. Only fixed local copy crosses.
         Self { kind, detail }
     }
 }
 
-// BSD sockets cannot definitively distinguish an iOS privacy denial from an
-// unavailable route. Preserve these classes without asserting permission was
-// denied; a timeout/refusal alone is not evidence of a privacy restriction.
-fn classify_connect_error(error: std::io::Error, ios: bool, endpoint: &str) -> RemoteError {
+/// Platforms that gate connections to local addresses behind a Local Network
+/// permission: iOS, and macOS 15 and later. On these a denial is reported as
+/// `LocalNetwork`, so the tester is pointed at the setting instead of a
+/// generic "unreachable".
+const LOCAL_NETWORK_PRIVACY: bool = cfg!(any(target_os = "ios", target_os = "macos"));
+
+// BSD sockets cannot definitively distinguish a Local Network privacy denial
+// from an unavailable route. Preserve these classes without asserting permission
+// was denied; a timeout/refusal alone is not evidence of a privacy restriction.
+fn classify_connect_error(error: std::io::Error, local_network_privacy: bool, endpoint: &str) -> RemoteError {
     use std::io::ErrorKind;
     let local = endpoint_parts(endpoint).is_ok_and(|(host, _)| {
         match host.parse::<std::net::IpAddr>() {
@@ -427,12 +542,17 @@ fn classify_connect_error(error: std::io::Error, ios: bool, endpoint: &str) -> R
             Err(_) => host.trim_end_matches('.').to_ascii_lowercase().ends_with(".local"),
         }
     });
-    if ios && local && matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::NetworkDown
+    if local_network_privacy && local && matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::NetworkDown
         | ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable) {
         RemoteError::LocalNetwork
     } else {
         RemoteError::HandshakeUnavailable
     }
+}
+
+/// A connect failure on this platform, classified as above.
+fn connect_error(error: std::io::Error, endpoint: &str) -> RemoteError {
+    classify_connect_error(error, LOCAL_NETWORK_PRIVACY, endpoint)
 }
 
 /// Exact UTF-8 string signed by the node for the pairing link.
@@ -450,7 +570,7 @@ pub fn node_id_fingerprint(node_id_hex: &str) -> String {
 
 pub fn new_local_auth_token() -> Result<String, RemoteError> {
     let mut token = [0u8; 32];
-    getrandom::getrandom(&mut token).map_err(|error| {
+    getrandom::fill(&mut token).map_err(|error| {
         RemoteError::Local(format!("cannot secure remote loopback proxy: {error}"))
     })?;
     Ok(hex::encode(token))
@@ -866,6 +986,9 @@ fn open_sealed_code(
             "protected storage is unavailable for this pairing link; try again on the original device".into(),
         ));
     };
+    if !sealer.hardware_available() {
+        return Err(RemoteError::SecureStorageUnavailable { identity_kept: true });
+    }
     if stored.code.is_some() {
         return Err(RemoteError::Local("the remote access descriptor is corrupt".into()));
     }
@@ -885,11 +1008,16 @@ fn open_sealed_code(
     Ok((stored, false))
 }
 
+#[cfg(not(windows))]
 fn persist_with(
     path: &Path,
     descriptor: &RemoteDescriptor,
     sealer: Option<&dyn Sealer>,
 ) -> Result<(), RemoteError> {
+    // A code that cannot be sealed is never written, not even to a tempfile.
+    if descriptor.code.is_some() && sealer.is_some_and(|sealer| !sealer.hardware_available()) {
+        return Err(RemoteError::SecureStorageUnavailable { identity_kept: false });
+    }
     let dir = path
         .parent()
         .ok_or_else(|| RemoteError::Local("remote config has no parent directory".into()))?;
@@ -938,6 +1066,19 @@ fn persist_with(
     Ok(())
 }
 
+/// The descriptor file's bytes; unchanged path read outside Windows.
+#[cfg(not(windows))]
+fn read_descriptor_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    std::fs::read(path)
+}
+
+/// Windows: the descriptor on the private-file layer.
+#[cfg(windows)]
+#[path = "remote_access/windows_store.rs"]
+mod windows_store;
+#[cfg(windows)]
+use windows_store::{persist_with, read_descriptor_file};
+
 /// Validate with the same parser as import, without storage or network access.
 pub fn preview_pairing_link(link: &str) -> Result<RemotePreviewView, RemoteError> {
     let descriptor = parse_pairing_link(link)?;
@@ -984,6 +1125,10 @@ pub fn forget_persisted(app_data_dir: &Path) -> Result<(), RemoteError> {
         let dir = app_data_dir.join(REMOTE_CONFIG_DIR);
         pairing::key::restrict_dir(&dir).map_err(|e| RemoteError::Local(e.to_string()))?;
         let reset = dir.join(LOCAL_PAIRING_RESET);
+        #[cfg(windows)]
+        crate::private_fs::ensure_marker(&reset)
+            .map_err(|e| RemoteError::Local(format!("cannot schedule local pairing reset: {e}")))?;
+        #[cfg(not(windows))]
         if reset.exists() {
             pairing::key::check_owner_only(&reset, "local pairing reset")
                 .map_err(|e| RemoteError::Local(e.to_string()))?;
@@ -1031,12 +1176,13 @@ fn load_with(
     path: &Path,
     sealer: Option<&dyn Sealer>,
 ) -> Result<Option<RemoteDescriptor>, RemoteError> {
-    if !path.exists() {
+    if pairing::key::nothing_at(path) {
         return Ok(None);
     }
+    #[cfg(not(windows))]
     pairing::key::check_owner_only(path, "remote access descriptor")
         .map_err(|e| RemoteError::Local(e.to_string()))?;
-    let bytes = std::fs::read(path)
+    let bytes = read_descriptor_file(path)
         .map_err(|e| RemoteError::Local(format!("cannot read remote descriptor: {e}")))?;
     if bytes.len() > MAX_LINK_BYTES {
         return Err(RemoteError::Local(
@@ -1050,6 +1196,14 @@ fn load_with(
     if migrate {
         // The atomic replacement unlinks the file that held the plaintext code.
         if let Err(error) = persist_with(path, &descriptor, sealer) {
+            // A missing Secure Enclave refuses before anything is written, so the
+            // existing pairing on disk is untouched: report it as kept.
+            let error = match error {
+                RemoteError::SecureStorageUnavailable { .. } => {
+                    RemoteError::SecureStorageUnavailable { identity_kept: true }
+                }
+                other => other,
+            };
             if !sealer.is_some_and(|sealer| sealer.allows_plaintext_fallback()) {
                 return Err(error);
             }
@@ -1270,7 +1424,7 @@ async fn pinned_handshake_bound<S: AsyncRead + AsyncWrite + Unpin>(
             .map_err(|_| RemoteError::Local("invalid built-in Noise protocol".into()))?;
         let mut noise = Builder::new(params)
             .local_private_key(&secret)
-            .build_initiator()
+            .and_then(|b| b.build_initiator())
             .map_err(|e| RemoteError::Local(format!("cannot initialize Noise: {e}")))?;
         let mut output = vec![0u8; MAX_HANDSHAKE_FRAME];
         let length = noise
@@ -1398,11 +1552,11 @@ async fn encrypted_auth<S: AsyncRead + AsyncWrite + Unpin>(
                         "authentication reply has an unsupported version".into(),
                     ));
                 }
-                let reason: String = if code == "already_paired" {
-                    "This device already has a pairing. Reconnect with its saved pairing; a second-device ticket is for a new device.".into()
-                } else if code == "authentication_failed"
-                    && descriptor.code.as_deref().is_some_and(|c| c.starts_with("owner_") || c.starts_with("second_")) {
-                    USED_TICKET_MESSAGE.into()
+                if code == "already_paired" {
+                    return Err(RemoteError::AlreadyPaired);
+                }
+                let reason: String = if let Some(fixed) = ticket_refusal(&code, &message, descriptor.code.as_deref()) {
+                    fixed.into()
                 } else { format!("{code}: {message}").chars().take(160).collect() };
                 Err(RemoteError::Refused(reason))
             }
@@ -1780,17 +1934,19 @@ async fn authenticated_prefix(
 }
 
 fn map_pre_auth_failure(error: RemoteError) -> RemoteError {
+    if is_lost_connection(&error) { RemoteError::HandshakeUnavailable } else { error }
+}
+
+/// The connection timed out or dropped: the box gave no answer to act on.
+fn is_lost_connection(error: &RemoteError) -> bool {
     match error {
-        RemoteError::Transport(message)
-            if message.starts_with("cannot read frame")
-                || message.starts_with("cannot write frame")
-                || message.starts_with("cannot connect to endpoint")
-                || message == "connection timed out"
-                || message == "frame write timed out" =>
-        {
-            RemoteError::HandshakeUnavailable
-        }
-        other => other,
+        RemoteError::HandshakeUnavailable => true,
+        RemoteError::Transport(message) => message.starts_with("cannot read frame")
+            || message.starts_with("cannot write frame")
+            || message.starts_with("cannot connect to endpoint")
+            || message == "connection timed out"
+            || message == "frame write timed out",
+        _ => false,
     }
 }
 
@@ -1806,10 +1962,10 @@ fn is_unauthenticated_local(error: &RemoteError) -> bool {
     )
 }
 
-async fn write_proxy_error(local: &mut TcpStream, status: &str, code: &str, message: &str) {
+pub(crate) async fn write_proxy_error(local: &mut TcpStream, status: &str, code: &str, message: &str) {
     let body = format!(r#"{{"code":"{code}","message":"{message}"}}"#);
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{PROXY_ERROR_HEADER}: {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = tokio::time::timeout(WRITE_TIMEOUT, async {
@@ -1825,7 +1981,7 @@ async fn write_connection_error(local: &mut TcpStream, error: &RemoteError) {
     }
     let (status, code, message) = match error {
         RemoteError::HandshakeUnavailable => ("503 Service Unavailable", "remote_handshake_unavailable", HANDSHAKE_UNAVAILABLE),
-        RemoteError::Refused(_) => ("403 Forbidden", "remote_pairing_refused", "remote node refused pairing"),
+        RemoteError::Refused(_) | RemoteError::AlreadyPaired => ("403 Forbidden", "remote_pairing_refused", "remote node refused pairing"),
         _ => ("502 Bad Gateway", "remote_transport_refused", "remote transport validation failed"),
     };
     write_proxy_error(local, status, code, message).await;
@@ -1846,7 +2002,7 @@ fn finalize_authenticated_pairing(
         let _config = REMOTE_CONFIG_LOCK.lock().unwrap();
         // Only update the descriptor this handshake started with. Import or
         // forget may have changed the next startup while the network awaited.
-        let stored = std::fs::read(config_path)
+        let stored = read_descriptor_file(config_path)
             .ok()
             .and_then(|bytes| saved_descriptor(&bytes));
         if !stored.is_some_and(|saved| saved.node_id == current.node_id
@@ -1889,6 +2045,42 @@ async fn connect_authenticated(
     Ok((remote, noise, client_id, scopes))
 }
 
+// The endpoint that last completed the handshake and authentication, per box
+// identity. Endpoints are public routing data; this is never persisted.
+static PREFERRED_ENDPOINTS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+const MAX_PREFERRED_ENDPOINTS: usize = 8;
+
+fn endpoint_memory_key(descriptor: &RemoteDescriptor) -> String {
+    format!("{}/{}/{}", descriptor.node_id, descriptor.transport_pubkey, descriptor.box_transport_pubkey)
+}
+
+/// Try the endpoint that worked last time first, then the rest in their
+/// advertised order. An unknown or no longer advertised endpoint changes nothing.
+fn ordered_endpoints<'a>(descriptor: &RemoteDescriptor, mut endpoints: Vec<&'a str>) -> Vec<&'a str> {
+    let key = endpoint_memory_key(descriptor);
+    let preferred = PREFERRED_ENDPOINTS.lock().ok()
+        .and_then(|memory| memory.iter().find(|(k, _)| *k == key).map(|(_, endpoint)| endpoint.clone()));
+    if let Some(index) = preferred.and_then(|p| endpoints.iter().position(|endpoint| *endpoint == p)) {
+        let endpoint = endpoints.remove(index);
+        endpoints.insert(0, endpoint);
+    }
+    endpoints
+}
+
+fn remember_endpoint(descriptor: &RemoteDescriptor, endpoint: &str) {
+    let key = endpoint_memory_key(descriptor);
+    let Ok(mut memory) = PREFERRED_ENDPOINTS.lock() else { return };
+    memory.retain(|(k, _)| *k != key);
+    if memory.len() >= MAX_PREFERRED_ENDPOINTS { memory.remove(0); }
+    memory.push((key, endpoint.to_owned()));
+}
+
+fn forget_endpoint(descriptor: &RemoteDescriptor, endpoint: &str) {
+    let key = endpoint_memory_key(descriptor);
+    let Ok(mut memory) = PREFERRED_ENDPOINTS.lock() else { return };
+    memory.retain(|(k, remembered)| *k != key || remembered != endpoint);
+}
+
 async fn connect_bound(
     descriptor: &RemoteDescriptor, key: &ClientKey, name: &str, recovery_node: Option<&str>,
     before_auth: Option<&(dyn Fn() -> Result<(), RemoteError> + Sync)>,
@@ -1896,6 +2088,8 @@ async fn connect_bound(
     let routes = if descriptor.endpoints.is_empty() { &descriptor.bootstrap_routes } else { &descriptor.endpoints };
     let endpoints = if routes.is_empty() { vec![descriptor.endpoint.as_str()] }
         else { routes.iter().map(String::as_str).collect() };
+    // Each unreachable endpoint costs up to CONNECT_TIMEOUT, on every new tunnel.
+    let endpoints = ordered_endpoints(descriptor, endpoints);
     let mut last = RemoteError::HandshakeUnavailable;
     for endpoint in endpoints {
         let attempt = async {
@@ -1907,14 +2101,27 @@ async fn connect_bound(
             let target = endpoint;
             let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(target))
                 .await.map_err(|_| RemoteError::HandshakeUnavailable)?
-                .map_err(|error| classify_connect_error(error, cfg!(target_os = "ios"), endpoint))?;
+                .map_err(|error| connect_error(error, endpoint))?;
             let (noise, hash) = pinned_handshake_bound(&mut stream, descriptor, key).await?;
             Ok::<_, RemoteError>((stream, noise, hash))
         }.await;
         match attempt {
             Ok((mut remote, mut noise, hash)) => {
-                let (client, scopes, proofs) = encrypted_auth(&mut remote, &mut noise, descriptor, key, name, recovery_node, before_auth).await?;
-                return Ok((remote, noise, hash, client, scopes, proofs));
+                match encrypted_auth(&mut remote, &mut noise, descriptor, key, name, recovery_node, before_auth).await {
+                    Ok((client, scopes, proofs)) => {
+                        remember_endpoint(descriptor, endpoint);
+                        return Ok((remote, noise, hash, client, scopes, proofs));
+                    }
+                    // A one-time code may already be spent on this box, so the
+                    // next endpoint could only refuse it, and an answer from the
+                    // box is final. Leaving here also keeps `before_auth` to one
+                    // run for a code; without a code it has nothing to retire.
+                    Err(error) if descriptor.has_code() || !is_lost_connection(&error) => return Err(error),
+                    Err(error) => {
+                        forget_endpoint(descriptor, endpoint);
+                        last = error;
+                    }
+                }
             }
             Err(error @ RemoteError::RateLimited(_)) => return Err(error),
             // Keep the actionable OS error if a later fallback is unreachable.
@@ -1936,7 +2143,7 @@ pub fn commit_bootstrap(app_dir: &Path, previous: &RemoteDescriptor,
 ) -> Result<RemoteDescriptor, RemoteError> {
     verify_transport_proof(node, live_key, live_signature)?;
     let _config = REMOTE_CONFIG_LOCK.lock().unwrap();
-    let stored = std::fs::read(config_path(app_dir)).ok().and_then(|bytes| saved_descriptor(&bytes));
+    let stored = read_descriptor_file(&config_path(app_dir)).ok().and_then(|bytes| saved_descriptor(&bytes));
     if !stored.is_some_and(|saved| saved.node_id == previous.node_id
         && saved.box_transport_pubkey == previous.box_transport_pubkey
         && saved.endpoint == previous.endpoint && saved.endpoints == previous.endpoints
@@ -1963,7 +2170,7 @@ pub fn commit_bootstrap(app_dir: &Path, previous: &RemoteDescriptor,
 pub fn clear_enrollment_commitment(app_dir: &Path, descriptor: &mut RemoteDescriptor) -> Result<(), RemoteError> {
     let _config = REMOTE_CONFIG_LOCK.lock().unwrap();
     let path = config_path(app_dir);
-    let mut saved = std::fs::read(&path).ok().and_then(|bytes| saved_descriptor(&bytes))
+    let mut saved = read_descriptor_file(&path).ok().and_then(|bytes| saved_descriptor(&bytes))
         .ok_or_else(|| RemoteError::Local("pairing ticket was forgotten or replaced".into()))?;
     if saved.node_id != descriptor.node_id || saved.endpoint != descriptor.endpoint
         || saved.transport_pubkey != descriptor.transport_pubkey || saved.code.is_some()
@@ -2185,7 +2392,7 @@ pub async fn authenticate_pinned_transport_and_save_record(
     let one_use = |d: &RemoteDescriptor| d.code.as_deref().is_some_and(|c| c.starts_with("second_") || c.starts_with("owner_"));
     // A previous interrupted send may already have retired the ticket on disk.
     let descriptor = if one_use(&descriptor) {
-        let saved = std::fs::read(&path).ok().and_then(|bytes| saved_descriptor(&bytes));
+        let saved = read_descriptor_file(&path).ok().and_then(|bytes| saved_descriptor(&bytes));
         match saved {
             Some(mut saved) if saved.code.is_none() && saved.node_id == descriptor.node_id
                 && saved.endpoint == descriptor.endpoint && saved.transport_pubkey == descriptor.transport_pubkey
@@ -2200,7 +2407,7 @@ pub async fn authenticate_pinned_transport_and_save_record(
         let mut current = current.lock().unwrap();
         if !one_use(&current) { return Ok(()); }
         let _config = REMOTE_CONFIG_LOCK.lock().unwrap();
-        let saved = std::fs::read(&path).ok().and_then(|bytes| saved_descriptor(&bytes));
+        let saved = read_descriptor_file(&path).ok().and_then(|bytes| saved_descriptor(&bytes));
         if !saved.is_some_and(|d| d.node_id == current.node_id && d.endpoint == current.endpoint
             && d.transport_pubkey == current.transport_pubkey && d.code == current.code) {
             return Err(RemoteError::Local("pairing ticket was forgotten or replaced".into()));
@@ -2217,7 +2424,10 @@ pub async fn authenticate_pinned_transport_and_save_record(
     let (_, _, _, client_id, scopes, _) = retry.run(|| async {
         let snapshot = current.lock().unwrap().clone();
         let result = connect_bound(&snapshot, key, client_name, None, Some(&retire)).await;
-        if matches!(&result, Err(RemoteError::Transport(_) | RemoteError::HandshakeUnavailable))
+        // The ticket was retired before its proof was sent. After a lost reply,
+        // or when the node already pairs this client identity, reconnect with
+        // the existing pairing: same keys, no code, never the ticket again.
+        if matches!(&result, Err(RemoteError::Transport(_) | RemoteError::HandshakeUnavailable | RemoteError::AlreadyPaired))
             && one_use(&snapshot) && !current.lock().unwrap().has_code() {
             let consumed = current.lock().unwrap().clone();
             return connect_bound(&consumed, key, client_name, None, None).await;
@@ -2230,7 +2440,7 @@ pub async fn authenticate_pinned_transport_and_save_record(
             return Err(RemoteError::Invalid("unexpected provisional pairing".into()));
         }
         let _config = REMOTE_CONFIG_LOCK.lock().unwrap();
-        let saved = std::fs::read(&path).ok().and_then(|bytes| saved_descriptor(&bytes));
+        let saved = read_descriptor_file(&path).ok().and_then(|bytes| saved_descriptor(&bytes));
         if !saved.is_some_and(|d| d.node_id == descriptor.node_id && d.endpoint == descriptor.endpoint
             && d.code.is_none() && d.enrollment_commitment == descriptor.enrollment_commitment) {
             return Err(RemoteError::Local("pairing ticket was forgotten or replaced".into()));
@@ -2244,6 +2454,34 @@ pub async fn authenticate_pinned_transport_and_save_record(
     let descriptor = Mutex::new(descriptor);
     finalize_authenticated_pairing(&descriptor, &path, pairing_store, key, client_id, scopes)?;
     descriptor.into_inner().map_err(|_| RemoteError::Local("remote descriptor lock is poisoned".into()))
+}
+
+/// Resolves once the local caller has closed or reset its connection, or sent
+/// something the sanitizer rejects. A close is only visible behind the bytes
+/// before it, so what the caller sends meanwhile (a request body) is read and
+/// held for the tunnel.
+async fn caller_gone(local: &mut TcpStream, http: &mut LocalHttpSanitizer, held: &mut Vec<u8>) -> Result<(), RemoteError> {
+    let mut buffer = vec![0u8; 4096];
+    while held.len() < MAX_HELD_LOCAL_BYTES {
+        match local.read(&mut buffer).await {
+            Ok(count @ 1..) => held.extend(http.push(&buffer[..count])?),
+            _ => return Ok(()),
+        }
+    }
+    std::future::pending().await
+}
+
+/// A call media WebSocket upgrade (`/api/v1/calls/<id>/media`), which may use
+/// the reserved slots.
+fn is_call_media_upgrade(http: &LocalHttpSanitizer, initial: &[u8]) -> bool {
+    let line = initial.split(|byte| *byte == b'\r').next().unwrap_or_default();
+    let Some(target) = std::str::from_utf8(line).ok()
+        .and_then(|line| line.strip_prefix("GET "))
+        .and_then(|line| line.strip_suffix(" HTTP/1.1")) else { return false };
+    let path = target.split('?').next().unwrap_or_default();
+    matches!(http.state, LocalHttpState::Upgraded)
+        && path.strip_prefix("/api/v1/calls/").and_then(|rest| rest.strip_suffix("/media"))
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
 struct AuthenticatedLocal {
@@ -2263,23 +2501,38 @@ async fn serve_connection(
 ) -> Result<(), RemoteError> {
     let AuthenticatedLocal {
         stream: mut local,
-        http: local_http,
-        initial: initial_local,
+        http: mut local_http,
+        initial: mut initial_local,
     } = local;
     let snapshot = descriptor
         .lock()
         .map_err(|_| RemoteError::Local("remote descriptor lock is poisoned".into()))?
         .clone();
-    let (remote, noise, client_id, scopes) = match retry
-        .run(|| connect_authenticated(&snapshot, &key, &client_name))
-        .await
-    {
+    // The node refused this app's pairing: admit no new tunnel (live feed, API
+    // polling) until the owner acts, and record a refusal seen here first.
+    // Both happen inside the serialized admission, so tunnels queued behind
+    // the refused handshake answer 403 without dialing.
+    // The request is already buffered. If its caller gives up while it waits
+    // or while the tunnel is being set up, drop it instead of forwarding it
+    // late. That cancels the dial and says nothing about the pairing.
+    let connected = tokio::select! {
+        biased;
+        gone = caller_gone(&mut local, &mut local_http, &mut initial_local) => return gone,
+        connected = tokio::time::timeout(
+            REMOTE_CONNECT_DEADLINE,
+            retry.run_unless_refused(|| connect_authenticated(&snapshot, &key, &client_name)),
+        ) => connected.unwrap_or(Err(RemoteError::HandshakeUnavailable)),
+    };
+    let (remote, noise, client_id, scopes) = match connected {
         Ok(connection) => connection,
         Err(error) => {
             write_connection_error(&mut local, &error).await;
             return Err(error);
         }
     };
+    if let Some(gone) = futures_util::FutureExt::now_or_never(caller_gone(&mut local, &mut local_http, &mut initial_local)) {
+        return gone;
+    }
 
     if noise.get_remote_static() != Some(&snapshot.transport_pubkey_bytes[..]) {
         write_proxy_error(&mut local, "503 Service Unavailable", "node_locked", "Node is locked after restart").await;
@@ -2371,19 +2624,88 @@ pub fn loopback_addr(api_base: &str) -> Result<SocketAddr, RemoteError> {
     Ok(address)
 }
 
+/// Loopback ports held for a proxy that starts later: bound but not listening,
+/// so no other process can bind the port and a connect to it is refused until
+/// the proxy listens. `start_proxy` listens on the held socket itself, so there
+/// is no window between choosing the port and serving it.
+static RESERVED_LOOPBACK: Mutex<Vec<tokio::net::TcpSocket>> = Mutex::new(Vec::new());
+
+/// Hold a fresh ephemeral IPv4 loopback port for a later `start_proxy` and
+/// return its address. The socket stays bound for the life of the process.
+pub fn reserve_loopback_port() -> std::io::Result<SocketAddr> {
+    let socket = bind_held_loopback(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+    let addr = socket.local_addr()?;
+    hold_loopback(addr, socket);
+    Ok(addr)
+}
+
+fn hold_loopback(addr: SocketAddr, socket: tokio::net::TcpSocket) {
+    let mut held = RESERVED_LOOPBACK.lock().unwrap_or_else(|e| e.into_inner());
+    held.retain(|s| s.local_addr().ok() != Some(addr));
+    held.push(socket);
+}
+
+fn take_reserved_loopback(addr: SocketAddr) -> Option<tokio::net::TcpSocket> {
+    let mut held = RESERVED_LOOPBACK.lock().unwrap_or_else(|e| e.into_inner());
+    let index = held.iter().position(|s| s.local_addr().ok() == Some(addr))?;
+    Some(held.swap_remove(index))
+}
+
+/// SO_REUSEADDR as `TcpListener::bind` sets it: on everywhere but Windows,
+/// where it would let another socket take the port.
+fn set_listener_reuseaddr(socket: &tokio::net::TcpSocket, on: bool) -> std::io::Result<()> {
+    if cfg!(windows) { return Ok(()); }
+    socket.set_reuseaddr(on)
+}
+
+/// Bind a socket to hold `addr`. SO_REUSEADDR is on for the bind, so a closed
+/// connection lingering in TIME_WAIT does not block it, and off while the
+/// socket is held: on Linux two unlistened SO_REUSEADDR sockets can share a
+/// port, so a held port with it on would be open to another socket.
+fn bind_held_loopback(addr: SocketAddr) -> std::io::Result<tokio::net::TcpSocket> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    set_listener_reuseaddr(&socket, true)?;
+    socket.bind(addr)?;
+    set_listener_reuseaddr(&socket, false)?;
+    Ok(socket)
+}
+
+/// Hold the port again after a proxy on a reserved port stopped, so a restart
+/// finds it held. Best effort: if the bind still fails, the next `start_proxy`
+/// binds the address itself.
+fn rereserve_loopback(addr: SocketAddr) {
+    if let Ok(socket) = bind_held_loopback(addr) { hold_loopback(addr, socket); }
+}
+
+/// The proxy's listener: the held socket when `addr` was reserved (true),
+/// otherwise a fresh bind of the configured address (false).
+async fn bind_proxy_listener(addr: SocketAddr) -> std::io::Result<(TcpListener, bool)> {
+    match take_reserved_loopback(addr) {
+        // Listen with SO_REUSEADDR on, as a fresh bind would: the accepted
+        // connections inherit it, so after a stop they do not block holding
+        // or binding the port again.
+        Some(socket) => set_listener_reuseaddr(&socket, true)
+            .and_then(|()| socket.listen(1024))
+            .map(|listener| (listener, true)),
+        None => TcpListener::bind(addr).await.map(|listener| (listener, false)),
+    }
+}
+
 /// Each HTTP connection occupies a Noise tunnel. Retain a bounded warm pool,
-/// leaving the proxy's eighth slot for the live WebSocket. Local connect stays
-/// bounded, while WAN requests have time to complete without losing the tunnel.
+/// leaving one shared slot for the live WebSocket (the reserved media slot is
+/// out of reach for HTTP anyway). Local connect stays bounded, while WAN
+/// requests have time to complete without losing the tunnel.
 pub fn http_client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(2))
-        .pool_max_idle_per_host(MAX_LOCAL_CONNECTIONS - 1)
+        .pool_max_idle_per_host(MAX_LOCAL_CONNECTIONS - RESERVED_MEDIA_CONNECTIONS - 1)
         .pool_idle_timeout(Duration::from_secs(55))
         .timeout(Duration::from_secs(15))
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn start_proxy(
     api_base: &str,
     app_data_dir: &Path,
@@ -2395,7 +2717,7 @@ pub async fn start_proxy(
     retry: Arc<RemoteRetry>,
 ) -> Result<RemoteProxy, RemoteError> {
     let local_addr = loopback_addr(api_base)?;
-    let listener = TcpListener::bind(local_addr)
+    let (listener, reserved) = bind_proxy_listener(local_addr)
         .await
         .map_err(|e| RemoteError::Local(format!("cannot bind remote loopback proxy: {e}")))?;
     let actual_addr = listener
@@ -2409,7 +2731,8 @@ pub async fn start_proxy(
     // HTTP keep-alive and WebSocket connections each retain one remote
     // TCP/Noise tunnel. Independent byte streams are never interleaved; this
     // bounded set is the safe reusable pool without adding a mux wire protocol.
-    let tunnel_permits = Arc::new(Semaphore::new(MAX_LOCAL_CONNECTIONS));
+    let tunnel_permits = Arc::new(Semaphore::new(MAX_LOCAL_CONNECTIONS - RESERVED_MEDIA_CONNECTIONS));
+    let media_permits = Arc::new(Semaphore::new(RESERVED_MEDIA_CONNECTIONS));
     let auth_permits = Arc::new(Semaphore::new(MAX_PENDING_LOCAL_AUTH));
     let last_error = Arc::new(Mutex::new(None));
 
@@ -2465,6 +2788,7 @@ pub async fn start_proxy(
                         let local_auth = local_auth.clone();
                         let last_error = last_error.clone();
                         let tunnel_permits = tunnel_permits.clone();
+                        let media_permits = media_permits.clone();
                         let retry = retry.clone();
                         let mut connection_stopped = stopped.clone();
                         connections.spawn(async move {
@@ -2489,7 +2813,10 @@ pub async fn start_proxy(
                                     }
                                 };
                             drop(auth_permit);
-                            let Ok(tunnel_permit) = tunnel_permits.try_acquire_owned() else {
+                            let reserved = if is_call_media_upgrade(&local_http, &initial_local) {
+                                media_permits.try_acquire_owned().ok()
+                            } else { None };
+                            let Some(tunnel_permit) = reserved.or_else(|| tunnel_permits.try_acquire_owned().ok()) else {
                                 write_proxy_error(
                                     &mut stream,
                                     "503 Service Unavailable",
@@ -2533,6 +2860,7 @@ pub async fn start_proxy(
             drop(listener);
             connections.abort_all();
             while connections.join_next().await.is_some() {}
+            if reserved { rereserve_loopback(actual_addr); }
             let _ = closed.send(());
         }
     });
@@ -2551,6 +2879,7 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     use std::net::IpAddr;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -2744,7 +3073,7 @@ mod tests {
                 "box_transport_pubkey": box_key,
                 "box_transport_signature": box_signature,
                 "expires_at": NOW + 86_400,
-                "hosted_by": "Rasmus's Pi",
+                "hosted_by": "Alex's Pi",
             });
             for (key, value) in extra.as_object().unwrap() {
                 fields[key] = value.clone();
@@ -2753,7 +3082,7 @@ mod tests {
         };
 
         let descriptor = parse_pairing_link_at(&ticket(serde_json::json!({})), NOW).unwrap();
-        assert_eq!(descriptor.hosted_by(), Some("Rasmus's Pi"));
+        assert_eq!(descriptor.hosted_by(), Some("Alex's Pi"));
         assert!(descriptor.has_code());
         // The node writes `null` when `[node].hosted_by` is unset.
         let unlabeled = parse_pairing_link_at(&ticket(serde_json::json!({ "hosted_by": null })), NOW).unwrap();
@@ -2775,9 +3104,9 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let live = ticket(serde_json::json!({ "expires_at": unix_now() + 86_400 }));
         let view = import_pairing_link(data.path(), &live).unwrap();
-        assert_eq!(view.hosted_by.as_deref(), Some("Rasmus's Pi"));
+        assert_eq!(view.hosted_by.as_deref(), Some("Alex's Pi"));
         let reloaded = load_persisted(data.path()).unwrap().unwrap();
-        assert_eq!(reloaded.hosted_by(), Some("Rasmus's Pi"));
+        assert_eq!(reloaded.hosted_by(), Some("Alex's Pi"));
         assert!(reloaded.has_code());
     }
 
@@ -2876,7 +3205,7 @@ mod tests {
         assert_eq!(label("  My Pi  ").as_deref(), Some("My Pi"));
         // Markup stays literal; the renderer shows it as text.
         assert_eq!(label("<img src=x onerror=alert(1)>").as_deref(), Some("<img src=x onerror=alert(1)>"));
-        for odd in ["Pi\u{202E}kcab", "Rasmus\u{7}Pi", "line\nbreak", "zero\u{200B}width", "\u{2066}Pi", "   ", ""] {
+        for odd in ["Pi\u{202E}kcab", "Alex\u{7}Pi", "line\nbreak", "zero\u{200B}width", "\u{2066}Pi", "   ", ""] {
             assert_eq!(label(odd), None, "{odd:?}");
         }
 
@@ -2974,6 +3303,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn persistence_is_owner_only_and_code_is_stripped() {
         let dir = tempfile::tempdir().unwrap();
         let node = SigningKey::from_bytes(&[11u8; 32]);
@@ -2995,6 +3325,11 @@ mod tests {
         assert!(!text.contains("\"code\""));
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    mod linux_candidate_tests {
+        include!("remote_access/linux_candidate_tests.rs");
+    }
+
     fn sealed_fixture(seed: u8) -> (tempfile::TempDir, PathBuf, RemoteDescriptor, String) {
         let dir = tempfile::tempdir().unwrap();
         let node = SigningKey::from_bytes(&[seed; 32]);
@@ -3003,6 +3338,51 @@ mod tests {
         let link = signed_link("127.0.0.1:4242".into(), &node, transport, &code);
         let path = config_path(dir.path());
         (dir, path, parse_pairing_link(&link).unwrap(), code)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_descriptor_round_trips_and_tampering_is_refused() {
+        use crate::at_rest::test_sealer::MemorySealer;
+        use crate::private_fs::fixtures::*;
+        if elevated() {
+            return;
+        }
+        let (dir, path, descriptor, code) = sealed_fixture(41);
+        persist_with(&path, &descriptor, Some(&MemorySealer)).unwrap();
+        persist_with(&path, &descriptor, Some(&MemorySealer)).unwrap();
+        let loaded = load_with(&path, Some(&MemorySealer)).unwrap().unwrap();
+        assert_eq!(loaded.code.as_deref(), Some(code.as_str()));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(&code) && text.contains("sealed_code"), "{text}");
+        // The reset marker is a private object too.
+        forget_persisted(dir.path()).unwrap();
+        let reset = path.parent().unwrap().join(LOCAL_PAIRING_RESET);
+        crate::private_fs::verify_file(&reset).unwrap();
+        persist_with(&path, &descriptor, Some(&MemorySealer)).unwrap();
+        // Extra access entry: refused for reading and replacing, bytes kept.
+        let bytes = std::fs::read(&path).unwrap();
+        grant_everyone_read(&path);
+        assert!(load_with(&path, Some(&MemorySealer)).is_err());
+        assert!(persist_with(&path, &descriptor, Some(&MemorySealer)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        // A leftover scratch file is refused, not reused or deleted.
+        let (_dir2, path2, descriptor2, _) = sealed_fixture(43);
+        persist_with(&path2, &descriptor2, Some(&MemorySealer)).unwrap();
+        let scratch = path2.with_file_name(format!("{REMOTE_CONFIG_FILE}.tmp"));
+        std::fs::write(&scratch, b"leftover").unwrap();
+        assert!(persist_with(&path2, &descriptor2, Some(&MemorySealer)).is_err());
+        assert_eq!(std::fs::read(&scratch).unwrap(), b"leftover");
+        // Reparse point at the descriptor folder.
+        let (dir3, path3, descriptor3, _) = sealed_fixture(45);
+        let target = dir3.path().join("elsewhere");
+        std::fs::create_dir(&target).unwrap();
+        junction(path3.parent().unwrap(), &target);
+        assert!(persist_with(&path3, &descriptor3, Some(&MemorySealer)).is_err());
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+        // Wrong owner.
+        let foreign = foreign_owned_dir().join(REMOTE_CONFIG_FILE);
+        assert!(persist_with(&foreign, &descriptor3, Some(&MemorySealer)).is_err());
     }
 
     #[test]
@@ -3058,6 +3438,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_plaintext_pending_code_is_sealed_once_on_load() {
         use crate::at_rest::test_sealer::MemorySealer;
         let (_dir, path, descriptor, code) = sealed_fixture(41);
@@ -3116,6 +3497,58 @@ mod tests {
         }
     }
 
+    /// A Mac without an enclave: a native call here would be a bug.
+    struct NoEnclaveSealer;
+    impl Sealer for NoEnclaveSealer {
+        fn seal(&self, _: &str, _: &[u8]) -> Result<Vec<u8>, String> { panic!("seal called without an enclave") }
+        fn open(&self, _: &str, _: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>, String> { panic!("open called without an enclave") }
+        fn hardware_available(&self) -> bool { false }
+    }
+    /// The same Mac, as the native bridge answers if it is asked anyway.
+    struct NoEnclaveBridge;
+    impl Sealer for NoEnclaveBridge {
+        fn seal(&self, _: &str, _: &[u8]) -> Result<Vec<u8>, String> { Err("no Secure Enclave".into()) }
+        fn open(&self, _: &str, _: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>, String> { Err("no Secure Enclave".into()) }
+        fn hardware_available(&self) -> bool { false }
+    }
+
+    #[test]
+    fn persisting_a_pairing_code_without_enclave_refuses_and_writes_nothing() {
+        let (dir, path, descriptor, code) = sealed_fixture(61);
+        assert!(descriptor.code.is_some());
+        let error = persist_with(&path, &descriptor, Some(&NoEnclaveSealer)).unwrap_err();
+        assert!(matches!(error, RemoteError::SecureStorageUnavailable { identity_kept: false }), "{error}");
+        assert!(!error.to_string().contains("try again"), "{error}");
+        assert!(!error.to_string().contains(&code));
+        assert!(!path.exists());
+        assert!(!path.with_file_name(format!("{REMOTE_CONFIG_FILE}.tmp")).exists());
+        assert!(!dir.path().join(REMOTE_CONFIG_DIR).exists(), "no directory or file was created");
+    }
+
+    #[test]
+    fn plaintext_code_migration_without_enclave_keeps_file_and_refuses() {
+        let (_dir, path, descriptor, _) = sealed_fixture(63);
+        persist_with(&path, &descriptor, None).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        // The saved pairing is untouched, so the refusal says it was kept, never "nothing was saved".
+        let error = load_with(&path, Some(&NoEnclaveBridge)).unwrap_err();
+        assert!(matches!(error, RemoteError::SecureStorageUnavailable { identity_kept: true }), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(!path.with_file_name(format!("{REMOTE_CONFIG_FILE}.tmp")).exists());
+    }
+
+    #[test]
+    fn sealed_code_without_enclave_is_refused_not_rewritten() {
+        use crate::at_rest::test_sealer::MemorySealer;
+        let (_dir, path, descriptor, _) = sealed_fixture(65);
+        persist_with(&path, &descriptor, Some(&MemorySealer)).unwrap();
+        let sealed = std::fs::read(&path).unwrap();
+        assert!(load_with(&path, Some(&NoEnclaveBridge)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), sealed);
+        assert!(load_with(&path, None).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), sealed);
+    }
+
     #[test]
     fn import_view_exposes_only_a_short_node_id_fingerprint() {
         let dir = tempfile::tempdir().unwrap();
@@ -3166,6 +3599,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn returning_auth_validates_existing_record_without_rewriting_it() {
         let app_dir = tempfile::tempdir().unwrap();
         let pairing_store = tempfile::tempdir().unwrap();
@@ -3204,6 +3638,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn derived_key_is_stable_and_not_the_ed25519_seed() {
         let a_dir = tempfile::tempdir().unwrap();
         let b_dir = tempfile::tempdir().unwrap();
@@ -3313,17 +3748,85 @@ mod tests {
         .is_err());
     }
 
+    #[test]
+    fn ticket_refusals_become_used_or_expired_for_every_ticket_kind() {
+        // Reasons the node sends with authentication_failed (konsensus-node remote_access).
+        let used = [
+            "first-pairing code is unavailable or already used",
+            "second-device ticket unavailable or already used",
+            "pairing request is unknown, already used, or expired",
+            "pairing code did not match",
+            "remote pairing proof did not verify",
+            "remote pairing key does not match the existing transport binding",
+        ];
+        let expired = ["first-pairing code expired", "second-device ticket invalid or expired", "operation expired"];
+        for ticket in [None, Some("legacy0123"), Some("owner_abc"), Some("second_abc")] {
+            for reason in used {
+                assert_eq!(ticket_refusal("authentication_failed", reason, ticket), Some(USED_TICKET_MESSAGE), "{reason}");
+            }
+            for reason in expired {
+                assert_eq!(ticket_refusal("authentication_failed", reason, ticket), Some(EXPIRED_TICKET_MESSAGE), "{reason}");
+            }
+            assert_eq!(ticket_refusal("box_locked", "first-pairing code expired", ticket), None);
+        }
+        // Any other refusal of a single-use owner or second-device ticket still means used.
+        assert_eq!(ticket_refusal("authentication_failed", "denied", Some("owner_x")), Some(USED_TICKET_MESSAGE));
+        assert_eq!(ticket_refusal("authentication_failed", "denied", Some("legacy")), None);
+        let used = ConnectionError::from(&RemoteError::Refused(USED_TICKET_MESSAGE.into()));
+        assert_eq!((used.kind, used.detail.as_str()), (ConnectionErrorKind::Used, USED_TICKET_MESSAGE));
+        let expired = ConnectionError::from(&RemoteError::Refused(EXPIRED_TICKET_MESSAGE.into()));
+        assert_eq!(expired.kind, ConnectionErrorKind::Expired);
+        // Unknown peer text never reaches the renderer.
+        let other = ConnectionError::from(&RemoteError::Refused("authentication_failed: secret".into()));
+        assert_eq!((other.kind, other.detail.as_str()), (ConnectionErrorKind::Other, CONNECTION_FAILED_CODE));
+    }
+
+    #[test]
+    fn diagnostics_are_codes_and_a_missing_passcode_has_its_own_kind() {
+        for error in [RemoteError::HandshakeUnavailable, RemoteError::Waiting(3), RemoteError::Transport("x".into())] {
+            let mapped = ConnectionError::from(&error);
+            assert_eq!((mapped.kind, mapped.detail.as_str()), (ConnectionErrorKind::Unreachable, UNREACHABLE_CODE));
+        }
+        for error in [RemoteError::DeviceUnavailable,
+                      RemoteError::Local(PASSCODE_REQUIRED.into())] {
+            let mapped = ConnectionError::from(&error);
+            assert_eq!((mapped.kind, mapped.detail.as_str()), (ConnectionErrorKind::DeviceUnavailable, PASSCODE_REQUIRED_CODE));
+        }
+        assert_eq!(serde_json::to_value(ConnectionErrorKind::DeviceUnavailable).unwrap(), "device_unavailable");
+        // The bridge's text and this copy must stay identical (no bridge on Android).
+        #[cfg(not(target_os = "android"))]
+        assert_eq!(bitsov_ffi::keychain_status::PASSCODE_REQUIRED, PASSCODE_REQUIRED);
+        assert_eq!(ConnectionError::from(&RemoteError::Local("other".into())).kind, ConnectionErrorKind::Other);
+    }
+
+    #[test]
+    fn secure_storage_unavailable_maps_to_its_own_connection_kind() {
+        for (identity_kept, code) in [(false, SECURE_STORAGE_UNAVAILABLE_CODE), (true, SECURE_STORAGE_KEPT_CODE)] {
+            let mapped = ConnectionError::from(&RemoteError::SecureStorageUnavailable { identity_kept });
+            assert_eq!((mapped.kind, mapped.detail.as_str()), (ConnectionErrorKind::SecureStorageUnavailable, code));
+            assert_ne!(mapped.kind, ConnectionErrorKind::DeviceUnavailable);
+            assert_ne!(mapped.detail, PASSCODE_REQUIRED_CODE);
+        }
+        assert_eq!(SECURE_STORAGE_UNAVAILABLE_CODE, "secure_storage_unavailable");
+        assert_eq!(serde_json::to_value(ConnectionErrorKind::SecureStorageUnavailable).unwrap(), "secure_storage_unavailable");
+        let text = RemoteError::SecureStorageUnavailable { identity_kept: true }.to_string();
+        assert!(text.contains("Secure Enclave") && text.contains("kept"), "{text}");
+        assert!(!text.contains("try again") && !text.to_lowercase().contains("clear"), "{text}");
+        #[cfg(not(target_os = "android"))]
+        assert_eq!(bitsov_ffi::keychain_status::NO_SECURE_ENCLAVE, NO_SECURE_ENCLAVE);
+    }
+
     fn transport_pair() -> (TransportState, TransportState) {
         let params: snow::params::NoiseParams = NOISE_PROTOCOL.parse().unwrap();
         let initiator_secret = [41u8; 32];
         let responder_secret = [42u8; 32];
         let mut initiator = Builder::new(params.clone())
             .local_private_key(&initiator_secret)
-            .build_initiator()
+            .and_then(|b| b.build_initiator())
             .unwrap();
         let mut responder = Builder::new(params)
             .local_private_key(&responder_secret)
-            .build_responder()
+            .and_then(|b| b.build_responder())
             .unwrap();
         let mut message = vec![0u8; MAX_HANDSHAKE_FRAME];
         let mut plaintext = vec![0u8; MAX_HANDSHAKE_FRAME];
@@ -3697,7 +4200,7 @@ mod tests {
         let params = NOISE_PROTOCOL.parse().unwrap();
         let mut noise = Builder::new(params)
             .local_private_key(&secret)
-            .build_responder()
+            .and_then(|b| b.build_responder())
             .unwrap();
         let mut output = vec![0u8; MAX_HANDSHAKE_FRAME];
         let message = read_frame(&mut stream, MAX_HANDSHAKE_FRAME).await?;
@@ -3717,7 +4220,7 @@ mod tests {
         let params = NOISE_PROTOCOL.parse().unwrap();
         let mut noise = Builder::new(params)
             .local_private_key(&secret)
-            .build_responder()
+            .and_then(|b| b.build_responder())
             .unwrap();
         let mut output = vec![0u8; MAX_HANDSHAKE_FRAME];
         let message = read_frame(&mut stream, MAX_HANDSHAKE_FRAME).await?;
@@ -3748,7 +4251,7 @@ mod tests {
     // Count socket handshakes, not requests, so losing pooling fails this test.
     async fn polling_responder(mut stream: TcpStream, secret: [u8; 32]) -> Result<(), RemoteError> {
         let mut noise = Builder::new(NOISE_PROTOCOL.parse().unwrap())
-            .local_private_key(&secret).build_responder().unwrap();
+            .local_private_key(&secret).and_then(|b| b.build_responder()).unwrap();
         let mut output = vec![0u8; MAX_HANDSHAKE_FRAME];
         let message = read_frame(&mut stream, MAX_HANDSHAKE_FRAME).await?;
         noise.read_message(&message, &mut output).unwrap();
@@ -3817,9 +4320,7 @@ mod tests {
         let key = Arc::new(ClientKey::load_or_create(store.path()).unwrap());
         let auth: Arc<str> = Arc::from("b".repeat(64));
         let retry = Arc::new(RemoteRetry::default());
-        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let local_base = format!("http://127.0.0.1:{}/api/v1", probe.local_addr().unwrap().port());
-        drop(probe);
+        let local_base = super::test_ports::proxy_api_base();
         persist_at(&config_path(app_dir.path()), &descriptor).unwrap();
         let proxy = start_proxy(&local_base, app_dir.path(), descriptor,
             key, "polling test", store.path().to_path_buf(), auth.clone(), retry.clone()).await.unwrap();
@@ -3904,9 +4405,7 @@ mod tests {
             .unwrap()
             .contains("\"code\""));
 
-        let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let dead_base = format!("http://{}/{}", dead.local_addr().unwrap(), "api/v1");
-        drop(dead);
+        let dead_base = super::test_ports::DEAD_API_BASE.to_string();
         let client = pairing::PairingClient::new(reqwest::Client::new(), dead_base);
         let error = pairing::establish_remote(&client, &key, pairing_store.path())
             .await
@@ -3960,6 +4459,762 @@ mod tests {
         assert!(server.await.unwrap().is_err());
     }
 
+    // Handshake and authenticate every accepted tunnel, then hand back what
+    // arrives inside it (the forwarded HTTP bytes) until the tunnel closes.
+    async fn authenticating_responder(listener: TcpListener, secret: [u8; 32], forwarded: mpsc::UnboundedSender<Vec<u8>>) {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(authenticate_and_forward(stream, secret, forwarded.clone()));
+        }
+    }
+
+    // Complete the handshake and read the app's authentication request.
+    async fn read_auth_request(stream: &mut TcpStream, secret: [u8; 32]) -> Result<TransportState, RemoteError> {
+        let mut noise = Builder::new(NOISE_PROTOCOL.parse().unwrap())
+            .local_private_key(&secret).and_then(|b| b.build_responder()).unwrap();
+        let mut output = vec![0u8; MAX_HANDSHAKE_FRAME];
+        let message = read_frame(stream, MAX_HANDSHAKE_FRAME).await?;
+        noise.read_message(&message, &mut output).unwrap();
+        let length = noise.write_message(&[], &mut output).unwrap();
+        write_frame(stream, &output[..length]).await?;
+        let message = read_frame(stream, MAX_HANDSHAKE_FRAME).await?;
+        noise.read_message(&message, &mut output).unwrap();
+        let mut noise = noise.into_transport_mode().unwrap();
+        let encrypted = read_frame(stream, MAX_TRANSPORT_FRAME).await?;
+        let auth = decode_transport(&mut noise, &encrypted, MAX_AUTH_PLAINTEXT)?;
+        let _: RemoteAuthRequest = serde_json::from_slice(&auth).unwrap();
+        Ok(noise)
+    }
+
+    // The node's answer to a client it does not know: a definitive refusal.
+    async fn refuse_authentication(mut stream: TcpStream, secret: [u8; 32]) -> Result<(), RemoteError> {
+        let mut noise = read_auth_request(&mut stream, secret).await?;
+        let response = serde_json::to_vec(&RemoteAuthResponse::Error {
+            v: 1, code: "authentication_failed".into(), message: "unknown client".into(),
+        }).unwrap();
+        let encrypted = encode_transport(&mut noise, &response)?;
+        write_frame(&mut stream, &encrypted).await
+    }
+
+    async fn authenticate_and_forward(mut stream: TcpStream, secret: [u8; 32], forwarded: mpsc::UnboundedSender<Vec<u8>>) -> Result<(), RemoteError> {
+        let mut noise = read_auth_request(&mut stream, secret).await?;
+        let response = serde_json::to_vec(&RemoteAuthResponse::Ok {
+            v: 1, client_id: "0123456789abcdef0123456789abcdef".into(),
+            scopes: vec!["read".into()],
+            box_transport_pubkey: None, box_transport_signature: None,
+            transport_pubkey: None, transport_signature: None,
+        }).unwrap();
+        let encrypted = encode_transport(&mut noise, &response)?;
+        write_frame(&mut stream, &encrypted).await?;
+        loop {
+            let encrypted = read_frame(&mut stream, MAX_TRANSPORT_FRAME).await?;
+            let _ = forwarded.send(decode_transport(&mut noise, &encrypted, MAX_NOISE_PLAINTEXT)?);
+        }
+    }
+
+    async fn proxy_for(descriptor: RemoteDescriptor, local_auth: &Arc<str>, retry: Arc<RemoteRetry>) -> (RemoteProxy, tempfile::TempDir, tempfile::TempDir) {
+        let app_dir = tempfile::tempdir().unwrap();
+        persist_at(&config_path(app_dir.path()), &descriptor).unwrap();
+        let pairing_store = tempfile::tempdir().unwrap();
+        let key = Arc::new(ClientKey::load_or_create(pairing_store.path()).unwrap());
+        let proxy = start_proxy(&super::test_ports::proxy_api_base(), app_dir.path(), descriptor, key,
+            "BitSov test", pairing_store.path().to_path_buf(), local_auth.clone(), retry).await.unwrap();
+        (proxy, app_dir, pairing_store)
+    }
+
+    /// `start_proxy` on a reserved root serves the held socket (no rebind) and,
+    /// once stopped, leaves the port held for the next start.
+    #[tokio::test]
+    async fn start_proxy_serves_a_reserved_port_and_holds_it_after_stop() {
+        let box_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let secret = [71u8; 32];
+        let node = SigningKey::from_bytes(&[72u8; 32]);
+        let public = X25519PublicKey::from(&StaticSecret::from(secret)).to_bytes();
+        let descriptor = parse_pairing_link(&signed_link(
+            box_listener.local_addr().unwrap().to_string(), &node, public, &test_code(73),
+        )).unwrap();
+        let reserved = reserve_loopback_port().unwrap();
+        let base = format!("http://127.0.0.1:{}/api/v1", reserved.port());
+        let app_dir = tempfile::tempdir().unwrap();
+        persist_at(&config_path(app_dir.path()), &descriptor).unwrap();
+        let pairing_store = tempfile::tempdir().unwrap();
+        let key = Arc::new(ClientKey::load_or_create(pairing_store.path()).unwrap());
+        let local_auth: Arc<str> = Arc::from(new_local_auth_token().unwrap());
+        let proxy = start_proxy(&base, app_dir.path(), descriptor, key, "BitSov test",
+            pairing_store.path().to_path_buf(), local_auth, Arc::new(RemoteRetry::default())).await.unwrap();
+        assert_eq!(proxy.local_addr(), reserved);
+        TcpStream::connect(reserved).await.expect("the proxy listens on the reserved port");
+        proxy.stop_and_wait().await;
+        assert!(std::net::TcpListener::bind(reserved).is_err(), "the port was left free after the stop");
+        assert!(take_reserved_loopback(reserved).is_some(), "the next start finds the port held");
+    }
+
+    // The caller gives up while the tunnel is still being set up (here: the
+    // box holds the handshake). The buffered request must not be sent later.
+    #[tokio::test]
+    async fn a_request_whose_caller_gave_up_is_never_forwarded() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let secret = [66u8; 32];
+        let node = SigningKey::from_bytes(&[65u8; 32]);
+        let public = X25519PublicKey::from(&StaticSecret::from(secret)).to_bytes();
+        let descriptor = parse_pairing_link(&signed_link(
+            listener.local_addr().unwrap().to_string(), &node, public, &test_code(67),
+        )).unwrap();
+        let (accepted_tx, mut accepted_rx) = mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (forwarded, mut forwarded_rx) = mpsc::unbounded_channel();
+        let server = tokio::spawn({
+            let release = release.clone();
+            async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                accepted_tx.send(()).unwrap();
+                release.notified().await;
+                let _ = authenticate_and_forward(stream, secret, forwarded).await;
+            }
+        });
+        let local_auth: Arc<str> = Arc::from("c".repeat(64));
+        let (proxy, _app, _store) = proxy_for(descriptor, &local_auth, Arc::new(RemoteRetry::default())).await;
+
+        let mut caller = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        caller.write_all(format!(
+            "GET /api/v1/status HTTP/1.1\r\nHost: localhost\r\n{LOCAL_AUTH_HEADER}: {local_auth}\r\n\r\n"
+        ).as_bytes()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), accepted_rx.recv()).await.unwrap().unwrap();
+        // The caller's own timeout fires: it closes the connection.
+        drop(caller);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        release.notify_one();
+        let late = tokio::time::timeout(Duration::from_secs(2), forwarded_rx.recv()).await;
+        assert!(!matches!(late, Ok(Some(_))), "a request was forwarded after its caller gave up");
+        drop(proxy);
+        server.abort();
+    }
+
+    // A request queued behind a slow tunnel setup gets a bounded wait. After
+    // the deadline it is answered (503) and never forwarded.
+    #[tokio::test]
+    async fn a_queued_request_has_an_overall_connect_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let secret = [69u8; 32];
+        let node = SigningKey::from_bytes(&[68u8; 32]);
+        let public = X25519PublicKey::from(&StaticSecret::from(secret)).to_bytes();
+        let descriptor = parse_pairing_link(&signed_link(
+            listener.local_addr().unwrap().to_string(), &node, public, &test_code(70),
+        )).unwrap();
+        let (forwarded, mut forwarded_rx) = mpsc::unbounded_channel();
+        let server = tokio::spawn(authenticating_responder(listener, secret, forwarded));
+        let local_auth: Arc<str> = Arc::from("d".repeat(64));
+        let retry = Arc::new(RemoteRetry::default());
+        let (proxy, _app, _store) = proxy_for(descriptor, &local_auth, retry.clone()).await;
+
+        // Another tunnel setup holds the handshake queue.
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let holder = tokio::spawn({
+            let retry = retry.clone();
+            async move { retry.run(|| async { let _ = held.await; Ok(()) }).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut caller = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        caller.write_all(format!(
+            "GET /api/v1/status HTTP/1.1\r\nHost: localhost\r\n{LOCAL_AUTH_HEADER}: {local_auth}\r\n\r\n"
+        ).as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::pause();
+        tokio::time::advance(REMOTE_CONNECT_DEADLINE + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        let mut response = String::new();
+        let read = tokio::time::timeout(Duration::from_secs(2), caller.read_to_string(&mut response)).await;
+        release.send(()).unwrap();
+        holder.await.unwrap().unwrap();
+        let late = tokio::time::timeout(Duration::from_secs(1), forwarded_rx.recv()).await;
+        assert!(!matches!(late, Ok(Some(_))), "a request was forwarded after the connect deadline");
+        assert!(read.is_ok(), "the caller is answered at the deadline");
+        assert!(response.starts_with("HTTP/1.1 503 Service Unavailable"), "{response}");
+        assert!(response.contains("remote_handshake_unavailable"));
+        assert!(response.contains(&format!("{PROXY_ERROR_HEADER}: remote_handshake_unavailable")));
+        assert!(!retry.is_refused(), "a deadline says nothing about the pairing");
+        drop(proxy);
+        server.abort();
+    }
+
+    async fn send_status_request(proxy: &RemoteProxy, local_auth: &str) -> TcpStream {
+        let mut caller = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        caller.write_all(format!(
+            "GET /api/v1/status HTTP/1.1\r\nHost: localhost\r\n{LOCAL_AUTH_HEADER}: {local_auth}\r\n\r\n"
+        ).as_bytes()).await.unwrap();
+        caller
+    }
+
+    // A refusal that arrives inside the connect race is recorded, is answered
+    // with the code the media link treats as final, and stops every later dial.
+    #[tokio::test]
+    async fn a_refusal_met_inside_the_connect_race_is_recorded_and_stops_dialing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let secret = [72u8; 32];
+        let node = SigningKey::from_bytes(&[71u8; 32]);
+        let public = X25519PublicKey::from(&StaticSecret::from(secret)).to_bytes();
+        let descriptor = parse_pairing_link(&signed_link(
+            listener.local_addr().unwrap().to_string(), &node, public, &test_code(73),
+        )).unwrap();
+        let dials = Arc::new(AtomicUsize::new(0));
+        let server = tokio::spawn({
+            let dials = dials.clone();
+            async move {
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    dials.fetch_add(1, Ordering::SeqCst);
+                    let _ = refuse_authentication(stream, secret).await;
+                }
+            }
+        });
+        let local_auth: Arc<str> = Arc::from("e".repeat(64));
+        let retry = Arc::new(RemoteRetry::default());
+        let (proxy, _app, _store) = proxy_for(descriptor, &local_auth, retry.clone()).await;
+        for _ in 0..3 {
+            let mut caller = send_status_request(&proxy, &local_auth).await;
+            let mut response = String::new();
+            tokio::time::timeout(Duration::from_secs(5), caller.read_to_string(&mut response)).await.unwrap().unwrap();
+            assert!(response.starts_with("HTTP/1.1 403 Forbidden"), "{response}");
+            assert!(response.contains(&format!("{PROXY_ERROR_HEADER}: remote_pairing_refused")), "{response}");
+            assert!(retry.is_refused());
+        }
+        assert_eq!(dials.load(Ordering::SeqCst), 1, "no dial once refused");
+        drop(proxy);
+        server.abort();
+    }
+
+    // The caller closes while the box holds the handshake. The dial is
+    // cancelled and nothing is recorded, even if the box would have refused.
+    #[tokio::test]
+    async fn a_caller_giving_up_mid_dial_is_not_a_refusal() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let secret = [75u8; 32];
+        let node = SigningKey::from_bytes(&[74u8; 32]);
+        let public = X25519PublicKey::from(&StaticSecret::from(secret)).to_bytes();
+        let descriptor = parse_pairing_link(&signed_link(
+            listener.local_addr().unwrap().to_string(), &node, public, &test_code(76),
+        )).unwrap();
+        let (accepted_tx, mut accepted_rx) = mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (forwarded, mut forwarded_rx) = mpsc::unbounded_channel();
+        let server = tokio::spawn({
+            let release = release.clone();
+            async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                accepted_tx.send(()).unwrap();
+                release.notified().await;
+                let _ = refuse_authentication(stream, secret).await;
+                authenticating_responder(listener, secret, forwarded).await;
+            }
+        });
+        let local_auth: Arc<str> = Arc::from("f".repeat(64));
+        let retry = Arc::new(RemoteRetry::default());
+        let (proxy, _app, _store) = proxy_for(descriptor, &local_auth, retry.clone()).await;
+
+        let caller = send_status_request(&proxy, &local_auth).await;
+        tokio::time::timeout(Duration::from_secs(2), accepted_rx.recv()).await.unwrap().unwrap();
+        drop(caller);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        release.notify_one();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!retry.is_refused(), "a caller's cancellation set the refused flag");
+        assert!(retry.connection_error().is_none(), "a caller's cancellation was counted as a failure");
+        assert_eq!(retry.failure_revision(), 0);
+
+        // The next caller dials normally once the cancelled attempt's spacing has passed.
+        while retry.remaining().is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _caller = send_status_request(&proxy, &local_auth).await;
+        let bytes = tokio::time::timeout(Duration::from_secs(5), forwarded_rx.recv()).await.unwrap().unwrap();
+        assert!(bytes.starts_with(b"GET /api/v1/status"));
+        drop(proxy);
+        server.abort();
+    }
+
+    // The caller closes while queued behind another tunnel's handshake, on the
+    // path that checks the refusal. Its turn must never come.
+    #[tokio::test]
+    async fn a_caller_that_gives_up_in_the_admission_queue_never_dials() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let secret = [78u8; 32];
+        let node = SigningKey::from_bytes(&[77u8; 32]);
+        let public = X25519PublicKey::from(&StaticSecret::from(secret)).to_bytes();
+        let descriptor = parse_pairing_link(&signed_link(
+            listener.local_addr().unwrap().to_string(), &node, public, &test_code(79),
+        )).unwrap();
+        let local_auth: Arc<str> = Arc::from("9".repeat(64));
+        let retry = Arc::new(RemoteRetry::default());
+        let (proxy, _app, _store) = proxy_for(descriptor, &local_auth, retry.clone()).await;
+
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let holder = tokio::spawn({
+            let retry = retry.clone();
+            async move { retry.run_unless_refused(|| async { let _ = held.await; Ok(()) }).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let caller = send_status_request(&proxy, &local_auth).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(caller);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        release.send(()).unwrap();
+        holder.await.unwrap().unwrap();
+        let dialed = tokio::time::timeout(Duration::from_millis(500), listener.accept()).await;
+        assert!(dialed.is_err(), "a caller that gave up still reached the box");
+        assert!(!retry.is_refused());
+        drop(proxy);
+    }
+
+    // A caller gives up only through its client's timeout, and `caller_gone`
+    // sees that only if the client closes the socket. Pin both halves: the
+    // close itself, and the request it stops at the proxy.
+    #[tokio::test]
+    async fn a_client_timeout_closes_the_socket_and_the_request_is_never_forwarded() {
+        // The whole request was read and no answer ever comes.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/{}", listener.local_addr().unwrap(), "api/v1/messages/compose");
+        let client = http_client_builder().timeout(Duration::from_millis(500)).build().unwrap();
+        let request = tokio::spawn(client.post(url).body("{\"kind\":404}").send());
+        let (mut accepted, _) = listener.accept().await.unwrap();
+        let mut seen = Vec::new();
+        let mut buffer = [0u8; 4096];
+        while !seen.ends_with(b"{\"kind\":404}") {
+            let read = accepted.read(&mut buffer).await.unwrap();
+            assert_ne!(read, 0, "the client gave up before it sent the request");
+            seen.extend_from_slice(&buffer[..read]);
+        }
+        assert!(request.await.unwrap().unwrap_err().is_timeout());
+        let closed = tokio::time::timeout(Duration::from_secs(2), accepted.read(&mut buffer)).await
+            .expect("the client closes its socket when the request times out");
+        assert!(matches!(closed, Ok(0) | Err(_)), "{closed:?}");
+
+        // Through the proxy, with the tunnel still queued, for the client-wide
+        // timeout (the 15 s callers) and a per-request one (the money path).
+        for per_request in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let secret = [87u8; 32];
+            let node = SigningKey::from_bytes(&[86u8; 32]);
+            let public = X25519PublicKey::from(&StaticSecret::from(secret)).to_bytes();
+            let descriptor = parse_pairing_link(&signed_link(
+                listener.local_addr().unwrap().to_string(), &node, public, &test_code(88),
+            )).unwrap();
+            let (forwarded, mut forwarded_rx) = mpsc::unbounded_channel();
+            let server = tokio::spawn(authenticating_responder(listener, secret, forwarded));
+            let local_auth: Arc<str> = Arc::from("6".repeat(64));
+            let retry = Arc::new(RemoteRetry::default());
+            let (proxy, _app, _store) = proxy_for(descriptor, &local_auth, retry.clone()).await;
+            let (release, held) = tokio::sync::oneshot::channel::<()>();
+            let holder = tokio::spawn({
+                let retry = retry.clone();
+                async move { retry.run(|| async { let _ = held.await; Ok(()) }).await }
+            });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+
+            let builder = http_client_builder();
+            let client = if per_request { builder } else { builder.timeout(Duration::from_millis(200)) }.build().unwrap();
+            let url = format!("http://{}/{}", proxy.local_addr(), "api/v1/messages/compose");
+            let post = client.post(url).header(LOCAL_AUTH_HEADER, local_auth.as_ref()).body("{\"kind\":404}");
+            let post = if per_request { post.timeout(Duration::from_millis(200)) } else { post };
+            assert!(post.send().await.unwrap_err().is_timeout());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            release.send(()).unwrap();
+            holder.await.unwrap().unwrap();
+            let late = tokio::time::timeout(Duration::from_secs(1), forwarded_rx.recv()).await;
+            assert!(!matches!(late, Ok(Some(_))), "forwarded after the client timed out (per request: {per_request})");
+            drop(proxy);
+            server.abort();
+        }
+    }
+
+    // A body too large for the first read is still in the socket when the
+    // caller closes. The close must be seen behind it.
+    #[tokio::test]
+    async fn a_caller_that_gives_up_after_sending_a_body_is_never_forwarded() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let secret = [81u8; 32];
+        let node = SigningKey::from_bytes(&[80u8; 32]);
+        let public = X25519PublicKey::from(&StaticSecret::from(secret)).to_bytes();
+        let descriptor = parse_pairing_link(&signed_link(
+            listener.local_addr().unwrap().to_string(), &node, public, &test_code(82),
+        )).unwrap();
+        let (accepted_tx, mut accepted_rx) = mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (forwarded, mut forwarded_rx) = mpsc::unbounded_channel();
+        let server = tokio::spawn({
+            let release = release.clone();
+            async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                accepted_tx.send(()).unwrap();
+                release.notified().await;
+                let _ = authenticate_and_forward(stream, secret, forwarded).await;
+            }
+        });
+        let local_auth: Arc<str> = Arc::from("8".repeat(64));
+        let (proxy, _app, _store) = proxy_for(descriptor, &local_auth, Arc::new(RemoteRetry::default())).await;
+
+        let mut caller = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        caller.write_all(format!(
+            "POST /api/v1/spend HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10000\r\n{LOCAL_AUTH_HEADER}: {local_auth}\r\n\r\n"
+        ).as_bytes()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), accepted_rx.recv()).await.unwrap().unwrap();
+        caller.write_all(&[b'z'; 10_000]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(caller);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        release.notify_one();
+        let late = tokio::time::timeout(Duration::from_secs(2), forwarded_rx.recv()).await;
+        assert!(!matches!(late, Ok(Some(_))), "a request was forwarded after its caller gave up");
+        drop(proxy);
+        server.abort();
+    }
+
+    // Bytes read while the tunnel was set up arrive once, in order, and a body
+    // over the holding limit keeps flowing through the tunnel afterwards.
+    #[tokio::test]
+    async fn a_body_sent_while_the_tunnel_is_set_up_is_forwarded_intact() {
+        for length in [10_000, MAX_HELD_LOCAL_BYTES + 256 * 1024] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let secret = [84u8; 32];
+            let node = SigningKey::from_bytes(&[83u8; 32]);
+            let public = X25519PublicKey::from(&StaticSecret::from(secret)).to_bytes();
+            let descriptor = parse_pairing_link(&signed_link(
+                listener.local_addr().unwrap().to_string(), &node, public, &test_code(85),
+            )).unwrap();
+            let (accepted_tx, mut accepted_rx) = mpsc::unbounded_channel();
+            let release = Arc::new(tokio::sync::Notify::new());
+            let (forwarded, mut forwarded_rx) = mpsc::unbounded_channel();
+            let server = tokio::spawn({
+                let release = release.clone();
+                async move {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    accepted_tx.send(()).unwrap();
+                    release.notified().await;
+                    let _ = authenticate_and_forward(stream, secret, forwarded).await;
+                }
+            });
+            let local_auth: Arc<str> = Arc::from("7".repeat(64));
+            let (proxy, _app, _store) = proxy_for(descriptor, &local_auth, Arc::new(RemoteRetry::default())).await;
+
+            let mut caller = TcpStream::connect(proxy.local_addr()).await.unwrap();
+            caller.write_all(format!(
+                "POST /api/v1/files HTTP/1.1\r\nHost: localhost\r\nContent-Length: {length}\r\n{LOCAL_AUTH_HEADER}: {local_auth}\r\n\r\n"
+            ).as_bytes()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(2), accepted_rx.recv()).await.unwrap().unwrap();
+            let body: Vec<u8> = (0..length).map(|index| (index % 251) as u8).collect();
+            let expected = body.clone();
+            // Held open: a close would drop the request.
+            let writer = tokio::spawn(async move { caller.write_all(&body).await.unwrap(); caller });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            release.notify_one();
+            let mut received = Vec::new();
+            let end = loop {
+                let bytes = tokio::time::timeout(Duration::from_secs(10), forwarded_rx.recv()).await.unwrap().unwrap();
+                received.extend(bytes);
+                if let Some(end) = received.windows(4).position(|w| w == b"\r\n\r\n") {
+                    if received.len() >= end + 4 + length { break end + 4; }
+                }
+            };
+            assert!(received.starts_with(b"POST /api/v1/files HTTP/1.1\r\n"));
+            assert!(received[end..] == expected[..], "the body changed on its way through ({length} bytes)");
+            let _caller = writer.await.unwrap();
+            drop(proxy);
+            server.abort();
+        }
+    }
+
+    #[test]
+    fn only_the_proxys_own_transient_errors_are_retryable() {
+        for code in TRANSIENT_PROXY_ERRORS {
+            assert_eq!(transient_proxy_error(Some(code), None), Some(code));
+            let body = format!(r#"{{"code":"{code}","message":"x"}}"#);
+            assert_eq!(transient_proxy_error(None, Some(body.as_bytes())), Some(code));
+        }
+        for code in ["remote_pairing_refused", "remote_proxy_unauthorized", "node_locked", "call_not_admitted"] {
+            assert_eq!(transient_proxy_error(Some(code), None), None);
+            let body = format!(r#"{{"code":"{code}","message":"x"}}"#);
+            assert_eq!(transient_proxy_error(None, Some(body.as_bytes())), None);
+        }
+        assert_eq!(transient_proxy_error(None, Some(br#"{"error":"not admitted"}"#)), None);
+        assert_eq!(transient_proxy_error(None, Some(b"Service Unavailable")), None);
+        assert_eq!(transient_proxy_error(None, None), None);
+    }
+
+    // Skip one CONNECT_TIMEOUT on the virtual clock once the dead endpoint
+    // holds an attempt. Real loopback IO runs on the real clock, because a
+    // paused clock auto-advances while the runtime waits for socket events.
+    async fn skip_dead_endpoint(accepts: &std::sync::atomic::AtomicUsize, expected: usize) {
+        while accepts.load(std::sync::atomic::Ordering::SeqCst) < expected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::pause();
+        tokio::time::advance(CONNECT_TIMEOUT).await;
+        tokio::time::resume();
+    }
+
+    // A box can advertise an address this device cannot reach (for example a
+    // container bridge) before the reachable one. Only the first new tunnel
+    // may pay the connect timeout for it.
+    #[tokio::test]
+    async fn new_tunnels_try_the_endpoint_that_last_worked_first() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_endpoint = dead.local_addr().unwrap().to_string();
+        let dead_accepts = Arc::new(AtomicUsize::new(0));
+        let silent = tokio::spawn({
+            let dead_accepts = dead_accepts.clone();
+            async move {
+                let mut held = Vec::new();
+                loop {
+                    // Accept the TCP connection, never answer the handshake.
+                    held.push(dead.accept().await.unwrap().0);
+                    dead_accepts.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+        let live = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live_endpoint = live.local_addr().unwrap().to_string();
+        let secret = [62u8; 32];
+        let node = SigningKey::from_bytes(&[61u8; 32]);
+        let public = X25519PublicKey::from(&StaticSecret::from(secret)).to_bytes();
+        let mut descriptor = parse_pairing_link(&signed_link(
+            dead_endpoint.clone(), &node, public, &test_code(63),
+        )).unwrap();
+        descriptor.endpoints = vec![dead_endpoint, live_endpoint];
+        let (forwarded, _forwarded_rx) = mpsc::unbounded_channel();
+        let server = tokio::spawn(authenticating_responder(live, secret, forwarded));
+        let store = tempfile::tempdir().unwrap();
+        let key = ClientKey::load_or_create(store.path()).unwrap();
+
+        let start = tokio::time::Instant::now();
+        let (first, ()) = tokio::join!(
+            connect_authenticated(&descriptor, &key, "test phone"),
+            skip_dead_endpoint(&dead_accepts, 1),
+        );
+        assert!(first.is_ok(), "the second endpoint answers");
+        assert!(start.elapsed() >= CONNECT_TIMEOUT, "{:?}", start.elapsed());
+        assert_eq!(dead_accepts.load(Ordering::SeqCst), 1);
+
+        // No clock skip this time: the remembered endpoint answers at once.
+        let second = tokio::time::timeout(Duration::from_secs(2),
+            connect_authenticated(&descriptor, &key, "test phone")).await
+            .expect("the remembered endpoint is tried first, without a connect timeout");
+        assert!(second.is_ok());
+        assert_eq!(dead_accepts.load(Ordering::SeqCst), 1, "the unreachable endpoint is not tried again");
+
+        // A descriptor that no longer lists the remembered endpoint falls back
+        // to its own order.
+        let mut moved = descriptor.clone();
+        moved.endpoints.truncate(1);
+        let (result, ()) = tokio::join!(
+            connect_authenticated(&moved, &key, "test phone"),
+            skip_dead_endpoint(&dead_accepts, 2),
+        );
+        assert!(result.is_err());
+        assert_eq!(dead_accepts.load(Ordering::SeqCst), 2);
+        silent.abort();
+        server.abort();
+    }
+
+    // What a box does once it has the app's authentication request.
+    enum AuthStage { Stall, Drop, Answer(Vec<u8>) }
+
+    // Completes the handshake on every tunnel, then behaves as `stage` says.
+    // Returns how many authentication requests arrived.
+    fn box_failing_auth(listener: TcpListener, secret: [u8; 32], stage: AuthStage) -> (Arc<std::sync::atomic::AtomicUsize>, tokio::task::JoinHandle<()>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counted = requests.clone();
+        let server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let Ok(mut noise) = read_auth_request(&mut stream, secret).await else { continue };
+                counted.fetch_add(1, Ordering::SeqCst);
+                match &stage {
+                    AuthStage::Stall => held.push(stream),
+                    AuthStage::Drop => drop(stream),
+                    AuthStage::Answer(answer) => {
+                        let encrypted = encode_transport(&mut noise, answer).unwrap();
+                        write_frame(&mut stream, &encrypted).await.unwrap();
+                        held.push(stream);
+                    }
+                }
+            }
+        });
+        (requests, server)
+    }
+
+    // Counts connections and answers nothing.
+    fn counting_listener(listener: TcpListener) -> (Arc<std::sync::atomic::AtomicUsize>, tokio::task::JoinHandle<()>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dials = Arc::new(AtomicUsize::new(0));
+        let counted = dials.clone();
+        let server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                held.push(listener.accept().await.unwrap().0);
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        (dials, server)
+    }
+
+    // One box at two addresses. `seed` keeps its endpoint memory to this test.
+    fn box_at_two_endpoints(seed: u8, first: &str, second: &str) -> ([u8; 32], RemoteDescriptor) {
+        let secret = [seed; 32];
+        let node = SigningKey::from_bytes(&[seed + 1; 32]);
+        let public = X25519PublicKey::from(&StaticSecret::from(secret)).to_bytes();
+        let mut descriptor = parse_pairing_link(&signed_link(first.to_owned(), &node, public, &test_code(seed + 2))).unwrap();
+        descriptor.endpoints = vec![first.to_owned(), second.to_owned()];
+        (secret, descriptor)
+    }
+
+    async fn loopback_listener() -> (TcpListener, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        (listener, endpoint)
+    }
+
+    // The memory is only replaced by a later success, so an endpoint that
+    // finishes the handshake and then fails must not hold back the others.
+    #[tokio::test]
+    async fn a_remembered_endpoint_that_fails_in_auth_gives_way_to_the_next() {
+        use std::sync::atomic::Ordering;
+        for (seed, stage) in [(120u8, AuthStage::Stall), (130, AuthStage::Drop)] {
+            let stalls = matches!(stage, AuthStage::Stall);
+            let (remembered, remembered_endpoint) = loopback_listener().await;
+            let (real, real_endpoint) = loopback_listener().await;
+            let (secret, mut descriptor) = box_at_two_endpoints(seed, &remembered_endpoint, &real_endpoint);
+            descriptor.code = None;
+            let (requests, failing) = box_failing_auth(remembered, secret, stage);
+            let (forwarded, _forwarded_rx) = mpsc::unbounded_channel();
+            let server = tokio::spawn(authenticating_responder(real, secret, forwarded));
+            let store = tempfile::tempdir().unwrap();
+            let key = ClientKey::load_or_create(store.path()).unwrap();
+            remember_endpoint(&descriptor, &remembered_endpoint);
+
+            let first = if stalls {
+                tokio::join!(
+                    connect_authenticated(&descriptor, &key, "test phone"),
+                    skip_dead_endpoint(&requests, 1),
+                ).0
+            } else {
+                connect_authenticated(&descriptor, &key, "test phone").await
+            };
+            assert!(first.is_ok(), "the other endpoint answers: {:?}", first.err());
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+            // No clock skip: the endpoint that worked is tried first.
+            let second = tokio::time::timeout(Duration::from_secs(2),
+                connect_authenticated(&descriptor, &key, "test phone")).await
+                .expect("the next tunnel starts at the endpoint that worked");
+            assert!(second.is_ok());
+            assert_eq!(requests.load(Ordering::SeqCst), 1, "the failing endpoint is not tried again");
+            failing.abort();
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_in_auth_is_final_and_does_not_try_the_next_endpoint() {
+        use std::sync::atomic::Ordering;
+        let answer = |code: &str| serde_json::to_vec(&RemoteAuthResponse::Error {
+            v: 1, code: code.into(), message: "unknown client".into(),
+        }).unwrap();
+        type Expected = fn(&RemoteError) -> bool;
+        let cases: [(u8, Vec<u8>, Expected); 3] = [
+            (140, answer("authentication_failed"), |error| matches!(error, RemoteError::Refused(_))),
+            (150, answer("already_paired"), |error| matches!(error, RemoteError::AlreadyPaired)),
+            (160, b"not an authentication reply".to_vec(), |error| matches!(error, RemoteError::Transport(m) if m.contains("wrong shape"))),
+        ];
+        for (seed, reply, expected) in cases {
+            let (answering, answering_endpoint) = loopback_listener().await;
+            let (other, other_endpoint) = loopback_listener().await;
+            let (secret, mut descriptor) = box_at_two_endpoints(seed, &answering_endpoint, &other_endpoint);
+            descriptor.code = None;
+            let (requests, answers) = box_failing_auth(answering, secret, AuthStage::Answer(reply));
+            let (dials, silent) = counting_listener(other);
+            let store = tempfile::tempdir().unwrap();
+            let key = ClientKey::load_or_create(store.path()).unwrap();
+            remember_endpoint(&descriptor, &answering_endpoint);
+
+            let error = connect_authenticated(&descriptor, &key, "test phone").await.expect_err("the box refused");
+            assert!(expected(&error), "{error}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+            assert_eq!(dials.load(Ordering::SeqCst), 0, "{error}");
+            assert_eq!(ordered_endpoints(&descriptor, vec![&other_endpoint, &answering_endpoint])[0], answering_endpoint,
+                "an endpoint that answered stays remembered");
+            answers.abort();
+            silent.abort();
+        }
+    }
+
+    // The first box may have consumed the ticket with no reply reaching the app.
+    // Sending it to another endpoint could only turn that into a refusal.
+    #[tokio::test]
+    async fn a_one_time_code_is_not_sent_to_another_endpoint_after_an_auth_failure() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for (seed, stage) in [(170u8, AuthStage::Stall), (180, AuthStage::Drop)] {
+            let stalls = matches!(stage, AuthStage::Stall);
+            let (first, first_endpoint) = loopback_listener().await;
+            let (other, other_endpoint) = loopback_listener().await;
+            let (secret, descriptor) = box_at_two_endpoints(seed, &first_endpoint, &other_endpoint);
+            assert!(descriptor.has_code());
+            let (requests, failing) = box_failing_auth(first, secret, stage);
+            let (dials, silent) = counting_listener(other);
+            let store = tempfile::tempdir().unwrap();
+            let key = ClientKey::load_or_create(store.path()).unwrap();
+            let retired = AtomicUsize::new(0);
+            let retire = || -> Result<(), RemoteError> {
+                retired.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            };
+
+            let connect = connect_bound(&descriptor, &key, "test phone", None, Some(&retire));
+            let result = if stalls {
+                tokio::join!(connect, skip_dead_endpoint(&requests, 1)).0
+            } else {
+                connect.await
+            };
+            let error = result.err().expect("no endpoint may pair");
+            assert!(is_lost_connection(&error), "{error}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+            assert_eq!(dials.load(Ordering::SeqCst), 0, "the ticket stays with the first box");
+            assert_eq!(retired.load(Ordering::SeqCst), 1);
+            failing.abort();
+            silent.abort();
+        }
+    }
+
+    // With every endpoint failing, no success replaces the memory, so the one
+    // that failed in auth has to be forgotten. Another endpoint's memory stays.
+    #[tokio::test]
+    async fn only_the_endpoint_that_failed_in_auth_is_forgotten() {
+        let (failing_listener, failing_endpoint) = loopback_listener().await;
+        let (closed, closed_endpoint) = loopback_listener().await;
+        drop(closed);
+        let (secret, mut descriptor) = box_at_two_endpoints(190, &closed_endpoint, &failing_endpoint);
+        descriptor.code = None;
+        let (_requests, failing) = box_failing_auth(failing_listener, secret, AuthStage::Drop);
+        let store = tempfile::tempdir().unwrap();
+        let key = ClientKey::load_or_create(store.path()).unwrap();
+        let advertised = vec![closed_endpoint.as_str(), failing_endpoint.as_str()];
+
+        remember_endpoint(&descriptor, &closed_endpoint);
+        assert!(connect_authenticated(&descriptor, &key, "test phone").await.is_err());
+        let reversed: Vec<&str> = advertised.iter().rev().copied().collect();
+        assert_eq!(ordered_endpoints(&descriptor, reversed.clone())[0], closed_endpoint, "not the endpoint that failed");
+
+        remember_endpoint(&descriptor, &failing_endpoint);
+        assert!(connect_authenticated(&descriptor, &key, "test phone").await.is_err());
+        assert_eq!(ordered_endpoints(&descriptor, advertised.clone()), advertised, "the memory is gone");
+        failing.abort();
+    }
+
     #[tokio::test]
     async fn proxy_caps_authenticated_local_connections() {
         let remote_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4008,7 +5263,7 @@ mod tests {
             "GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\n{LOCAL_AUTH_HEADER}: {local_auth}\r\n\r\n"
         );
         let mut held_local = Vec::new();
-        for _ in 0..MAX_LOCAL_CONNECTIONS {
+        for _ in 0..MAX_LOCAL_CONNECTIONS - RESERVED_MEDIA_CONNECTIONS {
             let mut stream = TcpStream::connect(proxy.local_addr()).await.unwrap();
             stream.write_all(request.as_bytes()).await.unwrap();
             held_local.push(stream);
@@ -4032,7 +5287,26 @@ mod tests {
         let response = String::from_utf8(response).unwrap();
         assert!(response.starts_with("HTTP/1.1 503 Service Unavailable"));
         assert!(response.contains("remote_proxy_busy"));
+        assert!(response.contains(&format!("{PROXY_ERROR_HEADER}: remote_proxy_busy\r\n")));
 
+        // A call's media socket still gets the reserved slot (it queues for
+        // the handshake like the others); a second one does not.
+        let media = format!(
+            "GET /api/v1/calls/0123456789abcdef0123456789abcdef/media?peer={} HTTP/1.1\r\nHost: localhost\r\n\
+             Connection: Upgrade\r\nUpgrade: websocket\r\n{LOCAL_AUTH_HEADER}: {local_auth}\r\n\r\n", "ab".repeat(32)
+        );
+        let mut call_media = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        call_media.write_all(media.as_bytes()).await.unwrap();
+        let mut byte = [0u8; 1];
+        assert!(tokio::time::timeout(Duration::from_millis(200), call_media.read(&mut byte)).await.is_err(),
+            "the media socket must not be turned away while HTTP holds every shared slot");
+        let mut second_media = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        second_media.write_all(media.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(1), second_media.read_to_end(&mut response)).await.unwrap();
+        assert!(String::from_utf8(response).unwrap().contains("remote_proxy_busy"));
+
+        drop(call_media);
         drop(held_local);
         drop(proxy);
         remote_server.abort();
@@ -4195,6 +5469,89 @@ mod tests {
         server.await.unwrap();
     }
 
+    /// A reserved port stays held from reservation until the proxy listens on the
+    /// same socket: no other socket can bind it and a connect is refused meanwhile.
+    #[tokio::test]
+    async fn reserved_loopback_port_is_held_until_the_proxy_listens_on_it() {
+        let addr = reserve_loopback_port().unwrap();
+        assert!(addr.ip().is_loopback());
+        assert_ne!(addr.port(), 0);
+        assert!(std::net::TcpListener::bind(addr).is_err(), "another socket took the reserved port");
+        assert!(TcpStream::connect(addr).await.is_err(), "nothing listens before the proxy starts");
+        let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
+        assert!(reserved);
+        assert_eq!(listener.local_addr().unwrap(), addr);
+        let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        client.unwrap();
+        accepted.unwrap();
+        assert!(take_reserved_loopback(addr).is_none(), "the proxy consumed the reservation");
+    }
+
+    /// A proxy restart finds the reserved port held again once the old listener is closed.
+    #[tokio::test]
+    async fn stopped_proxy_holds_its_reserved_port_again() {
+        let addr = reserve_loopback_port().unwrap();
+        let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
+        assert!(reserved);
+        drop(listener);
+        rereserve_loopback(addr);
+        assert!(std::net::TcpListener::bind(addr).is_err(), "the port was left free after the stop");
+        let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
+        assert!(reserved);
+        assert_eq!(listener.local_addr().unwrap(), addr);
+    }
+
+    /// SO_REUSEADDR of a listener, read through tokio's socket wrapper (no unsafe).
+    #[cfg(unix)]
+    fn reuse_address(listener: TcpListener) -> bool {
+        let fd: std::os::fd::OwnedFd = listener.into_std().unwrap().into();
+        tokio::net::TcpSocket::from_std_stream(std::net::TcpStream::from(fd)).reuseaddr().unwrap()
+    }
+
+    /// The listener on a reserved port carries the same SO_REUSEADDR setting as a
+    /// fresh `TcpListener::bind`, so connections it accepted and closed do not
+    /// keep the port from being held or bound again on restart.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reserved_listener_reuses_the_address_like_a_fresh_bind() {
+        let fresh = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await.unwrap();
+        let addr = reserve_loopback_port().unwrap();
+        let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
+        assert!(reserved);
+        assert_eq!(reuse_address(listener), reuse_address(fresh));
+    }
+
+    /// A proxy stopped after it closed a connection first (its side lingers in
+    /// TIME_WAIT) still holds its port again, and the held port stays exclusive.
+    #[tokio::test]
+    async fn stopped_proxy_holds_its_port_again_while_a_closed_connection_lingers() {
+        use tokio::io::AsyncReadExt;
+        let addr = reserve_loopback_port().unwrap();
+        let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
+        assert!(reserved);
+        let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let mut client = client.unwrap();
+        drop(accepted.unwrap().0);
+        let mut rest = Vec::new();
+        client.read_to_end(&mut rest).await.unwrap();
+        drop(client);
+        drop(listener);
+        rereserve_loopback(addr);
+        assert!(std::net::TcpListener::bind(addr).is_err(), "the held port is open to another socket");
+        let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
+        assert!(reserved, "the stopped proxy did not hold its port again");
+        assert_eq!(listener.local_addr().unwrap(), addr);
+    }
+
+    /// An address that was never reserved (every default build) binds as before.
+    #[tokio::test]
+    async fn unreserved_address_binds_directly() {
+        let addr = loopback_addr(&super::test_ports::proxy_api_base()).unwrap();
+        let (listener, reserved) = bind_proxy_listener(addr).await.unwrap();
+        assert!(!reserved);
+        assert_eq!(listener.local_addr().unwrap(), addr);
+    }
+
     #[test]
     fn proxy_bind_is_loopback_only() {
         let api = |host: &str| format!("http://{host}:3141/{}", "api/v1");
@@ -4250,6 +5607,18 @@ mod onboarding_error_tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_macos_local_network_denial_points_at_the_setting() {
+        for kind in [std::io::ErrorKind::PermissionDenied, std::io::ErrorKind::HostUnreachable] {
+            let error = connect_error(std::io::Error::from(kind), "10.0.0.2:9735");
+            assert!(matches!(error, RemoteError::LocalNetwork), "{kind:?}");
+            assert!(error.to_string().contains("Local Network permission"));
+        }
+        assert!(matches!(connect_error(std::io::Error::from(std::io::ErrorKind::TimedOut), "10.0.0.2:9735"), RemoteError::HandshakeUnavailable));
+        assert!(matches!(connect_error(std::io::Error::from(std::io::ErrorKind::HostUnreachable), "example.com:9735"), RemoteError::HandshakeUnavailable));
+    }
+
     #[test]
     fn ios_local_network_usage_copy_explains_box_connection_and_recovery() {
         let plist = include_str!("../Info.ios.plist");
@@ -4267,3 +5636,61 @@ mod onboarding_error_tests {
 #[cfg(test)]
 #[path = "remote_access/second_tests.rs"]
 pub(crate) mod second_tests;
+
+/// Preparation entry point; production persistence is unchanged.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn persist_linux_candidate(path: &Path, descriptor: &RemoteDescriptor, sealer: Option<&dyn Sealer>) -> Result<(), RemoteError> {
+    let sealer = at_rest::linux::required(sealer).map_err(RemoteError::Local)?;
+    let _config = REMOTE_CONFIG_LOCK.lock().unwrap();
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => { load_with(path, Some(&sealer))?; }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(RemoteError::Local(format!("cannot inspect remote descriptor: {error}"))),
+    }
+    persist_with(path, descriptor, Some(&sealer))
+}
+
+/// Preparation entry point; production loading is unchanged.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn load_linux_candidate(path: &Path, sealer: Option<&dyn Sealer>) -> Result<Option<RemoteDescriptor>, RemoteError> {
+    let sealer = at_rest::linux::required(sealer).map_err(RemoteError::Local)?;
+    let _config = REMOTE_CONFIG_LOCK.lock().unwrap();
+    load_with(path, Some(&sealer))
+}
+
+/// Loopback addresses for tests that no other socket in a parallel test run
+/// can take or answer on.
+#[cfg(test)]
+pub(crate) mod test_ports {
+    /// An API base whose port the remote proxy binds later in the test.
+    ///
+    /// Not a port probed with `bind("127.0.0.1:0")`: that port is free again
+    /// once the probe closes, and any socket the parallel test run opens
+    /// meanwhile (a listener on port 0, or an outgoing connection, which takes
+    /// its local port from the same ephemeral range) can take it before the
+    /// proxy binds it, and the proxy then fails with "Address already in use".
+    /// These ports come from a band below every OS's ephemeral range (Linux
+    /// starts at 32768, macOS and Windows at 49152), which nothing in the test
+    /// run picks on its own, and each call gets its own.
+    pub(crate) fn proxy_api_base() -> String {
+        use std::sync::atomic::{AtomicU16, Ordering};
+        const FIRST: u16 = 20_000;
+        const SPAN: u16 = 12_000;
+        static NEXT: AtomicU16 = AtomicU16::new(0);
+        // A start per process, so two test processes at once seldom meet.
+        let offset = u16::try_from(std::process::id() % u32::from(SPAN)).unwrap_or(0);
+        for _ in 0..SPAN {
+            let port = FIRST + offset.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)) % SPAN;
+            if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                return format!("http://127.0.0.1:{port}/api/v1");
+            }
+        }
+        panic!("no free loopback port below the ephemeral range");
+    }
+
+    /// An API base where nothing listens: port 1. A port probed with
+    /// `bind("127.0.0.1:0")` and closed is not that, since another test's
+    /// listener on port 0 can land on it and answer. No test binds port 1, and
+    /// nothing picks it on its own.
+    pub(crate) const DEAD_API_BASE: &str = "http://127.0.0.1:1/api/v1";
+}

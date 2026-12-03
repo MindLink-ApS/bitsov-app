@@ -29,14 +29,15 @@ const m = (id: string, sender: string, recipient: string, timestamp: number): Me
 const live = (message: Message, room_id: string | null = null): LiveEvent => ({ type: 'message', message, room_id });
 
 describe('sats display', () => {
-  it('keeps msat precision instead of rounding a price', () => {
-    expect(sats(1000)).toBe('1');
-    expect(sats(4242)).toBe('4.242');
-    expect(sats(1500)).toBe('1.5');
-    expect(sats(482_500_000)).toBe('482\u202f500');
-    expect(satUnit(1000)).toBe('sat');
-    expect(satUnit(2000)).toBe('sats');
-    expect(satUnit(1500)).toBe('sats');
+  it('shows whole sats, rounding a price up (never down) and saying so', () => {
+    expect(sats(1000, 'up')).toBe('1');
+    expect(sats(4242, 'up')).toBe('about 5');
+    expect(sats(1500, 'up')).toBe('about 2');
+    expect(sats(4001, 'up')).toBe('about 5');
+    expect(sats(482_500_000, 'up')).toBe('482\u202f500');
+    expect(satUnit(1000, 'up')).toBe('sat');
+    expect(satUnit(2000, 'up')).toBe('sats');
+    expect(satUnit(1500, 'up')).toBe('sats');
   });
 });
 
@@ -86,10 +87,10 @@ describe('cost to send', () => {
   const now = 1_000_000_000;
 
   it("uses the peer's advertised price when the node has it", () => {
-    const c = costToSend({ kind: 'peer', id: A }, quote({ peer_msat: 2000, peer_age_secs: 240 }), { name: 'Maya', nowMs: now })!;
+    const c = costToSend({ kind: 'peer', id: A }, quote({ peer_msat: 2000, peer_age_secs: 240 }), { name: 'Robin', nowMs: now })!;
     expect(c.msat).toBe(2000);
     expect(c.estimate).toBe(false);
-    expect(c.basis).toBe('Maya’s price, updated 4 min ago; up to 0 sats network fee');
+    expect(c.basis).toBe('Robin’s price, updated 4 min ago; up to 0 sats network fee');
   });
 
   it('never passes our own price off as theirs', () => {
@@ -158,20 +159,20 @@ describe('node pill and freshness', () => {
 
   it('says what the seat can rely on right now', () => {
     const base = { ready: true, error: null, overview: overview(now), link: 'open' as const, nowMs: now };
-    expect(nodePill(base)).toEqual({ tone: 'ok', text: 'Connected to your node', live: true });
+    expect(nodePill(base)).toEqual({ tone: 'ok', text: 'Connected to your box', live: true });
     expect(nodePill({ ...base, link: 'closed' }).tone).toBe('warn');
-    expect(nodePill({ ...base, overview: overview(now - 5 * 60_000) }).text).toBe('Node not answering');
-    expect(nodePill({ ...base, ready: false, overview: null }).text).toBe('Starting node');
+    expect(nodePill({ ...base, overview: overview(now - 5 * 60_000) }).text).toBe('Your box isn’t answering');
+    expect(nodePill({ ...base, ready: false, overview: null }).text).toBe('Starting your box');
     expect(nodePill({ ...base, error: 'boom' }).tone).toBe('err');
   });
 
-  it('a phone has no local node: unpaired it is neutral "Connect to your node", never "Node stopped"', () => {
+  it('a phone has no local node: unpaired it is neutral "Connect to your box", never "Your box has stopped"', () => {
     const phone = { phone: true, ready: false, error: 'sidecar not available', overview: null, link: null, nowMs: now };
-    expect(nodePill(phone)).toEqual({ tone: 'idle', text: 'Connect to your node', live: false });
-    expect(nodePill({ ...phone, error: null }).text).toBe('Connect to your node');
+    expect(nodePill(phone)).toEqual({ tone: 'idle', text: 'Connect to your box', live: false });
+    expect(nodePill({ ...phone, error: null }).text).toBe('Connect to your box');
     // Paired to a remote node, the remote wording applies as before.
     expect(nodePill({ ...phone, remote: true }).text).toBe('Remote connection unavailable');
-    expect(nodePill({ ...phone, phone: false }).text).toBe('Node stopped');
+    expect(nodePill({ ...phone, phone: false }).text).toBe('Your box has stopped');
   });
 });
 

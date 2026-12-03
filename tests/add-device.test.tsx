@@ -1,4 +1,4 @@
-import { setLanguagePref } from '../src/i18n';
+import { copy, setLanguagePref } from '../src/i18n';
 import { DeviceApprovals } from '../src/onboarding/DeviceApprovals';
 import { render } from 'solid-js/web';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -18,11 +18,11 @@ it('hides Add a device on older nodes and explains non-owner pairings', async ()
 });
 it('a node on this Mac says why it cannot add a phone; an older remote node says an update adds it', async () => {
   const root = mount(() => <AddDevice local api={async () => ({state:'unsupported'})} />); await flush();
-  expect(root.querySelector('[data-add-device-unsupported="local"]')!.textContent).toBe('This Mac runs its own node, and only this Mac can use it. To use BitSov on your phone as well, run your node on a computer or server that stays on (or one someone runs for you), and connect this Mac and your phone to it.');
-  expect(root.textContent).not.toMatch(/box|sticker|does not support/);
+  expect(root.querySelector('[data-add-device-unsupported="local"]')!.textContent).toBe('This Mac runs its own box, and only this Mac can use it. To use BitSov on your phone as well, run your box on a computer or server that stays on (or one someone runs for you), and connect this Mac and your phone to it.');
+  expect(root.textContent).not.toMatch(/sticker|does not support/);
   dispose?.();
   dispose = render(() => <AddDevice api={async () => ({state:'unsupported'})} />, root); await flush();
-  expect(root.querySelector('[data-add-device-unsupported="node"]')!.textContent).toBe('Your node does not offer adding devices yet. A newer version of your node adds it.');
+  expect(root.querySelector('[data-add-device-unsupported="node"]')!.textContent).toBe('Your box does not offer adding devices yet. A newer version of your box adds it.');
 });
 it('shows the QR, polls for SAS and never approves without an explicit tap', async () => {
   vi.useFakeTimers(); const calls: AddInput[] = [];
@@ -35,7 +35,7 @@ it('shows the QR, polls for SAS and never approves without an explicit tap', asy
   expect(root.querySelector('svg[role="img"]')).not.toBeNull();
   expect(root.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('bitsov://pair/test');
   // Where to go on the new device, and the code it will ask for (no box or console jargon).
-  expect(root.querySelector('[data-ticket-where]')!.textContent).toContain('choose “A home node (Pi/Umbrel)” on a computer, then scan or paste this ticket');
+  expect(root.querySelector('[data-ticket-where]')!.textContent).toContain('choose “A box at home (Pi/Umbrel)” on a computer, then scan or paste this ticket');
   expect(root.querySelector('[data-ticket-claim-warning]')!.textContent).toContain('18-character claim code');
   expect(root.textContent).not.toContain('konsensus ');
   await vi.advanceTimersByTimeAsync(2000); await flush();
@@ -250,6 +250,18 @@ it.each(['en', 'da'] as const)('keeps claim entry and validation free of shell c
   expect(root.textContent).not.toContain('konsensus ');
   expect(root.querySelector<HTMLInputElement>('[name="claim_code"]')!.value).toBe('');
 });
+it('a technical host error shows one plain line, with the raw text only behind Details', async () => {
+  const raw = 'device_pairing_failed: POST http://127.0.0.1:9/api/v1/devices 502 {"error":"upstream"}';
+  const root = mount(() => <AddDevice api={async () => { throw {message: raw}; }} />);
+  await flush();
+  const line = root.querySelector('[role="alert"]')!;
+  expect(line.textContent).not.toContain('device_pairing_failed');
+  expect(line.textContent).not.toContain('502');
+  expect(root.querySelector('[data-soft-detail]')!.textContent).toContain(raw);
+  expect(root.querySelector('[data-soft-detail]')!.hasAttribute('open')).toBe(false);
+  // The way forward stays.
+  expect([...root.querySelectorAll('button')].some(b => b.textContent?.includes('Try again'))).toBe(true);
+});
 it('does not render shell instructions returned by an older node', async () => {
   const root = mount(() => <AddDevice api={async () => { throw {message:'Run konsensus pair-ticket on your node.'}; }} />);
   await flush();
@@ -272,4 +284,9 @@ it.each([['en', 'string'], ['en', 'object'], ['da', 'string'], ['da', 'object']]
   await flush();
   expect(root.querySelector('[role="alert"]')!.textContent).toContain(lang === 'en' ? 'Cancel the pending setup before trying again' : 'Annullér den igangværende opsætning');
   expect(root.textContent).not.toContain('konsensus ');
+});
+it('ticket instructions name the choice the new device shows, in both languages', () => {
+  for (const lang of ['en', 'da'] as const) {
+    expect(copy[lang].obTicketWhere).toContain(`“${copy[lang].obComputerAtHome}”`);
+  }
 });

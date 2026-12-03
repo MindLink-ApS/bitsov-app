@@ -3,13 +3,16 @@ import { deviceWord, isMobilePlatform } from '../platform';
 import type { JoinInput, JoinView } from './AddDevice';
 import { BoxIllustration } from './BoxIllustration';
 import { LocalNodeSwitch } from './LocalNodeSwitch';
+import { LocalNodeSetup } from './LocalNodeSetup';
 import { DeviceApprovals } from './DeviceApprovals';
 import { SoftError } from '../control/SoftError';
+import { softenError } from '../control/userFacing';
 import { createEffect, createSignal, For, Match, onMount, Show, Switch } from 'solid-js';
-import { connectionErrorDetail, normalizePairingLink, onboardingDiagnostic, onboardingSteps, scopeList, type NodeStatus, type PairingView } from './pairing';
+import { normalizePairingLink, onboardingDiagnostic, pairingProblem, withoutErrorPrefix, type PairingProblem, onboardingSteps, scopeWords, SECURE_STORAGE_KEPT, type NodeStatus, type PairingView } from './pairing';
 import type { DeviceView } from '../control/types';
 import type { RemoteImportView, RemotePreviewView } from '../control/source';
 import { usePairingActivity } from '../pairingActivity';
+import './phoneFirstRun.css';
 
 // Claim discipline (BitSov-bitsov docs/security/pairing.md): less exposure, not solved
 // local security. The short code is a tripwire, never described as what protects the
@@ -44,6 +47,8 @@ export function Onboarding(props: {
   pairing: () => PairingView;
   trustAck: () => boolean;
   onRetry: () => void;
+  /** Fresh Mac only: the owner's explicit choice to create a node here. */
+  onSetupLocal?: () => Promise<void>;
   selectedTarget?: NodeTarget;
   onTargetChange?: (target: NodeTarget) => void;
   device?: () => DeviceView | null;
@@ -76,11 +81,16 @@ export function Onboarding(props: {
   // On a phone the only target is your node (there is no "This Mac").
   const phone = () => props.phone ?? props.mobile ?? isMobilePlatform();
   const mobileBiometrics = () => props.mobile ?? isMobilePlatform();
+  // A phone shows one primary action: Scan until a link is in review. Once paired, or
+  // when pairing failed (its retry is the action), Scan steps back.
+  const reviewWaits = () => phone() && !!props.onScanRemote && !remoteLink() && !preview();
+  const scanLeads = () => reviewWaits() && !['paired', 'fallback', 'failed'].includes(props.pairing().state);
   const device = () => deviceWord() === 'iPad' ? 'iPad' : t('obPhone');
   const [internalTarget, setInternalTarget] = createSignal<NodeTarget>(
     phone() || props.pairing().remote || props.initialPairingLink !== undefined ? 'network' : 'local',
   );
-  const target = () => props.selectedTarget ?? internalTarget();
+  const localUnavailable = () => props.status().network_refusal === 'local_unavailable';
+  const target = () => localUnavailable() ? 'network' : props.selectedTarget ?? internalTarget();
   const setTarget = (t: NodeTarget) => {
     setInternalTarget(t);
     props.onTargetChange?.(t);
@@ -97,7 +107,7 @@ export function Onboarding(props: {
   const [remoteRevision, setRemoteRevision] = createSignal(0);
   const [remoteChoiceEdited, setRemoteChoiceEdited] = createSignal(false);
   const [importResult, setImportResult] = createSignal<RemoteImportView | null>(null);
-  const [importError, setImportError] = createSignal<string | null>(null);
+  const [importError, setImportError] = createSignal<PairingProblem | null>(null);
   const busy = () => importing() || previewing() || scanning() || forgetting() || confirming();
   usePairingActivity(() => busy() || remoteLink().length > 0 || preview() !== null || importResult() !== null);
   createEffect(() => props.onBusyChange?.(busy()));
@@ -113,7 +123,7 @@ export function Onboarding(props: {
     setRemoteLink('');
     setImportError(null);
     try { setRemoteLink(normalizePairingLink(link)); }
-    catch (error) { setImportError(connectionErrorDetail(error)); }
+    catch (error) { setImportError(pairingProblem(error)); }
   };
   onMount(() => {
     if (props.initialPairingLink !== undefined) prefill(props.initialPairingLink);
@@ -143,7 +153,7 @@ export function Onboarding(props: {
         setPreview({ link, view });
       } catch (error) {
         setRemoteLink('');
-        setImportError(connectionErrorDetail(error));
+        setImportError(pairingProblem(error));
       } finally { setPreviewing(false); }
       return;
     }
@@ -170,7 +180,7 @@ export function Onboarding(props: {
       setSavedHostedBy(result.hosted_by ?? null);
       setImportResult(result);
     } catch (error) {
-      setImportError(connectionErrorDetail(error));
+      setImportError(pairingProblem(error));
     } finally { setImporting(false); }
   };
 
@@ -184,8 +194,16 @@ export function Onboarding(props: {
     try { prefill(await props.onScanRemote()); }
     catch {
       // Native errors may contain scanner input. Never display or log them.
-      setImportError(t('obScanFailed'));
+      setImportError({ text: t('obScanFailed'), known: true });
     } finally { setScanning(false); }
+  };
+
+  // After a refusal: scan (or paste) a new link from an owner device. The saved
+  // link stays until the new one is reviewed and saved.
+  const pairAgain = async () => {
+    if (busy()) return;
+    if (props.onScanRemote) return scanRemote();
+    document.getElementById(props.pairingInputId ?? 'remote-pairing-link')?.focus();
   };
 
   const forgetRemote = async () => {
@@ -230,12 +248,12 @@ export function Onboarding(props: {
         fallback={
           <header class="ob-head" data-ob-head="trust">
             {/* Named like its step: the stepper above says "Your identity". */}
-            <h1>{t('obYourIdentity')}</h1>
+            <h1>{phone() && !props.pairing().bootstrap ? t('obPhoneAlmostDone') : t('obYourIdentity')}</h1>
             <Show
               when={!props.pairing().bootstrap}
               fallback={<Show when={props.status().local_owner && !props.pairing().remote} fallback={<p class="lede">{t('obNoIdentity')}{' '}{props.pairing().remote ? t('obRestoreAtNode') : t('obRestoreOnMac')} {t('obCreateNotAvailable')}</p>}><p class="lede">{t('obCreateIdentityBelow')}</p></Show>}
             >
-              <p class="lede">{t('obReadTrust')}</p>
+              <p class="lede">{phone() ? t('obPhoneTrustLede') : t('obReadTrust')}</p>
             </Show>
           </header>
         }
@@ -254,7 +272,7 @@ export function Onboarding(props: {
         <h2 class="node-target-title" classList={{ 'sr-only': stage() === 'node' }}>{t('obNodeLocation')}</h2>
         <div class="node-target-grid" role="radiogroup" aria-label={t('obChooseLocation')}>
           {/* Option 1: This computer (local node). A phone has no node of its own to run. */}
-          <Show when={!phone()}>
+          <Show when={!phone() && !localUnavailable()}>
           <button
             type="button"
             class="node-target-card"
@@ -305,7 +323,7 @@ export function Onboarding(props: {
             </div>
             <div class="target-info">
               <div class="target-head">
-                <strong>{phone() ? t('obYourNode') : t('obComputerAtHome')}</strong>
+                <strong>{localUnavailable() ? t('obBetaConnectSignet') : phone() ? t('obYourNode') : t('obComputerAtHome')}</strong>
                 <div class="row" style={{ width: 'auto', gap: 'var(--s-2)' }}>
                   <Show when={hostedBy()} fallback={<span class="target-badge">{t('obPairingLink')}</span>}>
                     {(label) => (
@@ -372,8 +390,12 @@ export function Onboarding(props: {
       </div>
 
       {/* "Use this Mac instead" means nothing on a phone. */}
-      <Show when={!phone() && props.onForgetRemote && (props.pairing().remote || target() !== 'local' || remoteChoiceEdited())}>
+      <Show when={!phone() && !localUnavailable() && props.onForgetRemote && (props.pairing().remote || target() !== 'local' || remoteChoiceEdited())}>
         <LocalNodeSwitch onForget={forgetRemote} disabled={busy()} remoteRevision={remoteRevision()} />
+      </Show>
+
+      <Show when={!phone() && !localUnavailable() && props.onSetupLocal && props.status().local_setup_needed && !props.pairing().remote && target() === 'local'}>
+        <LocalNodeSetup onConfirm={props.onSetupLocal!} />
       </Show>
 
       <Switch>
@@ -441,9 +463,9 @@ export function Onboarding(props: {
               </div>
             </div>
 
-            {/* What this app may do stays in view (not behind the details). */}
-            <p class="pairing-access">
-              {t('obAccess')}{' '}<strong>{scopeList(props.pairing().scopes)}</strong>
+            {/* What this app may do stays in view (not behind the details). A phone keeps it in the details. */}
+            <p class="pairing-access" hidden={phone()}>
+              {t('obAccess')}{' '}<strong>{scopeWords(props.pairing().scopes)}</strong>
             </p>
 
 
@@ -492,6 +514,35 @@ export function Onboarding(props: {
           </div>
         </Match>
 
+        {/* No Secure Enclave on this Mac: permanent, so there is no Try again. */}
+        <Match when={props.pairing().state !== 'paired' && props.status().connection_error?.kind === 'secure_storage_unavailable'}>
+          <div class="panel pairing error" data-pairing="secure-storage-unavailable">
+            <h2>{t('obPairingFailedTitle')}</h2>
+            <p class="err-note" role="alert">{t('pairing.secureStorageUnavailable')}</p>
+            <Show when={props.status().connection_error?.detail === SECURE_STORAGE_KEPT}>
+              <p class="hint">{t('pairing.secureStorageKept')}</p>
+            </Show>
+          </div>
+        </Match>
+
+        {/* A definitive refusal: one way forward, and no Try again that cannot help. */}
+        <Match when={props.pairing().state === 'failed' && props.pairing().refused}>
+          <div class="panel pairing error" data-pairing="refused">
+            <h2>{t('obRefusedTitle')}</h2>
+            <p class="err-note" role="alert" data-refused-summary>{t('obRefusedLine')}</p>
+            <p class="hint">{props.onScanRemote ? t('obRefusedHow') : t('obRefusedHowPaste')}</p>
+            <button type="button" class="primary" data-pair-again disabled={busy()} onClick={() => void pairAgain()}>
+              {scanning() ? t('obScanning') : props.onScanRemote ? t('obScanNewQr') : t('obPasteNewLink')}
+            </button>
+            <Show when={props.pairing().reason}>{reason => (
+              <details class="quiet-detail" data-soft-detail>
+                <summary>{t('uiDetails')}</summary>
+                <p class="hint">{onboardingDiagnostic(reason(), t('obPairingLinkHelp'))}</p>
+              </details>
+            )}</Show>
+          </div>
+        </Match>
+
         <Match when={props.pairing().state === 'failed'}>
           <div class="panel pairing error" data-pairing="failed">
             <h2>{t('obPairingFailedTitle')}</h2>
@@ -517,7 +568,8 @@ export function Onboarding(props: {
         </p>
       </Show>
       {/* Touch ID approvals belong to setup, right after pairing (they used to live only in + New). */}
-      <Show when={props.onRegisterDevice && props.onCancelDevice && props.pairing().state === 'paired' && stage() !== 'node' && !approvalsSkipped()}>
+      {/* A phone sets up approvals later, in Settings; its first run ends at the trust step. */}
+      <Show when={!phone() && props.onRegisterDevice && props.onCancelDevice && props.pairing().state === 'paired' && stage() !== 'node' && !approvalsSkipped()}>
         <DeviceApprovals
           device={props.device?.() ?? null}
           joinDevice={props.joinDevice}
@@ -539,7 +591,7 @@ export function Onboarding(props: {
           <p class="hint">{t('obCameraPurpose')}</p>
           <button
             type="button"
-            class="quiet"
+            classList={{ primary: scanLeads(), quiet: !scanLeads() }}
             data-scan-pairing-qr
             disabled={busy()}
             onClick={() => void scanRemote()}
@@ -574,7 +626,7 @@ export function Onboarding(props: {
         )}</Show>
         <div class="form-actions">
           <Show when={!(phone() && preview()?.view.first_run)}>
-          <button type="submit" class="primary" disabled={busy()}>
+          <button type="submit" classList={{ primary: !reviewWaits(), quiet: reviewWaits() }} disabled={busy()}>
             {importing() ? t('obSaving') : previewing() ? t('obCheckingTicket') : preview() ? t('obUseRemote') : t('obReviewTicket')}
           </button>
           </Show>
@@ -595,10 +647,28 @@ export function Onboarding(props: {
           )}
         </Show>
         <Show when={importError()}>
-          <SoftError message={onboardingDiagnostic(importError()!, t('obPairingLinkHelp'))} />
+          {(problem) => (
+            <Show when={!problem().known} fallback={
+              // The app's own format check: its message is the next step, shown as written.
+              <div class="soft-error" data-soft-error="pairing-format">
+                <p class="err-note" role="alert" data-soft-summary>{problem().text}</p>
+              </div>
+            }>
+              <PairingSoftError message={onboardingDiagnostic(problem().text, t('obPairingLinkHelp'))} />
+            </Show>
+          )}
         </Show>
       </form>
       </Show>
     </section>
   );
+}
+
+/**
+ * An unexpected pairing failure: the summary is chosen from the full text, as
+ * before, and Details shows the reason without a leading "Error:".
+ */
+function PairingSoftError(props: { message: string }) {
+  const soft = () => softenError(props.message);
+  return <SoftError message={withoutErrorPrefix(props.message)} summary={soft().detail !== null ? soft().summary : undefined} />;
 }

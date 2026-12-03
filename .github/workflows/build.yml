@@ -5,7 +5,7 @@ name: Build
 # Tauri crate. Make it a REQUIRED status on main so review happens on a compiled SHA, not
 # on greps.
 #
-# CI cost (private repo, minutes are billed):
+# CI resource use:
 # - A newer push to the same PR cancels the older run. Pushes, tags, and merge-queue
 #   runs are not cancelled.
 # - Docs-only and `pm/` pulls skip the heavy jobs. `Authority Check` has no `if` and
@@ -59,6 +59,7 @@ jobs:
       # and this expression is already true.
       code: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || steps.filter.outputs.code == 'true' }}
       android: ${{ steps.filter.outputs.android }}
+      ios: ${{ steps.filter.outputs.ios }}
       sidecar: ${{ steps.filter.outputs.sidecar }}
     steps:
       # pull_request only. paths-filter reads the PR file list from the API.
@@ -68,7 +69,7 @@ jobs:
       - name: Detect code changes
         id: filter
         if: github.event_name == 'pull_request'
-        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           # paths-filter defaults to 'some': a file matches a filter if it
           # matches ANY pattern, so the '**' entry would make every PR code=true.
@@ -90,6 +91,9 @@ jobs:
             # src-tauri/** includes the generated Android project.
             android:
               - '{src-tauri/**,scripts/check-android-release.py,.github/workflows/build.yml}'
+            # src-tauri/** includes the generated Xcode project.
+            ios:
+              - '{src-tauri/**,scripts/*ios-archive-guard*,.github/workflows/build.yml}'
             # Includes bootstrap/config sources, lockfiles, release pins, smoke
             # scripts and CI plumbing. A failed classifier still runs Sidecar.
             sidecar:
@@ -107,7 +111,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
 
@@ -156,6 +160,47 @@ jobs:
       - name: Android release — keep rules and safe defaults
         run: python3 scripts/check-android-release.py --generated
 
+  ios-check:
+    name: iOS Rust (aarch64 cargo check)
+    needs: changes
+    # Fail closed if classification fails; skip unrelated PRs and non-PR events.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.ios == 'true') }}
+    # The iOS SDK and the Swift bridge need Xcode. No signing, no secrets.
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+
+      - name: Install iOS Rust target
+        run: rustup target add aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+          shared-key: tauri-ios-check
+          cache-all-crates: "true"
+          cache-workspace-crates: "true"
+
+      # Real target cfg selects the iOS code (Secure Enclave key, Keychain
+      # sealer, startup guard). --tests type-checks tests; it neither links
+      # nor runs iOS binaries.
+      - name: Rust — iOS library and tests
+        working-directory: src-tauri
+        run: cargo check --locked -p bitsov-app --target aarch64-apple-ios --lib --tests
+
+      # The TestFlight guard on small apps built here, and the checked-in
+      # privacy manifest. Reads only; nothing is signed or uploaded.
+      - name: iOS archive guard tests
+        run: bash scripts/test-ios-archive-guard.sh
+
   build:
     name: Build (tsc + vite + cargo check)
     needs: changes
@@ -177,7 +222,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Free runner disk (toolchains this job never uses) so the link step has room.
       - name: Free disk space
@@ -200,7 +245,7 @@ jobs:
       - name: Cached apt archive verification tests
         run: python3 scripts/ci/test-verify-apt-cache.py
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
@@ -209,6 +254,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build
+          npx vitest run
 
       # Tauri v2 Linux prerequisites. `cargo check` still runs the gtk/webkit -sys build
       # scripts, which resolve these via pkg-config.
@@ -262,6 +308,7 @@ jobs:
           TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
           mkdir -p src-tauri/bin
           : > "src-tauri/bin/konsensus-${TRIPLE}"
+          : > "src-tauri/bin/bitsov-mcp-${TRIPLE}"
 
       - name: Rust — cargo check (src-tauri)
         working-directory: src-tauri
@@ -288,9 +335,50 @@ jobs:
         working-directory: src-tauri
         run: cargo check --locked --features sit-mock --bins --examples
 
+      # The debug-only `regtest-test` feature must not compile with the release
+      # profile. This runs cargo itself, so the Windows overlay lexer in
+      # Authority Check is not the only gate.
+      - name: Regtest test build release guard
+        run: |
+          shellcheck scripts/test-regtest-test-release-guard.sh
+          bash scripts/test-regtest-test-release-guard.sh
+
       - name: sccache stats
         if: always()
         run: sccache --show-stats || true
+
+  call-seal:
+    name: Call seal enabled (build + lib tests)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VITE_CALL_SEAL: sealed
+      TAURI_CONFIG: '{"bundle":{"externalBin":[]}}'
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Free disk space
+        run: bash scripts/ci/free-disk-space.sh
+      - name: Tauri Linux prerequisites
+        timeout-minutes: 5
+        uses: ./.github/actions/tauri-prerequisites
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+          shared-key: tauri-call-seal
+          cache-all-crates: "true"
+          cache-workspace-crates: "true"
+      # Keep the default Build job's flag-off tests and byte goldens as well.
+      - name: Rust — compile and test sealed calls
+        working-directory: src-tauri
+        run: |
+          cargo check --locked --features call-seal
+          cargo test --locked --features call-seal --lib
 
   starter-balance:
     name: Starter balance enabled (build + tests)
@@ -310,8 +398,8 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
@@ -367,7 +455,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Fetch + verify the pinned signed node (throwaway keyring)
         run: |
@@ -420,7 +508,7 @@ jobs:
 
       # Runs on sidecar changes, including edits to fetch-node-sidecar.sh's TAG.
       # Explicit discovery makes a missing verified binary FAIL rather than SKIP.
-      # rc20 supplies both init and the two-phase owner API.
+      # rc25 supplies both init and the two-phase owner API.
       - name: Bootstrap config matches the pinned node's full-tier init
         working-directory: src-tauri
         env:
@@ -434,7 +522,7 @@ jobs:
             app::local_owner::config_tests::bootstrap_config_matches_node_init -- --exact --nocapture 2>&1 | tee /tmp/owner-test.log
           grep -q "running 1 test" /tmp/owner-test.log || { echo "::error::expected exactly 1 test to run"; exit 1; }
 
-      - name: rc20 owner create, finalize and restart lifecycle (verified sidecar)
+      - name: rc25 owner create, finalize and restart lifecycle (verified sidecar)
         working-directory: src-tauri
         env:
           BITSOV_OWNER_TEST_BINARY: ${{ github.workspace }}/src-tauri/bin/konsensus-x86_64-unknown-linux-gnu
@@ -460,10 +548,10 @@ jobs:
 
       # rc7 fixes #66 at the node: fresh init writes the provider pair and the
       # probe validates fee data. Test those defaults with NO endpoint override.
-      - name: CS-1 smoke — boot rc20 from untouched init defaults, durable identity
+      - name: CS-1 smoke — boot rc25 from untouched init defaults, durable identity
         run: bash scripts/cs1-local-smoke.sh
 
-      - name: CS-2 smoke — rc20 host bindings
+      - name: CS-2 smoke — rc25 host bindings
         run: bash scripts/cs2-local-smoke.sh
 
       - name: sccache stats

@@ -38,7 +38,7 @@ pub const BLOB_FILE: &str = "device-key.blob";
 /// What the node said about the key, under the pairing store.
 pub const RECORD_FILE: &str = "device-key.json";
 
-/// Contact envelope defaults (research doc: 200 sats per day).
+/// Contact envelope defaults (research doc: 200 sats in total for the window).
 pub const DEFAULT_BUDGET_MSAT: u64 = 200_000;
 /// One day, the node's longest envelope.
 pub const DEFAULT_WINDOW_SECS: i64 = 86_400;
@@ -127,13 +127,13 @@ pub fn node_off_message(reason: &str) -> &'static str {
     return match reason {
         "seed_not_encrypted" => "Encrypt your recovery phrase to enable biometric approvals. On the node's computer: stop the node, run `konsensus seed encrypt --config <path>` once, then start it again and type the password.",
         "seed_password_not_typed" => "Restart your node and type its recovery-phrase password at start to enable biometric approvals (a password file or flag leaves them off).",
-        _ => "Biometric approvals are off on your node. Approve at the node instead.",
+        _ => "Biometric approvals are off on your box. Approve on your box instead.",
     };
     #[cfg(not(target_os = "android"))]
     match reason {
         "seed_not_encrypted" => "Encrypt your recovery phrase to enable Touch ID approvals. On the node's computer: stop the node, run `konsensus seed encrypt --config <path>` once, then start it again and type the password.",
         "seed_password_not_typed" => "Restart your node and type its recovery-phrase password at start to enable Touch ID approvals (a password file or flag leaves them off).",
-        _ => "Touch ID approvals are off on your node. Approve at the node instead.",
+        _ => "Touch ID approvals are off on your box. Approve on your box instead.",
     }
 }
 
@@ -220,7 +220,7 @@ impl Intent {
             return Err(ActionError::invalid("The per-message maximum must fit the daily budget."));
         }
         let mut nonce = [0u8; 16];
-        getrandom::getrandom(&mut nonce)
+        getrandom::fill(&mut nonce)
             .map_err(|_| ActionError::new("device_key", "This Mac could not produce a random nonce."))?;
         Ok(Self {
             device_key_id: key_id.to_string(),
@@ -254,7 +254,7 @@ pub fn intent_message(node: &str, client_id: &str, i: &Intent) -> String {
 /// approve: the amounts come first, then the contact.
 pub fn intent_reason(contact: &str, budget_msat: u64, per_act_max_msat: u64) -> String {
     format!(
-        "approve paying up to {} per day, at most {} per message, to {contact}",
+        "approve paying up to {} in total for up to 24 hours, at most {} per message, to {contact}",
         grouped_amount(budget_msat),
         grouped_amount(per_act_max_msat)
     )
@@ -326,14 +326,43 @@ pub fn read_private(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     std::fs::read(path).map(Some)
 }
 
-// Unix file modes and no-follow semantics have no implemented equivalent here.
-#[cfg(not(unix))]
+/// Largest private device file read on Windows. Records, approvals and
+/// markers are a few hundred bytes; a larger file is refused, never read.
+#[cfg(windows)]
+pub const PRIVATE_MAX_BYTES: u64 = 64 * 1024;
+
+/// Windows: the same owner-only store as the budget book and the pairing
+/// files. The folder and file must verify (owner, access list, no reparse
+/// point, one link) before any byte is read or replaced; the bytes are
+/// published only after a read-back through the same handle matches.
+#[cfg(windows)]
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        crate::private_fs::ensure_dir(dir)?;
+    }
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = path.with_file_name(tmp_name);
+    crate::private_fs::write_replacing_verified(&tmp, path, bytes, |e| e, |readback| {
+        if readback == bytes { Ok(()) } else { Err(std::io::Error::other("read-back did not match")) }
+    })
+}
+
+/// Windows: `None` only when nothing is at `path`; anything there that does
+/// not verify as this user's private file is an error, not an absence.
+#[cfg(windows)]
+pub fn read_private(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    crate::private_fs::read_optional(path, PRIVATE_MAX_BYTES).map(|bytes| bytes.map(|b| b.to_vec()))
+}
+
+// Neither Unix modes nor a verified Windows store: refuse.
+#[cfg(not(any(unix, windows)))]
 pub fn write_private(_path: &Path, _bytes: &[u8]) -> std::io::Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
         "private device storage is not supported on this platform"))
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn read_private(_path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
         "private device storage is not supported on this platform"))
@@ -357,16 +386,16 @@ pub fn load_blob(store: &Path) -> Option<Vec<u8>> {
 #[cfg(not(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile"))))))]
 pub fn read_blob(store: &Path) -> std::io::Result<Option<Vec<u8>>> {
     #[cfg(all(target_os = "macos", feature = "mobile", not(test)))]
-    { let _ = store; return Err(std::io::Error::other("device Keychain storage is unavailable in the host mobile check")); }
+    { let _ = store; Err(std::io::Error::other("device Keychain storage is unavailable in the host mobile check")) }
     #[cfg(not(all(target_os = "macos", feature = "mobile", not(test))))]
     read_private(&store.join(BLOB_FILE))
 }
 
 pub fn save_blob(store: &Path, blob: &[u8]) -> Result<(), ActionError> {
     #[cfg(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))))]
-    { return crate::apple_key_material::save(store, blob).map_err(|e| ActionError::new("device_key", e)); }
+    { crate::apple_key_material::save(store, blob).map_err(|e| ActionError::new("device_key", e)) }
     #[cfg(all(target_os = "macos", feature = "mobile", not(test)))]
-    { return Err(ActionError::new("device_key", "device Keychain storage is unavailable in the host mobile check")); }
+    { let _ = (store, blob); Err(ActionError::new("device_key", "device Keychain storage is unavailable in the host mobile check")) }
     #[cfg(not(all(not(test), any(target_os = "ios", target_os = "macos"))))]
     write_private(&store.join(BLOB_FILE), blob)
         .map_err(|e| ActionError::new("device_key", format!("Could not save the device key: {e}")))
@@ -379,7 +408,7 @@ pub fn forget(store: &Path) {
 
 fn delete_protected(store: &Path) -> Result<(), String> {
     #[cfg(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))))]
-    { return crate::apple_key_material::delete(store); }
+    { crate::apple_key_material::delete(store) }
     #[cfg(not(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile"))))))]
     { let _ = store; Ok(()) }
 }
@@ -581,15 +610,15 @@ mod tests {
 
     #[test]
     fn the_dialog_names_the_contact_by_key_and_both_amounts() {
-        assert_eq!(intent_reason("Maya", 200_000, 21_187), "approve paying up to 200 sats per day, at most 21\u{202f}187 msat per message, to Maya");
+        assert_eq!(intent_reason("Robin", 200_000, 21_187), "approve paying up to 200 sats in total for up to 24 hours, at most 21\u{202f}187 msat per message, to Robin");
         assert_eq!(contact_key(PEER), "node aaaaaaaa…aaaaaaaa");
-        assert_eq!(intent_reason(&contact_key(PEER), 200_000, 2_000), "approve paying up to 200 sats per day, at most 2 sats per message, to node aaaaaaaa…aaaaaaaa");
+        assert_eq!(intent_reason(&contact_key(PEER), 200_000, 2_000), "approve paying up to 200 sats in total for up to 24 hours, at most 2 sats per message, to node aaaaaaaa…aaaaaaaa");
         // Built from the signed intent alone: no label, node-side or local, can reach it.
         let peer = format!("AB12CD34{}EF56AB78", "0".repeat(48));
         let intent = Intent::contact("k1", &peer, 200_000, 2_000, 5).unwrap();
-        assert_eq!(contact_intent_reason(&intent), "approve paying up to 200 sats per day, at most 2 sats per message, to node ab12cd34…ef56ab78");
+        assert_eq!(contact_intent_reason(&intent), "approve paying up to 200 sats in total for up to 24 hours, at most 2 sats per message, to node ab12cd34…ef56ab78");
         let large = Intent::contact("k1", &peer, 1_234_567_000, 1_000_001, 5).unwrap();
-        assert_eq!(contact_intent_reason(&large), "approve paying up to 1\u{202f}234\u{202f}567 sats per day, at most 1\u{202f}000\u{202f}001 msat per message, to node ab12cd34…ef56ab78");
+        assert_eq!(contact_intent_reason(&large), "approve paying up to 1\u{202f}234\u{202f}567 sats in total for up to 24 hours, at most 1\u{202f}000\u{202f}001 msat per message, to node ab12cd34…ef56ab78");
         assert_eq!(default_per_act(Some(2_000), 200_000), 2_000);
         assert_eq!(default_per_act(None, 200_000), 10_000);
         assert_eq!(default_per_act(Some(500_000), 200_000), 200_000);
@@ -677,7 +706,52 @@ mod node_off_tests {
     }
 }
 
-#[cfg(all(test, not(unix)))]
+#[cfg(all(test, windows))]
+mod windows_store_tests {
+    use super::*;
+    use crate::private_fs::fixtures::{elevated, grant_everyone_read, temp_root};
+
+    #[test]
+    fn a_record_round_trips_and_every_object_is_private() {
+        if elevated() { return; }
+        let store = temp_root("device-w01").join("pairing");
+        let record = Record { public_key: "04ab".into(), ..Default::default() };
+        save_record(&store, &record).unwrap();
+        assert_eq!(load_record(&store), Some(record.clone()));
+        crate::private_fs::verify_dir(&store).unwrap();
+        crate::private_fs::verify_file(&store.join(RECORD_FILE)).unwrap();
+        assert!(!store.join("device-key.json.tmp").exists());
+        // A second save replaces the verified record.
+        let next = Record { public_key: "04cd".into(), ..record };
+        save_record(&store, &next).unwrap();
+        assert_eq!(load_record(&store), Some(next));
+    }
+
+    #[test]
+    fn nothing_there_is_none_and_a_widened_file_is_refused_and_kept() {
+        if elevated() { return; }
+        let store = temp_root("device-w02").join("pairing");
+        let path = store.join("approval-ab.json");
+        assert_eq!(read_private(&path).unwrap(), None);
+        write_private(&path, b"{}").unwrap();
+        grant_everyone_read(&path);
+        assert!(read_private(&path).is_err(), "a file others can read is not loaded");
+        assert!(write_private(&path, b"[]").is_err(), "a file others can read is not replaced");
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn an_oversized_file_is_refused() {
+        if elevated() { return; }
+        let store = temp_root("device-w03").join("pairing");
+        let path = store.join(RECORD_FILE);
+        write_private(&path, &vec![b' '; PRIVATE_MAX_BYTES as usize + 1]).unwrap();
+        assert!(read_private(&path).is_err());
+        assert_eq!(load_record(&store), None);
+    }
+}
+
+#[cfg(all(test, not(any(unix, windows))))]
 mod unsupported_platform_tests {
     use super::*;
 

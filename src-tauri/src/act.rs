@@ -36,6 +36,10 @@ pub const KIND_FILE_REF: u16 = 200;
 /// 1:1 call signalling (genome kinds 400-403): offer, answer, ICE, hangup.
 /// The offer is the per-call admission, paid at the callee's `call_msat`.
 pub const KIND_CALL_OFFER: u16 = 400;
+/// The callee's answer: one paid signal.
+pub const KIND_CALL_ANSWER: u16 = 401;
+/// A transport candidate, or the callee's request that the caller reconnect.
+pub const KIND_CALL_ICE: u16 = 402;
 pub const KIND_CALL_HANGUP: u16 = 403;
 /// M6 (genome kind 404 `CALL_BLOCK`): one paid 60-second interval of a
 /// node-routed call, priced by the callee and drawn from the call's
@@ -56,6 +60,9 @@ pub const MAX_PAYMENT_MSAT: u64 = 100_000_000_000;
 /// The node accepts 4 MiB per file, but axum's default 2 MB request limit caps
 /// the base64 JSON body first. Stay under it rather than meet a bare 413.
 pub const FILE_MAX_BYTES: usize = 1_400_000;
+/// Most of a stored-file response read into memory: the largest allowed file in
+/// base64, plus room for its JSON fields.
+pub const FILE_BODY_MAX: usize = FILE_MAX_BYTES / 3 * 4 + 4 + 64 * 1024;
 
 /// `compose` refuses plaintext over 1 MiB.
 pub const PLAINTEXT_MAX_BYTES: usize = 1 << 20;
@@ -166,13 +173,27 @@ pub struct AdmissionView {
     pub quoted: bool,
 }
 
-pub const MONEY_NOT_READY: &str = "Money is not ready yet. Your node will retry automatically.";
+pub const MONEY_NOT_READY: &str = "Money is not ready yet. Your box will retry automatically.";
+pub const CHAIN_UNAVAILABLE: &str = "Your box can't see the Bitcoin chain right now; nothing was paid; try again later.";
+
+pub fn chain_unavailable_refusal(status: u16, body: &str) -> bool {
+    status == 503 && serde_json::from_str::<serde_json::Value>(body).ok()
+        .is_some_and(|v| v["code"] == "not_ready" && v["reason"] == "chain_unavailable")
+}
+
+pub fn readiness_error(status: u16, body: &str) -> ActionError {
+    if chain_unavailable_refusal(status, body) {
+        ActionError { reason: Some("chain_unavailable".into()), ..ActionError::new("not_ready", CHAIN_UNAVAILABLE) }
+    } else {
+        ActionError::new("not_ready", MONEY_NOT_READY)
+    }
+}
 
 /// Only this explicit pre-dispatch refusal may release a pending spend.
 /// A generic 503 (or a broken response) still has an unknown outcome.
 pub fn readiness_refusal(status: u16, body: &str) -> bool {
-    status == 503 && serde_json::from_str::<serde_json::Value>(body).ok()
-        .is_some_and(|v| v["code"] == "not_ready" && v["money_ready"] == false)
+    chain_unavailable_refusal(status, body) || (status == 503 && serde_json::from_str::<serde_json::Value>(body).ok()
+        .is_some_and(|v| v["code"] == "not_ready" && v["money_ready"] == false))
 }
 
 /// The node's #115 refusal and the local proxy's pre-forward failures prove
@@ -208,7 +229,7 @@ pub fn readmission_capped_refusal(status: u16, body: &str) -> bool {
 /// Genome's stable `reason` for the capped re-admission refusal.
 pub const READMISSION_REQUIRED: &str = "readmission_required";
 
-pub const READMISSION_CAPPED: &str = "Not sent - nothing was paid. This contact asks your node to pay their admission again (every reconnect or node restart starts unpaid), and your node cannot pay that under the app's all-in cap yet. The app will not retry; sending the same message again reuses its operation, so it can never be paid twice.";
+pub const READMISSION_CAPPED: &str = "Not sent - nothing was paid. This contact asks your box to pay their admission again (every reconnect or box restart starts unpaid), and your box cannot pay that under the app's all-in cap yet. The app will not retry; sending the same message again reuses its operation, so it can never be paid twice.";
 
 /// Genome `quoted_readmission_v1` (#111 revived): under a cap that fits the
 /// contact's fresh signed quote the node pays admission again once for this
@@ -226,7 +247,7 @@ pub fn is_room_chat(plaintext: &str) -> bool {
 /// re-admission that would cost more is refused, never paid under a new cap.
 pub const ROOM_LEG_READMISSION: &str = "Not sent - nothing was paid. They reconnected and ask to be admitted again, which costs more than you confirmed for this room message. Message them once in their own chat, then send to the room again.";
 
-pub const READMISSION_CAPPED_RETRY: &str = "Not delivered - nothing new was paid. This contact asks your node to pay their admission again (every reconnect or node restart starts unpaid), and your node cannot pay that under an app cap yet. The paid message stays here; retry later, or stop retrying.";
+pub const READMISSION_CAPPED_RETRY: &str = "Not delivered - nothing new was paid. This contact asks your box to pay their admission again (every reconnect or box restart starts unpaid), and your box cannot pay that under an app cap yet. The paid message stays here; retry later, or stop retrying.";
 
 /// Neutral proven-non-dispatch copy. Fee-limit wording is added only when the
 /// node's reason identifies a route/fee ceiling (see [`not_dispatched_message`]).
@@ -275,6 +296,72 @@ pub fn call_not_dispatched(body: &str) -> Option<ActionError> {
             "Your node would hold more for this call's minutes than you agreed to, so it did not place the call. Nothing was sent, held or paid.")),
         _ => None,
     }
+}
+
+/// The refusal of a call signal says the node runs no such call: the evidence
+/// that closes an admission (`spend_journal::hangup_closes`). Node rc21 sends
+/// only `call_not_live`; `call_not_found` reads the same.
+pub fn call_gone_reason(reply: &serde_json::Value) -> Option<&'static str> {
+    match reply["reason"].as_str()? {
+        "call_not_live" => Some("call_not_live"),
+        "call_not_found" => Some("call_not_found"),
+        _ => None,
+    }
+}
+
+/// The reply puts no payment on record: it names no operation state (refused
+/// before the operation existed), or one that holds none. Any other state, a
+/// null one included, is not proof of unpaid.
+pub fn reports_no_payment(reply: &serde_json::Value) -> bool {
+    matches!(reply.get("state").map(serde_json::Value::as_str), None | Some(Some("prepared" | "released")))
+}
+
+/// The callee's node refused the minute's invoice because it is catching up, and
+/// the caller's node records this attempt as holding no payment: `released`, no
+/// hash, nothing settled, retry allowed, for this operation. Node compose writes
+/// `released` with no hash only after `proven_unpaid`. Any other state keeps its
+/// doubt: `prepared` can hold a paid admission and the reply would not show it.
+pub fn peer_not_ready_unpaid(status: u16, body: &str, operation_id: &str) -> bool {
+    if status != 503 { return false; }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return false };
+    let zero_or_absent = |field: &str| v.get(field).is_none_or(|value| value.is_null() || value == 0);
+    v["code"] == "peer_not_ready" && v["operation_id"] == operation_id && v["state"] == "released"
+        && v.get("payment_hash").is_some_and(serde_json::Value::is_null)
+        && v["retry_allowed"] == true && v["accepted"] == false
+        && zero_or_absent("amount_msat") && zero_or_absent("readmission_msat") && zero_or_absent("fee_paid_msat")
+}
+
+/// The node's own record that this attempt paid nothing: its reply to the POST
+/// names this operation as `released` with no payment hash and nothing settled.
+/// Node compose writes that only when the attempt failed and `proven_unpaid`
+/// holds: no wallet dispatch began (`dispatched` is set before the first wallet
+/// poll and cleared only for a proven non-dispatch), no admission is pending or
+/// recorded, the wallet knows none of its admission hashes. Its other writer, a
+/// payment the wallet failed for good, always keeps the hash. A released row is
+/// never paid on its own: recovery selects only paying, payment_unknown, paid,
+/// sent and rejected_retryable. Only a POST of the same id could pay it, and the
+/// app mints a new id for every later attempt.
+pub fn released_without_payment(body: &str, operation_id: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return false };
+    let zero_or_absent = |field: &str| v.get(field).is_none_or(|value| value.is_null() || value == 0);
+    v["operation_id"] == operation_id && v["state"] == "released"
+        && v.get("payment_hash").is_some_and(serde_json::Value::is_null)
+        && v["retry_allowed"] == true && v["accepted"] == false
+        && zero_or_absent("amount_msat") && zero_or_absent("readmission_msat") && zero_or_absent("fee_paid_msat")
+}
+
+/// The same refusal in plain words. It passes by itself, and the scheduler retries it.
+pub const PEER_NOT_READY_MINUTE: &str = "Their node is catching up and could not take this minute yet. Nothing was paid for it.";
+
+/// The owner's words for a recipient the node could not reach. The node's own
+/// wording promises a queue, but a released operation is not sent later.
+pub const RECIPIENT_OFFLINE: &str = "They’re offline. Nothing was sent or paid.";
+
+/// The owner's words for that refusal. Only the wording reads the node's text.
+pub fn released_refusal_message(body: &str) -> String {
+    let offline = serde_json::from_str::<serde_json::Value>(body).ok()
+        .is_some_and(|v| v["error"].as_str().is_some_and(|e| e.starts_with("Recipient is offline")));
+    if offline { RECIPIENT_OFFLINE.to_string() } else { not_dispatched_message(body) }
 }
 
 /// Genome `room_binding_v1` compose refusals (`reason` on a `not_dispatched`),
@@ -381,7 +468,8 @@ impl ActionError {
     }
     pub fn node(message: impl Into<String>) -> Self {
         let message = message.into();
-        if message == MONEY_NOT_READY { Self::new("not_ready", message) }
+        if message == "not_ready:chain_unavailable" { Self { reason: Some("chain_unavailable".into()), ..Self::new("not_ready", CHAIN_UNAVAILABLE) } }
+        else if message == MONEY_NOT_READY { Self::new("not_ready", message) }
         else { Self::new("node", message) }
     }
 }
@@ -545,6 +633,17 @@ impl SpendGate {
         self.pending = Some(elevation);
     }
 
+    /// A replacement proposal does not change an existing window's authority
+    /// or invalidate actions already preparing under its generation.
+    pub fn set_replacement_pending(&mut self, elevation: Elevation, now_ms: u64) {
+        self.settle(now_ms);
+        if self.open.is_some() {
+            self.pending = Some(elevation);
+        } else {
+            self.set_pending(elevation);
+        }
+    }
+
     pub fn pending(&self) -> Option<&Elevation> {
         self.pending.as_ref()
     }
@@ -569,11 +668,12 @@ impl SpendGate {
         Ok(())
     }
 
-    /// The owner's grant arrived for something other than this window (a budget
-    /// approval): the request is answered, and the window stays closed.
+    /// Forget an answered or withdrawn request without changing an existing
+    /// window. A request on its own grants no window authority.
     pub fn clear_pending(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
         self.pending = None;
+        if self.open.is_some() { return; }
+        self.generation = self.generation.wrapping_add(1);
         self.armed_by_request = None;
         self.expired = false;
         self.lapse = None;
@@ -581,8 +681,9 @@ impl SpendGate {
 
     /// The owner's request lapsed on the node; the owner may ask again.
     pub fn pending_expired(&mut self, lapse: Lapse) {
-        self.generation = self.generation.wrapping_add(1);
         self.pending = None;
+        if self.open.is_some() { return; }
+        self.generation = self.generation.wrapping_add(1);
         self.armed_by_request = None;
         self.expired = true;
         self.lapse = Some(lapse);
@@ -603,10 +704,12 @@ impl SpendGate {
             if p.expires_at_ms <= now_ms {
                 // A request this node could never grant (a sidecar) offers no Ask again.
                 let lapse = p.owner_can_grant.then_some(Lapse::Expired);
-                self.generation = self.generation.wrapping_add(1);
                 self.pending = None;
-                self.expired = true;
-                self.lapse = lapse;
+                if self.open.is_none() {
+                    self.generation = self.generation.wrapping_add(1);
+                    self.expired = true;
+                    self.lapse = lapse;
+                }
             }
         }
     }
@@ -671,21 +774,15 @@ pub struct ElevationReply {
 }
 
 impl ElevationReply {
-    /// `owner_config` is the node's `konsensus.toml` when this app knows it
-    /// (the node it launched, or an attached external node). A node that names
-    /// no config in its command gets it appended, so the owner can run the
-    /// command from any directory.
-    pub fn into_elevation(self, owner_config: Option<&std::path::Path>) -> Result<Elevation, ActionError> {
+    /// The node's own command is kept only for the box's operator, shown
+    /// behind Details. A `--config <path>` names a file on the box; it is cut
+    /// here, so no screen, tooltip or clipboard carries the box's config path.
+    pub fn into_elevation(self) -> Result<Elevation, ActionError> {
         if self.op_id.is_empty() || self.op_id.len() > 64 || !self.op_id.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(ActionError::node("the node returned an unexpected operation id"));
         }
         let owner_can_grant = self.owner_action.trim_start().starts_with("konsensus grant");
-        let mut owner_action = self.owner_action;
-        if owner_action.trim() == format!("konsensus grant --op {}", self.op_id) {
-            if let Some(path) = owner_config.and_then(config_arg) {
-                owner_action = format!("{} --config {path}", owner_action.trim());
-            }
-        }
+        let owner_action = without_config_path(&self.owner_action);
         Ok(Elevation {
             op_id: self.op_id,
             expires_at_ms: (self.expires_at.max(0) as u64).saturating_mul(1000),
@@ -695,23 +792,16 @@ impl ElevationReply {
     }
 }
 
-/// An absolute config path, single-quoted for a shell. None for a relative or
-/// overlong path, or one with characters no owner should be asked to paste. A
-/// quote or backslash is refused rather than escaped: no escape is safe in
-/// every shell (fish reads `\'` inside single quotes).
-fn config_arg(path: &std::path::Path) -> Option<String> {
-    let text = path.to_str()?;
-    if !path.is_absolute()
-        || text.len() > 400
-        || text.chars().any(|c| {
-            c.is_control()
-                || c == '\'' || c == '\\'
-                || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
-        })
-    {
-        return None;
+/// A node command without its `--config` argument and anything after it (the
+/// node prints the path last). Text that is not a command is left as it is.
+pub fn without_config_path(action: &str) -> String {
+    if !action.trim_start().starts_with("konsensus ") {
+        return action.to_owned();
     }
-    Some(format!("'{text}'"))
+    match action.find(" --config") {
+        Some(at) => action[..at].trim_end().to_owned(),
+        None => action.trim_end().to_owned(),
+    }
 }
 
 /// `GET /pair/elevation/:op_id` → `status`.
@@ -858,13 +948,13 @@ pub fn operation_conflict(status: u16, body: &str) -> Option<&'static str> {
     ["operation_mismatch", "payment_unresolved", "failed_paid"].into_iter().find(|c| v["code"] == *c)
 }
 
-pub const OPERATION_MISMATCH: &str = "Your node refused this retry: its text differs from the message it retries. Nothing was paid. Retry with the original text, or send it as a new message once the earlier one is resolved.";
-pub const PAYMENT_UNKNOWN: &str = "Payment unknown: your node has not resolved whether this message's payment went through. It will not pay for it again, and the app will not resend it. Check the pending result later.";
-pub const FAILED_PAID: &str = "Paid, and the recipient's node refused this message for good. The payment is not refundable. Do not send it again.";
+pub const OPERATION_MISMATCH: &str = "Your box refused this retry: its text differs from the message it retries. Nothing was paid. Retry with the original text, or send it as a new message once the earlier one is resolved.";
+pub const PAYMENT_UNKNOWN: &str = "Payment unknown: your box has not resolved whether this message's payment went through. It will not pay for it again, and the app will not resend it. Check the pending result later.";
+pub const FAILED_PAID: &str = "Paid, and the recipient's box refused this message for good. The payment is not refundable. Do not send it again.";
 
-/// `502 payment_settled_send_incomplete` from compose: the node paid, the
-/// message did not go. The prior/current admission amounts are read from the
-/// node's reason when it gives them.
+/// Compose reports a payment whose message is not delivered. The amount is
+/// this attempt's new payment; a retained-payment handover adds nothing.
+/// Prior/current admission amounts are read from the node's reason when given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettledIncomplete {
     pub amount_msat: u64,
@@ -880,8 +970,15 @@ pub struct SettledIncomplete {
 const RETRY_SAFE: [&str; 2] = ["will not pay admission again", "re-send the paid proof, not pay again"];
 
 pub fn settled_incomplete(status: u16, body: &str) -> Option<SettledIncomplete> {
-    if status != 502 { return None; }
+    if !matches!(status, 409 | 502) { return None; }
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    if status == 409 {
+        let handover = v["code"] == "session_handover" || (v["code"] == 409 && v["reason"] == "session_handover");
+        if !handover || !v["error"].as_str()?.contains("existing payment is retained") { return None; }
+        return Some(SettledIncomplete {
+            amount_msat: 0, prior_admission_msat: None, current_call_msat: None, retry_safe: v["retry_allowed"] == true,
+        });
+    }
     if v["code"] != "payment_settled_send_incomplete" { return None; }
     let amount_msat = v["amount_msat"].as_u64()?;
     let reason = v["error"].as_str().unwrap_or_default();
@@ -1444,16 +1541,35 @@ pub fn is_voice_mime(mime: &str) -> bool {
     mime.trim().to_ascii_lowercase().starts_with("audio/")
 }
 
+fn is_webm_container(mime: &str) -> bool {
+    mime.trim().to_ascii_lowercase().starts_with("video/webm")
+}
+
+/// A recorded voice note is WebM, and the stored type can come back as
+/// `video/webm` for the same audio-only file. That one shape still plays as
+/// sound; any other non-audio type, whatever its name, is not a voice note.
+pub fn is_voice_file(name: &str, mime: &str) -> bool {
+    if is_voice_mime(mime) {
+        return true;
+    }
+    let stem = name.strip_prefix("voice-note-").and_then(|n| n.strip_suffix(".webm"));
+    is_webm_container(mime)
+        && stem.is_some_and(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+}
+
 /// `GET /files` windows, newest first. Genome's list takes only `limit`, so a
 /// lookup widens the window until it finds the message or the list ends.
 pub const FILE_LIST_WINDOWS: [usize; 3] = [50, 200, 1000];
 /// Error text the renderer tells apart: the file exists but is not audio
 /// (a name that only looks like a voice note).
 pub const NOT_A_VOICE_NOTE: &str = "not a voice note";
-pub const VOICE_NOT_STORED: &str = "voice note not stored on this node";
-pub const FILE_NOT_STORED: &str = "file not stored on this node";
+pub const VOICE_NOT_STORED: &str = "voice note not stored on this box";
+pub const FILE_NOT_STORED: &str = "file not stored on this box";
 /// Received file over the app's 1.4 MB send/receive cap.
 pub const FILE_TOO_LARGE: &str = "file over 1.4 MB";
+/// The whole response passed [`FILE_BODY_MAX`], so the file inside was never
+/// parsed: its own size is unknown, and may be within the cap.
+pub const FILE_RESPONSE_TOO_LARGE: &str = "response too large to load safely";
 
 /// What a message's stored file is, by its type (never its name).
 #[derive(Debug, PartialEq, Eq)]
@@ -1482,7 +1598,8 @@ pub fn stored_file_for<'a>(rows: &'a [FileRow], message_id: &str) -> StoredLooku
 /// Voice notes only: same lookup, then require an audio mime.
 pub fn voice_file_for<'a>(rows: &'a [FileRow], message_id: &str) -> VoiceLookup<'a> {
     match stored_file_for(rows, message_id) {
-        StoredLookup::Found(r) if is_voice_mime(&r.mime_type) => VoiceLookup::Voice(r),
+        // The list has no name: `video/webm` goes on to the fetch, where `is_voice_file` reads it.
+        StoredLookup::Found(r) if is_voice_mime(&r.mime_type) || is_webm_container(&r.mime_type) => VoiceLookup::Voice(r),
         StoredLookup::Found(_) => VoiceLookup::NotVoice,
         StoredLookup::Missing => VoiceLookup::Missing,
     }
@@ -1530,6 +1647,68 @@ pub fn write_file_bytes(path: &std::path::Path, data_b64: &str) -> Result<(), St
         return Err(FILE_TOO_LARGE.into());
     }
     std::fs::write(path, bytes).map_err(|e| format!("could not save: {e}"))
+}
+
+/// Longest file name, in bytes, most file systems accept (APFS, ext4, NTFS in UTF-16 units).
+const SAVE_NAME_MAX_BYTES: usize = 255;
+/// Longest extension kept apart from the stem when a name is shortened.
+const SAVE_EXT_MAX_BYTES: usize = 16;
+
+/// The longest prefix of `text` within `max` bytes, ending on a character boundary.
+fn byte_prefix(text: &str, max: usize) -> &str {
+    if text.len() <= max { return text; }
+    let mut end = max;
+    while !text.is_char_boundary(end) { end -= 1; }
+    &text[..end]
+}
+
+/// Save into a folder the app owns (a phone's Files folder), with no dialog:
+/// decode, then create `name` or the first free `name (2)`, `name (3)`, …
+/// there. An existing file is never opened or replaced. Returns the path.
+pub fn save_new_file(dir: &std::path::Path, name: &str, data_b64: &str) -> Result<std::path::PathBuf, String> {
+    use base64::Engine;
+    use std::io::Write;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_b64)
+        .map_err(|_| "corrupt file data".to_string())?;
+    if bytes.len() > FILE_MAX_BYTES {
+        return Err(FILE_TOO_LARGE.into());
+    }
+    // Split the extension off the last path segment before any shortening, so a
+    // long name keeps its type. A long "extension" is not one: it stays in the stem.
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let (raw_stem, raw_ext) = match last.rfind('.') {
+        Some(dot) if dot > 0 && last.len() - dot <= SAVE_EXT_MAX_BYTES => (&last[..dot], &last[dot + 1..]),
+        _ => (last, ""),
+    };
+    let ext = if raw_ext.is_empty() { String::new() } else {
+        let clean = safe_save_name(raw_ext);
+        // "file" is also the cleaner's fallback for nothing usable: drop it then,
+        // but keep a genuine ".file" extension.
+        if clean == "file" && raw_ext.trim() != "file" { String::new() } else { format!(".{clean}") }
+    };
+    // File systems cap a name in bytes (255 on APFS and ext4), not characters:
+    // leave room for the widest suffix, " (99)", and cut only on a character boundary.
+    let stem_full = safe_save_name(raw_stem);
+    let stem = byte_prefix(&stem_full, SAVE_NAME_MAX_BYTES - ext.len() - " (99)".len());
+    let name = format!("{stem}{ext}");
+    for n in 1..=99u32 {
+        let candidate = if n == 1 { name.clone() } else { format!("{stem} ({n}){ext}") };
+        let path = dir.join(candidate);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(format!("could not save: {error}"));
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("could not save: {error}")),
+        }
+    }
+    Err("could not save: too many files with this name".into())
 }
 
 /// Result of a user-chosen save (or cancel).
@@ -1589,6 +1768,74 @@ pub struct FileReceipt {
 /// text), or a pairing refusal. Either way the token cannot do this.
 pub fn is_scope_refusal(status: u16) -> bool {
     status == 403
+}
+
+#[cfg(test)]
+mod save_new_file_tests {
+    use super::*;
+    use base64::Engine;
+
+    fn b64(bytes: &[u8]) -> String { base64::engine::general_purpose::STANDARD.encode(bytes) }
+
+    #[test]
+    fn a_new_name_is_used_as_is_and_later_ones_are_numbered_before_the_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = save_new_file(dir.path(), "report.pdf", &b64(b"one")).unwrap();
+        let second = save_new_file(dir.path(), "report.pdf", &b64(b"two")).unwrap();
+        let third = save_new_file(dir.path(), "notes", &b64(b"x")).unwrap();
+        let fourth = save_new_file(dir.path(), "notes", &b64(b"y")).unwrap();
+        assert_eq!(first.file_name().unwrap(), "report.pdf");
+        assert_eq!(second.file_name().unwrap(), "report (2).pdf");
+        assert_eq!(third.file_name().unwrap(), "notes");
+        assert_eq!(fourth.file_name().unwrap(), "notes (2)");
+        // An existing file is never replaced.
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+    }
+
+    #[test]
+    fn a_peer_name_cannot_leave_the_folder_or_hide_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["../../escape.txt", "/etc/passwd", ".hidden", "a\\b.txt"] {
+            let path = save_new_file(dir.path(), name, &b64(b"z")).unwrap();
+            assert_eq!(path.parent().unwrap(), dir.path(), "{name}");
+            assert!(!path.file_name().unwrap().to_string_lossy().starts_with('.'), "{name}");
+        }
+    }
+
+    #[test]
+    fn long_multibyte_names_fit_the_byte_limit_even_when_numbered() {
+        let dir = tempfile::tempdir().unwrap();
+        // 180 four-byte characters: 720 bytes, well over a 255-byte name.
+        let wide = format!("{}.pdf", "\u{1F600}".repeat(180));
+        let first = save_new_file(dir.path(), &wide, &b64(b"1")).unwrap();
+        let second = save_new_file(dir.path(), &wide, &b64(b"2")).unwrap();
+        for path in [&first, &second] {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(name.len() <= SAVE_NAME_MAX_BYTES, "{} bytes", name.len());
+            assert!(name.ends_with(".pdf"), "{name}");
+        }
+        assert!(second.file_name().unwrap().to_str().unwrap().ends_with(" (2).pdf"));
+        // Three-byte characters cut on a boundary, and an over-long "extension"
+        // is cut as part of the name rather than kept whole.
+        let cjk = format!("{}.{}", "\u{6587}".repeat(120), "x".repeat(200));
+        let path = save_new_file(dir.path(), &cjk, &b64(b"3")).unwrap();
+        assert!(path.file_name().unwrap().to_str().unwrap().len() <= SAVE_NAME_MAX_BYTES);
+        assert_eq!(byte_prefix("a\u{6587}b", 2), "a");
+        // A genuine ".file" extension is kept; one that cleans to nothing is dropped.
+        assert_eq!(save_new_file(dir.path(), "data.file", &b64(b"4")).unwrap().file_name().unwrap(), "data.file");
+        assert_eq!(save_new_file(dir.path(), "notes.\u{1}", &b64(b"5")).unwrap().file_name().unwrap(), "notes._");
+        assert_eq!(byte_prefix("abc", 10), "abc");
+    }
+
+    #[test]
+    fn corrupt_or_oversized_data_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(save_new_file(dir.path(), "a.bin", "%%%").is_err());
+        let big = b64(&vec![0u8; FILE_MAX_BYTES + 1]);
+        assert_eq!(save_new_file(dir.path(), "a.bin", &big).unwrap_err(), FILE_TOO_LARGE);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 }
 
 #[cfg(test)]
@@ -1695,6 +1942,31 @@ mod tests {
     }
 
     #[test]
+    fn replacement_request_lapse_keeps_the_original_window_and_fence() {
+        for ending in ["clear", "expired", "lost", "deadline"] {
+            let mut gate = SpendGate::default();
+            gate.set_pending(Elevation { op_id: "ab12".into(), expires_at_ms: 1_900,
+                owner_action: "konsensus grant".into(), owner_can_grant: true });
+            gate.arm_pending_granted_until(1_000, 2_000, SpendBasis::NodeGrant, Some("cd34"));
+            let before = serde_json::to_value(gate.view(1_100)).unwrap();
+            let generation = gate.generation();
+            let pending = Elevation { op_id: "ef56".into(), expires_at_ms: 1_500,
+                owner_action: "konsensus grant".into(), owner_can_grant: true };
+            gate.set_replacement_pending(pending.clone(), 1_100);
+            match ending {
+                "clear" => gate.clear_pending(),
+                "expired" => gate.pending_expired(Lapse::Expired),
+                "lost" => gate.pending_expired(Lapse::Lost),
+                _ => { gate.view(1_500); }
+            }
+            assert_eq!(serde_json::to_value(gate.view(1_500)).unwrap(), before, "{ending}");
+            gate.check_generation(generation, 1_500).unwrap();
+            assert!(!gate.matches_poll(generation, &pending, 1_500));
+            assert_eq!(gate.check(2_000).unwrap_err().code, "spend_expired");
+        }
+    }
+
+    #[test]
     fn the_window_opens_on_approval_and_closes_after_ten_minutes() {
         let mut gate = SpendGate::default();
         assert_eq!(gate.check(0).unwrap_err().code, "spend_locked");
@@ -1725,7 +1997,7 @@ mod tests {
             owner_action: "konsensus grant --op ab12".into(),
         };
         let mut gate = SpendGate::default();
-        gate.set_pending(reply.into_elevation(None).unwrap());
+        gate.set_pending(reply.into_elevation().unwrap());
         assert_eq!(gate.view(99_999).state, SpendState::Pending);
         assert_eq!(gate.check(99_999).unwrap_err().code, "spend_locked");
         assert_eq!(gate.view(100_000).state, SpendState::Expired);
@@ -1735,13 +2007,13 @@ mod tests {
             expires_at: 100,
             owner_action: "unavailable in this deployment: …".into(),
         };
-        gate.set_pending(sidecar.into_elevation(None).unwrap());
+        gate.set_pending(sidecar.into_elevation().unwrap());
         let view = gate.view(0);
         assert_eq!(view.state, SpendState::Unavailable);
         assert!(!view.pending.unwrap().owner_can_grant);
 
         let hostile = ElevationReply { op_id: "../x".into(), expires_at: 1, owner_action: String::new() };
-        assert!(hostile.into_elevation(None).is_err());
+        assert!(hostile.into_elevation().is_err());
         assert!(elevation_status_path("../../payments").is_err());
     }
 
@@ -1779,7 +2051,7 @@ mod tests {
     #[test]
     fn a_lapsed_request_says_why_until_the_next_ask() {
         let pending = |op: &str| ElevationReply { op_id: op.into(), expires_at: 100, owner_action: format!("konsensus grant --op {op}") }
-            .into_elevation(None)
+            .into_elevation()
             .unwrap();
         let mut gate = SpendGate::default();
         gate.set_pending(pending("ab12"));
@@ -1795,7 +2067,7 @@ mod tests {
 
         // A sidecar request running out offers no Ask again: it can never be granted.
         let sidecar = ElevationReply { op_id: "cd34".into(), expires_at: 100, owner_action: "unavailable in this deployment".into() }
-            .into_elevation(None)
+            .into_elevation()
             .unwrap();
         gate.set_pending(sidecar);
         let view = gate.view(100_000);
@@ -1809,20 +2081,25 @@ mod tests {
     }
 
     #[test]
-    fn only_a_safe_absolute_config_is_added_to_the_owner_command() {
+    fn the_owner_command_never_carries_the_boxs_config_path() {
         let reply = |action: &str| ElevationReply { op_id: "ab12".into(), expires_at: 1, owner_action: action.into() };
-        let with = |action: &str, config: &str| reply(action).into_elevation(Some(std::path::Path::new(config))).unwrap().owner_action;
-        assert_eq!(with("konsensus grant --op ab12", "/n/konsensus.toml"), "konsensus grant --op ab12 --config '/n/konsensus.toml'");
-        // Relative, or with characters that could rewrite what the owner sees: left out.
-        assert_eq!(with("konsensus grant --op ab12", "n/konsensus.toml"), "konsensus grant --op ab12");
-        assert_eq!(with("konsensus grant --op ab12", "/n/\u{202E}lmot.toml"), "konsensus grant --op ab12");
-        assert_eq!(with("konsensus grant --op ab12", "/n/\nx.toml"), "konsensus grant --op ab12");
-        assert_eq!(with("konsensus grant --op ab12", "/Users/o'neil/konsensus.toml"), "konsensus grant --op ab12");
-        assert_eq!(with("konsensus grant --op ab12", r"/a\' ; touch /tmp/p ; \'/k.toml"), "konsensus grant --op ab12");
-        assert_eq!(with("konsensus grant --op ab12", &format!("/{}", "n".repeat(500))), "konsensus grant --op ab12");
-        // Only the bare command of THIS request is extended.
-        assert_eq!(with("konsensus grant --op cd34", "/n/konsensus.toml"), "konsensus grant --op cd34");
-        assert_eq!(with("unavailable in this deployment", "/n/konsensus.toml"), "unavailable in this deployment");
+        let shown = |action: &str| reply(action).into_elevation().unwrap();
+        assert_eq!(shown("konsensus grant --op ab12").owner_action, "konsensus grant --op ab12");
+        // The node names its own config: the path never reaches the app's view.
+        for action in [
+            "konsensus grant --op ab12 --config '/data/umbrel/app-data/bitsov/konsensus.toml'",
+            "konsensus grant --op ab12 --config /srv/n/konsensus.toml",
+            "konsensus grant --op ab12  --config '/Volumes/My Node/konsensus.toml'  ",
+        ] {
+            let pending = shown(action);
+            assert_eq!(pending.owner_action, "konsensus grant --op ab12");
+            assert!(pending.owner_can_grant);
+            let json = serde_json::to_string(&pending).unwrap();
+            assert!(!json.contains("--config") && !json.contains("konsensus.toml"), "{json}");
+        }
+        // Not a command: kept as the node said it (the sidecar's refusal).
+        assert_eq!(shown("unavailable in this deployment").owner_action, "unavailable in this deployment");
+        assert!(!shown("unavailable in this deployment").owner_can_grant);
     }
 
     #[test]
@@ -1848,7 +2125,7 @@ mod tests {
     }
 
     fn peer(id: &str, connected: bool) -> control::Peer {
-        control::Peer { ln_pubkey: None, node_id: id.into(), addr: None, label: None, connected, fingerprint: None, capabilities: None, meetings: false, rooms: false, session: false, porch: false }
+        control::Peer { ln_pubkey: None, node_id: id.into(), addr: None, label: None, connected, fingerprint: None, capabilities: None, meetings: false, rooms: false, session: false, porch: false, free_replies: false }
     }
 
     #[test]
@@ -1893,7 +2170,7 @@ mod tests {
         assert_eq!(room_sendable(&alone).unwrap_err().code, "room_unreachable");
     }
 
-    /// Codex's review fixture: a 21,000-msat regtest invoice signed by
+    /// A 21,000-msat regtest invoice signed by
     /// `CANONICAL_PAYEE`, and three re-encodings the node's parser accepts as
     /// that same invoice (a set padding bit in `p`, a leading zero word in `c`,
     /// a leading zero word in the features). Read from their raw words, each
@@ -2064,6 +2341,29 @@ mod tests {
     }
 
     #[test]
+    fn a_call_is_gone_only_on_its_two_reasons_and_only_with_no_payment_on_record() {
+        for (reply, reason, unpaid) in [
+            // Node rc21: refused before the operation exists, so no state.
+            (json!({"code": "not_dispatched", "error": "no live call with that id", "reason": "call_not_live"}), Some("call_not_live"), true),
+            (json!({"code": "not_dispatched", "reason": "call_not_found"}), Some("call_not_found"), true),
+            (json!({"code": "not_dispatched", "reason": "call_not_live", "state": "prepared"}), Some("call_not_live"), true),
+            (json!({"code": "not_dispatched", "reason": "call_not_live", "state": "released"}), Some("call_not_live"), true),
+            (json!({"code": "not_dispatched", "reason": "call_not_live", "state": "paying"}), Some("call_not_live"), false),
+            (json!({"code": "not_dispatched", "reason": "call_not_live", "state": "payment_unknown"}), Some("call_not_live"), false),
+            (json!({"code": "not_dispatched", "reason": "call_not_live", "state": "paid"}), Some("call_not_live"), false),
+            (json!({"code": "not_dispatched", "reason": "call_not_live", "state": null}), Some("call_not_live"), false),
+            (json!({"code": "not_dispatched", "reason": "call_not_live", "state": 7}), Some("call_not_live"), false),
+            (json!({"code": "not_dispatched", "reason": "call_signal_in_flight"}), None, true),
+            (json!({"code": "not_dispatched", "reason": "call_id_used"}), None, true),
+            (json!({"code": "not_dispatched", "reason": 7}), None, true),
+            (json!({"code": "not_dispatched"}), None, true),
+        ] {
+            assert_eq!(call_gone_reason(&reply), reason, "{reply}");
+            assert_eq!(reports_no_payment(&reply), unpaid, "{reply}");
+        }
+    }
+
+    #[test]
     fn a_call_block_body_is_the_minimal_genome_payload() {
         let peer = "ab".repeat(32);
         let call = "0123456789abcdef0123456789abcdef";
@@ -2090,6 +2390,10 @@ mod tests {
         assert_eq!(voice_file_for(&rows, "cd"), VoiceLookup::Missing);
         assert!(is_voice_mime(" Audio/MP4"));
         assert!(!is_voice_mime("text/html"));
+        assert!(is_voice_file("voice-note-20261104-155255.webm", "video/webm"));
+        assert!(is_voice_file("anything.ogg", "audio/ogg"));
+        assert!(!is_voice_file("holiday.webm", "video/webm"));
+        assert!(!is_voice_file("voice-note-x.webm", "text/html"));
         assert_eq!(stored_file_for(&rows, "ab"), StoredLookup::Found(&rows[0]));
         assert_eq!(stored_file_for(&rows[1..], "ab"), StoredLookup::Found(&rows[1]));
         assert_eq!(stored_file_for(&rows, "zz"), StoredLookup::Missing);
@@ -2159,6 +2463,53 @@ mod tests {
         assert!(settled_incomplete(502, r#"{"error":"no route","code":502}"#).is_none());
         assert!(settled_incomplete(502, r#"{"code":"payment_settled_send_incomplete"}"#).is_none(), "no amount, no mapping");
         assert!(settled_incomplete(502, "bad gateway").is_none());
+    }
+
+    #[test]
+    fn a_recipient_offline_refusal_promises_no_queue() {
+        let reply = serde_json::json!({"accepted": false, "code": 400, "error": "Recipient is offline. Message will be queued and sent when they reconnect.",
+            "max_routing_fee_msat": 5000, "operation_id": "x", "payment_hash": null, "retry_allowed": true, "state": "released"}).to_string();
+        let words = released_refusal_message(&reply);
+        assert_eq!(words, "They\u{2019}re offline. Nothing was sent or paid.");
+        assert!(!words.contains("queue"), "{words}");
+        // Any other refusal keeps the node's own reason.
+        let other = serde_json::json!({"accepted": false, "code": 400, "error": "their node did not answer with a call price (not connected, or this connection is not admitted yet: send them a message first); nothing was paid",
+            "operation_id": "x", "payment_hash": null, "reason": "call_price_unknown", "retry_allowed": true, "state": "released"}).to_string();
+        assert!(released_refusal_message(&other).contains("did not answer with a call price"));
+    }
+
+    #[test]
+    fn settled_incomplete_maps_session_handover_with_a_retained_payment() {
+        for (code, reason) in [(json!("session_handover"), json!(null)), (json!(409), json!("session_handover"))] {
+            let body = json!({
+                "code": code, "reason": reason,
+                "error": "the existing payment is retained while the E2EE session recovers; retry this operation",
+                "state": "rejected_retryable", "retry_allowed": true,
+            }).to_string();
+            assert_eq!(settled_incomplete(409, &body), Some(SettledIncomplete {
+                amount_msat: 0, prior_admission_msat: None, current_call_msat: None, retry_safe: true,
+            }));
+            for status in [400, 500, 502, 503] {
+                assert!(settled_incomplete(status, &body).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn settled_incomplete_keeps_other_conflicts_unknown() {
+        for body in [
+            json!({"code": "session_handover", "retry_allowed": true}),
+            json!({"code": "session_handover", "error": "session recovery pending", "retry_allowed": true}),
+            json!({"code": "operation_mismatch", "error": "the existing payment is retained", "retry_allowed": true}),
+            json!({"code": 409, "reason": "something_else", "error": "the existing payment is retained", "retry_allowed": true}),
+            json!({"code": "not_dispatched", "reason": "session_handover", "error": "session recovery pending"}),
+        ] {
+            assert!(settled_incomplete(409, &body.to_string()).is_none(), "{body}");
+        }
+        assert!(settled_incomplete(409, &psi(2000, 0, 2000, SESSION_TIMEOUT)).is_none());
+        assert!(settled_incomplete(409, "not json").is_none());
+        let no_retry = json!({"code": "session_handover", "error": "the existing payment is retained", "retry_allowed": false});
+        assert!(!settled_incomplete(409, &no_retry.to_string()).unwrap().retry_safe);
     }
 
     #[test]

@@ -3,6 +3,7 @@ import type { CallAudio, MediaTransport } from '../src/control/callAudio';
 import type { MediaBridge, MediaLink } from '../src/control/mediaBridge';
 import { frameBytes, isFrameMessage, parseLinkMessage, unavailableMediaBridge } from '../src/control/mediaBridge';
 import { createNodeRoutedConnection, isNodeRoutedSdp, nodeRoutedSdp, NODE_ROUTED_MARKER } from '../src/control/nodeRoutedConnection';
+import { AudioStatsRecorder, audioStats, micSettings } from '../src/control/callAudioStats';
 
 const ID = '0123456789abcdef0123456789abcdef';
 const PEER = 'a'.repeat(64);
@@ -25,21 +26,22 @@ function fakeBridge() {
 
 type ReadyMode = 'ready' | 'pending' | 'failing';
 function fakeAudio(mode: ReadyMode = 'ready') {
-  const made: { stream: MediaStream; transport: MediaTransport; fed: Uint8Array[]; closed: boolean; resolve: () => void; reject: () => void; fatal: () => void }[] = [];
+  const made: { stream: MediaStream; transport: MediaTransport; fed: Uint8Array[]; muted: boolean[]; closed: boolean; resolve: () => void; reject: () => void; fatal: () => void }[] = [];
   const audio = (stream: MediaStream, transport: MediaTransport, fatal: () => void): CallAudio => {
     let resolve!: () => void;
     let reject!: () => void;
     const ready = new Promise<void>((ok, no) => { resolve = ok; reject = () => no(new Error('no audio graph')); });
     ready.catch(() => undefined);
-    const entry = { stream, transport, fed: [] as Uint8Array[], closed: false, resolve, reject, fatal };
+    const entry = { stream, transport, fed: [] as Uint8Array[], muted: [] as boolean[], closed: false, resolve, reject, fatal };
     made.push(entry);
     if (mode === 'ready') resolve();
     if (mode === 'failing') reject();
     return {
       ready,
       feed: (f) => { entry.fed.push(f); },
-      setMuted: () => {},
+      setMuted: (m) => { entry.muted.push(m); },
       codecs: () => ({ sending: 'pcmu', localCaps: 1, peerCaps: null }),
+      diagnostics: () => ({ sent: ['mulaw'], received: ['opus'], contextRate: 48_000 }),
       stats: async () => null,
       close: async () => { entry.closed = true; },
     };
@@ -50,6 +52,24 @@ function fakeAudio(mode: ReadyMode = 'ready') {
 const stream = () => ({ getTracks: () => [], getAudioTracks: () => [], getVideoTracks: () => [] }) as unknown as MediaStream;
 
 describe('node-routed connection (the engine’s RTCPeerConnection surface)', () => {
+  it('gives the audio engine a statistics sink filed under this call id, and the host queue read through the bridge', async () => {
+    const b = fakeBridge();
+    const queue = { uplinkDropped: 3, downlinkDropped: 1 };
+    b.bridge.stats = async () => queue;
+    const a = fakeAudio();
+    const id = 'fedcba9876543210fedcba9876543210';
+    const conn = createNodeRoutedConnection({ callId: () => id, peer: () => PEER, bridge: b.bridge, audio: a.audio });
+    conn.addTrack({ kind: 'audio' } as MediaStreamTrack, stream());
+    await conn.setLocalDescription(await conn.createOffer());
+    await conn.setRemoteDescription({ type: 'answer', sdp: nodeRoutedSdp('answer', id) });
+    const transport = a.made[0].transport;
+    expect(await transport.queueStats?.()).toEqual(queue);
+    const row = new AudioStatsRecorder(0).close(5_000, { codec: 'pcmu', mic: micSettings(null), jitter: null, host: null });
+    transport.report?.(row);
+    expect(audioStats.rows(id)).toEqual([row]);
+    expect(audioStats.rows(ID)).toEqual([]);
+  });
+
   it('describes itself with the marker and never gathers candidates', async () => {
     const sdp = nodeRoutedSdp('offer', ID);
     expect(isNodeRoutedSdp(sdp)).toBe(true);
@@ -65,6 +85,8 @@ describe('node-routed connection (the engine’s RTCPeerConnection surface)', ()
     expect((await conn.createAnswer()).type).toBe('answer');
     await expect(conn.addIceCandidate({ candidate: 'x' })).resolves.toBeUndefined();
     expect((await conn.getStats()).size).toBe(0);
+    // No audio engine yet: nothing to report.
+    expect((conn as unknown as { audioDiagnostics: () => unknown }).audioDiagnostics()).toBeNull();
   });
 
   it('caller: opens the node link for the call and its counterparty only after the node-routed answer, goes live when the host says open', async () => {
@@ -91,11 +113,25 @@ describe('node-routed connection (the engine’s RTCPeerConnection surface)', ()
     expect(a.made[0].fed).toHaveLength(1);
     a.made[0].transport.send(Uint8Array.of(1, 2));
     expect(b.sent).toHaveLength(1);
+    // The call report reads the engine's codecs through the connection.
+    expect((conn as unknown as { audioDiagnostics: () => unknown }).audioDiagnostics()).toEqual({ sent: ['mulaw'], received: ['opus'], contextRate: 48_000 });
     conn.close();
     expect(a.made[0].closed).toBe(true);
     expect(b.closed()).toBe(1);
     expect(sessions).toHaveLength(2);
     expect(sessions[1]).toMatchObject({ state: 'closed' });
+  });
+
+  it('passes the owner’s mute to the audio engine, also when it was set before the engine was built', async () => {
+    const b = fakeBridge();
+    const a = fakeAudio();
+    const conn = createNodeRoutedConnection({ callId: () => ID, peer: () => PEER, bridge: b.bridge, audio: a.audio }) as unknown as { setMuted: (m: boolean) => void } & RTCPeerConnection;
+    conn.setMuted(true);
+    await conn.setLocalDescription(await conn.createOffer());
+    await conn.setRemoteDescription({ type: 'answer', sdp: nodeRoutedSdp('answer', ID) });
+    expect(a.made[0].muted).toEqual([true]);
+    conn.setMuted(false);
+    expect(a.made[0].muted).toEqual([true, false]);
   });
 
   it('refuses a direct-media answer so the engine ends the call with nothing more paid', async () => {

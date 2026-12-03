@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
-import { createMessageNotifications, NotificationSettings } from '../src/control/messageNotifications';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createMessageNotifications, NotificationSettings, PHONE_SOUND } from '../src/control/messageNotifications';
 import { setLanguagePref } from '../src/i18n';
 const native = vi.hoisted(() => ({ isFocused: vi.fn(), isPermissionGranted: vi.fn(), requestPermission: vi.fn(), sendNotification: vi.fn(), onAction: vi.fn(), registerActionTypes: vi.fn(), show: vi.fn(), unminimize: vi.fn(), setFocus: vi.fn() }));
 vi.mock('@tauri-apps/api/core', async original => {
@@ -18,32 +20,32 @@ const message = { id: 'm', kind: 0, sender: 'peer', recipient: 'me', timestamp: 
 it.each(['en', 'da'] as const)('notifies once in %s with name only and the system sound', async lang => {
   setLanguagePref(lang);
   const n = createMessageNotifications();
-  n.message(message, 'me', 'Maya'); n.message(message, 'me', 'Maya');
+  n.message(message, 'me', 'Robin'); n.message(message, 'me', 'Robin');
   await flush();
-  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: lang === 'en' ? 'Maya sent you a message' : 'Maya har sendt dig en besked', sound: 'NSUserNotificationDefaultSoundName' });
+  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: lang === 'en' ? 'Robin sent you a message' : 'Robin har sendt dig en besked', sound: 'NSUserNotificationDefaultSoundName' });
   expect(JSON.stringify(native.sendNotification.mock.calls)).not.toContain('SECRET');
   n.dispose();
 });
 it('notifies an incoming call once, independently of messages', async () => {
-  const n = createMessageNotifications(); n.call('call-1', 'Maya'); n.call('call-1', 'Maya'); await flush();
-  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: 'Maya is calling', sound: 'NSUserNotificationDefaultSoundName' }); n.dispose();
+  const n = createMessageNotifications(); n.call('call-1', 'Robin'); n.call('call-1', 'Robin'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: 'Robin is calling', sound: 'NSUserNotificationDefaultSoundName' }); n.dispose();
 });
 it('suppresses outgoing, unpaid and call-signal messages, focused arrivals, muted arrivals and replays', async () => {
   const n = createMessageNotifications();
   n.message({ ...message, sender: 'me' }, 'me', 'Me');
-  n.message({ ...message, payment_amount_msat: 0 }, 'me', 'Maya');
-  n.message({ ...message, kind: 400 }, 'me', 'Maya');
-  native.isFocused.mockResolvedValue(true); n.message(message, 'me', 'Maya'); await flush();
-  native.isFocused.mockResolvedValue(false); n.message(message, 'me', 'Maya');
-  n.setMuted(true); n.call('c', 'Maya'); await flush();
+  n.message({ ...message, payment_amount_msat: 0 }, 'me', 'Robin');
+  n.message({ ...message, kind: 400 }, 'me', 'Robin');
+  native.isFocused.mockResolvedValue(true); n.message(message, 'me', 'Robin'); await flush();
+  native.isFocused.mockResolvedValue(false); n.message(message, 'me', 'Robin');
+  n.setMuted(true); n.call('c', 'Robin'); await flush();
   expect(native.sendNotification).not.toHaveBeenCalled();
   const next = createMessageNotifications(); expect(next.muted()).toBe(true); next.dispose(); n.dispose();
 });
 it('rechecks focus and mute after native awaits and suppresses work after disposal', async () => {
   const n = createMessageNotifications();
-  native.isFocused.mockResolvedValueOnce(false).mockResolvedValue(true); n.call('a', 'Maya'); await flush();
+  native.isFocused.mockResolvedValueOnce(false).mockResolvedValue(true); n.call('a', 'Robin'); await flush();
   expect(native.sendNotification).not.toHaveBeenCalled();
-  native.isFocused.mockResolvedValue(false); n.call('b', 'Maya'); n.dispose(); await flush();
+  native.isFocused.mockResolvedValue(false); n.call('b', 'Robin'); n.dispose(); await flush();
   expect(native.sendNotification).not.toHaveBeenCalled();
 });
 it.each(['en', 'da'] as const)('explains permission in %s and requests it only on a tap, once across remounts', async lang => {
@@ -53,7 +55,7 @@ it.each(['en', 'da'] as const)('explains permission in %s and requests it only o
   dispose = render(() => <NotificationSettings notifications={n} />, mount);
   await n.checkPermission();
   expect(mount.textContent).toContain(lang === 'en' ? 'without showing message content' : 'uden at vise beskedens indhold');
-  n.message(message, 'me', 'Maya'); await flush(); expect(native.requestPermission).not.toHaveBeenCalled();
+  n.message(message, 'me', 'Robin'); await flush(); expect(native.requestPermission).not.toHaveBeenCalled();
   mount.querySelector<HTMLButtonElement>('[data-notification-enable]')!.click(); await flush();
   expect(native.requestPermission).toHaveBeenCalledOnce();
   expect(mount.textContent).toContain(lang === 'en' ? 'System Settings' : 'Systemindstillinger');
@@ -92,7 +94,7 @@ it.each(['mute', 'dispose', 'hangup'] as const)('suppresses a call when %s happe
   let finish!: (focused: boolean) => void;
   let incoming = true;
   native.isFocused.mockResolvedValueOnce(false).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-  const n = createMessageNotifications(); n.call('c', 'Maya', () => incoming); await flush();
+  const n = createMessageNotifications(); n.call('c', 'Robin', () => incoming); await flush();
   if (action === 'mute') n.setMuted(true);
   if (action === 'dispose') n.dispose();
   if (action === 'hangup') incoming = false;
@@ -100,14 +102,14 @@ it.each(['mute', 'dispose', 'hangup'] as const)('suppresses a call when %s happe
 });
 it('shows the explanation even when the desktop plugin reports permission granted before opt-in', async () => {
   localStorage.clear(); const n = createMessageNotifications(); await n.checkPermission();
-  expect(n.permission()).toBe('prompt'); n.message(message, 'me', 'Maya'); await flush();
+  expect(n.permission()).toBe('prompt'); n.message(message, 'me', 'Robin'); await flush();
   expect(native.sendNotification).not.toHaveBeenCalled(); await n.request();
   expect(native.requestPermission).toHaveBeenCalledOnce(); expect(n.permission()).toBe('granted'); n.dispose();
 });
 
 it('reports a native notification delivery error instead of losing a rejected promise', async () => {
   native.sendNotification.mockRejectedValue(new Error('native failed'));
-  const n = createMessageNotifications(); n.message(message, 'me', 'Maya'); await flush();
+  const n = createMessageNotifications(); n.message(message, 'me', 'Robin'); await flush();
   expect(n.permission()).toBe('error');
   mount = document.createElement('div'); document.body.append(mount);
   dispose = render(() => <NotificationSettings notifications={n} offer />, mount);
@@ -141,7 +143,7 @@ it.each(['denied', 'error'] as const)('recovers a %s permission request through 
   await n.request(); expect(n.permission()).toBe(outcome === 'error' ? 'error' : 'denied');
   native.isPermissionGranted.mockResolvedValue(true); await n.checkPermission();
   expect(n.permission()).toBe('granted');
-  n.message(message, 'me', 'Maya'); await flush();
+  n.message(message, 'me', 'Robin'); await flush();
   expect(native.sendNotification).toHaveBeenCalledOnce(); expect(native.requestPermission).toHaveBeenCalledOnce(); n.dispose();
 });
 
@@ -149,9 +151,9 @@ it.each(['en', 'da'] as const)('opens the incoming card from a background call b
   setLanguagePref(lang);
   const open = vi.fn();
   const n = createMessageNotifications();
-  n.call('incoming', 'Maya', () => true, open); await flush();
+  n.call('incoming', 'Robin', () => true, open); await flush();
   const payload = native.sendNotification.mock.calls[0][0];
-  expect(payload.body).toBe(lang === 'da' ? 'Maya ringer' : 'Maya is calling');
+  expect(payload.body).toBe(lang === 'da' ? 'Robin ringer' : 'Robin is calling');
   expect(payload.actionTypeId).toBe('bitsov-incoming-call');
   const action = native.onAction.mock.calls[0][0];
   action({ actionId: 'tap', notification: { id: payload.id } }); await flush();
@@ -162,9 +164,9 @@ it.each(['en', 'da'] as const)('opens the incoming card from a background call b
 it('never opens a stale call banner and does not alert a focused call', async () => {
   const open = vi.fn(); let incoming = true;
   const n = createMessageNotifications();
-  native.isFocused.mockResolvedValue(true); n.call('focused', 'Maya', () => incoming, open); await flush();
+  native.isFocused.mockResolvedValue(true); n.call('focused', 'Robin', () => incoming, open); await flush();
   expect(native.sendNotification).not.toHaveBeenCalled();
-  native.isFocused.mockResolvedValue(false); n.call('background', 'Maya', () => incoming, open); await flush();
+  native.isFocused.mockResolvedValue(false); n.call('background', 'Robin', () => incoming, open); await flush();
   incoming = false;
   native.onAction.mock.calls[0][0]({ actionId: 'tap', notification: { id: native.sendNotification.mock.calls[0][0].id } }); await flush();
   expect(open).not.toHaveBeenCalled(); expect(native.show).not.toHaveBeenCalled(); n.dispose();
@@ -192,4 +194,213 @@ it('offers notification permission with a call, never on first launch or without
   mount.querySelector<HTMLButtonElement>('[data-notification-enable]')!.click(); await flush();
   expect(native.requestPermission).toHaveBeenCalledOnce();
   expect(native.sendNotification).not.toHaveBeenCalled();
+});
+
+const windowsUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0';
+const linuxUa = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)';
+const generic = { en: 'You have a new message', da: 'Du har en ny besked' } as const;
+const osLang = ([['Windows', windowsUa, 'Default'], ['Linux', linuxUa, 'message-new-instant']] as const).flatMap(([os, ua, sound]) => (['en', 'da'] as const).map(lang => [os, lang, ua, sound] as const));
+it.each(osLang)('notifies ordinary messages on %s with a generic %s line and its default sound, never calls or actions', async (_os, lang, ua, sound) => {
+  setLanguagePref(lang);
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua);
+  const n = createMessageNotifications();
+  expect(n.calls).toBe(false);
+  n.message(message, 'me', 'Robin'); n.message(message, 'me', 'Robin');
+  n.call('call-1', 'Robin'); n.call('call-2', 'Robin', () => true, vi.fn()); await flush();
+  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: generic[lang], sound });
+  expect(native.registerActionTypes).not.toHaveBeenCalled(); expect(native.onAction).not.toHaveBeenCalled();
+  // Neither the sender's name nor any part of the message reaches the title or body.
+  const shown = native.sendNotification.mock.calls.map(([o]) => `${o.title}\n${o.body}`).join('\n');
+  for (const leak of ['Robin', 'SECRET', 'content', message.sender]) expect(shown).not.toContain(leak);
+  n.setMuted(true); n.message({ ...message, id: 'm2' }, 'me', 'Robin'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledOnce(); n.dispose();
+});
+
+it.each([['Windows', windowsUa], ['Linux', linuxUa]] as const)('wires live paid messages through the real shell on %s without call alerts or a call-time offer', async (_os, ua) => {
+  localStorage.removeItem('bitsov.notifications.muted');
+  const { ControlCenter } = await import('../src/control/Shell');
+  const { sampleSource, SAMPLE_OWN_ID } = await import('../src/control/sample');
+  vi.stubGlobal('__TAURI_INTERNALS__', {}); vi.stubGlobal('isTauri', true);
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua);
+  const source = sampleSource({ firstLiveMs: 1e9 });
+  let live!: Parameters<typeof source.onLive>[0];
+  source.onLive = async callback => { live = callback; return () => {}; };
+  mount = document.createElement('div'); document.body.append(mount);
+  dispose = render(() => <ControlCenter source={source} remote active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={null} />, mount);
+  await vi.waitFor(() => expect(live).toBeTypeOf('function'));
+  const incoming = { ...message, sender: 'a'.repeat(64), recipient: SAMPLE_OWN_ID, timestamp: Date.now() };
+  live({ type: 'message', message: incoming, room_id: null }); await flush();
+  expect(native.sendNotification).toHaveBeenCalledOnce();
+  expect(native.sendNotification.mock.calls[0][0]).toEqual({ title: 'BitSov', body: 'You have a new message', sound: expect.any(String) });
+  expect(JSON.stringify(native.sendNotification.mock.calls)).not.toContain(incoming.plaintext);
+  localStorage.removeItem('bitsov.notifications.asked'); localStorage.removeItem('bitsov.notifications.enabled');
+  live({ type: 'message', message: { ...incoming, id: 'offer', kind: 400, plaintext: JSON.stringify({ v: 1, call_id: 'a'.repeat(32), media: 'audio', sdp: 'private-sdp' }) }, room_id: null });
+  await flush();
+  expect(native.sendNotification).toHaveBeenCalledOnce();
+  expect(mount.querySelector('[data-notification-enable]')).toBeNull();
+  expect(native.registerActionTypes).not.toHaveBeenCalled(); expect(native.onAction).not.toHaveBeenCalled();
+  expect(native.requestPermission).not.toHaveBeenCalled();
+});
+
+it.each(['en', 'da'] as const)('on a phone (%s), a message notification is generic: no name, text or amount', async lang => {
+  setLanguagePref(lang);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  const n = createMessageNotifications({ mobile: true });
+  n.message(message, 'me', 'Robin'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: lang === 'en' ? 'You have a new message' : 'Du har en ny besked' });
+  const sent = JSON.stringify(native.sendNotification.mock.calls);
+  for (const hidden of ['Robin', 'SECRET', 'peer', '2000', 'sat']) expect(sent).not.toContain(hidden);
+  // Phones never use the desktop window focus API or call action types.
+  expect(native.isFocused).not.toHaveBeenCalled();
+  expect(native.registerActionTypes).not.toHaveBeenCalled();
+  n.dispose();
+});
+
+it('on a phone, nothing is shown while the app is in the foreground', async () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  const n = createMessageNotifications({ mobile: true });
+  n.message(message, 'me', 'Robin'); n.missedCall('peer:c1'); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  n.dispose();
+});
+
+it('on a phone, one contact gets at most one message notification per 30 s', async () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  let clock = 1_000_000;
+  const n = createMessageNotifications({ mobile: true, now: () => clock });
+  n.message({ ...message, id: 'a' }, 'me', 'Robin');
+  clock += 10_000; n.message({ ...message, id: 'b' }, 'me', 'Robin');
+  n.message({ ...message, id: 'c', sender: 'other' }, 'me', 'Kim');
+  clock += 25_000; n.message({ ...message, id: 'd' }, 'me', 'Robin');
+  await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(3); // a, c (another contact), d (after 35 s)
+  n.dispose();
+});
+
+it.each([
+  ['the app was in view', (inView: () => void) => { inView(); }],
+  ['there was no permission', (_inView: () => void) => { native.isPermissionGranted.mockResolvedValueOnce(false); }],
+  ['the system refused it', (_inView: () => void) => { native.sendNotification.mockRejectedValueOnce(new Error('refused')); }],
+])('on a phone, an alert that was not shown (%s) does not hold back the next one', async (_why, suppress) => {
+  let visibility: DocumentVisibilityState = 'hidden';
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
+  let clock = 1_000_000;
+  const n = createMessageNotifications({ mobile: true, now: () => clock });
+  suppress(() => { visibility = 'visible'; });
+  n.message({ ...message, id: 'a' }, 'me', 'Robin'); await flush();
+  visibility = 'hidden';
+  const shownBefore = native.sendNotification.mock.calls.filter(([o]) => o).length;
+  clock += 5_000; n.message({ ...message, id: 'b' }, 'me', 'Robin'); await flush();
+  expect(native.sendNotification.mock.calls.length - shownBefore).toBe(1);
+  expect(native.sendNotification).toHaveBeenLastCalledWith({ title: 'BitSov', body: 'You have a new message' });
+  // That one was shown: the next within 30 s is held back.
+  clock += 5_000; n.message({ ...message, id: 'c' }, 'me', 'Robin'); await flush();
+  expect(native.sendNotification.mock.calls.length - shownBefore).toBe(1);
+  n.dispose();
+});
+
+it('on a phone, at most 10 alerts show in any minute, missed calls included', async () => {
+  let visibility: DocumentVisibilityState = 'hidden';
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
+  let clock = 1_000_000;
+  const n = createMessageNotifications({ mobile: true, now: () => clock });
+  // Alerts that never showed do not use the minute's room.
+  visibility = 'visible';
+  for (let i = 0; i < 5; i++) n.message({ ...message, id: `seen-${i}`, sender: `in-view-${i}` }, 'me', 'Robin');
+  await flush();
+  visibility = 'hidden';
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  // Twelve contacts and two missed calls within the same minute: ten are shown.
+  for (let i = 0; i < 12; i++) { n.message({ ...message, id: `m-${i}`, sender: `peer-${i}` }, 'me', 'Robin'); clock += 1_000; }
+  n.missedCall('peer:c1'); n.missedCall('peer:c2');
+  await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(10);
+  // A minute after the first shown alert, one more fits.
+  clock = 1_000_000 + 60_000;
+  n.missedCall('peer:c3'); n.message({ ...message, id: 'late', sender: 'peer-late' }, 'me', 'Robin');
+  await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(11);
+  expect(native.sendNotification).toHaveBeenLastCalledWith({ title: 'BitSov', body: 'You missed a call' });
+  n.dispose();
+});
+
+it('on a phone, an alert the system refused gives its slot back', async () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  let clock = 1_000_000;
+  const n = createMessageNotifications({ mobile: true, now: () => clock });
+  native.sendNotification.mockRejectedValueOnce(new Error('refused'));
+  for (let i = 0; i < 11; i++) { n.message({ ...message, id: `m-${i}`, sender: `peer-${i}` }, 'me', 'Robin'); clock += 100; await flush(); }
+  // One refused, ten shown: the refused one did not count.
+  expect(native.sendNotification).toHaveBeenCalledTimes(11);
+  n.message({ ...message, id: 'm-over', sender: 'peer-over' }, 'me', 'Robin'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(11);
+  n.dispose();
+});
+
+it.each(['en', 'da'] as const)('on an iPhone (%s), alerts name the bundled sound through the plugin; on Android they name none', async lang => {
+  setLanguagePref(lang);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  const iphone = createMessageNotifications({ mobile: true, ios: true });
+  iphone.message(message, 'me', 'Robin'); iphone.missedCall('peer:c1'); await flush();
+  expect(native.sendNotification).toHaveBeenNthCalledWith(1, { title: 'BitSov', body: lang === 'en' ? 'You have a new message' : 'Du har en ny besked', sound: 'bitsov-alert.caf' });
+  expect(native.sendNotification).toHaveBeenNthCalledWith(2, { title: 'BitSov', body: lang === 'en' ? 'You missed a call' : 'Du har et ubesvaret opkald', sound: 'bitsov-alert.caf' });
+  iphone.dispose();
+  native.sendNotification.mockClear();
+  const android = createMessageNotifications({ mobile: true, ios: false });
+  android.message({ ...message, id: 'a2' }, 'me', 'Robin'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: lang === 'en' ? 'You have a new message' : 'Du har en ny besked' });
+  android.dispose();
+});
+
+it('the iPhone sound name matches the file the host installs', () => {
+  const rust = readFileSync(join(__dirname, '../src-tauri/src/alert_sound.rs'), 'utf8');
+  expect(rust).toContain(`pub const FILE_NAME: &str = "${PHONE_SOUND}";`);
+  expect(existsSync(join(__dirname, '../src-tauri/resources/sounds', PHONE_SOUND))).toBe(true);
+});
+
+it('a missed call is said once on a phone, without a name; never on a computer', async () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  const phone = createMessageNotifications({ mobile: true });
+  phone.missedCall('peer:c1'); phone.missedCall('peer:c1'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: 'You missed a call' });
+  phone.dispose();
+  native.sendNotification.mockClear();
+  const computer = createMessageNotifications();
+  computer.missedCall('peer:c2'); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  computer.dispose();
+});
+
+it('phones offer permission only after the first real incoming message, never at launch, and remember it', async () => {
+  localStorage.removeItem('bitsov.notifications.asked'); localStorage.removeItem('bitsov.notifications.enabled');
+  localStorage.removeItem('bitsov.notifications.heard'); localStorage.removeItem('bitsov.notifications.deferred');
+  native.isPermissionGranted.mockResolvedValue(false);
+  const n = createMessageNotifications({ mobile: true, ios: true });
+  await n.checkPermission();
+  expect(n.permission()).toBe('prompt');
+  expect(n.offerOnPhone()).toBe(false);
+  // Own, unpaid and call-signal messages are not a reason to ask.
+  n.message({ ...message, sender: 'me' }, 'me', 'Me');
+  n.message({ ...message, payment_amount_msat: 0 }, 'me', 'Robin');
+  n.message({ ...message, kind: 400 }, 'me', 'Robin');
+  expect(n.offerOnPhone()).toBe(false);
+  n.message(message, 'me', 'Robin'); await flush();
+  expect(n.offerOnPhone()).toBe(true);
+  // Arrival never prompts by itself; the visible offer owns the tap.
+  expect(native.requestPermission).not.toHaveBeenCalled();
+  mount = document.createElement('div'); document.body.append(mount);
+  dispose = render(() => <NotificationSettings notifications={n} offer />, mount);
+  expect(mount.querySelector('[data-notification-enable]')).not.toBeNull();
+  const later = createMessageNotifications({ mobile: true });
+  await later.checkPermission();
+  expect(later.offerOnPhone()).toBe(true);
+  later.defer();
+  expect(later.offerOnPhone()).toBe(false);
+  // Desktop is unchanged: no offer from messages.
+  const desk = createMessageNotifications();
+  await desk.checkPermission();
+  desk.message({ ...message, id: 'm2' }, 'me', 'Robin');
+  expect(desk.offerOnPhone()).toBe(false);
+  desk.dispose(); later.dispose(); n.dispose();
 });

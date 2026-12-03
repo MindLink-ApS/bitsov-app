@@ -14,7 +14,9 @@ connection diagnostics, payment display, and #278 refusal handling.
   admission's closure. A bound hangup requires node operation support.
 - **I5:** Cancel, timeout, and local failure request `op_end_call`. The host
   reconciles an uncertain offer and sends one hangup using its saved signal
-  ceiling. A proven `call_not_live` refusal closes the admission for free.
+  ceiling. A proven `call_not_live` refusal closes the admission for free:
+  a fresh hangup of a call the node already ended gets it as `not_dispatched`
+  (nodes since rc19.2).
   Paid-undelivered and failed-paid offers retain their payment history while
   cleanup proceeds; a paid-undelivered slot is retired only after accounting,
   with no retry in flight, no unresolved partial evidence, and no overrun.
@@ -32,8 +34,8 @@ record-only; the next call exposes the host's existing-admission cleanup.
 | #220: 404/prepared can race the original POST | `a2_late_offer_cannot_be_released_by_empty_lookup_or_elapsed_grace` holds the POST before payment across timeout and an aged lookup, checks the admission/slot fence, then lets that original POST pay and cleans it once. Includes released snapshots, metadata-less legacy journals, and already-persisted grace releases with restored late-payment accounting. |
 | #228 abandonment | `a2_only_confirmed_node_abandon_releases_a_call_offer` checks confirmed tombstones, conflicts reporting paying/prepared, and unsupported abandonment. Confirmed abandonment forces a fresh operation ID. |
 | #278 fresh-operation guard | Existing refusal tests retain the HTTP/kind/room/retry constraints. Existing offer retries are stopped by I1; answer retries exercise the unchanged refusal guard and retain their earlier payment. |
-| #222 Codex: reversed not-found/receipt replies | Renderer cleanup captures the actual offer promise before awaiting the host. Both reply orders are tested for cancel and timeout. |
-| #222 Fable: paid errors treated as unpaid | The same matrix includes undelivered_pending, failed_paid, budget_unreadable, node errors, and rejected promises. Only proven non-dispatch skips a deferred host check. |
+| #222: reversed not-found/receipt replies | Renderer cleanup captures the actual offer promise before awaiting the host. Both reply orders are tested for cancel and timeout. |
+| #222: paid errors treated as unpaid | The same matrix includes undelivered_pending, failed_paid, budget_unreadable, node errors, and rejected promises. Only proven non-dispatch skips a deferred host check. |
 | Cleanup after paid errors | `a2_end_call_cleans_paid_errors_without_reclassifying_them_unpaid` checks exactly one hangup and retained paid history. |
 | Capability downgrade during cleanup | `a2_cleanup_requires_operation_support_after_capability_downgrade` proves no unjournaled hangup is sent. |
 
@@ -50,12 +52,31 @@ result. Known message operations keep their existing reconciliation behavior.
 On upgrade, a resumable/Unpaid call or untyped legacy slot that retains an
 operation ID is restored to Unknown with its budget liability. Restoration is
 idempotent; a confirmed abandonment has cleared that ID and remains released.
-#278's allow-list and fresh-operation/retry conditions remain intact; no new
-node `call_not_found` refusal mapping is inferred.
+#278's allow-list and fresh-operation/retry conditions remain intact. A fresh
+signal's `not_dispatched` refusal closes only on `call_not_live` or
+`call_not_found` and only with no payment on record; rc21 sends only the first.
+
+One reply proves a dispatched payment unpaid without a tombstone: `released`
+with a payment hash and nothing settled, re-admitted, charged as a fee, accepted
+or delivered. The node writes it only after the wallet reported exactly that
+payment failed, and LDK reports that once no HTLC of it is left and none will be
+retried. But the node's current status cannot say what wrote a row: rc14 could
+write the same row for a payment still in flight, when an inbound HTLC reused its
+hash, and an upgrade carries that row over unchanged. So it counts only for a
+send whose own status, read before dispatch and journaled with it, showed this
+node on LDK with abandonment (rc15 or later), and only while the node still shows
+that. On SQLite an older node cannot write the row afterwards: it refuses to open
+a database that rc15 or later has migrated. The node refuses to abandon that row,
+so the app retires the operation ID itself and never posts it again. With no later
+POST, no old reading of the row can race one.
+
+The same reply stays payment evidence without that record: for a slot written by
+an earlier build, under an older node or under another wallet, whose status comes
+from outside the node's source. There is no way out of that fence in the app.
 
 ## Recovery and owner repair follow-up
 
-Atlas confirmed that caller-side paid recovery stays refused while the original
+Caller-side paid recovery stays refused while the original
 admission is open. The recovery card says “Your last call is still closing. End
 it, then call again.” End call uses `op_end_call` for the original admission;
 only confirmed closure offers Call again, with a fresh quote and explicit Ring.
@@ -118,7 +139,7 @@ their existing renderer engine; shared host call guards still apply.
   the actual POST, holds its response, and advances Tokio time to verify the
   configured spend timeout. The adjacent explicit-refusal test also stops
   timing preflight; it still asserts the refusal releases the reservation,
-  disables automatic spending, and retains the saved preset. The original Grok report did not name its two tests,
+  disables automatic spending, and retains the saved preset. The original report did not name its two tests,
   so attribution to that earlier run remains unconfirmed.
 
 ## Validation
