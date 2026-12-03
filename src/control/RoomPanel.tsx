@@ -10,7 +10,7 @@ import { t as tr } from '../i18n';
 import { createEffect, createMemo, createSignal, For, on, Show, Switch, Match, type JSX } from 'solid-js';
 import { t, type CopyKey } from '../i18n';
 import { createStore, reconcile } from 'solid-js/store';
-import { amount as fmtAmount, shownTotal, shownTotalFigure, clock, day, estimatedSats, satUnit } from './format';
+import { amount as fmtAmount, shownTotal, shownTotalFigure, clock, day, dayLabel, estimatedSats, satUnit } from './format';
 import {
   MAX_MEMBERS, newMsgId, planLegs, planTotal, roomChatText, roomRefusalWords, roomThread,
   type LegOutcome, type LegPlan, type LocalRoom, type MemberInfo, type RoomEntry,
@@ -251,7 +251,7 @@ export function RoomThread(props: {
               const newDay = () => !prev() || day(prev()!.at) !== day(item().at);
               return (
                 <>
-                  <Show when={newDay()}><p class="day">{day(item().at)}</p></Show>
+                  <Show when={newDay()}><p class="day">{dayLabel(item().at)}</p></Show>
                   <Switch>
                     <Match when={item().entry}>
                       {(e) => {

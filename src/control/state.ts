@@ -77,6 +77,17 @@ export function trackOf(message: Message, roomId: string | null, ownId: string):
 export const isOutgoing = (m: Message, ownId: string) => m.sender.toLowerCase() === ownId.toLowerCase();
 
 /**
+ * Contacts with the latest live chat first (newest on top), like other messengers.
+ * `recent`: track key → time of the latest message seen live this session, in or out.
+ * Contacts with no live message keep the node's order below them, so opening a chat
+ * (which only reads its history) never moves a row under the pointer.
+ */
+export function byRecent<P extends { node_id: string }>(peers: readonly P[], recent: Readonly<Record<string, number>>): P[] {
+  const at = (p: P) => recent[trackKey({ kind: 'peer', id: p.node_id })] ?? -Infinity;
+  return peers.map((p, i) => ({ p, i })).sort((a, b) => (at(b.p) - at(a.p)) || (a.i - b.i)).map((x) => x.p);
+}
+
+/**
  * Fold one live event into the threads. A message for a track that is not open
  * bumps its unread count; the open track stays at zero.
  */
