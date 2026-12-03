@@ -3,7 +3,7 @@ use crate::app::beta_network_tests::{ReportPause, ReportReply};
 use crate::app::beta_network_tests::renewal_tests::{established, open_approvals, assert_retired};
 
 #[derive(Clone, Copy)]
-enum Completion { Commit, Finalize, Reconcile }
+enum Completion { Commit, Finalize, Reconcile, Restore, NoTouchId }
 
 fn submitted(state: &NodeState) {
     *state.owner.pending.lock().unwrap() = Some(Metadata {
@@ -27,6 +27,12 @@ async fn complete(state: &NodeState, completion: Completion) -> Result<(), Strin
             } else {
                 restart_and_verify(app.handle(), state, mock_node::NODE_ID).await
             }
+        }
+        Completion::Restore | Completion::NoTouchId => {
+            let app = tauri::test::mock_builder()
+                .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+            let approvals = if matches!(completion, Completion::Restore) { Approvals::Restored } else { Approvals::NoTouchId };
+            restart_and_verify_with(app.handle(), state, mock_node::NODE_ID, approvals).await
         }
     }
 }
@@ -62,6 +68,13 @@ async fn completion_case(product: bool, completion: Completion, reply: ReportRep
         assert!(matches!(*state.auth.lock().unwrap(), AuthMode::Paired(_)));
         assert_eq!(*state.network_auth_epoch.lock().unwrap(), epoch);
         assert_eq!(serde_json::to_value(state.status_snapshot()).unwrap()["network_refusal"], "none");
+        // No device was enrolled: no device check, and a plain note instead.
+        let warning = state.owner.warning.lock().unwrap().clone();
+        match completion {
+            Completion::Restore => assert_eq!(warning.as_deref(), Some(RESTORED_NOTE)),
+            Completion::NoTouchId => assert_eq!(warning.as_deref(), Some(NO_TOUCH_ID_NOTE)),
+            _ => assert!(warning.is_none()),
+        }
     } else {
         assert_retired(&state, &control, epoch, refusal).await;
         let receipt = state.owner.pending.lock().unwrap();
@@ -88,6 +101,8 @@ macro_rules! completion_variant {
 completion_variant!(isolated_commit, Commit);
 completion_variant!(finalize_continuation, Finalize);
 completion_variant!(reconcile_continuation, Reconcile);
+completion_variant!(owner_restore_continuation, Restore);
+completion_variant!(no_touch_id_continuation, NoTouchId);
 
 #[tokio::test]
 async fn failed_reports_retain_submitted_receipt() {

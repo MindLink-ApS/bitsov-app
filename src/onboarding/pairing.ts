@@ -49,6 +49,8 @@ export type NodeStatus = {
   remember_offer?: boolean;
   local_owner?: boolean;
   owner_warning?: string | null;
+  /** The owner setup runs without Touch ID: this Mac cannot approve spending. */
+  owner_no_touch_id?: boolean;
   /** Fresh Mac: nothing was created; the owner chooses where BitSov runs. */
   local_setup_needed?: boolean;
   initialization_repair?: 'none' | 'required' | 'repairing' | 'price_floor_required' | 'price_floor_repairing';

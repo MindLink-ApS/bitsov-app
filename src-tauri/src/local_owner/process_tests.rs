@@ -163,7 +163,7 @@ fn start(binary: &Path, config: &Path, root: &Path, state: &NodeState, run: usiz
     })
     .unwrap();
     let mut command = Command::new(binary);
-    command.args(start_args(config, true, true));
+    command.args(start_args(config, true, true, true));
     launch(command, password, root, state, run)
 }
 
@@ -281,8 +281,7 @@ async fn fixture_lifecycle(root: &Path, dir: &Path) {
         &state,
         dir,
         &mut metadata,
-        &record,
-        "mock-der-proof",
+        Some((&record, "mock-der-proof")),
         &words,
     )
     .await
@@ -430,8 +429,7 @@ async fn real_lifecycle(root: &Path, dir: &Path, config: &Path, binary: &Path) {
         &state,
         &store,
         &mut metadata(&pending).unwrap(),
-        &record,
-        &proof,
+        Some((&record, &proof)),
         &words,
     )
     .await

@@ -392,7 +392,7 @@ function AppScreen() {
                   restoreError={restoreError}
                   setRestoreError={setRestoreError}
                 />}>
-                  <LocalOwnerCeremony onComplete={() => void poll()} />
+                  <LocalOwnerCeremony touchId={!status().owner_no_touch_id} onComplete={() => void poll()} />
                 </Show>
               }>
                 <RemoteOwnerCeremony phone={onPhone} onComplete={() => void poll()} />
