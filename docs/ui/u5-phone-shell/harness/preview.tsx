@@ -10,6 +10,11 @@ import { installKeyboardViewport } from '../../../../src/ios/keyboard';
 import { installEdgeBack } from '../../../../src/ios/edgeBack';
 import '../../../../src/styles.css';
 import { geometry } from './geometry';
+import { Show } from 'solid-js';
+import { RegtestTestBuildNote } from '../../../../src/onboarding/RegtestTestBuildNote';
+import { PhoneOnboarding } from '../../../../src/onboarding/PhoneOnboarding';
+import { INITIAL_PAIRING } from '../../../../src/onboarding/pairing';
+import '../../../../src/onboarding/phoneOnboarding.css';
 const query = new URLSearchParams(location.search);
 const lang = query.get('lang') === 'da' ? 'da' : 'en';
 const scene = query.get('scene') || 'list';
@@ -32,7 +37,20 @@ const source = new Proxy(base, { get(target, key: keyof typeof base) {
   if (typeof target[key] === 'function' && /send|approve|request|signal|pay|keysend|invoice$|accept|join|grant|resume|endCall/i.test(key) && !reads.has(key)) return forbid;
   return target[key];
 } });
-render(() => <ControlCenter source={source} active ready={scene !== 'offline'} live={scene !== 'offline'} offline={scene === 'offline' ? <OfflineNode remote onRetry={() => {}} /> : undefined} error={null} ownId={SAMPLE_OWN_ID} firstRun={null} />, document.getElementById('root')!);
+// `regtest=1`: the debug regtest-test build's note above the screen, as App renders it.
+const regtest = query.get('regtest') === '1';
+const never = () => new Promise<never>(() => {});
+render(() => <>
+  <Show when={regtest}><RegtestTestBuildNote /></Show>
+  <Show when={scene === 'phone-onboarding'} fallback={
+    <ControlCenter source={source} active ready={scene !== 'offline'} live={scene !== 'offline'} offline={scene === 'offline' ? <OfflineNode remote onRetry={() => {}} /> : undefined} error={null} ownId={SAMPLE_OWN_ID} firstRun={null} />}>
+    <div class="phone-flow-host">
+      <PhoneOnboarding status={() => ({ ready: false, node_id: null, error: null, phone_setup: false })} pairing={() => INITIAL_PAIRING}
+        device={() => null} platform="ios" preview={never} connect={never} retry={never} forget={never}
+        beginJoin={never} join={never} openSettings={never} openTailscale={never} onDone={() => {}} />
+    </div>
+  </Show>
+</>, document.getElementById('root')!);
 const click = (selector: string) => document.querySelector<HTMLButtonElement>(selector)?.click();
 setTimeout(() => {
   if (['chat', 'first-spend', 'pay', 'keyboard'].includes(scene)) click('[data-phone-list] [data-track^="peer:"]');

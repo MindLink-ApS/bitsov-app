@@ -335,6 +335,14 @@ jobs:
         working-directory: src-tauri
         run: cargo check --locked --features sit-mock --bins --examples
 
+      # The debug-only `regtest-test` feature must not compile with the release
+      # profile. This runs cargo itself, so the Windows overlay lexer in
+      # Authority Check is not the only gate.
+      - name: Regtest test build release guard
+        run: |
+          shellcheck scripts/test-regtest-test-release-guard.sh
+          bash scripts/test-regtest-test-release-guard.sh
+
       - name: sccache stats
         if: always()
         run: sccache --show-stats || true

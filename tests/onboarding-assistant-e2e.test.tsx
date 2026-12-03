@@ -105,7 +105,7 @@ describe('first run to the first assistant answer (mock)', () => {
     await vi.advanceTimersByTimeAsync(1500);
     expect(steps(shell).pair).toBe('done');
     const paired = shell.querySelector('[data-pairing="paired"]');
-    expect(paired?.textContent).toContain('read + receive');
+    expect(paired?.textContent).toContain('This app can: read and receive');
     expect(paired?.textContent).toContain('ABCD-EFGH');
     expect(new Set(calls)).toEqual(new Set(['node_status', 'pairing_status', 'device_key_status']));
     vi.useRealTimers();

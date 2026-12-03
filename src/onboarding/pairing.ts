@@ -53,6 +53,8 @@ export type NodeStatus = {
   local_setup_needed?: boolean;
   initialization_repair?: 'none' | 'required' | 'repairing' | 'price_floor_required' | 'price_floor_repairing';
   network_refusal?: NetworkRefusal;
+  /** Debug build with the `regtest-test` feature: it also accepts regtest nodes. */
+  regtest_test_build?: boolean;
   retry_after_secs?: number | null;
   ready: boolean;
   node_id: string | null;
@@ -137,7 +139,19 @@ export function onboardingSteps(status: NodeStatus, pairing: PairingView, trustA
   ];
 }
 
-export const scopeList = (scopes: string[]) => scopes.join(' + ');
+const SCOPE_WORD = { read: 'obScopeRead', receive: 'obScopeReceive', spend: 'obScopeSpend', identity: 'obScopeIdentity' } as const;
+
+/** Only the map's own keys: `in` would also match inherited names such as `constructor`. */
+const hasScopeWord = (scope: string): scope is keyof typeof SCOPE_WORD =>
+  Object.prototype.hasOwnProperty.call(SCOPE_WORD, scope);
+
+/** What a pairing lets this app do, in plain words ("read, receive and pay").
+ * A scope without a plain word stays as the node names it. */
+export function scopeWords(scopes: string[]): string {
+  const words = scopes.map(s => hasScopeWord(s) ? t(SCOPE_WORD[s]) : s);
+  if (words.length < 2) return words.join('');
+  return `${words.slice(0, -1).join(', ')} ${t('obScopeAnd')} ${words[words.length - 1]}`;
+}
 
 /** Older hosts can include terminal instructions, even in diagnostic details. */
 export function onboardingDiagnostic(message: string, help: string): string {

@@ -3,6 +3,7 @@ import { hostText } from './control/hostCopy';
 import { invoke } from '@tauri-apps/api/core';
 import { PhoneTrust } from './onboarding/PhoneTrust';
 import { PhoneOnboarding } from './onboarding/PhoneOnboarding';
+import { RegtestTestBuildNote } from './onboarding/RegtestTestBuildNote';
 import { appPlatform, deviceWord, isMobilePlatform } from './platform';
 import { pollWatchBatch, statusWatchSamples, watchPoller, type WatchSamples, type WatchUpdates } from './control/watches';
 import type { AssistantId } from './control/assistants';
@@ -423,6 +424,9 @@ function AppScreen() {
   // pairing_status, nothing else.
   return (
     <>
+    <Show when={status().regtest_test_build === true}>
+      <RegtestTestBuildNote />
+    </Show>
     <Show when={networkRefused()}>
       <div class="panel" role="alert" data-network-refusal>
         <p>{t(status().network_refusal === 'local_unavailable' ? 'obBetaLocalUnavailable'
@@ -685,9 +689,11 @@ function IdentityGate(props: {
           <section class="panel disclosure" data-gate="g6-local-trust">
             <h2>{t('obLocalTrustTitle')}</h2>
             <p>{t('obLocalTrustAwake')}</p>
-            <p>
-              {t('obLocalTrustProgramsBefore')} <code>127.0.0.1</code> {t('obLocalTrustProgramsAfter')}
-            </p>
+            <p>{t('obLocalTrustPrograms')}</p>
+            <details class="node-details" data-local-trust-address>
+              <summary>{t('obLocalTrustDetails')}</summary>
+              <p>{t('obLocalTrustAddress')} <code>127.0.0.1</code></p>
+            </details>
             <p>{t('obTrustKeysStay')}</p>
           </section>
         }
