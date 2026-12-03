@@ -783,6 +783,8 @@ export type MinutesConsent = {
   block_msat: number;
   block_max_routing_fee_msat: number;
   max_hold_msat: number;
+  /** The most minutes this call may last (`call_minutes_request_v1`), when fewer than the node's limit; the node holds and ends at it. */
+  max_call_minutes?: number;
 };
 /** M6 N3: the caller node's call-sized hold, as `GET /calls?peer=` reports it (msat). */
 export type CallReservation = {

@@ -11,8 +11,10 @@
  * limit is the one the box pinned on an earlier call's reservation this
  * session, else the one its `/status` reports (kept in memory, never stored).
  *
- * Nothing here is sent anywhere or gates anything: Ring stays enabled and the
- * node remains the authority. (The call engine uses `callHoldMsat` to stop a
+ * Nothing here is sent anywhere. The warning gates nothing: Ring stays enabled
+ * and the node remains the authority. Only `callMinutesFit`, on a node that
+ * takes asked minutes, shortens the call (and turns Ring off when not even one
+ * minute fits); the node still checks every limit itself. (The call engine uses `callHoldMsat` to stop a
  * Ring the whole node grant cannot hold, before anything is sent.) An unknown limit, an unknown remainder, an
  * expired grant or a quote without a per-minute price shows nothing.
  */
@@ -92,6 +94,48 @@ export function directChannelTo(
   return channels.some((c) => c.active && c.peer_pubkey.toLowerCase() === key && c.local_balance_msat >= need);
 }
 
+/** A node that takes `max_call_minutes` on an offer: the hold is sized to fewer minutes than its call limit. */
+export const CALL_MINUTES_REQUEST_CAPABILITY = 'call_minutes_request_v1';
+export const callMinutesRequest = (caps: readonly string[] | null | undefined): boolean =>
+  Array.isArray(caps) && caps.includes(CALL_MINUTES_REQUEST_CAPABILITY);
+
+/**
+ * How many whole minutes the box can hold for this call right now: `minutes`
+ * (0 up to `limit`, the node's call limit). The hold must fit what is left of
+ * the box approval, of this contact's own budget (when it has one) and of the
+ * approval's 10-minute spending breaker (when the node reports it):
+ * offer + offer routing cap + closing allowance + N × (minute + its routing cap).
+ * Every routing allowance counts, so a direct channel only ever holds less.
+ * Null when nothing limits the call below `limit`'s check: no live approval,
+ * an unknown limit, or a quote without a per-minute price.
+ */
+export type CallMinutesFit = { minutes: number; limit: number };
+export function callMinutesFit(grant: NodeGrantSummary | null, peer: string, q: CallQuote | null, callLimitMinutes: number | null, now: number): CallMinutesFit | null {
+  const limit = knownCallLimit(callLimitMinutes);
+  if (!grant || grant.expires_at_ms <= now || limit === null || !q || q.block_msat == null || q.offer_msat == null) return null;
+  const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  const room: number[] = [];
+  if (finite(grant.remaining_msat)) room.push(grant.remaining_msat);
+  const contact = grant.recipient_left_msat_by_recipient?.[peer.toLowerCase()];
+  if (finite(contact)) room.push(contact);
+  const b = grant.breakers;
+  if (b && finite(b.limits?.max_msat_per_10_minutes) && finite(b.reserved_msat_last_10_minutes)) {
+    room.push(Math.max(0, b.limits.max_msat_per_10_minutes - b.reserved_msat_last_10_minutes));
+  }
+  if (room.length === 0) return null;
+  const closing = Math.max(q.signal_msat + q.signal_max_routing_fee_msat, MIN_CLOSING_MSAT);
+  const fixed = q.offer_msat + q.offer_max_routing_fee_msat + closing;
+  const perMinute = q.block_msat + (q.block_max_routing_fee_msat ?? 0);
+  if (!(perMinute > 0)) return null;
+  const free = Math.min(...room) - fixed;
+  const minutes = free <= 0 ? 0 : Math.min(limit, Math.floor(free / perMinute));
+  return { minutes, limit };
+}
+
+/** The plain line before Ring: how long this call can last, when that is less than the node's own limit. */
+export const callMinutesFitText = (minutes: number) =>
+  minutes === 1 ? tr('uiCallMinutesFitOne') : tr('uiCallMinutesFit', String(minutes));
+
 /** The contact's remainder and the call's hold when the hold is higher; otherwise null. */
 export function ringBudgetShort(grant: NodeGrantSummary | null, peer: string, q: CallQuote | null, callLimitMinutes: number | null, now: number): RingBudgetShort | null {
   if (!grant || grant.expires_at_ms <= now) return null;
@@ -111,6 +155,26 @@ export function RingBudgetNote(props: { grant: NodeGrantSummary | null; peer: st
   return (
     <Show when={short()}>
       {(s) => <p class="hint" role="note" data-call-contact-budget-short>{ringBudgetText(props.name, s())}</p>}
+    </Show>
+  );
+}
+
+/**
+ * Before Ring, when the box cannot hold the call for its full limit: how many
+ * minutes it can last, in plain words. With no minute at all, Ring is off, the
+ * reason is said, and "Allow longer calls" opens the existing budget request.
+ */
+export function CallMinutesFitNote(props: { fit: { minutes: number; limit: number }; name: string; quote: CallQuote; limitMinutes: number | null; ask?: (amountMsat: number | null) => void }) {
+  return (
+    <Show when={props.fit.minutes > 0} fallback={
+      <div data-call-minutes-none>
+        <p class="hint" role="note">{tr('uiCallMinutesNone', props.name)}</p>
+        <Show when={props.ask}>
+          <button type="button" class="soft" data-call-allow-longer onClick={() => props.ask?.(callHoldMsat(props.quote, props.limitMinutes))}>{tr('uiAllowLongerCalls')}</button>
+        </Show>
+      </div>
+    }>
+      <p class="hint" role="note" data-call-minutes-fit={props.fit.minutes}>{callMinutesFitText(props.fit.minutes)}</p>
     </Show>
   );
 }
