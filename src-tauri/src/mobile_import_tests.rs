@@ -610,8 +610,9 @@ async fn unpaired_phone_never_dials_its_default_loopback_api() {
         NodeState::for_profile(crate::profile::AppProfile::for_identifier("tech.mindlink.bitsov"))
     });
     // The phone keeps the shared loopback default and is not remote-only, so
-    // only the startup paths below keep it from dialing that address.
-    assert_eq!(state.api_base, API_BASE);
+    // only the startup paths below keep it from dialing that address. A
+    // `regtest-test` build has its own ephemeral loopback root instead.
+    assert_eq!(state.api_base == API_BASE, shared_loopback_api_base().is_some(), "{}", state.api_base);
     assert!(state.signet_only && !state.remote_only);
     // Stand in for the default address with a listener that counts every dial.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

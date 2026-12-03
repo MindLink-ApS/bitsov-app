@@ -225,6 +225,8 @@ export type NodeOverview = {
   network?: string | null;
   /** Where the node's seed lives (node REMOTE-SIGNER.md §2); absent from older nodes. */
   custody_mode?: CustodyMode | null;
+  /** The node's call limit (`[calls] max_call_minutes`, 1-240) a new call reserves against; absent from older nodes. */
+  max_call_minutes?: number | null;
   /** Unix ms when the host read it. */
   read_at: number;
 };

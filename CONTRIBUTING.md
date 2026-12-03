@@ -27,6 +27,34 @@ Use targeted checks for the files you change. The diff-scanner tests run with
 `python3 scripts/ci/test-fossil-check.py`. Do not run `cargo fmt` or test
 binaries that open application windows.
 
+### Regtest test build (local mesh only)
+
+Product and beta builds accept signet nodes only, so a local regtest mesh is
+refused. For end-to-end runs against your own regtest nodes, build a debug app
+with the non-default `regtest-test` Cargo feature. It applies the test-network
+policy to every profile, the desktop product profile included: it accepts nodes
+that report `signet` or `regtest`, refuses mainnet in configuration, reported
+network and wallet paths, and shows a "Test build for a local regtest network"
+note on every screen. A release build with this feature is a compile error.
+On a phone or the simulator, the feature build's own loopback proxy uses a fresh
+ephemeral port, never the fixed API port a desktop app on the same machine
+binds, so it only reaches the node in its pairing link.
+
+iOS simulator:
+
+```sh
+npm run tauri -- ios build --debug --target aarch64-sim --features regtest-test
+```
+
+Desktop: `npm run tauri -- dev --features regtest-test`. Point the app only at
+nodes you started yourself on loopback. Prove the release guard and run the
+feature's tests with:
+
+```sh
+scripts/test-regtest-test-release-guard.sh
+cargo test --manifest-path src-tauri/Cargo.toml --features regtest-test --lib regtest
+```
+
 ## Propose a change
 
 Open an issue for a substantial change, then send a focused pull request with

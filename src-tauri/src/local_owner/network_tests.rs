@@ -33,6 +33,8 @@ async fn complete(state: &NodeState, completion: Completion) -> Result<(), Strin
 
 async fn completion_case(product: bool, completion: Completion, reply: ReportReply) {
     let (state, _dir, _server, control) = established(product, false, false).await;
+    // A `regtest-test` build restricts the product profile too.
+    let product = product && !crate::network_policy::REGTEST_TEST_BUILD;
     submitted(&state);
     open_approvals(&state);
     let epoch = *state.network_auth_epoch.lock().unwrap();

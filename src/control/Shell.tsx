@@ -4,7 +4,7 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { MicAccessNote } from './MicAccessNote';
-import { knownCallLimit, RingBudgetNote } from './ringBudget';
+import { currentCallLimit, directChannelTo, knownCallLimit, RingBudgetNote } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
@@ -1466,16 +1466,17 @@ export function ControlCenter(props: Props) {
     setCallSeal(state);
     setCallWords(words ?? null);
   });
-  // Display only, this session, never stored: the call limit (`max_call_minutes`) the box last
-  // pinned on one of our reservations. The host does not report it before Ring; the
-  // contact-budget line in the call confirm uses it, and shows nothing until it is seen.
+  // This session, never stored: the call limit (`max_call_minutes`) the box's latest `/status`
+  // reports, else the one it last pinned on one of our reservations (older nodes). The
+  // contact-budget line in the call confirm and the pre-Ring hold check use it; while it is
+  // unknown neither does anything and the node stays the authority.
   const [seenCallLimit, setSeenCallLimit] = createSignal<{ node: string; minutes: number } | null>(null);
   createEffect(() => {
     const minutes = knownCallLimit(callView().minutes?.reservation?.max_call_minutes);
     const node = ownId();
     if (node && minutes !== null) setSeenCallLimit({ node, minutes });
   });
-  const callLimitMinutes = () => { const s = seenCallLimit(); return s && s.node === ownId() ? s.minutes : null; };
+  const callLimitMinutes = () => currentCallLimit(ownId(), overview(), seenCallLimit());
   const [waitingCalls, setWaitingCalls] = createSignal<CallView[]>([]);
   const waitingPanels = new Map<string, HTMLElement>();
   const isIncoming = (peer: string, id: string) => [callView(), ...waitingCalls()].some(v => v.peer === peer && v.callId === id && v.phase === 'incoming' && !v.silenced);
@@ -1615,6 +1616,9 @@ export function ControlCenter(props: Props) {
     },
     grant: () => budget()?.node_grant ?? null,
     callLimitMinutes,
+    // A direct channel peer only when the node reported their Lightning key and the wallet lists an
+    // active channel to it; otherwise unknown, and the pre-Ring check uses the routed hold.
+    directChannel: (peer, q) => directChannelTo(peerById().get(peer.toLowerCase()), wallet()?.channels ?? null, q),
     // Only by the exact names our node and the caller's node advertise; an older node lists neither.
     callContinuity: () => callContinuity(overview()?.capabilities),
     freeReply: (peer) => freeReplies(overview()?.capabilities, peerById().get(peer.toLowerCase())),
