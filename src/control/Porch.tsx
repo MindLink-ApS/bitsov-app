@@ -10,6 +10,7 @@ import { asActionError, spendLine } from './state';
 import { FrontDoorCardView } from './Discover';
 import { SoftError } from './SoftError';
 import { cleanText, parseMarkdown, porchPath, PORCH_CARD_PATH, type Block, type Inline } from './porchText';
+import { meshSurfOn, parseSurf, surfTarget, SURF_INDEX, SURF_PATH, type SurfBundle } from './surf';
 
 type Props = {
   source: Source;
@@ -25,10 +26,14 @@ type Props = {
   spend: SpendView | null;
   spendGate: JSX.Element;
   nameOf: (id: string) => string;
+  /** Mesh surf v0 reader (flag `VITE_MESH_SURF`, off by default). */
+  surf?: boolean;
 };
 
 type Review = { peer: string; path: string; quote: PaymentQuote };
 type Shown = { peer: string; card: PorchCard | null; page: PorchRead | null };
+/** One paid surf read: every page, browsed here without paying again. */
+type Site = { peer: string; bundle: SurfBundle; paid: number; at: string };
 
 export function PorchPanel(props: Props) {
   const readable = () => props.peers.filter((p) => p.porch === true);
@@ -41,6 +46,8 @@ export function PorchPanel(props: Props) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [other, setOther] = createSignal('');
+  const [site, setSite] = createSignal<Site | null>(null);
+  const surfOn = () => props.surf ?? meshSurfOn();
 
   const quoteKey = (peer: string, path: string) => `${peer.toLowerCase()}:${path}`;
 
@@ -105,7 +112,17 @@ export function PorchPanel(props: Props) {
     setBusy(true);
     try {
       const r = await props.source.porchRead(rv.peer, rv.path, rv.quote.total_msat);
-      if (r.kind === 'card') {
+      if (r.kind !== 'surf') setSite(null);
+      if (r.kind === 'surf') {
+        const bundle = parseSurf(r.body);
+        if (!bundle) {
+          const paid = fmtAmount(r.amount_msat, 'up');
+          setError(tr('caSurfUnreadable', paid));
+          return;
+        }
+        setShown(null);
+        setSite({ peer: rv.peer, bundle, paid: r.amount_msat, at: SURF_INDEX });
+      } else if (r.kind === 'card') {
         setShown({ peer: rv.peer, card: r.card, page: null });
         await loadHeld();
       } else {
@@ -165,6 +182,17 @@ export function PorchPanel(props: Props) {
                   >
                     {tr('caOpenProfileCardPagePrice')}{' '}{cost(p.node_id)}
                   </button>
+                  <Show when={surfOn()}>
+                    <button
+                      type="button"
+                      class="link"
+                      data-surf-visit={p.node_id.toLowerCase()}
+                      disabled={busy() || props.moneyBlocked}
+                      onClick={() => void ask(p.node_id, SURF_PATH)}
+                    >
+                      {tr('caSurfVisit')}{' '}{tr('caPagePrice')}{' '}{cost(p.node_id, SURF_PATH)}
+                    </button>
+                  </Show>
                 </li>
               )}
             </For>
@@ -185,8 +213,13 @@ export function PorchPanel(props: Props) {
         {(rv) => (
           <div class="pay-review" data-porch-review data-review-msat={rv().quote.principal_msat} data-review-max-msat={rv().quote.total_msat}>
             <p class="pay-review-title" data-porch-review-what>
-              {rv().path === PORCH_CARD_PATH ? tr('caReadSProfileCard', props.nameOf(rv().peer)) : tr('caReadFrom', rv().path, props.nameOf(rv().peer))}
+              {rv().path === PORCH_CARD_PATH ? tr('caReadSProfileCard', props.nameOf(rv().peer))
+                : rv().path === SURF_PATH ? tr('caSurfVisitFrom', props.nameOf(rv().peer))
+                : tr('caReadFrom', rv().path, props.nameOf(rv().peer))}
             </p>
+            <Show when={rv().path === SURF_PATH}>
+              <p class="hint" data-surf-one-payment>{tr('caSurfOnePayment')}</p>
+            </Show>
             <p class="hint">{tr('caPaidToTheirNodeOnceNothingIsRetriedReading')}</p>
             <dl>
               <dt>{tr('caRead')}</dt>
@@ -265,6 +298,10 @@ export function PorchPanel(props: Props) {
         )}
       </Show>
 
+      <Show when={site()}>
+        {(st) => <SurfReader site={st()} name={props.nameOf(st().peer)} go={(at) => setSite({ ...st(), at })} />}
+      </Show>
+
       <Show when={held().length > 0}>
         <div class="porch-held" data-porch-held>
           <h3>{tr('caCardsYourNodeHolds')}</h3>
@@ -318,29 +355,75 @@ function PorchPageView(props: { page: PorchRead }) {
   );
 }
 
-function BlockView(props: { block: Block }): JSX.Element {
+/**
+ * A surf site: its title, the pages it holds, and the page open now. Moving
+ * between pages (the list, or a link that names a page in the bundle) reads
+ * nothing and pays nothing; other links stay text.
+ */
+function SurfReader(props: { site: Site; name: string; go: (at: string) => void }) {
+  const page = () => props.site.bundle.pages.find((p) => p.path === props.site.at) ?? props.site.bundle.pages[0];
+  const link = (url: string) => {
+    const to = surfTarget(url, props.site.bundle);
+    return to ? () => props.go(to) : null;
+  };
+  return (
+    <section class="porch-reader surf-reader" data-surf-reader={props.site.peer}>
+      <h3 data-surf-title>{cleanText(props.site.bundle.title) || props.name}</h3>
+      <p class="meta" data-surf-paid>{tr('caSurfPaidOnce', fmtAmount(props.site.paid, 'up'))}</p>
+      <nav aria-label={tr('caSurfPages')} class="porch-pages" data-surf-pages>
+        <For each={props.site.bundle.pages}>
+          {(p) => (
+            <button
+              type="button"
+              class="link"
+              data-surf-page={p.path}
+              aria-current={p.path === page().path ? 'page' : undefined}
+              onClick={() => props.go(p.path)}
+            >
+              {p.path === SURF_INDEX ? tr('caSurfStart') : p.path}
+            </button>
+          )}
+        </For>
+      </nav>
+      <article class="porch-page" data-surf-open={page().path}>
+        <Switch>
+          <Match when={page().kind === 'markdown'}>
+            <For each={parseMarkdown(page().body)}>{(b) => <BlockView block={b} link={link} />}</For>
+          </Match>
+          <Match when={page().kind === 'text'}>
+            <pre class="porch-text">{cleanText(page().body)}</pre>
+          </Match>
+        </Switch>
+      </article>
+    </section>
+  );
+}
+
+type LinkTo = (url: string) => (() => void) | null;
+
+function BlockView(props: { block: Block; link?: LinkTo }): JSX.Element {
   const b = props.block;
   switch (b.t) {
     case 'h':
-      return b.level === 1 ? <h3><Runs runs={b.inline} /></h3> : b.level === 2 ? <h4><Runs runs={b.inline} /></h4> : <h5><Runs runs={b.inline} /></h5>;
+      return b.level === 1 ? <h3><Runs runs={b.inline} link={props.link} /></h3> : b.level === 2 ? <h4><Runs runs={b.inline} link={props.link} /></h4> : <h5><Runs runs={b.inline} link={props.link} /></h5>;
     case 'p':
-      return <p><Runs runs={b.inline} /></p>;
+      return <p><Runs runs={b.inline} link={props.link} /></p>;
     case 'quote':
-      return <blockquote><Runs runs={b.inline} /></blockquote>;
+      return <blockquote><Runs runs={b.inline} link={props.link} /></blockquote>;
     case 'code':
       return <pre class="porch-text"><code>{b.text}</code></pre>;
     case 'hr':
       return <hr />;
     case 'list':
       return b.ordered ? (
-        <ol><For each={b.items}>{(item) => <li><Runs runs={item} /></li>}</For></ol>
+        <ol><For each={b.items}>{(item) => <li><Runs runs={item} link={props.link} /></li>}</For></ol>
       ) : (
-        <ul><For each={b.items}>{(item) => <li><Runs runs={item} /></li>}</For></ul>
+        <ul><For each={b.items}>{(item) => <li><Runs runs={item} link={props.link} /></li>}</For></ul>
       );
   }
 }
 
-function Runs(props: { runs: Inline[] }) {
+function Runs(props: { runs: Inline[]; link?: LinkTo }) {
   return (
     <For each={props.runs}>
       {(r) => {
@@ -351,7 +434,15 @@ function Runs(props: { runs: Inline[] }) {
             return <strong>{r.text}</strong>;
           case 'em':
             return <em>{r.text}</em>;
-          case 'link':
+          case 'link': {
+            const open = props.link?.(r.url);
+            if (open) {
+              return (
+                <button type="button" class="link" data-surf-link={r.url} onClick={open}>
+                  {r.text}
+                </button>
+              );
+            }
             return (
               <span class="porch-link" data-porch-link>
                 {r.text}
@@ -360,6 +451,7 @@ function Runs(props: { runs: Inline[] }) {
                 </Show>
               </span>
             );
+          }
           case 'image':
             return <span class="meta" data-porch-image>{tr('caImage')}{r.text ? `: ${r.text}` : ''}]</span>;
           default:

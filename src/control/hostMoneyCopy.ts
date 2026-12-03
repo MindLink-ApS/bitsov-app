@@ -41,6 +41,8 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['Porch reads are only available for individual contacts, not rooms.', 'Kort kan kun læses hos enkelte kontakter, ikke i rum.'],
   ['Porch reads go to contacts you have already paid. Knock or send them a message first.', 'Kort kan kun læses hos kontakter, du allerede har betalt. Bank på, eller send dem en besked først.'],
   ['Their node asks yours to pay admission again (after a reconnect or a restart), and a porch read never pays admission. Send them a message first, then read.', 'Deres boks beder din om at betale adgang igen (efter en genforbindelse eller genstart), og en læsning betaler aldrig adgang. Send dem en besked først, og læs så.'],
+  ['Their node shows its pages to its own contacts only, and it has not added you. Ask them to add you as a contact.', 'Deres boks viser kun sine sider til sine egne kontakter, og den har ikke tilføjet dig. Bed dem om at tilføje dig som kontakt.'],
+  ['Their pages are larger than one read can carry. Ask them to make their site smaller.', 'Deres sider fylder mere, end én læsning kan bære. Bed dem om at gøre deres side mindre.'],
   ['Your node refused this read.', 'Din boks afviste denne læsning.'],
   ['Paid {}, but their node did not answer within {} seconds. The app does not retry: reading again pays again.', 'Betalt {0}, men deres boks svarede ikke inden for {1} sekunder. Appen prøver ikke igen: en ny læsning betales igen.'],
   ['Paid {}, but their node served a card signed by another node. It was not kept or shown.', 'Betalt {0}, men deres boks gav et kort underskrevet af en anden boks. Det blev hverken gemt eller vist.'],
