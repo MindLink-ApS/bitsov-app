@@ -139,10 +139,14 @@ export function onboardingSteps(status: NodeStatus, pairing: PairingView, trustA
 
 const SCOPE_WORD = { read: 'obScopeRead', receive: 'obScopeReceive', spend: 'obScopeSpend', identity: 'obScopeIdentity' } as const;
 
+/** Only the map's own keys: `in` would also match inherited names such as `constructor`. */
+const hasScopeWord = (scope: string): scope is keyof typeof SCOPE_WORD =>
+  Object.prototype.hasOwnProperty.call(SCOPE_WORD, scope);
+
 /** What a pairing lets this app do, in plain words ("read, receive and pay").
  * A scope without a plain word stays as the node names it. */
 export function scopeWords(scopes: string[]): string {
-  const words = scopes.map(s => s in SCOPE_WORD ? t(SCOPE_WORD[s as keyof typeof SCOPE_WORD]) : s);
+  const words = scopes.map(s => hasScopeWord(s) ? t(SCOPE_WORD[s]) : s);
   if (words.length < 2) return words.join('');
   return `${words.slice(0, -1).join(', ')} ${t('obScopeAnd')} ${words[words.length - 1]}`;
 }
