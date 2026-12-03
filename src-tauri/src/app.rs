@@ -11405,6 +11405,31 @@ async fn porch_cards(
     read_porch_cards(state.inner()).await
 }
 
+/// `GET /catalogue`: own and contacts' signed open-source entries (catalogue v0).
+/// Read only; pays nothing. A node without the catalogue answers as switched off.
+#[tauri::command(rename_all = "snake_case")]
+async fn catalogue_list(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+) -> Result<bitsov_app::catalogue::CatalogueRead, String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    read_catalogue(state.inner()).await
+}
+
+async fn read_catalogue(state: &NodeState) -> Result<bitsov_app::catalogue::CatalogueRead, String> {
+    use bitsov_app::catalogue as cat;
+    let status: serde_json::Value = get_json(state, "/status").await?;
+    if !status["api_capabilities"].as_array().is_some_and(|caps| caps.iter().any(|v| v.as_str() == Some(cat::CAPABILITY))) {
+        return Ok(cat::CatalogueRead::default());
+    }
+    let (code, text) = call_api(state, reqwest::Method::GET, cat::ROUTE, None).await?;
+    if !code.is_success() {
+        return Err(api_error(cat::ROUTE, code, &text));
+    }
+    cat::parse(&text)
+}
+
 /// `GET /files` then `GET /files/:id`: a received voice note, for playback.
 #[tauri::command(rename_all = "snake_case")]
 async fn voice_note_fetch(
@@ -12765,6 +12790,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             porch_quote,
             porch_read,
             porch_cards,
+            catalogue_list,
             ai_read,
             ai_providers,
             ai_disclose,
@@ -31851,6 +31877,7 @@ mod assistant_acl_tests {
                 "porch_quote",
                 "porch_read",
                 "porch_cards",
+                "catalogue_list",
                 // AI track: main window only, reads through the broker.
                 "ai_read",
                 "ai_providers",

@@ -22,6 +22,7 @@ import type {
   FrontDoor,
   FrontDoorPublish,
   PorchCard,
+  CatalogueRead,
   PorchRead,
   Introduction,
   SponsorOwnerApproval,
@@ -146,6 +147,8 @@ export interface Source {
   porchRead(peer: string, path: string, maxMsat: number): Promise<PorchRead>;
   /** Cards this node holds from earlier reads, verified again. Pays nothing. */
   porchCards(): Promise<PorchCard[]>;
+  /** Catalogue v0: own and contacts' signed open-source entries. Read only; pays nothing. */
+  catalogue(): Promise<CatalogueRead>;
   /** K1 slice 2 (sponsor): whether the owner turned starter bitcoin on. */
   sponsorStatus(): Promise<SponsorStatus>;
   /** A fresh introduction with starter bitcoin (spend window). */
@@ -365,6 +368,7 @@ export const hostSource: Source = {
   porchQuote: (peer, path) => invoke<PaymentQuote>('porch_quote', { peer, path }),
   porchRead: (peer, path, maxMsat) => invoke<PorchRead>('porch_read', { peer, path, max_msat: maxMsat }),
   porchCards: () => invoke<PorchCard[]>('porch_cards'),
+  catalogue: () => invoke<CatalogueRead>('catalogue_list'),
   sponsorStatus: () => invoke<SponsorStatus>('sponsor_status'),
   sponsorOffer: () => invoke<Introduction>('sponsor_offer'),
   sponsorCandidate: (request) => invoke<SponsorCandidate>('sponsor_candidate', { request }),

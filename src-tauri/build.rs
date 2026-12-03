@@ -143,6 +143,7 @@ fn main() {
             "porch_quote",
             "porch_read",
             "porch_cards",
+            "catalogue_list",
             "ai_read",
             "ai_providers",
             "ai_disclose",
