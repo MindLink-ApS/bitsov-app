@@ -289,7 +289,7 @@ pub struct NodeStatusResponse {
 /// answer or declined hangup to a caller that also advertises it.
 /// `standing_allowance_v1`: read for readiness only; it proves no live
 /// allowance and no funds by itself.
-pub const KNOWN_CAPABILITIES: &[&str] = &["energy_v1", "membrane_v1", "call_meeting_v1", "room_binding_v1", "porch_read_v1", "porch_quote_v1", "front_door_v1", "owner_device_approval_v1", "owner_device_approval_breaker_reset_v1", "starter_channel_request_v1", "call_continuity_v1", "call_reply_free_v1", "standing_allowance_v1"];
+pub const KNOWN_CAPABILITIES: &[&str] = &["energy_v1", "membrane_v1", "call_meeting_v1", "room_binding_v1", "porch_read_v1", "porch_quote_v1", "front_door_v1", "owner_device_approval_v1", "owner_device_approval_breaker_reset_v1", "starter_channel_request_v1", "call_continuity_v1", "call_reply_free_v1", "standing_allowance_v1", "catalogue_v0"];
 
 pub fn known_capabilities(listed: &[String]) -> Vec<String> {
     KNOWN_CAPABILITIES
@@ -1583,6 +1583,16 @@ mod tests {
         })).unwrap();
         let projected = serde_json::to_value(NodeOverview::from_status(status, 123)).unwrap();
         assert_eq!(projected["capabilities"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn overview_keeps_the_catalogue_capability_when_the_node_lists_it() {
+        let status = serde_json::from_value(serde_json::json!({
+            "status": "ok", "node_id": "x", "network": "signet",
+            "api_capabilities": ["catalogue_v0", "catalogue_v1"]
+        })).unwrap();
+        let projected = serde_json::to_value(NodeOverview::from_status(status, 123)).unwrap();
+        assert_eq!(projected["capabilities"], serde_json::json!(["catalogue_v0"]));
     }
 
     #[test]

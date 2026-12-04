@@ -34,6 +34,8 @@ const protocol: Record<string, Record<string, string[]>> = {
   'control/Shell.tsx#errors': { ReceivedFile: ['large', 'response', 'gone', 'save'] },
   'control/sample.ts': {
     SAMPLE_PEERS: ['Gamma VM'],
+    // Catalogue entries are another node's signed text, shown as the seller wrote it.
+    sampleCatalogue: ['Shared notes', 'A small notes service on my box.', 'Voice notes', 'Leave a voice note on their box.', 'MIT OR Apache-2.0'],
     SAMPLE_READS: ['GET /api/v1/messages?limit=50', 'GET /api/v1/messages?peer=… ({0} contacts)'],
     // Fixed model instructions are payload bytes, shown verbatim in the preview.
     SAMPLE_SYSTEM: ["You answer a person's question about their own BitSov node, using only the JSON they send. Amounts are millisatoshis unless a field says sats. \"withheld\" and \"rounded\" mean the person chose not to share the exact value: do not guess it. If the data does not answer the question, say so in one sentence. Do not ask for more data, keys or passwords. Do not tell them to send or pay anything; the app does that only when they ask it to. Answer in at most four short sentences."],

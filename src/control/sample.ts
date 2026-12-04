@@ -18,6 +18,7 @@ import type {
   Introduction,
   FrontDoor,
   PorchCard,
+  CatalogueRead,
   PorchRead,
   ActionError,
   AiFreshness,
@@ -983,6 +984,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
         : ({ node_id: target, path, status: 'ok', kind: path.endsWith('.md') ? 'markdown' : 'text', body, card: null, ...paid } satisfies PorchRead);
     },
     porchCards: () => ok([...porchHeld.values()]),
+    catalogue: () => ok(sampleCatalogue()),
     frontDoorHashBytes: async (bytesB64) => {
       // Deterministic stand-in for blake3 in the sample source (tests only).
       let h = 0;
@@ -1397,5 +1399,27 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
         if (interval) clearInterval(interval);
       });
     },
+  };
+}
+
+/** Catalogue v0 sample: one outside seller, one free entry of our own. Signatures are placeholders. */
+export function sampleCatalogue(): CatalogueRead {
+  const sig = '0'.repeat(128);
+  return {
+    enabled: true,
+    publishing: false,
+    outside_sellers: 1,
+    entries: [
+      {
+        v: 1, network: 'signet', seller: SAMPLE_OWN_ID, id: 'notes', name: 'Shared notes',
+        summary: 'A small notes service on my box.', source_url: 'https://example.org/notes',
+        licence: 'MIT', service: 'messages', price: { unit: 'free', msat: 0 }, sig, own: true, outside: false,
+      },
+      {
+        v: 1, network: 'signet', seller: SAMPLE_STRANGER_ID, id: 'voice-notes', name: 'Voice notes',
+        summary: 'Leave a voice note on their box.', source_url: 'https://example.org/voice-notes',
+        licence: 'MIT OR Apache-2.0', service: 'messages', price: { unit: 'message', msat: 2_000 }, sig, own: false, outside: true,
+      },
+    ],
   };
 }

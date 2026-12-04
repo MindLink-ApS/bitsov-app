@@ -120,6 +120,7 @@
     "allow-porch-quote",
     "allow-porch-read",
     "allow-porch-cards",
+    "allow-catalogue-list",
     "allow-ai-read",
     "allow-ai-providers",
     "allow-ai-disclose",

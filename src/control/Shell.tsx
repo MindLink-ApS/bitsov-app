@@ -57,6 +57,8 @@ import { Organism } from './BodyPanel';
 import { SoftError } from './SoftError';
 import { softenError } from './userFacing';
 import { DiscoverPanel, FrontDoorEditor } from './Discover';
+import { CataloguePanel } from './Catalogue';
+import { catalogueFlag, CATALOGUE_CAPABILITY } from './catalogueText';
 import { OperatorDetails } from './OperatorDetails';
 import { PorchPanel } from './Porch';
 import { ContactPanel } from './ContactPanel';
@@ -2196,6 +2198,7 @@ export function ControlCenter(props: Props) {
     if (t.kind === 'assistant') return ASSISTANTS[t.id].name;
     if (t.kind === 'discover') return tr('uiBrowse');
     if (t.kind === 'porch') return tr('uiPorch');
+    if (t.kind === 'catalogue') return tr('catTitle');
     return tr('caStartSomething');
   };
   const nameOf = (id: string) => (id.toLowerCase() === ownId().toLowerCase() ? tr('uiYou') : peerName(peerById().get(id.toLowerCase()), id));
@@ -2494,6 +2497,14 @@ export function ControlCenter(props: Props) {
                       onContext={() => setContextOpen(true)}
                     />
                   )}
+                </Match>
+                <Match when={t().kind === 'catalogue' && catalogueFlag()}>
+                  <CataloguePanel
+                    source={source}
+                    nodeHasCatalogue={overview()?.capabilities?.includes(CATALOGUE_CAPABILITY) === true}
+                    network={overview()?.network}
+                    nameOf={nameOf}
+                  />
                 </Match>
                 <Match when={t().kind === 'porch'}>
                   <PorchPanel
@@ -3050,7 +3061,7 @@ function Rail(props: {
   let advanced: HTMLDetailsElement | undefined;
   createEffect(() => {
     const key = props.openKey ?? '';
-    if (advanced && (key === 'ai' || key === 'discover' || key === 'porch' || key.startsWith('assistant:'))) advanced.open = true;
+    if (advanced && (key === 'ai' || key === 'discover' || key === 'porch' || key === 'catalogue' || key.startsWith('assistant:'))) advanced.open = true;
   });
   const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null) => {
     const key = trackKey(t);
@@ -3188,6 +3199,17 @@ function Rail(props: {
               <span class="name">{tr('railPublicPages')}</span>
               <span class="meta">{tr('railMayCost')}</span>
             </button>
+            <Show when={catalogueFlag()}>
+              <button
+                class="track-link"
+                data-track="catalogue"
+                aria-current={props.openKey === 'catalogue'}
+                onClick={() => props.onOpen({ kind: 'catalogue' })}
+              >
+                <span class="name">{tr('catRail')}</span>
+                <span class="meta">{tr('catRailMeta')}</span>
+              </button>
+            </Show>
           </Show>
         </div>
       </details>

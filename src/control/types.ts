@@ -313,6 +313,8 @@ export type TrackRef =
   | { kind: 'discover' }
   /** Paid reads of a contact's card and pages (porch_read_v1). */
   | { kind: 'porch' }
+  /** Catalogue v0 (`catalogue_v0`, build flag `VITE_CATALOGUE`): read only. */
+  | { kind: 'catalogue' }
   /** Receipts of payments made from the Wallet page. Never an open conversation. */
   | { kind: 'wallet' };
 
@@ -1050,3 +1052,29 @@ export type LocalStatus = {
 
 /** Principal and explicit caller routing allowance, used for file quotes. */
 export type PaymentQuote = { principal_msat: number; max_routing_fee_msat: number; total_msat: number };
+
+/** One signed open-source entry (node `GET /api/v1/catalogue`). Display only: no price here binds a payment. */
+export type CatalogueEntry = {
+  v: number;
+  network: string;
+  seller: string;
+  id: string;
+  name: string;
+  summary: string;
+  source_url: string;
+  licence: string;
+  service: string;
+  price: { unit: 'free' | 'message' | 'minute' | 'call'; msat: number };
+  sig: string;
+  /** Signed by this node. */
+  own: boolean;
+  /** Signed by a node that is neither this node nor one the owner listed as run by the same people. */
+  outside: boolean;
+};
+
+export type CatalogueRead = {
+  enabled: boolean;
+  publishing: boolean;
+  outside_sellers: number;
+  entries: CatalogueEntry[];
+};

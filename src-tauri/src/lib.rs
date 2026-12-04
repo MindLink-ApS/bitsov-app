@@ -13,6 +13,7 @@ pub mod grant;
 pub mod introduction;
 pub mod front_door;
 pub mod porch;
+pub mod catalogue;
 pub mod sponsor;
 pub mod starter;
 pub mod ai;
