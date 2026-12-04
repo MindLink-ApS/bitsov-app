@@ -12,11 +12,11 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
 let dispose: (() => void) | undefined;
 let host: HTMLDivElement;
 
-function mount(read: () => Promise<CatalogueRead>, nodeHasCatalogue = true) {
+function mount(read: () => Promise<CatalogueRead>, nodeHasCatalogue = true, network: string | null = 'signet') {
   const catalogue = vi.fn(read);
   host = document.createElement('div');
   document.body.append(host);
-  dispose = render(() => <CataloguePanel source={{ catalogue }} nodeHasCatalogue={nodeHasCatalogue} />, host);
+  dispose = render(() => <CataloguePanel source={{ catalogue }} nodeHasCatalogue={nodeHasCatalogue} network={network} />, host);
   return catalogue;
 }
 
@@ -71,6 +71,16 @@ describe('plain words', () => {
 });
 
 describe('catalogue screen', () => {
+  it.each([
+    ['signet', true], ['regtest', true], ['testnet', true],
+    ['mainnet', false], [null, false], ['future-network', false],
+  ] as const)('says "test network only" only on a test network (%s)', async (network, test) => {
+    mount(async () => sampleCatalogue(), true, network);
+    await flush();
+    expect(host.querySelector('[data-catalogue-test-network]') !== null).toBe(test);
+    expect(host.querySelector('[data-catalogue-no-pay]') !== null).toBe(!test);
+    expect(host.textContent).not.toMatch(test ? /Nothing on this screen pays/ : /No real money/);
+  });
   it('lists entries with licence and price in plain words, and offers no buy button', async () => {
     mount(async () => sampleCatalogue());
     await flush();

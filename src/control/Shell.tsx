@@ -2502,6 +2502,7 @@ export function ControlCenter(props: Props) {
                   <CataloguePanel
                     source={source}
                     nodeHasCatalogue={overview()?.capabilities?.includes(CATALOGUE_CAPABILITY) === true}
+                    network={overview()?.network}
                     nameOf={nameOf}
                   />
                 </Match>

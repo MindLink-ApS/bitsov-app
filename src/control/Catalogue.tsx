@@ -12,6 +12,8 @@ type Props = {
   source: Pick<Source, 'catalogue'>;
   /** The node advertises `catalogue_v0`. */
   nodeHasCatalogue: boolean;
+  /** Node-reported network from the overview; absent when unknown. */
+  network?: string | null;
   nameOf?: (id: string) => string;
 };
 
@@ -34,13 +36,16 @@ export function CataloguePanel(props: Props) {
   };
   onMount(() => void load());
 
+  const testNetwork = () => ['signet', 'testnet', 'testnet4', 'regtest'].includes(props.network ?? '');
   const seller = (id: string) => oneLine(props.nameOf?.(id) ?? shortId(id));
 
   return (
     <div class="panel catalogue" data-panel="catalogue">
       <h2>{tr('catTitle')}</h2>
       <p class="hint">{tr('catIntro')}</p>
-      <p class="hint" data-catalogue-test-network>{tr('catTestNetwork')}</p>
+      <Show when={testNetwork()} fallback={<p class="hint" data-catalogue-no-pay>{tr('catNothingPays')}</p>}>
+        <p class="hint" data-catalogue-test-network>{tr('catTestNetwork')}</p>
+      </Show>
       <Show when={props.nodeHasCatalogue} fallback={<p class="hint" data-catalogue-off>{tr('catOff')}</p>}>
         <Show when={failed()}>
           <p class="hint" role="alert" data-catalogue-failed>
