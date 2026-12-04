@@ -6877,8 +6877,14 @@ function Composer(props: {
       // amount for every contact (the node's terms, shown in the dialog). The
       // message then goes as pressed, once a fresh read shows the approval;
       // otherwise the draft stays and the owner presses Send again.
+      // Bind the continuation to exactly what was pressed: same mode, words,
+      // file and price. Anything changed while Touch ID was up waits for a new
+      // press instead of going on its own.
       const text = draft();
       const track = props.track;
+      const pressedMode = mode();
+      const pressedFile = file();
+      const pressedMsat = shown().msat;
       setBusy(true);
       const approved = await props.actions.approveToday();
       if (approved.ok) {
@@ -6888,7 +6894,9 @@ function Composer(props: {
         }
       }
       setBusy(false);
-      if (approved.ok && untrack(draft) === text && props.track === track && !untrack(needsTouch) && ['ok', 'first'].includes(untrack(stand).kind)) {
+      const unchanged = untrack(draft) === text && props.track === track && untrack(mode) === pressedMode
+        && untrack(file) === pressedFile && untrack(shown).msat === pressedMsat;
+      if (approved.ok && unchanged && !untrack(needsTouch) && ['ok', 'first'].includes(untrack(stand).kind)) {
         void submit(shownMsat);
         return;
       }

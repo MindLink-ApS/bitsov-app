@@ -100,3 +100,35 @@ it('a Mac without Touch ID keeps today\'s path and never asks the host to approv
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(source.selfGrantApprove).not.toHaveBeenCalled();
 });
+
+it.each(['file', 'text'] as const)('a %s changed while Touch ID is up is not sent without a new press', async (what) => {
+  const source = setup(OFFER);
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const approve = source.selfGrantApprove as ReturnType<typeof vi.fn>;
+  const inner = approve.getMockImplementation() as (...args: unknown[]) => Promise<unknown>;
+  approve.mockImplementation(async (...args: unknown[]) => { await gate; return inner(...args); });
+  source.fileSend = vi.fn(async (recipient, filename) => ({ message_id: 'file-1', recipient, filename, size_bytes: 2, delivered: true, amount_msat: 1000, readmission_msat: 0, fee_paid_msat: 0, total_msat: 1000, max_routing_fee_msat: 5000, sent_at_ms: Date.now() }));
+  await open(source);
+  await vi.waitFor(() => expect(source.selfGrantOffer).toHaveBeenCalled());
+  const pick = (name: string) => {
+    const input = $<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(input, 'files', { value: [new File(['hi'], name, { type: 'text/plain' })], configurable: true });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  if (what === 'file') {
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    pick('first.txt');
+  } else {
+    type('hello');
+  }
+  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+  $<HTMLButtonElement>('[data-send]')!.click();
+  await vi.waitFor(() => expect(source.selfGrantApprove).toHaveBeenCalledTimes(1));
+  // While the dialog is up, the owner changes what is in the composer.
+  if (what === 'file') pick('second.txt'); else type('something else');
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(source.fileSend).not.toHaveBeenCalled();
+  expect(source.send).not.toHaveBeenCalled();
+});
