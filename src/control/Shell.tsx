@@ -82,7 +82,7 @@ import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileN
 import { EMOJIS, insertEmoji } from './emoji';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
-import type { PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
+import type { PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary, SelfGrantOffer } from './types';
 import {
   doorCard,
   gateWords,
@@ -285,6 +285,10 @@ export type Actions = {
   spendCancels: () => number;
   /** This Mac's Touch ID approvals, as last read. */
   device: () => DeviceView | null;
+  /** Approving today's amount on this Mac with Touch ID, as last read (owner_present_spend_grant_v1). */
+  selfGrant?: () => SelfGrantOffer | null;
+  /** One Touch ID approval of today's amount; a smaller daily amount at most. */
+  approveToday?: (budgetMsat?: number) => Promise<ApprovalResult>;
   registerDevice: () => Promise<void>;
   /** Touch ID approvals live in Settings → Node; other places link there. */
   openNodeSettings?: () => void;
@@ -832,11 +836,30 @@ export function ControlCenter(props: Props) {
   const loadWallet = () => attempt('wallet', () => source.wallet(), value => { watchWalletAt = Date.now(); setWallet(value); });
   const loadSpend = () => attempt('spendPoll', () => source.spendStatus(), (value) => {
     const resolved = spend()?.state !== 'open' && value.state === 'open';
+    // A window that ended may make today's Touch ID approval possible again.
+    if (spend()?.state === 'open' && value.state !== 'open') void loadSelfGrant();
     setSpend(value);
     if (resolved) { setErrors('spend', undefined); clearContactApprovalError(); }
   });
   // Never an error line of its own: without a device key the console path stays.
   const loadDevice = () => source.deviceKeyStatus().then(setDevice, () => setDevice(null));
+  // Never an error line either: without it, today's path is unchanged.
+  const [selfGrant, setSelfGrant] = createSignal<SelfGrantOffer | null>(null);
+  const loadSelfGrant = () => source.selfGrantOffer().then(setSelfGrant, () => setSelfGrant(null));
+  const approveToday = async (budgetMsat?: number): Promise<ApprovalResult> => {
+    clearContactApprovalError();
+    setErrors('spend', undefined);
+    setErrors('budget', undefined);
+    const { result: r } = await requestSpendApproval(() => source.selfGrantApprove(budgetMsat));
+    if (r.ok) setSpend(r.value);
+    else setErrors('spend', r.error.message);
+    void loadSelfGrant();
+    const readsFrom = budgetReadSeq + 1;
+    void loadBudget();
+    return { ...approvalResult(r), readsFrom };
+  };
+  /** The Touch ID approval replaces the node request only where this Mac may approve. */
+  const approvesHere = () => selfGrant()?.available === true;
   // Owner approval (owner_device_approval_v1): this pairing may approve other
   // apps' requests when the node says so; never its own (the node excludes them).
   const [deviceKeys, setDeviceKeys] = createSignal<DeviceKeysView | null>(null);
@@ -1019,6 +1042,7 @@ export function ControlCenter(props: Props) {
         void loadWallet();
         void loadSpend().then(() => { if (mine === generation && live()) return loadBudget(); });
         void loadDevice();
+        void loadSelfGrant();
         // Keep timer phases through cooldowns. Skip ticks while paused rather
         // than restarting the initial load sequence when the link recovers.
         const polls: [() => Promise<unknown>, number][] = [
@@ -1798,6 +1822,7 @@ export function ControlCenter(props: Props) {
     fileFetch: (messageId) => source.fileFetch(messageId),
     fileSave: (messageId) => source.fileSave(messageId),
     approve: async (callPeerOrBudget) => {
+      if (approvesHere()) return approveToday(typeof callPeerOrBudget === 'number' ? callPeerOrBudget : undefined);
       clearContactApprovalError();
       setErrors('spend', undefined);
       const callPeer = typeof callPeerOrBudget === 'string' ? callPeerOrBudget : undefined;
@@ -1842,6 +1867,8 @@ export function ControlCenter(props: Props) {
     },
     spendCancels,
     device,
+    selfGrant,
+    approveToday,
     ownerDeviceApproval: () => overview()?.capabilities?.includes(OWNER_DEVICE_APPROVAL) === true,
     openNodeSettings: () => {
       setTab('devices');
@@ -1906,6 +1933,7 @@ export function ControlCenter(props: Props) {
       return r;
     },
     approveBudget: async (ceilingMsat, preset) => {
+      if (approvesHere()) return approveToday(ceilingMsat);
       clearContactApprovalError();
       setErrors('budget', undefined);
       const { result: r } = await requestSpendApproval(() => source.budgetApprove(ceilingMsat, preset));
@@ -6843,6 +6871,38 @@ function Composer(props: {
       setFirstSpendOpen(true);
       return;
     }
+    if (needsTouch() && props.actions.selfGrant?.()?.available && props.actions.approveToday) {
+      if (pressed) { setNote(TOUCH_AGAIN()); return; }
+      // This Mac is the box's one owner device: one Touch ID approves today's
+      // amount for every contact (the node's terms, shown in the dialog). The
+      // message then goes as pressed, once a fresh read shows the approval;
+      // otherwise the draft stays and the owner presses Send again.
+      // Bind the continuation to exactly what was pressed: same mode, words,
+      // file and price. Anything changed while Touch ID was up waits for a new
+      // press instead of going on its own.
+      const text = draft();
+      const track = props.track;
+      const pressedMode = mode();
+      const pressedFile = file();
+      const pressedMsat = shown().msat;
+      setBusy(true);
+      const approved = await props.actions.approveToday();
+      if (approved.ok) {
+        const deadline = Date.now() + 5_000;
+        while (props.actions.budgetReadApplied() < (approved.readsFrom ?? 0) && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      }
+      setBusy(false);
+      const unchanged = untrack(draft) === text && props.track === track && untrack(mode) === pressedMode
+        && untrack(file) === pressedFile && untrack(shown).msat === pressedMsat;
+      if (approved.ok && unchanged && !untrack(needsTouch) && ['ok', 'first'].includes(untrack(stand).kind)) {
+        void submit(shownMsat);
+        return;
+      }
+      approvedPlain(approved.ok);
+      return;
+    }
     if (needsTouch()) {
       if (pressed) { setNote(TOUCH_AGAIN()); return; }
       // Where the host names each contact's envelope, the message waits in its
@@ -7710,6 +7770,7 @@ function Composer(props: {
       <Show when={firstSpendOpen()}>
         <FirstSpendSheet
           onSetupApprovals={touchIdOffer(props.actions) ? () => { setFirstSpendOpen(false); props.actions.openNodeSettings?.(); } : undefined}
+          touch={props.actions.selfGrant?.()?.available ? { budgetMsat: props.actions.selfGrant()!.budget_msat, perCallMsat: props.actions.selfGrant()!.per_call_max_msat } : undefined}
           presets={budget()?.presets ?? []}
           initialPreset={presetChosen()?.id ?? null}
           maxDailyMsat={budget()?.max_daily_msat ?? 0}
@@ -7824,6 +7885,56 @@ function NodeApprovalSteps(props: { command?: string | null }) {
 }
 
 
+/**
+ * This Mac approves today's amount itself, with Touch ID (owner-present self
+ * grant). Shown only where the node offers it and this Mac is the box's one
+ * owner device. The amounts are the node's; the host builds the Touch ID text
+ * from the node's own terms. Where this Mac cannot approve, one plain line
+ * says why and today's path stays below it.
+ */
+function SelfGrantCard(props: { actions: Actions; spend: SpendView | null; budgetMsat?: number }) {
+  const offer = () => props.actions.selfGrant?.() ?? null;
+  const [busy, setBusy] = createSignal(false);
+  const approve = async () => {
+    if (busy() || props.actions.moneyBlocked()) return;
+    setBusy(true);
+    try { await props.actions.approveToday?.(props.budgetMsat); } finally { setBusy(false); }
+  };
+  const when = (ms: number | null | undefined) => ms ? `${day(ms)} ${clock(ms)}` : '';
+  const note = () => {
+    const o = offer();
+    switch (o?.reason) {
+      case 'over_ceiling': return tr('selfGrantOverCeiling');
+      case 'second_device': return tr('selfGrantSecondDevice');
+      case 'cooldown': return tr('selfGrantCooldown', when(o.cooldown_until_ms));
+      case 'no_touch_id': return tr('selfGrantNoTouchId');
+      default: return null;
+    }
+  };
+  const open = () => props.spend?.state === 'open';
+  return <Switch>
+    <Match when={open() && offer()?.reason === 'running' && props.spend?.open_until_ms}>
+      {(until) => <p class="hint" data-self-grant-done>{tr('selfGrantDone', when(until()))}</p>}
+    </Match>
+    <Match when={!open() && offer()?.available && offer()}>
+      {(o) => (
+        <div class="approval self-grant" data-self-grant>
+          <p><strong>{tr('selfGrantTitle')}</strong></p>
+          <p data-self-grant-terms>{tr('selfGrantBody', fmtAmount(Math.min(o().budget_msat, props.budgetMsat ?? Infinity), 'down'), fmtAmount(o().per_call_max_msat, 'down'))}</p>
+          <div class="form-actions">
+            <button type="button" class="primary money" data-self-grant-approve disabled={busy() || props.actions.moneyBlocked()} onClick={() => void approve()}>
+              {tr('selfGrantButton')}
+            </button>
+          </div>
+        </div>
+      )}
+    </Match>
+    <Match when={!open() && note()}>
+      {(n) => <p class="hint" data-self-grant-note={offer()?.reason ?? ''}>{n()}</p>}
+    </Match>
+  </Switch>;
+}
+
 function SpendBar(props: { spend: SpendView | null; error: string | undefined; now: number; actions: Actions; hasPending?: boolean; stays?: string; requestBudgetMsat?: number }) {
   const line = () => spendLine(props.spend, props.now);
   const stays = () => line().open ? tr('spendWaitReplacement') : props.stays ?? spendWaitDefault();
@@ -7859,6 +7970,7 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
           </details>
         </details>
       </Show>
+      <SelfGrantCard actions={props.actions} spend={props.spend} budgetMsat={props.requestBudgetMsat} />
       <Switch>
         <Match when={(props.spend?.state === 'pending' || (props.spend?.state === 'open' && props.spend.pending?.owner_can_grant)) && props.spend.pending}>
           {(p) => (
