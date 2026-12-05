@@ -79,6 +79,33 @@ export function minuteFitsHold(hold: CallReservation, agreedMaxMsat: number | nu
 }
 
 /**
+ * Display only: the minute paid last is the call's last one. The node's call limit
+ * is reached, or the next minute would not fit the hold. Reads only the node's
+ * own figures already on the view; it pays nothing and stops nothing.
+ */
+export function lastPaidMinute(m: MinutesView): boolean {
+  const hold = m.reservation;
+  if (!hold || hold.closed || m.blocks <= 0) return false;
+  const cap = hold.max_call_minutes;
+  return (Number.isSafeInteger(cap) && cap > 0 && m.blocks >= cap) || !minuteFitsHold(hold, m.reservationMaxMsat, m.receiptsMsat);
+}
+
+/** An end this close to the end of the paid time (app and node clocks) counts as the paid time running out. */
+export const TIME_UP_SLACK_MS = 15_000;
+
+/**
+ * Display only: the call ended because its paid time was used up. The last
+ * minute was paid and either the paid time had (about) run out, or the app
+ * stopped because the next minute would not fit the hold. The paid minutes,
+ * or null for any other end (a drop while paid time remained is not one).
+ */
+export function paidTimeUsedUp(m: MinutesView, now: number): number | null {
+  if (!lastPaidMinute(m)) return null;
+  const ranOut = m.paidUntilMs !== null && now >= m.paidUntilMs - TIME_UP_SLACK_MS;
+  return ranOut || m.stop?.code === 'hold_refused' ? m.blocks : null;
+}
+
+/**
  * Refused before anything was paid, for a reason that passes by itself: their
  * node or this one is catching up, a rate breaker, a channel read that failed. Each attempt is a new operation, so nothing is paid twice.
  */

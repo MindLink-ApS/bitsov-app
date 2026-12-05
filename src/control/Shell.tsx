@@ -71,8 +71,8 @@ import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANT
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
 import { AUDIO_PLAYOUT_DELAY_MS, createCallVideo, trackVideoSource, type VideoStatus } from './callVideo';
 import { createNodeRoutedConnection, sealLabelScope, type SealState } from './nodeRoutedConnection';
-import { waitUntilPaid, type MinutesDeps, type MinutesView } from './callMinutes';
-import { callEndLine } from './callEnd';
+import { lastPaidMinute, waitUntilPaid, type MinutesDeps, type MinutesView } from './callMinutes';
+import { callEndLine, callTotalMsat } from './callEnd';
 import { callLines, isCallControlMessage } from './callHistory';
 import { hostCallSeal, hostMediaBridge, unavailableMediaBridge } from './mediaBridge';
 import { createCallAudio } from './callAudio';
@@ -4056,7 +4056,7 @@ function MinutesConsent(props: { quote: CallQuote }) {
  * it ended. Every amount is the node's (its reservation on the call status);
  * a node without a reservation is described by its block receipts, "up to".
  */
-function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?: () => void }) {
+function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?: () => void; inTotal?: boolean }) {
   const m = () => props.minutes;
   const hold = () => m().reservation;
   return (
@@ -4077,23 +4077,31 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
       </Match>
       <Match when={props.ended && hold()}>
         {(h) => (
-          <Show when={h().closed} fallback={<p class="hint" data-call-minutes="held">{tr('uiMinutesSummaryHeld', fmtAmount(h().spent_msat, 'up'), fmtAmount(h().remaining_msat, 'up'))}</p>}>
-            <p class="hint" data-call-minutes="released">{tr('uiMinutesSummaryReleased', fmtAmount(h().spent_msat, 'up'), fmtAmount(h().released_msat, 'down'))}</p>
+          // In the call's one total, the minutes' cost is not said again here: only what the node holds or released.
+          <Show when={h().closed} fallback={<p class="hint" data-call-minutes="held">{props.inTotal ? tr('uiMinutesSummaryHeldOnly', fmtAmount(h().remaining_msat, 'up')) : tr('uiMinutesSummaryHeld', fmtAmount(h().spent_msat, 'up'), fmtAmount(h().remaining_msat, 'up'))}</p>}>
+            <p class="hint" data-call-minutes="released">{props.inTotal ? tr('uiMinutesSummaryReleasedOnly', fmtAmount(h().released_msat, 'down')) : tr('uiMinutesSummaryReleased', fmtAmount(h().spent_msat, 'up'), fmtAmount(h().released_msat, 'down'))}</p>
           </Show>
         )}
       </Match>
+      <Match when={props.ended && m().receiptsMsat > 0 && props.inTotal}>{null}</Match>
       <Match when={props.ended && m().receiptsMsat > 0}>
         <p class="hint" data-call-minutes="receipts">{tr('uiMinutesSummaryNoReservation', fmtAmount(m().receiptsMsat, 'up'))}</p>
       </Match>
       <Match when={props.ended}>{null}</Match>
       <Match when={hold()}>
         {(h) => (
-          <p class="hint" data-call-minutes="running">
-            {m().blocks > 0 || h().spent_msat > 0
-              ? tr('uiMinutesRunning', fmtAmount(h().per_block_msat, 'up'), fmtAmount(h().per_block_fee_msat, 'up'), fmtAmount(h().spent_msat, 'up'), fmtAmount(h().remaining_msat, 'up'))
-              : tr('uiMinutesReserved', fmtAmount(h().reserved_msat, 'up'))}
-            <Show when={m().paying}>{' '}{tr('uiMinutesPaying')}</Show>
-          </p>
+          <>
+            <p class="hint" data-call-minutes="running">
+              {m().blocks > 0 || h().spent_msat > 0
+                ? tr('uiMinutesRunning', fmtAmount(h().per_block_msat, 'up'), fmtAmount(h().per_block_fee_msat, 'up'), fmtAmount(h().spent_msat, 'up'), fmtAmount(h().remaining_msat, 'up'))
+                : tr('uiMinutesReserved', fmtAmount(h().reserved_msat, 'up'))}
+              <Show when={m().paying}>{' '}{tr('uiMinutesPaying')}</Show>
+            </p>
+            {/* The last paid minute is running (the node's call limit, or the hold's end): said before the call ends. */}
+            <Show when={!m().stop && lastPaidMinute(m())}>
+              <p class="hint" role="status" data-call-time-warning>{tr('uiCallTimeLastMinute', String(m().blocks))}</p>
+            </Show>
+          </>
         )}
       </Match>
       <Match when={m().receiptsMsat > 0}>
@@ -4260,6 +4268,8 @@ function CallPanel(props: {
     const m = v().minutes;
     return minutesShown() && !!m && (m.reservation !== null || m.receiptsMsat > 0);
   };
+  /** After the call, with nothing of unknown outcome: the signals and the minutes are said as one "up to" total. */
+  const totalShown = () => v().phase === 'ended' && minutesLineEnded() && v().unknownCount === 0 && callTotalMsat(v()) > 0;
   /**
    * The ended call can cost nothing more, on positive evidence only: no signal payment in flight or unknown,
    * the host confirmed it ended every admission (`closed`; not yet started, closing, refused or unknown never count),
@@ -4344,6 +4354,12 @@ function CallPanel(props: {
         }>
           <Switch>
             {/* Something is still in flight: never "paid nothing" (or a final total) until it settles. */}
+            <Match when={totalShown() && v().pendingCount > 0}>
+              <p class="hint" data-call-paid="pending">{tr('uiCallTotalSettling', fmtAmount(callTotalMsat(v()), 'up'))}</p>
+            </Match>
+            <Match when={totalShown()}>
+              <p class="hint" data-call-paid="settled">{tr('uiCallTotalSettled', fmtAmount(callTotalMsat(v()), 'up'))}</p>
+            </Match>
             <Match when={v().pendingCount > 0}>
               <p class="hint" data-call-paid="pending">
                 {v().paidMsat > 0 ? tr('uiThisCallPaidUpToSoFar', fmtAmount(v().paidMsat, 'up')) : ''}
@@ -4421,7 +4437,7 @@ function CallPanel(props: {
         {/* M6: the call's paid minutes, from the node's own figures; after the call, what was paid and released.
             Before it is answered the running figures wait under Details, unless the node's hold needs the owner's confirm now. */}
         <Show when={props.routed && v().outgoing && v().minutes && (!preLive() || holdNeedsConfirm()) ? v().minutes : null}>
-          {(m) => <CallMinutesLine minutes={m()} ended={v().phase === 'ended'} confirm={props.confirmMinutes} />}
+          {(m) => <CallMinutesLine minutes={m()} ended={v().phase === 'ended'} confirm={props.confirmMinutes} inTotal={totalShown()} />}
         </Show>
         {/* Said only once nothing about this call can still be paid: every payment settled, the host closed it, and any minutes hold is settled. */}
         <Show when={nothingMore()}>

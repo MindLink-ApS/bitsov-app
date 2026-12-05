@@ -50,6 +50,8 @@ export function endReason(view: CallView): string {
   const stop = pick(view.minutes?.stop?.code, STOP_CODES);
   const reason = pick(view.reason, HANGUP_REASONS);
   if (stop && PAYMENT_STOPS.has(stop)) return stop;
+  // The engine saw the paid time used up at the end (the hold's end before the node's own limit, too).
+  if (typeof view.timeUsedUp === 'number' && view.timeUsedUp > 0) return 'duration_cap';
   const hold = view.minutes?.reservation;
   const cap = hold?.max_call_minutes;
   const blocks = view.minutes?.blocks;
