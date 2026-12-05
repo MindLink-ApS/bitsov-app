@@ -117,6 +117,11 @@ export type MinutesView = {
   agreedBlockMsat: number;
   /** The most the caller's node would hold, shown before dialling. */
   reservationMaxMsat: number | null;
+  /**
+   * The owner agreed before dialling that the call goes on past that hold: the host renews it near
+   * its end, at the agreed per-minute price, and checks every renewed hold against that consent.
+   */
+  renews?: boolean;
   /** The node's reservation for this call, as last read; null until the node reports one. */
   reservation: CallReservation | null;
   /** The owner confirmed the node's hold (its exact total, at the host). No minute is paid before. */
@@ -187,6 +192,8 @@ export function createCallMinutes(opts: {
   callId: string;
   agreedBlockMsat: number;
   reservationMaxMsat: number | null;
+  /** The call may go on past its first hold (see `MinutesView.renews`). */
+  renews?: boolean;
   /** Outgoing: pay the blocks. Incoming: only watch the node end the call (the caller pays). */
   pays: boolean;
   deps: MinutesDeps;
@@ -199,7 +206,7 @@ export function createCallMinutes(opts: {
 }): CallMinutes {
   const { peer, callId, deps, now } = opts;
   let view: MinutesView = {
-    agreedBlockMsat: opts.agreedBlockMsat, reservationMaxMsat: opts.reservationMaxMsat,
+    agreedBlockMsat: opts.agreedBlockMsat, reservationMaxMsat: opts.reservationMaxMsat, renews: opts.renews === true,
     reservation: null, confirmed: false, confirming: false, holdError: null,
     paidUntilMs: null, blocks: 0, receiptsMsat: 0, paying: false, lostMinute: false, undeliveredMinute: false, undeliveredPendingId: null, stop: null, settled: false, final: false,
   };
@@ -291,7 +298,8 @@ export function createCallMinutes(opts: {
     const wait = due + (status.next_block_seq > 0 ? DUE_MARGIN_MS : 0) - now();
     if (wait > 0) { schedule(Math.min(wait, STATUS_POLL_MS), () => void tick()); return; }
     if (!payable()) return;
-    if (hold && !minuteFitsHold(hold, view.reservationMaxMsat, view.receiptsMsat)) { stopWith('hold_refused', tr('caMinutesPastHold')); return; }
+    // A renewed hold may pass the first one; the host holds it to the consent, renewals included.
+    if (hold && !minuteFitsHold(hold, view.renews ? null : view.reservationMaxMsat, view.receiptsMsat)) { stopWith('hold_refused', tr('caMinutesPastHold')); return; }
     await payBlock(status.next_block_seq);
   };
 

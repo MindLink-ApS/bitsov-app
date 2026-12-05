@@ -884,6 +884,12 @@ pub struct MinutesConsent {
     pub block_max_routing_fee_msat: u64,
     /// The most the node may hold for the minutes, as shown (`reservation_max_msat`).
     pub max_hold_msat: u64,
+    /// `call_hold_renew_v1`: the owner agreed before Ring that the call goes on
+    /// past this hold, renewed this many minutes at a time at the same
+    /// per-minute price and routing allowance, while the node's limits allow.
+    /// Absent: the call ends when the hold is used up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renew_minutes: Option<u16>,
 }
 
 impl MinutesConsent {
@@ -897,15 +903,31 @@ impl MinutesConsent {
             || self.max_hold_msat > most || self.max_hold_msat > MAX_SAFE_MSAT {
             return Err("the agreed per-minute price or hold is out of range".into());
         }
+        if self.renew_minutes.is_some_and(|m| m == 0 || u64::from(m) > CALL_MAX_BLOCKS) {
+            return Err("the agreed renewal is out of range".into());
+        }
         Ok(self)
     }
 
     /// The node's reservation is within what the owner agreed to: per-minute
     /// price, routing allowance and the total held.
     pub fn covers(&self, hold: &CallReservation) -> bool {
+        self.covers_renewed(hold, 0)
+    }
+
+    /// [`Self::covers`], with the hold the owner agreed to grown by
+    /// `renewed_msat`: whole renewals the host asked for under
+    /// [`Self::renew_minutes`] (see [`Self::renewal_msat`]).
+    pub fn covers_renewed(&self, hold: &CallReservation, renewed_msat: u64) -> bool {
         hold.per_block_msat <= self.block_msat
             && hold.per_block_fee_msat <= self.block_max_routing_fee_msat
-            && hold.reserved_msat <= self.max_hold_msat
+            && hold.reserved_msat <= self.max_hold_msat.saturating_add(renewed_msat)
+    }
+
+    /// What `minutes` more minutes may add to the hold at the agreed
+    /// per-minute price and routing allowance, msat. None on overflow.
+    pub fn renewal_msat(&self, minutes: u16) -> Option<u64> {
+        self.block_msat.checked_add(self.block_max_routing_fee_msat)?.checked_mul(u64::from(minutes))
     }
 }
 
@@ -1440,14 +1462,14 @@ mod tests {
 
     #[test]
     fn a_consent_holds_only_what_the_quote_showed_and_covers_only_holds_within_it() {
-        let shown = MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000 };
+        let shown = MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
         assert_eq!(shown.validated(), Ok(shown));
         for bad in [
             MinutesConsent { max_hold_msat: 240 * 15_000 + 1, ..shown },
             MinutesConsent { max_hold_msat: 14_999, ..shown },
             MinutesConsent { block_msat: 999, ..shown },
             MinutesConsent { block_msat: u64::MAX, ..shown },
-            MinutesConsent { block_msat: MAX_SAFE_MSAT, block_max_routing_fee_msat: 0, max_hold_msat: MAX_SAFE_MSAT + 1 },
+            MinutesConsent { block_msat: MAX_SAFE_MSAT, block_max_routing_fee_msat: 0, max_hold_msat: MAX_SAFE_MSAT + 1, renew_minutes: None },
         ] {
             assert!(bad.validated().is_err(), "{bad:?}");
         }

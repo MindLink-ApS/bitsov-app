@@ -4066,6 +4066,7 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
         {(h) => (
           <div data-call-minutes="confirm">
             <p class="hint" data-call-hold>{tr('uiMinutesHold', fmtAmount(h().reserved_msat, 'up'), String(h().max_call_minutes), fmtAmount(h().per_block_msat, 'up'), fmtAmount(h().per_block_fee_msat, 'up'))}</p>
+            <Show when={m().renews}><p class="hint" data-call-hold-renews>{tr('uiMinutesRenews', String(h().max_call_minutes))}</p></Show>
             <Show when={props.confirm}>
               {/* The call only connects once the hold is confirmed: say so next to the button, in plain words. */}
               <p class="hint" aria-live="polite" data-call-hold-needed>{tr('uiMinutesConfirmNeeded')}</p>

@@ -1438,10 +1438,10 @@ export function createCallEngine(deps: CallDeps) {
     ringWatch = setTimeout(() => void poll(), RING_WATCH_MS);
   };
   /** M6 A2: one paid-minutes session per call; its view and its stop belong to that call only. */
-  const startMinutes = (peer: string, callId: string, agreedBlockMsat: number, reservationMaxMsat: number | null, pays: boolean) => {
+  const startMinutes = (peer: string, callId: string, agreedBlockMsat: number, reservationMaxMsat: number | null, pays: boolean, renews = false) => {
     minutes?.dispose();
     const session: CallMinutes = createCallMinutes({
-      peer, callId, agreedBlockMsat, reservationMaxMsat, pays, deps: deps.minutes!, now: deps.now,
+      peer, callId, agreedBlockMsat, reservationMaxMsat, pays, renews, deps: deps.minutes!, now: deps.now,
       onChange: (m) => { if (view.callId === callId) set({ minutes: m }); },
       // The node ended it, or paying stopped: the call ends now, never left 'connected'.
       onStop: (stop) => {
@@ -1653,8 +1653,9 @@ export function createCallEngine(deps: CallDeps) {
           return;
         }
       }
+      // With the node's call limit known, the call goes on past its first hold in renewals of that size.
       const consent: MinutesConsent | undefined = deps.minutes && block !== null && most !== null
-        ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most } : undefined;
+        ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most, ...(limit !== null ? { renew_minutes: limit } : {}) } : undefined;
       if (deps.authorize && !await deps.authorize(peer)) return;
       if (generation !== mediaGeneration || active() || deps.busy?.()) return;
       quote = q;
@@ -1671,7 +1672,7 @@ export function createCallEngine(deps: CallDeps) {
       try {
         conn = await open(media);
         if (cancelled === callId || view.callId !== callId || !active()) return;
-        session = consent ? startMinutes(peer, callId, consent.block_msat, consent.max_hold_msat, true) : null;
+        session = consent ? startMinutes(peer, callId, consent.block_msat, consent.max_hold_msat, true, consent.renew_minutes !== undefined) : null;
         await conn.setLocalDescription(await conn.createOffer());
         await gathered(conn, GATHER_MS);
       } catch (error) {
