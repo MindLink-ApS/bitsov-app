@@ -43,11 +43,17 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
   const [phase, setPhase] = createSignal<'idle' | 'busy' | 'waiting' | 'opening'>('idle');
   const [view, setView] = createSignal<ApprovalView | null>(null);
   const [error, setError] = createSignal<string | null>(null);
+  // Every answer that lands after the card is gone is dropped: nothing is
+  // signed or opened from a card the owner no longer sees.
+  let alive = true;
+  onCleanup(() => { alive = false; });
   const said = (e: ActionError) => (e.code.startsWith('approval_') || e.code === 'device_cancelled' ? refusalText(e.code, e) : e.message);
 
   const open = async () => {
+    if (!alive) return;
     setPhase('opening');
     const r = await props.actions.weeklyOpen();
+    if (!alive) return;
     if (!r.ok) { setError(said(r.error)); setPhase('idle'); }
   };
   const ask = async () => {
@@ -55,9 +61,11 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
     setError(null);
     setPhase('busy');
     const r = await props.actions.weeklyAsk();
+    if (!alive) return;
     if (!r.ok) { setError(said(r.error)); setPhase('idle'); return; }
     if (r.value.self_approval === true) {
       const a = await props.actions.weeklySelfApprove(r.value.op_id, r.value.approval_message);
+      if (!alive) return;
       if (!a.ok) { setError(said(a.error)); setPhase('idle'); return; }
       await open();
       return;
@@ -71,12 +79,13 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
     const v = view();
     if (phase() !== 'waiting' || !v) return;
     let reading = false;
+    let current = true;
     const timer = setInterval(async () => {
       if (reading) return;
       reading = true;
       try {
         const r = await props.actions.approvalStatus(v.op_id);
-        if (phase() !== 'waiting' || view()?.op_id !== v.op_id) return;
+        if (!alive || !current || phase() !== 'waiting' || view()?.op_id !== v.op_id) return;
         if (r.ok && r.value.status === 'consumed') { clearInterval(timer); await open(); }
         else if ((r.ok && r.value.status === 'expired') || (!r.ok && r.error.code !== 'node')) {
           clearInterval(timer);
@@ -86,7 +95,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
         }
       } finally { reading = false; }
     }, WEEKLY_POLL_MS);
-    onCleanup(() => clearInterval(timer));
+    onCleanup(() => { current = false; clearInterval(timer); });
   });
 
   const terms = WEEKLY_BUDGET_TERMS;

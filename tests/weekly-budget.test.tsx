@@ -60,8 +60,9 @@ describe('weekly budget contract (renderer side)', () => {
     expect(weeklyOffer(WEEKLY, keys(0), true, now)).toBeNull();
     // This Mac is the only owner device, and the node lets it approve its own.
     expect(weeklyOffer(SELF, keys(1), true, now)).toEqual({ self: true, pausedUntilMs: null });
-    // Without the self flag, or with a second device, or not enrolled here: the other device approves.
-    expect(weeklyOffer(WEEKLY, keys(1), true, now)).toEqual({ self: false, pausedUntilMs: null });
+    // This Mac is the only owner device but the node cannot take its own approval: no other device exists, so today's card.
+    expect(weeklyOffer(WEEKLY, keys(1), true, now)).toBeNull();
+    // With a second device, or when the one owner device is not this one: the other device approves.
     expect(weeklyOffer(SELF, keys(2), true, now)).toEqual({ self: false, pausedUntilMs: null });
     expect(weeklyOffer(SELF, keys(1), false, now)).toEqual({ self: false, pausedUntilMs: null });
     // A key-change pause, until a future time only.
@@ -163,6 +164,51 @@ describe('the weekly budget card', () => {
     await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
     await waitFor(() => expect($('[data-weekly-error]')?.textContent).toContain('ran out'));
     expect($('[data-weekly-ask]')).not.toBeNull();
+  });
+
+  /** A promise the test settles by hand. */
+  const deferred = <T,>() => {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((r) => { resolve = r; });
+    return { promise, resolve };
+  };
+
+  it('a request the node answers after the card is gone is never signed', async () => {
+    const asked = deferred<{ ok: true; value: ApprovalView }>();
+    const calls = show(true, { weeklyAsk: () => asked.promise });
+    $('[data-weekly-ask]')!.click();
+    dispose!(); dispose = undefined;
+    asked.resolve({ ok: true, value: weeklyView(true) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.filter((c) => c.startsWith('self:') || c === 'open')).toEqual([]);
+  });
+
+  it('a Touch ID approval that lands after the card is gone opens nothing', async () => {
+    const signed = deferred<{ ok: true; value: ApprovalView }>();
+    const calls = show(true, { weeklySelfApprove: (opId, message) => { calls.push(`self:${opId}:${message}`); return signed.promise; } });
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect(calls.some((c) => c.startsWith('self:'))).toBe(true));
+    dispose!(); dispose = undefined;
+    signed.resolve({ ok: true, value: { ...weeklyView(true), status: 'consumed' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).not.toContain('open');
+  });
+
+  it('a read of the other device’s answer that lands after the card is gone opens nothing', async () => {
+    const read = deferred<{ ok: true; value: ApprovalView }>();
+    let reads = 0;
+    const calls = show(true, {
+      weeklyAsk: async () => { calls.push('ask'); return { ok: true, value: weeklyView(false) }; },
+      approvalStatus: () => { reads++; return read.promise; },
+    });
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-waiting]')).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    expect(reads).toBe(1);
+    dispose!(); dispose = undefined;
+    read.resolve({ ok: true, value: { ...weeklyView(false), status: 'consumed' } });
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    expect(calls).not.toContain('open');
   });
 
   it.each(['en', 'da'] as const)('during a key-change pause it says so in one plain line and asks nothing (%s)', async (lang) => {

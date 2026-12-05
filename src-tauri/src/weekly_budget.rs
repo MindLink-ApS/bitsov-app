@@ -287,31 +287,48 @@ pub(crate) async fn proposal(state: &NodeState, amount_msat: u64, minimum: Optio
 /// pairing waits on and ask again inside the budget. The node opens the
 /// window by itself; the next poll arms it, as for any granted request.
 pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
+    // Taken before any await, with what this call acts on: a Lock, Pause or
+    // Cancel while the budget is read or the console request is withdrawn
+    // ends it with nothing asked for or opened.
+    let fence = approval_fence(state);
+    let pending = state.spend.lock().unwrap().pending().cloned();
+    let budget_want = state.wants.lock().unwrap().budget;
     let allowance = read_allowance(state).await?;
+    if approval_fence(state) != fence {
+        return Err(fence_broken());
+    }
     if !allowance.is_some_and(|a| a.weekly_live((now_ms() / 1000) as i64)) {
         return Err(ActionError::new(
             "weekly_budget_unknown",
             "Your node has no weekly budget for this app yet. Nothing was opened.",
         ));
     }
-    let (pending, generation) = {
-        let gate = state.spend.lock().unwrap();
-        (gate.pending().cloned(), gate.generation())
-    };
     if let Some(p) = &pending {
         withdraw_at_node(state, &act::elevation_status_path(&p.op_id)?).await?;
+        // Checked and cleared under the lock, with no await until the new
+        // request takes its own fence: nothing else may slip in between.
         let mut gate = state.spend.lock().unwrap();
-        if gate.generation() == generation && gate.pending() == Some(p) {
-            gate.clear_pending();
+        let autopay = state.autopay.lock().unwrap().generation();
+        if (gate.generation(), autopay) != fence || gate.pending() != Some(p) {
+            return Err(fence_broken());
         }
+        gate.clear_pending();
     }
     // The new request carries the window; a budget approval it was waiting
-    // for goes with it.
-    let budget_want = state.wants.lock().unwrap().budget;
+    // for goes with it, but only on that very request.
     let asked = spend_advance(state, true).await?;
-    if let Some(ceiling) = budget_want {
-        let mut wants = state.wants.lock().unwrap();
-        wants.budget.get_or_insert(ceiling);
+    if asked.state == act::SpendState::Open {
+        return Ok(asked);
+    }
+    {
+        let gate = state.spend.lock().unwrap();
+        let ours = asked.request_id.as_deref();
+        if ours.is_none() || gate.pending().map(|p| p.op_id.as_str()) != ours {
+            return Err(fence_broken());
+        }
+        if let Some(ceiling) = budget_want {
+            state.wants.lock().unwrap().budget.get_or_insert(ceiling);
+        }
     }
     // Name the replacement request, so a message that waited on the
     // withdrawn one continues with exactly this one and nothing else.

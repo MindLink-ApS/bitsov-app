@@ -27832,9 +27832,25 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
 
     /// A G1 node with a weekly budget for this pairing once `approved` is set
     /// (node #696): its elevation request opens inside it by itself.
+    /// One request the weekly fake node holds open: it says it arrived, then
+    /// answers only once released (`method`, `path`, arrived, release).
+    type WeeklyHold = Arc<Mutex<Option<(&'static str, &'static str, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>>;
+
     fn weekly_node(approved: Arc<AtomicBool>, offered: bool) -> (Fake, tempfile::TempDir, G1) {
+        weekly_node_held(approved, offered, WeeklyHold::default())
+    }
+
+    fn weekly_node_held(approved: Arc<AtomicBool>, offered: bool, hold: WeeklyHold) -> (Fake, tempfile::TempDir, G1) {
         let opened = Arc::new(AtomicBool::new(false));
         let routes: Routes = Arc::new(move |m: &str, p: &str, b: &str| {
+            let held = {
+                let mut slot = hold.lock().unwrap();
+                if slot.as_ref().is_some_and(|(hm, hp, ..)| *hm == m && *hp == p) { slot.take() } else { None }
+            };
+            if let Some((_, _, arrived, release)) = held {
+                arrived.send(()).unwrap();
+                release.recv().unwrap();
+            }
             let far = now_unix() + 900;
             let now = now_unix() as i64;
             let weekly = approved.load(Ordering::SeqCst);
@@ -27905,6 +27921,55 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let ask = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request").unwrap().1;
         // The app's daily amount, inside today's room, at most the budget's per-payment limit, for at most a day.
         assert_eq!(ask["budget"], serde_json::json!({"budget_msat": 500_000, "per_call_max_msat": 500_000, "ttl_secs": 86_400}), "{ask}");
+    }
+
+    /// Lock or Cancel while `weekly_budget::open` waits on `method path`: it
+    /// opens nothing and asks for nothing more.
+    async fn weekly_open_interrupted(method: &'static str, path: &'static str, cancel: bool) {
+        let approved = Arc::new(AtomicBool::new(false));
+        let hold = WeeklyHold::default();
+        let (node, _dir, _g1) = weekly_node_held(approved.clone(), true, hold.clone());
+        assert_eq!(spend_advance(&node.state, true).await.unwrap().state, act::SpendState::Pending);
+        approved.store(true, Ordering::SeqCst);
+        let (arrived_tx, arrived) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        *hold.lock().unwrap() = Some((method, path, arrived_tx, release_rx));
+        node.seen.lock().unwrap().clear();
+        let interrupt = async {
+            tokio::task::spawn_blocking(move || arrived.recv().unwrap()).await.unwrap();
+            if cancel {
+                // The owner's Cancel withdraws the same request itself.
+                do_spend_cancel(&node.state).await.unwrap();
+            } else {
+                do_spend_lock(&node.state);
+            }
+            release.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(weekly_budget::open(&node.state), interrupt);
+        assert_eq!(result.unwrap_err().code, "budget_needed", "{method} {path}, cancel {cancel}");
+        let view = spend_advance(&node.state, false).await.unwrap();
+        assert_ne!(view.state, act::SpendState::Open, "{method} {path}, cancel {cancel}: {:?}", node.targets());
+        assert!(!node.targets().iter().any(|t| t == "POST /pair/elevation-request"), "{method} {path}, cancel {cancel}: {:?}", node.targets());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn weekly_budget_open_lock_while_reading_the_budget_opens_nothing() {
+        weekly_open_interrupted("GET", "/pair/grant", false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn weekly_budget_open_cancel_while_reading_the_budget_opens_nothing() {
+        weekly_open_interrupted("GET", "/pair/grant", true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn weekly_budget_open_lock_while_withdrawing_opens_nothing() {
+        weekly_open_interrupted("DELETE", "/pair/elevation/c501", false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn weekly_budget_open_cancel_while_withdrawing_opens_nothing() {
+        weekly_open_interrupted("DELETE", "/pair/elevation/c501", true).await;
     }
 
     #[tokio::test]

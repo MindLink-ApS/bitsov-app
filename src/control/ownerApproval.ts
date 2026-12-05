@@ -172,8 +172,12 @@ export type WeeklyOffer = {
 export function weeklyOffer(caps: readonly string[] | undefined, keys: DeviceKeysView | null, thisDeviceEnrolled: boolean, nowMs: number): WeeklyOffer | null {
   if (!caps?.includes(OWNER_DEVICE_APPROVAL) || !caps.includes(OWNER_DEVICE_WEEKLY_BUDGET)) return null;
   if (!keys || keys.device_approvals !== 'enabled' || !(keys.owner_device_count >= 1)) return null;
-  const self = caps.includes(OWNER_DEVICE_WEEKLY_BUDGET_SELF) && keys.owner_device_count === 1 && thisDeviceEnrolled;
-  // A single owner device elsewhere that is not this one: it approves.
+  // This device is the box's only owner device: no other device exists to
+  // approve, so only a node that takes its own approval gets the card.
+  const onlyThis = keys.owner_device_count === 1 && thisDeviceEnrolled;
+  if (onlyThis && !caps.includes(OWNER_DEVICE_WEEKLY_BUDGET_SELF)) return null;
+  const self = onlyThis;
+  // Otherwise another owner device (two or more, or one that is not this) approves.
   const until = keys.owner_key_cooldown_until;
   const pausedUntilMs = typeof until === 'number' && until * 1000 > nowMs ? until * 1000 : null;
   return { self, pausedUntilMs };
