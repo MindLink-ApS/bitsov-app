@@ -17,7 +17,7 @@ import { MESSAGE_PAYMENT_CAP_MSAT } from './ownerApproval';
 import { provenUnpaid } from './paymentOutcome';
 import { asActionError, messagePerPaymentMax } from './state';
 import { amount } from './format';
-import { createCallMinutes, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
+import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
 import { callHoldMsat, callMinHoldMsat } from './ringBudget';
 import { SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
 import type { AudioCodecName, CallAudioDiagnostics } from './callAudio';
@@ -286,6 +286,11 @@ export type CallView = {
    */
   endWords?: (() => string) | null;
   endRaw?: string | null;
+  /**
+   * Display only: the call ended because its paid minutes were used up (the node's call limit, or the
+   * hold's end); the minutes paid. Set when the call ends, from the minutes view as it was then.
+   */
+  timeUsedUp?: number | null;
   /** Display only: this call has used its one recovery attempt (a restart offer, or a restart request or answer). */
   recoveryUsed: boolean;
   /** Display only: the one recovery was already used when this drop began, so none is tried this time. */
@@ -906,7 +911,7 @@ export function createCallEngine(deps: CallDeps) {
     // that arrives meanwhile is End's to answer, so the card says it is closing.
     const closingNow = endAtHost && !!deps.endCall && ids.some((id) => !closing.has(id));
     // A stop that already ended the call stays said; one still in its grace does not.
-    set({ phase: 'ended', reason, error, errorKey: opts.errorKey ?? null, endWords: opts.words ?? null, endRaw: opts.raw ?? null, interruptedUntil: null, camera: false, muted: false, offline: false, dropAt: null, recoveryError: null,
+    set({ phase: 'ended', reason, error, errorKey: opts.errorKey ?? null, endWords: opts.words ?? null, endRaw: opts.raw ?? null, timeUsedUp: view.minutes ? paidTimeUsedUp(view.minutes, deps.now()) : null, interruptedUntil: null, camera: false, muted: false, offline: false, dropAt: null, recoveryError: null,
       stopped: view.stopped?.endsAt === null ? view.stopped : null,
       ...(closingNow ? { close: { status: 'closing' as const, message: null } } : {}) });
     if (session) { if (view.outgoing) session.finish(); else session.dispose(); }

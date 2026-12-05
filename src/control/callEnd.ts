@@ -1,6 +1,6 @@
 import { t as tr } from '../i18n';
 import type { CallView } from './call';
-import { STOP_MESSAGE } from './callMinutes';
+import { STOP_MESSAGE, type MinutesStopCode } from './callMinutes';
 
 /**
  * Why a call ended, as one plain line for the ended card, and the host's or
@@ -16,6 +16,30 @@ export type CallEndLine = { text: string; detail: string | null };
 const FREE_DECLINE = {
   sending: 'caDeclineFreeSending', delivered: 'caDeclineFreeDelivered', not_sent: 'caDeclineFreeNotSent', unknown: 'caDeclineFreeUnknown',
 } as const;
+
+/** Stops that the paid time running out can explain: the node ended it, or the next minute did not fit the hold. */
+const TIME_UP_STOPS = new Set<MinutesStopCode>(['node_ended', 'unpaid', 'hold_refused']);
+
+/**
+ * The call ended because its paid time was used up: the engine found the last minute paid and its time run out
+ * at the end, and the end itself was the node's or the link's (never a hangup by a person, a seal or a payment refusal).
+ */
+export function timeUsedUp(v: CallView): boolean {
+  if (!v.timeUsedUp || v.errorKey) return false;
+  const stop = v.minutes?.stop;
+  if (stop && (!TIME_UP_STOPS.has(stop.code) || stop.theirBox || stop.limit)) return false;
+  return v.reason === 'failed' || v.reason === 'unpaid' || v.reason === null || (v.reason === 'hangup' && stop?.code === 'node_ended');
+}
+
+/**
+ * Display only: the most this call cost, as one "up to" figure: its paid signals, those still settling, and its
+ * minutes (the node's spent figure or the receipts this app holds, the higher). Each is a ceiling, never a settled amount.
+ */
+export function callTotalMsat(v: CallView): number {
+  const m = v.minutes;
+  const minutes = m ? Math.max(m.reservation?.spent_msat ?? 0, m.receiptsMsat) : 0;
+  return v.paidMsat + v.pendingMsat + minutes;
+}
 
 export function callEndLine(v: CallView, name: string): CallEndLine {
   const extra = (text: string, ...more: (string | null | undefined)[]): CallEndLine => {
@@ -35,6 +59,8 @@ export function callEndLine(v: CallView, name: string): CallEndLine {
   if (limit === 'budget_exhausted') return extra(tr('caCallEndedContactLimit'), stop?.raw);
   if (limit === 'ceiling_exhausted') return extra(tr('caCallEndedTotalLimit'), stop?.raw);
   if (limit === 'grant_exhausted') return extra(tr('caCallEndedGrantLimit'), stop?.raw);
+  // The paid minutes were used up (the node's call limit, or the hold's end): said as that, never as a lost connection.
+  if (timeUsedUp(v)) return extra(tr('caCallEndTimeUsedUp', String(v.timeUsedUp)), stop?.raw ?? v.error);
   // Their box refusing a minute, a price or hold change, an unknown result: worded from the stop's code.
   if (stop) return extra(stop.theirBox ? tr('caMinutesTheirBoxStopped') : STOP_MESSAGE[stop.code](), stop.raw);
   // A sealed call that could not stay (or become) sealed: its own plain words, never "connection lost".
