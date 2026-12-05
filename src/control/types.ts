@@ -783,6 +783,11 @@ export type MinutesConsent = {
   block_msat: number;
   block_max_routing_fee_msat: number;
   max_hold_msat: number;
+  /**
+   * The call goes on past this hold: near its end the host asks the node to renew it this many
+   * minutes at a time, at the same per-minute price and allowance (node `call_hold_renew_v1`).
+   */
+  renew_minutes?: number;
 };
 /** M6 N3: the caller node's call-sized hold, as `GET /calls?peer=` reports it (msat). */
 export type CallReservation = {

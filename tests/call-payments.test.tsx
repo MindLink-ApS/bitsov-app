@@ -1071,6 +1071,19 @@ describe('node-routed calls carry audio only, and a dead media session stops the
     expect(callEndLine(e.last(), 'Robin').text === 'The budget ran out during the call, so it ended.').toBe(budget);
   });
 
+  it('with the node’s call limit known, the offer’s consent lets the host renew the hold by that many minutes', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+    const offered: unknown[] = [];
+    const e = routedEngine(minutesOf(node, vi.fn()), {
+      callLimitMinutes: () => 10,
+      signal: async (_peer, kind, _plaintext, _max, minutes) => { offered.push({ kind, minutes }); return okReceipt(kind); },
+    });
+    await e.engine.place(A, 'audio', QUOTE);
+    await vi.waitFor(() => expect(offered.length).toBe(1));
+    expect(offered[0]).toEqual({ kind: 400, minutes: { ...CONSENT, renew_minutes: 10 } });
+    await vi.waitFor(() => expect(e.last().minutes?.renews).toBe(true));
+  });
+
   it('frozen media: a node link down for 3 s shows Reconnecting, back to Live when it returns, and ends after its grace; nothing extra is sent', async () => {
     const node = fakeNode({ now: () => Date.now() });
     const pay = vi.fn(async (_p: string, _c: string, seq: number) => { node.settle(seq); return ok(receipt(seq)); });
