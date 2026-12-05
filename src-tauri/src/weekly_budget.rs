@@ -1,0 +1,324 @@
+//! Weekly budget, approved once by an owner device (node capability
+//! `owner_device_approval_weekly_budget_v1`, a `weekly_budget` kind of owner
+//! approval v1).
+//!
+//! Three host steps, all over the paired API:
+//! - the shared check of a node `weekly_budget` view: every field is read
+//!   strictly and its `approval_message` must be exactly the bytes the node
+//!   builds for those fields, before any prompt (`checked_view`);
+//! - self approval (`owner_device_approval_weekly_budget_self_v1`): on a box
+//!   with one owner device, that device approves its own request. The host
+//!   re-reads the request right before the prompt, builds the Touch ID text
+//!   from the node's fields, signs the node's exact bytes and posts them;
+//! - opening spending under an approved budget: the pending console request is
+//!   withdrawn and one window is asked for inside the budget, which the node
+//!   opens by itself (`open`).
+//!
+//! The renderer never signs and never shapes the signed bytes.
+use super::*;
+use serde_json::Value;
+
+pub const CAPABILITY: &str = "owner_device_approval_weekly_budget_v1";
+pub const SELF_CAPABILITY: &str = "owner_device_approval_weekly_budget_self_v1";
+
+/// The node's normalized terms: it writes every default before the request
+/// is shown, so each one is present in a view the host accepts.
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Terms {
+    pub weekly_msat: u64,
+    pub daily_msat: u64,
+    pub per_call_max_msat: u64,
+    pub days: u32,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(tag = "kind", content = "terms", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    WeeklyBudget(Terms),
+}
+
+/// A node `weekly_budget` ApprovalView, read strictly.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct View {
+    pub op_id: String,
+    pub node: String,
+    pub client_id: String,
+    pub client_pubkey: String,
+    pub epoch: u64,
+    pub grant_op: Option<String>,
+    request: Request,
+    pub nonce: String,
+    pub expires_at: i64,
+    #[serde(default)]
+    pub self_approval: bool,
+    pub approval_message: String,
+    pub status: String,
+    /// The node's words for the approver; read only so the view is strict.
+    #[serde(default, rename = "owner_action")]
+    _owner_action: Option<String>,
+}
+
+impl View {
+    pub(crate) fn terms(&self) -> &Terms {
+        let Request::WeeklyBudget(terms) = &self.request;
+        terms
+    }
+
+    /// The bytes the node signs for exactly these fields (owner approval v1,
+    /// `weekly_budget`): the base lines, then `daily_msat`, then
+    /// `self_approval:true` on a self approval.
+    pub(crate) fn expected_message(&self) -> String {
+        let t = self.terms();
+        format!(
+            "bitsov-owner-approval-v1\nnode:{}\nkind:weekly_budget\nclient:{}\nclient_pubkey:{}\nepoch:{}\ngrant_op:{}\nrecipient:-\nmax_total_msat:{}\nbudget_msat:{}\nper_call_max_msat:{}\nwindow_secs:{}\nop_id:{}\nnonce:{}\nexpires_at:{}\ndaily_msat:{}{}",
+            self.node,
+            self.client_id,
+            self.client_pubkey,
+            self.epoch,
+            self.grant_op.as_deref().unwrap_or("-"),
+            t.weekly_msat,
+            t.weekly_msat,
+            t.per_call_max_msat,
+            i64::from(t.days) * 86_400,
+            self.op_id,
+            self.nonce,
+            self.expires_at,
+            t.daily_msat,
+            if self.self_approval { "\nself_approval:true" } else { "" },
+        )
+    }
+}
+
+fn changed() -> ActionError {
+    ActionError::new(
+        "approval_changed",
+        "The request changed after it was shown. Nothing was signed.",
+    )
+}
+
+/// Read a node view as a weekly budget whose message is exactly its fields.
+/// Anything else is refused as changed: nothing is shown or signed from it.
+pub(crate) fn checked_view(value: &Value) -> Result<View, ActionError> {
+    let view: View = serde_json::from_value(value.clone()).map_err(|_| changed())?;
+    let t = view.terms();
+    if t.days == 0
+        || t.weekly_msat == 0
+        || t.daily_msat == 0
+        || t.per_call_max_msat == 0
+        || view.client_id.is_empty()
+        || view.approval_message.as_bytes() != view.expected_message().as_bytes()
+    {
+        return Err(changed());
+    }
+    Ok(view)
+}
+
+/// The terms as lines, mirrored in ownerApproval.ts `termLines`.
+pub(crate) fn lines(t: &Terms) -> Vec<String> {
+    let sats = bitsov_app::format::grouped_amount;
+    vec![
+        "Let this app spend from a weekly budget".into(),
+        format!("Each day: up to {}", sats(t.daily_msat)),
+        format!("In all: up to {}", sats(t.weekly_msat)),
+        format!("Each payment: up to {}", sats(t.per_call_max_msat)),
+        // The node caps every non-call payment at 6 sats, whatever is signed.
+        format!(
+            "Messages: up to {} each",
+            sats(t.per_call_max_msat.min(grant::MESSAGING_PER_CALL_MAX_MSAT))
+        ),
+        format!("For: {} {}", t.days, if t.days == 1 { "day" } else { "days" }),
+    ]
+}
+
+/// The Touch ID text for a self approval, built only from the node's fields.
+pub(crate) fn self_prompt(view: &View) -> String {
+    format!("{} · On this Mac, the box’s only owner device", lines(view.terms()).join(" · "))
+}
+
+/// Every check before a self-approval prompt: the node's view is this
+/// pairing's own self-approval request, pending, its bytes exactly its fields
+/// and exactly what the owner was shown.
+fn checked_self(value: &Value, client: &str, displayed: &str) -> Result<View, ActionError> {
+    let view = checked_view(value)?;
+    if !view.self_approval
+        || view.client_id != client
+        || view.status != "pending"
+        || view.approval_message.as_bytes() != displayed.as_bytes()
+    {
+        return Err(changed());
+    }
+    Ok(view)
+}
+
+/// A self approval needs this Mac's key to be the box's only owner device,
+/// device approvals on and no key-change pause. Read before any prompt.
+#[derive(Deserialize)]
+struct DeviceKeys {
+    device_approvals: String,
+    owner_device_count: u64,
+    device_keys: Vec<KeyRow>,
+    #[serde(default)]
+    owner_key_cooldown_until: Option<i64>,
+}
+#[derive(Deserialize)]
+struct KeyRow {
+    key_id: String,
+}
+
+fn not_single() -> ActionError {
+    ActionError::new(
+        "approval_forbidden",
+        "This Mac is not the box’s only owner device, so it cannot approve its own weekly budget.",
+    )
+}
+
+async fn check_single_owner(state: &NodeState, key_id: &str, now_s: i64) -> Result<(), ActionError> {
+    let keys: DeviceKeys = serde_json::from_value(owner_approval::device_keys(state).await?)
+        .map_err(|_| ActionError::node("Your node returned an unreadable device list."))?;
+    if keys.device_approvals != "enabled" {
+        return Err(device::node_off_error(&keys.device_approvals));
+    }
+    if keys.owner_key_cooldown_until.is_some_and(|until| until > now_s) {
+        return Err(cooldown());
+    }
+    if keys.owner_device_count != 1 || keys.device_keys.len() != 1 || keys.device_keys[0].key_id != key_id {
+        return Err(not_single());
+    }
+    Ok(())
+}
+
+/// The renderer reads the end of the pause from `/pair/device-keys`; the
+/// error says only that it runs.
+pub(crate) fn cooldown() -> ActionError {
+    let mut error = ActionError::new(
+        "approval_key_cooldown",
+        "Approvals from your devices are paused after a device change. Nothing was approved.",
+    );
+    error.reason = Some(owner_approval::KEY_COOLDOWN.into());
+    error
+}
+
+/// Production entry: sign with this Mac's owner device key (Touch ID).
+pub async fn self_approve(state: &NodeState, op_id: &str, displayed: &str) -> Result<Value, ActionError> {
+    let _connection = state.remote_recovery.lock().await;
+    let _device = state.add_device.lock().await;
+    let client = owner_approval::remote_client(state)?;
+    let (blob, key_id) = owner_approval::registered_key(state)?;
+    self_approve_with(state, &client, &key_id, op_id, displayed, |message, reason| {
+        device_sign(blob, message, reason)
+    })
+    .await
+}
+
+/// The whole self approval with an injected signer: tests pass a software
+/// key and never reach the Keychain or a biometric prompt.
+pub(crate) async fn self_approve_with<F, Fut>(
+    state: &NodeState,
+    client: &str,
+    key_id: &str,
+    op_id: &str,
+    displayed: &str,
+    sign: F,
+) -> Result<Value, ActionError>
+where
+    F: FnOnce(String, String) -> Fut,
+    Fut: std::future::Future<Output = Result<String, ActionError>>,
+{
+    let path = owner_approval::operation_path(op_id)?;
+    // Only a node that says it takes a self approval is ever asked for one.
+    if !node_offers(state, SELF_CAPABILITY).await {
+        return Err(not_single());
+    }
+    check_single_owner(state, key_id, (now_ms() / 1000) as i64).await?;
+    // The requester's own read, then again right before the prompt: any
+    // change in between, and nothing is shown or signed.
+    let first = owner_approval::status(state, op_id).await?;
+    let view = checked_self(&first, client, displayed)?;
+    if view.op_id != op_id {
+        return Err(changed());
+    }
+    let fresh = owner_approval::status(state, op_id).await?;
+    let again = checked_self(&fresh, client, displayed)?;
+    if again.approval_message.as_bytes() != view.approval_message.as_bytes() || again.op_id != op_id {
+        return Err(changed());
+    }
+    let signature = sign(view.approval_message.clone(), self_prompt(&view)).await?;
+    // The pairing may have been refreshed during the prompt: never submit
+    // under a different one. The node binds client, epoch and key too.
+    let now_client = match &*state.auth.lock().unwrap() {
+        AuthMode::Paired(session) => Some(session.client_id.clone()),
+        _ => None,
+    };
+    if now_client.as_deref() != Some(client) {
+        return Err(changed());
+    }
+    let result = owner_approval::post_approve(state, &path, key_id, &signature).await?;
+    Ok(result)
+}
+
+// ---- opening spending under an approved budget ------------------------------
+
+/// `GET /pair/grant` → `allowance`: what the node opens windows from by itself.
+pub(crate) async fn read_allowance(state: &NodeState) -> Result<Option<grant::Allowance>, ActionError> {
+    let (status, body) = call_api(state, reqwest::Method::GET, "/pair/grant", None)
+        .await
+        .map_err(|_| grant::unreadable())?;
+    if !status.is_success() {
+        return Err(grant::unreadable());
+    }
+    grant::parse_allowance(&body)
+}
+
+/// The elevation proposal for `amount_msat`, shaped to fit this pairing's
+/// live weekly budget so the node opens it without the owner. `None` (the
+/// ordinary owner path) when the node has no such budget for this pairing or
+/// no room is left for this amount.
+pub(crate) async fn proposal(state: &NodeState, amount_msat: u64, minimum: Option<u64>) -> Option<Value> {
+    if !node_offers(state, CAPABILITY).await {
+        return None;
+    }
+    let allowance = read_allowance(state).await.ok()??;
+    grant::proposal_within(amount_msat, minimum, &allowance, (now_ms() / 1000) as i64)
+}
+
+/// After a weekly budget was approved: withdraw the console request this
+/// pairing waits on and ask again inside the budget. The node opens the
+/// window by itself; the next poll arms it, as for any granted request.
+pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
+    let allowance = read_allowance(state).await?;
+    if !allowance.is_some_and(|a| a.weekly_live((now_ms() / 1000) as i64)) {
+        return Err(ActionError::new(
+            "weekly_budget_unknown",
+            "Your node has no weekly budget for this app yet. Nothing was opened.",
+        ));
+    }
+    let (pending, generation) = {
+        let gate = state.spend.lock().unwrap();
+        (gate.pending().cloned(), gate.generation())
+    };
+    if let Some(p) = &pending {
+        withdraw_at_node(state, &act::elevation_status_path(&p.op_id)?).await?;
+        let mut gate = state.spend.lock().unwrap();
+        if gate.generation() == generation && gate.pending() == Some(p) {
+            gate.clear_pending();
+        }
+    }
+    // The new request carries the window; a budget approval it was waiting
+    // for goes with it.
+    let budget_want = state.wants.lock().unwrap().budget;
+    let asked = spend_advance(state, true).await?;
+    if let Some(ceiling) = budget_want {
+        let mut wants = state.wants.lock().unwrap();
+        wants.budget.get_or_insert(ceiling);
+    }
+    // Name the replacement request, so a message that waited on the
+    // withdrawn one continues with exactly this one and nothing else.
+    let view = spend_advance(state, false).await?;
+    Ok(act::SpendView { request_id: asked.request_id, ..view })
+}
+
+#[cfg(test)]
+#[path = "weekly_budget_tests.rs"]
+mod tests;

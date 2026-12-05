@@ -474,6 +474,8 @@ export type ActionError = {
     // Owner approval from an enrolled owner device (src/control/ownerApproval.ts has the HTTP mapping).
     | 'approval_off' | 'approval_forbidden' | 'approval_budget_exceeded' | 'approval_expired' | 'approval_unknown'
     | 'approval_rate_limited' | 'approval_invalid' | 'approval_unsaved' | 'approval_changed' | 'approval_self'
+    // Node #696: device approvals pause after an owner device change; no weekly budget to open from yet.
+    | 'approval_key_cooldown' | 'weekly_budget_unknown'
     // H2 call admissions: a new offer while an earlier one is still open; ending one the host never recorded;
     // a second hangup; the node refusing a call signal before payment.
     | 'call_needs_node_upgrade' | 'call_unsupported'

@@ -1,0 +1,138 @@
+import { createEffect, createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
+import { language, t } from '../i18n';
+import { deviceWord, isMobilePlatform } from '../platform';
+import type { ActionError, SpendView } from './types';
+import {
+  approvalSats, refusalText, secondsLeft, termLines,
+  WEEKLY_BUDGET_TERMS, type ApprovalView, type WeeklyOffer,
+} from './ownerApproval';
+
+type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
+
+export type WeeklyActions = {
+  /** POST /pair/approval-request with WEEKLY_BUDGET_TERMS (the renderer never shapes signed bytes). */
+  weeklyAsk: () => Promise<Outcome<ApprovalView>>;
+  /** The host checks, re-reads, signs and posts this pairing's own request (self approval only). */
+  weeklySelfApprove: (opId: string, approvalMessage: string) => Promise<Outcome<ApprovalView>>;
+  /** After approval: the host withdraws the console request and asks again inside the budget. */
+  weeklyOpen: () => Promise<Outcome<SpendView>>;
+  approvalStatus: (opId: string) => Promise<Outcome<ApprovalView>>;
+};
+
+/** How often a request waiting on the other device is read again. */
+export const WEEKLY_POLL_MS = 3_000;
+
+const clock = (secs: number) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+
+/** The pause's end, in the app language and the owner's own clock. */
+export const pausedUntilText = (ms: number) =>
+  new Date(ms).toLocaleString(language() === 'da' ? 'da-DK' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+
+/**
+ * Where spending waits on the box (node #696): instead of the console card,
+ * one request for a week of messaging, approved once on an owner device.
+ * When this Mac is the box's only owner device (the node marks its request
+ * `self_approval`), Touch ID here approves it; otherwise the other device
+ * does. During a key-change pause it says so in one plain line; the console
+ * card stays only under Other ways, as the owner's last resort.
+ */
+export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyActions; now: number; stays?: JSX.Element; other: JSX.Element }) {
+  const mobile = isMobilePlatform();
+  const device = () => (mobile ? (deviceWord() === 'iPad' ? 'iPad' : t('phone')) : t('uiMac'));
+  const tap = () => (mobile ? t('biometrics') : t('uiTouchID'));
+  const [phase, setPhase] = createSignal<'idle' | 'busy' | 'waiting' | 'opening'>('idle');
+  const [view, setView] = createSignal<ApprovalView | null>(null);
+  const [error, setError] = createSignal<string | null>(null);
+  const said = (e: ActionError) => (e.code.startsWith('approval_') || e.code === 'device_cancelled' ? refusalText(e.code, e) : e.message);
+
+  const open = async () => {
+    setPhase('opening');
+    const r = await props.actions.weeklyOpen();
+    if (!r.ok) { setError(said(r.error)); setPhase('idle'); }
+  };
+  const ask = async () => {
+    if (phase() !== 'idle' || props.offer.pausedUntilMs) return;
+    setError(null);
+    setPhase('busy');
+    const r = await props.actions.weeklyAsk();
+    if (!r.ok) { setError(said(r.error)); setPhase('idle'); return; }
+    if (r.value.self_approval === true) {
+      const a = await props.actions.weeklySelfApprove(r.value.op_id, r.value.approval_message);
+      if (!a.ok) { setError(said(a.error)); setPhase('idle'); return; }
+      await open();
+      return;
+    }
+    setView(r.value);
+    setPhase('waiting');
+  };
+
+  // A request on the other device: read it again until it is used or runs out.
+  createEffect(() => {
+    const v = view();
+    if (phase() !== 'waiting' || !v) return;
+    let reading = false;
+    const timer = setInterval(async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        const r = await props.actions.approvalStatus(v.op_id);
+        if (phase() !== 'waiting' || view()?.op_id !== v.op_id) return;
+        if (r.ok && r.value.status === 'consumed') { clearInterval(timer); await open(); }
+        else if ((r.ok && r.value.status === 'expired') || (!r.ok && r.error.code !== 'node')) {
+          clearInterval(timer);
+          setError(t('weeklyAskExpired'));
+          setView(null);
+          setPhase('idle');
+        }
+      } finally { reading = false; }
+    }, WEEKLY_POLL_MS);
+    onCleanup(() => clearInterval(timer));
+  });
+
+  const terms = WEEKLY_BUDGET_TERMS;
+  return (
+    <div class="approval weekly-budget" data-weekly-budget={phase()}>
+      <Show when={props.offer.pausedUntilMs} fallback={<>
+        <p>
+          <strong>{t('weeklyAskTitle')}.</strong>{' '}
+          {t('weeklyAskTerms', approvalSats(terms.daily_msat), approvalSats(terms.per_call_max_msat), terms.days)}
+        </p>
+        <p class="hint" data-weekly-hint>{props.offer.self ? t('weeklyAskSelfHint', device()) : t('weeklyAskOtherHint')}</p>
+        <Show when={phase() === 'waiting' && view()}>
+          {(v) => <>
+            <p class="hint" role="status" data-weekly-waiting>{t('weeklyAskWaiting', clock(secondsLeft(v(), props.now)))}</p>
+            <details class="quiet-detail" data-weekly-terms>
+              <summary>{t('weeklyAskExactTerms')}</summary>
+              <ul role="list"><For each={termLines(v())}>{(line) => <li>{line}</li>}</For></ul>
+            </details>
+          </>}
+        </Show>
+        <Show when={phase() === 'busy' && props.offer.self}>
+          <p class="hint" role="status" data-weekly-busy>{t('weeklyAskBusy', tap())}</p>
+        </Show>
+        <Show when={phase() === 'opening'}>
+          <p class="hint" role="status" data-weekly-opening>{t('weeklyAskOpening')}</p>
+        </Show>
+        <Show when={phase() === 'idle' || phase() === 'busy'}>
+          <div class="form-actions">
+            <button type="button" class="primary soft money" data-weekly-ask disabled={phase() !== 'idle'} onClick={() => void ask()}>
+              {props.offer.self ? t('weeklyAskSelfButton', tap()) : t('weeklyAskOtherButton')}
+            </button>
+          </div>
+        </Show>
+      </>}>
+        {(until) => <p class="spend-line" data-weekly-paused>
+          <span class="dot warn" /> <span class="line-text">{t('weeklyPaused', pausedUntilText(until()))}</span>
+        </p>}
+      </Show>
+      <Show when={error()}>
+        <p class="err-note" role="alert" data-weekly-error>{error()}</p>
+      </Show>
+      <Show when={props.stays}>{props.stays}</Show>
+      <details class="other-ways" data-other-ways open={props.offer.pausedUntilMs ? true : undefined}>
+        <summary>{t('uiOtherWays')}</summary>
+        {props.other}
+      </details>
+    </div>
+  );
+}

@@ -13,6 +13,10 @@ import { t } from '../i18n';
  *   approvalsPending()              → owner_approvals_pending  GET  /pair/approvals/pending?approver_key_id=<this device's key> (remote/Noise only)
  *   approvalApprove(opId, message)  → owner_approval_approve   POST /pair/approval/{op_id}/approve (remote/Noise only)
  *   deviceKeys()                    → owner_device_keys        GET  /pair/device-keys
+ *   weeklySelfApprove(opId, message) → weekly_budget_self_approve  this pairing's own weekly_budget, on a box whose only
+ *                                     owner device it is (node #696, OWNER_DEVICE_WEEKLY_BUDGET_SELF): the host reads the
+ *                                     op twice, checks every field against the node's bytes, signs, posts
+ *   weeklyOpen()                    → weekly_budget_open       withdraws the console request and asks again inside the budget
  *
  * approvalApprove: the host MUST
  *   1. read the op again over this device's session and refuse (code
@@ -28,6 +32,7 @@ import { t } from '../i18n';
  *   403 + reason seed_not_encrypted | seed_password_not_typed | owner_key_unavailable → approval_off (reason kept)
  *   403 otherwise (not owner / AI / read-only / revoked / no Noise / self / consumed / bad signature / binding mismatch / no live grant) → approval_forbidden
  *   409 {code: budget_exceeded, reason, remaining_msat}                     → approval_budget_exceeded (remaining_msat kept)
+ *   409 {reason: approval_key_cooldown} (an owner device changed in the last 3 days) → approval_key_cooldown
  *   409 otherwise                                                           → approval_expired
  *   404                                                                     → approval_unknown
  *   429                                                                     → approval_rate_limited
@@ -41,6 +46,9 @@ import { appPlatform, type AppPlatform } from '../platform';
 export const OWNER_DEVICE_APPROVAL = 'owner_device_approval_v1';
 /** Sub-flag (node #304): device-approved resets of this pairing's tripped spend breaker. Offer resets only with it. */
 export const OWNER_DEVICE_BREAKER_RESET = 'owner_device_approval_breaker_reset_v1';
+/** Sub-flags (node #696): a weekly messaging budget an owner device approves once, and its self approval on a box with one owner device. */
+export const OWNER_DEVICE_WEEKLY_BUDGET = 'owner_device_approval_weekly_budget_v1';
+export const OWNER_DEVICE_WEEKLY_BUDGET_SELF = 'owner_device_approval_weekly_budget_self_v1';
 /** Node requests expire 300 s after creation; there is no decline or cancel endpoint. */
 export const APPROVAL_LIFETIME_SECS = 300;
 /** The node's cap on each non-call payment under a grant (6 sats), whatever per-payment limit is signed. */
@@ -61,6 +69,22 @@ export type FirstContactTerms = {
   max_total_msat: number;
   budget_msat?: number;
 };
+/** A weekly budget as asked. The node writes every default before showing it, so a view carries all four. */
+export type WeeklyBudgetTerms = {
+  weekly_msat: number;
+  /** At most 2,500 sats. */
+  daily_msat?: number;
+  per_call_max_msat?: number;
+  /** 1..7 */
+  days?: number;
+};
+/**
+ * What this app asks for: the owner's daily ceiling (2,500 sats) for a week,
+ * 700 sats per payment (the node's default), so a 70-year-old makes one
+ * choice: yes. Every number is stated in the request, so the signed numbers
+ * are the ones shown.
+ */
+export const WEEKLY_BUDGET_TERMS = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 } as const;
 /** What tripped this pairing's spend grant. Only grant_paused needs a reset; the others recover with time. */
 export type BreakerTrip = 'grant_paused' | 'rate_limit_minute' | 'rate_limit_hour' | 'velocity_limit';
 /** The node's breaker state for a grant (all counts u64; `paused` is the failure pause). */
@@ -91,7 +115,8 @@ export type BreakerSnapshot = {
 export type ApprovalRequest =
   | { kind: 'spend_grant'; terms: SpendGrantTerms }
   | { kind: 'first_contact'; terms: FirstContactTerms }
-  | { kind: 'breaker_reset'; terms: Record<string, never> };
+  | { kind: 'breaker_reset'; terms: Record<string, never> }
+  | { kind: 'weekly_budget'; terms: WeeklyBudgetTerms };
 
 /** consumed = approved and used; there is no declined state. */
 export type ApprovalStatus = 'pending' | 'consumed' | 'expired';
@@ -114,6 +139,8 @@ export type ApprovalView = {
   owner_action: string | null;
   /** breaker_reset only: the node's snapshot of the grant to reset (top level; absent otherwise). */
   breaker_reset?: BreakerSnapshot;
+  /** weekly_budget only: the requesting device is the box's only owner device and approves it itself (signed as a last line). */
+  self_approval?: boolean;
 };
 
 /** GET /pair/device-keys: whether this pairing can approve, and its owner devices. */
@@ -122,11 +149,40 @@ export type DeviceKeysView = {
   device_approvals: string;
   owner_device_count: number;
   device_keys: { key_id: string; fingerprint: string; name: string | null; registered_at: number }[];
+  /** Node #696: the owner devices are the approval root (a box that restarts by itself). */
+  owner_device_root?: boolean;
+  /** Node #696: device approvals pause until then (unix seconds) after an owner device was added or removed; null without a pause. */
+  owner_key_cooldown_until?: number | null;
 };
+
+/** The weekly budget card's route for this pairing: null keeps today's card. */
+export type WeeklyOffer = {
+  /** This Mac is the box's only owner device and approves its own request. */
+  self: boolean;
+  /** A running key-change pause, unix ms; nothing can be approved until then. */
+  pausedUntilMs: number | null;
+};
+
+/**
+ * The one place the renderer decides whether to offer the weekly budget (node
+ * #696). Offered only where the node takes it and device approvals are on, and
+ * where some owner device could approve: this one alone (self), or another.
+ * The node has the last word on self approval (`ApprovalView.self_approval`).
+ */
+export function weeklyOffer(caps: readonly string[] | undefined, keys: DeviceKeysView | null, thisDeviceEnrolled: boolean, nowMs: number): WeeklyOffer | null {
+  if (!caps?.includes(OWNER_DEVICE_APPROVAL) || !caps.includes(OWNER_DEVICE_WEEKLY_BUDGET)) return null;
+  if (!keys || keys.device_approvals !== 'enabled' || !(keys.owner_device_count >= 1)) return null;
+  const self = caps.includes(OWNER_DEVICE_WEEKLY_BUDGET_SELF) && keys.owner_device_count === 1 && thisDeviceEnrolled;
+  // A single owner device elsewhere that is not this one: it approves.
+  const until = keys.owner_key_cooldown_until;
+  const pausedUntilMs = typeof until === 'number' && until * 1000 > nowMs ? until * 1000 : null;
+  return { self, pausedUntilMs };
+}
 
 export const APPROVAL_ERROR_CODES = [
   'approval_off', 'approval_forbidden', 'approval_budget_exceeded', 'approval_expired', 'approval_unknown',
   'approval_rate_limited', 'approval_invalid', 'approval_unsaved', 'approval_changed', 'approval_self',
+  'approval_key_cooldown',
 ] as const;
 export type ApprovalErrorCode = (typeof APPROVAL_ERROR_CODES)[number];
 
@@ -135,7 +191,8 @@ export type ApprovalErrorCode = (typeof APPROVAL_ERROR_CODES)[number];
 // Display only: never build or rewrite the node's signed approval_message.
 // Match owner_approval.rs exactly in every app language: U+202F grouping,
 // whole sats or integer msat, never ambiguous decimal sats.
-const sats = (msat: number) => {
+export const approvalSats = (msat: number) => sats(msat);
+function sats(msat: number) {
   // Tauri passes JSON numbers, not decimal strings. Beyond 2^53 - 1 the
   // original u64 is already lost: never display a rounded amount or unit.
   // The host prompt still formats the exact u64; signed bytes are untouched.
@@ -143,7 +200,7 @@ const sats = (msat: number) => {
   const fractional = msat % 1000 !== 0;
   const value = (fractional ? msat : msat / 1000).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '\u202f');
   return `${value} ${fractional ? 'msat' : msat === 1000 ? 'sat' : 'sats'}`;
-};
+}
 const span = (secs: number) =>
   secs % 3600 === 0 ? `${secs / 3600} h` : secs % 60 === 0 ? `${secs / 60} min` : `${secs} s`;
 
@@ -180,6 +237,20 @@ export function termLines(view: ApprovalView, nameOf?: (id: string) => string | 
       t.recipient ? `Only to: ${who(t.recipient)}` : 'To: any contact, within the budget',
     ];
   }
+  if (view.request.kind === 'weekly_budget') {
+    // Mirrors weekly_budget.rs `lines`; the host checks the node's bytes for these fields.
+    const t = view.request.terms;
+    const perCall = t.per_call_max_msat ?? 0;
+    const days = t.days ?? 0;
+    return [
+      'Let this app spend from a weekly budget',
+      `Each day: up to ${sats(t.daily_msat ?? 0)}`,
+      `In all: up to ${sats(t.weekly_msat)}`,
+      `Each payment: up to ${sats(perCall)}`,
+      `Messages: up to ${sats(Math.min(perCall, MESSAGE_PAYMENT_CAP_MSAT))} each`,
+      `For: ${days} ${days === 1 ? 'day' : 'days'}`,
+    ];
+  }
   if (view.request.kind === 'breaker_reset') {
     const snap = breakerSnapshot(view);
     if (!snap) return ['Reset this app’s paused spending', 'Your node did not include the grant’s state'];
@@ -201,9 +272,12 @@ export function termLines(view: ApprovalView, nameOf?: (id: string) => string | 
   ];
 }
 
-/** The biometric reason: terms plus attribution, within Android's 300 UTF-16 units. */
+/** The biometric reason: terms plus attribution (who asked), within Android's 300 UTF-16 units. */
 export function approvalReason(view: ApprovalView): string {
-  const attribution = ` · Requested by app ${shortKey(view.client_pubkey)}`;
+  // A self-approved weekly budget is this device's own request (weekly_budget.rs `self_prompt`).
+  const attribution = view.self_approval === true && view.request.kind === 'weekly_budget'
+    ? ' · On this Mac, the box’s only owner device'
+    : ` · Requested by app ${shortKey(view.client_pubkey)}`;
   const lines = termLines(view);
   const available = 300 - attribution.length;
   const snap = breakerSnapshot(view);
@@ -263,6 +337,7 @@ export function refusalText(code: string, extra: { reason?: string; remaining_ms
           : t('approvalRefusalOff');
     case 'approval_forbidden': return t('approvalRefusalForbidden');
     case 'approval_self': return t('approvalRefusalSelf');
+    case 'approval_key_cooldown': return t('approvalRefusalKeyCooldown');
     case 'approval_changed': return t('approvalRefusalChanged');
     case 'approval_budget_exceeded':
       return t('approvalRefusalBudget', extra.remaining_msat !== undefined ? t('approvalRemaining', sats(extra.remaining_msat)) : '');

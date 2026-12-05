@@ -1,0 +1,441 @@
+use super::*;
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+const OP: &str = "12345678-1234-1234-1234-123456789abc";
+
+/// A node `weekly_budget` view whose message is the node's bytes for its fields.
+fn view(self_approval: bool) -> Value {
+    let mut v = json!({
+        "op_id": OP, "node": "fp", "client_id": "requester", "client_pubkey": "ABCDEF000000123456",
+        "epoch": 2, "grant_op": null,
+        "request": {"kind": "weekly_budget", "terms": {"weekly_msat": 10_000_000, "daily_msat": 2_500_000, "per_call_max_msat": 700_000, "days": 7}},
+        "nonce": "ab".repeat(16), "expires_at": 1_790_000_300,
+        "approval_message": "", "status": "pending",
+        "owner_action": "Approve these exact terms on a different enrolled owner device",
+    });
+    if self_approval {
+        v["self_approval"] = json!(true);
+    }
+    v["approval_message"] = json!(expected(&v));
+    v
+}
+
+fn expected(v: &Value) -> String {
+    let mut v = v.clone();
+    v["approval_message"] = json!("");
+    serde_json::from_value::<View>(v).unwrap().expected_message()
+}
+
+#[test]
+fn the_message_is_the_node_format_byte_for_byte() {
+    assert_eq!(
+        view(false)["approval_message"],
+        "bitsov-owner-approval-v1\nnode:fp\nkind:weekly_budget\nclient:requester\nclient_pubkey:ABCDEF000000123456\nepoch:2\ngrant_op:-\nrecipient:-\nmax_total_msat:10000000\nbudget_msat:10000000\nper_call_max_msat:700000\nwindow_secs:604800\nop_id:12345678-1234-1234-1234-123456789abc\nnonce:abababababababababababababababab\nexpires_at:1790000300\ndaily_msat:2500000"
+    );
+    assert_eq!(
+        view(true)["approval_message"].as_str().unwrap(),
+        format!("{}\nself_approval:true", view(false)["approval_message"].as_str().unwrap())
+    );
+    let mut v = view(false);
+    v["grant_op"] = json!("op-live");
+    assert!(expected(&v).contains("\ngrant_op:op-live\n"));
+}
+
+#[test]
+fn the_terms_and_prompt_come_only_from_the_node_fields() {
+    let v = checked_view(&view(true)).unwrap();
+    assert_eq!(
+        lines(v.terms()),
+        [
+            "Let this app spend from a weekly budget",
+            "Each day: up to 2\u{202f}500 sats",
+            "In all: up to 10\u{202f}000 sats",
+            "Each payment: up to 700 sats",
+            "Messages: up to 6 sats each",
+            "For: 7 days",
+        ]
+    );
+    assert_eq!(
+        self_prompt(&v),
+        "Let this app spend from a weekly budget · Each day: up to 2\u{202f}500 sats · In all: up to 10\u{202f}000 sats · Each payment: up to 700 sats · Messages: up to 6 sats each · For: 7 days · On this Mac, the box’s only owner device"
+    );
+    let mut one = view(false);
+    one["request"]["terms"]["days"] = json!(1);
+    one["approval_message"] = json!(expected(&one));
+    assert_eq!(lines(checked_view(&one).unwrap().terms())[5], "For: 1 day");
+}
+
+#[test]
+fn any_view_that_is_not_exactly_its_fields_is_refused() {
+    let base = view(false);
+    let mut cases: Vec<Value> = Vec::new();
+    let edits: Vec<fn(&mut Value)> = vec![
+        |v: &mut Value| v["approval_message"] = json!(format!("{}\n", v["approval_message"].as_str().unwrap())),
+        |v: &mut Value| v["approval_message"] = json!(v["approval_message"].as_str().unwrap().replace('\n', "\r\n")),
+        // A changed number without its bytes.
+        |v: &mut Value| v["request"]["terms"]["weekly_msat"] = json!(10_000_001),
+        |v: &mut Value| v["request"]["terms"]["daily_msat"] = json!(2_400_000),
+        |v: &mut Value| v["request"]["terms"]["per_call_max_msat"] = json!(600_000),
+        |v: &mut Value| v["request"]["terms"]["days"] = json!(6),
+        // Marked for self approval without the signed line, and the reverse.
+        |v: &mut Value| v["self_approval"] = json!(true),
+        // Terms the node did not normalize, or did not send.
+        |v: &mut Value| { v["request"]["terms"].as_object_mut().unwrap().remove("daily_msat"); },
+        |v: &mut Value| { v["request"]["terms"].as_object_mut().unwrap().remove("days"); },
+        |v: &mut Value| v["request"]["terms"]["extra"] = json!(1),
+        |v: &mut Value| v["prompt"] = json!("approve anything"),
+        |v: &mut Value| v["request"]["kind"] = json!("spend_grant"),
+        |v: &mut Value| v["approval_message"] = json!(v["approval_message"].as_str().unwrap().replace("bitsov-owner-approval-v1", "bitsov-owner-present-grant-v1")),
+    ];
+    for edit in edits {
+        let mut v = base.clone();
+        edit(&mut v);
+        cases.push(v);
+    }
+    let mut zero = base.clone();
+    zero["request"]["terms"]["days"] = json!(0);
+    zero["approval_message"] = json!(expected(&zero));
+    cases.push(zero);
+    let mut unsigned_self = view(true);
+    unsigned_self["approval_message"] = base["approval_message"].clone();
+    cases.push(unsigned_self);
+    for (i, v) in cases.iter().enumerate() {
+        assert_eq!(checked_view(v).unwrap_err().code, "approval_changed", "case {i}");
+    }
+    assert!(checked_view(&base).is_ok());
+}
+
+#[test]
+fn self_approval_checks_precede_any_prompt() {
+    let v = view(true);
+    let shown = v["approval_message"].as_str().unwrap();
+    assert!(checked_self(&v, "requester", shown).is_ok());
+    // Another pairing's request, an ordinary request, a different text shown,
+    // a request no longer pending.
+    assert_eq!(checked_self(&v, "other", shown).unwrap_err().code, "approval_changed");
+    let ordinary = view(false);
+    assert_eq!(checked_self(&ordinary, "requester", ordinary["approval_message"].as_str().unwrap()).unwrap_err().code, "approval_changed");
+    assert_eq!(checked_self(&v, "requester", &format!("{shown}\n")).unwrap_err().code, "approval_changed");
+    let mut used = v.clone();
+    used["status"] = json!("consumed");
+    assert_eq!(checked_self(&used, "requester", shown).unwrap_err().code, "approval_changed");
+}
+
+#[test]
+fn another_owner_device_approves_an_ordinary_request_but_never_a_self_approval() {
+    let v = view(false);
+    let shown = v["approval_message"].as_str().unwrap();
+    assert_eq!(
+        owner_approval::checked_approval(&v, "owner", shown).unwrap(),
+        "Let this app spend from a weekly budget · Each day: up to 2\u{202f}500 sats · In all: up to 10\u{202f}000 sats · Each payment: up to 700 sats · Messages: up to 6 sats each · For: 7 days · Requested by app abcdef…123456"
+    );
+    let s = view(true);
+    assert_eq!(
+        owner_approval::checked_approval(&s, "owner", s["approval_message"].as_str().unwrap()).unwrap_err().code,
+        "approval_changed"
+    );
+    let mut forged = v.clone();
+    forged["request"]["terms"]["weekly_msat"] = json!(99_000_000);
+    assert_eq!(owner_approval::checked_approval(&forged, "owner", shown).unwrap_err().code, "approval_changed");
+}
+
+// ---- self approval against a node on loopback -------------------------------
+
+type Replies = Arc<Mutex<Vec<(String, u16, Value)>>>;
+
+/// Answers each request with the next scripted reply, checking its line, and
+/// records every request body.
+async fn scripted(replies: Vec<(String, u16, Value)>) -> (NodeState, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    assert!(port != 3141 && port != 3242);
+    let state = NodeState::for_api(format!("http://127.0.0.1:{port}/api/v1"));
+    *state.token.lock().unwrap() = Some("test-pairing-token".into());
+    *state.auth.lock().unwrap() = AuthMode::Paired(pairing::PairedSession {
+        client_id: "requester".into(),
+        scopes: vec!["read".into(), "receive".into()],
+        token: "test-pairing-token".into(),
+        expires_at: now_unix() + 600,
+    });
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let replies: Replies = Arc::new(Mutex::new(replies));
+    let server = tokio::spawn(async move {
+        loop {
+            if replies.lock().unwrap().is_empty() {
+                return;
+            }
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            let mut chunk = [0u8; 8192];
+            let (line, body) = loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&chunk[..n]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = std::str::from_utf8(&bytes[..end]).unwrap().to_owned();
+                    let length: usize = head
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length: ").map(str::to_owned))
+                        .map(|n| n.parse().unwrap())
+                        .unwrap_or(0);
+                    if bytes.len() < end + 4 + length {
+                        continue;
+                    }
+                    break (head.lines().next().unwrap().to_owned(), String::from_utf8_lossy(&bytes[end + 4..end + 4 + length]).to_string());
+                }
+            };
+            let (want, status, reply) = replies.lock().unwrap().remove(0);
+            assert_eq!(line, want);
+            log.lock().unwrap().push((line, body));
+            let reply = reply.to_string();
+            socket
+                .write_all(format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+    (state, seen, server)
+}
+
+const KEY: &str = "abababababababababababababababab";
+
+fn keys(count: u64, ids: &[&str], cooldown: Option<i64>) -> Value {
+    json!({"device_approvals": "enabled", "owner_device_count": count, "owner_device_root": true,
+        "owner_key_cooldown_until": cooldown,
+        "device_keys": ids.iter().map(|k| json!({"key_id": k, "fingerprint": "AB", "name": null, "registered_at": 1})).collect::<Vec<_>>()})
+}
+
+fn line(method: &str, path: &str) -> String {
+    format!("{method} /api/v1{path} HTTP/1.1")
+}
+
+fn status_with(caps: &[&str]) -> (String, u16, Value) {
+    (line("GET", "/status"), 200, json!({"api_capabilities": caps}))
+}
+
+fn status_line() -> (String, u16, Value) {
+    status_with(&["owner_device_approval_v1", CAPABILITY, SELF_CAPABILITY])
+}
+
+#[tokio::test]
+async fn one_touch_id_signs_the_node_bytes_and_posts_them_for_this_device() {
+    let v = view(true);
+    let shown = v["approval_message"].as_str().unwrap().to_owned();
+    let mut consumed = v.clone();
+    consumed["status"] = json!("consumed");
+    let (state, seen, server) = scripted(vec![
+        status_line(),
+        (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)),
+        (line("GET", &format!("/pair/approval/{OP}")), 200, v.clone()),
+        (line("GET", &format!("/pair/approval/{OP}")), 200, v.clone()),
+        (line("POST", &format!("/pair/approval/{OP}/approve")), 200, consumed.clone()),
+    ])
+    .await;
+    let signed = Arc::new(Mutex::new(None));
+    let record = signed.clone();
+    let out = self_approve_with(&state, "requester", KEY, OP, &shown, |message, reason| {
+        *record.lock().unwrap() = Some((message, reason));
+        std::future::ready(Ok("3045".to_string()))
+    })
+    .await
+    .unwrap();
+    server.await.unwrap();
+    assert_eq!(out, consumed);
+    let (message, reason) = signed.lock().unwrap().clone().unwrap();
+    assert_eq!(message.as_bytes(), shown.as_bytes());
+    assert!(message.ends_with("\ndaily_msat:2500000\nself_approval:true"));
+    assert_eq!(reason, self_prompt(&checked_view(&v).unwrap()));
+    let posted: Value = serde_json::from_str(&seen.lock().unwrap()[4].1).unwrap();
+    assert_eq!(posted, json!({"approver_key_id": KEY, "signature": "3045"}));
+}
+
+async fn refused_before_prompt(replies: Vec<(String, u16, Value)>, shown: &str) -> ActionError {
+    let replies = std::iter::once(status_line()).chain(replies).collect();
+    let (state, _seen, server) = scripted(replies).await;
+    let err = self_approve_with(&state, "requester", KEY, OP, shown, |_, _| {
+        panic!("a refused self approval reached the biometric signer");
+        #[allow(unreachable_code)]
+        std::future::ready(Ok(String::new()))
+    })
+    .await
+    .unwrap_err();
+    server.await.unwrap();
+    err
+}
+
+#[tokio::test]
+async fn second_devices_pauses_and_changes_never_reach_the_prompt() {
+    let v = view(true);
+    let shown = v["approval_message"].as_str().unwrap().to_owned();
+    let read = line("GET", &format!("/pair/approval/{OP}"));
+    let keys_line = line("GET", "/pair/device-keys");
+    // Two owner devices: the other one approves.
+    let e = refused_before_prompt(vec![(keys_line.clone(), 200, keys(2, &[KEY, "cd"], None))], &shown).await;
+    assert_eq!(e.code, "approval_forbidden");
+    // Another device is the only one.
+    let e = refused_before_prompt(vec![(keys_line.clone(), 200, keys(1, &["cd"], None))], &shown).await;
+    assert_eq!(e.code, "approval_forbidden");
+    // A key-change pause is running.
+    let later = now_unix() as i64 + 3600;
+    let e = refused_before_prompt(vec![(keys_line.clone(), 200, keys(1, &[KEY], Some(later)))], &shown).await;
+    assert_eq!((e.code, e.reason.as_deref()), ("approval_key_cooldown", Some("approval_key_cooldown")));
+    // Device approvals are off.
+    let mut off = keys(1, &[KEY], None);
+    off["device_approvals"] = json!("seed_password_not_typed");
+    let e = refused_before_prompt(vec![(keys_line.clone(), 200, off)], &shown).await;
+    assert_ne!(e.code, "approval_changed");
+    // The request changed between the read and the re-read before the prompt.
+    let mut moved = v.clone();
+    moved["request"]["terms"]["weekly_msat"] = json!(17_500_000);
+    moved["approval_message"] = json!(expected(&moved));
+    let e = refused_before_prompt(
+        vec![(keys_line.clone(), 200, keys(1, &[KEY], None)), (read.clone(), 200, v.clone()), (read.clone(), 200, moved)],
+        &shown,
+    )
+    .await;
+    assert_eq!(e.code, "approval_changed");
+    // The node's request is not the one shown.
+    let e = refused_before_prompt(vec![(keys_line.clone(), 200, keys(1, &[KEY], None)), (read.clone(), 200, v.clone())], "other text").await;
+    assert_eq!(e.code, "approval_changed");
+    // The node says the pause began after the device list was read.
+    let e = refused_before_prompt(
+        vec![(keys_line, 200, keys(1, &[KEY], None)), (read, 409, json!({"error": "paused", "reason": "approval_key_cooldown"}))],
+        &shown,
+    )
+    .await;
+    assert_eq!(e.code, "approval_key_cooldown");
+}
+
+#[tokio::test]
+async fn a_node_that_does_not_offer_self_approval_is_never_asked() {
+    let v = view(true);
+    let (state, seen, server) = scripted(vec![status_with(&["owner_device_approval_v1", CAPABILITY])]).await;
+    let err = self_approve_with(&state, "requester", KEY, OP, v["approval_message"].as_str().unwrap(), |_, _| {
+        panic!("signed without the node's self-approval capability");
+        #[allow(unreachable_code)]
+        std::future::ready(Ok(String::new()))
+    })
+    .await
+    .unwrap_err();
+    server.await.unwrap();
+    assert_eq!(err.code, "approval_forbidden");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_pairing_change_during_the_prompt_posts_nothing() {
+    let v = view(true);
+    let shown = v["approval_message"].as_str().unwrap().to_owned();
+    let read = line("GET", &format!("/pair/approval/{OP}"));
+    let (state, seen, server) = scripted(vec![
+        status_line(),
+        (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)),
+        (read.clone(), 200, v.clone()),
+        (read, 200, v.clone()),
+    ])
+    .await;
+    let auth = Arc::new(state);
+    let during = auth.clone();
+    let err = self_approve_with(&auth, "requester", KEY, OP, &shown, move |_, _| {
+        *during.auth.lock().unwrap() = AuthMode::Unauthenticated;
+        std::future::ready(Ok("3045".to_string()))
+    })
+    .await
+    .unwrap_err();
+    server.await.unwrap();
+    assert_eq!(err.code, "approval_changed");
+    assert!(seen.lock().unwrap().iter().all(|(l, _)| !l.starts_with("POST")));
+}
+
+#[tokio::test]
+async fn self_approval_needs_this_devices_noise_session() {
+    let state = NodeState::for_api("http://127.0.0.1:1/api/v1");
+    assert_eq!(self_approve(&state, OP, "m").await.unwrap_err().code, "approval_forbidden");
+    let (state, _seen, server) = scripted(vec![]).await;
+    assert_eq!(
+        self_approve_with(&state, "requester", KEY, "../device-keys", "m", |_, _| std::future::ready(Ok(String::new())))
+            .await
+            .unwrap_err()
+            .code,
+        "approval_invalid"
+    );
+    server.await.unwrap();
+}
+
+#[test]
+fn the_cooldown_refusal_is_its_own_code() {
+    let err = owner_approval::refusal(409, r#"{"error":"paused until 5","reason":"approval_key_cooldown"}"#);
+    assert_eq!((err.code, err.reason.as_deref()), ("approval_key_cooldown", Some("approval_key_cooldown")));
+    assert_eq!(owner_approval::refusal(409, r#"{"error":"gone"}"#).code, "approval_expired");
+}
+
+#[test]
+fn no_refusal_text_names_a_command_a_terminal_or_the_seed() {
+    for e in [cooldown(), not_single(), changed()] {
+        let m = e.message.to_lowercase();
+        for word in ["konsensus", "terminal", "command", "seed", "token", "ssh"] {
+            assert!(!m.contains(word), "{m}");
+        }
+    }
+}
+
+// ---- proposals inside a weekly budget ----------------------------------------
+
+fn allowance(remaining: u64, weekly_remaining: Option<u64>, until_in: i64) -> grant::Allowance {
+    grant::Allowance {
+        daily_msat: 2_500_000,
+        per_call_max_msat: 700_000,
+        until: 1_000_000 + until_in,
+        set_by: "device:k".into(),
+        set_at: 1_000_000 - 60,
+        remaining_msat: remaining,
+        weekly_msat: weekly_remaining.map(|_| 10_000_000),
+        weekly_remaining_msat: weekly_remaining,
+    }
+}
+
+#[test]
+fn a_proposal_fits_the_weekly_budget_or_takes_the_owner_path() {
+    let now = 1_000_000;
+    let p = |amount, minimum, a: &grant::Allowance| grant::proposal_within(amount, minimum, a, now);
+    // Within today's room and the per-payment limit, for a day.
+    assert_eq!(
+        p(400_000, None, &allowance(2_500_000, Some(10_000_000), 7 * 86_400)),
+        Some(json!({"budget_msat": 400_000, "ttl_secs": 86_400, "per_call_max_msat": 400_000}))
+    );
+    assert_eq!(
+        p(9_000_000, None, &allowance(2_500_000, Some(10_000_000), 7 * 86_400)),
+        Some(json!({"budget_msat": 2_500_000, "ttl_secs": 86_400, "per_call_max_msat": 700_000}))
+    );
+    // The week's room binds while the day has room; the end binds the length.
+    assert_eq!(
+        p(2_000_000, None, &allowance(2_500_000, Some(300_000), 3_600)),
+        Some(json!({"budget_msat": 300_000, "ttl_secs": 3_600, "per_call_max_msat": 300_000}))
+    );
+    // Nothing left, ended, too short, a console allowance, or a call hold that no longer fits.
+    assert_eq!(p(400_000, None, &allowance(0, Some(10_000_000), 86_400)), None);
+    assert_eq!(p(400_000, None, &allowance(2_500_000, Some(0), 86_400)), None);
+    assert_eq!(p(400_000, None, &allowance(2_500_000, Some(10_000_000), 0)), None);
+    assert_eq!(p(400_000, None, &allowance(2_500_000, Some(10_000_000), 30)), None);
+    assert_eq!(p(400_000, None, &allowance(2_500_000, None, 86_400)), None);
+    assert_eq!(p(100_000, Some(600_000), &allowance(500_000, Some(10_000_000), 86_400)), None);
+    assert_eq!(
+        p(100_000, Some(400_000), &allowance(500_000, Some(10_000_000), 86_400)),
+        Some(json!({"budget_msat": 400_000, "ttl_secs": 86_400, "per_call_max_msat": 400_000}))
+    );
+}
+
+#[test]
+fn the_allowance_is_read_strictly_and_its_absence_is_none() {
+    assert_eq!(grant::parse_allowance(r#"{"grant":null}"#).unwrap(), None);
+    assert_eq!(grant::parse_allowance(r#"{"grant":null,"allowance":null}"#).unwrap(), None);
+    let body = json!({"grant": null, "allowance": {"daily_msat": 2_500_000, "per_call_max_msat": 700_000, "until": 5, "set_by": "device:k",
+        "set_at": 1, "remaining_msat": 2_500_000, "weekly_msat": 10_000_000, "weekly_remaining_msat": 9_000_000}});
+    let a = grant::parse_allowance(&body.to_string()).unwrap().unwrap();
+    assert_eq!((a.weekly_msat, a.weekly_remaining_msat, a.until), (Some(10_000_000), Some(9_000_000), 5));
+    assert_eq!(grant::parse_allowance(r#"{"allowance":{"daily_msat":"x"}}"#).unwrap_err().code, "grant_unknown");
+    assert_eq!(grant::parse_allowance("[]").unwrap_err().code, "grant_unknown");
+}

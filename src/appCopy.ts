@@ -953,7 +953,20 @@ export const appEn = {
   "railPublicPages": "Public pages",
   "railMayCost": "may cost a little",
   "fileImage": "Image",
-  "chainSettingsTitle": "Bitcoin network"
+  "chainSettingsTitle": "Bitcoin network",
+  "approvalRefusalKeyCooldown": "Approvals from your devices are paused for a while after a device was added or removed. Nothing was approved.",
+  "weeklyAskTitle": "Ask for a weekly budget",
+  "weeklyAskTerms": "Up to {0} a day, at most {1} per payment, for {2} days. Your box stops at these limits.",
+  "weeklyAskSelfHint": "This {0} is your box’s only device, so you approve it here. Then messages pay by themselves for the week.",
+  "weeklyAskOtherHint": "Your other device approves it once. Then messages pay by themselves for the week.",
+  "weeklyAskSelfButton": "Approve with {0}",
+  "weeklyAskOtherButton": "Ask my other device",
+  "weeklyAskBusy": "Confirm with {0}…",
+  "weeklyAskWaiting": "Open BitSov on your other device and approve it there. It waits {0}.",
+  "weeklyAskOpening": "Approved. Opening payments…",
+  "weeklyAskExpired": "The request ran out before it was approved. Ask again.",
+  "weeklyAskExactTerms": "Exactly what is approved",
+  "weeklyPaused": "Approvals from your devices are paused until {0}, because a device was added or removed.",
 };
 
 export const appDa: Record<keyof typeof appEn, string> = {
@@ -1907,5 +1920,18 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "railPublicPages": "Offentlige sider",
   "railMayCost": "kan koste lidt",
   "fileImage": "Billede",
-  "chainSettingsTitle": "Bitcoin-netværket"
+  "chainSettingsTitle": "Bitcoin-netværket",
+  "approvalRefusalKeyCooldown": "Godkendelser fra dine enheder er sat på pause et stykke tid, efter en enhed blev tilføjet eller fjernet. Intet blev godkendt.",
+  "weeklyAskTitle": "Bed om et ugebudget",
+  "weeklyAskTerms": "Op til {0} om dagen, højst {1} pr. betaling, i {2} dage. Din boks stopper ved grænserne.",
+  "weeklyAskSelfHint": "Denne {0} er din boks’ eneste enhed, så du godkender her. Derefter betaler beskeder selv i ugen.",
+  "weeklyAskOtherHint": "Din anden enhed godkender det én gang. Derefter betaler beskeder selv i ugen.",
+  "weeklyAskSelfButton": "Godkend med {0}",
+  "weeklyAskOtherButton": "Spørg min anden enhed",
+  "weeklyAskBusy": "Bekræft med {0}…",
+  "weeklyAskWaiting": "Åbn BitSov på din anden enhed og godkend der. Den venter {0}.",
+  "weeklyAskOpening": "Godkendt. Åbner for betalinger…",
+  "weeklyAskExpired": "Anmodningen udløb, før den blev godkendt. Spørg igen.",
+  "weeklyAskExactTerms": "Præcis hvad der godkendes",
+  "weeklyPaused": "Godkendelser fra dine enheder er sat på pause til {0}, fordi en enhed blev tilføjet eller fjernet.",
 };

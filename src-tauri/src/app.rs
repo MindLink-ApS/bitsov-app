@@ -115,6 +115,8 @@ mod device;
 mod add_device;
 #[path = "owner_approval.rs"]
 mod owner_approval;
+#[path = "weekly_budget.rs"]
+mod weekly_budget;
 #[path = "owner_contact.rs"]
 mod owner_contact;
 
@@ -7615,7 +7617,9 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
         ask["budget"] = grant::proposal(amount, grant::MAX_TTL_SECS, &Default::default());
     } else if node_has_g1(state).await.unwrap_or(false) {
         if let Some(budget) = budget_proposal(state, want, minimum) {
-            ask["budget"] = budget;
+            // Inside a live weekly budget the node opens it by itself.
+            let amount = budget["budget_msat"].as_u64().unwrap_or(0);
+            ask["budget"] = weekly_budget::proposal(state, amount, minimum).await.unwrap_or(budget);
         }
     }
     dispatch_elevation_request(state, ask, budget_msat, generation).await
@@ -10645,6 +10649,32 @@ async fn owner_approval_approve(
     owner_approval::approve(state.inner(), &op_id, &approval_message).await
 }
 
+/// Approve this Mac's own weekly budget request with Touch ID, on a box with
+/// one owner device. The renderer passes the exact text it showed.
+#[tauri::command]
+async fn weekly_budget_self_approve(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    op_id: String,
+    approval_message: String,
+) -> Result<serde_json::Value, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    weekly_budget::self_approve(state.inner(), &op_id, &approval_message).await
+}
+
+/// After a weekly budget was approved: ask again inside it, so the node opens
+/// spending by itself.
+#[tauri::command(rename_all = "snake_case")]
+async fn weekly_budget_open(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+) -> Result<act::SpendView, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    weekly_budget::open(state.inner()).await
+}
+
 #[tauri::command]
 async fn owner_device_keys(
     window: WebviewWindow<impl tauri::Runtime>,
@@ -12717,6 +12747,8 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             owner_approval_status,
             owner_approvals_pending,
             owner_approval_approve,
+            weekly_budget_self_approve,
+            weekly_budget_open,
             owner_device_keys,
             add_device,
             join_device,
@@ -27798,6 +27830,94 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         (node, dir, g1)
     }
 
+    /// A G1 node with a weekly budget for this pairing once `approved` is set
+    /// (node #696): its elevation request opens inside it by itself.
+    fn weekly_node(approved: Arc<AtomicBool>, offered: bool) -> (Fake, tempfile::TempDir, G1) {
+        let opened = Arc::new(AtomicBool::new(false));
+        let routes: Routes = Arc::new(move |m: &str, p: &str, b: &str| {
+            let far = now_unix() + 900;
+            let now = now_unix() as i64;
+            let weekly = approved.load(Ordering::SeqCst);
+            let v = match (m, p) {
+                ("GET", "/status") => {
+                    let mut caps = vec!["paid_send_caps_v1", "room_terminal_outcomes_v1", "spend_budget_grant_v1", "owner_device_approval_v1"];
+                    if offered { caps.push(weekly_budget::CAPABILITY); }
+                    serde_json::json!({"lightning_backend": "mock", "api_capabilities": caps})
+                }
+                ("GET", "/pair/grant") => {
+                    let mut body = serde_json::json!({"grant": null});
+                    if opened.load(Ordering::SeqCst) {
+                        body["grant"] = serde_json::json!({"op_id": "e701", "client_id": "c1", "granted_at": now, "expires_at": now + 86_400,
+                            "budget_msat": 400_000, "used_msat": 0, "remaining_msat": 400_000, "per_call_max_msat": 400_000,
+                            "message_per_payment_max_msat": 6_000, "per_recipient_msat": {}, "used_by_recipient": {}});
+                    }
+                    if weekly {
+                        body["allowance"] = serde_json::json!({"daily_msat": 2_500_000, "per_call_max_msat": 700_000, "until": now + 7 * 86_400,
+                            "set_by": "device:k1", "set_at": now - 60, "remaining_msat": 2_500_000,
+                            "weekly_msat": 17_500_000, "weekly_remaining_msat": 17_500_000});
+                    }
+                    body
+                }
+                ("POST", "/pair/elevation-request") => {
+                    let ask: serde_json::Value = serde_json::from_str(b).unwrap();
+                    // The node opens it by itself only inside the budget.
+                    let fits = weekly && ask["budget"]["per_call_max_msat"].as_u64().is_some_and(|c| c <= 700_000)
+                        && ask["budget"]["budget_msat"].as_u64().is_some_and(|n| n <= 2_500_000);
+                    if fits {
+                        opened.store(true, Ordering::SeqCst);
+                        serde_json::json!({"op_id": "e701", "expires_at": far, "owner_action": "none: opened within the owner's standing allowance"})
+                    } else {
+                        serde_json::json!({"op_id": "c501", "expires_at": far, "owner_action": "konsensus grant --op c501"})
+                    }
+                }
+                ("GET", "/pair/elevation/c501") => serde_json::json!({"op_id": "c501", "status": "pending"}),
+                ("DELETE", "/pair/elevation/c501") => serde_json::json!({"status": "cancelled"}),
+                ("GET", "/pair/elevation/e701") => serde_json::json!({"op_id": "e701", "status": "granted"}),
+                _ => return (0, String::new()),
+            };
+            (200, v.to_string())
+        });
+        g1_node_with(&["read", "receive"], Some(routes))
+    }
+
+    #[tokio::test]
+    async fn weekly_budget_open_withdraws_the_console_request_and_the_node_opens_inside_the_budget() {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node(approved.clone(), true);
+        // Spending is locked: the first ask waits on the box's console.
+        let waiting = spend_advance(&node.state, true).await.unwrap();
+        assert_eq!(waiting.state, act::SpendState::Pending);
+        assert_eq!(waiting.pending.as_ref().unwrap().op_id, "c501");
+        // Before a weekly budget exists, nothing is withdrawn or opened.
+        assert_eq!(weekly_budget::open(&node.state).await.unwrap_err().code, "weekly_budget_unknown");
+        assert!(!node.targets().iter().any(|t| t.starts_with("DELETE")));
+        // An owner device approved the weekly budget.
+        approved.store(true, Ordering::SeqCst);
+        node.seen.lock().unwrap().clear();
+        let view = weekly_budget::open(&node.state).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Open, "{:?}", node.targets());
+        assert_eq!(view.granted_op.as_deref(), Some("e701"));
+        assert_eq!((view.request_id.as_deref(), view.armed_by_request.as_deref()), (Some("e701"), Some("e701")), "the replacement request is named");
+        let t = node.targets();
+        let withdrawn = t.iter().position(|x| x == "DELETE /pair/elevation/c501").expect("the console request is withdrawn");
+        let asked = t.iter().position(|x| x == "POST /pair/elevation-request").unwrap();
+        assert!(withdrawn < asked);
+        let ask = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request").unwrap().1;
+        // The app's daily amount, inside today's room, at most the budget's per-payment limit, for at most a day.
+        assert_eq!(ask["budget"], serde_json::json!({"budget_msat": 500_000, "per_call_max_msat": 500_000, "ttl_secs": 86_400}), "{ask}");
+    }
+
+    #[tokio::test]
+    async fn without_the_weekly_capability_the_ask_is_unchanged() {
+        let approved = Arc::new(AtomicBool::new(true));
+        let (node, _dir, _g1) = weekly_node(approved, false);
+        let waiting = spend_advance(&node.state, true).await.unwrap();
+        assert_eq!(waiting.pending.as_ref().unwrap().op_id, "c501");
+        let ask = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request").unwrap().1;
+        assert!(ask["budget"].get("per_call_max_msat").is_none(), "{ask}");
+        assert!(!node.targets().iter().any(|t| t == "GET /pair/grant" ), "no budget read for an older node: {:?}", node.targets());
+    }
+
     #[tokio::test]
     async fn approval_ids_commands_return_the_node_request_they_act_on() {
         for command in ["spend_request", "budget_approve", "budget_resume"] {
@@ -31801,6 +31921,8 @@ mod assistant_acl_tests {
                 "owner_approval_status",
                 "owner_approvals_pending",
                 "owner_approval_approve",
+                "weekly_budget_self_approve",
+                "weekly_budget_open",
                 "owner_device_keys",
                 "add_device",
                 "join_device",
