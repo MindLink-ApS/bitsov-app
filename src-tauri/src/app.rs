@@ -510,10 +510,14 @@ struct CallConsent {
     consent: control::MinutesConsent,
     confirmed_msat: Option<u64>,
     /// `call_hold_renew_v1`: how far the host has grown the hold the owner
-    /// agreed to, msat, by renewals it asked the node for under
-    /// `consent.renew_minutes` (each at the agreed per-minute price and
-    /// routing allowance). Zero until the first renewal.
+    /// agreed to, msat: each renewal it asked the node for under
+    /// `consent.renew_minutes`, once, at the agreed per-minute price and
+    /// routing allowance. Zero until the first renewal.
     renewed_msat: u64,
+    /// The last renewal the host asked for: the hold's minutes and total it
+    /// saw, and the minutes it asked to add. Only a hold grown by exactly that
+    /// is confirmed without the owner.
+    renewal: Option<AskedRenewal>,
     phase: ConsentPhase,
     /// The offer for this call is with the node right now.
     offering: bool,
@@ -527,6 +531,10 @@ struct CallConsent {
     /// `NodeState::spend_stops` when this call was offered.
     stops: u64,
 }
+
+/// See `CallConsent::renewal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AskedRenewal { from_minutes: u16, from_msat: u64, add_minutes: u16 }
 
 impl CallConsent {
     /// Pinned: never evicted, and counted against the open-call limit. Every
@@ -615,7 +623,7 @@ impl CallConsents {
         }
         self.entries.push(CallConsent {
             node_id, peer: peer.into(), call_id: call_id.into(), consent,
-            confirmed_msat: None, renewed_msat: 0, phase: ConsentPhase::Offering, offering: false, dispatched: false, node_closed: false, stops,
+            confirmed_msat: None, renewed_msat: 0, renewal: None, phase: ConsentPhase::Offering, offering: false, dispatched: false, node_closed: false, stops,
         });
         Ok(())
     }
@@ -3018,6 +3026,21 @@ async fn call_api_on(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<(reqwest::StatusCode, String), String> {
+    call_api_gated(state, bound, method, path, body, None).await
+}
+
+/// A request that may go out only while `allowed` holds: `call_api_on`, with
+/// `allowed` asked again right before every send (a retry after a refreshed
+/// token included), with nothing awaited between that check and the send.
+async fn call_api_gated(
+    state: &NodeState,
+    bound: Option<&NodeBound>,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+    allowed: Option<&(dyn Fn() -> bool + Send + Sync)>,
+) -> Result<(reqwest::StatusCode, String), String> {
+    let refused = || format!("{path}: not sent, its authority ended");
     // This channel holds the app's delegated (or legacy loopback) credential,
     // never independent owner authority. Do not send it to an owner-only route,
     // including after a refresh or an elevation to budget-scoped spend.
@@ -3029,6 +3052,7 @@ async fn call_api_on(
     let still = || bound.is_none_or(|bound| bound.holds(state));
     let changed = || bound.map(|bound| bound.refusal(route)).unwrap_or_default();
     if !still() { return Err(changed()); }
+    if allowed.is_some_and(|ok| !ok()) { return Err(refused()); }
     ensure_fresh_token(state).await;
     let mut refreshed = false;
     loop {
@@ -3037,6 +3061,7 @@ async fn call_api_on(
             .checked_token(&method, path)?
             .ok_or_else(|| "the node is not authenticated yet".to_string())?;
         if cfg!(test) { pause_points::at(&state.api_base, "after_network_check").await; }
+        if cfg!(test) && allowed.is_some() { pause_points::at(&state.api_base, "gated_before_send").await; }
         let mut request = state
             .http
             .request(method.clone(), format!("{}{path}", state.api_base))
@@ -3048,6 +3073,7 @@ async fn call_api_on(
         // after that, with nothing awaited between this check and the send, so a read
         // that waited never reaches a node it no longer belongs to, or arrives late.
         if !still() { return Err(changed()); }
+        if allowed.is_some_and(|ok| !ok()) { return Err(refused()); }
         let response = request
             .send()
             .await
@@ -8973,10 +8999,18 @@ const CALL_RENEW_WITHIN_MINUTES: u32 = 2;
 fn confirm_renewed_hold(state: &NodeState, consent: CallConsent, hold: &control::CallReservation) -> CallConsent {
     let mut kept = state.call_consents.lock().unwrap();
     let Some(entry) = kept.find_mut(&consent.node_id, &consent.peer, &consent.call_id) else { return consent };
-    if entry.phase == ConsentPhase::Admitted && entry.renewed_msat > 0 && entry.consent == consent.consent
-        && entry.confirmed_msat.is_some_and(|confirmed| confirmed < hold.reserved_msat) && entry.covers(hold)
-    {
-        entry.confirmed_msat = Some(hold.reserved_msat);
+    // Exactly the renewal asked: its minutes added at the hold's own pinned price.
+    let grown = |r: AskedRenewal| hold.per_block_msat.checked_add(hold.per_block_fee_msat)
+        .and_then(|minute| minute.checked_mul(u64::from(r.add_minutes)))
+        .and_then(|added| added.checked_add(r.from_msat));
+    if let Some(r) = entry.renewal {
+        if entry.phase == ConsentPhase::Admitted && entry.consent == consent.consent
+            && entry.confirmed_msat == Some(r.from_msat)
+            && r.from_minutes.checked_add(r.add_minutes) == Some(hold.max_call_minutes)
+            && grown(r) == Some(hold.reserved_msat) && entry.covers(hold)
+        {
+            entry.confirmed_msat = Some(hold.reserved_msat);
+        }
     }
     entry.clone()
 }
@@ -8999,24 +9033,33 @@ async fn renew_call_hold_if_due(state: &NodeState, status: &serde_json::Value, t
         return None;
     }
     let add = minutes.min((control::CALL_MAX_BLOCKS as u16).saturating_sub(hold.max_call_minutes));
-    if add == 0 || !spending_open(state) || spend_stops(state) != consent.stops { return None; }
-    let limit = hold.reserved_msat.checked_add(consent.consent.renewal_msat(add)?)?;
+    let stops = consent.stops;
+    let allowed = move || spending_open(state) && spend_stops(state) == stops;
+    if add == 0 || !allowed() { return None; }
+    let added = consent.consent.renewal_msat(add)?;
+    let limit = hold.reserved_msat.checked_add(added)?;
     {
-        // The consent grows before the node is asked, so the renewed hold is
-        // within it; asking twice for the same renewal grows it once.
+        // The consent grows by this renewal before the node is asked, so the
+        // renewed hold is within it; asking again for the same renewal (the
+        // same hold seen) grows it once.
         let mut kept = state.call_consents.lock().unwrap();
         let entry = kept.find_mut(&consent.node_id, &consent.peer, &consent.call_id)?;
         if entry.phase != ConsentPhase::Admitted || entry.consent != consent.consent || entry.confirmed_msat != Some(hold.reserved_msat) {
             return None;
         }
-        entry.renewed_msat = entry.renewed_msat.max(limit.saturating_sub(entry.consent.max_hold_msat));
+        let asked = AskedRenewal { from_minutes: hold.max_call_minutes, from_msat: hold.reserved_msat, add_minutes: add };
+        if entry.renewal != Some(asked) {
+            entry.renewed_msat = entry.renewed_msat.checked_add(added)?;
+            entry.renewal = Some(asked);
+        }
     }
     let body = serde_json::json!({
         "peer": target, "call_id": call_id, "from_minutes": hold.max_call_minutes, "add_minutes": add, "max_hold_msat": limit,
     });
     let bound = NodeBound::now(state, &consent.node_id, None)?;
-    // Refused or unanswered: the hold read below is the answer either way.
-    let _ = call_api_on(state, Some(&bound), reqwest::Method::POST, "/calls/renew", Some(body)).await;
+    // Spending open and not stopped since the call began, asked again right
+    // before every send. Refused or unanswered: the hold read below is the answer.
+    let _ = call_api_gated(state, Some(&bound), reqwest::Method::POST, "/calls/renew", Some(body), Some(&allowed)).await;
     let (_, renewed, again) = checked_call_hold(state, target, call_id).await.ok()?;
     let again = confirm_renewed_hold(state, again, &renewed);
     (renewed.reserved_msat != hold.reserved_msat && again.confirmed_msat == Some(renewed.reserved_msat)).then_some((renewed, again))
@@ -19264,13 +19307,57 @@ mod control_act_tests {
     };
 
     async fn renewing_call(routes: Routes, consent: control::MinutesConsent) -> Fake {
+        renewing_call_of(routes, consent, 2).await
+    }
+
+    /// A confirmed call whose first hold covers `minutes` (see `RenewingHold`).
+    async fn renewing_call_of(routes: Routes, consent: control::MinutesConsent, minutes: u64) -> Fake {
         let node = fake(AuthMode::Local, routes);
         approve_calls(&node).await;
         with_book(&node.state, true, |b| b.set_limit(A, false, 400_000)).unwrap();
         do_call_signal(&node.state, A, 400, OFFER, 15000).await.unwrap();
         remember_call_consent(&node.state, A, CALL_ID, consent).unwrap();
-        do_call_hold(&node.state, A, CALL_ID, Some(21_000)).await.unwrap();
+        do_call_hold(&node.state, A, CALL_ID, Some(minutes * 10_000 + 1_000)).await.unwrap();
         node
+    }
+
+    /// As the app agrees in production: the 240-minute ceiling the quote shows, a
+    /// ten-minute node limit. Renewals far below that ceiling are confirmed too,
+    /// so an unattended call goes on past each hold.
+    #[tokio::test]
+    async fn renew_under_the_production_240_minute_ceiling_confirms_each_renewed_hold() {
+        let production = control::MinutesConsent { renew_minutes: Some(10), ..MINUTES };
+        let (routes, asked) = RenewingHold { minutes: 10, grant: 2, extra: 0, capability: true }.routes();
+        let node = renewing_call_of(routes, production, 10).await;
+        for seq in 0..30 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {} {}", e.code, e.message));
+        }
+        assert_eq!(minutes_sent(&node), 30, "thirty minutes from a ten-minute hold renewed twice");
+        let shape: Vec<_> = asked.lock().unwrap().iter().map(|b| (b["from_minutes"].as_u64().unwrap(), b["add_minutes"].as_u64().unwrap())).collect();
+        assert_eq!(&shape[..2], [(10, 10), (20, 10)]);
+        assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().confirmed_msat, Some(301_000));
+        assert_eq!(do_call_block(&node.state, A, CALL_ID, 30).await.unwrap_err().code, "call_minutes_above_hold");
+    }
+
+    /// Spending paused while the renewal waits for its credential: the renewal
+    /// is not sent, so nothing more is reserved.
+    #[tokio::test]
+    async fn renew_is_not_sent_when_spending_is_paused_during_authentication() {
+        let (routes, asked) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true }.routes();
+        let node = renewing_call(routes, RENEWING).await;
+        let (arrived, release) = pause_points::arm(&node.state.api_base, "gated_before_send");
+        let reached = Arc::new(AtomicBool::new(false));
+        let flag = reached.clone();
+        let (_, ()) = tokio::join!(do_call_block(&node.state, A, CALL_ID, 0), async {
+            if tokio::time::timeout(Duration::from_secs(5), arrived.notified()).await.is_ok() {
+                flag.store(true, Ordering::SeqCst);
+                do_budget_pause(&node.state).unwrap();
+                release.notify_one();
+            }
+        });
+        pause_points::disarm(&node.state.api_base, "gated_before_send", &release);
+        assert!(asked.lock().unwrap().is_empty(), "the renewal was sent after spending was paused");
+        assert!(reached.load(Ordering::SeqCst), "the renewal never waited for its credential");
     }
 
     /// The call goes on past its first hold: with at most two minutes unpaid the
@@ -19293,7 +19380,7 @@ mod control_act_tests {
         assert!(asked.iter().all(|b| b["peer"] == A && b["call_id"] == CALL_ID));
         let kept = call_consent(&node.state, A, CALL_ID).unwrap();
         assert_eq!(kept.confirmed_msat, Some(61_000), "the host confirmed each renewed hold");
-        assert_eq!(kept.renewed_msat, 91_000 - 30_000);
+        assert_eq!(kept.renewed_msat, 3 * 30_000, "three distinct renewals asked, the refused one twice");
         let error = do_call_block(&node.state, A, CALL_ID, 6).await.unwrap_err();
         assert_eq!(error.code, "call_minutes_above_hold");
         assert_eq!(minutes_sent(&node), 6, "nothing paid past the renewed hold");
