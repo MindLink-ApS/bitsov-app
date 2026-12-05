@@ -10,13 +10,17 @@ fn clean(text: &str) -> String {
         .collect()
 }
 
-fn refusal(status: u16, body: &str) -> ActionError {
+/// The node's refusal while approvals pause after an owner device change.
+pub(crate) const KEY_COOLDOWN: &str = "approval_key_cooldown";
+
+pub(crate) fn refusal(status: u16, body: &str) -> ActionError {
     let value: Value = serde_json::from_str(body).unwrap_or_default();
     let reason = value["reason"].as_str();
     let code = match status {
         403 if reason.is_some_and(|r| device::NODE_OFF_REASONS.contains(&r)) => "approval_off",
         403 => "approval_forbidden",
         409 if value["code"] == "budget_exceeded" => "approval_budget_exceeded",
+        409 if reason == Some(KEY_COOLDOWN) => KEY_COOLDOWN,
         409 => "approval_expired",
         404 => "approval_unknown",
         429 => "approval_rate_limited",
@@ -31,7 +35,7 @@ fn refusal(status: u16, body: &str) -> ActionError {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("Your node refused the approval request ({status})."));
     let mut error = ActionError::new(code, message);
-    if matches!(code, "approval_off" | "approval_budget_exceeded") {
+    if matches!(code, "approval_off" | "approval_budget_exceeded" | KEY_COOLDOWN) {
         error.reason = reason.map(clean);
     }
     if code == "approval_budget_exceeded" {
@@ -60,7 +64,7 @@ async fn request(
     })
 }
 
-fn operation_path(op_id: &str) -> Result<String, ActionError> {
+pub(crate) fn operation_path(op_id: &str) -> Result<String, ActionError> {
     // UUIDs are path segments, never renderer-controlled routes or queries.
     if op_id.len() != 36
         || !op_id.bytes().enumerate().all(|(i, b)| {
@@ -119,7 +123,7 @@ pub async fn device_keys(state: &NodeState) -> Result<Value, ActionError> {
     request(state, reqwest::Method::GET, "/pair/device-keys", None).await
 }
 
-fn remote_client(state: &NodeState) -> Result<String, ActionError> {
+pub(crate) fn remote_client(state: &NodeState) -> Result<String, ActionError> {
     if !state.remote_mode.load(Ordering::SeqCst) {
         return Err(refusal(
             403,
@@ -144,7 +148,7 @@ fn remote_client(state: &NodeState) -> Result<String, ActionError> {
     Ok(client)
 }
 
-fn registered_key(state: &NodeState) -> Result<(DeviceSigningKey, String), ActionError> {
+pub(crate) fn registered_key(state: &NodeState) -> Result<(DeviceSigningKey, String), ActionError> {
     let (blob, record) = local_key(state, &device_store(state)?)?
         .ok_or_else(|| device_error(device_key::DeviceKeyError::Invalid))?;
     Ok((blob, registered_key_id(&record)?))
@@ -233,6 +237,16 @@ pub async fn approve(
             r#"{"error":"The device pairing changed during approval."}"#,
         ));
     }
+    post_approve(state, &path, &key_id, &signature).await
+}
+
+/// POST the signature for the operation at `path` (from `operation_path`).
+pub(crate) async fn post_approve(
+    state: &NodeState,
+    path: &str,
+    key_id: &str,
+    signature: &str,
+) -> Result<Value, ActionError> {
     request(
         state,
         reqwest::Method::POST,
@@ -276,9 +290,19 @@ enum ApprovalRequest {
         max_total_msat: u64,
         budget_msat: Option<u64>,
     },
+    /// Node #696. The node writes every default before it is shown. Its
+    /// fields are only validated here; `weekly_budget::checked_view` reads a
+    /// node view strictly and checks its bytes.
+    #[allow(dead_code)]
+    WeeklyBudget {
+        weekly_msat: u64,
+        daily_msat: Option<u64>,
+        per_call_max_msat: Option<u64>,
+        days: Option<u32>,
+    },
 }
 
-fn checked_approval(view: &Value, client: &str, displayed: &str) -> Result<String, ActionError> {
+pub(crate) fn checked_approval(view: &Value, client: &str, displayed: &str) -> Result<String, ActionError> {
     if view["approval_message"].as_str().map(str::as_bytes) != Some(displayed.as_bytes()) {
         return Err(ActionError::new(
             "approval_changed",
@@ -314,6 +338,19 @@ fn checked_approval(view: &Value, client: &str, displayed: &str) -> Result<Strin
     // expiry so locale and timezone differences cannot change the prompt.
     let lines = match terms.request {
         ApprovalRequest::BreakerReset {} => breaker_lines(view, Some(available))?,
+        ApprovalRequest::WeeklyBudget { .. } => {
+            // Every field read strictly, and the message exactly the node's
+            // bytes for them. A request marked for self approval is signed
+            // only by its own device (`weekly_budget::self_approve`).
+            let weekly = weekly_budget::checked_view(view)?;
+            if weekly.self_approval {
+                return Err(ActionError::new(
+                    "approval_changed",
+                    "This request is for the requesting device itself. Nothing was signed.",
+                ));
+            }
+            weekly_budget::lines(weekly.terms())
+        }
         ApprovalRequest::SpendGrant {
             budget_msat,
             per_call_max_msat,
