@@ -9101,9 +9101,18 @@ async fn renew_call_hold_if_due(state: &NodeState, status: &serde_json::Value, t
         "peer": target, "call_id": call_id, "from_minutes": hold.max_call_minutes, "add_minutes": add, "max_hold_msat": limit,
     });
     let bound = NodeBound::now(state, &consent.node_id, None)?;
-    // Spending open and not stopped since the call began, asked again right
-    // before every send. Refused or unanswered: the hold read below is the answer.
-    let _ = call_api_gated(state, Some(&bound), reqwest::Method::POST, "/calls/renew", Some(body), Some(&allowed)).await;
+    // End does not stop spending: it ends this call's consent. So the call
+    // itself is asked too: still admitted on the same terms, its confirmed
+    // hold the one this renewal grows, and this very renewal still asked.
+    let reserved = hold.reserved_msat;
+    let live = move || state.call_consents.lock().unwrap().find(&consent.node_id, &consent.peer, &consent.call_id)
+        .is_some_and(|e| e.phase == ConsentPhase::Admitted && e.consent == consent.consent
+            && e.confirmed_msat == Some(reserved) && e.renewal == Some(asked));
+    let sendable = move || allowed() && live();
+    // Spending open and not stopped since the call began, and the call still
+    // live, asked again right before every send. Refused or unanswered: the
+    // hold read below is the answer.
+    let _ = call_api_gated(state, Some(&bound), reqwest::Method::POST, "/calls/renew", Some(body), Some(&sendable)).await;
     let (_, renewed, again) = checked_call_hold(state, target, call_id).await.ok()?;
     let again = confirm_renewed_hold(state, again, &renewed);
     (renewed.reserved_msat != hold.reserved_msat && again.confirmed_msat == Some(renewed.reserved_msat)).then_some((renewed, again))
@@ -19419,6 +19428,27 @@ mod control_act_tests {
         });
         pause_points::disarm(&node.state.api_base, "gated_before_send", &release);
         assert!(asked.lock().unwrap().is_empty(), "the renewal was sent after spending was paused");
+        assert!(reached.load(Ordering::SeqCst), "the renewal never waited for its credential");
+    }
+
+    /// The call ended while the renewal waits for its credential: End does not
+    /// stop spending, so the renewal checks the call itself and is not sent.
+    #[tokio::test]
+    async fn renew_is_not_sent_when_the_call_ends_during_authentication() {
+        let (routes, asked) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let node = renewing_call(routes, RENEWING).await;
+        let (arrived, release) = pause_points::arm(&node.state.api_base, "gated_before_send");
+        let reached = Arc::new(AtomicBool::new(false));
+        let flag = reached.clone();
+        let (_, ()) = tokio::join!(do_call_block(&node.state, A, CALL_ID, 0), async {
+            if tokio::time::timeout(Duration::from_secs(5), arrived.notified()).await.is_ok() {
+                flag.store(true, Ordering::SeqCst);
+                end_minutes(&node.state, CALL_ID);
+                release.notify_one();
+            }
+        });
+        pause_points::disarm(&node.state.api_base, "gated_before_send", &release);
+        assert!(asked.lock().unwrap().is_empty(), "the renewal was sent after the call ended");
         assert!(reached.load(Ordering::SeqCst), "the renewal never waited for its credential");
     }
 
