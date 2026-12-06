@@ -108,8 +108,8 @@ let made: { name: string; node: FakeNode }[] = [];
 class FakeWorkletNode extends FakeNode {
   constructor(_ctx: unknown, name: string) { super(); made.push({ name, node: this }); }
 }
-const context = () => ({
-  sampleRate: RATE,
+const context = (rate = RATE) => ({
+  sampleRate: rate,
   currentTime: 0,
   destination: new FakeNode(),
   audioWorklet: { addModule: async () => {} },
@@ -170,7 +170,26 @@ export type Condition = {
   seed?: number;
   /** Judge the output from this many ms in (default 500: after the first prebuffer). */
   settleMs?: number;
+  /** The sender's audio context rate (default 48 kHz): a device that would not run at 48 kHz. */
+  senderRate?: number;
+  /** The receiver's audio context rate (default 48 kHz). */
+  receiverRate?: number;
+  /** Share of sends the sender host loses before its queue (a send given up as out of order). */
+  hostSkip?: number;
+  /** The sender host's socket write blocks for this many ms... */
+  stallMs?: number;
+  /** ...once every this many ms, while its queue (`HOST_QUEUE` frames) drops the oldest. */
+  stallEveryMs?: number;
 };
+
+/** The host's uplink queue: drop-oldest past this many frames. */
+const HOST_QUEUE = 50;
+/**
+ * Whether the sender host's `seq` counts frames it dropped before the write
+ * (the host's behaviour under test; the simulation models the host).
+ */
+let hostSeqCountsDrops = true;
+export const setHostSeqCountsDrops = (on: boolean) => { hostSeqCountsDrops = on; };
 
 export type Outcome = {
   name: string;
@@ -179,11 +198,13 @@ export type Outcome = {
   maxStep: number;
   helloSent: number;
   stats: JitterStats;
+  minutes: number;
+  hostDropped: number;
 };
 
-async function engine(codec: 'opus' | 'mulaw', send: (payload: Uint8Array) => void) {
+async function engine(codec: 'opus' | 'mulaw', send: (payload: Uint8Array) => void, rate = RATE) {
   const before = made.length;
-  const audio: CallAudio = createCallAudio({ stream: stream(), transport: { send }, audioContext: context, workletUrl: 'worklet.js', opus: codec === 'opus' });
+  const audio: CallAudio = createCallAudio({ stream: stream(), transport: { send }, audioContext: () => context(rate), workletUrl: 'worklet.js', opus: codec === 'opus' });
   await audio.ready;
   const nodes = made.slice(before);
   return { audio, capture: nodes.find((m) => m.name === CAPTURE_PROCESSOR)!.node, playout: nodes.find((m) => m.name === PLAYOUT_PROCESSOR)!.node };
@@ -199,8 +220,15 @@ export async function runCall(c: Condition): Promise<Outcome> {
   }
   const random = prng(c.seed ?? 1);
   const jitter = () => (c.jitterMs ? -Math.log(1 - random()) * c.jitterMs : 0);
+  const txRate = c.senderRate ?? RATE;
+  const rxRate = c.receiverRate ?? RATE;
+  // The worklets read the global `sampleRate` of their own context when built.
+  vi.stubGlobal('sampleRate', txRate);
   const capture = new CaptureProcessor();
+  vi.stubGlobal('sampleRate', rxRate);
   const playout = new PlayoutProcessor();
+  const cleanStep = (AMPLITUDE * 2 * Math.PI * TONE) / rxRate;
+  const click = 3 * cleanStep;
   let stats: JitterStats | undefined;
   playout.port.postMessage = (report) => { stats = report.stats; };
 
@@ -211,31 +239,49 @@ export async function runCall(c: Condition): Promise<Outcome> {
   let helloSent = 0;
   const toB: { at: number; bytes: Uint8Array }[] = [];
   const toA: { at: number; bytes: Uint8Array }[] = [];
+  // The sender host: sends wait in a drop-oldest queue; each carries how many
+  // frames went missing right before it (lost before the queue, or dropped from it).
+  const hostQueue: { payload: Uint8Array; gap: number }[] = [];
+  let pendingGap = 0;
+  let hostDropped = 0;
+  const stalled = () => !!c.stallMs && !!c.stallEveryMs && now % c.stallEveryMs >= c.stallEveryMs - c.stallMs;
+  const write = () => {
+    if (stalled()) return;
+    while (hostQueue.length) {
+      const { payload, gap } = hostQueue.shift()!;
+      if (hostSeqCountsDrops) seqA += gap;
+      const seq = seqA++;
+      if (random() < (c.loss ?? 0)) continue;
+      let at = now + BASE_LATENCY_MS + jitter();
+      if (c.ordered !== false) at = Math.max(at, lastArrival);
+      lastArrival = Math.max(lastArrival, at);
+      toB.push({ at, bytes: encodeFrame(seq, payload) });
+    }
+  };
   const a = await engine(c.codec, (payload) => {
     if (payload[0] === PAYLOAD_HELLO) helloSent++;
-    const seq = seqA++;
-    if (random() < (c.loss ?? 0)) return;
-    let at = now + BASE_LATENCY_MS + jitter();
-    if (c.ordered !== false) at = Math.max(at, lastArrival);
-    lastArrival = Math.max(lastArrival, at);
-    toB.push({ at, bytes: encodeFrame(seq, payload) });
-  });
+    if (c.hostSkip && random() < c.hostSkip) { pendingGap++; hostDropped++; return; }
+    hostQueue.push({ payload, gap: pendingGap });
+    pendingGap = 0;
+    if (hostQueue.length > HOST_QUEUE) { const old = hostQueue.shift()!; hostQueue[0].gap += old.gap + 1; hostDropped++; }
+    write();
+  }, txRate);
   // B -> A: only HELLOs (B's microphone is not fed), on an ideal path.
   let seqB = 0;
   const b = await engine(c.codec, (payload) => {
     const seq = seqB++;
     if (!c.peerHelloLost) toA.push({ at: now + BASE_LATENCY_MS, bytes: encodeFrame(seq, payload) });
-  });
+  }, rxRate);
   b.playout.port.postMessage = (message) => playout.port.onmessage!({ data: message });
   capture.port.postMessage = (message) => a.capture.port.onmessage!({ data: message });
 
-  const senderRate = RATE * (1 + (c.driftPpm ?? 0) / 1e6);
+  const senderRate = txRate * (1 + (c.driftPpm ?? 0) / 1e6);
   let senderSample = 0;
   let timerMs = 0;
   let nextReopen = c.reopenEveryMs ?? Infinity;
   const output = new Float32Array(QUANTUM);
-  const total = c.seconds * RATE;
-  const settle = Math.round(((c.settleMs ?? 500) * RATE) / 1000 / QUANTUM) * QUANTUM;
+  const total = c.seconds * rxRate;
+  const settle = Math.round(((c.settleMs ?? 500) * rxRate) / 1000 / QUANTUM) * QUANTUM;
   let previous = 0;
   let clicks = 0;
   let lastClick = -Infinity;
@@ -244,15 +290,16 @@ export async function runCall(c: Condition): Promise<Outcome> {
   let dropouts = 0;
   let sounding = false;
   for (let k = 0; k < total; k += QUANTUM) {
-    now = (k * 1000) / RATE;
+    now = (k * 1000) / rxRate;
     // The sender's microphone, on the sender's clock.
     while ((senderSample * 1000) / senderRate <= now) {
       const input = new Float32Array(QUANTUM);
-      for (let i = 0; i < QUANTUM; i++) input[i] = AMPLITUDE * Math.sin((2 * Math.PI * TONE * (senderSample + i)) / RATE);
+      for (let i = 0; i < QUANTUM; i++) input[i] = AMPLITUDE * Math.sin((2 * Math.PI * TONE * (senderSample + i)) / txRate);
       capture.process([[input]], [[new Float32Array(QUANTUM)]]);
       senderSample += QUANTUM;
     }
     if (now >= nextReopen) { a.audio.hello?.(); nextReopen += c.reopenEveryMs!; }
+    write();
     // Deliveries due by now, in arrival order.
     toB.sort((x, y) => x.at - y.at);
     while (toB.length && toB[0].at <= now) b.audio.feed(toB.shift()!.bytes);
@@ -267,7 +314,7 @@ export async function runCall(c: Condition): Promise<Outcome> {
       const step = Math.abs(output[i] - previous);
       if (step > maxStep) maxStep = step;
       // Steps closer than 5 ms count as one click.
-      if (step > CLICK) { if (k + i - lastClick > RATE * 0.005) clicks++; lastClick = k + i; }
+      if (step > click) { if (k + i - lastClick > rxRate * 0.005) clicks++; lastClick = k + i; }
       previous = output[i];
       energy += output[i] * output[i];
     }
@@ -277,8 +324,9 @@ export async function runCall(c: Condition): Promise<Outcome> {
   playout.port.onmessage!({ data: { type: 'stats' } });
   await a.audio.close();
   await b.audio.close();
-  const minutes = (total - settle) / RATE / 60;
-  return { name: c.name, clicksPerMin: clicks / minutes, dropoutsPerMin: dropouts / minutes, maxStep, helloSent, stats: stats! };
+  vi.stubGlobal('sampleRate', RATE);
+  const minutes = (total - settle) / rxRate / 60;
+  return { name: c.name, clicksPerMin: clicks / minutes, dropoutsPerMin: dropouts / minutes, maxStep, helloSent, stats: stats!, minutes, hostDropped };
 }
 
 const conditions = (codec: 'opus' | 'mulaw'): Condition[] => [
@@ -298,7 +346,42 @@ const conditions = (codec: 'opus' | 'mulaw'): Condition[] => [
 
 const row = (o: Outcome) => [o.name, o.clicksPerMin.toFixed(1), o.dropoutsPerMin.toFixed(1), o.maxStep.toFixed(3), o.helloSent, o.stats.underruns, o.stats.lost, o.stats.late, o.stats.skipped, o.stats.target].join(' | ');
 
+// Harsher conditions, each alone and then together. Opus needs a 48 kHz
+// context, so a 44.1 kHz side makes both directions mu-law.
+const harsh = (codec: 'opus' | 'mulaw'): Condition[] => [
+  { name: 'ideal', codec, seconds: 60 },
+  { name: 'jitter 20 ms', codec, seconds: 120, jitterMs: 20 },
+  { name: 'jitter 40 ms', codec, seconds: 120, jitterMs: 40 },
+  { name: 'jitter 80 ms', codec, seconds: 120, jitterMs: 80 },
+  { name: 'loss 1%', codec, seconds: 120, loss: 0.01 },
+  { name: 'loss 3%', codec, seconds: 120, loss: 0.03 },
+  { name: 'loss 5%', codec, seconds: 120, loss: 0.05 },
+  { name: 'drift +200 ppm, 10 min', codec, seconds: 600, driftPpm: 200 },
+  { name: 'drift -200 ppm, 10 min', codec, seconds: 600, driftPpm: -200 },
+  { name: 'rates 48 -> 44.1 kHz', codec, seconds: 60, receiverRate: 44_100 },
+  { name: 'rates 44.1 -> 48 kHz', codec, seconds: 60, senderRate: 44_100 },
+  { name: 'rates 44.1 -> 44.1 kHz', codec, seconds: 60, senderRate: 44_100, receiverRate: 44_100 },
+  { name: 'reorder: jitter 20 ms, no order', codec, seconds: 120, jitterMs: 20, ordered: false },
+  { name: 'reorder: jitter 80 ms, no order', codec, seconds: 120, jitterMs: 80, ordered: false },
+  { name: 'sender host skips 1% of sends', codec, seconds: 120, hostSkip: 0.01 },
+  { name: 'sender socket stalls 1.5 s every 30 s', codec, seconds: 300, stallMs: 1_500, stallEveryMs: 30_000 },
+  { name: 'mix: jitter 40, loss 3%, -200 ppm, 48 -> 44.1', codec, seconds: 300, jitterMs: 40, loss: 0.03, driftPpm: -200, receiverRate: 44_100 },
+  { name: 'mix: jitter 80, loss 5%, +200 ppm', codec, seconds: 300, jitterMs: 80, loss: 0.05, driftPpm: 200 },
+];
+
+const perMin = (n: number, o: Outcome) => (n / o.minutes).toFixed(1);
+const harshRow = (o: Outcome) => [o.name, o.clicksPerMin.toFixed(1), o.dropoutsPerMin.toFixed(1), perMin(o.stats.underruns, o), perMin(o.stats.skipped, o), perMin(o.stats.lost, o), perMin(o.stats.late, o), perMin(o.hostDropped, o), o.maxStep.toFixed(3), o.stats.target].join(' | ');
+
 describe('two-peer call audio simulation', () => {
+  it.each(['opus', 'mulaw'] as const)('prints the harsh table for %s when asked', async (codec) => {
+    const out = process.env.AUDIO_SIM_HARSH;
+    if (!out) return;
+    setHostSeqCountsDrops(process.env.AUDIO_SIM_HOST_GAP !== '0');
+    const lines = ['condition | clicks/min | dropouts/min | underrun pulls/min | overrun skips/min | lost/min | late/min | host drops/min | max step | target'];
+    for (const c of harsh(codec)) lines.push(harshRow(await runCall(c)));
+    appendFileSync(out, `\n[${codec}] host seq counts its drops: ${hostSeqCountsDrops ? 'yes' : 'no'}; click > 3x clean step (0.086 at 48 kHz, 0.093 at 44.1 kHz)\n${lines.join('\n')}\n`);
+  }, 1_800_000);
+
   it.each(['opus', 'mulaw'] as const)('prints the table for %s when asked', async (codec) => {
     const out = process.env.AUDIO_SIM_TABLE;
     if (!out) return;
@@ -318,6 +401,24 @@ describe('two-peer call audio simulation', () => {
     expect(o.helloSent).toBeGreaterThanOrEqual(29);
     expect(o.clicksPerMin).toBe(0);
     expect(o.stats.lost).toBe(0);
+  });
+
+  // The host leaves a `seq` unused for each frame it lost before the write
+  // (media.rs `FrameQueue`, `SendOrder`). Without that the far side joins the
+  // audio either side of the lost frame with no crossfade.
+  it.each(['opus', 'mulaw'] as const)('conceals a %s frame the sender host lost before the write', async (codec) => {
+    setHostSeqCountsDrops(true);
+    const o = await runCall({ name: 'host skip', codec, seconds: 60, hostSkip: 0.01 });
+    expect(o.hostDropped).toBeGreaterThan(10);
+    expect(o.clicksPerMin).toBe(0);
+    expect(o.stats.lost).toBeGreaterThanOrEqual(o.hostDropped);
+  });
+
+  it('clicks when a lost frame takes no seq (the old host)', async () => {
+    setHostSeqCountsDrops(false);
+    const o = await runCall({ name: 'host skip, no gap', codec: 'opus', seconds: 60, hostSkip: 0.01 });
+    setHostSeqCountsDrops(true);
+    expect(o.clicksPerMin).toBeGreaterThan(5);
   });
 
   it.each(['opus', 'mulaw'] as const)('keeps a %s tone free of clicks when the session reopens', async (codec) => {
