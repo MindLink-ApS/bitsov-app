@@ -7494,6 +7494,9 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
         (Mode::Paired { .. }, _) if pending => Mode::Paired { spend: false },
         (Mode::Paired { .. }, Some(_)) if budget_msat.is_some() => Mode::Paired { spend: false },
         (Mode::Paired { spend: true }, Some(_)) => match grant_for_open(state).await {
+            // A call request opens over the held grant only when what is left
+            // covers the call minimum; a smaller one is never reused.
+            Ok(Some(g)) if minimum.is_some_and(|need| g.remaining_msat < need) => Mode::Paired { spend: false },
             Ok(g) => {
                 held = g;
                 Mode::Paired { spend: true }
@@ -30266,6 +30269,10 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     }
 
     fn call_budget_node(block: Option<u64>) -> (Fake, tempfile::TempDir, G1) {
+        call_budget_node_as(block, &["read", "receive"])
+    }
+
+    fn call_budget_node_as(block: Option<u64>, scopes: &[&str]) -> (Fake, tempfile::TempDir, G1) {
         let routes = call_routes(Some(10_000));
         let first: Routes = Arc::new(move |m, p, b| {
             if p == format!("/pricing/peers/{A}") {
@@ -30276,7 +30283,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             }
             (0, String::new())
         });
-        g1_node_with(&["read", "receive"], Some(first))
+        g1_node_with(scopes, Some(first))
     }
 
     #[test]
@@ -30330,6 +30337,31 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             assert_eq!(budget_now(&node.state).spent_msat, 0);
             assert!(pending(&node).is_none());
         }
+    }
+
+    /// With `spend` already on the token, a call request opens over the grant
+    /// the node holds only when its remaining amount covers the call minimum.
+    /// A smaller older grant is never reused: the request asks for a covering one.
+    #[tokio::test]
+    async fn call_request_never_opens_over_a_grant_smaller_than_the_call_minimum() {
+        let (node, _dir, g1) = call_budget_node_as(Some(10_000), &["read", "receive", "spend"]);
+        let older = g1_grant(3600, 400_000, 400_000);
+        *g1.grant.lock().unwrap() = older.clone();
+        let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Pending, "no window opened over the smaller grant");
+        assert_eq!(view.request_id.as_deref(), Some("ab12"));
+        assert_eq!(node.posts(), vec![("/pair/elevation-request".into(), serde_json::json!({
+            "scopes": ["spend"], "budget": {"budget_msat": 3_621_000, "ttl_secs": 86_400},
+        }))]);
+        assert_eq!(*g1.grant.lock().unwrap(), older);
+        assert!(node.state.node_grant.lock().unwrap().is_none(), "the smaller grant was not taken up");
+
+        // A grant that covers the minimum still opens at once, asking nothing.
+        let (node, _dir, g1) = call_budget_node_as(Some(10_000), &["read", "receive", "spend"]);
+        *g1.grant.lock().unwrap() = g1_grant(3600, 3_621_000, 3_621_000);
+        let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Open);
+        assert!(node.posts().is_empty());
     }
 
     #[tokio::test]
