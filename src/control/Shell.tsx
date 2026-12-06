@@ -842,11 +842,23 @@ export function ControlCenter(props: Props) {
   }, { defer: true }));
   const loadRooms = () => attempt('rooms', () => source.rooms(), setRooms);
   const loadWallet = () => attempt('wallet', () => source.wallet(), value => { watchWalletAt = Date.now(); setWallet(value); });
-  const loadSpend = () => attempt('spendPoll', () => source.spendStatus(), (value) => {
+  // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
+  // replacement before the handoff names it, and a waiting message would take that for another request.
+  let weeklyOpening = 0;
+  let spendEpoch = 0;
+  const loadSpend = () => {
+    const epoch = spendEpoch;
+    return attempt('spendPoll', () => source.spendStatus(), (value) => {
+      // Started before or during a weekly open: dropped; the open's own answer (or the next read) is applied.
+      if (weeklyOpening > 0 || epoch !== spendEpoch) return;
+      applySpendRead(value);
+    });
+  };
+  const applySpendRead = (value: SpendView) => {
     const resolved = spend()?.state !== 'open' && value.state === 'open';
     setSpend(value);
     if (resolved) { setErrors('spend', undefined); clearContactApprovalError(); }
-  });
+  };
   // Never an error line of its own: without a device key the console path stays.
   const loadDevice = () => source.deviceKeyStatus().then(setDevice, () => setDevice(null));
   // Owner approval (owner_device_approval_v1): this pairing may approve other
@@ -1985,13 +1997,22 @@ export function ControlCenter(props: Props) {
     weeklyOpen: async () => {
       setErrors('spend', undefined);
       const from = spend()?.pending?.op_id ?? null;
-      const r = await act(() => source.weeklyOpen());
+      weeklyOpening += 1;
+      spendEpoch += 1;
+      let r: Outcome<SpendView>;
+      try {
+        r = await act(() => source.weeklyOpen());
+      } finally {
+        weeklyOpening -= 1;
+        spendEpoch += 1;
+      }
       // One update: a message waiting on the withdrawn request moves to its replacement before it sees the new view.
       if (r.ok) batch(() => {
         const to = r.value.request_id ?? null;
         setWeeklyHandoff(from && to && from !== to ? { from, to } : null);
         setSpend(r.value);
       });
+      else void loadSpend();
       void loadBudget();
       void loadApprovals();
       return r;

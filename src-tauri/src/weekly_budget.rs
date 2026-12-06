@@ -303,7 +303,12 @@ pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
     // ends it with nothing asked for or opened.
     let fence = approval_fence(state);
     let pending = state.spend.lock().unwrap().pending().cloned();
-    let budget_want = state.wants.lock().unwrap().budget;
+    let (budget_want, need) = {
+        let wants = state.wants.lock().unwrap();
+        (wants.budget, wants.need)
+    };
+    // Only the request withdrawn here hands on what it had to cover.
+    let need = pending.as_ref().and(need);
     let allowance = read_allowance(state).await?;
     if approval_fence(state) != fence {
         return Err(fence_broken());
@@ -325,9 +330,13 @@ pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
         }
         gate.clear_pending();
     }
-    // The new request carries the window; a budget approval it was waiting
+    // The new request carries the window, and the call minimum or explicit
+    // budget the withdrawn one asked for; a budget approval it was waiting
     // for goes with it, but only on that very request.
-    let asked = spend_advance(state, true).await?;
+    let asked = match need {
+        Some(need) => ask_covering(state, need).await?,
+        None => spend_advance(state, true).await?,
+    };
     if asked.state == act::SpendState::Open {
         return Ok(asked);
     }
@@ -345,6 +354,29 @@ pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
     // withdrawn one continues with exactly this one and nothing else.
     let view = spend_advance(state, false).await?;
     Ok(act::SpendView { request_id: asked.request_id, ..view })
+}
+
+/// Ask again for a window that covers `need`: what the withdrawn request had
+/// to cover. A live grant this pairing already holds serves only when it
+/// covers that; a smaller one is never reused. Otherwise a new request carries
+/// the amount, inside the weekly budget when it fits there.
+async fn ask_covering(state: &NodeState, need: u64) -> Result<act::SpendView, ActionError> {
+    refuse_if_paused(state)?;
+    let fence = approval_fence(state);
+    let spend = matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(s) if s.scopes.iter().any(|x| x == "spend"));
+    if spend {
+        let current = read_grant(state).await?;
+        if approval_fence(state) != fence {
+            return Err(fence_broken());
+        }
+        if current.is_some_and(|g| g.live(now_ms()) && g.remaining_msat >= need) {
+            return spend_advance(state, true).await;
+        }
+    }
+    *state.wants.lock().unwrap() = Wants { window: true, budget: None, need: Some(need) };
+    let request_id = post_elevation_request(state, Want::Window, None, Some(need), fence.0).await?;
+    save_spend_pending(state);
+    Ok(act::SpendView { request_id, ..state.spend.lock().unwrap().view(now_ms()) })
 }
 
 #[cfg(test)]

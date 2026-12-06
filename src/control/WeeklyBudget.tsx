@@ -21,6 +21,14 @@ export type WeeklyActions = {
 
 /** How often a request waiting on the other device is read again. */
 export const WEEKLY_POLL_MS = 3_000;
+/** The longest wait between reads while the node cannot answer just now. */
+export const WEEKLY_POLL_MAX_MS = 30_000;
+/**
+ * Refusals that say only that the node could not answer just now (unreachable,
+ * rate limited, a server error): the request may still be valid, so it is
+ * read again, each time a little later. Anything else ends the wait.
+ */
+const TRANSIENT = new Set(['node', 'approval_rate_limited', 'approval_unsaved']);
 
 /** The node's weekly terms in a view, or null for any other request. */
 const viewTerms = (v: ApprovalView | null): WeeklyBudgetTerms | null =>
@@ -102,27 +110,27 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
   };
 
   // A request on the other device: read it again until it is used or runs out.
+  // A read the node could not answer just now is retried, waiting longer each
+  // time, until the request's own time is up.
   createEffect(() => {
     const v = view();
     if (phase() !== 'waiting' || !v) return;
-    let reading = false;
     let current = true;
-    const timer = setInterval(async () => {
-      if (reading) return;
-      reading = true;
-      try {
-        const r = await props.actions.approvalStatus(v.op_id);
-        if (!alive || !current || phase() !== 'waiting' || view()?.op_id !== v.op_id) return;
-        if (r.ok && r.value.status === 'consumed') { clearInterval(timer); await open(); }
-        else if ((r.ok && r.value.status === 'expired') || (!r.ok && r.error.code !== 'node')) {
-          clearInterval(timer);
-          setError(t('weeklyAskExpired'));
-          setView(null);
-          setPhase('idle');
-        }
-      } finally { reading = false; }
-    }, WEEKLY_POLL_MS);
-    onCleanup(() => { current = false; clearInterval(timer); });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ranOut = () => { setError(t('weeklyAskExpired')); setView(null); setPhase('idle'); };
+    const read = async (waited: number) => {
+      timer = undefined;
+      let r: Outcome<ApprovalView>;
+      try { r = await props.actions.approvalStatus(v.op_id); } catch { r = { ok: false, error: { code: 'node', message: '' } }; }
+      if (!alive || !current || phase() !== 'waiting' || view()?.op_id !== v.op_id) return;
+      if (r.ok && r.value.status === 'consumed') { await open(); return; }
+      if (r.ok && r.value.status === 'expired') { ranOut(); return; }
+      if (!r.ok && (!TRANSIENT.has(r.error.code) || secondsLeft(v, Date.now()) <= 0)) { ranOut(); return; }
+      const next = r.ok ? WEEKLY_POLL_MS : Math.min(waited * 2, WEEKLY_POLL_MAX_MS);
+      timer = setTimeout(() => void read(next), next);
+    };
+    timer = setTimeout(() => void read(WEEKLY_POLL_MS), WEEKLY_POLL_MS);
+    onCleanup(() => { current = false; if (timer !== undefined) clearTimeout(timer); });
   });
 
   const terms = () => {

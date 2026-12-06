@@ -6,7 +6,7 @@ import { setLanguagePref } from '../src/i18n';
 import type { PairingView } from '../src/onboarding/pairing';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { setShowLegacyRoomsUi } from '../src/control/Shell';
-import type { SpendView } from '../src/control/types';
+import type { ActionError, SpendView } from '../src/control/types';
 import {
   approvalReason, refusalText, termLines, weeklyOffer, WEEKLY_BUDGET_TERMS,
   type ApprovalView, type DeviceKeysView,
@@ -192,6 +192,44 @@ describe('the weekly budget card', () => {
     expect($('[data-weekly-ask]')).not.toBeNull();
   });
 
+  it('a rate limit or node error while waiting is read again, slower, and a later approval still opens', async () => {
+    const answers: Array<{ ok: false; error: ActionError } | { ok: true; value: ApprovalView }> = [
+      { ok: false, error: { code: 'approval_rate_limited', message: 'Your node refused the approval request (429).' } },
+      { ok: false, error: { code: 'approval_unsaved', message: 'Your node refused the approval request (500).' } },
+      { ok: true, value: { ...weeklyView(false), status: 'consumed' } },
+    ];
+    let reads = 0;
+    const calls = show(false, {
+      approvalStatus: async () => { reads++; return answers.shift() ?? { ok: true, value: weeklyView(false) }; },
+    });
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-waiting]')).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    expect(reads).toBe(1);
+    // Not taken as the request running out: still waiting, no error.
+    expect($('[data-weekly-waiting]')).not.toBeNull();
+    expect($('[data-weekly-error]')).toBeNull();
+    // Backing off: the next read waits longer than the ordinary pace.
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    expect(reads).toBe(1);
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    expect(reads).toBe(2);
+    expect($('[data-weekly-error]')).toBeNull();
+    await vi.advanceTimersByTimeAsync(4 * WEEKLY_POLL_MS);
+    expect(reads).toBe(3);
+    await waitFor(() => expect(calls).toContain('open'));
+    expect($('[data-weekly-error]')).toBeNull();
+  });
+
+  it('a refusal that says the request is gone still ends the wait', async () => {
+    show(false, { approvalStatus: async () => ({ ok: false, error: { code: 'approval_expired', message: 'expired' } }) });
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-waiting]')).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    await waitFor(() => expect($('[data-weekly-error]')?.textContent).toContain('ran out'));
+    expect($('[data-weekly-ask]')).not.toBeNull();
+  });
+
   /** A promise the test settles by hand. */
   const deferred = <T,>() => {
     let resolve!: (v: T) => void;
@@ -257,7 +295,7 @@ const view = (state: SpendView['state'], extra: Partial<SpendView> = {}): SpendV
   state, basis: null, open_until_ms: null, pending: null, window_ms: 600_000, granted_op: null, armed_by_request: null, ...extra,
 });
 
-function stubHost(capabilities: string[], ownerDevices: number, o: { registered?: boolean; pendingAtStart?: boolean; cooldownUntil?: number } = {}) {
+function stubHost(capabilities: string[], ownerDevices: number, o: { registered?: boolean; pendingAtStart?: boolean; cooldownUntil?: number; openGate?: Promise<void> } = {}) {
   resetContactsForTests();
   setPetname(A, 'Robin');
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
@@ -294,8 +332,14 @@ function stubHost(capabilities: string[], ownerDevices: number, o: { registered?
     owner_approval_status: () => ({ ...weeklyView(false), status: approved ? 'consumed' : 'pending' }),
     weekly_budget_self_approve: () => ({ ...weeklyView(true), status: 'consumed' }),
     weekly_budget_open: () => {
-      spend.v = view('open', { basis: 'node_grant', open_until_ms: Date.now() + 600_000, granted_op: 'cd34', armed_by_request: 'ef56' });
-      return { ...spend.v, request_id: 'ef56' };
+      const opened = () => {
+        spend.v = view('open', { basis: 'node_grant', open_until_ms: Date.now() + 600_000, granted_op: 'cd34', armed_by_request: 'ef56' });
+        return { ...spend.v, request_id: 'ef56' };
+      };
+      if (!o.openGate) return opened();
+      // A slow answer: the node already shows the replacement request waiting before the call returns.
+      spend.v = view('pending', { pending: { op_id: 'ef56', expires_at_ms: Date.now() + 900_000, owner_action: 'konsensus grant --op ef56', owner_can_grant: true } });
+      return o.openGate.then(opened);
     },
     message_send: (args) => ({ message_id: 'sent-1', recipient: args!.recipient, is_room: args!.is_room, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() }),
     live_link: () => null,
@@ -384,6 +428,26 @@ describe('weekly budget in the app', () => {
     host.approve();
     await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
     await waitFor(() => expect(host.used('weekly_budget_open')).toHaveLength(1));
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+  });
+
+  it('a spending read that shows the replacement before the weekly open answers keeps the waiting message', async () => {
+    let release!: () => void;
+    const openGate = new Promise<void>((r) => { release = r; });
+    const host = stubHost(SELF, 2, { openGate });
+    await sendFirstMessage();
+    await waitFor(() => expect($('[data-weekly-ask]')).not.toBeNull());
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-waiting]')).not.toBeNull());
+    host.approve();
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    await waitFor(() => expect(host.used('weekly_budget_open')).toHaveLength(1));
+    // While the open is still out, the spending poll reads the replacement request waiting.
+    const polled = host.used('spend_status').length;
+    await vi.advanceTimersByTimeAsync(3_000 * 2);
+    expect(host.used('spend_status').length).toBeGreaterThan(polled);
+    expect(host.used('message_send')).toHaveLength(0);
+    release();
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
   });
 

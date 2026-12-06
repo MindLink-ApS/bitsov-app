@@ -734,6 +734,10 @@ struct ReadmissionAsk {
 struct Wants {
     window: bool,
     budget: Option<u64>,
+    /// What the pending request was asked to cover: a call's hold and signals
+    /// (its minimum) or an explicit replacement budget, whichever is more.
+    /// A request asked again in its place carries it over.
+    need: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -7530,7 +7534,10 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
             if let Some(want) = want {
                 let mut wants = state.wants.lock().unwrap();
                 // A new request carries only this ask; a pending one gathers them.
-                if pending.is_none() { *wants = Wants::default(); }
+                if pending.is_none() {
+                    *wants = Wants::default();
+                    wants.need = budget_msat.max(minimum);
+                }
                 match want {
                     Want::Window => wants.window = true,
                     Want::Budget(ceiling) => wants.budget = Some(ceiling),
@@ -27885,6 +27892,12 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     }
 
     fn weekly_node_held(approved: Arc<AtomicBool>, offered: bool, hold: WeeklyHold) -> (Fake, tempfile::TempDir, G1) {
+        weekly_node_with(approved, offered, hold, None, &["read", "receive"])
+    }
+
+    /// `weekly_node_held`, with these token `scopes` and, until the node opens
+    /// a window inside the budget, an older live grant of `older` msat.
+    fn weekly_node_with(approved: Arc<AtomicBool>, offered: bool, hold: WeeklyHold, older: Option<u64>, scopes: &[&str]) -> (Fake, tempfile::TempDir, G1) {
         let opened = Arc::new(AtomicBool::new(false));
         let routes: Routes = Arc::new(move |m: &str, p: &str, b: &str| {
             let held = {
@@ -27906,6 +27919,11 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 }
                 ("GET", "/pair/grant") => {
                     let mut body = serde_json::json!({"grant": null});
+                    if let (Some(older), false) = (older, opened.load(Ordering::SeqCst)) {
+                        body["grant"] = serde_json::json!({"op_id": "0a01", "client_id": "c1", "granted_at": now - 60, "expires_at": now + 86_400,
+                            "budget_msat": older, "used_msat": 0, "remaining_msat": older, "per_call_max_msat": older,
+                            "message_per_payment_max_msat": 6_000, "per_recipient_msat": {}, "used_by_recipient": {}});
+                    }
                     if opened.load(Ordering::SeqCst) {
                         body["grant"] = serde_json::json!({"op_id": "e701", "client_id": "c1", "granted_at": now, "expires_at": now + 86_400,
                             "budget_msat": 400_000, "used_msat": 0, "remaining_msat": 400_000, "per_call_max_msat": 400_000,
@@ -27937,7 +27955,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             };
             (200, v.to_string())
         });
-        g1_node_with(&["read", "receive"], Some(routes))
+        g1_node_with(scopes, Some(routes))
     }
 
     #[tokio::test]
@@ -27965,6 +27983,46 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let ask = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request").unwrap().1;
         // The app's daily amount, inside today's room, at most the budget's per-payment limit, for at most a day.
         assert_eq!(ask["budget"], serde_json::json!({"budget_msat": 500_000, "per_call_max_msat": 500_000, "ttl_secs": 86_400}), "{ask}");
+    }
+
+    /// The request withdrawn for the weekly budget was asked to cover `first`
+    /// (a call's minimum, or an explicit budget): the request that replaces it
+    /// asks for that much, and the node opens it inside the budget.
+    async fn weekly_open_carries(scopes: &[&str], older: Option<u64>, explicit: bool) {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node_with(approved.clone(), true, WeeklyHold::default(), older, scopes);
+        let amount = 1_200_000;
+        let waiting = if explicit {
+            do_spend_request(&node.state, Some(amount), None).await.unwrap()
+        } else {
+            spend_advance_with_proposal(&node.state, Some(Want::Window), None, Some(amount)).await.unwrap().view
+        };
+        assert_eq!(waiting.pending.as_ref().map(|p| p.op_id.as_str()), Some("c501"), "{:?}", node.targets());
+        approved.store(true, Ordering::SeqCst);
+        node.seen.lock().unwrap().clear();
+        let view = weekly_budget::open(&node.state).await.unwrap();
+        let t = node.targets();
+        assert!(t.iter().any(|x| x == "DELETE /pair/elevation/c501"), "{t:?}");
+        let ask = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request")
+            .unwrap_or_else(|| panic!("no request asked again, explicit {explicit}: {t:?}")).1;
+        assert_eq!(ask["budget"]["budget_msat"].as_u64(), Some(amount), "explicit {explicit}: {ask}");
+        assert_eq!(view.state, act::SpendState::Open, "{t:?}");
+        assert_eq!(view.granted_op.as_deref(), Some("e701"), "an older, smaller grant is not reused");
+    }
+
+    #[tokio::test]
+    async fn weekly_budget_open_carries_the_call_minimum_over() {
+        weekly_open_carries(&["read", "receive"], None, false).await;
+    }
+
+    #[tokio::test]
+    async fn weekly_budget_open_carries_the_explicit_budget_over() {
+        weekly_open_carries(&["read", "receive"], None, true).await;
+    }
+
+    #[tokio::test]
+    async fn weekly_budget_open_never_reuses_an_older_grant_smaller_than_asked() {
+        weekly_open_carries(&["read", "receive", "spend"], Some(100_000), true).await;
     }
 
     /// Lock or Cancel while `weekly_budget::open` waits on `method path`: it
