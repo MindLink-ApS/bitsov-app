@@ -1076,12 +1076,29 @@ describe('node-routed calls carry audio only, and a dead media session stops the
     const offered: unknown[] = [];
     const e = routedEngine(minutesOf(node, vi.fn()), {
       callLimitMinutes: () => 10,
+      holdRenew: () => true,
       signal: async (_peer, kind, _plaintext, _max, minutes) => { offered.push({ kind, minutes }); return okReceipt(kind); },
     });
     await e.engine.place(A, 'audio', QUOTE);
     await vi.waitFor(() => expect(offered.length).toBe(1));
     expect(offered[0]).toEqual({ kind: 400, minutes: { ...CONSENT, renew_minutes: 10 } });
     await vi.waitFor(() => expect(e.last().minutes?.renews).toBe(true));
+  });
+
+  it('a node that does not renew holds gets no renewal in the offer, and the card does not say the call goes on', async () => {
+    for (const holdRenew of [undefined, () => false]) {
+      const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+      const offered: unknown[] = [];
+      const e = routedEngine(minutesOf(node, vi.fn()), {
+        callLimitMinutes: () => 10,
+        ...(holdRenew ? { holdRenew } : {}),
+        signal: async (_peer, kind, _plaintext, _max, minutes) => { offered.push({ kind, minutes }); return okReceipt(kind); },
+      });
+      await e.engine.place(A, 'audio', QUOTE);
+      await vi.waitFor(() => expect(offered.length).toBe(1));
+      expect(offered[0]).toEqual({ kind: 400, minutes: CONSENT });
+      await vi.waitFor(() => expect(e.last().minutes?.renews).toBe(false));
+    }
   });
 
   it('frozen media: a node link down for 3 s shows Reconnecting, back to Live when it returns, and ends after its grace; nothing extra is sent', async () => {

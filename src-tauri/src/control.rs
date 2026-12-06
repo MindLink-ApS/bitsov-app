@@ -911,23 +911,11 @@ impl MinutesConsent {
 
     /// The node's reservation is within what the owner agreed to: per-minute
     /// price, routing allowance and the total held.
+    /// Renewals stay within it too: `max_hold_msat` is never raised.
     pub fn covers(&self, hold: &CallReservation) -> bool {
-        self.covers_renewed(hold, 0)
-    }
-
-    /// [`Self::covers`], with the hold the owner agreed to grown by
-    /// `renewed_msat`: whole renewals the host asked for under
-    /// [`Self::renew_minutes`] (see [`Self::renewal_msat`]).
-    pub fn covers_renewed(&self, hold: &CallReservation, renewed_msat: u64) -> bool {
         hold.per_block_msat <= self.block_msat
             && hold.per_block_fee_msat <= self.block_max_routing_fee_msat
-            && hold.reserved_msat <= self.max_hold_msat.saturating_add(renewed_msat)
-    }
-
-    /// What `minutes` more minutes may add to the hold at the agreed
-    /// per-minute price and routing allowance, msat. None on overflow.
-    pub fn renewal_msat(&self, minutes: u16) -> Option<u64> {
-        self.block_msat.checked_add(self.block_max_routing_fee_msat)?.checked_mul(u64::from(minutes))
+            && hold.reserved_msat <= self.max_hold_msat
     }
 }
 

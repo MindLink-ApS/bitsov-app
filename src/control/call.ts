@@ -431,6 +431,8 @@ export type CallDeps = {
    * no call window before Ring or Accept. Absent or false: the window stays.
    */
   callContinuity?: () => boolean;
+  /** Our node renews an outgoing call's hold near its end (`call_hold_renew_v1`). Absent or false: no renewal is agreed. */
+  holdRenew?: () => boolean;
   /** Our node and this caller's node both take free call replies (`call_reply_free_v1`). Absent or false: never free. */
   freeReply?: (peer: string) => boolean;
   /** Send an answer or a declined hangup as a free reply (zero cap, no grant). Never followed by a paid retry. */
@@ -1653,9 +1655,11 @@ export function createCallEngine(deps: CallDeps) {
           return;
         }
       }
-      // With the node's call limit known, the call goes on past its first hold in renewals of that size.
+      // With the node's call limit known and a node that renews holds, the call goes on past its
+      // first hold in renewals of that size, never past the most held shown before Ring.
+      const renews = limit !== null && deps.holdRenew?.() === true;
       const consent: MinutesConsent | undefined = deps.minutes && block !== null && most !== null
-        ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most, ...(limit !== null ? { renew_minutes: limit } : {}) } : undefined;
+        ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most, ...(renews ? { renew_minutes: limit } : {}) } : undefined;
       if (deps.authorize && !await deps.authorize(peer)) return;
       if (generation !== mediaGeneration || active() || deps.busy?.()) return;
       quote = q;
