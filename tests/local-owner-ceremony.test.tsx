@@ -8,7 +8,7 @@ afterEach(() => { dispose?.(); document.body.innerHTML = ''; });
 const tick = async () => { await new Promise(r => setTimeout(r, 0)); };
 const click = async (text: string) => { [...document.querySelectorAll('button')].find(b => b.textContent === text)!.click(); await tick(); };
 function mount(overrides: Partial<OwnerApi> = {}) {
-  const api: OwnerApi = { create: vi.fn(async () => pending()), cancel: vi.fn(async () => {}), finalize: vi.fn(async () => {}), reconcile: vi.fn(async () => {}), ...overrides };
+  const api: OwnerApi = { create: vi.fn(async () => pending()), cancel: vi.fn(async () => {}), finalize: vi.fn(async () => {}), reconcile: vi.fn(async () => {}), restore: vi.fn(async () => {}), ...overrides };
   dispose = render(() => <LocalOwnerCeremony api={api} onComplete={() => {}} />, document.body);
   return api;
 }
@@ -58,4 +58,19 @@ it('clears the phrase on expiry and on unmount, including a late create response
   const response = pending(); resolve(response); await tick();
   expect(response.mnemonic).toBe('');
   expect(late.cancel).toHaveBeenCalledWith('c'.repeat(32));
+});
+it('a refused restore clears the typed phrase, creates nothing and can go back', async () => {
+  const api = mount({ restore: vi.fn(async () => { throw 'The recovery phrase was not accepted. Check that it has all 12 or 24 words, spelled right and in order. Nothing was restored.'; }) });
+  (document.querySelector('[data-owner-restore-open]') as HTMLButtonElement).click(); await tick();
+  const input = document.querySelector<HTMLInputElement>('input[type=password]')!;
+  input.value = phrase; input.dispatchEvent(new Event('input', { bubbles: true }));
+  (document.querySelector('[data-owner-restore-submit]') as HTMLButtonElement).click(); await tick(); await tick();
+  expect(api.restore).toHaveBeenCalledWith(phrase);
+  expect(api.create).not.toHaveBeenCalled();
+  expect(document.querySelector<HTMLInputElement>('input[type=password]')!.value).toBe('');
+  expect(document.body.textContent).toContain('Nothing was restored');
+  expect(document.body.textContent).not.toContain('abandon');
+  await click('Cancel');
+  expect(document.querySelector('input')).toBeNull();
+  expect([...document.querySelectorAll('button')].some(b => b.textContent === 'Create identity')).toBe(true);
 });

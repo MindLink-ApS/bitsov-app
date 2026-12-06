@@ -188,9 +188,19 @@ fi
 if [ "$REMOTE_ONLY" = 1 ]; then
   BUILD_ARGS+=(--config src-tauri/tauri.remote-only.conf.json)
 fi
+# A package that bundles the node sets it up in the app: recovery words on
+# screen and Touch ID approvals, no terminal step (docs/LOCAL_OWNER_CEREMONY.md).
+# The remote-only profile has no node of its own, so it does not need this.
+FEATURES=()
+if [ "$REMOTE_ONLY" != 1 ]; then
+  FEATURES+=(local-owner-ceremony)
+fi
 if [ "$CALL_SEAL" = 1 ]; then
-  BUILD_ARGS+=(--features call-seal)
+  FEATURES+=(call-seal)
   export VITE_CALL_SEAL=sealed
+fi
+if [ "${#FEATURES[@]}" -gt 0 ]; then
+  BUILD_ARGS+=(--features "$(IFS=,; echo "${FEATURES[*]}")")
 fi
 # Tauri finishes sidecar placement, resources and Info.plist before returning.
 # Its release environment also excludes assistant.html from dist.

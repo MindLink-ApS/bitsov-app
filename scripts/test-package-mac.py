@@ -35,9 +35,10 @@ elif name == "npm":
     if args == ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]:
         sys.exit(17 if scenario == "install-fail" else 0)
     assert args in (["run", "tauri", "--", "build", "--bundles", "app",
-                     "--no-sign", "--ci", "--", "--locked"],
+                     "--no-sign", "--ci", "--features", "local-owner-ceremony", "--", "--locked"],
                     ["run", "tauri", "--", "build", "--bundles", "app",
-                     "--no-sign", "--ci", "--features", "call-seal", "--", "--locked"]), args
+                     "--no-sign", "--ci", "--features", "local-owner-ceremony,call-seal",
+                     "--", "--locked"]), args
     assert not app.exists() and not dmg.exists(), "stale bundle survived"
     if scenario == "compile-fail":
         print("compilation failed", file=sys.stderr)
@@ -309,7 +310,8 @@ class PackagingTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stdout)
                     build = next(e for e in events if e[0] == "npm" and "build" in e[1])
                     self.assertEqual(build[1], ["run", "tauri", "--", "build", "--bundles", "app",
-                                               "--no-sign", "--ci", "--features", "call-seal", "--", "--locked"])
+                                               "--no-sign", "--ci", "--features",
+                                               "local-owner-ceremony,call-seal", "--", "--locked"])
                     self.assertEqual(build[5], "sealed")
                     self.assertEqual(image, "verified image" if dmg else None)
 
@@ -319,8 +321,10 @@ class PackagingTests(unittest.TestCase):
                 result, events, _ = self.run_package("success", call_seal_env=caller_value)
                 self.assertEqual(result.returncode, 0, result.stdout)
                 build = next(e for e in events if e[0] == "npm" and "build" in e[1])
+                # The bundled node is set up in the app, never from a terminal.
                 self.assertEqual(build[1], ["run", "tauri", "--", "build", "--bundles", "app",
-                                           "--no-sign", "--ci", "--", "--locked"])
+                                           "--no-sign", "--ci", "--features", "local-owner-ceremony",
+                                           "--", "--locked"])
                 self.assertEqual(build[5], caller_value)
 
     def test_unrelated_failures_never_create_an_image(self):
