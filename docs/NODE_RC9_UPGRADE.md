@@ -40,8 +40,11 @@ status and reconcile uncertain operations before retrying them.
 ## Fresh local install
 
 `BUNDLED_NODE_SUPPORTS_LOCAL_OWNER = true` unlocks the rc9 capability. The other
-gates stay in place: macOS, Cargo feature `local-owner-ceremony`, and runtime
-`BITSOV_LOCAL_OWNER_CEREMONY=1`. Neither opt-in is enabled by default.
+gates stay in place: macOS and Cargo feature `local-owner-ceremony`. The Mac
+package (`scripts/package-mac.sh`, every profile with a bundled node) builds
+with that feature, and the setup then runs without any runtime variable.
+`BITSOV_LOCAL_OWNER_CEREMONY=0` (or `off`/`false`/`no`) turns it off for
+development only.
 
 A fresh directory persists its Keychain password before bootstrap-only config,
 then starts with descriptor password input and `--local-owner-device`. The

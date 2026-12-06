@@ -157,10 +157,17 @@ this path. No workflow triggers or permissions are changed.
 custom output roots, source-asset selection and architecture refusals offline.
 The existing packaging and bundle-checker tests remain unchanged.
 
+Every profile that bundles the node builds with `--features local-owner-ceremony`,
+so a first-time owner sets up the node on this Mac inside the app (recovery
+words on screen, three words back, Touch ID), with no terminal step and no
+runtime variable. `--remote-only` has no node of its own and leaves it out.
+See [local owner ceremony](LOCAL_OWNER_CEREMONY.md).
+
 For a test build with sealed call audio, add `--call-seal` (with or without
-`--dmg`). It adds `--features call-seal` and sets
+`--dmg`). It adds `call-seal` to the feature list
+(`--features local-owner-ceremony,call-seal`) and sets
 `VITE_CALL_SEAL=sealed` for the build, matching the enabled CI configuration.
-Without this option, the build arguments and environment stay unchanged.
+Without this option, the build environment stays unchanged.
 
 What the script does:
 

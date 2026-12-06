@@ -100,7 +100,8 @@ native-test-keys = ["bitsov-ffi/native-test-keys"]
 # Lets the host toolchain compile the pure-client cfg path before mobile SDKs
 # are installed. Tauri mobile targets select the same path through `cfg(mobile)`.
 mobile = ["bitsov-ffi/mobile", "dep:tauri-plugin-barcode-scanner"]
-# Opt-in on macOS with BITSOV_LOCAL_OWNER_CEREMONY=1; bundled rc9 supports #237.
+# In-app owner setup for the node on this Mac (bundled rc9 supports #237).
+# scripts/package-mac.sh turns it on; then it runs unless BITSOV_LOCAL_OWNER_CEREMONY=0.
 local-owner-ceremony = []
 # Mock-only SIT reader example. Pulls in `mock-node`; not part of the app binary.
 sit-mock = ["dep:mock-node"]
