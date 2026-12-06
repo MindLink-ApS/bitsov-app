@@ -132,6 +132,26 @@ describe('paying the minutes of one outgoing call', () => {
     expect(s.stops[0]?.message).toMatch(/nothing was paid for it/i);
   });
 
+  it('a stop past the hold is marked as the hold used up; a hold above the consent is not', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 1 });
+    const s = session(node);
+    await s.confirmed();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.stops.map((x) => [x.code, x.pastHold])).toEqual([['hold_refused', true]]);
+    const host = session(fakeNode({ now: () => Date.now() }), async () => fail('call_minutes_above_hold', 'past the hold'));
+    await host.confirmed();
+    host.minutes.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.stops.map((x) => [x.code, x.pastHold])).toEqual([['hold_refused', true]]);
+    const above = session(fakeNode({ now: () => Date.now() }), async () => fail('call_hold_above_consent', ABOVE));
+    await above.confirmed();
+    above.minutes.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(above.stops.map((x) => [x.code, x.pastHold])).toEqual([['hold_refused', undefined]]);
+  });
+
   it('the sum of paid receipts stops a minute when the node’s spent figure lags', async () => {
     const node = fakeNode({ now: () => Date.now(), minutes: 2 });
     const settle = node.settle;

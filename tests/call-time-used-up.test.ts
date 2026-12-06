@@ -69,6 +69,31 @@ describe('the paid time used up', () => {
     expect(timeUsedUp(ended({ reason: 'unpaid' }))).toBe(true);
   });
 
+  it('a person hanging up in the last seconds of the paid time: the report says hangup, as the card does', () => {
+    // The engine records the paid time as used up at any end within the last 15 s...
+    expect(paidTimeUsedUp(minutes(), 600_000 - TIME_UP_SLACK_MS + 1)).toBe(10);
+    // ...but a hangup by a person is said as that, on the card and in the report alike.
+    const hungUp = ended({ reason: 'hangup', error: null });
+    expect(timeUsedUp(hungUp)).toBe(false);
+    expect(callEndLine(hungUp, 'POPS').text).toBe('Hung up');
+    expect(endReason(hungUp)).toBe('hangup');
+    // The node ending it at the end of the paid time is the time used up in both.
+    const nodeEnded = ended({ reason: 'hangup', minutes: minutes({ stop: { code: 'node_ended', message: 'x' } }) });
+    expect(timeUsedUp(nodeEnded)).toBe(true);
+    expect(endReason(nodeEnded)).toBe('duration_cap');
+  });
+
+  it('a hold refused on the last paid minute is the time used up only when the next minute went past the hold', () => {
+    const early = 600_000 - TIME_UP_SLACK_MS - 60_000;
+    const refused = (s: Partial<MinutesStop>) => minutes({ stop: { code: 'hold_refused', message: 'x', ...s } });
+    // A hold above the consent, with paid time left: not the time used up.
+    expect(paidTimeUsedUp(refused({}), early)).toBeNull();
+    // The next minute would not fit the hold: its paid time is used up.
+    expect(paidTimeUsedUp(refused({ pastHold: true }), early)).toBe(10);
+    // The paid clock running out counts whatever stopped it.
+    expect(paidTimeUsedUp(refused({}), 600_000)).toBe(10);
+  });
+
   it('Danish', async () => {
     const { setLanguagePref } = await import('../src/i18n');
     try {
