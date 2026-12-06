@@ -584,6 +584,9 @@ fn first_run_app(program: PathBuf) -> tauri::App<tauri::test::MockRuntime> {
     // Nothing listens on port 1: a health probe is refused at once.
     let state = NodeState::for_api("http://127.0.0.1:1/api/v1");
     state.local_startup.store(true, Ordering::SeqCst);
+    // These tests cover the older first-run `init` path (builds without the
+    // owner setup); keep them off the owner setup and the Keychain.
+    state.owner.test_older_first_run.store(true, Ordering::SeqCst);
     *state.test_sidecar.lock().unwrap() = Some(program);
     tauri::test::mock_builder()
         .manage(state)
