@@ -4,7 +4,7 @@ import { deviceWord, isMobilePlatform } from '../platform';
 import type { ActionError, SpendView } from './types';
 import {
   approvalSats, refusalText, secondsLeft, termLines,
-  WEEKLY_BUDGET_TERMS, type ApprovalView, type WeeklyOffer,
+  WEEKLY_BUDGET_TERMS, type ApprovalView, type WeeklyBudgetTerms, type WeeklyOffer,
 } from './ownerApproval';
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
@@ -21,6 +21,23 @@ export type WeeklyActions = {
 
 /** How often a request waiting on the other device is read again. */
 export const WEEKLY_POLL_MS = 3_000;
+
+/** The node's weekly terms in a view, or null for any other request. */
+const viewTerms = (v: ApprovalView | null): WeeklyBudgetTerms | null =>
+  (v && v.request.kind === 'weekly_budget' ? v.request.terms : null);
+
+/**
+ * A self approval signs only the terms this app asked for: every number in
+ * the node's request must equal WEEKLY_BUDGET_TERMS (the host checks again).
+ */
+export const asksForOurTerms = (v: ApprovalView): boolean => {
+  const terms = viewTerms(v);
+  return terms !== null
+    && terms.weekly_msat === WEEKLY_BUDGET_TERMS.weekly_msat
+    && terms.daily_msat === WEEKLY_BUDGET_TERMS.daily_msat
+    && terms.per_call_max_msat === WEEKLY_BUDGET_TERMS.per_call_max_msat
+    && terms.days === WEEKLY_BUDGET_TERMS.days;
+};
 
 const clock = (secs: number) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
 
@@ -42,6 +59,9 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
   const tap = () => (mobile ? t('biometrics') : t('uiTouchID'));
   const [phase, setPhase] = createSignal<'idle' | 'busy' | 'waiting' | 'opening'>('idle');
   const [view, setView] = createSignal<ApprovalView | null>(null);
+  // The node's request last read: the card states its numbers, not ours.
+  const [shown, setShown] = createSignal<ApprovalView | null>(null);
+  const [stillOpening, setStillOpening] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   // Every answer that lands after the card is gone is dropped: nothing is
   // signed or opened from a card the owner no longer sees.
@@ -54,16 +74,23 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
     setPhase('opening');
     const r = await props.actions.weeklyOpen();
     if (!alive) return;
-    if (!r.ok) { setError(said(r.error)); setPhase('idle'); }
+    if (!r.ok) { setError(said(r.error)); setPhase('idle'); return; }
+    // The node opens the window by itself; until it does, the card is usable
+    // again and says that the approved request still waits.
+    if (r.value.state !== 'open') { setStillOpening(true); setPhase('idle'); }
   };
   const ask = async () => {
     if (phase() !== 'idle' || props.offer.pausedUntilMs) return;
     setError(null);
+    setStillOpening(false);
     setPhase('busy');
     const r = await props.actions.weeklyAsk();
     if (!alive) return;
     if (!r.ok) { setError(said(r.error)); setPhase('idle'); return; }
+    setShown(r.value);
     if (r.value.self_approval === true) {
+      // Never prompt for numbers other than the ones this card asked for.
+      if (!asksForOurTerms(r.value)) { setError(t('weeklyAskTermsDiffer')); setPhase('idle'); return; }
       const a = await props.actions.weeklySelfApprove(r.value.op_id, r.value.approval_message);
       if (!alive) return;
       if (!a.ok) { setError(said(a.error)); setPhase('idle'); return; }
@@ -98,13 +125,20 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
     onCleanup(() => { current = false; clearInterval(timer); });
   });
 
-  const terms = WEEKLY_BUDGET_TERMS;
+  const terms = () => {
+    const node = viewTerms(shown());
+    return {
+      daily_msat: node?.daily_msat ?? WEEKLY_BUDGET_TERMS.daily_msat,
+      per_call_max_msat: node?.per_call_max_msat ?? WEEKLY_BUDGET_TERMS.per_call_max_msat,
+      days: node?.days ?? WEEKLY_BUDGET_TERMS.days,
+    };
+  };
   return (
     <div class="approval weekly-budget" data-weekly-budget={phase()}>
       <Show when={props.offer.pausedUntilMs} fallback={<>
         <p>
           <strong>{t('weeklyAskTitle')}.</strong>{' '}
-          {t('weeklyAskTerms', approvalSats(terms.daily_msat), approvalSats(terms.per_call_max_msat), terms.days)}
+          {t('weeklyAskTerms', approvalSats(terms().daily_msat), approvalSats(terms().per_call_max_msat), terms().days)}
         </p>
         <p class="hint" data-weekly-hint>{props.offer.self ? t('weeklyAskSelfHint', device()) : t('weeklyAskOtherHint')}</p>
         <Show when={phase() === 'waiting' && view()}>
@@ -121,6 +155,9 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
         </Show>
         <Show when={phase() === 'opening'}>
           <p class="hint" role="status" data-weekly-opening>{t('weeklyAskOpening')}</p>
+        </Show>
+        <Show when={phase() === 'idle' && stillOpening()}>
+          <p class="hint" role="status" data-weekly-still-opening>{t('weeklyAskStillOpening')}</p>
         </Show>
         <Show when={phase() === 'idle' || phase() === 'busy'}>
           <div class="form-actions">

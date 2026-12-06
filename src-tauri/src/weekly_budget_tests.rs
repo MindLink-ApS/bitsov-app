@@ -9,7 +9,7 @@ fn view(self_approval: bool) -> Value {
     let mut v = json!({
         "op_id": OP, "node": "fp", "client_id": "requester", "client_pubkey": "ABCDEF000000123456",
         "epoch": 2, "grant_op": null,
-        "request": {"kind": "weekly_budget", "terms": {"weekly_msat": 10_000_000, "daily_msat": 2_500_000, "per_call_max_msat": 700_000, "days": 7}},
+        "request": {"kind": "weekly_budget", "terms": {"weekly_msat": 17_500_000, "daily_msat": 2_500_000, "per_call_max_msat": 700_000, "days": 7}},
         "nonce": "ab".repeat(16), "expires_at": 1_790_000_300,
         "approval_message": "", "status": "pending",
         "owner_action": "Approve these exact terms on a different enrolled owner device",
@@ -31,7 +31,7 @@ fn expected(v: &Value) -> String {
 fn the_message_is_the_node_format_byte_for_byte() {
     assert_eq!(
         view(false)["approval_message"],
-        "bitsov-owner-approval-v1\nnode:fp\nkind:weekly_budget\nclient:requester\nclient_pubkey:ABCDEF000000123456\nepoch:2\ngrant_op:-\nrecipient:-\nmax_total_msat:10000000\nbudget_msat:10000000\nper_call_max_msat:700000\nwindow_secs:604800\nop_id:12345678-1234-1234-1234-123456789abc\nnonce:abababababababababababababababab\nexpires_at:1790000300\ndaily_msat:2500000"
+        "bitsov-owner-approval-v1\nnode:fp\nkind:weekly_budget\nclient:requester\nclient_pubkey:ABCDEF000000123456\nepoch:2\ngrant_op:-\nrecipient:-\nmax_total_msat:17500000\nbudget_msat:17500000\nper_call_max_msat:700000\nwindow_secs:604800\nop_id:12345678-1234-1234-1234-123456789abc\nnonce:abababababababababababababababab\nexpires_at:1790000300\ndaily_msat:2500000"
     );
     assert_eq!(
         view(true)["approval_message"].as_str().unwrap(),
@@ -50,7 +50,7 @@ fn the_terms_and_prompt_come_only_from_the_node_fields() {
         [
             "Let this app spend from a weekly budget",
             "Each day: up to 2\u{202f}500 sats",
-            "In all: up to 10\u{202f}000 sats",
+            "In all: up to 17\u{202f}500 sats",
             "Each payment: up to 700 sats",
             "Messages: up to 6 sats each",
             "For: 7 days",
@@ -58,7 +58,7 @@ fn the_terms_and_prompt_come_only_from_the_node_fields() {
     );
     assert_eq!(
         self_prompt(&v),
-        "Let this app spend from a weekly budget · Each day: up to 2\u{202f}500 sats · In all: up to 10\u{202f}000 sats · Each payment: up to 700 sats · Messages: up to 6 sats each · For: 7 days · On this Mac, the box’s only owner device"
+        "Let this app spend from a weekly budget · Each day: up to 2\u{202f}500 sats · In all: up to 17\u{202f}500 sats · Each payment: up to 700 sats · Messages: up to 6 sats each · For: 7 days · On this Mac, the box’s only owner device"
     );
     let mut one = view(false);
     one["request"]["terms"]["days"] = json!(1);
@@ -123,12 +123,53 @@ fn self_approval_checks_precede_any_prompt() {
 }
 
 #[test]
+fn a_self_approval_signs_only_the_terms_this_app_asked_for() {
+    // The renderer and the host state the same numbers.
+    let ts = include_str!("../../src/control/ownerApproval.ts");
+    assert!(ts.contains(
+        "WEEKLY_BUDGET_TERMS = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 }"
+    ));
+    let v = view(true);
+    assert_eq!(*checked_view(&v).unwrap().terms(), ASKED);
+    // A node view whose bytes match its own fields, but whose numbers are not
+    // the ones the card showed, is refused before any prompt.
+    for (field, value) in [
+        ("weekly_msat", json!(35_000_000)),
+        ("daily_msat", json!(1_000_000)),
+        ("per_call_max_msat", json!(2_000_000)),
+        ("days", json!(3)),
+    ] {
+        let mut other = v.clone();
+        other["request"]["terms"][field] = json!(value);
+        other["approval_message"] = json!(expected(&other));
+        assert!(checked_view(&other).is_ok(), "{field}: a well-formed view");
+        let shown = other["approval_message"].as_str().unwrap();
+        assert_eq!(checked_self(&other, "requester", shown).unwrap_err().code, "approval_changed", "{field}");
+    }
+}
+
+#[tokio::test]
+async fn other_terms_never_reach_the_prompt() {
+    let mut other = view(true);
+    other["request"]["terms"]["per_call_max_msat"] = json!(2_000_000);
+    other["approval_message"] = json!(expected(&other));
+    let shown = other["approval_message"].as_str().unwrap().to_owned();
+    let read = line("GET", &format!("/pair/approval/{OP}"));
+    let e = refused_before_prompt(
+        vec![(line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)), (read, 200, other)],
+        &shown,
+    )
+    .await;
+    assert_eq!(e.code, "approval_changed");
+}
+
+#[test]
 fn another_owner_device_approves_an_ordinary_request_but_never_a_self_approval() {
     let v = view(false);
     let shown = v["approval_message"].as_str().unwrap();
     assert_eq!(
         owner_approval::checked_approval(&v, "owner", shown).unwrap(),
-        "Let this app spend from a weekly budget · Each day: up to 2\u{202f}500 sats · In all: up to 10\u{202f}000 sats · Each payment: up to 700 sats · Messages: up to 6 sats each · For: 7 days · Requested by app abcdef…123456"
+        "Let this app spend from a weekly budget · Each day: up to 2\u{202f}500 sats · In all: up to 17\u{202f}500 sats · Each payment: up to 700 sats · Messages: up to 6 sats each · For: 7 days · Requested by app abcdef…123456"
     );
     let s = view(true);
     assert_eq!(
@@ -289,7 +330,7 @@ async fn second_devices_pauses_and_changes_never_reach_the_prompt() {
     assert_ne!(e.code, "approval_changed");
     // The request changed between the read and the re-read before the prompt.
     let mut moved = v.clone();
-    moved["request"]["terms"]["weekly_msat"] = json!(17_500_000);
+    moved["request"]["terms"]["weekly_msat"] = json!(10_000_000);
     moved["approval_message"] = json!(expected(&moved));
     let e = refused_before_prompt(
         vec![(keys_line.clone(), 200, keys(1, &[KEY], None)), (read.clone(), 200, v.clone()), (read.clone(), 200, moved)],

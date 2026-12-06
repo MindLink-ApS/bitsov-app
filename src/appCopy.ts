@@ -965,6 +965,8 @@ export const appEn = {
   "weeklyAskWaiting": "Open BitSov on your other device and approve it there. It waits {0}.",
   "weeklyAskOpening": "Approved. Opening payments…",
   "weeklyAskExpired": "The request ran out before it was approved. Ask again.",
+  "weeklyAskTermsDiffer": "Your box asked for different numbers than this card shows. Nothing was approved.",
+  "weeklyAskStillOpening": "Approved. Your box has not opened payments yet; this card updates when it does.",
   "weeklyAskExactTerms": "Exactly what is approved",
   "weeklyPaused": "Approvals from your devices are paused until {0}, because a device was added or removed.",
 };
@@ -1932,6 +1934,8 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "weeklyAskWaiting": "Åbn BitSov på din anden enhed og godkend der. Den venter {0}.",
   "weeklyAskOpening": "Godkendt. Åbner for betalinger…",
   "weeklyAskExpired": "Anmodningen udløb, før den blev godkendt. Spørg igen.",
+  "weeklyAskTermsDiffer": "Din boks bad om andre tal, end kortet viser. Intet blev godkendt.",
+  "weeklyAskStillOpening": "Godkendt. Din boks har ikke åbnet for betalinger endnu; kortet opdaterer sig, når den gør.",
   "weeklyAskExactTerms": "Præcis hvad der godkendes",
   "weeklyPaused": "Godkendelser fra dine enheder er sat på pause til {0}, fordi en enhed blev tilføjet eller fjernet.",
 };

@@ -137,14 +137,25 @@ pub(crate) fn self_prompt(view: &View) -> String {
     format!("{} · On this Mac, the box’s only owner device", lines(view.terms()).join(" · "))
 }
 
+/// What this app asks for (ownerApproval.ts `WEEKLY_BUDGET_TERMS`), the
+/// numbers its card states. A self approval signs nothing else.
+pub(crate) const ASKED: Terms = Terms {
+    weekly_msat: 17_500_000,
+    daily_msat: 2_500_000,
+    per_call_max_msat: 700_000,
+    days: 7,
+};
+
 /// Every check before a self-approval prompt: the node's view is this
-/// pairing's own self-approval request, pending, its bytes exactly its fields
-/// and exactly what the owner was shown.
+/// pairing's own self-approval request, pending, for exactly the terms this
+/// app asked for, its bytes exactly its fields and exactly what the owner was
+/// shown.
 fn checked_self(value: &Value, client: &str, displayed: &str) -> Result<View, ActionError> {
     let view = checked_view(value)?;
     if !view.self_approval
         || view.client_id != client
         || view.status != "pending"
+        || *view.terms() != ASKED
         || view.approval_message.as_bytes() != displayed.as_bytes()
     {
         return Err(changed());

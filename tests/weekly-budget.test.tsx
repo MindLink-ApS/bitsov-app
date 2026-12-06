@@ -11,7 +11,7 @@ import {
   approvalReason, refusalText, termLines, weeklyOffer, WEEKLY_BUDGET_TERMS,
   type ApprovalView, type DeviceKeysView,
 } from '../src/control/ownerApproval';
-import { WeeklyBudgetCard, WEEKLY_POLL_MS, type WeeklyActions } from '../src/control/WeeklyBudget';
+import { asksForOurTerms, WeeklyBudgetCard, WEEKLY_POLL_MS, type WeeklyActions } from '../src/control/WeeklyBudget';
 
 // Node #696: where spending waits on the box, the app asks for a weekly
 // budget an owner device approves once, instead of the console card.
@@ -127,6 +127,32 @@ describe('the weekly budget card', () => {
     await waitFor(() => expect(calls).toContain('open'));
     const v = weeklyView(true);
     expect(calls).toEqual(['ask', `self:${v.op_id}:${v.approval_message}`, 'open']);
+  });
+
+  it('never prompts Touch ID for numbers other than the ones the card asked for, and shows the node numbers', async () => {
+    const other = weeklyView(true, { request: { kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS, daily_msat: 5_000_000, per_call_max_msat: 2_000_000 } } });
+    expect(asksForOurTerms(other)).toBe(false);
+    expect(asksForOurTerms(weeklyView(true))).toBe(true);
+    const calls = show(true, { weeklyAsk: async () => { calls.push('ask'); return { ok: true, value: other }; } });
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-error]')).not.toBeNull());
+    expect(calls).toEqual(['ask']);
+    expect($('[data-weekly-error]')!.textContent).toBe('Your box asked for different numbers than this card shows. Nothing was approved.');
+    // The card now states what the node asked for, not the app's numbers.
+    expect(visible()).toContain("5\u202f000 sats");
+    expect(visible()).toContain("2\u202f000 sats");
+    expect($<HTMLButtonElement>('[data-weekly-ask]')!.disabled).toBe(false);
+  });
+
+  it('when the node has not opened payments yet, the card is usable again and says it still waits', async () => {
+    const pending = { state: 'pending', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 } as unknown as SpendView;
+    const calls = show(true, { weeklyOpen: async () => { calls.push('open'); return { ok: true, value: pending }; } });
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-still-opening]')).not.toBeNull());
+    expect($('[data-weekly-opening]')).toBeNull();
+    expect($('[data-weekly-still-opening]')!.textContent).toBe('Approved. Your box has not opened payments yet; this card updates when it does.');
+    expect($<HTMLButtonElement>('[data-weekly-ask]')!.disabled).toBe(false);
+    expect(mount.querySelector('[data-weekly-budget]')!.getAttribute('data-weekly-budget')).toBe('idle');
   });
 
   it('a refused or cancelled Touch ID opens nothing and says why', async () => {
