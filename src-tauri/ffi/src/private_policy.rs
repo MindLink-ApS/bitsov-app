@@ -200,7 +200,7 @@ pub fn private_sddl(user_sid: &str, kind: ObjectKind) -> Result<String, Refusal>
     Ok(format!("O:{user_sid}D:P(A;{flags};FA;;;{user_sid})"))
 }
 
-/// The MCP endpoint's pipe (ADR H3953 A1 §1.3): at most this many clients at once.
+/// The MCP endpoint's pipe: at most this many clients at once.
 pub const MCP_PIPE_MAX_CONNECTIONS: usize = 8;
 /// `PIPE_ACCESS_DUPLEX`.
 pub const MCP_PIPE_OPEN_MODE: u32 = 0x3;
