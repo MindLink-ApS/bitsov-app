@@ -23927,29 +23927,44 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let node = rt.block_on(minute_ready(routes));
         let (read, go_on) = pause_points::arm(&node.state.api_base, "end_wait_read");
         let reads = |node: &Fake| node.targets().iter().filter(|t| t.contains("/calls?")).count();
-        let (holding, released) = (AtomicBool::new(false), AtomicBool::new(false));
+        let released = AtomicBool::new(false);
+        let (holding, held) = std::sync::mpsc::channel();
+        let (end_returned, returned) = std::sync::mpsc::channel::<()>();
         std::thread::scope(|s| {
             // A failure below releases End, so the scope's join cannot hang on it.
             let _release = release_on_drop(&node.state.api_base, "end_wait_read", &go_on);
             let end = s.spawn(|| rt.block_on(do_op_end_call_when_node_ends(&node.state, CALL_ID, None)));
+            // Wait for End to reach the pause, however long a loaded machine
+            // takes; End can only get there or return, never hang.
             rt.block_on(async {
-                tokio::time::timeout(Duration::from_secs(2), read.notified()).await.expect("End's first read completed");
+                let arrived = read.notified();
+                tokio::pin!(arrived);
+                loop {
+                    tokio::select! {
+                        _ = &mut arrived => break,
+                        _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                            assert!(!end.is_finished(), "End returned before its first read completed");
+                        }
+                    }
+                }
             });
             let before = reads(&node);
+            // The deadline was set before the paused read, so it has passed now.
             std::thread::sleep(END_WAIT_MAX);
-            s.spawn(|| {
-                let _token = node.state.token.lock().unwrap();
-                holding.store(true, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(500));
-                released.store(true, Ordering::SeqCst);
+            let (state, released) = (&node.state, &released);
+            s.spawn(move || {
+                let _token = state.token.lock().unwrap();
+                let _ = holding.send(());
+                // Held until End has returned. If End waits for it instead, it is
+                // let go after a generous bound, and that is noted as the failure.
+                if returned.recv_timeout(Duration::from_secs(30)).is_err() {
+                    released.store(true, Ordering::SeqCst);
+                }
             });
-            let limit = Instant::now() + Duration::from_secs(5);
-            while !holding.load(Ordering::SeqCst) {
-                assert!(Instant::now() < limit, "the credential was never taken");
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            held.recv_timeout(Duration::from_secs(30)).expect("the credential was taken");
             go_on.notify_one();
             let error = end.join().unwrap().unwrap_err();
+            let _ = end_returned.send(());
             assert_eq!(error.code, "not_dispatched");
             assert!(!released.load(Ordering::SeqCst), "a read began at the deadline and waited for the credential");
             assert_eq!(reads(&node), before, "a read reached the node at the deadline");
