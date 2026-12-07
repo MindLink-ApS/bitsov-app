@@ -78,6 +78,23 @@ export function minuteFitsHold(hold: CallReservation, agreedMaxMsat: number | nu
   return Number.isSafeInteger(most) && Number.isSafeInteger(limit) && most <= limit;
 }
 
+/** The most minutes a node holds for one call (4 hours), renewals included. */
+const CALL_MAX_MINUTES = 240;
+
+/**
+ * The minutes the host's next renewal adds to `hold`, as the host works it
+ * out: the agreed renewal (`renewMinutes`), at the hold's pinned per-minute
+ * price plus routing fee, never past the 4-hour ceiling or the most the owner
+ * agreed to hold (`agreedMaxMsat`). Zero: the call stops at this hold.
+ */
+export function renewalMinutes(hold: CallReservation, renewMinutes: number | null, agreedMaxMsat: number | null): number {
+  if (renewMinutes === null || agreedMaxMsat === null || !Number.isSafeInteger(renewMinutes) || renewMinutes <= 0) return 0;
+  const minute = hold.per_block_msat + hold.per_block_fee_msat;
+  if (!Number.isSafeInteger(minute) || minute <= 0 || !Number.isSafeInteger(hold.reserved_msat)) return 0;
+  const room = Math.floor(Math.max(0, agreedMaxMsat - hold.reserved_msat) / minute);
+  return Math.max(0, Math.min(renewMinutes, CALL_MAX_MINUTES - hold.max_call_minutes, room));
+}
+
 /**
  * Refused before anything was paid, for a reason that passes by itself: their
  * node or this one is catching up, a rate breaker, a channel read that failed. Each attempt is a new operation, so nothing is paid twice.
@@ -117,6 +134,14 @@ export type MinutesView = {
   agreedBlockMsat: number;
   /** The most the caller's node would hold, shown before dialling. */
   reservationMaxMsat: number | null;
+  /**
+   * The owner agreed before dialling that the call goes on past that hold: the host renews it near
+   * its end, at the agreed per-minute price, and checks every renewed hold against that consent.
+   * Renewals never raise `reservationMaxMsat`.
+   */
+  renews?: boolean;
+  /** The minutes each renewal asks for (`MinutesConsent.renew_minutes`); null when none is agreed. */
+  renewMinutes?: number | null;
   /** The node's reservation for this call, as last read; null until the node reports one. */
   reservation: CallReservation | null;
   /** The owner confirmed the node's hold (its exact total, at the host). No minute is paid before. */
@@ -187,6 +212,8 @@ export function createCallMinutes(opts: {
   callId: string;
   agreedBlockMsat: number;
   reservationMaxMsat: number | null;
+  /** The call may go on past its first hold, this many minutes per renewal (see `MinutesView.renews`). */
+  renewMinutes?: number | null;
   /** Outgoing: pay the blocks. Incoming: only watch the node end the call (the caller pays). */
   pays: boolean;
   deps: MinutesDeps;
@@ -199,7 +226,7 @@ export function createCallMinutes(opts: {
 }): CallMinutes {
   const { peer, callId, deps, now } = opts;
   let view: MinutesView = {
-    agreedBlockMsat: opts.agreedBlockMsat, reservationMaxMsat: opts.reservationMaxMsat,
+    agreedBlockMsat: opts.agreedBlockMsat, reservationMaxMsat: opts.reservationMaxMsat, renews: (opts.renewMinutes ?? 0) > 0, renewMinutes: (opts.renewMinutes ?? 0) > 0 ? opts.renewMinutes! : null,
     reservation: null, confirmed: false, confirming: false, holdError: null,
     paidUntilMs: null, blocks: 0, receiptsMsat: 0, paying: false, lostMinute: false, undeliveredMinute: false, undeliveredPendingId: null, stop: null, settled: false, final: false,
   };
@@ -291,6 +318,7 @@ export function createCallMinutes(opts: {
     const wait = due + (status.next_block_seq > 0 ? DUE_MARGIN_MS : 0) - now();
     if (wait > 0) { schedule(Math.min(wait, STATUS_POLL_MS), () => void tick()); return; }
     if (!payable()) return;
+    // A renewed hold may pass the first one, never the most agreed before Ring (renewals included).
     if (hold && !minuteFitsHold(hold, view.reservationMaxMsat, view.receiptsMsat)) { stopWith('hold_refused', tr('caMinutesPastHold')); return; }
     await payBlock(status.next_block_seq);
   };
