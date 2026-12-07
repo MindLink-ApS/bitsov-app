@@ -516,10 +516,11 @@ struct CallConsent {
     /// Grows only once a renewed hold is confirmed, never past the agreed
     /// most held (`consent.max_hold_msat`). Zero until then.
     renewed_msat: u64,
-    /// The last renewal the host asked for and the node has not yet applied:
-    /// the confirmed hold it saw (minutes, total, pinned price and routing
-    /// fee) and the minutes it asked to add. Only a hold grown by exactly
-    /// that, at that same pinned price and fee, is confirmed without the owner.
+    /// The renewal the host is asking for right now, while its request is
+    /// with the node: the confirmed hold it saw (minutes, total, pinned price
+    /// and routing fee) and the minutes it asked to add. Only a hold grown by
+    /// exactly that, at that same pinned price and fee, is confirmed without
+    /// the owner. Withdrawn once the request is answered (or not sent).
     renewal: Option<AskedRenewal>,
     phase: ConsentPhase,
     /// The offer for this call is with the node right now.
@@ -9082,11 +9083,14 @@ fn renewed_total(r: AskedRenewal) -> Option<u64> {
 /// and routing allowance at most. Only while the owner's spending is open and
 /// not stopped since the call began, and the node lists the capability. The
 /// renewal moves no money; the node checks it against every limit of the
-/// grant. Whatever the answer, the node's hold is read again and checked
-/// against the consent, and a refusal of it (a hold above the consent hangs
-/// up) is this minute's answer; the renewed hold and consent, or `None` when
-/// the hold is as it was. A renewal not sent is withdrawn (`PendingAsk`):
-/// nothing it would have grown is confirmed.
+/// grant. Accepted by the node: its hold is read again and checked against
+/// the consent, and a refusal of it (a hold above the consent hangs up) is
+/// this minute's answer; else that hold and the consent as confirmed now,
+/// which the caller pays from only if the confirmation names that hold.
+/// `None`: no renewal accepted, the hold as it was. The ask is withdrawn
+/// whatever the outcome (`PendingAsk`) unless the node applied exactly it:
+/// a renewal not sent, refused, unanswered, or answered with any other hold
+/// is never confirmed later.
 async fn renew_call_hold_if_due(state: &NodeState, status: &serde_json::Value, target: &str, call_id: &str, seq: u32,
     hold: &control::CallReservation, consent: &CallConsent) -> Result<Option<(control::CallReservation, CallConsent)>, ActionError> {
     let Some(minutes) = consent.consent.renew_minutes else { return Ok(None) };
@@ -9118,8 +9122,9 @@ async fn renew_call_hold_if_due(state: &NodeState, status: &serde_json::Value, t
         }
         entry.renewal = Some(asked);
     }
-    // From here every way out that does not send the renewal withdraws it.
-    let mut pending = PendingAsk { state, consent, asked, sent: false };
+    // From here every way out withdraws the ask, unless the renewed hold read
+    // below applied exactly it (then it is already cleared).
+    let pending = PendingAsk { state, consent, asked };
     let body = serde_json::json!({
         "peer": target, "call_id": call_id, "from_minutes": hold.max_call_minutes, "add_minutes": add, "max_hold_msat": limit,
     });
@@ -9141,25 +9146,25 @@ async fn renew_call_hold_if_due(state: &NodeState, status: &serde_json::Value, t
         ok
     };
     // Spending open and not stopped since the call began, and the call still
-    // live, asked again right before every send. Refused or unanswered: the
-    // hold read below is the answer.
-    let _ = call_api_gated(state, Some(&bound), reqwest::Method::POST, "/calls/renew", Some(body), Some(&sendable)).await;
-    pending.sent = passed.load(Ordering::SeqCst) >= 2;
-    if !pending.sent { return Ok(None); }
-    drop(pending);
+    // live, asked again right before every send. Not sent, refused or
+    // unanswered: the ask is withdrawn and the hold stays as confirmed, so a
+    // hold the node grows later is not confirmed without the owner.
+    let answer = call_api_gated(state, Some(&bound), reqwest::Method::POST, "/calls/renew", Some(body), Some(&sendable)).await;
+    let accepted = passed.load(Ordering::SeqCst) >= 2 && answer.is_ok_and(|(code, _)| code.is_success());
+    if !accepted { return Ok(None); }
     let (_, renewed, again) = checked_call_hold(state, target, call_id).await?;
     let again = confirm_renewed_hold(state, again, &renewed);
-    Ok((renewed.reserved_msat != hold.reserved_msat && again.confirmed_msat == Some(renewed.reserved_msat)).then_some((renewed, again)))
+    drop(pending);
+    Ok(Some((renewed, again)))
 }
 
 /// A renewal asked of the node (`CallConsent::renewal`), withdrawn when
-/// dropped unless it was sent: a hold that only matches an ask never sent is
-/// never confirmed.
-struct PendingAsk<'a> { state: &'a NodeState, consent: &'a CallConsent, asked: AskedRenewal, sent: bool }
+/// dropped: a hold that only matches an ask not applied when it was answered
+/// is never confirmed.
+struct PendingAsk<'a> { state: &'a NodeState, consent: &'a CallConsent, asked: AskedRenewal }
 
 impl Drop for PendingAsk<'_> {
     fn drop(&mut self) {
-        if self.sent { return; }
         let mut kept = self.state.call_consents.lock().unwrap();
         if let Some(entry) = kept.find_mut(&self.consent.node_id, &self.consent.peer, &self.consent.call_id) {
             if entry.renewal == Some(self.asked) { entry.renewal = None; }
@@ -9220,8 +9225,13 @@ async fn do_call_block(state: &NodeState, peer: &str, call_id: &str, seq: u32) -
         // fits the hold either way. A renewal not made leaves the hold as it is.
         if let Some((renewed, again)) = renew_call_hold_if_due(state, &caps.status, &target, call_id, seq, &hold, &consent).await? {
             (hold, consent) = (renewed, again);
-            // This minute is paid from the renewed hold: its price, routing fee
-            // and grant limit are checked again from that hold.
+            // This minute is paid from the node's hold as read after the
+            // renewal, and only if the owner's confirmation names it (the
+            // renewal applied as asked, or the hold unchanged). Repriced, grown
+            // by other minutes, or not confirmed while spending was stopped:
+            // nothing is paid until the owner confirms that hold.
+            consent_payable(state, &consent, hold.reserved_msat)?;
+            // Its price, routing fee and grant limit are checked again from that hold.
             (cap, fee) = call_minute_terms(state, &target, &hold, &consent).await?;
         }
         let (auth, plan) = match plan_message(state, &target, false, cap, None) {
@@ -19666,19 +19676,58 @@ mod control_act_tests {
     }
 
     /// A renewed hold at another pinned price or routing fee, even one whose total
-    /// matches the renewal and stays within the agreed most, is not confirmed
-    /// without the owner: no minute is paid from it.
+    /// matches the renewal and stays within the agreed most, or one grown by other
+    /// minutes than asked within it, is not confirmed without the owner. The minute
+    /// that asked for the renewal is not paid at the old price or from the old hold
+    /// either, nor any after it, and the ask is withdrawn. Once the owner confirms
+    /// that hold, the minute is paid from it.
     #[tokio::test]
     async fn renew_at_another_price_or_fee_is_not_confirmed_without_the_owner() {
-        for reprice in [(9_000, 1_000), (7_000, 3_000)] {
-            let (routes, asked) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: Some(reprice) }.routes();
+        for (case, reprice, extra, renewed) in [
+            ("repriced", Some((9_000, 1_000)), 0, 41_000), ("other fee", Some((7_000, 3_000)), 0, 41_000), ("other minutes", None, 1, 51_000),
+        ] {
+            let (routes, asked) = RenewingHold { minutes: 2, grant: 9, extra, capability: true, reprice }.routes();
             let node = renewing_call(routes, RENEWING).await;
-            do_call_block(&node.state, A, CALL_ID, 0).await.unwrap();
-            assert_eq!(asked.lock().unwrap().len(), 1, "{reprice:?}: the renewal was asked");
-            assert_eq!(do_call_block(&node.state, A, CALL_ID, 1).await.unwrap_err().code, "call_hold_unconfirmed", "{reprice:?}");
-            assert_eq!(minutes_sent(&node), 1, "{reprice:?}: nothing paid from the repriced hold");
+            assert_eq!(do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_err().code, "call_hold_unconfirmed", "{case}");
+            assert_eq!(asked.lock().unwrap().len(), 1, "{case}: the renewal was asked");
+            assert_eq!(minutes_sent(&node), 0, "{case}: nothing paid on the hold as it was before the renewal");
             let kept = call_consent(&node.state, A, CALL_ID).unwrap();
-            assert_eq!((kept.confirmed_msat, kept.renewed_msat), (Some(21_000), 0), "{reprice:?}");
+            assert_eq!((kept.renewal, kept.confirmed_msat, kept.renewed_msat), (None, Some(21_000), 0), "{case}");
+            assert_eq!(do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_err().code, "call_hold_unconfirmed", "{case}");
+            assert_eq!(minutes_sent(&node), 0, "{case}: nothing paid from the unconfirmed hold");
+            do_call_hold(&node.state, A, CALL_ID, Some(renewed)).await.unwrap();
+            do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_or_else(|e| panic!("{case}: {} {}", e.code, e.message));
+            assert_eq!(minutes_sent(&node), 1, "{case}: paid once the owner confirmed that hold");
+            let (price, fee) = reprice.unwrap_or((8_000, 2_000));
+            let paid = node.posts().into_iter().rev().find(|(p, b)| p == "/messages/compose" && b["kind"] == 404).unwrap().1;
+            assert_eq!((paid["max_total_msat"].as_u64(), paid["max_routing_fee_msat"].as_u64()), (Some(price + fee), Some(fee)), "{case}: at the confirmed hold's own terms");
+        }
+    }
+
+    /// A node that answers the renewal without applying it: refused (409), or
+    /// accepted (200) with the hold as it was. The ask is withdrawn and this minute
+    /// is paid from the hold the owner confirmed. A hold the node reports later
+    /// that would match that ask is not confirmed without the owner: no minute is
+    /// paid from it.
+    #[tokio::test]
+    async fn renew_answered_without_being_applied_withdraws_the_ask() {
+        for code in [409u16, 200] {
+            let (routes, _) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+            let answered: Routes = Arc::new(move |m, p, b| if p == "/calls/renew" {
+                (code, if code == 200 { "{}".into() } else { serde_json::json!({"code": "budget_exceeded", "error": "budget exceeded"}).to_string() })
+            } else { routes(m, p, b) });
+            let grow = Arc::new(AtomicBool::new(false));
+            let node = renewing_call(renewing_hold_reported_unasked(answered, grow.clone()), RENEWING).await;
+            do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_or_else(|e| panic!("{code}: {} {}", e.code, e.message));
+            assert_eq!(node.posts().iter().filter(|(p, _)| p == "/calls/renew").count(), 1, "{code}: the renewal was sent");
+            assert_eq!(minutes_sent(&node), 1, "{code}: this minute is paid from the confirmed hold");
+            let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+            assert_eq!((kept.renewal, kept.confirmed_msat, kept.renewed_msat), (None, Some(21_000), 0), "{code}: the answered ask is withdrawn");
+            grow.store(true, Ordering::SeqCst);
+            assert_eq!(do_call_block(&node.state, A, CALL_ID, 1).await.unwrap_err().code, "call_hold_unconfirmed", "{code}");
+            assert_eq!(minutes_sent(&node), 1, "{code}: nothing paid from a hold the node grew after answering");
+            let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+            assert_eq!((kept.renewal, kept.confirmed_msat, kept.renewed_msat), (None, Some(21_000), 0), "{code}");
         }
     }
 

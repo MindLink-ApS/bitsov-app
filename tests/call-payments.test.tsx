@@ -27,7 +27,7 @@ import type { MediaBridge, MediaLink } from '../src/control/mediaBridge';
 import { amount } from '../src/control/format';
 import { callEndLine } from '../src/control/callEnd';
 import { provenUnpaid } from '../src/control/paymentOutcome';
-import type { ActionError, CallQuote, CallReceipt, CallReservation, CallStatus, NodeGrantSummary, SpendView } from '../src/control/types';
+import type { ActionError, CallQuote, CallReceipt, CallReservation, CallStatus, MinutesConsent, NodeGrantSummary, SpendView } from '../src/control/types';
 import type { PairingView as OnboardingPairingView } from '../src/onboarding/pairing';
 import { holdRenewal } from '../src/control/callCapabilities';
 import NODE_STATUS_OVERVIEW from './fixtures/node-status-overview.json';
@@ -1085,6 +1085,34 @@ describe('node-routed calls carry audio only, and a dead media session stops the
     await vi.waitFor(() => expect(offered.length).toBe(1));
     expect(offered[0]).toEqual({ kind: 400, minutes: { ...CONSENT, renew_minutes: 10 } });
     await vi.waitFor(() => expect(e.last().minutes?.renews).toBe(true));
+  });
+
+  it.each([0, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY, 241, Number.MAX_SAFE_INTEGER + 2])('a call limit of %s agrees no renewal: the offer carries none', async (limit) => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+    const offered: unknown[] = [];
+    const e = routedEngine(minutesOf(node, vi.fn()), {
+      callLimitMinutes: () => limit,
+      holdRenew: () => true,
+      signal: async (_peer, kind, _plaintext, _max, minutes) => { offered.push({ kind, minutes }); return okReceipt(kind); },
+    });
+    await e.engine.place(A, 'audio', QUOTE);
+    await vi.waitFor(() => expect(offered.length).toBe(1));
+    expect(offered[0]).toMatchObject({ kind: 400 });
+    expect((offered[0] as { minutes: MinutesConsent }).minutes).not.toHaveProperty('renew_minutes');
+    await vi.waitFor(() => expect(e.last().minutes?.renews).toBe(false));
+  });
+
+  it.each([1, 240])('a call limit of %s is agreed as the renewal', async (limit) => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+    const offered: { kind: number, minutes: MinutesConsent }[] = [];
+    const e = routedEngine(minutesOf(node, vi.fn()), {
+      callLimitMinutes: () => limit,
+      holdRenew: () => true,
+      signal: async (_peer, kind, _plaintext, _max, minutes) => { offered.push({ kind, minutes: minutes! }); return okReceipt(kind); },
+    });
+    await e.engine.place(A, 'audio', QUOTE);
+    await vi.waitFor(() => expect(offered.length).toBe(1));
+    expect(offered[0].minutes.renew_minutes).toBe(limit);
   });
 
   it('a node that does not renew holds gets no renewal in the offer, and the card does not say the call goes on', async () => {

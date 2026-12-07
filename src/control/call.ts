@@ -1656,8 +1656,10 @@ export function createCallEngine(deps: CallDeps) {
         }
       }
       // With the node's call limit known and a node that renews holds, the call goes on past its
-      // first hold in renewals of that size, never past the most held shown before Ring.
-      const renews = limit !== null && deps.holdRenew?.() === true;
+      // first hold in renewals of that size, never past the most held shown before Ring. Only a
+      // limit the node can hold (whole minutes, 1-240) is agreed; any other agrees no renewal.
+      const renews = limit !== null && Number.isSafeInteger(limit) && limit >= 1 && limit <= ASSUMED_CALL_LIMIT_MINUTES
+        && deps.holdRenew?.() === true;
       const consent: MinutesConsent | undefined = deps.minutes && block !== null && most !== null
         ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most, ...(renews ? { renew_minutes: limit } : {}) } : undefined;
       if (deps.authorize && !await deps.authorize(peer)) return;

@@ -1457,12 +1457,19 @@ mod tests {
     fn a_consent_holds_only_what_the_quote_showed_and_covers_only_holds_within_it() {
         let shown = MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
         assert_eq!(shown.validated(), Ok(shown));
+        for renew in [1, 10, 240] {
+            let renews = MinutesConsent { renew_minutes: Some(renew), ..shown };
+            assert_eq!(renews.validated(), Ok(renews));
+        }
         for bad in [
             MinutesConsent { max_hold_msat: 240 * 15_000 + 1, ..shown },
             MinutesConsent { max_hold_msat: 14_999, ..shown },
             MinutesConsent { block_msat: 999, ..shown },
             MinutesConsent { block_msat: u64::MAX, ..shown },
             MinutesConsent { block_msat: MAX_SAFE_MSAT, block_max_routing_fee_msat: 0, max_hold_msat: MAX_SAFE_MSAT + 1, renew_minutes: None },
+            MinutesConsent { renew_minutes: Some(0), ..shown },
+            MinutesConsent { renew_minutes: Some(241), ..shown },
+            MinutesConsent { renew_minutes: Some(u16::MAX), ..shown },
         ] {
             assert!(bad.validated().is_err(), "{bad:?}");
         }
