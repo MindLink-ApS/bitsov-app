@@ -187,12 +187,21 @@ type Replies = Arc<Mutex<Vec<(String, u16, Value)>>>;
 
 /// Answers each request with the next scripted reply, checking its line, and
 /// records every request body.
-async fn scripted(replies: Vec<(String, u16, Value)>) -> (NodeState, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
+async fn scripted(replies: Vec<(String, u16, Value)>) -> (Arc<NodeState>, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
+    scripted_hook(replies, None).await
+}
+
+/// What the owner does while the host waits on one read.
+type Hook = (usize, Box<dyn FnOnce(&NodeState) + Send>);
+
+/// `scripted`, running `hook` on the state right before the reply to request
+/// number `hook.0` (counted from 0) is sent.
+async fn scripted_hook(replies: Vec<(String, u16, Value)>, hook: Option<Hook>) -> (Arc<NodeState>, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     assert!(port != 3141 && port != 3242);
-    let state = NodeState::for_api(format!("http://127.0.0.1:{port}/api/v1"));
+    let state = Arc::new(NodeState::for_api(format!("http://127.0.0.1:{port}/api/v1")));
     *state.token.lock().unwrap() = Some("test-pairing-token".into());
     *state.auth.lock().unwrap() = AuthMode::Paired(pairing::PairedSession {
         client_id: "requester".into(),
@@ -203,6 +212,9 @@ async fn scripted(replies: Vec<(String, u16, Value)>) -> (NodeState, Arc<Mutex<V
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     let replies: Replies = Arc::new(Mutex::new(replies));
+    let on = state.clone();
+    let mut hook = hook;
+    let mut served = 0usize;
     let server = tokio::spawn(async move {
         loop {
             if replies.lock().unwrap().is_empty() {
@@ -231,6 +243,10 @@ async fn scripted(replies: Vec<(String, u16, Value)>) -> (NodeState, Arc<Mutex<V
             let (want, status, reply) = replies.lock().unwrap().remove(0);
             assert_eq!(line, want);
             log.lock().unwrap().push((line, body));
+            if hook.as_ref().is_some_and(|(at, _)| *at == served) {
+                (hook.take().unwrap().1)(&on);
+            }
+            served += 1;
             let reply = reply.to_string();
             socket
                 .write_all(format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes())
@@ -378,7 +394,7 @@ async fn a_pairing_change_during_the_prompt_posts_nothing() {
         (read, 200, v.clone()),
     ])
     .await;
-    let auth = Arc::new(state);
+    let auth = state;
     let during = auth.clone();
     let err = self_approve_with(&auth, "requester", KEY, OP, &shown, move |_, _| {
         *during.auth.lock().unwrap() = AuthMode::Unauthenticated;
@@ -389,6 +405,100 @@ async fn a_pairing_change_during_the_prompt_posts_nothing() {
     server.await.unwrap();
     assert_eq!(err.code, "approval_changed");
     assert!(seen.lock().unwrap().iter().all(|(l, _)| !l.starts_with("POST")));
+}
+
+/// The spend request the weekly card is shown for.
+fn waiting(state: &NodeState, op_id: &str) {
+    state.spend.lock().unwrap().set_pending(act::Elevation {
+        op_id: op_id.into(),
+        expires_at_ms: now_ms() + 300_000,
+        owner_action: "approve on the box".into(),
+        owner_can_grant: true,
+    });
+}
+
+/// The owner's Cancel, as `do_spend_cancel` leaves the state once the node
+/// withdrew the request.
+fn cancel(state: &NodeState) {
+    state.spend.lock().unwrap().clear_pending();
+    *state.wants.lock().unwrap() = Wants::default();
+}
+
+/// Every read of a self approval, in order: capabilities, device keys, the
+/// requester's read and the re-read right before the prompt.
+fn self_reads(v: &Value) -> Vec<(String, u16, Value)> {
+    let read = line("GET", &format!("/pair/approval/{OP}"));
+    vec![
+        status_line(),
+        (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)),
+        (read.clone(), 200, v.clone()),
+        (read, 200, v.clone()),
+    ]
+}
+
+#[tokio::test]
+async fn a_cancel_while_the_host_reads_never_reaches_the_prompt() {
+    let v = view(true);
+    let shown = v["approval_message"].as_str().unwrap().to_owned();
+    // Cancel lands while the host reads capabilities, device keys, the
+    // request, or re-reads it; or a Lock, or a request asked in its place.
+    let owner: Vec<(&str, fn(&NodeState))> = vec![
+        ("cancel", cancel),
+        ("lock", |s: &NodeState| { s.spend.lock().unwrap().lock(); }),
+        ("replaced", |s: &NodeState| waiting(s, "c502")),
+    ];
+    for (what, act) in owner {
+        for at in 0..4 {
+            let replies = self_reads(&v).into_iter().take(at + 1).collect();
+            let (state, seen, server) = scripted_hook(replies, Some((at, Box::new(act)))).await;
+            waiting(&state, "c501");
+            let err = self_approve_with(&state, "requester", KEY, OP, &shown, |_, _| {
+                panic!("{what} at read {at}: the biometric signer was reached");
+                #[allow(unreachable_code)]
+                std::future::ready(Ok(String::new()))
+            })
+            .await
+            .unwrap_err();
+            server.await.unwrap();
+            assert_eq!((err.code, err.message.as_str()), ("approval_changed", withdrawn().message.as_str()), "{what} at read {at}");
+            assert!(seen.lock().unwrap().iter().all(|(l, _)| !l.starts_with("POST")), "{what} at read {at}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_during_the_prompt_posts_nothing() {
+    let v = view(true);
+    let shown = v["approval_message"].as_str().unwrap().to_owned();
+    let (state, seen, server) = scripted(self_reads(&v)).await;
+    waiting(&state, "c501");
+    let during = state.clone();
+    let err = self_approve_with(&state, "requester", KEY, OP, &shown, move |_, _| {
+        cancel(&during);
+        std::future::ready(Ok("3045".to_string()))
+    })
+    .await
+    .unwrap_err();
+    server.await.unwrap();
+    assert_eq!((err.code, err.message.as_str()), ("approval_changed", withdrawn().message.as_str()));
+    assert!(seen.lock().unwrap().iter().all(|(l, _)| !l.starts_with("POST")));
+}
+
+#[tokio::test]
+async fn a_request_still_waiting_is_approved_with_one_touch_id() {
+    let v = view(true);
+    let shown = v["approval_message"].as_str().unwrap().to_owned();
+    let mut consumed = v.clone();
+    consumed["status"] = json!("consumed");
+    let mut replies = self_reads(&v);
+    replies.push((line("POST", &format!("/pair/approval/{OP}/approve")), 200, consumed.clone()));
+    let (state, _seen, server) = scripted(replies).await;
+    waiting(&state, "c501");
+    let out = self_approve_with(&state, "requester", KEY, OP, &shown, |_, _| std::future::ready(Ok("3045".to_string())))
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(out, consumed);
 }
 
 #[tokio::test]
@@ -415,7 +525,7 @@ fn the_cooldown_refusal_is_its_own_code() {
 
 #[test]
 fn no_refusal_text_names_a_command_a_terminal_or_the_seed() {
-    for e in [cooldown(), not_single(), changed()] {
+    for e in [cooldown(), not_single(), changed(), withdrawn()] {
         let m = e.message.to_lowercase();
         for word in ["konsensus", "terminal", "command", "seed", "token", "ssh"] {
             assert!(!m.contains(word), "{m}");
@@ -441,7 +551,7 @@ fn allowance(remaining: u64, weekly_remaining: Option<u64>, until_in: i64) -> gr
 #[test]
 fn a_proposal_fits_the_weekly_budget_or_takes_the_owner_path() {
     let now = 1_000_000;
-    let p = |amount, minimum, a: &grant::Allowance| grant::proposal_within(amount, minimum, a, now);
+    let p = |amount, minimum, a: &grant::Allowance| grant::proposal_within(amount, minimum, None, a, now);
     // Within today's room and the per-payment limit, for a day.
     assert_eq!(
         p(400_000, None, &allowance(2_500_000, Some(10_000_000), 7 * 86_400)),
@@ -466,6 +576,25 @@ fn a_proposal_fits_the_weekly_budget_or_takes_the_owner_path() {
     assert_eq!(
         p(100_000, Some(400_000), &allowance(500_000, Some(10_000_000), 86_400)),
         Some(json!({"budget_msat": 400_000, "ttl_secs": 86_400, "per_call_max_msat": 400_000}))
+    );
+}
+
+#[test]
+fn a_call_hold_above_the_per_payment_limit_takes_the_owner_path() {
+    let now = 1_000_000;
+    let a = allowance(2_500_000, Some(10_000_000), 7 * 86_400);
+    // A hold the window's per-payment limit cannot pay is never proposed inside the budget.
+    assert_eq!(grant::proposal_within(100_000, Some(900_000), Some(800_000), &a, now), None);
+    assert_eq!(grant::proposal_within(1_000_000, Some(1_000_000), Some(700_001), &a, now), None);
+    // A hold at the limit, with its signals on top, still fits.
+    assert_eq!(
+        grant::proposal_within(100_000, Some(900_000), Some(700_000), &a, now),
+        Some(json!({"budget_msat": 900_000, "ttl_secs": 86_400, "per_call_max_msat": 700_000}))
+    );
+    // An explicit budget is many payments: its size alone is no hold.
+    assert_eq!(
+        grant::proposal_within(1_200_000, Some(1_200_000), None, &a, now),
+        Some(json!({"budget_msat": 1_200_000, "ttl_secs": 86_400, "per_call_max_msat": 700_000}))
     );
 }
 

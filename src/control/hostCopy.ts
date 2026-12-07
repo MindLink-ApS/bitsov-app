@@ -26,6 +26,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['This app is not paired with a node.', 'Denne app er ikke parret med en boks.'],
   ['Your node is not signed in yet.', 'Din boks er ikke logget ind endnu.'],
   ['The request changed after it was shown. Nothing was signed.', 'Anmodningen blev ændret, efter den blev vist. Intet blev underskrevet.'],
+  ['The request was cancelled before it was approved. Nothing was approved.', 'Anmodningen blev annulleret, før den blev godkendt. Intet blev godkendt.'],
   ['Invalid approval operation id.', 'Godkendelsen har et ugyldigt id.'],
   ['Invalid owner approval request.', 'Ugyldig anmodning om ejerens godkendelse.'],
   ['This pairing cannot approve its own request.', 'Denne parring kan ikke godkende sin egen anmodning.'],
