@@ -9038,6 +9038,13 @@ const CALL_HOLD_RENEW_CAPABILITY: &str = "call_hold_renew_v1";
 /// The node renews a hold once at most this many of its minutes are unpaid.
 const CALL_RENEW_WITHIN_MINUTES: u32 = 2;
 
+#[cfg(test)]
+thread_local! {
+    /// Tests only: run once in `confirm_renewed_hold` between the read of
+    /// whether spending is open and the consent lock.
+    static BEFORE_RENEW_CONFIRM_LOCK: std::cell::Cell<Option<fn(&NodeState)>> = const { std::cell::Cell::new(None) };
+}
+
 /// The node's hold grew by a renewal this host asked for: the owner's
 /// confirmation follows it, within the consent (renewals included). Any
 /// other change of the hold keeps the confirmation as it was, so nothing is
@@ -9046,10 +9053,15 @@ const CALL_RENEW_WITHIN_MINUTES: u32 = 2;
 /// spending confirms nothing either.
 fn confirm_renewed_hold(state: &NodeState, consent: CallConsent, hold: &control::CallReservation) -> CallConsent {
     // Read before the consent lock: spending's own locks are never taken under it.
-    let (open, stops) = (spending_open(state), spend_stops(state));
+    let open = spending_open(state);
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_RENEW_CONFIRM_LOCK.with(std::cell::Cell::take) { hook(state); }
     let mut kept = state.call_consents.lock().unwrap();
     let Some(entry) = kept.find_mut(&consent.node_id, &consent.peer, &consent.call_id) else { return consent };
-    if !open || stops != entry.stops {
+    // The stop count is read under the lock (it is atomic and takes no lock).
+    // A pause or stop bumps it before it closes anything, so one that lands
+    // after `open` was read is seen here, and the ask is withdrawn.
+    if !open || spend_stops(state) != entry.stops {
         entry.renewal = None;
         return entry.clone();
     }
@@ -19672,6 +19684,30 @@ mod control_act_tests {
         let (_, hold, consent) = checked_call_hold(&node.state, A, CALL_ID).await.unwrap();
         assert_eq!(hold.reserved_msat, 41_000);
         let kept = confirm_renewed_hold(&node.state, consent, &hold);
+        assert_eq!((kept.renewal, kept.confirmed_msat, kept.renewed_msat), (None, Some(21_000), 0));
+        do_budget_resume(&node.state).await.unwrap();
+        assert_eq!(do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_err().code, "call_hold_unconfirmed");
+        assert_eq!(minutes_sent(&node), 0);
+    }
+
+    /// Spending paused after the renewal check read it open but before the
+    /// consent lock: the renewed hold is not confirmed, the ask is withdrawn,
+    /// and reopening spending pays nothing from it.
+    #[tokio::test]
+    async fn a_pause_between_the_spending_read_and_the_consent_lock_withdraws_the_ask() {
+        let (routes, _) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let grow = Arc::new(AtomicBool::new(false));
+        let node = renewing_call(renewing_hold_reported_unasked(routes, grow.clone()), RENEWING).await;
+        let asked = AskedRenewal { from_minutes: 2, from_msat: 21_000, block_msat: 8_000, fee_msat: 2_000, add_minutes: 2 };
+        let node_id = call_consent(&node.state, A, CALL_ID).unwrap().node_id;
+        node.state.call_consents.lock().unwrap().find_mut(&node_id, A, CALL_ID).unwrap().renewal = Some(asked);
+        grow.store(true, Ordering::SeqCst);
+        let (_, hold, consent) = checked_call_hold(&node.state, A, CALL_ID).await.unwrap();
+        assert_eq!(hold.reserved_msat, 41_000);
+        assert!(spending_open(&node.state), "spending is open when the check starts");
+        BEFORE_RENEW_CONFIRM_LOCK.with(|h| h.set(Some(|state| { do_budget_pause(state).unwrap(); })));
+        let kept = confirm_renewed_hold(&node.state, consent, &hold);
+        assert!(BEFORE_RENEW_CONFIRM_LOCK.with(|h| h.get()).is_none(), "the pause ran in the window");
         assert_eq!((kept.renewal, kept.confirmed_msat, kept.renewed_msat), (None, Some(21_000), 0));
         do_budget_resume(&node.state).await.unwrap();
         assert_eq!(do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_err().code, "call_hold_unconfirmed");
