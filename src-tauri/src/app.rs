@@ -738,6 +738,9 @@ struct Wants {
     /// (its minimum) or an explicit replacement budget, whichever is more.
     /// A request asked again in its place carries it over.
     need: Option<u64>,
+    /// The largest call hold among those: one payment a window opened inside
+    /// a weekly budget must still let through.
+    hold: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -7383,7 +7386,7 @@ async fn do_spend_request(state: &NodeState, budget_msat: Option<u64>, call_peer
         .and_then(|(hold, signals)| hold.checked_add(signals))
         .filter(|total| *total <= control::MAX_SAFE_MSAT)
         .ok_or_else(|| ActionError::new("call_price_unknown", "The call price is unavailable. Read it again before requesting a call budget."))?;
-    Ok(spend_advance_with_proposal(state, Some(Want::Window), None, Some(minimum)).await?.view)
+    Ok(spend_advance_with_hold(state, Some(Want::Window), None, Some(minimum), quote.reservation_max_msat).await?.view)
 }
 
 /// Separate the current view from the window this invocation actually armed.
@@ -7400,6 +7403,12 @@ async fn spend_advance_for(state: &NodeState, want: Option<Want>) -> Result<Spen
 }
 
 async fn spend_advance_with_proposal(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>) -> Result<SpendAdvance, ActionError> {
+    spend_advance_with_hold(state, want, budget_msat, minimum, None).await
+}
+
+/// `spend_advance_with_proposal` for a call: `hold` is its one reservation
+/// payment, which a window inside a weekly budget must be able to pay.
+async fn spend_advance_with_hold(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>) -> Result<SpendAdvance, ActionError> {
     // The shell polls spend before budget at startup. Read current authority
     // before a saved request changes the pristine approval generations. The
     // request may already have been granted, with a much longer grant expiry.
@@ -7409,7 +7418,7 @@ async fn spend_advance_with_proposal(state: &NodeState, want: Option<Want>, budg
         do_budget_status(state).await?;
     }
     restore_spend_pending(state);
-    let out = spend_advance_for_inner(state, want, budget_msat, minimum).await;
+    let out = spend_advance_for_inner(state, want, budget_msat, minimum, hold).await;
     save_spend_pending(state);
     out
 }
@@ -7452,7 +7461,7 @@ fn restore_spend_pending(state: &NodeState) {
     }
 }
 
-async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>) -> Result<SpendAdvance, ActionError> {
+async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>) -> Result<SpendAdvance, ActionError> {
     if want.is_some() && budget_paused(state)? {
         return Err(ActionError::new("budget_paused", "Payments are paused. Resume them first."));
     }
@@ -7533,11 +7542,14 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
             }
             if let Some(want) = want {
                 let mut wants = state.wants.lock().unwrap();
-                // A new request carries only this ask; a pending one gathers them.
+                // A new request carries only this ask; a pending one gathers
+                // them, the largest need and hold included, so a request asked
+                // again in its place still covers every one.
                 if pending.is_none() {
                     *wants = Wants::default();
-                    wants.need = budget_msat.max(minimum);
                 }
+                wants.need = wants.need.max(budget_msat.max(minimum));
+                wants.hold = wants.hold.max(hold);
                 match want {
                     Want::Window => wants.window = true,
                     Want::Budget(ceiling) => wants.budget = Some(ceiling),
@@ -7622,7 +7634,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
                     },
                 }
             } else if let Some(want) = want {
-                request_id = post_elevation_request(state, want, budget_msat, minimum, generation).await?;
+                request_id = post_elevation_request(state, want, budget_msat, minimum, hold, generation).await?;
             }
         }
     }
@@ -7635,7 +7647,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
 /// Ask the node for spend (`POST /pair/elevation-request`) and remember the
 /// pending request when the window's generation is still `generation`.
 /// Returns the node's request id. Never obtains anything by itself.
-async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Option<u64>, minimum: Option<u64>, generation: u64) -> Result<Option<String>, ActionError> {
+async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>, generation: u64) -> Result<Option<String>, ActionError> {
     // One request at a time, shared with the automatic pairing ask; a request
     // that appeared meanwhile is followed, not repeated (a replacement still asks).
     let _create = state.elevation_create.lock().await;
@@ -7653,9 +7665,10 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
         ask["budget"] = grant::proposal(amount, grant::MAX_TTL_SECS, &Default::default());
     } else if node_has_g1(state).await.unwrap_or(false) {
         if let Some(budget) = budget_proposal(state, want, minimum) {
-            // Inside a live weekly budget the node opens it by itself.
+            // Inside a live weekly budget the node opens it by itself, unless
+            // a call's hold is more than one payment there may be.
             let amount = budget["budget_msat"].as_u64().unwrap_or(0);
-            ask["budget"] = weekly_budget::proposal(state, amount, minimum).await.unwrap_or(budget);
+            ask["budget"] = weekly_budget::proposal(state, amount, minimum, hold).await.unwrap_or(budget);
         }
     }
     dispatch_elevation_request(state, ask, budget_msat, generation).await
@@ -27898,6 +27911,12 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     /// `weekly_node_held`, with these token `scopes` and, until the node opens
     /// a window inside the budget, an older live grant of `older` msat.
     fn weekly_node_with(approved: Arc<AtomicBool>, offered: bool, hold: WeeklyHold, older: Option<u64>, scopes: &[&str]) -> (Fake, tempfile::TempDir, G1) {
+        weekly_node_older(approved, offered, hold, older, false, scopes)
+    }
+
+    /// `weekly_node_with`; when `late`, the older grant is there only once the
+    /// weekly budget was approved (a window the node already opened inside it).
+    fn weekly_node_older(approved: Arc<AtomicBool>, offered: bool, hold: WeeklyHold, older: Option<u64>, late: bool, scopes: &[&str]) -> (Fake, tempfile::TempDir, G1) {
         let opened = Arc::new(AtomicBool::new(false));
         let routes: Routes = Arc::new(move |m: &str, p: &str, b: &str| {
             let held = {
@@ -27919,7 +27938,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 }
                 ("GET", "/pair/grant") => {
                     let mut body = serde_json::json!({"grant": null});
-                    if let (Some(older), false) = (older, opened.load(Ordering::SeqCst)) {
+                    if let (Some(older), false, true) = (older, opened.load(Ordering::SeqCst), weekly || !late) {
                         body["grant"] = serde_json::json!({"op_id": "0a01", "client_id": "c1", "granted_at": now - 60, "expires_at": now + 86_400,
                             "budget_msat": older, "used_msat": 0, "remaining_msat": older, "per_call_max_msat": older,
                             "message_per_payment_max_msat": 6_000, "per_recipient_msat": {}, "used_by_recipient": {}});
@@ -28023,6 +28042,73 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     #[tokio::test]
     async fn weekly_budget_open_never_reuses_an_older_grant_smaller_than_asked() {
         weekly_open_carries(&["read", "receive", "spend"], Some(100_000), true).await;
+    }
+
+    /// A later, larger need on the same pending request (a call hold, then an
+    /// explicit budget, or the reverse) is what the replacement asks for.
+    #[tokio::test]
+    async fn weekly_budget_open_carries_a_later_larger_need_on_the_same_request() {
+        for (first, later, call_later) in [(Some(300_000), 1_500_000, false), (None, 600_000, true)] {
+            let approved = Arc::new(AtomicBool::new(false));
+            let (node, _dir, _g1) = weekly_node(approved.clone(), true);
+            let waiting = spend_advance_with_proposal(&node.state, Some(Want::Window), None, first).await.unwrap().view;
+            assert_eq!(waiting.pending.as_ref().map(|p| p.op_id.as_str()), Some("c501"));
+            let again = if call_later {
+                spend_advance_with_proposal(&node.state, Some(Want::Window), None, Some(later)).await.unwrap().view
+            } else {
+                do_spend_request(&node.state, Some(later), None).await.unwrap()
+            };
+            assert_eq!(again.pending.as_ref().map(|p| p.op_id.as_str()), Some("c501"), "the same request gathers it");
+            approved.store(true, Ordering::SeqCst);
+            node.seen.lock().unwrap().clear();
+            let view = weekly_budget::open(&node.state).await.unwrap();
+            let ask = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request").unwrap().1;
+            assert_eq!(ask["budget"]["budget_msat"].as_u64(), Some(later), "{first:?} then {later}: {ask}");
+            assert_eq!(view.state, act::SpendState::Open, "{:?}", node.targets());
+        }
+    }
+
+    /// A call whose hold is above the weekly budget's per-payment limit is
+    /// never asked for inside it: the replacement takes the owner's path.
+    #[tokio::test]
+    async fn weekly_budget_open_sends_a_hold_above_the_per_payment_limit_to_the_owner() {
+        for (hold, inside) in [(800_000, false), (600_000, true)] {
+            let approved = Arc::new(AtomicBool::new(false));
+            let (node, _dir, _g1) = weekly_node(approved.clone(), true);
+            let call = hold + 200_000;
+            let waiting = spend_advance_with_proposal(&node.state, Some(Want::Window), None, Some(call)).await;
+            assert!(waiting.is_ok());
+            node.state.wants.lock().unwrap().hold = Some(hold);
+            approved.store(true, Ordering::SeqCst);
+            node.seen.lock().unwrap().clear();
+            let view = weekly_budget::open(&node.state).await.unwrap();
+            let ask = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request").unwrap().1;
+            assert_eq!(ask["budget"].get("per_call_max_msat").is_some(), inside, "hold {hold}: {ask}");
+            assert_eq!(ask["budget"]["budget_msat"].as_u64(), Some(call), "hold {hold}: {ask}");
+            assert_eq!(view.state == act::SpendState::Open, inside, "hold {hold}: {:?}", node.targets());
+        }
+        // The hold reaches the proposal straight from a call's quote too.
+        let approved = Arc::new(AtomicBool::new(true));
+        let (node, _dir, _g1) = weekly_node(approved, true);
+        let view = spend_advance_with_hold(&node.state, Some(Want::Window), None, Some(1_000_000), Some(800_000)).await.unwrap().view;
+        assert_eq!(view.pending.as_ref().map(|p| p.op_id.as_str()), Some("c501"), "{:?}", node.targets());
+        assert_eq!(node.state.wants.lock().unwrap().hold, Some(800_000));
+    }
+
+    /// A budget approval that waited on the withdrawn request is armed even
+    /// when the replacement opens at once over a live grant.
+    #[tokio::test]
+    async fn weekly_budget_open_arms_the_waiting_budget_when_it_opens_at_once() {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node_older(approved.clone(), true, WeeklyHold::default(), Some(2_000_000), true, &["read", "receive", "spend"]);
+        let waiting = spend_advance(&node.state, true).await.unwrap();
+        assert_eq!(waiting.pending.as_ref().map(|p| p.op_id.as_str()), Some("c501"), "{:?}", node.targets());
+        do_budget_approve(&node.state, 400_000, budget::PresetId::Careful).await.unwrap();
+        assert_ne!(budget_now(&node.state).autopay.state, budget::AutopayState::Open);
+        approved.store(true, Ordering::SeqCst);
+        let view = weekly_budget::open(&node.state).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Open, "{:?}", node.targets());
+        assert_eq!(budget_now(&node.state).autopay.state, budget::AutopayState::Open, "{:?}", node.targets());
     }
 
     /// Lock or Cancel while `weekly_budget::open` waits on `method path`: it
