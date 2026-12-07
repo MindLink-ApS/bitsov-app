@@ -13,7 +13,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import App from '../src/App';
-import { setLanguagePref } from '../src/i18n';
+import { setLanguagePref, t as tr } from '../src/i18n';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { createCallEngine, parseSignal, shownPhase, SILENCED_GRACE_MS, type CallDeps, type CallView } from '../src/control/call';
 import * as callEngine from '../src/control/call';
@@ -1162,6 +1162,36 @@ describe('node-routed calls carry audio only, and a dead media session stops the
     await vi.advanceTimersByTimeAsync(0);
     expect(e.last().phase).toBe('ended');
     expect(callEndLine(e.last(), 'Robin').text).not.toMatch(/used up/);
+  });
+
+  it('the node closes the hold before its media end arrives: still the call time used up, never "your node ended the call"', async () => {
+    const { e, node, pay } = await cappedCall(3);
+    await vi.advanceTimersByTimeAsync(2 * 60_000 + 50_000);
+    expect(pay).toHaveBeenCalledTimes(3);
+    // The paid time runs out; the node's status says ended (hold closed) before its media end reaches the app.
+    await vi.advanceTimersByTimeAsync(10_000);
+    node.close();
+    await vi.advanceTimersByTimeAsync(STATUS_POLL_MS + 1_000);
+    e.link({ link: 'ended', detail: 'the node closed the media link' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(e.last().phase).toBe('ended');
+    expect(callEndLine(e.last(), 'Robin').text).toBe('Your call time is used up (3 min). Call again to keep talking.');
+    expect(pay).toHaveBeenCalledTimes(3);
+  });
+
+  it('a call whose time was used up leaves nothing of that behind: the next call refused before ringing says its own refusal', async () => {
+    const { e } = await cappedCall(3);
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    e.link({ link: 'ended', detail: 'the node closed the media link' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(callEndLine(e.last(), 'Robin').text).toBe('Your call time is used up (3 min). Call again to keep talking.');
+    await vi.waitFor(() => expect(e.last().pendingCount).toBe(0));
+    e.engine.dismiss();
+    expect(e.last().phase).toBe('idle');
+    await e.engine.place(A, 'audio', { ...QUOTE, block_msat: null });
+    expect(e.last().phase).toBe('ended');
+    expect(e.last().timeUsedUp ?? null).toBeNull();
+    expect(callEndLine(e.last(), 'Robin').text).toBe(tr('caMinutesNoPrice'));
   });
 
   it('with the node’s call limit known, the offer’s consent lets the host renew the hold by that many minutes', async () => {
@@ -3413,6 +3443,25 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       expect($('[data-call-paid="settled"]')!.textContent).toBe(`Dette opkald kostede højst ${amount(15_000 + 6_000 + BLOCK + FEE, 'up')} i alt, minutter medregnet: hver betalings pris plus dens loft for routinggebyr; de præcise gebyrer oplyses ikke.`);
       expect($('[data-call-panel]')!.textContent).not.toMatch(/Minutter: betalt/);
     } finally { setLanguagePref('en'); }
+  }, 15_000);
+
+  it('a minute whose payment is still unknown when the call ends keeps the card from saying one "up to" total', async () => {
+    let fail: (() => void) | null = null;
+    const host = stubHost({ block: () => new Promise((_resolve, reject) => { fail = () => reject({ code: 'payment_unknown', message: 'Outcome unknown.' }); }) });
+    await openShell();
+    await ringAndAnswer(host);
+    await vi.waitFor(() => expect(host.used('call_block')).toHaveLength(1));
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-hangup]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
+    // The minute's payment comes back unknown only after the end: it may still cost up to a minute.
+    fail!();
+    await new Promise((r) => setTimeout(r, 1_500));
+    // No single "up to" figure that leaves that minute out: the signals and the minutes are said apart.
+    const panel = $('[data-call-panel]')!.textContent!;
+    expect(panel).not.toMatch(/in all, minutes included/);
+    expect($('[data-call-paid="settled"]')!.textContent).toMatch(/The minutes are counted separately\.$/);
+    expect($('[data-call-minutes]')).not.toBeNull();
   }, 15_000);
 
   it('a node that no longer lists the call: the minutes receipts go into the one total, no separate minutes figure', async () => {

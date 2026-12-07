@@ -103,8 +103,17 @@ export function renewalMinutes(hold: CallReservation, renewMinutes: number | nul
  * own figures already on the view; it pays nothing and stops nothing.
  */
 export function lastPaidMinute(m: MinutesView): boolean {
+  return !!m.reservation && !m.reservation.closed && lastMinuteReached(m);
+}
+
+/**
+ * The minute paid last was the hold's last one, whether or not the node has
+ * already closed the hold (it closes it when the call ends, which can reach the
+ * app before the media end). Evidence for the end only, never the live warning.
+ */
+function lastMinuteReached(m: MinutesView): boolean {
   const hold = m.reservation;
-  if (!hold || hold.closed || m.blocks <= 0) return false;
+  if (!hold || m.blocks <= 0) return false;
   const cap = hold.max_call_minutes;
   return (Number.isSafeInteger(cap) && cap > 0 && m.blocks >= cap) || !minuteFitsHold(hold, m.reservationMaxMsat, m.receiptsMsat);
 }
@@ -120,7 +129,7 @@ export const TIME_UP_SLACK_MS = 15_000;
  * a hold refused for another reason, such as one above the consent).
  */
 export function paidTimeUsedUp(m: MinutesView, now: number): number | null {
-  if (!lastPaidMinute(m)) return null;
+  if (!lastMinuteReached(m)) return null;
   const ranOut = m.paidUntilMs !== null && now >= m.paidUntilMs - TIME_UP_SLACK_MS;
   return ranOut || (m.stop?.code === 'hold_refused' && m.stop.pastHold === true) ? m.blocks : null;
 }

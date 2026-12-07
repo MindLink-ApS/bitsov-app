@@ -4337,8 +4337,15 @@ function CallPanel(props: {
     const m = v().minutes;
     return minutesShown() && !!m && (m.reservation !== null || m.receiptsMsat > 0);
   };
-  /** After the call, with nothing of unknown outcome: the signals and the minutes are said as one "up to" total. */
-  const totalShown = () => v().phase === 'ended' && minutesLineEnded() && v().unknownCount === 0 && callTotalMsat(v()) > 0;
+  /**
+   * After the call, with nothing of unknown outcome: the signals and the minutes are said as one "up to" total.
+   * A minute still being paid, or whose payment is unknown or undelivered, is in no figure of it: no total then.
+   */
+  const minuteUnresolved = () => {
+    const m = v().minutes;
+    return !!m && (m.paying || m.lostMinute || m.undeliveredMinute || m.stop?.code === 'payment_unknown');
+  };
+  const totalShown = () => v().phase === 'ended' && minutesLineEnded() && v().unknownCount === 0 && !minuteUnresolved() && callTotalMsat(v()) > 0;
   /**
    * The ended call can cost nothing more, on positive evidence only: no signal payment in flight or unknown,
    * the host confirmed it ended every admission (`closed`; not yet started, closing, refused or unknown never count),
