@@ -9,9 +9,22 @@ const hosts = [
 ] as const;
 let dispose: (() => void) | undefined;
 let mount: HTMLDivElement;
+/** The shell graph each case renders, freshly evaluated for that case's host. */
+const load = async () => ({
+  ...await import('solid-js/web'),
+  ...await import('../src/i18n'),
+  ...await import('../src/control/Shell'),
+  ...await import('../src/control/sample'),
+});
+let ui: Awaited<ReturnType<typeof load>> | undefined;
+// Re-evaluating the whole shell graph per case is real work: well under a second alone, past the
+// default hook and test budgets on a loaded machine. The waits inside stay event-driven.
+const BUDGET = 30_000;
 afterEach(() => {
   dispose?.(); dispose = undefined;
   mount?.remove();
+  // No case leaves its language behind for the next one.
+  ui?.setLanguagePref('system'); ui = undefined;
   vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
@@ -19,7 +32,7 @@ describe.each([
   ['iOS', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15'],
   ['Android', 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Mobile'],
 ] as const)('%s composed approval copy', (_host, userAgent) => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.resetModules();
     vi.stubGlobal('__TAURI_INTERNALS__', {
       invoke: () => Promise.reject(new Error('unused native command')), transformCallback: () => 0,
@@ -27,13 +40,12 @@ describe.each([
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
     vi.spyOn(navigator, 'maxTouchPoints', 'get').mockReturnValue(5);
     mount = document.createElement('div'); document.body.append(mount);
-  });
+    // Imported before the case starts: a case that overran can never resolve an import into the next case's modules.
+    ui = await load();
+  }, BUDGET);
 
-  it.each(['en', 'da'] as const)('keeps the complete %s biometric approval phrase', async lang => {
-    const { render } = await import('solid-js/web');
-    const { setLanguagePref } = await import('../src/i18n');
-    const { ControlCenter } = await import('../src/control/Shell');
-    const { sampleSource, SAMPLE_OWN_ID } = await import('../src/control/sample');
+  it.each(['en', 'da'] as const)('keeps the complete %s biometric approval phrase', { timeout: BUDGET }, async lang => {
+    const { render, setLanguagePref, ControlCenter, sampleSource, SAMPLE_OWN_ID } = ui!;
     setLanguagePref(lang);
     const source = sampleSource({ firstLiveMs: 1e9 });
     source.deviceKeyStatus = async () => ({ available: true, state: 'none', fingerprint: null, owner_action: null, expires_at_ms: null });
@@ -56,7 +68,7 @@ describe.each([
 });
 
 describe.each(hosts)('%s composed approval copy', (_host, userAgent, macOS) => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.resetModules();
     vi.stubGlobal('__TAURI_INTERNALS__', {
       invoke: () => Promise.reject(new Error('unused native command')), transformCallback: () => 0,
@@ -64,14 +76,13 @@ describe.each(hosts)('%s composed approval copy', (_host, userAgent, macOS) => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
     vi.spyOn(navigator, 'maxTouchPoints', 'get').mockReturnValue(0);
     mount = document.createElement('div'); document.body.append(mount);
-  });
+    // Imported before the case starts: a case that overran can never resolve an import into the next case's modules.
+    ui = await load();
+  }, BUDGET);
 
   describe.each([false, true])('owner device approval support: %s', supported => {
-    it.each(['en', 'da'] as const)('renders %s setup without repeating approval nouns', async lang => {
-      const { render } = await import('solid-js/web');
-      const { setLanguagePref } = await import('../src/i18n');
-      const { ControlCenter } = await import('../src/control/Shell');
-      const { sampleSource, SAMPLE_OWN_ID } = await import('../src/control/sample');
+    it.each(['en', 'da'] as const)('renders %s setup without repeating approval nouns', { timeout: BUDGET }, async lang => {
+      const { render, setLanguagePref, ControlCenter, sampleSource, SAMPLE_OWN_ID } = ui!;
       setLanguagePref(lang);
       const source = sampleSource({ firstLiveMs: 1e9 });
       const overview = source.nodeOverview.bind(source);
@@ -105,10 +116,8 @@ describe.each(hosts)('%s composed approval copy', (_host, userAgent, macOS) => {
     });
   });
 
-  it.each(['en', 'da'] as const)('renders a singular %s approval prompt subject', async lang => {
-    const { render } = await import('solid-js/web');
-    const { setLanguagePref } = await import('../src/i18n');
-    const { TouchApproval } = await import('../src/control/Shell');
+  it.each(['en', 'da'] as const)('renders a singular %s approval prompt subject', { timeout: BUDGET }, async lang => {
+    const { render, setLanguagePref, TouchApproval } = ui!;
     setLanguagePref(lang);
     dispose = render(() => <TouchApproval peer="node-abcd" name="Contact" priceMsat={2000} actions={{} as never} />, mount);
     mount.querySelector<HTMLButtonElement>('.touch-detail-toggle')!.click();
