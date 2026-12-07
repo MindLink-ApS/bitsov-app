@@ -29,6 +29,8 @@ import { callEndLine } from '../src/control/callEnd';
 import { provenUnpaid } from '../src/control/paymentOutcome';
 import type { ActionError, CallQuote, CallReceipt, CallReservation, CallStatus, NodeGrantSummary, SpendView } from '../src/control/types';
 import type { PairingView as OnboardingPairingView } from '../src/onboarding/pairing';
+import { holdRenewal } from '../src/control/callCapabilities';
+import NODE_STATUS_OVERVIEW from './fixtures/node-status-overview.json';
 
 const OWN = '1'.repeat(64);
 const A = 'a'.repeat(64);
@@ -2656,6 +2658,22 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await vi.waitFor(() => expect($('[data-call-hold-renews]')).not.toBeNull());
     expect($('[data-call-hold-renews]')!.textContent).toBe(
       `The call does not stop after ${held} minutes. Shortly before then, your node extends the hold by another ${adds} minutes at the same price, as long as your approval and budget allow (4 hours at most). If it cannot, the call ends when the paid time is used up.`);
+    expect(host.used('call_block')).toHaveLength(0);
+  });
+
+  it('a node whose status lists call_hold_renew_v1: the overview the host projects keeps it, and the offer asks for renewals', async () => {
+    // `overview` is what the host's projection of `status` gives (control.rs checks it against this same file).
+    const overview = NODE_STATUS_OVERVIEW.overview;
+    expect(NODE_STATUS_OVERVIEW.status.api_capabilities).toContain('call_hold_renew_v1');
+    expect(overview.node_id).toBe(OWN);
+    expect(holdRenewal(overview.capabilities)).toBe(true);
+    const host = stubHost({ minutes: 10, replies: { node_overview: () => ({ ...overview, read_at: Date.now() }) } });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+    expect(host.used('call_signal')[0].args).toMatchObject({ kind: 400, minutes: { renew_minutes: overview.max_call_minutes } });
     expect(host.used('call_block')).toHaveLength(0);
   });
 

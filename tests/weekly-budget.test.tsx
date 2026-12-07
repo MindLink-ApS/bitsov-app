@@ -11,6 +11,7 @@ import {
   approvalReason, refusalText, termLines, weeklyOffer, WEEKLY_BUDGET_TERMS,
   type ApprovalView, type DeviceKeysView,
 } from '../src/control/ownerApproval';
+import NODE_STATUS_OVERVIEW from './fixtures/node-status-overview.json';
 import { asksForOurTerms, WeeklyBudgetCard, WEEKLY_POLL_MS, type WeeklyActions } from '../src/control/WeeklyBudget';
 
 // Node #696: where spending waits on the box, the app asks for a weekly
@@ -68,6 +69,14 @@ describe('weekly budget contract (renderer side)', () => {
     // A key-change pause, until a future time only.
     expect(weeklyOffer(SELF, keys(1, now / 1000 + 3600), true, now)).toEqual({ self: true, pausedUntilMs: now + 3_600_000 });
     expect(weeklyOffer(SELF, keys(1, now / 1000 - 1), true, now)?.pausedUntilMs).toBeNull();
+  });
+
+  it('a node whose status lists the weekly budget: the overview the host projects keeps it, so the card is offered', () => {
+    // `overview` is what the host's projection of `status` gives (control.rs checks it against this same file).
+    const now = 1_790_000_000_000;
+    const caps = NODE_STATUS_OVERVIEW.overview.capabilities;
+    expect(weeklyOffer(caps, keys(1), true, now)).toEqual({ self: true, pausedUntilMs: null });
+    expect(weeklyOffer(caps, keys(2), true, now)).toEqual({ self: false, pausedUntilMs: null });
   });
 
   it('words the pause refusal plainly in both languages', () => {

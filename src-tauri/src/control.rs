@@ -289,7 +289,12 @@ pub struct NodeStatusResponse {
 /// answer or declined hangup to a caller that also advertises it.
 /// `standing_allowance_v1`: read for readiness only; it proves no live
 /// allowance and no funds by itself.
-pub const KNOWN_CAPABILITIES: &[&str] = &["energy_v1", "membrane_v1", "call_meeting_v1", "room_binding_v1", "porch_read_v1", "porch_quote_v1", "front_door_v1", "owner_device_approval_v1", "owner_device_approval_breaker_reset_v1", "starter_channel_request_v1", "call_continuity_v1", "call_reply_free_v1", "standing_allowance_v1"];
+/// `call_hold_renew_v1`: the offer asks the host to renew an outgoing call's
+/// hold near its end, within what the owner agreed before Ring.
+/// `owner_device_approval_weekly_budget_v1` and `_self_v1`: the weekly budget
+/// card, approved by another owner device or, on a box whose only owner device
+/// this is, by this one.
+pub const KNOWN_CAPABILITIES: &[&str] = &["energy_v1", "membrane_v1", "call_meeting_v1", "room_binding_v1", "porch_read_v1", "porch_quote_v1", "front_door_v1", "owner_device_approval_v1", "owner_device_approval_breaker_reset_v1", "starter_channel_request_v1", "call_continuity_v1", "call_reply_free_v1", "standing_allowance_v1", "call_hold_renew_v1", "owner_device_approval_weekly_budget_v1", "owner_device_approval_weekly_budget_self_v1"];
 
 pub fn known_capabilities(listed: &[String]) -> Vec<String> {
     KNOWN_CAPABILITIES
@@ -1878,6 +1883,21 @@ mod tests {
         let out = serde_json::to_value(&peers[0]).unwrap();
         assert_eq!(out["meetings"], true);
         assert!(out.get("capabilities").is_none(), "{out}");
+    }
+
+    /// The renderer's shell tests read the node overview from this same
+    /// fixture, so a capability the overview drops here is one the renderer
+    /// never sees (`call_hold_renew_v1` stayed off until it was listed).
+    #[test]
+    fn overview_from_the_shared_fixture_keeps_hold_renewal_and_weekly_budget() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/node-status-overview.json")).unwrap();
+        let status: NodeStatusResponse = serde_json::from_value(fixture["status"].clone()).unwrap();
+        let read_at = fixture["read_at"].as_u64().unwrap();
+        let projected = serde_json::to_value(NodeOverview::from_status(status, read_at)).unwrap();
+        assert_eq!(projected, fixture["overview"]);
+        for cap in ["call_hold_renew_v1", "owner_device_approval_weekly_budget_v1", "owner_device_approval_weekly_budget_self_v1"] {
+            assert!(projected["capabilities"].as_array().unwrap().iter().any(|c| c == cap), "{cap} dropped: {projected}");
+        }
     }
 
     #[test]
