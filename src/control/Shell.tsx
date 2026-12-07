@@ -71,7 +71,7 @@ import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANT
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
 import { AUDIO_PLAYOUT_DELAY_MS, createCallVideo, trackVideoSource, type VideoStatus } from './callVideo';
 import { createNodeRoutedConnection, sealLabelScope, type SealState } from './nodeRoutedConnection';
-import { waitUntilPaid, type MinutesDeps, type MinutesView } from './callMinutes';
+import { renewalMinutes, waitUntilPaid, type MinutesDeps, type MinutesView } from './callMinutes';
 import { callEndLine } from './callEnd';
 import { callLines, isCallControlMessage } from './callHistory';
 import { hostCallSeal, hostMediaBridge, unavailableMediaBridge } from './mediaBridge';
@@ -4067,7 +4067,10 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
         {(h) => (
           <div data-call-minutes="confirm">
             <p class="hint" data-call-hold>{tr('uiMinutesHold', fmtAmount(h().reserved_msat, 'up'), String(h().max_call_minutes), fmtAmount(h().per_block_msat, 'up'), fmtAmount(h().per_block_fee_msat, 'up'))}</p>
-            <Show when={m().renews}><p class="hint" data-call-hold-renews>{tr('uiMinutesRenews', String(h().max_call_minutes))}</p></Show>
+            {/* What the host's renewal of this hold adds: the agreed minutes at its pinned price, within the most agreed before Ring. */}
+            <Show when={m().renews && renewalMinutes(h(), m().renewMinutes ?? null, m().reservationMaxMsat)}>
+              {(adds) => <p class="hint" data-call-hold-renews>{tr('uiMinutesRenews', String(h().max_call_minutes), String(adds()))}</p>}
+            </Show>
             <Show when={props.confirm}>
               {/* The call only connects once the hold is confirmed: say so next to the button, in plain words. */}
               <p class="hint" aria-live="polite" data-call-hold-needed>{tr('uiMinutesConfirmNeeded')}</p>

@@ -2638,6 +2638,41 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_block')).toHaveLength(0);
   });
 
+  it.each([
+    [10, 60, 60],
+    [200, 240, 40],
+  ])('a call that goes on: a %i-minute hold under a %i-minute call limit says the renewal adds %i minutes', async (held, limit, adds) => {
+    const host = stubHost({ minutes: held, replies: {
+      node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+        lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
+        capabilities: ['call_hold_renew_v1'], max_call_minutes: limit }),
+    } });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+    expect(host.used('call_signal')[0].args).toMatchObject({ kind: 400, minutes: { renew_minutes: limit } });
+    await vi.waitFor(() => expect($('[data-call-hold-renews]')).not.toBeNull());
+    expect($('[data-call-hold-renews]')!.textContent).toBe(
+      `The call does not stop after ${held} minutes. Shortly before then, your node extends the hold by another ${adds} minutes at the same price, as long as your approval and budget allow (4 hours at most). If it cannot, the call ends when the paid time is used up.`);
+    expect(host.used('call_block')).toHaveLength(0);
+  });
+
+  it('a call that goes on, with a hold already at the 4-hour ceiling: the card does not say it is extended', async () => {
+    stubHost({ minutes: 240, replies: {
+      node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+        lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
+        capabilities: ['call_hold_renew_v1'], max_call_minutes: 240 }),
+    } });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-hold]')).not.toBeNull());
+    expect($('[data-call-hold-renews]')).toBeNull();
+  });
+
   it('next to Confirm hold, the card says the call connects only after you confirm (EN and DA); the line goes once confirmed', async () => {
     const host = stubHost({ minutes: 60 });
     await openShell();

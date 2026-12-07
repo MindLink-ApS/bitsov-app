@@ -5,7 +5,7 @@
  * first hold is still the end: a minute past it is never paid.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createCallMinutes, type MinutesDeps, type MinutesStop } from '../src/control/callMinutes';
+import { createCallMinutes, renewalMinutes, type MinutesDeps, type MinutesStop } from '../src/control/callMinutes';
 import type { ActionError, CallReceipt, CallReservation, CallStatus } from '../src/control/types';
 
 const A = 'a'.repeat(64);
@@ -47,7 +47,8 @@ function node(now: () => number, renew: boolean) {
   return n;
 }
 
-function session(n: ReturnType<typeof node>, renews: boolean) {
+/** `renewMinutes`: the renewal the owner agreed before Ring (none: null). `mostMsat`: the most held agreed. */
+function session(n: ReturnType<typeof node>, renewMinutes: number | null, mostMsat: number) {
   const stops: MinutesStop[] = [];
   const deps: MinutesDeps = {
     status: vi.fn(async () => ok(n.status())),
@@ -55,7 +56,7 @@ function session(n: ReturnType<typeof node>, renews: boolean) {
     pay: vi.fn(async (_peer: string, _call: string, seq: number) => ok(n.pay(seq))),
   };
   const minutes = createCallMinutes({
-    peer: A, callId: ID, agreedBlockMsat: BLOCK, reservationMaxMsat: FIRST * (BLOCK + FEE), pays: true, renews, deps,
+    peer: A, callId: ID, agreedBlockMsat: BLOCK, reservationMaxMsat: mostMsat, pays: true, renewMinutes, deps,
     now: () => Date.now(), onChange: () => {}, onStop: (s) => stops.push(s),
   });
   return { minutes, deps, stops };
@@ -67,7 +68,8 @@ describe('a call that goes on past its first hold', () => {
 
   it('keeps paying each minute once past the first hold while the host renews it', async () => {
     const n = node(() => Date.now(), true);
-    const s = session(n, true);
+    // The most held agreed before Ring is the 4-hour ceiling, not the first hold.
+    const s = session(n, 2, 240 * (BLOCK + FEE));
     await s.minutes.refresh();
     await s.minutes.confirm();
     s.minutes.start();
@@ -82,7 +84,7 @@ describe('a call that goes on past its first hold', () => {
 
   it('without the owner’s renewal consent, a hold grown past the first one pays no minute', async () => {
     const n = node(() => Date.now(), true);
-    const s = session(n, false);
+    const s = session(n, null, FIRST * (BLOCK + FEE));
     await s.minutes.refresh();
     await s.minutes.confirm();
     s.minutes.start();
@@ -92,9 +94,22 @@ describe('a call that goes on past its first hold', () => {
     expect(s.stops[0]?.code).toBe('hold_refused');
   });
 
+  it('a renewed hold past the most the owner agreed to before Ring pays no minute past that most', async () => {
+    const n = node(() => Date.now(), true);
+    const s = session(n, 2, 4 * (BLOCK + FEE));
+    await s.minutes.refresh();
+    await s.minutes.confirm();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(1);
+    for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.deps.pay).toHaveBeenCalledTimes(4);
+    expect(n.hold.spent_msat).toBe(4 * (BLOCK + FEE));
+    expect(s.stops[0]?.code).toBe('hold_refused');
+  });
+
   it('a hold not renewed ends the call at its paid time, nothing paid past it', async () => {
     const n = node(() => Date.now(), false);
-    const s = session(n, true);
+    const s = session(n, 2, 240 * (BLOCK + FEE));
     await s.minutes.refresh();
     await s.minutes.confirm();
     s.minutes.start();
@@ -102,5 +117,22 @@ describe('a call that goes on past its first hold', () => {
     for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(60_000);
     expect(s.deps.pay).toHaveBeenCalledTimes(FIRST);
     expect(n.hold.spent_msat).toBe(n.hold.reserved_msat);
+  });
+});
+
+describe('the minutes a renewal adds, as the host works them out', () => {
+  const hold = (minutes: number): CallReservation => ({
+    reserved_msat: minutes * (BLOCK + FEE), spent_msat: 0, remaining_msat: minutes * (BLOCK + FEE),
+    per_block_msat: BLOCK, per_block_fee_msat: FEE, max_call_minutes: minutes, released_msat: 0, closed: false,
+  });
+  it.each([
+    ['the agreed renewal, past a shorter first hold', hold(10), 60, 240 * (BLOCK + FEE), 60],
+    ['capped by the 4-hour ceiling', hold(200), 60, 240 * (BLOCK + FEE), 40],
+    ['capped by the most agreed before Ring, at the pinned price', hold(10), 60, 25 * (BLOCK + FEE) + 1, 15],
+    ['none at the ceiling', hold(240), 60, 240 * (BLOCK + FEE), 0],
+    ['none without a renewal agreed', hold(10), null, 240 * (BLOCK + FEE), 0],
+    ['none without a most agreed', hold(10), 60, null, 0],
+  ])('%s', (_name, h, renew, most, adds) => {
+    expect(renewalMinutes(h, renew, most)).toBe(adds);
   });
 });

@@ -1440,10 +1440,10 @@ export function createCallEngine(deps: CallDeps) {
     ringWatch = setTimeout(() => void poll(), RING_WATCH_MS);
   };
   /** M6 A2: one paid-minutes session per call; its view and its stop belong to that call only. */
-  const startMinutes = (peer: string, callId: string, agreedBlockMsat: number, reservationMaxMsat: number | null, pays: boolean, renews = false) => {
+  const startMinutes = (peer: string, callId: string, agreedBlockMsat: number, reservationMaxMsat: number | null, pays: boolean, renewMinutes: number | null = null) => {
     minutes?.dispose();
     const session: CallMinutes = createCallMinutes({
-      peer, callId, agreedBlockMsat, reservationMaxMsat, pays, renews, deps: deps.minutes!, now: deps.now,
+      peer, callId, agreedBlockMsat, reservationMaxMsat, pays, renewMinutes, deps: deps.minutes!, now: deps.now,
       onChange: (m) => { if (view.callId === callId) set({ minutes: m }); },
       // The node ended it, or paying stopped: the call ends now, never left 'connected'.
       onStop: (stop) => {
@@ -1676,7 +1676,7 @@ export function createCallEngine(deps: CallDeps) {
       try {
         conn = await open(media);
         if (cancelled === callId || view.callId !== callId || !active()) return;
-        session = consent ? startMinutes(peer, callId, consent.block_msat, consent.max_hold_msat, true, consent.renew_minutes !== undefined) : null;
+        session = consent ? startMinutes(peer, callId, consent.block_msat, consent.max_hold_msat, true, consent.renew_minutes ?? null) : null;
         await conn.setLocalDescription(await conn.createOffer());
         await gathered(conn, GATHER_MS);
       } catch (error) {
