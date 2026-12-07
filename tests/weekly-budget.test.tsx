@@ -1,0 +1,476 @@
+import { waitFor } from './helpers/fake-clock';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render } from 'solid-js/web';
+import App from '../src/App';
+import { setLanguagePref } from '../src/i18n';
+import type { PairingView } from '../src/onboarding/pairing';
+import { resetContactsForTests, setPetname } from '../src/control/petnames';
+import { setShowLegacyRoomsUi } from '../src/control/Shell';
+import type { ActionError, SpendView } from '../src/control/types';
+import {
+  approvalReason, refusalText, termLines, weeklyOffer, WEEKLY_BUDGET_TERMS,
+  type ApprovalView, type DeviceKeysView,
+} from '../src/control/ownerApproval';
+import { asksForOurTerms, WeeklyBudgetCard, WEEKLY_POLL_MS, type WeeklyActions } from '../src/control/WeeklyBudget';
+
+// Node #696: where spending waits on the box, the app asks for a weekly
+// budget an owner device approves once, instead of the console card.
+
+const OWN = '1'.repeat(64);
+const A = 'a'.repeat(64);
+const WEEKLY = ['owner_device_approval_v1', 'owner_device_approval_weekly_budget_v1'];
+const SELF = [...WEEKLY, 'owner_device_approval_weekly_budget_self_v1'];
+const CLI = /konsensus\s|--op\b|--config\b|Terminal|terminal|command|kommando|ssh|seed/;
+
+const weeklyView = (self: boolean, extra: Partial<ApprovalView> = {}): ApprovalView => ({
+  op_id: '12345678-1234-1234-1234-123456789abc', node: 'fp', client_id: 'this-mac', client_pubkey: 'ab'.repeat(32), epoch: 2, grant_op: null,
+  request: { kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS } },
+  nonce: '11'.repeat(16), expires_at: Math.floor(Date.now() / 1000) + 300,
+  approval_message: `bitsov-owner-approval-v1\nkind:weekly_budget\ndaily_msat:2500000${self ? '\nself_approval:true' : ''}`,
+  status: 'pending', owner_action: null, ...(self ? { self_approval: true } : {}), ...extra,
+});
+const keys = (count: number, cooldown: number | null = null): DeviceKeysView => ({
+  device_approvals: 'enabled', owner_device_count: count, owner_device_root: true, owner_key_cooldown_until: cooldown,
+  device_keys: count ? [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] : [],
+});
+
+describe('weekly budget contract (renderer side)', () => {
+  it('lists the node terms exactly as the host prompt does', () => {
+    const v = weeklyView(false);
+    expect(termLines(v)).toEqual([
+      'Let this app spend from a weekly budget',
+      'Each day: up to 2 500 sats',
+      'In all: up to 17 500 sats',
+      'Each payment: up to 700 sats',
+      'Messages: up to 6 sats each',
+      'For: 7 days',
+    ]);
+    expect(approvalReason(v)).toBe(`${termLines(v).join(' · ')} · Requested by app ababab…ababab`);
+    expect(approvalReason(weeklyView(true))).toBe(`${termLines(v).join(' · ')} · On this Mac, the box’s only owner device`);
+    // What this app asks for: the owner's daily ceiling for a week, the node's per-payment default.
+    expect(WEEKLY_BUDGET_TERMS).toEqual({ weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 });
+  });
+
+  it('offers it only where the node takes it and an owner device can approve', () => {
+    const now = 1_790_000_000_000;
+    expect(weeklyOffer(['owner_device_approval_v1'], keys(1), true, now)).toBeNull();
+    expect(weeklyOffer(undefined, keys(1), true, now)).toBeNull();
+    expect(weeklyOffer(WEEKLY, null, true, now)).toBeNull();
+    expect(weeklyOffer(WEEKLY, { ...keys(1), device_approvals: 'seed_password_not_typed' }, true, now)).toBeNull();
+    expect(weeklyOffer(WEEKLY, keys(0), true, now)).toBeNull();
+    // This Mac is the only owner device, and the node lets it approve its own.
+    expect(weeklyOffer(SELF, keys(1), true, now)).toEqual({ self: true, pausedUntilMs: null });
+    // This Mac is the only owner device but the node cannot take its own approval: no other device exists, so today's card.
+    expect(weeklyOffer(WEEKLY, keys(1), true, now)).toBeNull();
+    // With a second device, or when the one owner device is not this one: the other device approves.
+    expect(weeklyOffer(SELF, keys(2), true, now)).toEqual({ self: false, pausedUntilMs: null });
+    expect(weeklyOffer(SELF, keys(1), false, now)).toEqual({ self: false, pausedUntilMs: null });
+    // A key-change pause, until a future time only.
+    expect(weeklyOffer(SELF, keys(1, now / 1000 + 3600), true, now)).toEqual({ self: true, pausedUntilMs: now + 3_600_000 });
+    expect(weeklyOffer(SELF, keys(1, now / 1000 - 1), true, now)?.pausedUntilMs).toBeNull();
+  });
+
+  it('words the pause refusal plainly in both languages', () => {
+    setLanguagePref('en');
+    expect(refusalText('approval_key_cooldown')).toContain('paused');
+    setLanguagePref('da');
+    expect(refusalText('approval_key_cooldown')).toContain('pause');
+    setLanguagePref('en');
+  });
+});
+
+describe('the weekly budget card', () => {
+  let dispose: (() => void) | undefined;
+  let mount: HTMLElement;
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => {
+    dispose?.(); dispose = undefined; mount?.remove();
+    setLanguagePref('en');
+    vi.useRealTimers();
+  });
+
+  const open = { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 86_400_000, pending: null, window_ms: 600_000 } as SpendView;
+  function show(self: boolean, actions: Partial<WeeklyActions>, pausedUntilMs: number | null = null) {
+    const calls: string[] = [];
+    const all: WeeklyActions = {
+      weeklyAsk: async () => { calls.push('ask'); return { ok: true, value: weeklyView(self) }; },
+      weeklySelfApprove: async (opId, message) => { calls.push(`self:${opId}:${message}`); return { ok: true, value: { ...weeklyView(true), status: 'consumed' } }; },
+      weeklyOpen: async () => { calls.push('open'); return { ok: true, value: open }; },
+      approvalStatus: async () => { calls.push('status'); return { ok: true, value: weeklyView(false) }; },
+      ...actions,
+    };
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <WeeklyBudgetCard offer={{ self, pausedUntilMs }} actions={all} now={Date.now()}
+      other={<p data-old-card>konsensus grant --op ab12</p>} />, mount);
+    return calls;
+  }
+  const $ = <T extends HTMLElement = HTMLElement>(sel: string) => mount.querySelector<T>(sel);
+  const visible = () => {
+    const copy = mount.cloneNode(true) as Element;
+    copy.querySelectorAll('details:not([open])').forEach((d) => [...d.childNodes].forEach((n) => { if (!(n instanceof Element && n.tagName === 'SUMMARY')) n.remove(); }));
+    return copy.textContent ?? '';
+  };
+
+  it.each([
+    ['en', 'Ask for a weekly budget', 'Approve with Touch ID'],
+    ['da', 'Bed om et ugebudget', 'Godkend med Touch ID'],
+  ] as const)('on the only owner device, one Touch ID approves its own request with the node bytes (%s)', async (lang, title, button) => {
+    setLanguagePref(lang);
+    const calls = show(true, {});
+    expect(visible()).toContain(title);
+    expect(visible()).toContain('2 500 sats');
+    expect(visible()).toContain('700 sats');
+    expect(visible()).not.toMatch(CLI);
+    expect($('[data-weekly-ask]')!.textContent).toBe(button);
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect(calls).toContain('open'));
+    const v = weeklyView(true);
+    expect(calls).toEqual(['ask', `self:${v.op_id}:${v.approval_message}`, 'open']);
+  });
+
+  it('never prompts Touch ID for numbers other than the ones the card asked for, and shows the node numbers', async () => {
+    const other = weeklyView(true, { request: { kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS, daily_msat: 5_000_000, per_call_max_msat: 2_000_000 } } });
+    expect(asksForOurTerms(other)).toBe(false);
+    expect(asksForOurTerms(weeklyView(true))).toBe(true);
+    const calls = show(true, { weeklyAsk: async () => { calls.push('ask'); return { ok: true, value: other }; } });
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-error]')).not.toBeNull());
+    expect(calls).toEqual(['ask']);
+    expect($('[data-weekly-error]')!.textContent).toBe('Your box asked for different numbers than this card shows. Nothing was approved.');
+    // The card now states what the node asked for, not the app's numbers.
+    expect(visible()).toContain("5\u202f000 sats");
+    expect(visible()).toContain("2\u202f000 sats");
+    expect($<HTMLButtonElement>('[data-weekly-ask]')!.disabled).toBe(false);
+  });
+
+  it('when the node has not opened payments yet, the card is usable again and says it still waits', async () => {
+    const pending = { state: 'pending', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 } as unknown as SpendView;
+    const calls = show(true, { weeklyOpen: async () => { calls.push('open'); return { ok: true, value: pending }; } });
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-still-opening]')).not.toBeNull());
+    expect($('[data-weekly-opening]')).toBeNull();
+    expect($('[data-weekly-still-opening]')!.textContent).toBe('Approved. Your box has not opened payments yet; this card updates when it does.');
+    expect($<HTMLButtonElement>('[data-weekly-ask]')!.disabled).toBe(false);
+    expect(mount.querySelector('[data-weekly-budget]')!.getAttribute('data-weekly-budget')).toBe('idle');
+  });
+
+  it('a refused or cancelled Touch ID opens nothing and says why', async () => {
+    const calls = show(true, { weeklySelfApprove: async () => ({ ok: false, error: { code: 'approval_key_cooldown', message: 'paused' } }) });
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-error]')).not.toBeNull());
+    expect(calls).toEqual(['ask']);
+    expect($('[data-weekly-error]')!.textContent).toBe(refusalText('approval_key_cooldown'));
+    expect($<HTMLButtonElement>('[data-weekly-ask]')!.disabled).toBe(false);
+  });
+
+  it('a request the node did not mark for self approval waits for the other device, then opens', async () => {
+    let status: ApprovalView['status'] = 'pending';
+    const calls = show(true, {
+      weeklyAsk: async () => { calls.push('ask'); return { ok: true, value: weeklyView(false) }; },
+      approvalStatus: async () => { calls.push('status'); return { ok: true, value: { ...weeklyView(false), status } }; },
+    });
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-waiting]')).not.toBeNull());
+    expect($('[data-weekly-waiting]')!.textContent).toContain('other device');
+    expect(calls.some((c) => c.startsWith('self:'))).toBe(false);
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    expect(calls).toContain('status');
+    expect(calls).not.toContain('open');
+    status = 'consumed';
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    await waitFor(() => expect(calls).toContain('open'));
+  });
+
+  it('a request that runs out on the other device asks again', async () => {
+    show(false, { approvalStatus: async () => ({ ok: true, value: { ...weeklyView(false), status: 'expired' } }) });
+    expect($('[data-weekly-ask]')!.textContent).toBe('Ask my other device');
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-waiting]')).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    await waitFor(() => expect($('[data-weekly-error]')?.textContent).toContain('ran out'));
+    expect($('[data-weekly-ask]')).not.toBeNull();
+  });
+
+  it('a rate limit or node error while waiting is read again, slower, and a later approval still opens', async () => {
+    const answers: Array<{ ok: false; error: ActionError } | { ok: true; value: ApprovalView }> = [
+      { ok: false, error: { code: 'approval_rate_limited', message: 'Your node refused the approval request (429).' } },
+      { ok: false, error: { code: 'approval_unsaved', message: 'Your node refused the approval request (500).' } },
+      { ok: true, value: { ...weeklyView(false), status: 'consumed' } },
+    ];
+    let reads = 0;
+    const calls = show(false, {
+      approvalStatus: async () => { reads++; return answers.shift() ?? { ok: true, value: weeklyView(false) }; },
+    });
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-waiting]')).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    expect(reads).toBe(1);
+    // Not taken as the request running out: still waiting, no error.
+    expect($('[data-weekly-waiting]')).not.toBeNull();
+    expect($('[data-weekly-error]')).toBeNull();
+    // Backing off: the next read waits longer than the ordinary pace.
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    expect(reads).toBe(1);
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    expect(reads).toBe(2);
+    expect($('[data-weekly-error]')).toBeNull();
+    await vi.advanceTimersByTimeAsync(4 * WEEKLY_POLL_MS);
+    expect(reads).toBe(3);
+    await waitFor(() => expect(calls).toContain('open'));
+    expect($('[data-weekly-error]')).toBeNull();
+  });
+
+  it('a refusal that says the request is gone still ends the wait', async () => {
+    show(false, { approvalStatus: async () => ({ ok: false, error: { code: 'approval_expired', message: 'expired' } }) });
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-waiting]')).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    await waitFor(() => expect($('[data-weekly-error]')?.textContent).toContain('ran out'));
+    expect($('[data-weekly-ask]')).not.toBeNull();
+  });
+
+  /** A promise the test settles by hand. */
+  const deferred = <T,>() => {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((r) => { resolve = r; });
+    return { promise, resolve };
+  };
+
+  it('a request the node answers after the card is gone is never signed', async () => {
+    const asked = deferred<{ ok: true; value: ApprovalView }>();
+    const calls = show(true, { weeklyAsk: () => asked.promise });
+    $('[data-weekly-ask]')!.click();
+    dispose!(); dispose = undefined;
+    asked.resolve({ ok: true, value: weeklyView(true) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.filter((c) => c.startsWith('self:') || c === 'open')).toEqual([]);
+  });
+
+  it('a Touch ID approval that lands after the card is gone opens nothing', async () => {
+    const signed = deferred<{ ok: true; value: ApprovalView }>();
+    const calls = show(true, { weeklySelfApprove: (opId, message) => { calls.push(`self:${opId}:${message}`); return signed.promise; } });
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect(calls.some((c) => c.startsWith('self:'))).toBe(true));
+    dispose!(); dispose = undefined;
+    signed.resolve({ ok: true, value: { ...weeklyView(true), status: 'consumed' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).not.toContain('open');
+  });
+
+  it('a read of the other device’s answer that lands after the card is gone opens nothing', async () => {
+    const read = deferred<{ ok: true; value: ApprovalView }>();
+    let reads = 0;
+    const calls = show(true, {
+      weeklyAsk: async () => { calls.push('ask'); return { ok: true, value: weeklyView(false) }; },
+      approvalStatus: () => { reads++; return read.promise; },
+    });
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-waiting]')).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    expect(reads).toBe(1);
+    dispose!(); dispose = undefined;
+    read.resolve({ ok: true, value: { ...weeklyView(false), status: 'consumed' } });
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    expect(calls).not.toContain('open');
+  });
+
+  it.each(['en', 'da'] as const)('during a key-change pause it says so in one plain line and asks nothing (%s)', async (lang) => {
+    setLanguagePref(lang);
+    const until = Date.now() + 3 * 86_400_000;
+    const calls = show(true, {}, until);
+    const line = $('[data-weekly-paused]')!.textContent!;
+    expect(line).toMatch(lang === 'da' ? /pause til .+fordi en enhed blev tilføjet eller fjernet/ : /paused until .+because a device was added or removed/);
+    expect($('[data-weekly-ask]')).toBeNull();
+    expect(calls).toEqual([]);
+    // The box's own console stays the last resort, under Other ways.
+    expect($<HTMLDetailsElement>('[data-other-ways]')!.contains($('[data-old-card]'))).toBe(true);
+  });
+});
+
+// ---- in the app: from Send to a paid message --------------------------------
+
+const paired: PairingView = { state: 'paired', scopes: ['read', 'receive'], short_code: 'ABCD-EFGH', code_from_node: true, reason: null, remote: true, bootstrap: null };
+const view = (state: SpendView['state'], extra: Partial<SpendView> = {}): SpendView => ({
+  state, basis: null, open_until_ms: null, pending: null, window_ms: 600_000, granted_op: null, armed_by_request: null, ...extra,
+});
+
+function stubHost(capabilities: string[], ownerDevices: number, o: { registered?: boolean; pendingAtStart?: boolean; cooldownUntil?: number; openGate?: Promise<void> } = {}) {
+  resetContactsForTests();
+  setPetname(A, 'Robin');
+  const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
+  const callbacks = new Map<number, (e: unknown) => void>();
+  const consolePending = () => view('pending', { pending: { op_id: 'ab12', expires_at_ms: Date.now() + 900_000, owner_action: 'konsensus grant --op ab12', owner_can_grant: true } });
+  const spend = { v: o.pendingAtStart ? consolePending() : view('locked') };
+  let approved = false;
+  const REPLIES: Record<string, (args?: Record<string, unknown>) => unknown> = {
+    node_status: () => ({ ready: true, node_id: OWN, error: null }),
+    trust_acknowledge: () => true,
+    pairing_status: () => paired,
+    node_overview: () => ({
+      node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+      lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), capabilities,
+    }),
+    peers_list: () => [{ node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null }],
+    rooms_list: () => [],
+    messages_list: () => [],
+    price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
+    payments_overview: () => ({ balance_msat: 1_000_000, lightning_outbound_msat: 500_000, channels: [] }),
+    fund_state: () => null,
+    device_key_status: () => ({ available: true, state: o.registered ? 'registered' : 'none', fingerprint: o.registered ? 'AB' : null, owner_action: null, expires_at_ms: null }),
+    owner_device_keys: () => keys(ownerDevices, o.cooldownUntil ?? null),
+    owner_approvals_pending: () => [],
+    spend_status: () => spend.v,
+    spend_request: () => {
+      spend.v = consolePending();
+      return { ...spend.v, request_id: 'ab12' };
+    },
+    owner_approval_request: (args) => weeklyView(ownerDevices === 1 && !!o.registered && capabilities.includes(SELF[2]), {
+      request: (args!.request as ApprovalView['request']),
+    }),
+    // The other device approves on its own screen; this one reads it back.
+    owner_approval_status: () => ({ ...weeklyView(false), status: approved ? 'consumed' : 'pending' }),
+    weekly_budget_self_approve: () => ({ ...weeklyView(true), status: 'consumed' }),
+    weekly_budget_open: () => {
+      const opened = () => {
+        spend.v = view('open', { basis: 'node_grant', open_until_ms: Date.now() + 600_000, granted_op: 'cd34', armed_by_request: 'ef56' });
+        return { ...spend.v, request_id: 'ef56' };
+      };
+      if (!o.openGate) return opened();
+      // A slow answer: the node already shows the replacement request waiting before the call returns.
+      spend.v = view('pending', { pending: { op_id: 'ef56', expires_at_ms: Date.now() + 900_000, owner_action: 'konsensus grant --op ef56', owner_can_grant: true } });
+      return o.openGate.then(opened);
+    },
+    message_send: (args) => ({ message_id: 'sent-1', recipient: args!.recipient, is_room: args!.is_room, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() }),
+    live_link: () => null,
+    'plugin:event|listen': () => 1,
+    'plugin:event|unlisten': () => null,
+  };
+  vi.stubGlobal('__TAURI_INTERNALS__', {
+    transformCallback: (cb: (e: unknown) => void) => { const id = callbacks.size + 1; callbacks.set(id, cb); return id; },
+    invoke: (cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      const reply = REPLIES[cmd];
+      if (!reply) return Promise.reject(new Error(`unexpected ${cmd}`));
+      try { return Promise.resolve(reply(args)); } catch (e) { return Promise.reject(e); }
+    },
+  });
+  vi.stubGlobal('__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => {} });
+  return { calls, used: (cmd: string) => calls.filter((c) => c.cmd === cmd), approve: () => { approved = true; } };
+}
+
+describe('weekly budget in the app', () => {
+  let dispose: (() => void) | undefined;
+  let mount: HTMLElement;
+  beforeEach(() => { vi.useFakeTimers(); setShowLegacyRoomsUi(true); });
+  afterEach(() => {
+    setShowLegacyRoomsUi(false);
+    setLanguagePref('en');
+    dispose?.(); dispose = undefined; mount?.remove();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+  const $ = <T extends HTMLElement = HTMLElement>(sel: string) => mount.querySelector<T>(sel);
+  const visible = (sel: string) => {
+    const el = $(sel);
+    if (!el) return '';
+    const copy = el.cloneNode(true) as Element;
+    copy.querySelectorAll('details:not([open])').forEach((d) => [...d.childNodes].forEach((n) => { if (!(n instanceof Element && n.tagName === 'SUMMARY')) n.remove(); }));
+    return copy.textContent ?? '';
+  };
+  async function openApp() {
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <App />, mount);
+    const confirm = (b: Element) => /I understand|Jeg forstår/.test(b.textContent ?? '');
+    await waitFor(() => expect([...mount.querySelectorAll('button')].some(confirm)).toBe(true));
+    [...mount.querySelectorAll<HTMLButtonElement>('button')].find(confirm)!.click();
+    await waitFor(() => expect($(`[data-track="peer:${A}"]`)?.getAttribute('aria-current')).toBe('true'));
+  }
+  async function sendFirstMessage() {
+    await openApp();
+    const box = $('[data-composer] textarea') as HTMLTextAreaElement;
+    box.value = 'gm Robin';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    await waitFor(() => expect($('[data-send]')!.textContent).toMatch(/^(Approve & send|Godkend og send)$/));
+    $('[data-send]')!.click();
+  }
+
+  it.each(['en', 'da'] as const)('this Mac is the only owner device: one Touch ID replaces the console card (%s)', async (lang) => {
+    setLanguagePref(lang);
+    const host = stubHost(SELF, 1, { registered: true, pendingAtStart: true });
+    await openApp();
+    await waitFor(() => expect($('[data-weekly-budget]')).not.toBeNull());
+    expect($('[data-approval="pending"]')).toBeNull();
+    const shown = visible('[data-weekly-budget]');
+    expect(shown).toContain(lang === 'da' ? 'Bed om et ugebudget' : 'Ask for a weekly budget');
+    expect(shown).not.toMatch(CLI);
+    expect(shown).not.toContain('ab12');
+    expect($('[data-weekly-ask]')!.textContent).toBe(lang === 'da' ? 'Godkend med Touch ID' : 'Approve with Touch ID');
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect(host.used('weekly_budget_open')).toHaveLength(1));
+    expect(host.used('owner_approval_request')[0].args).toEqual({ request: { kind: 'weekly_budget', terms: WEEKLY_BUDGET_TERMS } });
+    expect(host.used('weekly_budget_self_approve')[0].args).toEqual({ opId: weeklyView(true).op_id, approvalMessage: weeklyView(true).approval_message });
+    await waitFor(() => expect($('[data-weekly-budget]')).toBeNull());
+  });
+
+  it.each(['en', 'da'] as const)('another owner device approves once, and the waiting message goes (%s)', async (lang) => {
+    setLanguagePref(lang);
+    const host = stubHost(SELF, 2);
+    await sendFirstMessage();
+    await waitFor(() => expect($('[data-weekly-ask]')?.textContent).toBe(lang === 'da' ? 'Spørg min anden enhed' : 'Ask my other device'));
+    expect($('[data-approval="pending"]')).toBeNull();
+    expect(visible('[data-weekly-budget]')).not.toMatch(CLI);
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-waiting]')).not.toBeNull());
+    expect(host.used('weekly_budget_self_approve')).toHaveLength(0);
+    expect(host.used('message_send')).toHaveLength(0);
+    host.approve();
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    await waitFor(() => expect(host.used('weekly_budget_open')).toHaveLength(1));
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+  });
+
+  it('a spending read that shows the replacement before the weekly open answers keeps the waiting message', async () => {
+    let release!: () => void;
+    const openGate = new Promise<void>((r) => { release = r; });
+    const host = stubHost(SELF, 2, { openGate });
+    await sendFirstMessage();
+    await waitFor(() => expect($('[data-weekly-ask]')).not.toBeNull());
+    $('[data-weekly-ask]')!.click();
+    await waitFor(() => expect($('[data-weekly-waiting]')).not.toBeNull());
+    host.approve();
+    await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
+    await waitFor(() => expect(host.used('weekly_budget_open')).toHaveLength(1));
+    // While the open is still out, the spending poll reads the replacement request waiting.
+    const polled = host.used('spend_status').length;
+    await vi.advanceTimersByTimeAsync(3_000 * 2);
+    expect(host.used('spend_status').length).toBeGreaterThan(polled);
+    expect(host.used('message_send')).toHaveLength(0);
+    release();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+  });
+
+  it('during a key-change pause the card says until when, in one line, and asks nothing', async () => {
+    const host = stubHost(SELF, 1, { registered: true, pendingAtStart: true, cooldownUntil: Math.floor(Date.now() / 1000) + 3 * 86_400 });
+    await openApp();
+    await waitFor(() => expect($('[data-weekly-paused]')).not.toBeNull());
+    expect($('[data-weekly-paused]')!.textContent).toMatch(/paused until .+because a device was added or removed/);
+    expect($('[data-weekly-ask]')).toBeNull();
+    expect(host.used('owner_approval_request')).toHaveLength(0);
+  });
+
+  it('a node without the weekly budget keeps today’s card', async () => {
+    stubHost(['owner_device_approval_v1'], 1);
+    await sendFirstMessage();
+    await waitFor(() => expect($('[data-approval="pending"]')).not.toBeNull());
+    expect($('[data-weekly-budget]')).toBeNull();
+  });
+
+  it('a box with no owner device yet keeps today’s card', async () => {
+    stubHost(SELF, 0);
+    await sendFirstMessage();
+    await waitFor(() => expect($('[data-approval="pending"]')).not.toBeNull());
+    expect($('[data-weekly-budget]')).toBeNull();
+  });
+});

@@ -35,7 +35,8 @@ import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQr
 import { appPlatform, deviceWord, isMobilePlatform } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
-import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, refusalText, type ApprovalRequest, type ApprovalView, type DeviceKeysView } from './ownerApproval';
+import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, refusalText, weeklyOffer, WEEKLY_BUDGET_TERMS, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
+import { pausedUntilText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
 import { pollingSource } from './polling';
@@ -340,6 +341,17 @@ export type Actions = {
   /** Owner approval v1 (requester side): ask for an approval on the owner's other device, and read it back. */
   approvalRequest: (request: ApprovalRequest) => Promise<Outcome<ApprovalView>>;
   approvalStatus: (opId: string) => Promise<Outcome<ApprovalView>>;
+  /**
+   * Node #696: where spending waits on the box, ask for a weekly budget an
+   * owner device approves once (this Mac itself when it is the box's only
+   * owner device). Null keeps today's card.
+   */
+  weeklyOffer?: () => WeeklyOffer | null;
+  weeklyAsk?: WeeklyActions['weeklyAsk'];
+  weeklySelfApprove?: WeeklyActions['weeklySelfApprove'];
+  weeklyOpen?: WeeklyActions['weeklyOpen'];
+  /** After weeklyOpen: the console request it withdrew (`from`) and the request it made inside the budget (`to`). */
+  weeklyHandoff?: () => { from: string; to: string } | null;
   /** The node offers device-approved breaker resets (sub-flag) on this remote pairing. */
   breakerResetOffered?: () => boolean;
   /** Re-read the budget and its grant (after a reset). */
@@ -830,11 +842,23 @@ export function ControlCenter(props: Props) {
   }, { defer: true }));
   const loadRooms = () => attempt('rooms', () => source.rooms(), setRooms);
   const loadWallet = () => attempt('wallet', () => source.wallet(), value => { watchWalletAt = Date.now(); setWallet(value); });
-  const loadSpend = () => attempt('spendPoll', () => source.spendStatus(), (value) => {
+  // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
+  // replacement before the handoff names it, and a waiting message would take that for another request.
+  let weeklyOpening = 0;
+  let spendEpoch = 0;
+  const loadSpend = () => {
+    const epoch = spendEpoch;
+    return attempt('spendPoll', () => source.spendStatus(), (value) => {
+      // Started before or during a weekly open: dropped; the open's own answer (or the next read) is applied.
+      if (weeklyOpening > 0 || epoch !== spendEpoch) return;
+      applySpendRead(value);
+    });
+  };
+  const applySpendRead = (value: SpendView) => {
     const resolved = spend()?.state !== 'open' && value.state === 'open';
     setSpend(value);
     if (resolved) { setErrors('spend', undefined); clearContactApprovalError(); }
-  });
+  };
   // Never an error line of its own: without a device key the console path stays.
   const loadDevice = () => source.deviceKeyStatus().then(setDevice, () => setDevice(null));
   // Owner approval (owner_device_approval_v1): this pairing may approve other
@@ -868,10 +892,19 @@ export function ControlCenter(props: Props) {
     return pending.value.some((v) => v.op_id === opId && v.status === 'pending') ? 'pending' : 'gone';
   };
   createEffect(on(approvalsCapable, (on) => { if (on) void loadApprovals(); else { setDeviceKeys(null); setApprovals([]); setApprovalsError(null); } }));
+  // Spending now waits on the box: read the owner devices and any pause again,
+  // so the weekly budget card (node #696) offers what is true now.
+  createEffect(on(() => spend()?.pending?.op_id, (op) => { if (op && approvalsCapable()) void loadApprovals(); }, { defer: true }));
   const approveOwner = async (opId: string, message: string) => {
     const r = await act(() => source.approvalApprove(opId, message));
     void loadApprovals();
     return r;
+  };
+  const [weeklyHandoff, setWeeklyHandoff] = createSignal<{ from: string; to: string } | null>(null);
+  /** Node #696: device approvals pause until then (unix ms) after an owner device change; null without a pause. */
+  const approvalsPausedUntil = () => {
+    const until = deviceKeys()?.owner_key_cooldown_until;
+    return typeof until === 'number' && until * 1000 > now() ? until * 1000 : null;
   };
   const approvalsWaiting = () => (canApprove() ? approvals().filter((v) => v.expires_at * 1000 > now()).length : 0);
   const loadBudget = () => {
@@ -1957,6 +1990,33 @@ export function ControlCenter(props: Props) {
     knownAtNode: (peer) => peerById().get(peer.toLowerCase())?.session === true,
     approvalRequest: (request) => act(() => source.approvalRequest(request)),
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
+    weeklyOffer: () => weeklyOffer(overview()?.capabilities, approvalsCapable() ? deviceKeys() : null, device()?.state === 'registered', now()),
+    weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS } })),
+    weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
+    weeklyHandoff,
+    weeklyOpen: async () => {
+      setErrors('spend', undefined);
+      const from = spend()?.pending?.op_id ?? null;
+      weeklyOpening += 1;
+      spendEpoch += 1;
+      let r: Outcome<SpendView>;
+      try {
+        r = await act(() => source.weeklyOpen());
+      } finally {
+        weeklyOpening -= 1;
+        spendEpoch += 1;
+      }
+      // One update: a message waiting on the withdrawn request moves to its replacement before it sees the new view.
+      if (r.ok) batch(() => {
+        const to = r.value.request_id ?? null;
+        setWeeklyHandoff(from && to && from !== to ? { from, to } : null);
+        setSpend(r.value);
+      });
+      else void loadSpend();
+      void loadBudget();
+      void loadApprovals();
+      return r;
+    },
     breakerResetOffered: () => props.remote === true && overview()?.capabilities?.includes(OWNER_DEVICE_BREAKER_RESET) === true,
     refreshBudget: () => void loadBudget(),
     ownerCancel: (id) => source.firstContactCancel(id).catch(() => {}),
@@ -2648,6 +2708,10 @@ export function ControlCenter(props: Props) {
           <Match when={tab() === 'node'}>
             <NodePanel connection={<ConnectionCard remote={props.remote === true} link={link()} live={live()} locked={props.nodeLocked} answer={props.nodeAnswer ?? null}
               stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={<>
+              {/* Node #696: after an owner device was added or removed, approvals pause; said once, plainly. */}
+              <Show when={approvalsCapable() && approvalsPausedUntil()}>
+                {(until) => <p class="spend-line" data-approvals-paused><span class="dot warn" /> <span class="line-text">{tr('weeklyPaused', pausedUntilText(until()))}</span></p>}
+              </Show>
               {/* A discovery error shows on its own, even when the very first read failed. */}
               <Show when={canApprove() || (approvalsCapable() && approvalsError() !== null)}>
                 <OwnerApprovals
@@ -6594,6 +6658,17 @@ function Composer(props: {
     !props.budgetStale && props.actions.budgetReadApplied() >= p.readsFrom && !!b && !b.paused &&
     b.autopay.state === 'open' && b.armed_by_request === p.requestId && b.autopay.open_until_ms != null && b.autopay.open_until_ms > now;
   /**
+   * The owner approved a weekly budget on the card of R (node #696): the host
+   * withdrew R and asked once more inside the budget. That one replacement
+   * request, named by the host, continues R; nothing else does.
+   */
+  const weeklyContinues = (c: Pressed) => {
+    const handoff = props.actions.weeklyHandoff?.();
+    if (c.key !== null || !handoff || handoff.from !== c.requestId) return false;
+    setConsent({ ...c, requestId: handoff.to });
+    return true;
+  };
+  /**
    * Budget consent, on fresh reads only: autopay armed by R → seen. Open but
    * armed some other way (another request, an immediate or local arm, none),
    * paused, or a pending request other than R → lapsed. R pending (or the
@@ -6603,6 +6678,7 @@ function Composer(props: {
   createEffect(() => {
     const c = consent();
     if (!c || c.kind !== 'budget' || !c.approved) return;
+    if (weeklyContinues(c)) return;
     if (props.budgetStale || props.actions.budgetReadApplied() < c.readsFrom) return;
     const b = budget();
     if (!b) return;
@@ -6627,6 +6703,7 @@ function Composer(props: {
   createEffect(() => {
     const c = consent();
     if (!c || !c.approved || c.kind !== 'grant') return;
+    if (weeklyContinues(c)) return;
     const sp = props.spend;
     const open = sp?.state === 'open';
     const granted = open ? sp!.granted_op ?? null : null;
@@ -7751,6 +7828,15 @@ const touchIdOffer = (actions: Actions) => {
 // pointer stays quiet while one is, so it is never said twice.
 const [touchIdOffersShown, setTouchIdOffersShown] = createSignal(0);
 
+/** The weekly budget card's offer and its actions, when the node takes one here (node #696); null keeps today's card. */
+const weeklyCard = (actions: Actions): { offer: WeeklyOffer; actions: WeeklyActions } | null => {
+  const offer = actions.weeklyOffer?.();
+  const { weeklyAsk, weeklySelfApprove, weeklyOpen } = actions;
+  return offer && weeklyAsk && weeklySelfApprove && weeklyOpen
+    ? { offer, actions: { weeklyAsk, weeklySelfApprove, weeklyOpen, approvalStatus: actions.approvalStatus } }
+    : null;
+};
+
 /**
  * Where a send or first contact stalls on a command at the node, the in-app
  * path comes first when this Mac could approve with Touch ID but is not set
@@ -7862,6 +7948,7 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
       <Switch>
         <Match when={(props.spend?.state === 'pending' || (props.spend?.state === 'open' && props.spend.pending?.owner_can_grant)) && props.spend.pending}>
           {(p) => (
+            <Show when={weeklyCard(props.actions)} fallback={
             <TouchIdFirst actions={props.actions} stays={<p class="hint" data-touch-id-stays-text="spend">
               {stays()}{' '}
               <button type="button" class="link" data-spend-cancel-visible onClick={() => void props.actions.cancelSpend()}>{tr('uiCancelRequest')}</button>
@@ -7879,7 +7966,14 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
                 </button>
               </p>
             </div>
-            </TouchIdFirst>
+            </TouchIdFirst>}>
+              {(w) => <WeeklyBudgetCard offer={w().offer} actions={w().actions} now={props.now}
+                stays={<p class="hint" data-weekly-stays="spend">
+                  {stays()}{' '}
+                  <button type="button" class="link" data-spend-cancel-visible onClick={() => void props.actions.cancelSpend()}>{tr('uiCancelRequest')}</button>
+                </p>}
+                other={<NodeApprovalSteps command={p().owner_action} />} />}
+            </Show>
           )}
         </Match>
         <Match when={(props.spend?.state === 'unavailable' || (props.spend?.state === 'open' && props.spend.pending?.owner_can_grant === false)) && props.spend.pending}>
@@ -8101,6 +8195,7 @@ function BudgetBar(props: {
           </p>
         </Match>
         <Match when={props.stand.kind === 'waiting'}>
+          <Show when={weeklyCard(props.actions)} fallback={
           <TouchIdFirst actions={props.actions} stays={<p class="hint" data-touch-id-stays-text="budget">
             {props.waitingSend
               ? tr('uiYourMessageWaitsInItsBubbleAndSends')
@@ -8113,7 +8208,13 @@ function BudgetBar(props: {
             <NodeApprovalSteps command={props.spend?.pending?.owner_action} />
             <p class="hint">{tr('uiThisAppCannotApproveItForYouYour')}</p>
           </div>
-          </TouchIdFirst>
+          </TouchIdFirst>}>
+            {(w) => <WeeklyBudgetCard offer={w().offer} actions={w().actions} now={props.now}
+              stays={<p class="hint" data-weekly-stays="budget">
+                {props.waitingSend ? tr('uiYourMessageWaitsInItsBubbleAndSends') : tr('uiYourDraftIsKeptNothingIsSentUntil')}
+              </p>}
+              other={<NodeApprovalSteps command={props.spend?.pending?.owner_action} />} />}
+          </Show>
         </Match>
         <Match when={props.stand.kind === 'first' && (props.stand as Extract<BudgetStandT, { kind: 'first' }>)}>
           {(st) => (
