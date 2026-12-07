@@ -905,12 +905,13 @@ impl NodeState {
         let retrying = self.remote_retry.is_retrying();
         let retry_after_secs = if retrying { self.remote_retry.remaining() } else { None };
         #[cfg(all(desktop, not(feature = "mobile")))]
-        let (local_owner, owner_warning) = (
+        let (local_owner, owner_warning, owner_no_touch_id) = (
             self.owner.active.load(Ordering::SeqCst),
             self.owner.warning.lock().unwrap().clone(),
+            self.owner.no_touch_id.load(Ordering::SeqCst),
         );
         #[cfg(any(mobile, feature = "mobile"))]
-        let (local_owner, owner_warning) = (false, None);
+        let (local_owner, owner_warning, owner_no_touch_id) = (false, None, false);
         #[cfg(all(desktop, not(feature = "mobile")))]
         let local_setup_needed = self.local_setup_needed.load(Ordering::SeqCst);
         #[cfg(any(mobile, feature = "mobile"))]
@@ -926,6 +927,7 @@ impl NodeState {
             locked: self.home_locked.load(Ordering::SeqCst),
             local_owner,
             owner_warning,
+            owner_no_touch_id,
             local_setup_needed,
             initialization_repair: *self.initialization_repair.lock().unwrap(),
             network_refusal: *self.network_refusal.lock().unwrap(),
@@ -1067,6 +1069,8 @@ struct Status {
     locked: bool,
     local_owner: bool,
     owner_warning: Option<String>,
+    /// The owner setup runs without Touch ID: this Mac cannot approve spending.
+    owner_no_touch_id: bool,
     /// Nothing was created yet: onboarding asks where BitSov should run.
     local_setup_needed: bool,
     initialization_repair: InitializationRepair,
@@ -1405,7 +1409,11 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
     } else { None };
     state.require_signet_config(config)?;
     let mut cmd = std::process::Command::new(&program);
-    cmd.args(local_owner::start_args(config, dev, local_owner))
+    // Only a node still waiting for its identity on a Mac without Touch ID
+    // starts without enrolling this Mac; a committed identity starts as before.
+    let device = local_owner && !(state.owner.no_touch_id.load(Ordering::SeqCst)
+        && local_owner::awaiting_identity(config).unwrap_or(false));
+    cmd.args(local_owner::start_args(config, dev, local_owner, device))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
@@ -2309,12 +2317,20 @@ async fn run_local_node(
     let _ = std::fs::create_dir_all(data_dir);
 
     let owner_enabled = match local_owner::launch_enabled(
-        local_owner::enabled(dev_sidecar.is_some()), config,
+        local_owner::enabled_for(state, dev_sidecar.is_some()), config,
     ) {
         Ok(enabled) => enabled,
         Err(error) => return set_error(state, error),
     };
     state.owner.active.store(owner_enabled, Ordering::SeqCst);
+    // Touch ID is checked before the owner setup starts, never after its words.
+    let no_touch_id = match local_owner::launch_without_touch_id(
+        owner_enabled, config, owner_enabled && local_owner::touch_id_available(state),
+    ) {
+        Ok(no_touch_id) => no_touch_id,
+        Err(error) => return set_error(state, error),
+    };
+    state.owner.no_touch_id.store(no_touch_id, Ordering::SeqCst);
     if !owner_enabled && !config.exists() {
         if let Err(e) = init_node(app, data_dir, dev_sidecar.as_deref()).await {
             return set_error(state, e);
@@ -2427,7 +2443,7 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
             if state.owner.active.load(Ordering::SeqCst) {
                 let warning = match local_owner::verify_device(state).await {
                     Ok(()) => home_unlock::migrate_local_password(state, &node_id).await.err(),
-                    Err(error) => Some(error),
+                    Err(error) => Some(local_owner::device_warning(state, error)),
                 };
                 *state.owner.warning.lock().unwrap() = warning;
             }
@@ -4243,6 +4259,19 @@ async fn identity_restore(
     let words = phrase.split_whitespace().count();
     if words != 12 && words != 24 {
         return Err("a recovery phrase is 12 or 24 words".into());
+    }
+    // With the owner setup on and the node still in its first-run state, it keeps
+    // the restored identity under this Mac's Keychain password: restore in the
+    // app. A node that already has an identity keeps the refusal below.
+    if state.owner.active.load(Ordering::SeqCst)
+        && !state.remote_mode.load(Ordering::SeqCst)
+        && state.pairing_view.lock().unwrap().bootstrap.is_some()
+    {
+        let phrase = zeroize::Zeroizing::new(phrase.to_string());
+        drop(mnemonic);
+        let node_id = local_owner::restore(&app, state.inner(), &phrase).await?;
+        let outcome = RestoreOutcome { node_id, restart_required: true, restarted: true };
+        return Ok(outcome);
     }
     let restored = request_identity_restore(state.inner(), phrase).await?;
 
@@ -23493,29 +23522,44 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let node = rt.block_on(minute_ready(routes));
         let (read, go_on) = pause_points::arm(&node.state.api_base, "end_wait_read");
         let reads = |node: &Fake| node.targets().iter().filter(|t| t.contains("/calls?")).count();
-        let (holding, released) = (AtomicBool::new(false), AtomicBool::new(false));
+        let released = AtomicBool::new(false);
+        let (holding, held) = std::sync::mpsc::channel();
+        let (end_returned, returned) = std::sync::mpsc::channel::<()>();
         std::thread::scope(|s| {
             // A failure below releases End, so the scope's join cannot hang on it.
             let _release = release_on_drop(&node.state.api_base, "end_wait_read", &go_on);
             let end = s.spawn(|| rt.block_on(do_op_end_call_when_node_ends(&node.state, CALL_ID, None)));
+            // Wait for End to reach the pause, however long a loaded machine
+            // takes; End can only get there or return, never hang.
             rt.block_on(async {
-                tokio::time::timeout(Duration::from_secs(2), read.notified()).await.expect("End's first read completed");
+                let arrived = read.notified();
+                tokio::pin!(arrived);
+                loop {
+                    tokio::select! {
+                        _ = &mut arrived => break,
+                        _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                            assert!(!end.is_finished(), "End returned before its first read completed");
+                        }
+                    }
+                }
             });
             let before = reads(&node);
+            // The deadline was set before the paused read, so it has passed now.
             std::thread::sleep(END_WAIT_MAX);
-            s.spawn(|| {
-                let _token = node.state.token.lock().unwrap();
-                holding.store(true, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(500));
-                released.store(true, Ordering::SeqCst);
+            let (state, released) = (&node.state, &released);
+            s.spawn(move || {
+                let _token = state.token.lock().unwrap();
+                let _ = holding.send(());
+                // Held until End has returned. If End waits for it instead, it is
+                // let go after a generous bound, and that is noted as the failure.
+                if returned.recv_timeout(Duration::from_secs(30)).is_err() {
+                    released.store(true, Ordering::SeqCst);
+                }
             });
-            let limit = Instant::now() + Duration::from_secs(5);
-            while !holding.load(Ordering::SeqCst) {
-                assert!(Instant::now() < limit, "the credential was never taken");
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            held.recv_timeout(Duration::from_secs(30)).expect("the credential was taken");
             go_on.notify_one();
             let error = end.join().unwrap().unwrap_err();
+            let _ = end_returned.send(());
             assert_eq!(error.code, "not_dispatched");
             assert!(!released.load(Ordering::SeqCst), "a read began at the deadline and waited for the credential");
             assert_eq!(reads(&node), before, "a read reached the node at the deadline");
@@ -32566,6 +32610,57 @@ mod assistant_acl_tests {
         // The real preview parser is reachable only after cleanup publishes readiness.
         let error = invoke(&main, "remote_access_preview", serde_json::json!({"link": "invalid"})).unwrap_err();
         assert!(!error_text(&error).contains("finish secure setup"));
+    }
+
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    #[test]
+    fn identity_restore_with_the_owner_setup_on_goes_to_the_node_not_the_console() {
+        use std::sync::atomic::Ordering;
+        use tauri::Manager;
+        let data = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(request.starts_with("GET /api/v1/bootstrap/state"), "{request}");
+            let body = r#"{"state":"bootstrap","can_restore":false,"local_owner":{"available":true,"enroll_device":true,"pending":false}}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let state = super::NodeState::for_api(format!("http://127.0.0.1:{port}/api/v1"));
+        state.owner.active.store(true, Ordering::SeqCst);
+        *state.auth.lock().unwrap() = super::AuthMode::Paired(super::PairedSession {
+            client_id: "client".into(),
+            scopes: vec!["identity".into()],
+            token: "test".into(),
+            expires_at: i64::MAX,
+        });
+        *state.token.lock().unwrap() = Some("test".into());
+        state.pairing_view.lock().unwrap().bootstrap = Some("bootstrap".into());
+        let mut context = tauri::generate_context!(test = true);
+        context.config_mut().identifier = data.path().to_string_lossy().into_owned();
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .invoke_handler(tauri::generate_handler![super::identity_restore])
+            .build(context)
+            .expect("test app");
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("main window");
+        let phrase = "abandon ability able about above absent absorb abstract absurd abuse access accident";
+        // A fresh Mac with the owner setup on: the host asks the node itself
+        // (here it offers no restore), never sends the person to a console.
+        let error = error_text(&invoke(&main, "identity_restore", serde_json::json!({ "mnemonic": phrase })).unwrap_err());
+        assert_eq!(error, "This node is not accepting a restore. Nothing was restored.");
+        assert!(!error.contains("console"));
+        server.join().unwrap();
+        // A node that already has an identity keeps the earlier refusal and is sent nothing.
+        app.state::<super::NodeState>().pairing_view.lock().unwrap().bootstrap = None;
+        let error = error_text(&invoke(&main, "identity_restore", serde_json::json!({ "mnemonic": phrase })).unwrap_err());
+        assert!(error.contains("Restoring an existing owner identity"), "{error}");
     }
 
     #[test]

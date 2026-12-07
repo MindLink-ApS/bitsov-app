@@ -167,8 +167,9 @@ export class StreamResampler {
 
 /**
  * A received stream that arrives as numbered frames: frames that follow one
- * another (`seq` + 1) are converted as one stream; a gap, a reorder or a rate
- * change starts a new one, since there is no earlier audio to continue from.
+ * another (`seq` + 1, not counting slots marked with `skip`) are converted as
+ * one stream; a gap, a reorder or a rate change starts a new one, since there
+ * is no earlier audio to continue from.
  */
 export class SequencedResampler {
   private resampler: StreamResampler | null = null;
@@ -183,6 +184,14 @@ export class SequencedResampler {
     else if (this.last === null || seq !== ((this.last + 1) >>> 0)) this.resampler.reset();
     this.last = seq;
     return this.resampler.push(input);
+  }
+
+  /**
+   * `seq` carried no audio (a HELLO): the stream still continues across it,
+   * since the player skips that slot without spending time on it.
+   */
+  skip(seq: number) {
+    if (this.last !== null && seq === ((this.last + 1) >>> 0)) this.last = seq;
   }
 
   reset() {

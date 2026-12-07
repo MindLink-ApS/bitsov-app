@@ -153,4 +153,20 @@ describe('sequenced resampler', () => {
     wrap.push(0xffff_ffff, frames[0], 8_000, 48_000);
     expect([...wrap.push(0, frames[1], 8_000, 48_000)]).not.toEqual(fresh(frames[1]));
   });
+
+  it('continues the stream across a seq that carried no audio (a HELLO)', () => {
+    const frames = Array.from({ length: 4 }, (_, k) => tone(437.3, 8_000, k * 160, 160));
+    const fresh = (frame: Float32Array) => [...new StreamResampler(8_000, 48_000).push(frame)];
+    const one = new StreamResampler(8_000, 48_000);
+    const whole = frames.map((frame) => [...one.push(frame)]);
+    const seqd = new SequencedResampler();
+    seqd.push(7, frames[0], 8_000, 48_000);
+    seqd.push(8, frames[1], 8_000, 48_000);
+    // Seq 9 was a HELLO: 10 is the next audio frame of the same stream.
+    seqd.skip(9);
+    expect([...seqd.push(10, frames[2], 8_000, 48_000)]).toEqual(whole[2]);
+    // A skip that does not follow the last frame changes nothing: 13 after 10 is a gap.
+    seqd.skip(12);
+    expect([...seqd.push(13, frames[3], 8_000, 48_000)]).toEqual(fresh(frames[3]));
+  });
 });

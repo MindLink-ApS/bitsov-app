@@ -464,6 +464,10 @@ export function createCallAudio(deps: CallAudioDeps): CallAudio {
         const first = peerCaps === null;
         peerCaps = payload.caps;
         playMarker(frame.seq);
+        // The HELLO's seq takes no playout time, so the audio either side of
+        // it is one stream: restarting the resampler here would splice it.
+        pcmuDownlink.skip(frame.seq);
+        opusDownlink.skip(frame.seq);
         // They may have missed ours: answer the first HELLO once.
         if (first) sayHello();
         return;

@@ -16,8 +16,8 @@
  * After a calm stretch the target steps back down one frame at a time.
  *
  * Bounds: the target stays between `MIN_DEPTH` (60 ms) and `MAX_DEPTH`
- * (160 ms). Queued audio never exceeds the target plus `HEADROOM` frames, so
- * at most 200 ms; anything beyond is skipped and the skip is flagged on the
+ * (240 ms). Queued audio never exceeds the target plus `HEADROOM` frames, so
+ * at most 280 ms; anything beyond is skipped and the skip is flagged on the
  * next pull so the player can crossfade over it.
  *
  * Dependency-free so the same class runs inside the playout AudioWorklet
@@ -28,8 +28,8 @@ import { nextSeq, seqDiff } from './mediaFrame';
 export const FRAME_MS = 20;
 /** Default target depth: 3 frames = 60 ms. */
 export const MIN_DEPTH = 3;
-/** Ceiling for the adaptive target: 8 frames = 160 ms. */
-export const MAX_DEPTH = 8;
+/** Ceiling for the adaptive target: 12 frames = 240 ms. */
+export const MAX_DEPTH = 12;
 /** Frames allowed above the target before a burst is trimmed. */
 export const HEADROOM = 2;
 /** A frame this far ahead of the playhead (2 s) means the stream restarted. */
