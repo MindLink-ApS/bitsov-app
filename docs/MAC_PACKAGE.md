@@ -157,10 +157,17 @@ this path. No workflow triggers or permissions are changed.
 custom output roots, source-asset selection and architecture refusals offline.
 The existing packaging and bundle-checker tests remain unchanged.
 
+Every profile that bundles the node builds with `--features local-owner-ceremony`,
+so a first-time owner sets up the node on this Mac inside the app (recovery
+words on screen, three words back, Touch ID), with no terminal step and no
+runtime variable. `--remote-only` has no node of its own and leaves it out.
+See [local owner ceremony](LOCAL_OWNER_CEREMONY.md).
+
 For a test build with sealed call audio, add `--call-seal` (with or without
-`--dmg`). It adds `--features call-seal` and sets
+`--dmg`). It adds `call-seal` to the feature list
+(`--features local-owner-ceremony,call-seal`) and sets
 `VITE_CALL_SEAL=sealed` for the build, matching the enabled CI configuration.
-Without this option, the build arguments and environment stay unchanged.
+Without this option, the build environment stays unchanged.
 
 What the script does:
 
@@ -411,7 +418,8 @@ job; an iOS bundle would use these same triggers. The separate
 pull requests and manual runs, with three-day artifacts. They remain
 unsupported previews. These packaging jobs are not required checks.
 
-- Runner: `macos-14` (arm64). Toolchain: Node 22 and stable Rust. Permissions:
+- Runner: `macos-15` (arm64). GitHub stopped accepting `macos-14` jobs in
+  November 2026. Toolchain: Node 22 and stable Rust. Permissions:
   `contents: read` only. It uses `github.token` read-only for `gh release download`.
 - Fetches the pinned sidecar and explicitly re-verifies all sidecars before
   `scripts/package-mac.sh --dmg --use-existing-sidecar`. The offline checker

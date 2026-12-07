@@ -95,6 +95,8 @@ fn main() {
             "owner_approval_status",
             "owner_approvals_pending",
             "owner_approval_approve",
+            "weekly_budget_self_approve",
+            "weekly_budget_open",
             "owner_device_keys",
             "add_device",
             "join_device",

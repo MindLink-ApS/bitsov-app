@@ -45,10 +45,11 @@ elif name == "npm":
         assert args[config_index + 1] == "src-tauri/tauri.beta.conf.json", args
         args = args[:config_index] + args[config_index + 2:]
     if implicit_arm64:
-        assert args == ["run", "tauri", "--", "build", "--bundles", "app", "--no-sign", "--ci", "--", "--locked"], args
+        assert args == ["run", "tauri", "--", "build", "--bundles", "app", "--no-sign", "--ci",
+                        "--features", "local-owner-ceremony", "--", "--locked"], args
     else:
         assert args[:9] == ["run", "tauri", "--", "build", "--bundles", "app", "--no-sign", "--ci", "--target"], args
-        assert args[9] == triple and args[-2:] == ["--", "--locked"], args
+        assert args[9] == triple and args[-4:] == ["--features", "local-owner-ceremony", "--", "--locked"], args
     assert not app.exists() and not dmg.exists(), "stale target outputs survived"
     (app / "Contents/MacOS").mkdir(parents=True)
     (app / "Contents/Resources").mkdir()
@@ -239,7 +240,8 @@ class NativePackagingTests(unittest.TestCase):
                     self.assertEqual(payload, PAYLOADS["bitsov-darwin-aarch64"])
                     build = next(e for e in events if e[0] == "npm" and "build" in e[1])
                     self.assertEqual(build[1], ["run", "tauri", "--", "build", "--bundles", "app",
-                                               "--no-sign", "--ci", "--", "--locked"])
+                                               "--no-sign", "--ci", "--features", "local-owner-ceremony",
+                                               "--", "--locked"])
                     self.assertTrue(build[2].endswith("/src-tauri/target"), build)
                     app = "src-tauri/target/release/bundle/macos/BitSov.app"
                     inspected = [e[1] for e in events if e[0] == "file"]

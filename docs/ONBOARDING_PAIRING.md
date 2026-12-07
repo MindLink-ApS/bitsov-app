@@ -156,8 +156,9 @@ retry. The successful marker removes the need for the prompt on later starts.
 The screen advises keeping a backup because normal startup can apply newer
 database migrations.
 
-The rc19.2 pin uses the existing first-run `init` flow when owner opt-in is off.
-With opt-in enabled, fresh installs use the two-phase owner ceremony; retained
+The rc19.2 pin uses the existing first-run `init` flow when the owner setup is
+off (a build without `local-owner-ceremony`, or `BITSOV_LOCAL_OWNER_CEREMONY=0`).
+In the Mac package it is on: fresh installs use the two-phase owner ceremony; retained
 plaintext identities use ordinary startup and never enter that ceremony.
 Restore readiness applies when the managed node is already in bootstrap mode;
 it does not turn an initialized live node back into bootstrap. A live node that

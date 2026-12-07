@@ -10,6 +10,9 @@
  * - `call_reply_free_v1` (our node's `/status`, and the caller's handshake as
  *   the host derives it into `Peer.free_replies`): the answer and the
  *   declined hangup to a ringing call go out free. Both nodes must list it.
+ * - `call_hold_renew_v1` (our node's `/status`): the host may renew an
+ *   outgoing call's hold near its end; only then does the offer carry a
+ *   renewal and the card say the call goes on.
  * - `standing_allowance_v1` (our node's `/status`): read only. It proves no
  *   live allowance and no funds: a call is ready only with a live grant,
  *   which on such a node the box may open under the allowance by itself.
@@ -20,10 +23,13 @@ import type { NodeGrantSummary, Peer } from './types';
 export const CALL_CONTINUITY_CAPABILITY = 'call_continuity_v1';
 export const FREE_REPLY_CAPABILITY = 'call_reply_free_v1';
 export const STANDING_ALLOWANCE_CAPABILITY = 'standing_allowance_v1';
+/** Our node renews an outgoing call's hold near its end (`POST /calls/renew`). */
+export const HOLD_RENEW_CAPABILITY = 'call_hold_renew_v1';
 
 const lists = (caps: readonly string[] | null | undefined, name: string) => Array.isArray(caps) && caps.includes(name);
 
 export const callContinuity = (caps: readonly string[] | null | undefined): boolean => lists(caps, CALL_CONTINUITY_CAPABILITY);
+export const holdRenewal = (caps: readonly string[] | null | undefined): boolean => lists(caps, HOLD_RENEW_CAPABILITY);
 export const standingAllowance = (caps: readonly string[] | null | undefined): boolean => lists(caps, STANDING_ALLOWANCE_CAPABILITY);
 /** Our node and the caller's node (connected now) both take free call replies. */
 export const freeReplies = (caps: readonly string[] | null | undefined, peer: Peer | null | undefined): boolean =>

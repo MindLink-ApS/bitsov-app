@@ -81,6 +81,8 @@
     "allow-owner-approval-status",
     "allow-owner-approvals-pending",
     "allow-owner-approval-approve",
+    "allow-weekly-budget-self-approve",
+    "allow-weekly-budget-open",
     "allow-owner-device-keys",
     "allow-add-device",
     "allow-join-device",

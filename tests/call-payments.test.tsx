@@ -27,8 +27,10 @@ import type { MediaBridge, MediaLink } from '../src/control/mediaBridge';
 import { amount } from '../src/control/format';
 import { callEndLine } from '../src/control/callEnd';
 import { provenUnpaid } from '../src/control/paymentOutcome';
-import type { ActionError, CallQuote, CallReceipt, CallReservation, CallStatus, NodeGrantSummary, SpendView } from '../src/control/types';
+import type { ActionError, CallQuote, CallReceipt, CallReservation, CallStatus, MinutesConsent, NodeGrantSummary, SpendView } from '../src/control/types';
 import type { PairingView as OnboardingPairingView } from '../src/onboarding/pairing';
+import { holdRenewal } from '../src/control/callCapabilities';
+import NODE_STATUS_OVERVIEW from './fixtures/node-status-overview.json';
 
 const OWN = '1'.repeat(64);
 const A = 'a'.repeat(64);
@@ -1140,6 +1142,64 @@ describe('node-routed calls carry audio only, and a dead media session stops the
     await vi.advanceTimersByTimeAsync(0);
     expect(e.last().phase).toBe('ended');
     expect(callEndLine(e.last(), 'Robin').text).not.toMatch(/used up/);
+  });
+
+  it('with the node’s call limit known, the offer’s consent lets the host renew the hold by that many minutes', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+    const offered: unknown[] = [];
+    const e = routedEngine(minutesOf(node, vi.fn()), {
+      callLimitMinutes: () => 10,
+      holdRenew: () => true,
+      signal: async (_peer, kind, _plaintext, _max, minutes) => { offered.push({ kind, minutes }); return okReceipt(kind); },
+    });
+    await e.engine.place(A, 'audio', QUOTE);
+    await vi.waitFor(() => expect(offered.length).toBe(1));
+    expect(offered[0]).toEqual({ kind: 400, minutes: { ...CONSENT, renew_minutes: 10 } });
+    await vi.waitFor(() => expect(e.last().minutes?.renews).toBe(true));
+  });
+
+  it.each([0, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY, 241, Number.MAX_SAFE_INTEGER + 2])('a call limit of %s agrees no renewal: the offer carries none', async (limit) => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+    const offered: unknown[] = [];
+    const e = routedEngine(minutesOf(node, vi.fn()), {
+      callLimitMinutes: () => limit,
+      holdRenew: () => true,
+      signal: async (_peer, kind, _plaintext, _max, minutes) => { offered.push({ kind, minutes }); return okReceipt(kind); },
+    });
+    await e.engine.place(A, 'audio', QUOTE);
+    await vi.waitFor(() => expect(offered.length).toBe(1));
+    expect(offered[0]).toMatchObject({ kind: 400 });
+    expect((offered[0] as { minutes: MinutesConsent }).minutes).not.toHaveProperty('renew_minutes');
+    await vi.waitFor(() => expect(e.last().minutes?.renews).toBe(false));
+  });
+
+  it.each([1, 240])('a call limit of %s is agreed as the renewal', async (limit) => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+    const offered: { kind: number, minutes: MinutesConsent }[] = [];
+    const e = routedEngine(minutesOf(node, vi.fn()), {
+      callLimitMinutes: () => limit,
+      holdRenew: () => true,
+      signal: async (_peer, kind, _plaintext, _max, minutes) => { offered.push({ kind, minutes: minutes! }); return okReceipt(kind); },
+    });
+    await e.engine.place(A, 'audio', QUOTE);
+    await vi.waitFor(() => expect(offered.length).toBe(1));
+    expect(offered[0].minutes.renew_minutes).toBe(limit);
+  });
+
+  it('a node that does not renew holds gets no renewal in the offer, and the card does not say the call goes on', async () => {
+    for (const holdRenew of [undefined, () => false]) {
+      const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+      const offered: unknown[] = [];
+      const e = routedEngine(minutesOf(node, vi.fn()), {
+        callLimitMinutes: () => 10,
+        ...(holdRenew ? { holdRenew } : {}),
+        signal: async (_peer, kind, _plaintext, _max, minutes) => { offered.push({ kind, minutes }); return okReceipt(kind); },
+      });
+      await e.engine.place(A, 'audio', QUOTE);
+      await vi.waitFor(() => expect(offered.length).toBe(1));
+      expect(offered[0]).toEqual({ kind: 400, minutes: CONSENT });
+      await vi.waitFor(() => expect(e.last().minutes?.renews).toBe(false));
+    }
   });
 
   it('frozen media: a node link down for 3 s shows Reconnecting, back to Live when it returns, and ends after its grace; nothing extra is sent', async () => {
@@ -2677,6 +2737,57 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await vi.waitFor(() => expect(host.used('call_hold').slice(-1)[0]?.args).toEqual({ peer: A, call_id: host.callId(), confirm_reserved_msat: 60 * (BLOCK + FEE) }));
     await vi.waitFor(() => expect($('[data-call-hold]')).toBeNull());
     expect(host.used('call_block')).toHaveLength(0);
+  });
+
+  it.each([
+    [10, 60, 60],
+    [200, 240, 40],
+  ])('a call that goes on: a %i-minute hold under a %i-minute call limit says the renewal adds %i minutes', async (held, limit, adds) => {
+    const host = stubHost({ minutes: held, replies: {
+      node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+        lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
+        capabilities: ['call_hold_renew_v1'], max_call_minutes: limit }),
+    } });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+    expect(host.used('call_signal')[0].args).toMatchObject({ kind: 400, minutes: { renew_minutes: limit } });
+    await vi.waitFor(() => expect($('[data-call-hold-renews]')).not.toBeNull());
+    expect($('[data-call-hold-renews]')!.textContent).toBe(
+      `The call does not stop after ${held} minutes. Shortly before then, your node extends the hold by another ${adds} minutes at the same price, as long as your approval and budget allow (4 hours at most). If it cannot, the call ends when the paid time is used up.`);
+    expect(host.used('call_block')).toHaveLength(0);
+  });
+
+  it('a node whose status lists call_hold_renew_v1: the overview the host projects keeps it, and the offer asks for renewals', async () => {
+    // `overview` is what the host's projection of `status` gives (control.rs checks it against this same file).
+    const overview = NODE_STATUS_OVERVIEW.overview;
+    expect(NODE_STATUS_OVERVIEW.status.api_capabilities).toContain('call_hold_renew_v1');
+    expect(overview.node_id).toBe(OWN);
+    expect(holdRenewal(overview.capabilities)).toBe(true);
+    const host = stubHost({ minutes: 10, replies: { node_overview: () => ({ ...overview, read_at: Date.now() }) } });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+    expect(host.used('call_signal')[0].args).toMatchObject({ kind: 400, minutes: { renew_minutes: overview.max_call_minutes } });
+    expect(host.used('call_block')).toHaveLength(0);
+  });
+
+  it('a call that goes on, with a hold already at the 4-hour ceiling: the card does not say it is extended', async () => {
+    stubHost({ minutes: 240, replies: {
+      node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+        lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
+        capabilities: ['call_hold_renew_v1'], max_call_minutes: 240 }),
+    } });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-hold]')).not.toBeNull());
+    expect($('[data-call-hold-renews]')).toBeNull();
   });
 
   it('next to Confirm hold, the card says the call connects only after you confirm (EN and DA); the line goes once confirmed', async () => {
