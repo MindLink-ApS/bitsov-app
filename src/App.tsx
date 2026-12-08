@@ -17,7 +17,7 @@ import { softenError } from './control/userFacing';
 import { SoftError } from './control/SoftError';
 import { DelayedSpinner } from './control/DelayedSpinner';
 import { isMoneyNotReady } from './control/readiness';
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, type ParentProps } from 'solid-js';
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack, type ParentProps } from 'solid-js';
 import { qrSvg } from './qr';
 import { Onboarding, type NodeTarget } from './onboarding/Onboarding';
 import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type PairingView } from './onboarding/pairing';
@@ -117,6 +117,7 @@ function AppScreen() {
     setSessionTrust(key);
   };
   const [restoring, setRestoring] = createSignal(false);
+  const [setupIntent, setSetupIntent] = createSignal<'create' | 'restore' | null>(null);
   // Lifted so IdentityGate can stay mounted when ready is false (restart_node
   // clears ready). Restore retry/error must not be gated on ready: IdentityGate
   // must still show restore errors if ready is false.
@@ -338,6 +339,7 @@ function AppScreen() {
             trustAck={trustAck}
             onRetry={() => void retryPairing()}
             onSetupLocal={async () => { try { await source().nodeSetupLocal(true); } finally { await poll(); } }}
+            onSetupIntent={setSetupIntent}
             device={device}
             joinDevice={input => source().joinDevice(input)}
             onForgetRemote={() => source().remoteAccessForget()}
@@ -387,12 +389,15 @@ function AppScreen() {
                   remote={pairing().remote}
                   canRestore={!pairing().bootstrap || (!pairing().remote && pairing().bootstrap === 'bootstrap')}
                   bootstrap={!!pairing().bootstrap}
+                  startIntent={setupIntent}
+                  intentSettled={() => !pairing().remote && !pairing().bootstrap && !status().local_owner && !!status().node_id}
+                  onStartUsed={() => setSetupIntent(null)}
                   onContinue={acceptTrust}
                   onRestoring={setRestoring}
                   restoreError={restoreError}
                   setRestoreError={setRestoreError}
                 />}>
-                  <LocalOwnerCeremony onComplete={() => void poll()} />
+                  <LocalOwnerCeremony touchId={!status().owner_no_touch_id} start={setupIntent()} onStartUsed={() => setSetupIntent(null)} onComplete={() => { setSetupIntent(null); void poll(); }} />
                 </Show>
               }>
                 <RemoteOwnerCeremony phone={onPhone} onComplete={() => void poll()} />
@@ -582,12 +587,29 @@ function IdentityGate(props: {
   /** Restore is local; the host checks the node router before submitting. */
   canRestore: boolean;
   bootstrap: boolean;
+  /** Initial action chosen when setting up this Mac; consumed once settled. */
+  startIntent?: () => 'create' | 'restore' | null;
+  /** True once the local legacy path has settled and this gate owns the intent. */
+  intentSettled?: () => boolean;
+  /** Called once when a non-null `startIntent` has been consumed. */
+  onStartUsed?: () => void;
   onContinue: () => Promise<void>;
   onRestoring: (value: boolean) => void;
   restoreError: () => string | null;
   setRestoreError: (value: string | null) => void;
 }) {
   const [showRestore, setShowRestore] = createSignal(false);
+  let intentUsed = false;
+  createEffect(() => {
+    if (intentUsed) return;
+    const intent = props.startIntent?.() ?? null;
+    if (!intent || !props.intentSettled?.()) return;
+    intentUsed = true;
+    untrack(() => {
+      props.onStartUsed?.();
+      if (intent === 'restore' && props.canRestore && !props.remote) setShowRestore(true);
+    });
+  });
   const [phrase, setPhrase] = createSignal('');
   const [busy, setBusy] = createSignal(false);
   const [savingTrust, setSavingTrust] = createSignal(false);

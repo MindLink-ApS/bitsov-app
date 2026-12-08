@@ -1,5 +1,6 @@
 import { t } from '../i18n';
-import { createSignal, For, onCleanup, Show } from 'solid-js';
+import { hostText } from '../control/hostCopy';
+import { createSignal, For, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { usePairingActivity } from '../pairingActivity';
 import { invoke } from '@tauri-apps/api/core';
 export interface PendingOwner {
@@ -11,20 +12,36 @@ export interface OwnerApi {
   cancel(ceremonyId?: string): Promise<void>;
   finalize(words: string[]): Promise<void>;
   reconcile(): Promise<void>;
+  /** Restore an existing identity from its recovery phrase (host `identity_restore`). */
+  restore(mnemonic: string): Promise<void>;
 }
 export const ownerApi: OwnerApi = {
   create: () => invoke('local_owner_create'),
   cancel: (ceremony_id) => invoke('local_owner_cancel', { ceremony_id }),
   finalize: (backup_words) => invoke('local_owner_finalize', { backup_words }),
   reconcile: () => invoke('local_owner_reconcile'),
+  restore: async (mnemonic) => { await invoke('identity_restore', { mnemonic }); },
 };
 
 /** The only renderer surface allowed to receive a newly generated phrase.
  * No persistence, logging or clipboard. JS/IPC copies cannot be physically zeroized. */
-export function LocalOwnerCeremony(props: { api?: OwnerApi; onComplete: () => void }) {
+export function LocalOwnerCeremony(props: {
+  api?: OwnerApi; onComplete: () => void;
+  /** False on a Mac without usable Touch ID: set up, but no spending approvals. */
+  touchId?: boolean;
+  /** Initial action chosen when setting up this Mac; read once on mount. */
+  start?: 'create' | 'restore' | null;
+  /** Called once on mount when a non-null `start` intent has been consumed. */
+  onStartUsed?: () => void;
+}) {
   usePairingActivity(() => true);
   const api = props.api ?? ownerApi;
-  const [step, setStep] = createSignal<'start' | 'phrase' | 'backup' | 'uncertain' | 'done'>('start');
+  const touchId = () => props.touchId !== false;
+  const initialStart = untrack(() => props.start);
+  const [step, setStep] = createSignal<'start' | 'phrase' | 'backup' | 'restore' | 'uncertain' | 'done'>(
+    initialStart === 'restore' ? 'restore' : 'start',
+  );
+  const [restoreWords, setRestoreWords] = createSignal('');
   const [phrase, setPhrase] = createSignal('');
   const [indices, setIndices] = createSignal<number[]>([]);
   const [busy, setBusy] = createSignal(false);
@@ -36,14 +53,14 @@ export function LocalOwnerCeremony(props: { api?: OwnerApi; onComplete: () => vo
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   const disarmExpiry = () => { clearTimeout(expiryTimer); };
   const clear = () => {
-    setPhrase(''); words.fill('');
+    setPhrase(''); setRestoreWords(''); words.fill('');
     root?.querySelectorAll('input').forEach(input => { input.value = ''; });
   };
   onCleanup(() => { alive = false; disarmExpiry(); clear(); });
   const run = async (action: () => Promise<void>) => {
     if (busy()) return;
     setBusy(true); setError('');
-    try { await action(); } catch (e) { if (alive) setError(String(e)); }
+    try { await action(); } catch (e) { if (alive) setError(hostText(String(e))); }
     finally { if (alive) setBusy(false); }
   };
   const create = () => run(async () => {
@@ -61,6 +78,14 @@ export function LocalOwnerCeremony(props: { api?: OwnerApi; onComplete: () => vo
     // An unmounted screen must not retain a pending phrase it never showed.
     if (!alive) await api.cancel(reply.ceremony_id);
   });
+  // The automatic create relies on the host storing no_touch_id before it
+  // starts the node (run_local_node in src-tauri/src/app.rs), so the ceremony
+  // cannot mount before Touch ID is known; a change to that start order must
+  // be checked against this.
+  onMount(() => {
+    if (initialStart === 'create' || initialStart === 'restore') props.onStartUsed?.();
+    if (initialStart === 'create' && untrack(touchId)) void create();
+  });
   const cancel = () => run(async () => {
     clear(); setStep('uncertain');
     await api.cancel(ceremonyId);
@@ -75,13 +100,41 @@ export function LocalOwnerCeremony(props: { api?: OwnerApi; onComplete: () => vo
       if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
     } finally { submitted.fill(''); }
   });
+  // The phrase is read once, cleared from the field at once, and handed to the
+  // host, which passes it to the node only. Nothing keeps or logs it.
+  const restore = (event: Event) => {
+    event.preventDefault();
+    const value = restoreWords().trim();
+    clear();
+    if (!value) { setError(t('obEnterRecovery')); return; }
+    void run(async () => {
+      await api.restore(value);
+      if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
+    });
+  };
   return <section ref={root} class="panel" aria-label={t('obSetupMacOwner')} data-local-owner>
     <h2>{t('obSetupMacOwner')}</h2>
-    <p>{t('obRecoveryControlsIdentity')}</p>
+    <p>{touchId() ? t('obRecoveryControlsIdentity') : t('obRecoveryControlsIdentityNoTouchId')}</p>
+    <Show when={!touchId()}><p role="note" data-owner-no-touch-id>{t('obOwnerNoTouchId')}</p></Show>
     <p>{t('obUnsignedPreview')}</p>
     <Show when={step() === 'start'}>
       <p>{t('obCreateIdentityHint')}</p>
       <button disabled={busy()} onClick={create}>{t('obCreateIdentity')}</button>
+      <p class="hint">{t('obOwnerRestoreHint')}</p>
+      <button class="quiet" data-owner-restore-open disabled={busy()} onClick={() => { setError(''); setStep('restore'); }}>
+        {t('obRestoreIdentity')}</button>
+    </Show>
+    <Show when={step() === 'restore'}>
+      <form onSubmit={restore}>
+        <label for="owner-restore-phrase">{t('obRecoveryLabel')}</label>
+        <input id="owner-restore-phrase" type="password" autocomplete="off" autocapitalize="none" spellcheck={false}
+          disabled={busy()} value={restoreWords()} onInput={e => setRestoreWords(e.currentTarget.value)} />
+        <p class="hint">{t('obOwnerRestoreNote')}</p>
+        <button type="submit" class="quiet" data-owner-restore-submit disabled={busy()}>
+          {busy() ? t('obRestoring') : t('obRestore')}</button>
+        <button type="button" class="quiet" disabled={busy()} onClick={() => { clear(); setError(''); setStep('start'); }}>
+          {t('obCancel')}</button>
+      </form>
     </Show>
     <Show when={step() === 'phrase'}>
       <h3>{t('obWriteRecovery')}</h3>
@@ -96,7 +149,7 @@ export function LocalOwnerCeremony(props: { api?: OwnerApi; onComplete: () => vo
         <input id={`backup-${i()}`} type="password" autocomplete="off" autocapitalize="none" spellcheck={false}
           onInput={e => { words[i()] = e.currentTarget.value; }} disabled={busy()} />
       </div>}</For>
-      <button disabled={busy()} onClick={finalize}>{t('obConfirmBackupTouchId')}</button>
+      <button disabled={busy()} onClick={finalize}>{touchId() ? t('obConfirmBackupTouchId') : t('obConfirmBackup')}</button>
     </Show>
     <Show when={step() === 'uncertain'}>
       <p>{t('obLocalSetupUncertain')}</p>
@@ -104,7 +157,7 @@ export function LocalOwnerCeremony(props: { api?: OwnerApi; onComplete: () => vo
         await api.reconcile(); if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
       })}>{t('obCheckNodeContinue')}</button>
     </Show>
-    <Show when={step() !== 'start' && step() !== 'done'}>
+    <Show when={step() !== 'start' && step() !== 'restore' && step() !== 'done'}>
       <button class="quiet" disabled={busy()} onClick={cancel}>{t('obCancelSetup')}</button>
     </Show>
     <Show when={step() === 'done'}><p>{t('obIdentitySaved')}</p></Show>

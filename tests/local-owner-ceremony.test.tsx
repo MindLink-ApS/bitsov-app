@@ -7,9 +7,9 @@ let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); document.body.innerHTML = ''; });
 const tick = async () => { await new Promise(r => setTimeout(r, 0)); };
 const click = async (text: string) => { [...document.querySelectorAll('button')].find(b => b.textContent === text)!.click(); await tick(); };
-function mount(overrides: Partial<OwnerApi> = {}) {
-  const api: OwnerApi = { create: vi.fn(async () => pending()), cancel: vi.fn(async () => {}), finalize: vi.fn(async () => {}), reconcile: vi.fn(async () => {}), ...overrides };
-  dispose = render(() => <LocalOwnerCeremony api={api} onComplete={() => {}} />, document.body);
+function mount(overrides: Partial<OwnerApi> = {}, props: { start?: 'create' | 'restore' | null; touchId?: boolean; onStartUsed?: () => void } = {}) {
+  const api: OwnerApi = { create: vi.fn(async () => pending()), cancel: vi.fn(async () => {}), finalize: vi.fn(async () => {}), reconcile: vi.fn(async () => {}), restore: vi.fn(async () => {}), ...overrides };
+  dispose = render(() => <LocalOwnerCeremony api={api} onComplete={() => {}} {...props} />, document.body);
   return api;
 }
 it('shows once, removes phrase before asking for three words and clears inputs on submit', async () => {
@@ -58,4 +58,90 @@ it('clears the phrase on expiry and on unmount, including a late create response
   const response = pending(); resolve(response); await tick();
   expect(response.mnemonic).toBe('');
   expect(late.cancel).toHaveBeenCalledWith('c'.repeat(32));
+});
+it('a refused restore clears the typed phrase, creates nothing and can go back', async () => {
+  const api = mount({ restore: vi.fn(async () => { throw 'The recovery phrase was not accepted. Check that it has all 12 or 24 words, spelled right and in order. Nothing was restored.'; }) });
+  (document.querySelector('[data-owner-restore-open]') as HTMLButtonElement).click(); await tick();
+  const input = document.querySelector<HTMLInputElement>('input[type=password]')!;
+  input.value = phrase; input.dispatchEvent(new Event('input', { bubbles: true }));
+  (document.querySelector('[data-owner-restore-submit]') as HTMLButtonElement).click(); await tick(); await tick();
+  expect(api.restore).toHaveBeenCalledWith(phrase);
+  expect(api.create).not.toHaveBeenCalled();
+  expect(document.querySelector<HTMLInputElement>('input[type=password]')!.value).toBe('');
+  expect(document.body.textContent).toContain('Nothing was restored');
+  expect(document.body.textContent).not.toContain('abandon');
+  await click('Cancel');
+  expect(document.querySelector('input')).toBeNull();
+  expect([...document.querySelectorAll('button')].some(b => b.textContent === 'Create identity')).toBe(true);
+});
+it('start="create" with Touch ID creates once on mount and shows the recovery phrase', async () => {
+  const api = mount({}, { start: 'create', touchId: true });
+  await tick();
+  expect(api.create).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).toContain('abandon');
+  expect([...document.querySelectorAll('button')].some(b => b.textContent === 'Create identity')).toBe(false);
+});
+it('start="create" without Touch ID does not auto-create and stays on the start screen', async () => {
+  const api = mount({}, { start: 'create', touchId: false });
+  await tick();
+  expect(api.create).not.toHaveBeenCalled();
+  expect(document.querySelector('[data-owner-no-touch-id]')).not.toBeNull();
+  expect([...document.querySelectorAll('button')].some(b => b.textContent === 'Create identity')).toBe(true);
+});
+it('start="restore" opens the restore form directly and never creates', async () => {
+  const api = mount({}, { start: 'restore', touchId: true });
+  await tick();
+  expect(api.create).not.toHaveBeenCalled();
+  expect(document.querySelector('input[type=password]')).not.toBeNull();
+  expect(document.querySelector('[data-owner-restore-submit]')).not.toBeNull();
+});
+it('after Cancel setup from an auto-created phrase, create is not called again until Create identity is pressed', async () => {
+  const api = mount({}, { start: 'create', touchId: true });
+  await tick();
+  expect(api.create).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).toContain('abandon');
+  await click('Cancel setup');
+  expect(api.cancel).toHaveBeenCalledWith('c'.repeat(32));
+  expect(document.body.textContent).not.toContain('abandon');
+  expect(document.body.textContent).toContain('Setup cancelled');
+  await tick();
+  expect(api.create).toHaveBeenCalledTimes(1);
+  await click('Create identity');
+  expect(api.create).toHaveBeenCalledTimes(2);
+  expect(document.body.textContent).toContain('abandon');
+});
+it('unmounting during auto-create cancels the ceremony and clears the late phrase', async () => {
+  let resolve!: (value: ReturnType<typeof pending>) => void;
+  const api = mount({ create: vi.fn(() => new Promise<ReturnType<typeof pending>>(r => { resolve = r; })) }, { start: 'create', touchId: true });
+  expect(api.create).toHaveBeenCalledTimes(1);
+  dispose!();
+  const response = pending(); resolve(response); await tick();
+  expect(response.mnemonic).toBe('');
+  expect(api.cancel).toHaveBeenCalledWith('c'.repeat(32));
+});
+it('an error during auto-create stays on the start screen without retrying automatically', async () => {
+  const api = mount({ create: vi.fn(async () => { throw 'Node busy'; }) }, { start: 'create', touchId: true });
+  await tick();
+  expect(api.create).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).toContain('Node busy');
+  expect([...document.querySelectorAll('button')].some(b => b.textContent === 'Create identity')).toBe(true);
+});
+it('calls onStartUsed once for create (with or without Touch ID) and restore, and never for null or undefined', async () => {
+  const cases: Array<{ props: { start?: 'create' | 'restore' | null; touchId?: boolean }; calls: number }> = [
+    { props: { start: 'create', touchId: true }, calls: 1 },
+    { props: { start: 'create', touchId: false }, calls: 1 },
+    { props: { start: 'restore', touchId: true }, calls: 1 },
+    { props: { start: null, touchId: true }, calls: 0 },
+    { props: { start: undefined, touchId: true }, calls: 0 },
+    { props: { touchId: true }, calls: 0 },
+  ];
+  for (const { props, calls } of cases) {
+    const onStartUsed = vi.fn();
+    mount({}, { ...props, onStartUsed });
+    await tick();
+    expect(onStartUsed).toHaveBeenCalledTimes(calls);
+    dispose?.();
+    dispose = undefined;
+    document.body.innerHTML = '';
+  }
 });

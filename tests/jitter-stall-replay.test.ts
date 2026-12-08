@@ -120,9 +120,9 @@ describe('fixed TCP arrival replay', () => {
     expect(run.final.played).toBeGreaterThan(1700);
   });
 
-  it('never queues more than 200 ms, even between individual burst inserts', () => {
+  it('never queues more than 280 ms (240 ms ceiling + 2 frames), even between individual burst inserts', () => {
     expect(run.maxDepthMs).toBeGreaterThan(60);
-    expect(run.maxDepthMs).toBeLessThanOrEqual(200);
+    expect(run.maxDepthMs).toBeLessThanOrEqual(280);
   });
 
   it('bounds a 300 ms burst arriving before the first playout pull', () => {
@@ -145,9 +145,9 @@ describe('fixed TCP arrival replay', () => {
   });
 
   it('eases the target back to 60 ms after calm', () => {
-    expect(run.targetChanges.some(({ targetMs }) => targetMs === 160)).toBe(true);
+    expect(run.targetChanges.some(({ targetMs }) => targetMs === 240)).toBe(true);
     const calm = run.targetChanges.filter(({ at }) => at > 7100);
-    expect(calm.map(({ targetMs }) => targetMs)).toEqual([140, 120, 100, 80, 60]);
+    expect(calm.map(({ targetMs }) => targetMs)).toEqual([220, 200, 180, 160, 140, 120, 100, 80, 60]);
     expect(calm[0].at).toBeGreaterThanOrEqual(17_000);
     for (let i = 1; i < calm.length; i++) {
       expect(calm[i].at - calm[i - 1].at).toBeGreaterThanOrEqual(1900);

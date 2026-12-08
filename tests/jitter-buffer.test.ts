@@ -323,7 +323,7 @@ describe('playout worklet over the stall simulation', () => {
   });
 
   it('fades a gap in and out without a step even before the buffer has adapted', () => {
-    // Long stalls past the 160 ms ceiling: every one still underruns.
+    // Long stalls past the 240 ms ceiling: every one still underruns.
     const { clicks } = render({ seconds: 30, stallEveryMs: 5000, stallMs: 400 });
     expect(clicks).toBe(0);
   });

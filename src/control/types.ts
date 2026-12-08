@@ -213,7 +213,7 @@ export type NodeOverview = {
   uptime_secs: number;
   lightning_backend: string | null;
   chain_backend: string | null;
-  /** Known node capabilities (`energy_v1`, `membrane_v1`, `call_meeting_v1`, `room_binding_v1`, `porch_read_v1`, `porch_quote_v1`, `front_door_v1`, `owner_device_approval_v1`, `owner_device_approval_breaker_reset_v1`, `starter_channel_request_v1`, `call_continuity_v1`, `call_reply_free_v1`, `standing_allowance_v1`); absent or empty on rc7. */
+  /** Known node capabilities (`energy_v1`, `membrane_v1`, `call_meeting_v1`, `room_binding_v1`, `porch_read_v1`, `porch_quote_v1`, `front_door_v1`, `owner_device_approval_v1`, `owner_device_approval_breaker_reset_v1`, `starter_channel_request_v1`, `call_continuity_v1`, `call_reply_free_v1`, `standing_allowance_v1`, `call_hold_renew_v1`, `owner_device_approval_weekly_budget_v1`, `owner_device_approval_weekly_budget_self_v1`); absent or empty on rc7. */
   capabilities?: string[];
   /** UDP port of the node's own STUN responder (`[calls] stun_listen`); absent when off. */
   stun_port?: number | null;
@@ -474,6 +474,8 @@ export type ActionError = {
     // Owner approval from an enrolled owner device (src/control/ownerApproval.ts has the HTTP mapping).
     | 'approval_off' | 'approval_forbidden' | 'approval_budget_exceeded' | 'approval_expired' | 'approval_unknown'
     | 'approval_rate_limited' | 'approval_invalid' | 'approval_unsaved' | 'approval_changed' | 'approval_self'
+    // Node #696: device approvals pause after an owner device change; no weekly budget to open from yet.
+    | 'approval_key_cooldown' | 'weekly_budget_unknown'
     // H2 call admissions: a new offer while an earlier one is still open; ending one the host never recorded;
     // a second hangup; the node refusing a call signal before payment.
     | 'call_needs_node_upgrade' | 'call_unsupported'
@@ -783,6 +785,11 @@ export type MinutesConsent = {
   block_msat: number;
   block_max_routing_fee_msat: number;
   max_hold_msat: number;
+  /**
+   * The call goes on past this hold: near its end the host asks the node to renew it this many
+   * minutes at a time, at the same per-minute price and allowance (node `call_hold_renew_v1`).
+   */
+  renew_minutes?: number;
 };
 /** M6 N3: the caller node's call-sized hold, as `GET /calls?peer=` reports it (msat). */
 export type CallReservation = {

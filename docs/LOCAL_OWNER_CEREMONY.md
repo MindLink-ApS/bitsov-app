@@ -1,4 +1,4 @@
-# Local owner ceremony (opt-in)
+# Local owner ceremony (on in the Mac package)
 
 **Signed pin:** rc19.2 is published, and all five binary pins come from its
 verified signed `SHA256SUMS`. Fetch and pre-bundle verification enforce those pins.
@@ -6,10 +6,30 @@ Runtime, packaging and hardware acceptance remain separate gates.
 See [rc19.2 release gates](NODE_RC19_2_UPGRADE.md).
 
 The bundled `v0.3.0-rc19.2` node (`04fe65e03aad949ade90c10c8e8ccf36daf2b0f6`) contains #237, so
-`BUNDLED_NODE_SUPPORTS_LOCAL_OWNER` is true. This is still opt-in on macOS:
-`local-owner-ceremony` remains a non-default Cargo feature and
-`BITSOV_LOCAL_OWNER_CEREMONY=1` remains required. External and remote nodes
-cannot use the ceremony. No default feature or runtime setting is changed.
+`BUNDLED_NODE_SUPPORTS_LOCAL_OWNER` is true. `local-owner-ceremony` remains a
+non-default Cargo feature, but `scripts/package-mac.sh` builds every profile with a
+bundled node with it. In such a build the ceremony runs by default on macOS: a
+first-time owner never sets a variable in a terminal. Only an explicit
+`BITSOV_LOCAL_OWNER_CEREMONY=0` (or `off`/`false`/`no`) keeps the older first-run
+`init` path, for development. External and remote nodes cannot use the ceremony.
+Builds without the feature (plain `tauri dev`, Linux, Windows) are unchanged.
+
+**Macs without Touch ID.** Touch ID is checked before the setup starts, never
+after the recovery phrase is shown. A node still waiting for its identity on a
+Mac without usable Touch ID (no sensor, none enrolled) starts with
+`--password-fd 0` but without `--local-owner-device`, so the node does not ask
+for a device. The setup is the same (phrase on screen, three words back,
+password in Keychain) and finalize sends no device. The owner screen says before
+anything is created that this Mac cannot approve spending; the app keeps that
+note after setup. A committed identity starts with the device flag as before.
+If Touch ID goes away after a device-enrolling node started, "Create identity"
+refuses before any phrase exists and names the way on.
+
+**Restore with the setup on.** The owner screen also offers "Restore an existing
+identity". The phrase goes once to the node's first-run restore route, which
+keeps it under the same Keychain password; the app then restarts its own child
+and checks the identity. A restore enrolls no device, so the app says that this
+Mac cannot approve spending yet. Refusals never repeat the node's text.
 
 Fresh local directories use the encrypted two-phase flow. Retained plaintext
 identities use ordinary startup, bypassing Keychain password lookup, so marker
