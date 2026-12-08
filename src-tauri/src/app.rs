@@ -9038,7 +9038,7 @@ const CALL_HOLD_RENEW_CAPABILITY: &str = "call_hold_renew_v1";
 /// The node renews a hold once at most this many of its minutes are unpaid.
 const CALL_RENEW_WITHIN_MINUTES: u32 = 2;
 
-#[cfg(test)]
+#[cfg(all(test, desktop, not(feature = "mobile")))]
 thread_local! {
     /// Tests only: run once in `confirm_renewed_hold` between the read of
     /// whether spending is open and the consent lock.
@@ -9054,7 +9054,7 @@ thread_local! {
 fn confirm_renewed_hold(state: &NodeState, consent: CallConsent, hold: &control::CallReservation) -> CallConsent {
     // Read before the consent lock: spending's own locks are never taken under it.
     let open = spending_open(state);
-    #[cfg(test)]
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
     if let Some(hook) = BEFORE_RENEW_CONFIRM_LOCK.with(std::cell::Cell::take) { hook(state); }
     let mut kept = state.call_consents.lock().unwrap();
     let Some(entry) = kept.find_mut(&consent.node_id, &consent.peer, &consent.call_id) else { return consent };
