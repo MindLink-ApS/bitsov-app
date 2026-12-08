@@ -58,22 +58,56 @@ export function StarterAutoRequest(props: StarterBalanceProps & { auto?: boolean
   return <Show when={active()} keyed>{nodeId => <StarterAutoStep nodeId={nodeId} api={props.api} />}</Show>;
 }
 
+const AUTO_POLL_MS = 5000;
+const AUTO_MAX_WAIT_MS = 10 * 60 * 1000;
+
 function StarterAutoStep(props: { nodeId: string; api: StarterApi }) {
   const key = requestKey(props.nodeId);
   const marker = autoMarkerKey(props.nodeId);
   let alive = true;
-  onCleanup(() => { alive = false; });
+  let stopped = false;
+  let reading = false;
+  let timer: number | undefined;
+  const stop = () => {
+    stopped = true;
+    if (timer !== undefined) { window.clearInterval(timer); timer = undefined; }
+  };
+  const decidedByStorage = () => {
+    try { return localStorage.getItem(key) != null || localStorage.getItem(marker) != null; }
+    catch { return true; }
+  };
+  onCleanup(() => { alive = false; stop(); });
   onMount(() => {
-    void (async () => {
+    const startedAt = Date.now();
+    const expired = () => Date.now() - startedAt >= AUTO_MAX_WAIT_MS;
+    const poll = async () => {
+      if (!alive || stopped) return;
+      if (expired()) { stop(); return; }
+      if (reading) return;
+      if (inFlight.has(key) || decidedByStorage()) { stop(); return; }
+      reading = true;
       let status: StarterStatus;
-      try { status = await props.api.current(); } catch { return; }
-      if (!alive || status.state !== 'not_requested' || status.hub_configured !== true || inFlight.has(key)) return;
+      try { status = await props.api.current(); }
+      catch {
+        if (!alive || stopped || expired() || inFlight.has(key) || decidedByStorage()) stop();
+        return;
+      } finally { reading = false; }
+      if (!alive || stopped || expired()) { stop(); return; }
+      if (status.state !== 'not_requested') { stop(); return; }
+      if (status.hub_configured !== true) {
+        if (inFlight.has(key) || decidedByStorage()) stop();
+        return;
+      }
+      stop();
+      if (inFlight.has(key)) return;
       try {
         if (localStorage.getItem(key) != null || localStorage.getItem(marker) != null) return;
         localStorage.setItem(marker, '1');
       } catch { return; }
       await writeAheadRequest(key, props.api, () => crypto.randomUUID());
-    })();
+    };
+    void poll();
+    if (alive && !stopped) timer = window.setInterval(() => { void poll(); }, AUTO_POLL_MS);
   });
   return null;
 }

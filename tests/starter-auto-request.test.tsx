@@ -360,3 +360,145 @@ it('triggers automatically from Shell when flags are on and does nothing when au
   expect(on.starterCurrent).toHaveBeenCalledWith(SAMPLE_OWN_ID);
   expect(on.starterRequest).toHaveBeenCalledWith(SAMPLE_OWN_ID, localStorage.getItem(`bitsov.starter-request.${SAMPLE_OWN_ID}`));
 });
+
+it('retries after current() rejects and requests once when eligible on the next tick', async () => {
+  vi.useFakeTimers();
+  let calls = 0;
+  const api = mountAuto(async () => {
+    calls += 1;
+    if (calls === 1) throw new Error('starting');
+    return empty;
+  });
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(1);
+  expect(api.request).not.toHaveBeenCalled();
+
+  await vi.advanceTimersByTimeAsync(5000);
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(2);
+  expect(api.request).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(15000);
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(2);
+  expect(api.request).toHaveBeenCalledTimes(1);
+});
+
+it('retries while hub_configured is false and requests once when it becomes true', async () => {
+  vi.useFakeTimers();
+  let configured = false;
+  const api = mountAuto(async () => ({ state: 'not_requested', hub_configured: configured }));
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(1);
+  expect(api.request).not.toHaveBeenCalled();
+
+  configured = true;
+  await vi.advanceTimersByTimeAsync(5000);
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(2);
+  expect(api.request).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(15000);
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(2);
+  expect(api.request).toHaveBeenCalledTimes(1);
+});
+
+it('stops reading for good when the first read shows state requested', async () => {
+  vi.useFakeTimers();
+  const api = mountAuto(pending);
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(1);
+  expect(api.request).not.toHaveBeenCalled();
+
+  await vi.advanceTimersByTimeAsync(30000);
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(1);
+  expect(api.request).not.toHaveBeenCalled();
+  expect(localStorage.getItem('bitsov.starter-auto.node-a')).toBeNull();
+});
+
+it('stops reading after 10 minutes when always undecided and never requests', async () => {
+  vi.useFakeTimers();
+  const api = mountAuto({ state: 'not_requested', hub_configured: false });
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(120);
+  expect(api.request).not.toHaveBeenCalled();
+
+  await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(120);
+  expect(api.request).not.toHaveBeenCalled();
+  expect(localStorage.getItem('bitsov.starter-auto.node-a')).toBeNull();
+});
+
+it('stops reading and does not request when unmounted between reads', async () => {
+  vi.useFakeTimers();
+  let configured = false;
+  const api = mountAuto(async () => ({ state: 'not_requested', hub_configured: configured }));
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(1);
+  expect(api.request).not.toHaveBeenCalled();
+
+  configured = true;
+  dispose!();
+  dispose = undefined;
+
+  await vi.advanceTimersByTimeAsync(15000);
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(1);
+  expect(api.request).not.toHaveBeenCalled();
+  expect(localStorage.getItem('bitsov.starter-auto.node-a')).toBeNull();
+});
+
+it('never runs two current() reads at the same time when a read spans ticks', async () => {
+  vi.useFakeTimers();
+  let inProgress = 0;
+  let maxConcurrent = 0;
+  let resolveFirst!: (status: StarterStatus) => void;
+  let calls = 0;
+  const api = mountAuto(() => {
+    calls += 1;
+    inProgress += 1;
+    maxConcurrent = Math.max(maxConcurrent, inProgress);
+    if (calls === 1) {
+      return new Promise<StarterStatus>(resolve => {
+        resolveFirst = status => { inProgress -= 1; resolve(status); };
+      });
+    }
+    return Promise.resolve(empty).finally(() => { inProgress -= 1; });
+  });
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(10000);
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(1);
+  expect(maxConcurrent).toBe(1);
+
+  resolveFirst({ state: 'not_requested', hub_configured: false });
+  await flush();
+
+  await vi.advanceTimersByTimeAsync(5000);
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(2);
+  expect(maxConcurrent).toBe(1);
+  expect(api.request).toHaveBeenCalledTimes(1);
+});
+
+it('stops reading for good when a saved id appears between undecided reads', async () => {
+  vi.useFakeTimers();
+  const api = mountAuto({ state: 'not_requested', hub_configured: false });
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(1);
+
+  localStorage.setItem('bitsov.starter-request.node-a', ID);
+  await vi.advanceTimersByTimeAsync(15000);
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(1);
+  expect(api.request).not.toHaveBeenCalled();
+});
