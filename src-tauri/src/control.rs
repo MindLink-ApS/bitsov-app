@@ -289,7 +289,12 @@ pub struct NodeStatusResponse {
 /// answer or declined hangup to a caller that also advertises it.
 /// `standing_allowance_v1`: read for readiness only; it proves no live
 /// allowance and no funds by itself.
-pub const KNOWN_CAPABILITIES: &[&str] = &["energy_v1", "membrane_v1", "call_meeting_v1", "room_binding_v1", "porch_read_v1", "porch_quote_v1", "front_door_v1", "owner_device_approval_v1", "owner_device_approval_breaker_reset_v1", "starter_channel_request_v1", "call_continuity_v1", "call_reply_free_v1", "standing_allowance_v1"];
+/// `call_hold_renew_v1`: the offer asks the host to renew an outgoing call's
+/// hold near its end, within what the owner agreed before Ring.
+/// `owner_device_approval_weekly_budget_v1` and `_self_v1`: the weekly budget
+/// card, approved by another owner device or, on a box whose only owner device
+/// this is, by this one.
+pub const KNOWN_CAPABILITIES: &[&str] = &["energy_v1", "membrane_v1", "call_meeting_v1", "room_binding_v1", "porch_read_v1", "porch_quote_v1", "front_door_v1", "owner_device_approval_v1", "owner_device_approval_breaker_reset_v1", "starter_channel_request_v1", "call_continuity_v1", "call_reply_free_v1", "standing_allowance_v1", "call_hold_renew_v1", "owner_device_approval_weekly_budget_v1", "owner_device_approval_weekly_budget_self_v1"];
 
 pub fn known_capabilities(listed: &[String]) -> Vec<String> {
     KNOWN_CAPABILITIES
@@ -890,6 +895,12 @@ pub struct MinutesConsent {
     /// node's own limit, as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_call_minutes: Option<u16>,
+    /// `call_hold_renew_v1`: the owner agreed before Ring that the call goes on
+    /// past this hold, renewed this many minutes at a time at the same
+    /// per-minute price and routing allowance, while the node's limits allow.
+    /// Absent: the call ends when the hold is used up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renew_minutes: Option<u16>,
 }
 
 impl MinutesConsent {
@@ -908,11 +919,15 @@ impl MinutesConsent {
         if self.max_call_minutes.is_some_and(|minutes| minutes == 0 || u64::from(minutes) > CALL_MAX_BLOCKS) {
             return Err("the agreed call minutes are out of range".into());
         }
+        if self.renew_minutes.is_some_and(|m| m == 0 || u64::from(m) > CALL_MAX_BLOCKS) {
+            return Err("the agreed renewal is out of range".into());
+        }
         Ok(self)
     }
 
     /// The node's reservation is within what the owner agreed to: per-minute
     /// price, routing allowance and the total held.
+    /// Renewals stay within it too: `max_hold_msat` is never raised.
     pub fn covers(&self, hold: &CallReservation) -> bool {
         hold.per_block_msat <= self.block_msat
             && hold.per_block_fee_msat <= self.block_max_routing_fee_msat
@@ -1452,14 +1467,21 @@ mod tests {
 
     #[test]
     fn a_consent_holds_only_what_the_quote_showed_and_covers_only_holds_within_it() {
-        let shown = MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, max_call_minutes: None };
+        let shown = MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, max_call_minutes: None, renew_minutes: None };
         assert_eq!(shown.validated(), Ok(shown));
+        for renew in [1, 10, 240] {
+            let renews = MinutesConsent { renew_minutes: Some(renew), ..shown };
+            assert_eq!(renews.validated(), Ok(renews));
+        }
         for bad in [
             MinutesConsent { max_hold_msat: 240 * 15_000 + 1, ..shown },
             MinutesConsent { max_hold_msat: 14_999, ..shown },
             MinutesConsent { block_msat: 999, ..shown },
             MinutesConsent { block_msat: u64::MAX, ..shown },
-            MinutesConsent { block_msat: MAX_SAFE_MSAT, block_max_routing_fee_msat: 0, max_hold_msat: MAX_SAFE_MSAT + 1, max_call_minutes: None },
+            MinutesConsent { block_msat: MAX_SAFE_MSAT, block_max_routing_fee_msat: 0, max_hold_msat: MAX_SAFE_MSAT + 1, max_call_minutes: None, renew_minutes: None },
+            MinutesConsent { renew_minutes: Some(0), ..shown },
+            MinutesConsent { renew_minutes: Some(241), ..shown },
+            MinutesConsent { renew_minutes: Some(u16::MAX), ..shown },
         ] {
             assert!(bad.validated().is_err(), "{bad:?}");
         }
@@ -1478,7 +1500,7 @@ mod tests {
 
     #[test]
     fn asked_minutes_bound_the_consent_and_the_hold_it_covers() {
-        let asked = MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 5 * 15_000 + 6_000, max_call_minutes: Some(5) };
+        let asked = MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 5 * 15_000 + 6_000, max_call_minutes: Some(5), renew_minutes: None };
         assert_eq!(asked.validated(), Ok(asked));
         for minutes in [0, 241, u16::MAX] {
             assert!(MinutesConsent { max_call_minutes: Some(minutes), ..asked }.validated().is_err(), "{minutes}");
@@ -1906,6 +1928,21 @@ mod tests {
         let out = serde_json::to_value(&peers[0]).unwrap();
         assert_eq!(out["meetings"], true);
         assert!(out.get("capabilities").is_none(), "{out}");
+    }
+
+    /// The renderer's shell tests read the node overview from this same
+    /// fixture, so a capability the overview drops here is one the renderer
+    /// never sees (`call_hold_renew_v1` stayed off until it was listed).
+    #[test]
+    fn overview_from_the_shared_fixture_keeps_hold_renewal_and_weekly_budget() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/node-status-overview.json")).unwrap();
+        let status: NodeStatusResponse = serde_json::from_value(fixture["status"].clone()).unwrap();
+        let read_at = fixture["read_at"].as_u64().unwrap();
+        let projected = serde_json::to_value(NodeOverview::from_status(status, read_at)).unwrap();
+        assert_eq!(projected, fixture["overview"]);
+        for cap in ["call_hold_renew_v1", "owner_device_approval_weekly_budget_v1", "owner_device_approval_weekly_budget_self_v1"] {
+            assert!(projected["capabilities"].as_array().unwrap().iter().any(|c| c == cap), "{cap} dropped: {projected}");
+        }
     }
 
     #[test]

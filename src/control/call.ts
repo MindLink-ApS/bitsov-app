@@ -17,7 +17,7 @@ import { MESSAGE_PAYMENT_CAP_MSAT } from './ownerApproval';
 import { provenUnpaid } from './paymentOutcome';
 import { asActionError, messagePerPaymentMax } from './state';
 import { amount } from './format';
-import { createCallMinutes, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
+import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
 import { callHoldMsat, callMinHoldMsat, callMinutesFit } from './ringBudget';
 import { SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
 import type { AudioCodecName, CallAudioDiagnostics } from './callAudio';
@@ -286,6 +286,11 @@ export type CallView = {
    */
   endWords?: (() => string) | null;
   endRaw?: string | null;
+  /**
+   * Display only: the call ended because its paid minutes were used up (the node's call limit, or the
+   * hold's end); the minutes paid. Set when the call ends, from the minutes view as it was then.
+   */
+  timeUsedUp?: number | null;
   /** Display only: this call has used its one recovery attempt (a restart offer, or a restart request or answer). */
   recoveryUsed: boolean;
   /** Display only: the one recovery was already used when this drop began, so none is tried this time. */
@@ -392,7 +397,7 @@ export function refusalWords(error: ActionError): (() => string) | null {
 export const IDLE: CallView = {
   silenced: false,
   phase: 'idle', state: 'idle', peer: null, callId: null, media: 'audio', outgoing: false,
-  liveAt: null, muted: false, camera: false, paidMsat: 0, unknownCount: 0, unknownMsat: 0, pendingCount: 0, pendingMsat: 0, connection: null, audio: null, reason: null, error: null, interruptedUntil: null, errorKey: null, endWords: null, endRaw: null, offline: false,
+  liveAt: null, muted: false, camera: false, paidMsat: 0, unknownCount: 0, unknownMsat: 0, pendingCount: 0, pendingMsat: 0, connection: null, audio: null, reason: null, error: null, interruptedUntil: null, errorKey: null, endWords: null, endRaw: null, timeUsedUp: null, offline: false,
   close: null, stuck: null, dropAt: null, recoveryUsed: false, recoveryUsedBefore: false, recoveryError: null, minutes: null,
   stopped: null, mediaDenied: false, freeDecline: null, budgetEnded: false, hangupUnsent: false,
 };
@@ -437,6 +442,8 @@ export type CallDeps = {
    * no call window before Ring or Accept. Absent or false: the window stays.
    */
   callContinuity?: () => boolean;
+  /** Our node renews an outgoing call's hold near its end (`call_hold_renew_v1`). Absent or false: no renewal is agreed. */
+  holdRenew?: () => boolean;
   /** Our node and this caller's node both take free call replies (`call_reply_free_v1`). Absent or false: never free. */
   freeReply?: (peer: string) => boolean;
   /** Send an answer or a declined hangup as a free reply (zero cap, no grant). Never followed by a paid retry. */
@@ -912,7 +919,7 @@ export function createCallEngine(deps: CallDeps) {
     // that arrives meanwhile is End's to answer, so the card says it is closing.
     const closingNow = endAtHost && !!deps.endCall && ids.some((id) => !closing.has(id));
     // A stop that already ended the call stays said; one still in its grace does not.
-    set({ phase: 'ended', reason, error, errorKey: opts.errorKey ?? null, endWords: opts.words ?? null, endRaw: opts.raw ?? null, interruptedUntil: null, camera: false, muted: false, offline: false, dropAt: null, recoveryError: null,
+    set({ phase: 'ended', reason, error, errorKey: opts.errorKey ?? null, endWords: opts.words ?? null, endRaw: opts.raw ?? null, timeUsedUp: view.minutes ? paidTimeUsedUp(view.minutes, deps.now()) : null, interruptedUntil: null, camera: false, muted: false, offline: false, dropAt: null, recoveryError: null,
       stopped: view.stopped?.endsAt === null ? view.stopped : null,
       ...(closingNow ? { close: { status: 'closing' as const, message: null } } : {}) });
     if (session) { if (view.outgoing) session.finish(); else session.dispose(); }
@@ -1444,10 +1451,10 @@ export function createCallEngine(deps: CallDeps) {
     ringWatch = setTimeout(() => void poll(), RING_WATCH_MS);
   };
   /** M6 A2: one paid-minutes session per call; its view and its stop belong to that call only. */
-  const startMinutes = (peer: string, callId: string, agreedBlockMsat: number, reservationMaxMsat: number | null, pays: boolean) => {
+  const startMinutes = (peer: string, callId: string, agreedBlockMsat: number, reservationMaxMsat: number | null, pays: boolean, renewMinutes: number | null = null) => {
     minutes?.dispose();
     const session: CallMinutes = createCallMinutes({
-      peer, callId, agreedBlockMsat, reservationMaxMsat, pays, deps: deps.minutes!, now: deps.now,
+      peer, callId, agreedBlockMsat, reservationMaxMsat, pays, renewMinutes, deps: deps.minutes!, now: deps.now,
       onChange: (m) => { if (view.callId === callId) set({ minutes: m }); },
       // The node ended it, or paying stopped: the call ends now, never left 'connected'.
       onStop: (stop) => {
@@ -1669,12 +1676,18 @@ export function createCallEngine(deps: CallDeps) {
         }
       }
       // Asked minutes: the agreed hold is those minutes plus the closing allowance the node keeps in it
-      // (`callHoldMsat` less the offer), never more than the 240-minute ceiling shown.
+      // (`callHoldMsat` less the offer), never more than the 240-minute ceiling shown. Such a call
+      // ends at them: the node never renews its hold, so no renewal is agreed.
       const askedHold = asked !== null && hold !== null && q.offer_msat !== null ? hold - q.offer_msat - q.offer_max_routing_fee_msat : null;
+      // Otherwise, with the node's call limit known and a node that renews holds, the call goes on
+      // past its first hold in renewals of that size, never past the most held shown before Ring.
+      // Only a limit the node can hold (whole minutes, 1-240) is agreed; any other agrees no renewal.
+      const renews = limit !== null && Number.isSafeInteger(limit) && limit >= 1 && limit <= ASSUMED_CALL_LIMIT_MINUTES
+        && deps.holdRenew?.() === true;
       const consent: MinutesConsent | undefined = deps.minutes && block !== null && most !== null
         ? asked !== null && askedHold !== null
           ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: Math.min(most, askedHold), max_call_minutes: asked }
-          : { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most }
+          : { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most, ...(renews ? { renew_minutes: limit } : {}) }
         : undefined;
       if (deps.authorize && !await deps.authorize(peer)) return;
       if (generation !== mediaGeneration || active() || deps.busy?.()) return;
@@ -1692,7 +1705,7 @@ export function createCallEngine(deps: CallDeps) {
       try {
         conn = await open(media);
         if (cancelled === callId || view.callId !== callId || !active()) return;
-        session = consent ? startMinutes(peer, callId, consent.block_msat, consent.max_hold_msat, true) : null;
+        session = consent ? startMinutes(peer, callId, consent.block_msat, consent.max_hold_msat, true, consent.renew_minutes ?? null) : null;
         await conn.setLocalDescription(await conn.createOffer());
         await gathered(conn, GATHER_MS);
       } catch (error) {

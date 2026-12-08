@@ -213,6 +213,10 @@ export interface Source {
   approvalApprove(opId: string, approvalMessage: string): Promise<ApprovalView>;
   /** Whether this pairing can approve, and the node's owner devices. */
   deviceKeys(): Promise<DeviceKeysView>;
+  /** Node #696: approve this pairing's own weekly_budget with Touch ID (the box's only owner device); the host re-reads and checks the node's bytes first. */
+  weeklySelfApprove(opId: string, approvalMessage: string): Promise<ApprovalView>;
+  /** Node #696: after a weekly budget was approved, withdraw the console request and ask again inside it. */
+  weeklyOpen(): Promise<SpendView>;
   /** One contact's envelope, signed with Touch ID; null takes the host default. */
   /** The host names the contact in the Touch ID dialog from the node's own peer list. */
   relationApprove(peer: string, budgetMsat: number | null, perActMaxMsat: number | null): Promise<SpendView>;
@@ -399,6 +403,8 @@ export const hostSource: Source = {
   approvalsPending: () => invoke<ApprovalView[]>('owner_approvals_pending'),
   approvalApprove: (opId, approvalMessage) => invoke<ApprovalView>('owner_approval_approve', { opId, approvalMessage }),
   deviceKeys: () => invoke<DeviceKeysView>('owner_device_keys'),
+  weeklySelfApprove: (opId, approvalMessage) => invoke<ApprovalView>('weekly_budget_self_approve', { opId, approvalMessage }),
+  weeklyOpen: () => invoke<SpendView>('weekly_budget_open'),
   deviceKeyCancel: () => invoke<DeviceView>('device_key_cancel'),
   relationApprove: (peer, budgetMsat, perActMaxMsat) =>
     invoke<SpendView>('relation_approve', { peer, budget_msat: budgetMsat, per_act_max_msat: perActMaxMsat }),

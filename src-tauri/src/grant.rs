@@ -109,6 +109,68 @@ pub fn parse(body: &str) -> Result<Option<NodeGrant>, ActionError> {
     serde_json::from_value(grant.clone()).map_err(|_| unreadable())
 }
 
+/// `GET /pair/grant` → `allowance` (node #696): a standing allowance the node
+/// opens windows from by itself. Terms only, never a receipt or authority.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Allowance {
+    pub daily_msat: u64,
+    pub per_call_max_msat: u64,
+    /// Unix seconds the allowance ends.
+    pub until: i64,
+    pub set_by: String,
+    pub set_at: i64,
+    /// Room left under the rolling daily cap.
+    pub remaining_msat: u64,
+    /// A weekly budget's total; absent on console allowances.
+    #[serde(default)]
+    pub weekly_msat: Option<u64>,
+    #[serde(default)]
+    pub weekly_remaining_msat: Option<u64>,
+}
+
+impl Allowance {
+    /// A device-approved weekly budget that has not run out of days.
+    pub fn weekly_live(&self, now_s: i64) -> bool {
+        self.weekly_msat.is_some() && self.weekly_remaining_msat.is_some() && self.until > now_s
+    }
+}
+
+/// Parse the optional `allowance` of `GET /pair/grant`. Absent or null is
+/// `None`; any other shape is unreadable.
+pub fn parse_allowance(body: &str) -> Result<Option<Allowance>, ActionError> {
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|_| unreadable())?;
+    let object = v.as_object().ok_or_else(unreadable)?;
+    match object.get("allowance") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(a) => serde_json::from_value(a.clone()).map(Some).map_err(|_| unreadable()),
+    }
+}
+
+/// An elevation proposal the node opens by itself inside a live weekly
+/// budget: at most the room left today and this week, at most its per-payment
+/// limit, at most a day and never past its end. `None` when it cannot fit
+/// (then the request takes the owner path, as before), or when less than
+/// `minimum` (a call's hold) would be left.
+pub fn proposal_within(amount_msat: u64, minimum: Option<u64>, allowance: &Allowance, now_s: i64) -> Option<serde_json::Value> {
+    if !allowance.weekly_live(now_s) {
+        return None;
+    }
+    let room = allowance.remaining_msat.min(allowance.weekly_remaining_msat?).min(allowance.daily_msat);
+    let budget = amount_msat.max(minimum.unwrap_or(0)).min(room);
+    if budget == 0 || minimum.is_some_and(|m| budget < m) {
+        return None;
+    }
+    let ttl = allowance.until.saturating_sub(now_s).min(MAX_TTL_SECS as i64);
+    if ttl < MIN_TTL_SECS as i64 {
+        return None;
+    }
+    Some(serde_json::json!({
+        "budget_msat": budget,
+        "ttl_secs": ttl,
+        "per_call_max_msat": allowance.per_call_max_msat.min(budget),
+    }))
+}
+
 pub fn unreadable() -> ActionError {
     ActionError::new(
         "grant_unknown",
