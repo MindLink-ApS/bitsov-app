@@ -17,7 +17,7 @@ const read = (path: string) => readFileSync(join(__dirname, '..', path), 'utf8')
 let dispose: (() => void) | undefined;
 let mount: HTMLElement;
 afterEach(() => {
-  dispose?.(); mount?.remove(); vi.unstubAllGlobals(); localStorage.clear(); setLanguagePref('system');
+  dispose?.(); mount?.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); localStorage.clear(); setLanguagePref('system');
 });
 
 /** Everything a person can read on screen, including labels and form values. */
@@ -29,13 +29,13 @@ function onScreen(root: HTMLElement): string {
 }
 
 function freshMac(mac: { noTouchId?: boolean } = {}) {
-  const host = { phase: 'fresh' as 'fresh' | 'bootstrap' | 'saved', submitted: [] as string[], restored: [] as string[] };
+  const host = { phase: 'fresh' as 'fresh' | 'bootstrap' | 'saved', localOwner: true, submitted: [] as string[], restored: [] as string[] };
   const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     switch (cmd) {
       case 'node_status':
         return host.phase === 'fresh'
           ? { ready: false, node_id: null, error: null, local_setup_needed: true }
-          : { ready: false, node_id: null, error: null, local_owner: true, owner_warning: null, owner_no_touch_id: !!mac.noTouchId };
+          : { ready: false, node_id: null, error: null, local_owner: host.localOwner, owner_warning: null, owner_no_touch_id: !!mac.noTouchId };
       case 'pairing_status':
         return host.phase === 'fresh' ? INITIAL_PAIRING
           : { ...INITIAL_PAIRING, state: 'paired', remote: false, scopes: ['identity'], bootstrap: host.phase === 'bootstrap' ? 'bootstrap' : null };
@@ -85,18 +85,14 @@ describe.each(['en', 'da'] as const)('setting up this Mac with no terminal step 
     look();
     await press(() => mount.querySelector<HTMLButtonElement>('[data-local-setup-confirm]'));
 
-    // 2. The app-run node is up and asks its owner to create the identity, in the app.
-    await vi.waitFor(() => expect(mount.querySelector('[data-local-owner]')).not.toBeNull());
-    look();
-    if (lang === 'en') expect(button('Create identity')()).toBeTruthy();
-    await press(() => mount.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)'));
-
-    // 3. The recovery words are shown once, on screen.
+    // 2. The app-run box is up and shows the recovery words once, without pressing "Create identity".
     await vi.waitFor(() => expect(mount.textContent).toContain('abandon'));
     look();
+    expect(button(lang === 'en' ? 'Create identity' : 'Opret identitet')()).toBeUndefined();
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'local_owner_create')).toHaveLength(1);
     await press(() => mount.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)'));
 
-    // 4. Three words back, then Touch ID. The words never stay on screen.
+    // 3. Three words back, then Touch ID. The words never stay on screen.
     await vi.waitFor(() => expect(mount.querySelectorAll('[data-local-owner] input')).toHaveLength(3));
     expect(mount.textContent).not.toContain('abandon');
     look();
@@ -133,6 +129,7 @@ describe.each(['en', 'da'] as const)('a Mac without Touch ID (%s)', lang => {
     expect(mount.querySelector('[data-local-owner]')!.textContent).not.toMatch(/Touch ID (for|til) /);
     await press(() => mount.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)'));
     await vi.waitFor(() => expect(mount.textContent).toContain('abandon'));
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'local_owner_create')).toHaveLength(1);
     await press(() => mount.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)'));
     await vi.waitFor(() => expect(mount.querySelectorAll('[data-local-owner] input')).toHaveLength(3));
     const inputs = [...mount.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
@@ -152,9 +149,7 @@ describe.each(['en', 'da'] as const)('restoring on a fresh Mac with the owner se
   it('offers restore from a recovery phrase in the app, sends it once and clears it', async () => {
     setLanguagePref(lang);
     const { host, invoke } = freshMac();
-    await press(() => mount.querySelector<HTMLButtonElement>('[data-local-setup-confirm]'));
-    await vi.waitFor(() => expect(mount.querySelector('[data-local-owner]')).not.toBeNull());
-    await press(() => mount.querySelector<HTMLButtonElement>('[data-owner-restore-open]'));
+    await press(() => mount.querySelector<HTMLButtonElement>('[data-local-setup-restore]'));
     const input = await vi.waitFor(() => {
       const found = mount.querySelector<HTMLInputElement>('[data-local-owner] input[type=password]');
       expect(found).not.toBeNull();
@@ -170,6 +165,31 @@ describe.each(['en', 'da'] as const)('restoring on a fresh Mac with the owner se
     await vi.waitFor(() => expect(mount.querySelector('[data-local-owner] input')).toBeNull());
     expect(mount.textContent).not.toContain('abandon');
   });
+});
+
+it('remounting LocalOwnerCeremony after a brief status blip does not auto-create a second identity', async () => {
+  vi.useFakeTimers();
+  setLanguagePref('en');
+  const { host, invoke } = freshMac();
+  await vi.advanceTimersByTimeAsync(1);
+  mount.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
+  await vi.advanceTimersByTimeAsync(1);
+
+  expect(mount.querySelector('[data-local-owner]')).not.toBeNull();
+  expect(mount.textContent).toContain('abandon');
+  expect(invoke.mock.calls.filter(([cmd]) => cmd === 'local_owner_create')).toHaveLength(1);
+
+  // One poll briefly flips local_owner off, unmounting the ceremony, then restores it.
+  host.localOwner = false;
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(mount.querySelector('[data-local-owner]')).toBeNull();
+
+  host.localOwner = true;
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(mount.querySelector('[data-local-owner]')).not.toBeNull();
+  expect(invoke.mock.calls.filter(([cmd]) => cmd === 'local_owner_create')).toHaveLength(1);
+  expect(button('Create identity')()).toBeTruthy();
+  expect(mount.textContent).not.toContain('abandon');
 });
 
 describe('the Mac package sets up its node in the app', () => {

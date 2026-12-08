@@ -1,6 +1,6 @@
 import { t } from '../i18n';
 import { hostText } from '../control/hostCopy';
-import { createSignal, For, onCleanup, Show } from 'solid-js';
+import { createSignal, For, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { usePairingActivity } from '../pairingActivity';
 import { invoke } from '@tauri-apps/api/core';
 export interface PendingOwner {
@@ -29,11 +29,18 @@ export function LocalOwnerCeremony(props: {
   api?: OwnerApi; onComplete: () => void;
   /** False on a Mac without usable Touch ID: set up, but no spending approvals. */
   touchId?: boolean;
+  /** Initial action chosen when setting up this Mac; read once on mount. */
+  start?: 'create' | 'restore' | null;
+  /** Called once on mount when a non-null `start` intent has been consumed. */
+  onStartUsed?: () => void;
 }) {
   usePairingActivity(() => true);
   const api = props.api ?? ownerApi;
   const touchId = () => props.touchId !== false;
-  const [step, setStep] = createSignal<'start' | 'phrase' | 'backup' | 'restore' | 'uncertain' | 'done'>('start');
+  const initialStart = untrack(() => props.start);
+  const [step, setStep] = createSignal<'start' | 'phrase' | 'backup' | 'restore' | 'uncertain' | 'done'>(
+    initialStart === 'restore' ? 'restore' : 'start',
+  );
   const [restoreWords, setRestoreWords] = createSignal('');
   const [phrase, setPhrase] = createSignal('');
   const [indices, setIndices] = createSignal<number[]>([]);
@@ -70,6 +77,10 @@ export function LocalOwnerCeremony(props: {
     reply.mnemonic = '';
     // An unmounted screen must not retain a pending phrase it never showed.
     if (!alive) await api.cancel(reply.ceremony_id);
+  });
+  onMount(() => {
+    if (initialStart === 'create' || initialStart === 'restore') props.onStartUsed?.();
+    if (initialStart === 'create' && untrack(touchId)) void create();
   });
   const cancel = () => run(async () => {
     clear(); setStep('uncertain');
