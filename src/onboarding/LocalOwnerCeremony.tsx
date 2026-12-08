@@ -3,6 +3,8 @@ import { hostText } from '../control/hostCopy';
 import { createSignal, For, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { usePairingActivity } from '../pairingActivity';
 import { invoke } from '@tauri-apps/api/core';
+import { LocalTrustDisclosure } from './LocalTrustDisclosure';
+import { trustInSetup } from './trustInSetup';
 export interface PendingOwner {
   ceremony_id: string; node_id: string; mnemonic: string;
   backup_check: number[]; expires_at: number;
@@ -33,10 +35,13 @@ export function LocalOwnerCeremony(props: {
   start?: 'create' | 'restore' | null;
   /** Called once on mount when a non-null `start` intent has been consumed. */
   onStartUsed?: () => void;
+  /** Called with the created node id after finalize resolves when the local trust disclosure was shown for that press. */
+  onTrustReadInSetup?: (nodeId: string) => void;
 }) {
   usePairingActivity(() => true);
   const api = props.api ?? ownerApi;
   const touchId = () => props.touchId !== false;
+  const showTrustDisclosure = () => trustInSetup() && touchId();
   const initialStart = untrack(() => props.start);
   const [step, setStep] = createSignal<'start' | 'phrase' | 'backup' | 'restore' | 'uncertain' | 'done'>(
     initialStart === 'restore' ? 'restore' : 'start',
@@ -48,13 +53,19 @@ export function LocalOwnerCeremony(props: {
   const [error, setError] = createSignal('');
   let words = ['', '', ''];
   let ceremonyId: string | undefined;
+  let pendingNodeId: string | undefined;
   let root: HTMLElement | undefined;
   let alive = true;
+  let expired = false;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   const disarmExpiry = () => { clearTimeout(expiryTimer); };
-  const clear = () => {
+  const clearSecrets = () => {
     setPhrase(''); setRestoreWords(''); words.fill('');
     root?.querySelectorAll('input').forEach(input => { input.value = ''; });
+  };
+  const clear = () => {
+    clearSecrets();
+    pendingNodeId = undefined;
   };
   onCleanup(() => { alive = false; disarmExpiry(); clear(); });
   const run = async (action: () => Promise<void>) => {
@@ -65,13 +76,15 @@ export function LocalOwnerCeremony(props: {
   };
   const create = () => run(async () => {
     clear();
+    expired = false;
     const reply = await api.create();
     if (alive) {
       ceremonyId = reply.ceremony_id;
+      pendingNodeId = reply.node_id?.trim() ? reply.node_id : undefined;
       setIndices(reply.backup_check); setPhrase(reply.mnemonic); setStep('phrase');
       disarmExpiry();
       expiryTimer = setTimeout(() => {
-        clear(); setStep('uncertain'); setError(t('obLocalSetupExpired'));
+        expired = true; clear(); setStep('uncertain'); setError(t('obLocalSetupExpired'));
       }, Math.max(0, Math.min(30 * 60 * 1000, reply.expires_at * 1000 - Date.now())));
     }
     reply.mnemonic = '';
@@ -93,11 +106,18 @@ export function LocalOwnerCeremony(props: {
     if (alive) { disarmExpiry(); setStep('start'); setError(t('obLocalSetupCancelled')); }
   });
   const finalize = () => run(async () => {
+    const disclosureShown = step() === 'backup' && showTrustDisclosure();
+    const nodeId = pendingNodeId;
     const submitted = words.map(w => w.trim().toLowerCase());
     clear(); setStep('uncertain');
     try {
       await api.finalize(submitted);
-      if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
+      if (alive) {
+        disarmExpiry();
+        setStep('done');
+        if (disclosureShown && !expired && nodeId) props.onTrustReadInSetup?.(nodeId);
+        props.onComplete();
+      }
     } finally { submitted.fill(''); }
   });
   // The phrase is read once, cleared from the field at once, and handed to the
@@ -140,7 +160,7 @@ export function LocalOwnerCeremony(props: {
       <h3>{t('obWriteRecovery')}</h3>
       <p>{t('obRecoveryShownOnce')}</p>
       <p class="recovery-phrase" style={{ 'user-select': 'none', 'overflow-wrap': 'anywhere', 'line-height': '2' }}>{phrase()}</p>
-      <button disabled={busy()} onClick={() => { clear(); setStep('backup'); }}>{t('obWroteItDown')}</button>
+      <button disabled={busy()} onClick={() => { clearSecrets(); setStep('backup'); }}>{t('obWroteItDown')}</button>
     </Show>
     <Show when={step() === 'backup'}>
       <p>{t('obEnterThreeOrdered')}</p>
@@ -149,6 +169,11 @@ export function LocalOwnerCeremony(props: {
         <input id={`backup-${i()}`} type="password" autocomplete="off" autocapitalize="none" spellcheck={false}
           onInput={e => { words[i()] = e.currentTarget.value; }} disabled={busy()} />
       </div>}</For>
+      <Show when={showTrustDisclosure()}>
+        <LocalTrustDisclosure data-gate="g6-local-trust-in-setup">
+          <p>{t('obLocalTrustInSetup')}</p>
+        </LocalTrustDisclosure>
+      </Show>
       <button disabled={busy()} onClick={finalize}>{touchId() ? t('obConfirmBackupTouchId') : t('obConfirmBackup')}</button>
     </Show>
     <Show when={step() === 'uncertain'}>

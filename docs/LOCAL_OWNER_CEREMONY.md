@@ -31,6 +31,18 @@ keeps it under the same Keychain password; the app then restarts its own child
 and checks the identity. A restore enrolls no device, so the app says that this
 Mac cannot approve spending yet. Refusals never repeat the node's text.
 
+**Trust disclosure in setup (`VITE_TRUST_IN_SETUP=1`, off by default).** By
+default, finishing local owner setup still shows the separate local-trust page
+(Gate G6) before the wallet opens. Setting `VITE_TRUST_IN_SETUP=1` in the
+renderer build environment shows that same local-trust disclosure inside the
+Mac owner setup on the backup-confirmation step, so pressing "Confirm backup
+with Touch ID" also acknowledges Gate G6 once the new identity has settled.
+This saves one decision on the first run. Turning it on is an owner decision
+because it changes how Gate G6 is acknowledged. It applies only to creating a
+new identity on a Mac with Touch ID; restore, Macs without Touch ID, remote
+nodes, phones, sample mode, and any failed save fall back to the separate trust
+page.
+
 Fresh local directories use the encrypted two-phase flow. Retained plaintext
 identities use ordinary startup, bypassing Keychain password lookup, so marker
 repair and then price-floor consent remain reachable. They never receive a new
