@@ -103,6 +103,25 @@ describe('the paid time used up', () => {
   });
 });
 
+describe('the paid time used up, with a payment still open', () => {
+  it('a signal or minute whose payment may still be open: not said as used up, in the card or the report', () => {
+    for (const [what, over] of [
+      ['a signal of unknown outcome', { unknownCount: 1, unknownMsat: 1_000 }],
+      ['a signal still settling', { pendingCount: 1, pendingMsat: 1_000 }],
+      ['a minute of unknown outcome', { minutes: minutes({ lostMinute: true }) }],
+      ['a minute not yet delivered', { minutes: minutes({ undeliveredMinute: true, undeliveredPendingId: 'p1' }) }],
+      ['a minute in flight', { minutes: minutes({ paying: true }) }],
+    ] as [string, Partial<CallView>][]) {
+      const v = ended(over);
+      expect(timeUsedUp(v), what).toBe(false);
+      expect(callEndLine(v, 'POPS').text, what).not.toMatch(/used up/);
+      expect(endReason(v), what).not.toBe('duration_cap');
+    }
+    // Nothing open: the time used up, as before.
+    expect(timeUsedUp(ended())).toBe(true);
+  });
+});
+
 describe('one total on the ended card', () => {
   it('signals paid, signals still settling and the minutes, as one figure (the field case: 10 + 6 + 100)', () => {
     expect(callTotalMsat(ended({ pendingCount: 1, pendingMsat: 6_000 }))).toBe(116_000);
