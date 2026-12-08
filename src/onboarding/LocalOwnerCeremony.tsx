@@ -78,6 +78,7 @@ export function LocalOwnerCeremony(props: {
     // An unmounted screen must not retain a pending phrase it never showed.
     if (!alive) await api.cancel(reply.ceremony_id);
   });
+  // The automatic create relies on the host storing no_touch_id before it starts the node (run_local_node in src-tauri/src/app.rs), so the ceremony cannot mount before Touch ID is known; a change to that start order must be checked against this.
   onMount(() => {
     if (initialStart === 'create' || initialStart === 'restore') props.onStartUsed?.();
     if (initialStart === 'create' && untrack(touchId)) void create();
