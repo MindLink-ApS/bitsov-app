@@ -3,6 +3,7 @@ import { render } from 'solid-js/web';
 import { StarterAutoRequest, StarterBalance } from '../src/control/StarterBalance';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
+import { markLocalSetupCompleted, resetLocalSetupCompletedForTests } from '../src/control/setupSession';
 import type { StarterStatus } from '../src/control/starter';
 import { setLanguagePref } from '../src/i18n';
 import { setDenom } from '../src/control/prefs';
@@ -16,6 +17,7 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
 
 type MountOptions = {
   auto?: boolean;
+  setupDone?: boolean;
   enabled?: boolean;
   network?: string | null;
   capabilities?: string[];
@@ -33,6 +35,7 @@ function mountAuto(
   const unmount = render(() => (
     <StarterAutoRequest
       auto={'auto' in options ? options.auto : true}
+      setupDone={'setupDone' in options ? options.setupDone : true}
       enabled={'enabled' in options ? options.enabled : true}
       network={'network' in options ? options.network : 'signet'}
       capabilities={'capabilities' in options ? options.capabilities : ['starter_channel_request_v1']}
@@ -49,6 +52,7 @@ afterEach(() => {
   dispose?.();
   dispose = undefined;
   document.body.innerHTML = '';
+  resetLocalSetupCompletedForTests();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -257,7 +261,7 @@ it('lets StarterStep mounted after an automatic request show requested state and
   const autoHost = document.createElement('div');
   document.body.append(autoHost);
   const unmountAuto = render(() => (
-    <StarterAutoRequest auto enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId="node-a" api={sharedApi} />
+    <StarterAutoRequest auto setupDone enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId="node-a" api={sharedApi} />
   ), autoHost);
   await flush();
   expect(request).toHaveBeenCalledTimes(1);
@@ -286,7 +290,7 @@ it('holds the shared inFlight lock while request() is pending and releases it in
   const autoHost = document.createElement('div');
   document.body.append(autoHost);
   const unmountAuto = render(() => (
-    <StarterAutoRequest auto enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId="node-a"
+    <StarterAutoRequest auto setupDone enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId="node-a"
       api={{ current: autoCurrent, request: autoRequest }} />
   ), autoHost);
   await flush();
@@ -321,7 +325,7 @@ it('holds the shared inFlight lock while request() is pending and releases it in
   expect(stepCurrentAfter).toHaveBeenCalledTimes(1);
 });
 
-it('triggers automatically from Shell when flags are on and does nothing when auto flag is off', async () => {
+it('triggers automatically from Shell only when flags are on and local setup completed for this node', async () => {
   const setupSource = async () => {
     const source = sampleSource();
     const overview = await source.nodeOverview();
@@ -335,6 +339,7 @@ it('triggers automatically from Shell when flags are on and does nothing when au
 
   vi.stubEnv('VITE_STARTER_BALANCE', '1');
   vi.stubEnv('VITE_STARTER_AUTO', '0');
+  markLocalSetupCompleted(SAMPLE_OWN_ID);
   const off = await setupSource();
   host = document.createElement('div');
   document.body.append(host);
@@ -347,7 +352,21 @@ it('triggers automatically from Shell when flags are on and does nothing when au
   expect(off.starterRequest).not.toHaveBeenCalled();
   dispose!();
 
+  resetLocalSetupCompletedForTests();
   vi.stubEnv('VITE_STARTER_AUTO', '1');
+  const withoutSetup = await setupSource();
+  host = document.createElement('div');
+  document.body.append(host);
+  unmount = render(() => (
+    <ControlCenter source={withoutSetup.source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={null} />
+  ), host);
+  dispose = () => { unmount(); host.remove(); };
+  await flush();
+  expect(withoutSetup.starterCurrent).not.toHaveBeenCalled();
+  expect(withoutSetup.starterRequest).not.toHaveBeenCalled();
+  dispose!();
+
+  markLocalSetupCompleted(SAMPLE_OWN_ID.toUpperCase());
   const on = await setupSource();
   host = document.createElement('div');
   document.body.append(host);
@@ -599,4 +618,189 @@ it('ignores storage failures silently when reconciling the automatic POST respon
     expect(api.request).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem('bitsov.starter-request.node-a')).toBe(request.mock.calls[0][0]);
   } finally { setItem.mockReset(); }
+});
+
+it('does not read or request when auto flag is on and eligible but setup has not completed for that node', async () => {
+  vi.stubEnv('VITE_STARTER_AUTO', '1');
+  vi.stubEnv('VITE_STARTER_BALANCE', '1');
+  const api = mountAuto(empty, { auto: undefined, enabled: undefined, setupDone: undefined, nodeId: 'node-a' });
+  await flush();
+  expect(api.current).not.toHaveBeenCalled();
+  expect(api.request).not.toHaveBeenCalled();
+});
+
+it('does not read or request when setup completed only for another node id', async () => {
+  markLocalSetupCompleted('node-other');
+  const api = mountAuto(empty, { setupDone: undefined, nodeId: 'node-a' });
+  await flush();
+  expect(api.current).not.toHaveBeenCalled();
+  expect(api.request).not.toHaveBeenCalled();
+});
+
+it('requests once when setup completed for this node regardless of letter case', async () => {
+  markLocalSetupCompleted('NoDe-A');
+  const first = mountAuto(empty, { setupDone: undefined, nodeId: 'node-a' });
+  await flush();
+  expect(first.current).toHaveBeenCalledTimes(1);
+  expect(first.request).toHaveBeenCalledTimes(1);
+  dispose!();
+
+  markLocalSetupCompleted('node-b');
+  const second = mountAuto(empty, { setupDone: undefined, nodeId: 'NODE-B' });
+  await flush();
+  expect(second.current).toHaveBeenCalledTimes(1);
+  expect(second.request).toHaveBeenCalledTimes(1);
+});
+
+it('does not read or request when a declined key is already present', async () => {
+  localStorage.setItem('bitsov.starter-declined.node-a', '1');
+  markLocalSetupCompleted('node-a');
+  const api = mountAuto(empty, { setupDone: undefined, nodeId: 'node-a' });
+  await flush();
+  expect(api.current).not.toHaveBeenCalled();
+  expect(api.request).not.toHaveBeenCalled();
+  expect(localStorage.getItem('bitsov.starter-auto.node-a')).toBeNull();
+  expect(localStorage.getItem('bitsov.starter-request.node-a')).toBeNull();
+});
+
+it('stops reading for good when a declined key appears between undecided reads', async () => {
+  vi.useFakeTimers();
+  const api = mountAuto({ state: 'not_requested', hub_configured: false });
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(1);
+
+  localStorage.setItem('bitsov.starter-declined.node-a', '1');
+  await vi.advanceTimersByTimeAsync(15000);
+  await flush();
+  expect(api.current).toHaveBeenCalledTimes(1);
+  expect(api.request).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['en', 'Not now', 'You can still ask for your starter balance here later.', 'Get starter balance'],
+  ['da', 'Ikke nu', 'Du kan stadig anmode om din startsaldo her senere.', 'Hent startsaldo'],
+] as const)('shows quiet Not now in wallet step when auto flag is on (%s), records decline, and keeps manual request', async (locale, notNowLabel, hintText, getLabel) => {
+  setLanguagePref(locale);
+  vi.stubEnv('VITE_STARTER_AUTO', '1');
+  const request = vi.fn(async (id: string) => ({ ...pending, request_id: id }));
+  host = document.createElement('div');
+  document.body.append(host);
+  const unmount = render(() => (
+    <StarterBalance enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId="node-a"
+      api={{ current: async () => empty, request }} />
+  ), host);
+  dispose = () => { unmount(); host.remove(); };
+  await flush();
+
+  const buttons = [...host.querySelectorAll('button')];
+  expect(buttons).toHaveLength(2);
+  expect(buttons[0].textContent).toBe(getLabel);
+  expect(buttons[1].textContent).toBe(notNowLabel);
+  expect(buttons[1].className).toContain('quiet');
+  expect(host.querySelector('[data-starter-declined]')).toBeNull();
+
+  buttons[1].click();
+  await flush();
+
+  expect(localStorage.getItem('bitsov.starter-declined.node-a')).toBe('1');
+  expect(request).not.toHaveBeenCalled();
+  expect(host.querySelector('[data-starter-decline]')).toBeNull();
+  expect(host.querySelector('[data-starter-declined]')?.textContent).toBe(hintText);
+  expect(host.querySelectorAll('button')).toHaveLength(1);
+  expect(host.querySelector('button')?.textContent).toBe(getLabel);
+
+  // Automatic request respects the recorded decline even when setup completed for this node.
+  markLocalSetupCompleted('node-a');
+  const autoCurrent = vi.fn(async () => empty);
+  const autoRequest = vi.fn(async (id: string) => ({ ...pending, request_id: id }));
+  const autoHost = document.createElement('div');
+  document.body.append(autoHost);
+  const unmountAuto = render(() => (
+    <StarterAutoRequest enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId="node-a"
+      api={{ current: autoCurrent, request: autoRequest }} />
+  ), autoHost);
+  await flush();
+  expect(autoCurrent).not.toHaveBeenCalled();
+  expect(autoRequest).not.toHaveBeenCalled();
+  unmountAuto();
+  autoHost.remove();
+
+  // Owner can still request by hand after choosing Not now.
+  host.querySelector('button')!.click();
+  await flush();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(host.querySelector('[data-starter-declined]')).toBeNull();
+});
+
+it('shows the existing storage error and changes nothing else when Not now fails to write storage', async () => {
+  vi.stubEnv('VITE_STARTER_AUTO', '1');
+  host = document.createElement('div');
+  document.body.append(host);
+  const unmount = render(() => (
+    <StarterBalance enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId="node-a"
+      api={{ current: async () => empty, request: vi.fn(async () => pending) }} />
+  ), host);
+  dispose = () => { unmount(); host.remove(); };
+  await flush();
+
+  const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('full'); });
+  try {
+    host.querySelector<HTMLButtonElement>('[data-starter-decline]')!.click();
+    await flush();
+    expect(host.textContent).toContain('Could not save your request.');
+    expect(host.querySelector('[data-starter-declined]')).toBeNull();
+    expect(host.querySelector('[data-starter-decline]')).not.toBeNull();
+    expect(host.querySelectorAll('button')).toHaveLength(2);
+    expect(localStorage.getItem('bitsov.starter-declined.node-a')).toBeNull();
+  } finally { setItem.mockReset(); }
+});
+
+it('does not show Not now or write declined state in wallet step when auto flag is off', async () => {
+  vi.stubEnv('VITE_STARTER_AUTO', '0');
+  localStorage.setItem('bitsov.starter-declined.node-a', '1');
+  host = document.createElement('div');
+  document.body.append(host);
+  const unmount = render(() => (
+    <StarterBalance enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId="node-a"
+      api={{ current: async () => empty, request: vi.fn(async () => pending) }} />
+  ), host);
+  dispose = () => { unmount(); host.remove(); };
+  await flush();
+
+  expect(host.querySelectorAll('button')).toHaveLength(1);
+  expect(host.querySelector('button')?.textContent).toBe('Get starter balance');
+  expect(host.querySelector('[data-starter-decline]')).toBeNull();
+  expect(host.querySelector('[data-starter-declined]')).toBeNull();
+});
+
+it('shows Retry request (not Get and not Not now) in wallet step after a network-rejected auto request with auto flag on', async () => {
+  vi.stubEnv('VITE_STARTER_AUTO', '1');
+  vi.stubEnv('VITE_STARTER_BALANCE', '1');
+  markLocalSetupCompleted('node-a');
+  const failedRequest = vi.fn(async (_id: string): Promise<StarterStatus> => { throw new Error('network down'); });
+  const api = mountAuto(empty, { auto: undefined, enabled: undefined, setupDone: undefined, nodeId: 'node-a' }, failedRequest);
+  await flush();
+  expect(api.request).toHaveBeenCalledTimes(1);
+  const savedId = failedRequest.mock.calls[0][0];
+  expect(localStorage.getItem('bitsov.starter-request.node-a')).toBe(savedId);
+  dispose!();
+
+  const replay = vi.fn(async (id: string) => ({ ...pending, request_id: id }));
+  host = document.createElement('div');
+  document.body.append(host);
+  const unmount = render(() => (
+    <StarterBalance enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId="node-a"
+      api={{ current: async () => empty, request: replay }} />
+  ), host);
+  dispose = () => { unmount(); host.remove(); };
+  await flush();
+
+  const buttons = [...host.querySelectorAll('button')];
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0].textContent).toBe('Retry request');
+  expect(host.textContent).not.toContain('Get starter balance');
+  expect(host.querySelector('[data-starter-decline]')).toBeNull();
+  buttons[0].click();
+  await flush();
+  expect(replay).toHaveBeenCalledWith(savedId);
 });

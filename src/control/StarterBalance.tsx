@@ -2,11 +2,13 @@ import { usePairingActivity } from '../pairingActivity';
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from 'solid-js';
 import { t } from '../i18n';
 import { amount } from './format';
+import { localSetupCompletedFor } from './setupSession';
 import type { StarterApi, StarterStatus } from './starter';
 
 const inFlight = new Set<string>();
 const requestKey = (nodeId: string) => `bitsov.starter-request.${nodeId}`;
 const autoMarkerKey = (nodeId: string) => `bitsov.starter-auto.${nodeId}`;
+const declinedKey = (nodeId: string) => `bitsov.starter-declined.${nodeId}`;
 const scheduled = (s: StarterStatus) => s.state === 'refused' && s.retry_allowed === true
   && s.retry_after_unix != null && s.detail !== 'auto_retry_exhausted';
 const adopting = (s: StarterStatus) => s.detail?.startsWith('adopt:') === true;
@@ -14,7 +16,7 @@ const confirmed = (s: StarterStatus) => s.state === 'ready' && s.verified === tr
 const terminal = (s: StarterStatus) => confirmed(s) || (s.state === 'refused' && !scheduled(s) && !adopting(s));
 
 export type StarterBalanceProps = {
-  enabled?: boolean; network?: string | null; capabilities?: string[]; nodeId: string; api: StarterApi;
+  enabled?: boolean; auto?: boolean; network?: string | null; capabilities?: string[]; nodeId: string; api: StarterApi;
 };
 type Navigation = { open?: boolean; onOpen?: () => void; onHidden?: () => void };
 
@@ -59,12 +61,17 @@ function reconcileStoredRequest(key: string, next: StarterStatus): boolean {
 /** Gate before mounting: an unknown network/capability never triggers discovery. */
 export function StarterBalance(props: StarterBalanceProps & Navigation) {
   return <Show when={eligibleNodeId(props)} keyed>{nodeId => <StarterStep nodeId={nodeId} api={props.api}
-    open={props.open} onOpen={props.onOpen} onHidden={props.onHidden} />}</Show>;
+    auto={props.auto} open={props.open} onOpen={props.onOpen} onHidden={props.onHidden} />}</Show>;
 }
 
 /** Fire-once starter balance request behind VITE_STARTER_AUTO; renders nothing visible. */
-export function StarterAutoRequest(props: StarterBalanceProps & { auto?: boolean }) {
-  const active = () => (props.auto ?? (import.meta.env.VITE_STARTER_AUTO === '1')) && eligibleNodeId(props);
+export function StarterAutoRequest(props: StarterBalanceProps & { setupDone?: boolean }) {
+  const active = () => {
+    if (!(props.auto ?? (import.meta.env.VITE_STARTER_AUTO === '1'))) return false;
+    const nodeId = eligibleNodeId(props);
+    if (!nodeId) return false;
+    return (props.setupDone ?? localSetupCompletedFor(nodeId)) ? nodeId : false;
+  };
   return <Show when={active()} keyed>{nodeId => <StarterAutoStep nodeId={nodeId} api={props.api} />}</Show>;
 }
 
@@ -74,6 +81,7 @@ const AUTO_MAX_WAIT_MS = 10 * 60 * 1000;
 function StarterAutoStep(props: { nodeId: string; api: StarterApi }) {
   const key = requestKey(props.nodeId);
   const marker = autoMarkerKey(props.nodeId);
+  const declined = declinedKey(props.nodeId);
   let alive = true;
   let stopped = false;
   let reading = false;
@@ -83,8 +91,11 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi }) {
     if (timer !== undefined) { window.clearInterval(timer); timer = undefined; }
   };
   const decidedByStorage = () => {
-    try { return localStorage.getItem(key) != null || localStorage.getItem(marker) != null; }
-    catch { return true; }
+    try {
+      return localStorage.getItem(key) != null
+        || localStorage.getItem(marker) != null
+        || localStorage.getItem(declined) != null;
+    } catch { return true; }
   };
   onCleanup(() => { alive = false; stop(); });
   onMount(() => {
@@ -111,7 +122,7 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi }) {
       stop();
       if (inFlight.has(key)) return;
       try {
-        if (localStorage.getItem(key) != null || localStorage.getItem(marker) != null) return;
+        if (localStorage.getItem(key) != null || localStorage.getItem(marker) != null || localStorage.getItem(declined) != null) return;
         localStorage.setItem(marker, '1');
       } catch { return; }
       const result = await writeAheadRequest(key, props.api, () => crypto.randomUUID());
@@ -123,9 +134,11 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi }) {
   return null;
 }
 
-function StarterStep(props: { nodeId: string; api: StarterApi } & Navigation) {
+function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } & Navigation) {
   // Scope intent to the identity, not an endpoint that can be repointed.
+  const autoOn = () => props.auto ?? (import.meta.env.VITE_STARTER_AUTO === '1');
   const key = requestKey(props.nodeId);
+  const declinedStorageKey = declinedKey(props.nodeId);
   const [status, setStatus] = createSignal<StarterStatus | null>(null);
   const [busy, setBusy] = createSignal(false);
   usePairingActivity(busy);
@@ -134,7 +147,11 @@ function StarterStep(props: { nodeId: string; api: StarterApi } & Navigation) {
   let alive = true;
   let reading = false;
   const [savedId, setSavedId] = createSignal<string | null>(null);
-  try { setSavedId(localStorage.getItem(key)); } catch { setError('storage'); }
+  const [declined, setDeclined] = createSignal(false);
+  try {
+    setSavedId(localStorage.getItem(key));
+    if (autoOn()) setDeclined(localStorage.getItem(declinedStorageKey) != null);
+  } catch { setError('storage'); }
 
   const accept = (next: StarterStatus, fromRequest = false) => {
     if (!alive) return;
@@ -188,6 +205,13 @@ function StarterStep(props: { nodeId: string; api: StarterApi } & Navigation) {
       else if (result.kind === 'storage' || alive) setError(result.kind);
     } finally { if (alive) setBusy(false); }
   };
+  const decline = () => {
+    if (!alive || !autoOn() || !canAct() || busy() || inFlight.has(key) || savedId()) return;
+    try { localStorage.setItem(declinedStorageKey, '1'); }
+    catch { setError('storage'); return; }
+    setDeclined(true);
+    if (error() === 'storage') setError(null);
+  };
   const words = createMemo(() => {
     const s = status();
     if (!s) return '';
@@ -222,10 +246,22 @@ function StarterStep(props: { nodeId: string; api: StarterApi } & Navigation) {
         <p class="hint">{t('starterSpendable')}</p>
       </Show>
       <Show when={error()}><p class="err-note" role="status">{t(error() === 'storage' ? 'starterStorageError' : error() === 'read' ? 'starterReadError' : 'starterRequestError')}</p></Show>
-      <Show when={canAct()}><button type="button" class="primary soft" disabled={busy()}
-        ref={el => queueMicrotask(() => el.isConnected && el.focus())} onClick={() => void send()}>
-        {t(savedId() ? 'starterRetry' : status()?.state === 'refused' ? 'starterAgain' : status()?.state !== 'not_requested' ? 'starterRetry' : 'starterGet')}
-      </button></Show>
+      <Show when={autoOn() && declined() && !savedId() && status()?.state === 'not_requested'}>
+        <p class="hint" data-starter-declined>{t('starterDeclined')}</p>
+      </Show>
+      <Show when={canAct()}>
+        <div class="row">
+          <button type="button" class="primary soft" disabled={busy()}
+            ref={el => queueMicrotask(() => el.isConnected && el.focus())} onClick={() => void send()}>
+            {t(savedId() ? 'starterRetry' : status()?.state === 'refused' ? 'starterAgain' : status()?.state !== 'not_requested' ? 'starterRetry' : 'starterGet')}
+          </button>
+          <Show when={autoOn() && !savedId() && !declined() && status()?.state === 'not_requested'}>
+            <button type="button" class="quiet" data-starter-decline disabled={busy()} onClick={decline}>
+              {t('starterNotNow')}
+            </button>
+          </Show>
+        </div>
+      </Show>
     </section>
     </Show>
   </Show>;

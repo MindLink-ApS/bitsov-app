@@ -205,6 +205,8 @@ export const appEn = {
   "starterRetry": "Retry request",
   "starterGet": "Get starter balance",
   "starterAgain": "Request again",
+  "starterNotNow": "Not now",
+  "starterDeclined": "You can still ask for your starter balance here later.",
 
   "amountUseSpaces": "Use spaces: 1 000",
   "amountDraftCleared": "Amount cleared after changing unit or language. Enter it again.",
@@ -1174,6 +1176,8 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "starterRetry": "Prøv anmodningen igen",
   "starterGet": "Hent startsaldo",
   "starterAgain": "Anmod igen",
+  "starterNotNow": "Ikke nu",
+  "starterDeclined": "Du kan stadig anmode om din startsaldo her senere.",
 
   "amountUseSpaces": "Brug mellemrum: 1 000",
   "amountDraftCleared": "Beløbet blev ryddet efter skift af enhed eller sprog. Indtast det igen.",
