@@ -598,7 +598,7 @@ describe('control center shell', () => {
     return { ...host, sent };
   }
   const DAY = 86_400_000;
-  async function pressTouch(text = 'hello Robin', expectedLabel = 'Approve & send') {
+  async function pressTouch(text = 'hello Robin') {
     start();
     await waitFor(() => expect(mount.querySelector('[data-gate] + button, .primary')).not.toBeNull());
     [...mount.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('I understand'))!.click();
@@ -606,7 +606,8 @@ describe('control center shell', () => {
     const area = mount.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;
     area.value = text;
     area.dispatchEvent(new Event('input', { bubbles: true }));
-    await waitFor(() => expect(mount.querySelector('[data-send]')?.textContent).toBe(expectedLabel));
+    // The label promises only the approval; the message waits in its bubble.
+    await waitFor(() => expect(mount.querySelector('[data-send]')?.textContent).toBe('Approve with Touch ID'));
     click('[data-send]');
   }
   const unsentReason = () => mount.querySelector('[data-unsent-reason]')?.textContent ?? '';
@@ -654,7 +655,7 @@ describe('control center shell', () => {
   ])('Touch ID with %s: the plain flow, the words stay, nothing is sent', async (_name, ids) => {
     const st = { ids, envelopes: {} as Record<string, number>, approve: () => { st.envelopes = { [A]: Date.now() + DAY }; return { envelope_id: 'env-1' }; } };
     const host = touchHost(st);
-    await pressTouch('hello Robin', 'Approve with Touch ID');
+    await pressTouch();
     await waitFor(() => expect(mount.querySelector('[data-composer-note]')?.textContent).toBe('Approved. Press Send to send it.'));
     expect(mount.querySelector('[data-sending]')).toBeNull();
     expect(mount.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('hello Robin');

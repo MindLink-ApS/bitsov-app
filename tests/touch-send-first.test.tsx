@@ -10,6 +10,7 @@ import { ControlCenter, setShowLegacyRoomsUi } from '../src/control/Shell';
 import { RELATION_ENVELOPE_ID_CAPABILITY } from '../src/control/ownerApproval';
 import { touchSendFirstEnabled } from '../src/control/touchSendFirst';
 import { SAMPLE_PRESETS, sampleSource } from '../src/control/sample';
+import { hostSource, type Source } from '../src/control/source';
 import type {
   BudgetView,
   FirstContactQuote,
@@ -89,6 +90,7 @@ type HostOptions = {
   peers?: Peer[];
   rows?: BudgetView['rows'];
   messages?: unknown[];
+  messagesList?: () => unknown[] | Promise<unknown[]>;
   priceQuote?: () => PriceQuote;
   doorQuote?: (peer: string) => FirstContactQuote;
   budgetStatus?: (current: BudgetView) => BudgetView | Promise<BudgetView>;
@@ -118,7 +120,7 @@ function stubHost(opts: HostOptions = {}) {
     node_overview: () => (opts.overview ? opts.overview() : baseOverview(OWN, capabilities)),
     peers_list: () => peers,
     rooms_list: () => [],
-    messages_list: () => opts.messages ?? [],
+    messages_list: () => (opts.messagesList ? opts.messagesList() : (opts.messages ?? [])),
     price_quote: () =>
       opts.priceQuote
         ? opts.priceQuote()
@@ -264,6 +266,12 @@ describe('first-message Touch ID send (VITE_TOUCH_SEND_FIRST)', () => {
     await waitFor(() => expect([...mount.querySelectorAll('button')].some(confirm)).toBe(true));
     [...mount.querySelectorAll<HTMLButtonElement>('button')].find(confirm)!.click();
     await waitFor(() => expect($(`[data-track="peer:${A}"]`)?.getAttribute('aria-current')).toBe('true'));
+  }
+
+  function closeApp() {
+    dispose?.();
+    dispose = undefined;
+    mount?.remove();
   }
 
   function typeDraft(text: string) {
@@ -800,9 +808,7 @@ describe('first-message Touch ID send (VITE_TOUCH_SEND_FIRST)', () => {
     if (lang === 'da') expect($('[data-send]')!.textContent).not.toBe('Godkend og send');
 
     // Clean up and check unbound (capability absent) keeps Approve with Touch ID / Godkend med Touch ID.
-    dispose?.();
-    dispose = undefined;
-    mount.remove();
+    closeApp();
     stubHost({ capabilities: [] });
     await openApp();
     typeDraft('hello');
@@ -810,6 +816,192 @@ describe('first-message Touch ID send (VITE_TOUCH_SEND_FIRST)', () => {
       const btn = $<HTMLButtonElement>('[data-send]')!;
       expect(btn.disabled).toBe(false);
       expect(btn.textContent).toBe(unboundText);
+    });
+
+    // Flag on + bound later message (grant with envelope ids exists): shows Approve & send / Godkend & send.
+    closeApp();
+    stubHost({
+      capabilities: [],
+      initialBudget: {
+        node_grant: {
+          budget_msat: 200_000,
+          remaining_msat: 200_000,
+          per_call_max_msat: 200_000,
+          message_per_payment_max_msat: 200_000,
+          expires_at_ms: Date.now() + DAY,
+          envelopes: {},
+          envelope_id_by_recipient: { [B]: 'env-b' },
+        },
+      },
+    });
+    await openApp();
+    typeDraft('hello');
+    await waitFor(() => {
+      const btn = $<HTMLButtonElement>('[data-send]')!;
+      expect(btn.disabled).toBe(false);
+      expect(btn.textContent).toBe(boundText);
+    });
+  });
+
+  it('failed overview read (including not_ready) under the flag drops capability confirmation', async () => {
+    vi.stubEnv('VITE_TOUCH_SEND_FIRST', '1');
+    let failOverview: unknown = null;
+    stubHost({
+      overview: () => {
+        if (failOverview) throw failOverview;
+        return baseOverview(OWN, [RELATION_ENVELOPE_ID_CAPABILITY]);
+      },
+    });
+    await openApp();
+    typeDraft('hello');
+    await waitFor(() => expect($('[data-send]')!.textContent).toBe('Approve & send'));
+
+    // Next overview poll fails with not_ready (clears errors.overview just like main,
+    // while still dropping overviewConfirmed so first-message binding fails closed).
+    failOverview = { code: 'not_ready', message: 'Starting up' };
+    await vi.advanceTimersByTimeAsync(10_500);
+    await waitFor(() => expect($('[data-send]')!.textContent).toBe('Approve with Touch ID'));
+  });
+
+  describe('flag off matches main', () => {
+    it.each(['en', 'da'] as const)('(a) bound later message says Approve with Touch ID / Godkend med Touch ID (%s)', async (lang) => {
+      setLanguagePref(lang);
+      const expected = lang === 'da' ? 'Godkend med Touch ID' : 'Approve with Touch ID';
+      stubHost({
+        initialBudget: {
+          node_grant: {
+            budget_msat: 200_000,
+            remaining_msat: 200_000,
+            per_call_max_msat: 200_000,
+            message_per_payment_max_msat: 200_000,
+            expires_at_ms: Date.now() + DAY,
+            envelopes: {},
+            envelope_id_by_recipient: { [B]: 'env-b' },
+          },
+        },
+      });
+      await openApp();
+      typeDraft('bound later message');
+      await waitFor(() => {
+        const btn = $<HTMLButtonElement>('[data-send]')!;
+        expect(btn.disabled).toBe(false);
+        expect(btn.textContent).toBe(expected);
+        expect(btn.title).toBe(expected);
+      });
+    });
+
+    it('(b) reconnect and node/source change match main\'s exact node_overview call count (1) without discarding in-flight overview', async () => {
+      let resolveInitialOverview!: (v: NodeOverview) => void;
+      const initialOverview = new Promise<NodeOverview>((r) => { resolveInitialOverview = r; });
+      let failThreadOnce = true;
+      const host = stubHost({
+        overview: () => initialOverview,
+        messagesList: () => {
+          if (failThreadOnce) {
+            failThreadOnce = false;
+            throw { code: 'node_unreachable', message: 'Thread unavailable.' };
+          }
+          return [];
+        },
+      });
+      const onReconnect = vi.fn(async () => {});
+      const [ownId, setOwnId] = createSignal(OWN);
+      const [src, setSrc] = createSignal<Source>({ ...hostSource });
+
+      mount = document.createElement('div');
+      document.body.appendChild(mount);
+      dispose = render(
+        () => <ControlCenter source={src()} remote active ready error={null} ownId={ownId()} onReconnect={onReconnect} firstRun={null} />,
+        mount,
+      );
+
+      await waitFor(() => expect($(`[data-track="peer:${A}"]`)?.getAttribute('aria-current')).toBe('true'));
+      await waitFor(() => expect(host.used('node_overview')).toHaveLength(1));
+
+      // Trigger SoftError Reconnect while initial node_overview is still in flight:
+      // with flag off, reconnect() is just props.onReconnect?.() and must not bump
+      // overviewRevision or discard the in-flight overview read.
+      await waitFor(() => expect($('[data-soft-reconnect]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-soft-reconnect]')!.click();
+      await waitFor(() => expect(onReconnect).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect($('[data-soft-reconnect]')).toBeNull());
+
+      // Resolve initial overview and verify it was applied (not discarded).
+      resolveInitialOverview(baseOverview(OWN, [RELATION_ENVELOPE_ID_CAPABILITY]));
+      await waitFor(() => expect($('[data-tab="node"]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-tab="node"]')!.click();
+      await waitFor(() => expect($('[data-panel="node"] dl')).not.toBeNull());
+
+      // Link drop + reopen (reconnect), node id change, and source change:
+      // main makes 0 additional node_overview calls for all of these (total stays 1).
+      host.emitLive({ type: 'link', state: 'closed', detail: null });
+      await waitFor(() => expect($('[data-budget-stale]')).not.toBeNull());
+      host.emitLive({ type: 'link', state: 'open', detail: null });
+      await waitFor(() => expect($('[data-budget-stale]')).toBeNull());
+
+      setOwnId(OWN2);
+      setSrc({ ...hostSource });
+      await vi.advanceTimersByTimeAsync(500);
+
+      // Exact count produced by main for mount + reconnect + node change + source change.
+      expect(host.used('node_overview')).toHaveLength(1);
+    });
+
+    it('(c) device_remote_unsupported on a bound later message gives main\'s "It was not approved." result', async () => {
+      const host = stubHost({
+        initialBudget: {
+          node_grant: {
+            budget_msat: 200_000,
+            remaining_msat: 200_000,
+            per_call_max_msat: 200_000,
+            message_per_payment_max_msat: 200_000,
+            expires_at_ms: Date.now() + DAY,
+            envelopes: {},
+            envelope_id_by_recipient: { [B]: 'env-b' },
+          },
+        },
+        relationApprove: () => {
+          throw { code: 'device_remote_unsupported', message: 'Remote node does not support device approval.' };
+        },
+      });
+      await openApp();
+      typeDraft('bound later draft');
+      await waitFor(() => {
+        const btn = $<HTMLButtonElement>('[data-send]')!;
+        expect(btn.disabled).toBe(false);
+        expect(btn.textContent).toBe('Approve with Touch ID');
+      });
+      $('[data-send]')!.click();
+      await waitFor(() => expect(host.used('relation_approve')).toHaveLength(1));
+      await waitFor(() => expect($('[data-unsent]')).not.toBeNull());
+      expect($('[data-unsent]')!.textContent).toContain('bound later draft');
+      expect($('[data-unsent-reason]')!.textContent).toContain('It was not approved.');
+      expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('');
+      expect(host.used('message_send')).toHaveLength(0);
+    });
+
+    it('(d) failed overview read sets the same error main sets', async () => {
+      let overviewError: unknown = { code: 'node_unreachable', message: 'Overview unavailable.' };
+      stubHost({
+        overview: () => {
+          if (overviewError) throw overviewError;
+          return baseOverview(OWN, [RELATION_ENVELOPE_ID_CAPABILITY]);
+        },
+      });
+      await openApp();
+      await waitFor(() => expect($('[data-tab="node"]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-tab="node"]')!.click();
+      await waitFor(() => expect($('[data-panel="node"] [data-soft-summary]')?.textContent).toBe('Overview unavailable.'));
+
+      // String error maps straight through attempt(), matching main.
+      overviewError = 'Status endpoint offline.';
+      await vi.advanceTimersByTimeAsync(10_500);
+      await waitFor(() => expect($('[data-panel="node"] [data-soft-summary]')?.textContent).toBe('Status endpoint offline.'));
+
+      // not_ready clears errors.overview (undefined), matching main's attempt().
+      overviewError = { code: 'not_ready', message: 'Starting up' };
+      await vi.advanceTimersByTimeAsync(10_500);
+      await waitFor(() => expect($('[data-panel="node"] [data-soft-error]')).toBeNull());
     });
   });
 });

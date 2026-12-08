@@ -129,7 +129,7 @@ it.each(['expired', 'other-contact', 'exhausted', 'paused'] as const)('does not 
   await open(source); type('hello');
   expect($('[data-send-budget]')).toBeNull();
   expect(source.send).not.toHaveBeenCalled();
-  if (state !== 'paused') expect($('[data-send]').textContent).toBe('Approve & send');
+  if (state !== 'paused') expect($('[data-send]').textContent).toBe('Approve with Touch ID');
 });
 it('keeps a delivery event arriving before compose ahead of the late receipt', async () => {
   const { source, emit } = setup(); const send = source.send;

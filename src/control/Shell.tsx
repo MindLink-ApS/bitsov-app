@@ -420,6 +420,7 @@ export function ControlCenter(props: Props) {
   }, null, { equals: (a, b) => a?.port === b?.port && a?.url === b?.url });
   let overviewRevision = 0;
   const dropOverviewCapabilities = () => {
+    if (!touchSendFirstEnabled()) return;
     overviewRevision += 1;
     setOverviewConfirmed(false);
   };
@@ -428,20 +429,22 @@ export function ControlCenter(props: Props) {
   createEffect(() => { if (live()) polling.resume(); });
   onCleanup(polling.close);
   const source = readinessSource(() => polling.source, moneyBlocked, () => {
-    dropOverviewCapabilities();
+    overviewRevision += 1;
+    if (touchSendFirstEnabled()) setOverviewConfirmed(false);
     setReadinessRefused(true);
     setOverview((old) => old ? { ...old, money_ready: false, readiness: null } : old);
   });
   const relationEnvelopeIdCapable = () => {
+    if (!touchSendFirstEnabled()) return false;
     if (!overviewConfirmed() || !!errors.overview || !live()) return false;
     const o = overview();
     const current = props.ownId?.toLowerCase() ?? '';
     if (!o || !current || !o.node_id || o.node_id.toLowerCase() !== current) return false;
     return o.capabilities?.includes(RELATION_ENVELOPE_ID_CAPABILITY) === true;
   };
-  const reconnect = async () => {
-    dropOverviewCapabilities();
-    await props.onReconnect?.();
+  const reconnect = () => {
+    if (touchSendFirstEnabled()) dropOverviewCapabilities();
+    return props.onReconnect?.();
   };
   // Only owner-authenticated /status supplies the node's STUN URL and source.
   createEffect(() => {
@@ -807,24 +810,20 @@ export function ControlCenter(props: Props) {
     }).finally(() => setRoomPages(id, 'loading', false));
   };
 
-  const attempt = async <T,>(area: string, run: () => Promise<T>, apply: (v: T) => void) => {
+  const attempt = async <T,>(area: string, run: () => Promise<T>, apply: (v: T) => void, onError?: () => void) => {
     try {
       apply(await run());
       setErrors(area, undefined);
     } catch (e) {
+      onError?.();
       setErrors(area, asActionError(e).code === 'not_ready' ? undefined : typeof e === 'string' ? e : asActionError(e).message);
     }
   };
-  const loadOverview = async () => {
+  const loadOverview = () => {
     const revision = ++overviewRevision;
-    const expectedNode = props.ownId?.toLowerCase() ?? '';
-    try {
-      const value = await source.nodeOverview();
+    const expectedNode = touchSendFirstEnabled() ? (props.ownId?.toLowerCase() ?? '') : '';
+    return attempt('overview', () => source.nodeOverview(), (value) => {
       if (revision !== overviewRevision) return;
-      setErrors('overview', undefined);
-      const currentNode = props.ownId?.toLowerCase() ?? '';
-      const confirmedNode = !!value.node_id && !!currentNode && value.node_id.toLowerCase() === expectedNode && value.node_id.toLowerCase() === currentNode;
-      setOverviewConfirmed(confirmedNode);
       const recovering = (readinessRefused() || overview()?.money_ready === false) && value.money_ready !== false;
       watchOverviewAt = Date.now();
       setOverview(value);
@@ -836,11 +835,13 @@ export function ControlCenter(props: Props) {
         if (t?.kind === 'peer') void loadPrice(t);
         if (t?.kind === 'room') void attempt('quote', () => source.roomQuote(t.id), (q) => { if (track() && trackKey(track()!) === trackKey(t)) setRoomQuote(q); });
       }
-    } catch (e) {
-      if (revision !== overviewRevision) return;
-      setOverviewConfirmed(false);
-      setErrors('overview', asActionError(e).code === 'not_ready' ? undefined : typeof e === 'string' ? e : asActionError(e).message);
-    }
+      if (touchSendFirstEnabled()) {
+        const currentNode = props.ownId?.toLowerCase() ?? '';
+        setOverviewConfirmed(!!value.node_id && !!currentNode && value.node_id.toLowerCase() === expectedNode && value.node_id.toLowerCase() === currentNode);
+      }
+    }, () => {
+      if (touchSendFirstEnabled() && revision === overviewRevision) setOverviewConfirmed(false);
+    });
   };
   const loadPeers = () => attempt('peers', () => source.peers(), (value) => {
     setPeers(value);
@@ -1055,7 +1056,7 @@ export function ControlCenter(props: Props) {
     deliveryChecks.stop();
     generation += 1;
     polling.stop();
-    dropOverviewCapabilities();
+    if (touchSendFirstEnabled()) dropOverviewCapabilities();
     budgetRevision += 1;
     setBudgetConfirmed(false);
     timers.forEach(clearTimeout);
@@ -1070,11 +1071,12 @@ export function ControlCenter(props: Props) {
   const overviewScope = createMemo(() => `${props.ownId?.toLowerCase() ?? ''}|${props.remote === true ? '1' : '0'}`);
   const sourceMemo = createMemo(() => props.source);
   createEffect(on(liveMemo, (isLive) => {
-    if (!isLive) dropOverviewCapabilities();
+    if (touchSendFirstEnabled() && !isLive) dropOverviewCapabilities();
   }, { defer: true }));
   createEffect(on(
     [overviewScope, sourceMemo],
     () => {
+      if (!touchSendFirstEnabled()) return;
       dropOverviewCapabilities();
       if (live()) void loadOverview();
     },
@@ -1127,11 +1129,11 @@ export function ControlCenter(props: Props) {
               if (event.state === 'open' && prevLink !== 'open') deliveryChecks.catchUp();
               setLink(event.state);
               if (event.state !== 'open') {
-                dropOverviewCapabilities();
+                if (touchSendFirstEnabled()) dropOverviewCapabilities();
                 budgetRevision += 1;
                 setBudgetConfirmed(false);
               } else if (live()) {
-                if (prevLink !== null && prevLink !== 'open') void loadOverview();
+                if (touchSendFirstEnabled() && prevLink !== null && prevLink !== 'open') void loadOverview();
                 void loadSpend().then(() => { if (mine === generation && live()) return loadBudget(); });
               }
               // Back after a gap: re-read the open track so nothing is missed.
@@ -6254,8 +6256,9 @@ function Composer(props: {
   // a node whose confirmed overview names relation_envelope_id_v1, before any
   // grant exists yet.
   const touchFirstBindable = () => {
+    if (!touchSendFirstEnabled()) return false;
     const b = budget();
-    return !props.budgetStale && touchSendFirstEnabled() && !!b && b.node_grant == null && props.relationEnvelopeIdCapable === true;
+    return !props.budgetStale && !!b && b.node_grant == null && props.relationEnvelopeIdCapable === true;
   };
   // A resume replaces a held charge. Only the host knows its fee allowance,
   // so let it check the replacement against the book rather than counting
@@ -6263,7 +6266,7 @@ function Composer(props: {
   const stand = () => budgetStand(budget(), target(), room(), mode() === 'message' && props.admissionResume ? 0 : shown().msat, readmit());
   createEffect(() => {
     if (props.moneyBlocked) { setDoor(null); return; }
-    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || (needsTouch() && touchFirstBindable()))))) return;
+    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || (touchSendFirstEnabled() && needsTouch() && touchFirstBindable()))))) return;
     const peer = target();
     if (untrack(door)?.peer === peer) return;
     const request = { peer, quote: null, loading: true };
@@ -6464,7 +6467,7 @@ function Composer(props: {
     return ` · ${mode() === 'file' ? tr('uiFileUpTo', figure) : figure}`;
   };
 
-  const touchLabel = () => canContinue('touch')
+  const touchLabel = () => touchSendFirstEnabled() && canContinue('touch')
     ? (isMobilePlatform() ? tr('uiApproveSendBiometrics') : tr('uiApproveSendTouchId'))
     : (isMobilePlatform() ? tr('uiApproveWithBiometrics') : tr('uiApproveWithTouchID'));
 
@@ -7032,7 +7035,7 @@ function Composer(props: {
       setBusy(true);
       const approved = await props.actions.approveContact(target(), msat);
       if (continuing) {
-        if (!approved.ok && approved.remoteUnsupported) {
+        if (touchSendFirstEnabled() && !approved.ok && approved.remoteUnsupported) {
           if (untrack(consent) === started) backToPlain(tr('relationApprovalRemoteUnsupported'), null);
         } else afterTouch(approved, started);
       }
