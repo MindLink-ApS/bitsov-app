@@ -117,8 +117,12 @@ function AppScreen() {
     }
     setSessionTrust(key);
   };
-  // Session-only: lower-cased node id from local owner setup after confirming with the G6 disclosure shown.
+  // Session-only: lower-cased node id from local owner setup when confirming with the G6 disclosure shown.
   const [trustReadInSetup, setTrustReadInSetup] = createSignal<string | null>(null);
+  const rememberTrustInSetup = (nodeId: string) => {
+    const id = nodeId.trim().toLowerCase();
+    if (!onPhone && source().mode === 'node' && id) setTrustReadInSetup(id);
+  };
   const [restoring, setRestoring] = createSignal(false);
   const [setupIntent, setSetupIntent] = createSignal<'create' | 'restore' | null>(null);
   // Lifted so IdentityGate can stay mounted when ready is false (restart_node
@@ -135,6 +139,8 @@ function AppScreen() {
   createEffect(() => {
     if (source().mode === 'node' && trustAck() && trustKey()) setSessionTrust(trustKey());
   });
+  // Stored at the confirm press so a poll settling before the finalize reply unmounts the ceremony cannot drop it;
+  // only a finalized, verified identity reaches a settled non-bootstrap status with that exact node id.
   createEffect(() => {
     const expected = trustReadInSetup();
     if (!expected) return;
@@ -420,10 +426,9 @@ function AppScreen() {
                     touchId={!status().owner_no_touch_id}
                     start={setupIntent()}
                     onStartUsed={() => setSetupIntent(null)}
-                    onTrustReadInSetup={(nodeId) => {
-                      const id = nodeId.trim().toLowerCase();
-                      if (!onPhone && source().mode === 'node' && id) setTrustReadInSetup(id);
-                    }}
+                    onTrustPending={rememberTrustInSetup}
+                    onTrustPendingCancelled={() => setTrustReadInSetup(null)}
+                    onTrustReadInSetup={rememberTrustInSetup}
                     onComplete={() => { setSetupIntent(null); void poll(); }}
                   />
                 </Show>

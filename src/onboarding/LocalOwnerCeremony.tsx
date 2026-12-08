@@ -35,6 +35,10 @@ export function LocalOwnerCeremony(props: {
   start?: 'create' | 'restore' | null;
   /** Called once on mount when a non-null `start` intent has been consumed. */
   onStartUsed?: () => void;
+  /** Called with the created node id before finalize is awaited when the local trust disclosure was shown for that press. */
+  onTrustPending?: (nodeId: string) => void;
+  /** Called if finalize rejects while the ceremony is still mounted after `onTrustPending` ran. */
+  onTrustPendingCancelled?: () => void;
   /** Called with the created node id after finalize resolves when the local trust disclosure was shown for that press. */
   onTrustReadInSetup?: (nodeId: string) => void;
 }) {
@@ -108,9 +112,11 @@ export function LocalOwnerCeremony(props: {
   const finalize = () => run(async () => {
     const disclosureShown = step() === 'backup' && showTrustDisclosure();
     const nodeId = pendingNodeId;
+    const trustNodeId = disclosureShown && !expired ? nodeId : undefined;
     const submitted = words.map(w => w.trim().toLowerCase());
     clear(); setStep('uncertain');
     try {
+      if (trustNodeId) props.onTrustPending?.(trustNodeId);
       await api.finalize(submitted);
       if (alive) {
         disarmExpiry();
@@ -118,6 +124,9 @@ export function LocalOwnerCeremony(props: {
         if (disclosureShown && !expired && nodeId) props.onTrustReadInSetup?.(nodeId);
         props.onComplete();
       }
+    } catch (e) {
+      if (alive && trustNodeId) props.onTrustPendingCancelled?.();
+      throw e;
     } finally { submitted.fill(''); }
   });
   // The phrase is read once, cleared from the field at once, and handed to the

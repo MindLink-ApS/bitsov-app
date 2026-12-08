@@ -49,6 +49,8 @@ function mountCeremony(
     start?: 'create' | 'restore' | null;
     touchId?: boolean;
     onComplete?: () => void;
+    onTrustPending?: (nodeId: string) => void;
+    onTrustPendingCancelled?: () => void;
     onTrustReadInSetup?: (nodeId: string) => void;
   } = {},
 ) {
@@ -71,6 +73,7 @@ type TrustResult = 'ok' | 'false' | 'throw';
 function mountFreshMacApp(options: {
   noTouchId?: boolean;
   finalizeRejects?: boolean;
+  deferFinalize?: boolean;
   reconcileSettles?: boolean;
   trustResult?: TrustResult;
   restartingPolls?: number;
@@ -79,6 +82,7 @@ function mountFreshMacApp(options: {
   settledNodeId?: string;
 } = {}) {
   const createdNodeId = options.createdNodeId ?? CREATED_NODE_ID;
+  const finalizeControl: { resolve?: () => void; reject?: (err: unknown) => void } = {};
   const state = {
     phase: options.remote ? ('remote_bootstrap' as 'fresh' | 'bootstrap' | 'restarting' | 'settled' | 'remote_bootstrap') : 'fresh',
     restartingLeft: options.restartingPolls ?? 0,
@@ -173,6 +177,12 @@ function mountFreshMacApp(options: {
         return pending(createdNodeId);
       case 'local_owner_finalize':
         state.submitted = [...(args?.backup_words as string[])];
+        if (options.deferFinalize) {
+          return new Promise<void>((resolve, reject) => {
+            finalizeControl.resolve = resolve;
+            finalizeControl.reject = reject;
+          });
+        }
         if (options.finalizeRejects) throw new Error('Outcome unknown; check the node');
         state.phase = state.restartingLeft > 0 ? 'restarting' : 'settled';
         return;
@@ -200,7 +210,7 @@ function mountFreshMacApp(options: {
   mount = document.createElement('div');
   document.body.appendChild(mount);
   dispose = render(() => <App />, mount);
-  return { state, invoke };
+  return { state, invoke, finalizeControl };
 }
 
 const trustCalls = (invoke: ReturnType<typeof vi.fn>) =>
@@ -377,6 +387,90 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     await tick();
     expect(onUnmountTrust).not.toHaveBeenCalled();
     expect(onComplete).not.toHaveBeenCalled();
+  });
+
+  it('signals onTrustPending before finalize resolves, cancels on mounted reject, and stays silent when unmounted or ineligible', async () => {
+    vi.stubEnv('VITE_TRUST_IN_SETUP', '1');
+
+    // 1. Signals onTrustPending before finalize resolves; rejection while mounted calls onTrustPendingCancelled.
+    let rejectMounted!: (err: Error) => void;
+    const onPendingMounted = vi.fn();
+    const onCancelledMounted = vi.fn();
+    const onReadMounted = vi.fn();
+    mountCeremony(
+      { finalize: vi.fn(() => new Promise<void>((_, reject) => { rejectMounted = reject; })) },
+      {
+        touchId: true,
+        onTrustPending: onPendingMounted,
+        onTrustPendingCancelled: onCancelledMounted,
+        onTrustReadInSetup: onReadMounted,
+      },
+    );
+    await clickButton(mount!, 'Create identity');
+    await clickButton(mount!, 'I wrote it down');
+    expect(onPendingMounted).not.toHaveBeenCalled();
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await tick();
+    expect(onPendingMounted).toHaveBeenCalledTimes(1);
+    expect(onPendingMounted).toHaveBeenCalledWith(CREATED_NODE_ID);
+    expect(onCancelledMounted).not.toHaveBeenCalled();
+    expect(onReadMounted).not.toHaveBeenCalled();
+
+    rejectMounted(new Error('Outcome unknown; check the node'));
+    await tick();
+    expect(onCancelledMounted).toHaveBeenCalledTimes(1);
+    expect(onReadMounted).not.toHaveBeenCalled();
+    dispose!();
+    mount!.remove();
+
+    // 2. Unmounting before finalize rejects does not call onTrustPendingCancelled.
+    let rejectUnmounted!: (err: Error) => void;
+    const onPendingUnmounted = vi.fn();
+    const onCancelledUnmounted = vi.fn();
+    mountCeremony(
+      { finalize: vi.fn(() => new Promise<void>((_, reject) => { rejectUnmounted = reject; })) },
+      {
+        touchId: true,
+        onTrustPending: onPendingUnmounted,
+        onTrustPendingCancelled: onCancelledUnmounted,
+      },
+    );
+    await clickButton(mount!, 'Create identity');
+    await clickButton(mount!, 'I wrote it down');
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await tick();
+    expect(onPendingUnmounted).toHaveBeenCalledTimes(1);
+    dispose!();
+    dispose = undefined;
+    rejectUnmounted(new Error('Late failure'));
+    await tick();
+    expect(onCancelledUnmounted).not.toHaveBeenCalled();
+
+    // 3. No Touch ID or missing node_id never calls onTrustPending or onTrustPendingCancelled even if finalize rejects.
+    for (const [override, touchId] of [
+      [{}, false],
+      [{ create: vi.fn(async () => pending('')) }, true],
+    ] as const) {
+      const onPendingIneligible = vi.fn();
+      const onCancelledIneligible = vi.fn();
+      mountCeremony(
+        { ...override, finalize: vi.fn(async () => { throw new Error('Rejected'); }) },
+        {
+          touchId,
+          onTrustPending: onPendingIneligible,
+          onTrustPendingCancelled: onCancelledIneligible,
+        },
+      );
+      await clickButton(mount!, 'Create identity');
+      await clickButton(mount!, 'I wrote it down');
+      mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+      await tick();
+      expect(onPendingIneligible).not.toHaveBeenCalled();
+      expect(onCancelledIneligible).not.toHaveBeenCalled();
+      dispose!();
+      dispose = undefined;
+      mount!.remove();
+    }
   });
 });
 
@@ -728,5 +822,160 @@ describe('App trust-in-setup end-to-end flow', () => {
       mount = undefined;
       window.history.replaceState(null, '', previousUrl);
     }
+  });
+
+  it('flag on + Touch ID: poll settling before deferred finalize replies unmounts ceremony and still calls trustAcknowledge once', async () => {
+    vi.useFakeTimers();
+    setLanguagePref('en');
+    vi.stubEnv('VITE_TRUST_IN_SETUP', '1');
+    const { state, invoke, finalizeControl } = mountFreshMacApp({ deferFinalize: true });
+
+    await vi.advanceTimersByTimeAsync(1);
+    mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mount!.querySelector('[data-gate="g6-local-trust-in-setup"]')).not.toBeNull();
+
+    fillBackupWords(mount!);
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(finalizeControl.resolve).toBeTypeOf('function');
+    expect(mount!.querySelector('[data-local-owner]')).not.toBeNull();
+    expect(trustCalls(invoke)).toHaveLength(0);
+
+    // Host publishes settled status with the created node id before local_owner_finalize replies.
+    state.phase = 'settled';
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(mount!.querySelector('[data-local-owner]')).toBeNull();
+    expect(trustCalls(invoke)).toHaveLength(1);
+    expect(trustCalls(invoke)[0][1]).toEqual({ node_id: CREATED_NODE_ID, remote: false, legacy: false });
+    expect(mount!.querySelector('[data-gate="g6-local-trust"]')).toBeNull();
+    expect(mount!.querySelector('[data-trust-continue]')).toBeNull();
+    expect(mount!.querySelector('[data-composer-bar]')).not.toBeNull();
+
+    // Resolving the deferred finalize after unmount does nothing else (no second acknowledgement or poll).
+    const statusCallsBefore = invoke.mock.calls.filter(([cmd]) => cmd === 'node_status').length;
+    finalizeControl.resolve!();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'node_status').length).toBe(statusCallsBefore);
+    expect(trustCalls(invoke)).toHaveLength(1);
+    expect(mount!.querySelector('[data-composer-bar]')).not.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(1500 * 3);
+    expect(trustCalls(invoke)).toHaveLength(1);
+  });
+
+  it('flag on + Touch ID: deferred finalize that rejects while mounted clears pending trust and never calls trustAcknowledge', async () => {
+    vi.useFakeTimers();
+    setLanguagePref('en');
+    vi.stubEnv('VITE_TRUST_IN_SETUP', '1');
+    const { state, invoke, finalizeControl } = mountFreshMacApp({ deferFinalize: true });
+
+    await vi.advanceTimersByTimeAsync(1);
+    mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mount!.querySelector('[data-gate="g6-local-trust-in-setup"]')).not.toBeNull();
+
+    fillBackupWords(mount!);
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(finalizeControl.reject).toBeTypeOf('function');
+    expect(mount!.querySelector('[data-local-owner]')).not.toBeNull();
+
+    // Finalize rejects while the ceremony is still mounted: pending id must be cleared.
+    finalizeControl.reject!(new Error('Outcome unknown; check the node'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mount!.querySelector('[data-local-owner]')).not.toBeNull();
+    expect(mount!.textContent).toContain('Outcome unknown');
+    expect(trustCalls(invoke)).toHaveLength(0);
+
+    // Even if the node later settles with the created node id, no automatic trustAcknowledge fires.
+    state.phase = 'settled';
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(trustCalls(invoke)).toHaveLength(0);
+    expect(mount!.querySelector('[data-gate="g6-local-trust"]')).not.toBeNull();
+    expect(mount!.querySelector('[data-trust-continue]')).not.toBeNull();
+    expect(mount!.querySelector('[data-composer-bar]')).toBeNull();
+  });
+
+  it('flag on + Touch ID: deferred finalize where settled status has a different node id never auto-acknowledges and shows manual page', async () => {
+    vi.useFakeTimers();
+    setLanguagePref('en');
+    vi.stubEnv('VITE_TRUST_IN_SETUP', '1');
+    const { state, invoke, finalizeControl } = mountFreshMacApp({
+      deferFinalize: true,
+      createdNodeId: CREATED_NODE_ID,
+      settledNodeId: DIFFERENT_NODE_ID,
+    });
+
+    await vi.advanceTimersByTimeAsync(1);
+    mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+
+    fillBackupWords(mount!);
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(finalizeControl.resolve).toBeTypeOf('function');
+
+    // Poll settles with DIFFERENT_NODE_ID before finalize replies.
+    state.phase = 'settled';
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(mount!.querySelector('[data-local-owner]')).toBeNull();
+    expect(trustCalls(invoke)).toHaveLength(0);
+    expect(mount!.querySelector('[data-gate="g6-local-trust"]')).not.toBeNull();
+    expect(mount!.querySelector('[data-trust-continue]')).not.toBeNull();
+    expect(mount!.querySelector('[data-composer-bar]')).toBeNull();
+
+    // Resolving the late finalize still never auto-acknowledges.
+    finalizeControl.resolve!();
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(1500 * 2);
+    expect(trustCalls(invoke)).toHaveLength(0);
+    expect(mount!.querySelector('[data-gate="g6-local-trust"]')).not.toBeNull();
+    expect(mount!.querySelector('[data-trust-continue]')).not.toBeNull();
+  });
+
+  it('flag off with deferred finalize ordering keeps manual trust page until its button is pressed', async () => {
+    vi.useFakeTimers();
+    setLanguagePref('en');
+    const { state, invoke, finalizeControl } = mountFreshMacApp({ deferFinalize: true });
+
+    await vi.advanceTimersByTimeAsync(1);
+    mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mount!.querySelector('[data-gate="g6-local-trust-in-setup"]')).toBeNull();
+
+    fillBackupWords(mount!);
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(finalizeControl.resolve).toBeTypeOf('function');
+
+    // Poll settles with CREATED_NODE_ID before finalize replies.
+    state.phase = 'settled';
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(mount!.querySelector('[data-local-owner]')).toBeNull();
+    expect(trustCalls(invoke)).toHaveLength(0);
+    expect(mount!.querySelector('[data-gate="g6-local-trust"]')).not.toBeNull();
+    expect(mount!.querySelector('[data-trust-continue]')).not.toBeNull();
+    expect(mount!.querySelector('[data-composer-bar]')).toBeNull();
+
+    // Resolving the deferred finalize still leaves trustAcknowledge uncalled.
+    finalizeControl.resolve!();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(trustCalls(invoke)).toHaveLength(0);
+
+    // Pressing the manual trust button acknowledges trust and opens the shell.
+    mount!.querySelector<HTMLButtonElement>('[data-trust-continue]')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(trustCalls(invoke)).toHaveLength(1);
+    expect(trustCalls(invoke)[0][1]).toEqual({ node_id: CREATED_NODE_ID, remote: false, legacy: false });
+    expect(mount!.querySelector('[data-composer-bar]')).not.toBeNull();
   });
 });
