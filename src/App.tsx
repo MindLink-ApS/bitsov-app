@@ -17,7 +17,7 @@ import { softenError } from './control/userFacing';
 import { SoftError } from './control/SoftError';
 import { DelayedSpinner } from './control/DelayedSpinner';
 import { isMoneyNotReady } from './control/readiness';
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, type ParentProps } from 'solid-js';
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack, type ParentProps } from 'solid-js';
 import { qrSvg } from './qr';
 import { Onboarding, type NodeTarget } from './onboarding/Onboarding';
 import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type PairingView } from './onboarding/pairing';
@@ -389,6 +389,8 @@ function AppScreen() {
                   remote={pairing().remote}
                   canRestore={!pairing().bootstrap || (!pairing().remote && pairing().bootstrap === 'bootstrap')}
                   bootstrap={!!pairing().bootstrap}
+                  startIntent={setupIntent()}
+                  onStartUsed={() => setSetupIntent(null)}
                   onContinue={acceptTrust}
                   onRestoring={setRestoring}
                   restoreError={restoreError}
@@ -584,12 +586,22 @@ function IdentityGate(props: {
   /** Restore is local; the host checks the node router before submitting. */
   canRestore: boolean;
   bootstrap: boolean;
+  /** Initial action chosen when setting up this Mac; read once on mount. */
+  startIntent?: 'create' | 'restore' | null;
+  /** Called once on mount when a non-null `startIntent` has been consumed. */
+  onStartUsed?: () => void;
   onContinue: () => Promise<void>;
   onRestoring: (value: boolean) => void;
   restoreError: () => string | null;
   setRestoreError: (value: string | null) => void;
 }) {
-  const [showRestore, setShowRestore] = createSignal(false);
+  const initialIntent = untrack(() => props.startIntent);
+  const [showRestore, setShowRestore] = createSignal(
+    initialIntent === 'restore' && untrack(() => props.canRestore && !props.remote),
+  );
+  onMount(() => {
+    if (initialIntent === 'create' || initialIntent === 'restore') props.onStartUsed?.();
+  });
   const [phrase, setPhrase] = createSignal('');
   const [busy, setBusy] = createSignal(false);
   const [savingTrust, setSavingTrust] = createSignal(false);

@@ -49,7 +49,7 @@ export function Onboarding(props: {
   onRetry: () => void;
   /** Fresh Mac only: the owner's explicit choice to create a node here. */
   onSetupLocal?: () => Promise<void>;
-  onSetupIntent?: (intent: 'create' | 'restore') => void;
+  onSetupIntent?: (intent: 'create' | 'restore' | null) => void;
   selectedTarget?: NodeTarget;
   onTargetChange?: (target: NodeTarget) => void;
   device?: () => DeviceView | null;

@@ -9,7 +9,7 @@ import { onboardingDiagnostic } from './pairing';
  */
 export function LocalNodeSetup(props: {
   onConfirm: () => Promise<void>;
-  onIntent?: (intent: 'create' | 'restore') => void;
+  onIntent?: (intent: 'create' | 'restore' | null) => void;
 }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -20,7 +20,7 @@ export function LocalNodeSetup(props: {
       props.onIntent?.(intent);
       await props.onConfirm();
     }
-    catch (e) { setError(String(e)); }
+    catch (e) { props.onIntent?.(null); setError(String(e)); }
     finally { setBusy(false); }
   };
   return <div class="panel" data-local-setup aria-busy={busy()}>

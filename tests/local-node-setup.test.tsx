@@ -29,7 +29,7 @@ it('a fresh Mac shows the choice and creates a node only after the explicit conf
   expect(mount.querySelector('[data-target="local"]')).not.toBeNull();
   expect(mount.querySelector('[data-target="network"]')).not.toBeNull();
   expect(mount.textContent).toContain('Nothing has been created yet.');
-  expect(mount.textContent).toContain('shows its recovery words once, to write on paper');
+  expect(mount.textContent).toContain('New recovery words are shown once, to write on paper, unless you restore your own.');
   expect(mount.textContent).not.toContain('Starting your node');
   // Waiting, polling and choosing a route are not consent.
   await new Promise(resolve => setTimeout(resolve, 1700));
@@ -81,7 +81,7 @@ it('LocalNodeSetup reports intent before onConfirm and disables both buttons whi
   ] as const) {
     let finish!: () => void;
     const events: string[] = [];
-    const onIntent = vi.fn((intent: 'create' | 'restore') => { events.push(`intent:${intent}`); });
+    const onIntent = vi.fn((intent: 'create' | 'restore' | null) => { events.push(`intent:${intent}`); });
     const onConfirm = vi.fn(() => {
       events.push('confirm');
       return new Promise<void>(resolve => { finish = resolve; });
@@ -112,6 +112,28 @@ it('LocalNodeSetup reports intent before onConfirm and disables both buttons whi
     finish();
     await vi.waitFor(() => expect(primary.disabled).toBe(false));
     expect(restore.disabled).toBe(false);
+
+    dispose(); mount.remove();
+  }
+});
+
+it('LocalNodeSetup clears intent to null and shows the error when onConfirm rejects', async () => {
+  for (const [selector, expected] of [
+    ['[data-local-setup-confirm]', 'create'],
+    ['[data-local-setup-restore]', 'restore'],
+  ] as const) {
+    const onIntent = vi.fn((_intent: 'create' | 'restore' | null) => {});
+    const onConfirm = vi.fn(async () => { throw new Error('node init failed'); });
+    mount = document.createElement('div'); document.body.appendChild(mount);
+    dispose = render(() => <LocalNodeSetup onConfirm={onConfirm} onIntent={onIntent} />, mount);
+
+    mount.querySelector<HTMLButtonElement>(selector)!.click();
+    await vi.waitFor(() => expect(mount.querySelector('[role="alert"]')).not.toBeNull());
+
+    expect(onIntent.mock.calls).toEqual([[expected], [null]]);
+    expect(mount.querySelector('[role="alert"]')!.textContent).toContain('node init failed');
+    expect(mount.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.disabled).toBe(false);
+    expect(mount.querySelector<HTMLButtonElement>('[data-local-setup-restore]')!.disabled).toBe(false);
 
     dispose(); mount.remove();
   }
