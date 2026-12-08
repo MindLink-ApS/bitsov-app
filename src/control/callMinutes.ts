@@ -66,6 +66,8 @@ export type MinutesDeps = {
 
 /** The host refused the node's hold for this call (and hung up where it was above the consent): nothing is paid. */
 export const HOLD_REFUSED = new Set(['call_no_reservation', 'call_hold_above_consent', 'call_no_consent', 'call_reservation_closed', 'call_minutes_above_hold']);
+/** The host refused a minute because it would go past the hold: the hold's paid time is used up. */
+const PAST_HOLD = 'call_minutes_above_hold';
 
 /**
  * The next minute, at its whole ceiling, stays within the hold the node keeps and
@@ -93,6 +95,43 @@ export function renewalMinutes(hold: CallReservation, renewMinutes: number | nul
   if (!Number.isSafeInteger(minute) || minute <= 0 || !Number.isSafeInteger(hold.reserved_msat)) return 0;
   const room = Math.floor(Math.max(0, agreedMaxMsat - hold.reserved_msat) / minute);
   return Math.max(0, Math.min(renewMinutes, CALL_MAX_MINUTES - hold.max_call_minutes, room));
+}
+
+/**
+ * Display only: the minute paid last is the call's last one. The node's call limit
+ * is reached, or the next minute would not fit the hold. Reads only the node's
+ * own figures already on the view; it pays nothing and stops nothing.
+ */
+export function lastPaidMinute(m: MinutesView): boolean {
+  return !!m.reservation && !m.reservation.closed && lastMinuteReached(m);
+}
+
+/**
+ * The minute paid last was the hold's last one, whether or not the node has
+ * already closed the hold (it closes it when the call ends, which can reach the
+ * app before the media end). Evidence for the end only, never the live warning.
+ */
+function lastMinuteReached(m: MinutesView): boolean {
+  const hold = m.reservation;
+  if (!hold || m.blocks <= 0) return false;
+  const cap = hold.max_call_minutes;
+  return (Number.isSafeInteger(cap) && cap > 0 && m.blocks >= cap) || !minuteFitsHold(hold, m.reservationMaxMsat, m.receiptsMsat);
+}
+
+/** An end this close to the end of the paid time (app and node clocks) counts as the paid time running out. */
+export const TIME_UP_SLACK_MS = 15_000;
+
+/**
+ * Display only: the call ended because its paid time was used up. The last
+ * minute was paid and either the paid time had (about) run out, or paying
+ * stopped because the next minute would go past the hold. The paid minutes,
+ * or null for any other end (a drop while paid time remained is not one, nor
+ * a hold refused for another reason, such as one above the consent).
+ */
+export function paidTimeUsedUp(m: MinutesView, now: number): number | null {
+  if (!lastMinuteReached(m)) return null;
+  const ranOut = m.paidUntilMs !== null && now >= m.paidUntilMs - TIME_UP_SLACK_MS;
+  return ranOut || (m.stop?.code === 'hold_refused' && m.stop.pastHold === true) ? m.blocks : null;
 }
 
 /**
@@ -127,6 +166,8 @@ export type MinutesStop = {
   theirBox?: boolean;
   /** The node grant or separate app limit that refused the minute, including its accounted amount. */
   limit?: Pick<ActionError, 'code' | 'message'>;
+  /** Display only: a `hold_refused` stop because the next minute would go past the hold (its paid time used up). */
+  pastHold?: true;
 };
 
 export type MinutesView = {
@@ -272,7 +313,7 @@ export function createCallMinutes(opts: {
   };
 
   /** Stops while ringing (the hold was refused) or while paying; never after the call ended. */
-  const stopWith = (code: MinutesStopCode, detail: string | null = null, limit?: Pick<ActionError, 'code' | 'message'>, refusal?: ActionError) => {
+  const stopWith = (code: MinutesStopCode, detail: string | null = null, limit?: Pick<ActionError, 'code' | 'message'>, refusal?: ActionError, pastHold = false) => {
     if (stopped || disposed || settling) return;
     stopped = true;
     running = false;
@@ -283,6 +324,7 @@ export function createCallMinutes(opts: {
       ? { code, message: tr('caMinutesTheirBoxStopped'), detail, raw: detail, theirBox: true }
       : { code, message: detail ? `${STOP_MESSAGE[code]()} ${detail}` : STOP_MESSAGE[code](), ...(detail ? { raw: detail } : {}) };
     if (limit) stop.limit = { code: limit.code, message: limit.message };
+    if (code === 'hold_refused' && pastHold) stop.pastHold = true;
     emit({ stop });
     opts.onStop(stop);
   };
@@ -319,7 +361,7 @@ export function createCallMinutes(opts: {
     if (wait > 0) { schedule(Math.min(wait, STATUS_POLL_MS), () => void tick()); return; }
     if (!payable()) return;
     // A renewed hold may pass the first one, never the most agreed before Ring (renewals included).
-    if (hold && !minuteFitsHold(hold, view.reservationMaxMsat, view.receiptsMsat)) { stopWith('hold_refused', tr('caMinutesPastHold')); return; }
+    if (hold && !minuteFitsHold(hold, view.reservationMaxMsat, view.receiptsMsat)) { stopWith('hold_refused', tr('caMinutesPastHold'), undefined, undefined, true); return; }
     await payBlock(status.next_block_seq);
   };
 
@@ -344,7 +386,7 @@ export function createCallMinutes(opts: {
     const code = r.error.code;
     if (code === 'call_price_changed' || code === 'price_cap_exceeded' || code === 'price_changed') { stopWith('price_changed'); return; }
     // No reservation, or one above the consent: the host hung up and pays none of it.
-    if (HOLD_REFUSED.has(code)) { stopWith('hold_refused', r.error.message); return; }
+    if (HOLD_REFUSED.has(code)) { stopWith('hold_refused', r.error.message, undefined, undefined, code === PAST_HOLD); return; }
     // The host has no confirmation of this hold (it changed): show it again, pay nothing until confirmed.
     if (code === 'call_hold_unconfirmed' || code === 'call_hold_changed') {
       emit({ confirmed: false });
@@ -397,7 +439,7 @@ export function createCallMinutes(opts: {
     try { r = await deps.hold(peer, callId, null); } catch (error) { r = { ok: false, error: asActionError(error) }; }
     if (disposed || settling || stopped) return;
     if (r.ok) { apply(r.value); return; }
-    if (HOLD_REFUSED.has(r.error.code)) { stopWith('hold_refused', r.error.message); return; }
+    if (HOLD_REFUSED.has(r.error.code)) { stopWith('hold_refused', r.error.message, undefined, undefined, r.error.code === PAST_HOLD); return; }
     if (attempt + 1 < MAX_ATTEMPTS && !running) await new Promise((resolve) => setTimeout(resolve, RETRY_MS)).then(() => checkHold(attempt + 1));
   };
 
@@ -418,7 +460,7 @@ export function createCallMinutes(opts: {
         return;
       }
       emit({ confirming: false, holdError: r.error.message });
-      if (HOLD_REFUSED.has(r.error.code)) stopWith('hold_refused', r.error.message);
+      if (HOLD_REFUSED.has(r.error.code)) stopWith('hold_refused', r.error.message, undefined, undefined, r.error.code === PAST_HOLD);
       else if (r.error.code === 'call_hold_changed') void checkHold(0);
     },
     start: () => {

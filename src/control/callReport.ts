@@ -12,6 +12,7 @@
 import { version as packageVersion } from '../../package.json';
 import type { CallView } from './call';
 import { audioStatsLines, type AudioStatRow } from './callAudioStats';
+import { timeUsedUp } from './callEnd';
 
 const UNKNOWN = 'unknown';
 const CALL_ID = /^[0-9a-f]{32}$/;
@@ -42,13 +43,17 @@ const shortNode = (id: unknown) => (typeof id === 'string' && NODE_ID.test(id) ?
 export const appVersion = (v: unknown = packageVersion) => (typeof v === 'string' && VERSION.test(v) ? v : UNKNOWN);
 
 /**
- * Why the call ended, from the app's own state: a payment stop first (its
- * code, never its message), then the node's paid-duration cap (every minute
- * of the hold paid), then the hangup reason.
+ * Why the call ended, from the app's own state: the paid time used up exactly
+ * when the ended card says so, then a payment stop (its code, never its
+ * message), then the node's paid-duration cap (every minute of the hold
+ * paid), then the hangup reason.
  */
 export function endReason(view: CallView): string {
   const stop = pick(view.minutes?.stop?.code, STOP_CODES);
   const reason = pick(view.reason, HANGUP_REASONS);
+  // The engine saw the paid time used up at the end, and the end was not a
+  // person hanging up or a payment refusal: the card's own filters.
+  if (timeUsedUp(view)) return 'duration_cap';
   if (stop && PAYMENT_STOPS.has(stop)) return stop;
   const hold = view.minutes?.reservation;
   const cap = hold?.max_call_minutes;

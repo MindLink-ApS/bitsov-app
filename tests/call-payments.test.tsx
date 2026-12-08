@@ -13,7 +13,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import App from '../src/App';
-import { setLanguagePref } from '../src/i18n';
+import { setLanguagePref, t as tr } from '../src/i18n';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { createCallEngine, parseSignal, shownPhase, SILENCED_GRACE_MS, type CallDeps, type CallView } from '../src/control/call';
 import * as callEngine from '../src/control/call';
@@ -130,6 +130,26 @@ describe('paying the minutes of one outgoing call', () => {
     expect(s.deps.pay).toHaveBeenCalledTimes(3);
     expect(s.stops[0]?.code).toBe('hold_refused');
     expect(s.stops[0]?.message).toMatch(/nothing was paid for it/i);
+  });
+
+  it('a stop past the hold is marked as the hold used up; a hold above the consent is not', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 1 });
+    const s = session(node);
+    await s.confirmed();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.stops.map((x) => [x.code, x.pastHold])).toEqual([['hold_refused', true]]);
+    const host = session(fakeNode({ now: () => Date.now() }), async () => fail('call_minutes_above_hold', 'past the hold'));
+    await host.confirmed();
+    host.minutes.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.stops.map((x) => [x.code, x.pastHold])).toEqual([['hold_refused', true]]);
+    const above = session(fakeNode({ now: () => Date.now() }), async () => fail('call_hold_above_consent', ABOVE));
+    await above.confirmed();
+    above.minutes.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(above.stops.map((x) => [x.code, x.pastHold])).toEqual([['hold_refused', undefined]]);
   });
 
   it('the sum of paid receipts stops a minute when the node’s spent figure lags', async () => {
@@ -1071,6 +1091,107 @@ describe('node-routed calls carry audio only, and a dead media session stops the
     e.link({ link: 'ended', detail: `the node refused the media socket (${code})` });
     expect(e.last()).toMatchObject({ phase: 'ended', budgetEnded: budget });
     expect(callEndLine(e.last(), 'Robin').text === 'The budget ran out during the call, so it ended.').toBe(budget);
+  });
+
+  /** A routed call to a node with a call limit of `minutes`, answered, its audio link open, minutes paid as they fall due. */
+  async function cappedCall(minutes: number, capAtNode = true) {
+    const node = fakeNode({ now: () => Date.now(), minutes });
+    // A real node asks for no block past its call limit (`next_block_due_ms` null) and ends the call when the paid time runs out.
+    const status = node.status;
+    if (capAtNode) node.status = () => { const s = status(); return node.seq >= minutes ? { ...s, next_block_due_ms: null } : s; };
+    const pay = vi.fn(async (_p: string, _c: string, seq: number) => { node.settle(seq); return ok(receipt(seq)); });
+    const e = routedEngine(minutesOf(node, pay));
+    await e.engine.place(A, 'audio', QUOTE);
+    await vi.waitFor(() => expect(e.last().minutes?.reservation).not.toBeNull());
+    await e.engine.confirmMinutes();
+    await e.engine.receive(answerMessage, OWN);
+    await vi.waitFor(() => expect(pay).toHaveBeenCalledWith(A, ID, 0));
+    await vi.advanceTimersByTimeAsync(0);
+    e.link({ link: 'open', detail: null });
+    await vi.waitFor(() => expect(e.last().phase).toBe('live'));
+    return { e, node, pay };
+  }
+
+  it('the node ends the call when its paid minutes run out: the card says the call time is used up, never a lost connection (EN and DA)', async () => {
+    const { e, pay } = await cappedCall(3);
+    await vi.advanceTimersByTimeAsync(2 * 60_000 + 50_000);
+    expect(pay).toHaveBeenCalledTimes(3);
+    expect(e.last().phase).toBe('live');
+    // At the end of the third paid minute the node closes the call's media.
+    await vi.advanceTimersByTimeAsync(10_000);
+    e.link({ link: 'ended', detail: 'the node closed the media link' });
+    expect(e.last()).toMatchObject({ phase: 'ended', reason: 'failed' });
+    expect(callEndLine(e.last(), 'Robin').text).toBe('Your call time is used up (3 min). Call again to keep talking.');
+    try {
+      setLanguagePref('da');
+      expect(callEndLine(e.last(), 'Robin').text).toBe('Din opkaldstid er brugt (3 min). Ring op igen for at fortsætte.');
+    } finally { setLanguagePref('en'); }
+    expect(pay).toHaveBeenCalledTimes(3);
+  });
+
+  it('the hold reaching its end before the node limit also says the call time is used up', async () => {
+    const { e, pay } = await cappedCall(3, false);
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(pay).toHaveBeenCalledTimes(3);
+    expect(e.last()).toMatchObject({ phase: 'ended' });
+    expect(e.last().minutes?.stop?.code).toBe('hold_refused');
+    expect(callEndLine(e.last(), 'Robin').text).toBe('Your call time is used up (3 min). Call again to keep talking.');
+  });
+
+  it('a real drop while paid time remains still says the connection was lost', async () => {
+    const { e, pay } = await cappedCall(3);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(pay).toHaveBeenCalledTimes(2);
+    e.link({ link: 'ended', detail: 'the node closed the media link' });
+    expect(e.last()).toMatchObject({ phase: 'ended', reason: 'failed' });
+    expect(callEndLine(e.last(), 'Robin').text).toBe('The connection to Robin was lost.');
+  });
+
+  it('a drop in the last paid minute, well before it runs out, is still a lost connection', async () => {
+    const { e, pay } = await cappedCall(3);
+    await vi.advanceTimersByTimeAsync(2 * 60_000 + 25_000);
+    expect(pay).toHaveBeenCalledTimes(3);
+    e.link({ link: 'ended', detail: 'the node closed the media link' });
+    expect(callEndLine(e.last(), 'Robin').text).toBe('The connection to Robin was lost.');
+  });
+
+  it('hanging up yourself in the last minute is said as a hangup, not as time used up', async () => {
+    const { e } = await cappedCall(1);
+    await vi.advanceTimersByTimeAsync(55_000);
+    e.engine.hangup();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(e.last().phase).toBe('ended');
+    expect(callEndLine(e.last(), 'Robin').text).not.toMatch(/used up/);
+  });
+
+  it('the node closes the hold before its media end arrives: still the call time used up, never "your node ended the call"', async () => {
+    const { e, node, pay } = await cappedCall(3);
+    await vi.advanceTimersByTimeAsync(2 * 60_000 + 50_000);
+    expect(pay).toHaveBeenCalledTimes(3);
+    // The paid time runs out; the node's status says ended (hold closed) before its media end reaches the app.
+    await vi.advanceTimersByTimeAsync(10_000);
+    node.close();
+    await vi.advanceTimersByTimeAsync(STATUS_POLL_MS + 1_000);
+    e.link({ link: 'ended', detail: 'the node closed the media link' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(e.last().phase).toBe('ended');
+    expect(callEndLine(e.last(), 'Robin').text).toBe('Your call time is used up (3 min). Call again to keep talking.');
+    expect(pay).toHaveBeenCalledTimes(3);
+  });
+
+  it('a call whose time was used up leaves nothing of that behind: the next call refused before ringing says its own refusal', async () => {
+    const { e } = await cappedCall(3);
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    e.link({ link: 'ended', detail: 'the node closed the media link' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(callEndLine(e.last(), 'Robin').text).toBe('Your call time is used up (3 min). Call again to keep talking.');
+    await vi.waitFor(() => expect(e.last().pendingCount).toBe(0));
+    e.engine.dismiss();
+    expect(e.last().phase).toBe('idle');
+    await e.engine.place(A, 'audio', { ...QUOTE, block_msat: null });
+    expect(e.last().phase).toBe('ended');
+    expect(e.last().timeUsedUp ?? null).toBeNull();
+    expect(callEndLine(e.last(), 'Robin').text).toBe(tr('caMinutesNoPrice'));
   });
 
   it('with the node’s call limit known, the offer’s consent lets the host renew the hold by that many minutes', async () => {
@@ -3297,8 +3418,88 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     $<HTMLButtonElement>('[data-call-hangup]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
     await vi.waitFor(() => expect($('[data-call-minutes="released"]')?.textContent).toBe(
-      `Minutes: paid ${amount(BLOCK + FEE, 'up')}. Released back to your budget: ${amount(239 * (BLOCK + FEE), 'up')}.`), { timeout: 4_000 });
+      `Minutes not used were released back to your budget: ${amount(239 * (BLOCK + FEE), 'up')}.`), { timeout: 4_000 });
     expect(host.used('call_block')).toHaveLength(1);
+  }, 15_000);
+
+  it('the ended card shows one total for the call, minutes included, never a second "paid" figure (EN and DA)', async () => {
+    const host = stubHost();
+    await openShell();
+    await ringAndAnswer(host);
+    await vi.waitFor(() => expect(host.used('call_media_open')).toHaveLength(1), { timeout: 3_000 });
+    host.media({ link: 'open', detail: null });
+    await vi.waitFor(() => expect($('[data-call-panel="live"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect($('[data-call-minutes="released"]')).not.toBeNull(), { timeout: 4_000 });
+    await vi.waitFor(() => expect($('[data-call-paid="settled"]')).not.toBeNull(), { timeout: 4_000 });
+    const total = $('[data-call-paid="settled"]')!.textContent!;
+    // The offer's signal (15 sats at most), the hangup (6 sats at most) and one minute (15 sats at most): one figure for all.
+    expect(total).toBe(`This call cost up to ${amount(15_000 + 6_000 + BLOCK + FEE, 'up')} in all, minutes included: each payment’s price plus its routing-fee cap; the exact fees are not reported.`);
+    const panel = $('[data-call-panel]')!.textContent!;
+    expect(panel).not.toMatch(/Minutes: paid/);
+    expect(panel).not.toMatch(/This call paid up to/);
+    try {
+      setLanguagePref('da');
+      expect($('[data-call-paid="settled"]')!.textContent).toBe(`Dette opkald kostede højst ${amount(15_000 + 6_000 + BLOCK + FEE, 'up')} i alt, minutter medregnet: hver betalings pris plus dens loft for routinggebyr; de præcise gebyrer oplyses ikke.`);
+      expect($('[data-call-panel]')!.textContent).not.toMatch(/Minutter: betalt/);
+    } finally { setLanguagePref('en'); }
+  }, 15_000);
+
+  it('a minute whose payment is still unknown when the call ends keeps the card from saying one "up to" total', async () => {
+    let fail: (() => void) | null = null;
+    const host = stubHost({ block: () => new Promise((_resolve, reject) => { fail = () => reject({ code: 'payment_unknown', message: 'Outcome unknown.' }); }) });
+    await openShell();
+    await ringAndAnswer(host);
+    await vi.waitFor(() => expect(host.used('call_block')).toHaveLength(1));
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-hangup]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
+    // The minute's payment comes back unknown only after the end: it may still cost up to a minute.
+    fail!();
+    await new Promise((r) => setTimeout(r, 1_500));
+    // No single "up to" figure that leaves that minute out: the signals and the minutes are said apart.
+    const panel = $('[data-call-panel]')!.textContent!;
+    expect(panel).not.toMatch(/in all, minutes included/);
+    expect($('[data-call-paid="settled"]')!.textContent).toMatch(/The minutes are counted separately\.$/);
+    expect($('[data-call-minutes]')).not.toBeNull();
+  }, 15_000);
+
+  it('a node that no longer lists the call: the minutes receipts go into the one total, no separate minutes figure', async () => {
+    const host = stubHost({ retireOnEnd: true });
+    await openShell();
+    await ringAndAnswer(host);
+    await vi.waitFor(() => expect(host.used('call_media_open')).toHaveLength(1), { timeout: 3_000 });
+    host.media({ link: 'open', detail: null });
+    await vi.waitFor(() => expect($('[data-call-panel="live"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect($('[data-call-paid="settled"]')).not.toBeNull(), { timeout: 4_000 });
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect($('[data-call-minutes]')).toBeNull();
+    expect($('[data-call-paid="settled"]')!.textContent!.startsWith(`This call cost up to ${amount(15_000 + 6_000 + BLOCK + FEE, 'up')} in all, minutes included`)).toBe(true);
+  }, 15_000);
+
+  it('one minute of call time left: the live card warns before the end (EN and DA)', async () => {
+    const host = stubHost({ minutes: 1 });
+    await openShell();
+    await ringAndAnswer(host);
+    await vi.waitFor(() => expect(host.used('call_block')).toHaveLength(1));
+    await vi.waitFor(() => expect(host.used('call_media_open')).toHaveLength(1), { timeout: 3_000 });
+    host.media({ link: 'open', detail: null });
+    await vi.waitFor(() => expect($('[data-call-panel="live"]')).not.toBeNull());
+    await vi.waitFor(() => expect($('[data-call-time-warning]')?.textContent).toBe('About one minute of call time left. The call ends at 1 min.'), { timeout: 7_000 });
+    try {
+      setLanguagePref('da');
+      expect($('[data-call-time-warning]')?.textContent).toBe('Cirka ét minut opkaldstid tilbage. Opkaldet slutter ved 1 min.');
+    } finally { setLanguagePref('en'); }
+  }, 15_000);
+
+  it('no warning while more paid minutes fit the hold', async () => {
+    const host = stubHost();
+    await openShell();
+    await ringAndAnswer(host);
+    await vi.waitFor(() => expect(host.used('call_block')).toHaveLength(1));
+    await vi.waitFor(() => expect($('[data-call-minutes="running"]')).not.toBeNull());
+    expect($('[data-call-time-warning]')).toBeNull();
   }, 15_000);
 
   it('a call cancelled before an answer pays no minutes and shows no minutes line, so it keeps "media was not billed" (EN and DA)', async () => {
@@ -3323,7 +3524,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     } finally { setLanguagePref('en'); }
   }, 15_000);
 
-  it('a caller whose minutes were paid is never told media was not billed, live or after; the minutes are counted separately (EN and DA)', async () => {
+  it('a caller whose minutes were paid is never told media was not billed, live or after; the ended total includes the minutes (EN and DA)', async () => {
     const host = stubHost();
     await openShell();
     await ringAndAnswer(host);
@@ -3338,11 +3539,11 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     $<HTMLButtonElement>('[data-call-hangup]')!.click();
     await vi.waitFor(() => expect($('[data-call-minutes="released"]')).not.toBeNull(), { timeout: 4_000 });
     await vi.waitFor(() => expect($('[data-call-paid="settled"]')).not.toBeNull(), { timeout: 4_000 });
-    expect($('[data-call-paid="settled"]')!.textContent).toMatch(/^This call paid up to .+: each signal’s price plus its routing-fee cap; the exact fees are not reported\. The minutes are counted separately\.$/);
+    expect($('[data-call-paid="settled"]')!.textContent).toMatch(/^This call cost up to .+ in all, minutes included: each payment’s price plus its routing-fee cap; the exact fees are not reported\.$/);
     expect($('[data-call-panel]')!.textContent).not.toMatch(/not billed/i);
     try {
       setLanguagePref('da');
-      expect($('[data-call-paid="settled"]')!.textContent).toMatch(/de præcise gebyrer oplyses ikke\. Minutterne opgøres for sig\.$/);
+      expect($('[data-call-paid="settled"]')!.textContent).toMatch(/i alt, minutter medregnet: hver betalings pris plus dens loft for routinggebyr; de præcise gebyrer oplyses ikke\.$/);
       expect($('[data-call-panel]')!.textContent).not.toMatch(/ikke faktureret/i);
     } finally { setLanguagePref('en'); }
   }, 15_000);
