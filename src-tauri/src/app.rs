@@ -9108,7 +9108,9 @@ fn renewed_total(r: AskedRenewal) -> Option<u64> {
 /// is never confirmed later.
 async fn renew_call_hold_if_due(state: &NodeState, status: &serde_json::Value, target: &str, call_id: &str, seq: u32,
     hold: &control::CallReservation, consent: &CallConsent) -> Result<Option<(control::CallReservation, CallConsent)>, ActionError> {
-    let Some(minutes) = consent.consent.renew_minutes else { return Ok(None) };
+    // A call that asked for fewer minutes ends at them: the node never renews
+    // its hold (`call_minutes_asked`), so it is never asked to.
+    let (None, Some(minutes)) = (consent.consent.max_call_minutes, consent.consent.renew_minutes) else { return Ok(None) };
     if !status_lists(status, CALL_HOLD_RENEW_CAPABILITY)
         || u32::from(hold.max_call_minutes).saturating_sub(seq) > CALL_RENEW_WITHIN_MINUTES {
         return Ok(None);
@@ -19531,6 +19533,21 @@ mod control_act_tests {
         assert_eq!(&shape[..2], [(10, 10), (20, 10)]);
         assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().confirmed_msat, Some(301_000));
         assert_eq!(do_call_block(&node.state, A, CALL_ID, 30).await.unwrap_err().code, "call_minutes_above_hold");
+    }
+
+    /// A call that asked for fewer minutes than the node's limit ends at them:
+    /// even with a renewal in the consent, no renewal is ever asked for it.
+    #[tokio::test]
+    async fn renew_is_never_asked_for_a_call_with_asked_minutes() {
+        let (routes, asked) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let consent = control::MinutesConsent { max_call_minutes: Some(2), ..RENEWING };
+        let node = renewing_call(routes, consent).await;
+        for seq in 0..2 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        assert!(asked.lock().unwrap().is_empty(), "a renewal was asked for a call with asked minutes");
+        assert_eq!(minutes_sent(&node), 2);
+        assert!(do_call_block(&node.state, A, CALL_ID, 2).await.is_err(), "the call ends at its asked minutes");
     }
 
     /// Spending paused while the renewal waits for its credential: the renewal

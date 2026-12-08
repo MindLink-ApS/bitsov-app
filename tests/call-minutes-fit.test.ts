@@ -40,7 +40,7 @@ const grant = (opts: { remaining?: number; contact?: number; velocityLeft?: numb
 const ringing = (): CallStatus => ({ id: ID, state: 'ringing', direction: 'outgoing', paid_until_ms: null, next_block_seq: 0, next_block_due_ms: null, reservation: null });
 const idleMinutes = (): MinutesDeps => ({ status: vi.fn(async () => ok(ringing())), hold: vi.fn(async () => ok(ringing())), pay: vi.fn() });
 
-function engine(opts: { grant: NodeGrantSummary; capable: boolean; limit?: number | null }) {
+function engine(opts: { grant: NodeGrantSummary; capable: boolean; limit?: number | null; renew?: boolean }) {
   const views: CallView[] = [];
   const offers: (MinutesConsent | undefined)[] = [];
   const signals: number[] = [];
@@ -54,6 +54,7 @@ function engine(opts: { grant: NodeGrantSummary; capable: boolean; limit?: numbe
     grant: () => opts.grant,
     callLimitMinutes: () => (opts.limit === undefined ? LIMIT : opts.limit),
     callMinutesRequest: () => opts.capable,
+    holdRenew: () => opts.renew ?? false,
     directChannel: () => null,
     quote: async () => ok(QUOTE),
     signal: async (_peer, kind, _plaintext, _max, minutes) => {
@@ -145,6 +146,21 @@ describe('Ring under a small contact budget', () => {
     const e = engine({ grant: grant(), capable: true });
     await e.engine.place(A, 'audio', QUOTE);
     expect(e.offers[0]).toEqual({ block_msat: BLOCK, block_max_routing_fee_msat: FEE, max_hold_msat: 240 * PER_MINUTE });
+    await e.engine.hangup();
+  });
+
+  it('a call with asked minutes ends at them: no renewal is agreed, even on a node that renews holds', async () => {
+    const e = engine({ grant: grant({ contact: 100_000 }), capable: true, renew: true });
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(e.offers[0]).toEqual({ block_msat: BLOCK, block_max_routing_fee_msat: FEE, max_hold_msat: 5 * PER_MINUTE + 6_000, max_call_minutes: 5 });
+    expect(e.offers[0]?.renew_minutes).toBeUndefined();
+    await e.engine.hangup();
+  });
+
+  it('a call at the full node limit still agrees renewals on a node that renews holds', async () => {
+    const e = engine({ grant: grant(), capable: true, renew: true });
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(e.offers[0]).toEqual({ block_msat: BLOCK, block_max_routing_fee_msat: FEE, max_hold_msat: 240 * PER_MINUTE, renew_minutes: LIMIT });
     await e.engine.hangup();
   });
 

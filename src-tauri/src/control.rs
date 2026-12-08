@@ -922,6 +922,11 @@ impl MinutesConsent {
         if self.renew_minutes.is_some_and(|m| m == 0 || u64::from(m) > CALL_MAX_BLOCKS) {
             return Err("the agreed renewal is out of range".into());
         }
+        // A call that asked for fewer minutes ends at them: the node never
+        // renews its hold, so a renewal is never agreed with them.
+        if self.max_call_minutes.is_some() && self.renew_minutes.is_some() {
+            return Err("a call with asked minutes is not renewed".into());
+        }
         Ok(self)
     }
 
@@ -1482,6 +1487,7 @@ mod tests {
             MinutesConsent { renew_minutes: Some(0), ..shown },
             MinutesConsent { renew_minutes: Some(241), ..shown },
             MinutesConsent { renew_minutes: Some(u16::MAX), ..shown },
+            MinutesConsent { max_call_minutes: Some(9), renew_minutes: Some(60), ..shown },
         ] {
             assert!(bad.validated().is_err(), "{bad:?}");
         }
