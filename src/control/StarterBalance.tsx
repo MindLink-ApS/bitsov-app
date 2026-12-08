@@ -5,6 +5,8 @@ import { amount } from './format';
 import type { StarterApi, StarterStatus } from './starter';
 
 const inFlight = new Set<string>();
+const requestKey = (nodeId: string) => `bitsov.starter-request.${nodeId}`;
+const autoMarkerKey = (nodeId: string) => `bitsov.starter-auto.${nodeId}`;
 const scheduled = (s: StarterStatus) => s.state === 'refused' && s.retry_allowed === true
   && s.retry_after_unix != null && s.detail !== 'auto_retry_exhausted';
 const adopting = (s: StarterStatus) => s.detail?.startsWith('adopt:') === true;
@@ -15,17 +17,70 @@ export type StarterBalanceProps = {
 };
 type Navigation = { open?: boolean; onOpen?: () => void; onHidden?: () => void };
 
+const eligibleNodeId = (props: StarterBalanceProps) =>
+  (props.enabled ?? (import.meta.env.VITE_STARTER_BALANCE === '1'))
+  && props.network === 'signet'
+  && props.capabilities?.includes('starter_channel_request_v1')
+  && props.nodeId;
+
+type WriteAheadResult =
+  | { ok: true; status: StarterStatus }
+  | { ok: false; kind: 'storage' | 'request' };
+
+async function writeAheadRequest(
+  key: string,
+  api: StarterApi,
+  nextId: () => string,
+  onSaved?: (id: string) => void,
+): Promise<WriteAheadResult> {
+  let id: string;
+  try {
+    id = nextId();
+    // Write ahead of dispatch. Storage failure must never send a request.
+    localStorage.setItem(key, id);
+    onSaved?.(id);
+  } catch { return { ok: false, kind: 'storage' }; }
+  inFlight.add(key);
+  try { return { ok: true, status: await api.request(id) }; }
+  catch { return { ok: false, kind: 'request' }; }
+  finally { inFlight.delete(key); }
+}
+
 /** Gate before mounting: an unknown network/capability never triggers discovery. */
 export function StarterBalance(props: StarterBalanceProps & Navigation) {
-  const eligible = () => (props.enabled ?? (import.meta.env.VITE_STARTER_BALANCE === '1'))
-    && props.network === 'signet' && props.capabilities?.includes('starter_channel_request_v1') && props.nodeId;
-  return <Show when={eligible()} keyed>{nodeId => <StarterStep nodeId={nodeId} api={props.api}
+  return <Show when={eligibleNodeId(props)} keyed>{nodeId => <StarterStep nodeId={nodeId} api={props.api}
     open={props.open} onOpen={props.onOpen} onHidden={props.onHidden} />}</Show>;
+}
+
+/** Fire-once starter balance request behind VITE_STARTER_AUTO; renders nothing visible. */
+export function StarterAutoRequest(props: StarterBalanceProps & { auto?: boolean }) {
+  const active = () => (props.auto ?? (import.meta.env.VITE_STARTER_AUTO === '1')) && eligibleNodeId(props);
+  return <Show when={active()} keyed>{nodeId => <StarterAutoStep nodeId={nodeId} api={props.api} />}</Show>;
+}
+
+function StarterAutoStep(props: { nodeId: string; api: StarterApi }) {
+  const key = requestKey(props.nodeId);
+  const marker = autoMarkerKey(props.nodeId);
+  let alive = true;
+  onCleanup(() => { alive = false; });
+  onMount(() => {
+    void (async () => {
+      let status: StarterStatus;
+      try { status = await props.api.current(); } catch { return; }
+      if (!alive || status.state !== 'not_requested' || status.hub_configured !== true || inFlight.has(key)) return;
+      try {
+        if (localStorage.getItem(key) != null || localStorage.getItem(marker) != null) return;
+        localStorage.setItem(marker, '1');
+      } catch { return; }
+      await writeAheadRequest(key, props.api, () => crypto.randomUUID());
+    })();
+  });
+  return null;
 }
 
 function StarterStep(props: { nodeId: string; api: StarterApi } & Navigation) {
   // Scope intent to the identity, not an endpoint that can be repointed.
-  const key = `bitsov.starter-request.${props.nodeId}`;
+  const key = requestKey(props.nodeId);
   const [status, setStatus] = createSignal<StarterStatus | null>(null);
   const [busy, setBusy] = createSignal(false);
   usePairingActivity(busy);
@@ -77,18 +132,16 @@ function StarterStep(props: { nodeId: string; api: StarterApi } & Navigation) {
   const send = async () => {
     if (!alive || !canAct() || busy() || reading || inFlight.has(key) || !status()?.hub_configured) return;
     setBusy(true);
-    inFlight.add(key);
     try {
-      let id: string;
-      try {
-        id = savedId() ?? localStorage.getItem(key) ?? crypto.randomUUID();
-        // Write ahead of dispatch. Storage failure must never send a request.
-        localStorage.setItem(key, id);
-        setSavedId(id);
-      } catch { setError('storage'); return; }
-      try { accept(await props.api.request(id), true); }
-      catch { if (alive) setError('request'); }
-    } finally { inFlight.delete(key); if (alive) setBusy(false); }
+      const result = await writeAheadRequest(
+        key,
+        props.api,
+        () => savedId() ?? localStorage.getItem(key) ?? crypto.randomUUID(),
+        setSavedId,
+      );
+      if (result.ok) accept(result.status, true);
+      else if (result.kind === 'storage' || alive) setError(result.kind);
+    } finally { if (alive) setBusy(false); }
   };
   const words = createMemo(() => {
     const s = status();
