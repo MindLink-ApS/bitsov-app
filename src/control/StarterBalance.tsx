@@ -230,6 +230,12 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
       && (s.state === 'refused' || s.state === 'not_requested' || error() === 'request' || error() === 'read'
         || s.detail === 'delivery_retry_exhausted' || s.detail === 'hub_silent_24h');
   };
+  const RequestButton = () => (
+    <button type="button" class="primary soft" disabled={busy()}
+      ref={el => queueMicrotask(() => el.isConnected && el.focus())} onClick={() => void send()}>
+      {t(savedId() ? 'starterRetry' : status()?.state === 'refused' ? 'starterAgain' : status()?.state !== 'not_requested' ? 'starterRetry' : 'starterGet')}
+    </button>
+  );
   return <Show when={status()?.hub_configured === true}>
     <Show when={props.open !== false} fallback={
       <button type="button" class="link" data-starter-entry onClick={() => props.onOpen?.()}>{t('starterTitle')}</button>
@@ -250,17 +256,16 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
         <p class="hint" data-starter-declined>{t('starterDeclined')}</p>
       </Show>
       <Show when={canAct()}>
-        <div class="row">
-          <button type="button" class="primary soft" disabled={busy()}
-            ref={el => queueMicrotask(() => el.isConnected && el.focus())} onClick={() => void send()}>
-            {t(savedId() ? 'starterRetry' : status()?.state === 'refused' ? 'starterAgain' : status()?.state !== 'not_requested' ? 'starterRetry' : 'starterGet')}
-          </button>
-          <Show when={autoOn() && !savedId() && !declined() && status()?.state === 'not_requested'}>
-            <button type="button" class="quiet" data-starter-decline disabled={busy()} onClick={decline}>
-              {t('starterNotNow')}
-            </button>
-          </Show>
-        </div>
+        <Show when={autoOn()} fallback={<RequestButton />}>
+          <div class="row">
+            <RequestButton />
+            <Show when={!savedId() && !declined() && status()?.state === 'not_requested'}>
+              <button type="button" class="quiet" data-starter-decline disabled={busy()} onClick={decline}>
+                {t('starterNotNow')}
+              </button>
+            </Show>
+          </div>
+        </Show>
       </Show>
     </section>
     </Show>

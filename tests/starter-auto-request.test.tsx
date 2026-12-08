@@ -773,6 +773,25 @@ it('does not show Not now or write declined state in wallet step when auto flag 
   expect(host.querySelector('[data-starter-declined]')).toBeNull();
 });
 
+it('keeps the request button directly inside the section without a .row wrapper when auto flag is off', async () => {
+  vi.stubEnv('VITE_STARTER_AUTO', '0');
+  host = document.createElement('div');
+  document.body.append(host);
+  const unmount = render(() => (
+    <StarterBalance enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId="node-a"
+      api={{ current: async () => empty, request: vi.fn(async () => pending) }} />
+  ), host);
+  dispose = () => { unmount(); host.remove(); };
+  await flush();
+
+  const section = host.querySelector('section[data-starter-balance]');
+  const button = host.querySelector('button.primary.soft');
+  expect(section).not.toBeNull();
+  expect(button).not.toBeNull();
+  expect(button?.parentElement).toBe(section);
+  expect(section?.querySelector('.row')).toBeNull();
+});
+
 it('shows Retry request (not Get and not Not now) in wallet step after a network-rejected auto request with auto flag on', async () => {
   vi.stubEnv('VITE_STARTER_AUTO', '1');
   vi.stubEnv('VITE_STARTER_BALANCE', '1');
