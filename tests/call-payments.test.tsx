@@ -2505,6 +2505,57 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await vi.waitFor(() => expect($('[data-call-again]')).not.toBeNull());
     expect($('[data-call-panel]')!.textContent).not.toMatch(/may have been paid|kan være betalt|unknown|ukendt/i);
   });
+  it.each([
+    // Robin's budget still holds 5 minutes (5 × 15 + 21 sats) when Call again is pressed.
+    ['still fits 5 minutes', 96_000],
+    // Robin's budget was used up before Call again.
+    ['fits no minute', 0],
+  ])('“Call again” uses the first confirm’s fit: the budget %s', async (_case, after) => {
+    let left = 96_000;
+    const host = stubHost({
+      budget: () => ({
+        paused: false, waiting_for_owner: false, ceiling_msat: 500_000, max_daily_msat: 100_000_000, spent_msat: 0, unsettled_msat: 0,
+        preset: 'careful', presets: [{ id: 'careful', contact_msat: 50_000, room_msat: 100_000, ceiling_msat: 500_000 }],
+        rows: [], autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, window_ms: 600_000,
+        node_grant: { expires_at_ms: Date.now() + 86_400_000, budget_msat: 5_000_000, remaining_msat: 5_000_000, per_call_max_msat: 5_000_000,
+          recipient_left_msat_by_recipient: { [A]: left } },
+      }),
+      // The host refuses the first offer unpaid; the budget read after it is the one Call again sees.
+      offer: () => { left = after; throw { code: 'call_window_short', message: 'Your box’s approval ends before this call could end, and the call would stop there. Nothing was sent or paid. Ask the person who set up your box for a new approval.' }; },
+      replies: {
+        node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+          lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
+          capabilities: ['call_continuity_v1', 'call_minutes_request_v1'], max_call_minutes: 10 }),
+      },
+    });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-confirm-box] [data-call-minutes-fit]')?.getAttribute('data-call-minutes-fit')).toBe('5'));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
+    expect(host.used('call_signal')).toHaveLength(1);
+    await vi.waitFor(() => expect($('[data-call-again]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-again]')!.click();
+    await vi.waitFor(() => expect($('[data-call-again-confirm]')).not.toBeNull());
+    if (after > 0) {
+      await vi.waitFor(() => expect($('[data-call-panel] [data-call-minutes-fit]')?.textContent).toBe('This call can last up to 5 minutes. Then it ends by itself, and nothing more is paid.'));
+      expect($<HTMLButtonElement>('[data-call-again-confirm]')!.disabled).toBe(false);
+      expect($('[data-call-panel] [data-call-allow-longer]')).toBeNull();
+    } else {
+      await vi.waitFor(() => expect($('[data-call-panel] [data-call-minutes-none] p')?.textContent).toBe('There is not enough left of the budget for Robin for even one minute of a call, so you cannot ring now. Nothing is paid.'));
+      expect($<HTMLButtonElement>('[data-call-again-confirm]')!.disabled).toBe(true);
+      $<HTMLButtonElement>('[data-call-again-confirm]')!.click();
+      // "Allow longer calls" asks for Robin's budget: the box's own budget covers the hold.
+      $<HTMLButtonElement>('[data-call-panel] [data-call-allow-longer]')!.click();
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-approve]')?.disabled).toBe(false));
+      $<HTMLButtonElement>('[data-call-approve]')!.click();
+      await vi.waitFor(() => expect(host.used('spend_request')).toHaveLength(1));
+      expect(host.used('spend_request')[0].args).toEqual({ call_peer: A });
+    }
+    expect(host.used('call_signal')).toHaveLength(1);
+    expect(host.used('call_block')).toHaveLength(0);
+  });
+
   it.each(['en', 'da'] as const)('an exhausted active grant offers a larger owner request without ringing again (%s)', async lang => {
     const host = stubHost({
       quote: { ...QUOTE, offer_msat: 600_000, offer_max_routing_fee_msat: 0, signal_msat: 1_000, signal_max_routing_fee_msat: 0, call_total_msat: 601_000 },
@@ -2772,6 +2823,38 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect($<HTMLButtonElement>('[data-call-confirm="audio"]')!.disabled).toBe(false);
     expect(host.used('call_block')).toHaveLength(0);
   }, 15_000);
+
+  it.each([
+    // The box's own budget covers the hold; only Robin's budget is short: the contact's approval opens, for Robin.
+    ['the contact', 5_000_000, 0, { call_peer: A }],
+    // The box's own budget is short: the box budget request opens with the hold suggested.
+    ['the box', 20_000, 5_000_000, { budget_msat: 171_000 }],
+  ])('“Allow longer calls” with no minute left opens the approval for %s budget, the one that is short', async (_which, remaining, left, expected) => {
+    const host = stubHost({
+      budget: () => ({
+        paused: false, waiting_for_owner: false, ceiling_msat: 500_000, max_daily_msat: 100_000_000, spent_msat: 0, unsettled_msat: 0,
+        preset: 'careful', presets: [{ id: 'careful', contact_msat: 50_000, room_msat: 100_000, ceiling_msat: 500_000 }],
+        rows: [], autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, window_ms: 600_000,
+        node_grant: { expires_at_ms: Date.now() + 86_400_000, budget_msat: 5_000_000, remaining_msat: remaining, per_call_max_msat: 5_000_000,
+          recipient_left_msat_by_recipient: { [A]: left } },
+      }),
+      replies: {
+        node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+          lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
+          capabilities: ['call_continuity_v1', 'call_minutes_request_v1'], max_call_minutes: 10 }),
+      },
+    });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-allow-longer]')).not.toBeNull());
+    expect($<HTMLButtonElement>('[data-call-confirm="audio"]')!.disabled).toBe(true);
+    $<HTMLButtonElement>('[data-call-allow-longer]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-approve]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-approve]')!.click();
+    await vi.waitFor(() => expect(host.used('spend_request')).toHaveLength(1));
+    expect(host.used('spend_request')[0].args).toEqual(expected);
+    expect(host.used('call_signal')).toHaveLength(0);
+  });
 
   it('once it rings, the card shows the node’s exact hold under its own call limit (max_call_minutes) to confirm', async () => {
     const host = stubHost({ minutes: 60 });

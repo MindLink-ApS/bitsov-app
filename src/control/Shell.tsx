@@ -383,8 +383,8 @@ export type Actions = {
   callContinuity?: () => boolean;
   /** Our node takes the minutes a call may last on its offer (`call_minutes_request_v1`). */
   callMinutesRequest?: () => boolean;
-  /** Open the existing budget request for calls (the box approval), with this amount suggested. Pays nothing. */
-  askLongerCalls?: (amountMsat: number | null) => void;
+  /** Open the approval that can let a call to `peer` last longer: the contact's approval when the box budget already covers `amountMsat`, otherwise the box budget request with that amount suggested. Pays nothing. */
+  askLongerCalls?: (amountMsat: number | null, peer?: string) => void;
   callView?: () => CallView;
   /** Open the meeting planner with this contact picked. Pays nothing. */
   planMeeting: (peer: string) => void;
@@ -1583,6 +1583,25 @@ export function ControlCenter(props: Props) {
     setCallBudgetSats(amountMsat === null ? null : String(Math.ceil(amountMsat / 1000)));
     setCallApproval(amountMsat !== null);
   };
+  // "Allow longer calls": when the box's own budget already covers the call's hold,
+  // only the contact's budget is short, so the request goes to that contact's
+  // approval (with the contact kept) instead of a box budget it cannot raise.
+  const askLongerCalls = (amountMsat: number | null, peer?: string) => {
+    const grant = budget()?.node_grant;
+    const boxCovers = amountMsat !== null && !!grant && grant.expires_at_ms > Date.now() && grant.remaining_msat >= amountMsat;
+    if (!peer || !routedCalls || !boxCovers) { showCallBudgetRequest(amountMsat); return; }
+    callApprovalFrom = null;
+    clearCallApprovalPeer();
+    setCallBudgetSats(null);
+    setCallApprovalPeer(peer);
+    setCallApproval(true);
+  };
+  // How long a node-routed call to `peer` at this price can last, when less than the node's limit; as the first confirm reads it.
+  const callMinutesFitFor = (peer: string, q: CallQuote) => {
+    if (!nodeRoutedAudio() || !callMinutesRequest(overview()?.capabilities)) return null;
+    const fit = callMinutesFit(actions.callGrant?.() ?? null, peer, q, callLimitMinutes(), Date.now());
+    return fit !== null && fit.minutes < fit.limit ? fit : null;
+  };
   const callApprovalBlocked = () => moneyBlocked() || callApproving() || callBudgetCovered()
     || (callBudgetSats() !== null && callBudgetMsat() === undefined);
   const approveCallSpending = async (): Promise<ApprovalResult> => {
@@ -1819,7 +1838,7 @@ export function ControlCenter(props: Props) {
     callLimitMinutes,
     callContinuity: () => callContinuity(overview()?.capabilities),
     callMinutesRequest: () => callMinutesRequest(overview()?.capabilities),
-    askLongerCalls: showCallBudgetRequest,
+    askLongerCalls,
     callGrant: () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) ? null : budget()?.node_grant ?? null,
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
     planMeeting: (peer) => {
@@ -2855,6 +2874,9 @@ export function ControlCenter(props: Props) {
         closeAgain={() => void calls.closeAgain()}
         endStuck={() => void calls.endStuck()}
         callAgain={(peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote); }}
+        minutesFit={callMinutesFitFor}
+        callLimitMinutes={callLimitMinutes()}
+        askLongerCalls={askLongerCalls}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
       />
       <Show when={quitGuard.asking()}>
@@ -4071,7 +4093,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             <Show when={priceReady() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
               <MinutesConsent quote={q()} />
               <Show when={minutesFit()} fallback={<RingBudgetNote grant={props.actions.callGrant?.() ?? null} peer={props.peer} name={props.name} quote={q()} callLimitMinutes={props.actions.callLimitMinutes?.() ?? null} />}>
-                {(fit) => <CallMinutesFitNote fit={fit()} name={props.name} quote={q()} limitMinutes={props.actions.callLimitMinutes?.() ?? null} ask={props.actions.askLongerCalls} />}
+                {(fit) => <CallMinutesFitNote fit={fit()} name={props.name} quote={q()} limitMinutes={props.actions.callLimitMinutes?.() ?? null} ask={props.actions.askLongerCalls ? (amount) => props.actions.askLongerCalls?.(amount, props.peer) : undefined} />}
               </Show>
             </>}</Show>
             {/* The route finder's address is technical: only under Details. */}
@@ -4252,6 +4274,12 @@ function CallPanel(props: {
   /** H2: end the earlier call the host still holds open to this contact. */
   endStuck: () => void;
   callAgain: (peer: string, media: CallMedia, quote: CallQuote) => void;
+  /** How many minutes a call to `peer` at this price can last when that is less than the node's limit (0: none), as the first confirm says; null when it can last the full limit or this is unknown. */
+  minutesFit?: (peer: string, quote: CallQuote) => { minutes: number; limit: number } | null;
+  /** The node's known call limit, for the hold "Allow longer calls" suggests. */
+  callLimitMinutes?: number | null;
+  /** "Allow longer calls" for `peer`, as on the first confirm. Pays nothing. */
+  askLongerCalls?: (amountMsat: number | null, peer?: string) => void;
   /** M6 A2: confirm the node's hold for this outgoing call before its first minute is paid. */
   confirmMinutes?: () => void;
   /** Opens Settings → General, where the STUN server is chosen. */
@@ -4563,7 +4591,11 @@ function CallPanel(props: {
                 <Show when={again()} fallback={<button type="button" class="soft" data-call-again disabled={props.blocked} onClick={() => void offerAgain()}>{tr('uiCallAgain')}</button>}>
                   {(q) => <>
                     <Show when={props.routed && q().block_msat != null}><MinutesConsent quote={q()} /></Show>
-                    <button type="button" class="primary money" data-call-again-confirm disabled={props.blocked} onClick={() => props.callAgain(v().peer!, v().media, q())}>{tr('uiRingUpTo')} {fmtAmount(2 * callCost(q())!, 'up')}</button>
+                    {/* The same fit as the first confirm: how long this call can last, or why it cannot ring, with "Allow longer calls". */}
+                    <Show when={props.minutesFit?.(v().peer!, q())}>
+                      {(fit) => <CallMinutesFitNote fit={fit()} name={props.nameOf(v().peer!)} quote={q()} limitMinutes={props.callLimitMinutes ?? null} ask={props.askLongerCalls ? (amount) => props.askLongerCalls?.(amount, v().peer!) : undefined} />}
+                    </Show>
+                    <button type="button" class="primary money" data-call-again-confirm disabled={props.blocked || props.minutesFit?.(v().peer!, q())?.minutes === 0} onClick={() => props.callAgain(v().peer!, v().media, q())}>{tr('uiRingUpTo')} {fmtAmount(2 * callCost(q())!, 'up')}</button>
                   </>}
                 </Show>
                 <Show when={againError()}><p class="hint" role="status">{againError()}</p></Show>

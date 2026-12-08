@@ -5849,8 +5849,10 @@ struct Charge {
     /// `final_failure_node` of this send's status; None for a send with no operation.
     failure_final_on: Option<String>,
     /// A node-routed paid offer or a paid answer: the grant read under the
-    /// money lock must also outlast this node's call limit (`call_window_fits`).
-    call_window: bool,
+    /// money lock must also outlast this node's call limit, or the minutes the
+    /// call asked for when it asked fewer (`call_window_fits_for`). `None`: no
+    /// call window to check.
+    call_window: Option<Option<u16>>,
 }
 
 fn budget_dir(state: &NodeState) -> Result<(PathBuf, String), ActionError> {
@@ -5929,7 +5931,7 @@ fn plan_manual_charge(state: &NodeState, target: &str, max_msat: u64) -> Result<
     Ok(Charge {
         target: target.into(), room: false, confirm: None,
         readmission_possible: false, confirmed: false, operation: false, envelope_ids: None, failure_final_on: None,
-        call_window: false,
+        call_window: None,
     })
 }
 
@@ -6191,8 +6193,8 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
     // A node-routed paid offer or a paid answer must fit inside the grant read
     // here, under the money lock, before anything is reserved or sent: a grant
     // replaced by a short one after the earlier checks still refuses it.
-    if charge.as_ref().is_some_and(|c| c.call_window) {
-        if let Some(g) = &node_grant { call_window_fits(state, g.expires_at_ms())?; }
+    if let Some(asked) = charge.as_ref().and_then(|c| c.call_window) {
+        if let Some(g) = &node_grant { call_window_fits_for(state, g.expires_at_ms(), asked)?; }
     }
     let reserve_msat = match (&charge, &node_grant) {
         // A zero cap: the node pays nothing, re-admission included.
@@ -8117,7 +8119,7 @@ async fn do_message_send_inner(
             body["max_routing_fee_msat"] = serde_json::json!(ask.max_routing_fee_msat);
         }
     }
-    let charge = Charge { target: target.clone(), room: is_room, confirm: plan.confirm, readmission_possible, confirmed: node_ok.is_some(), operation: caps.operations && !is_room, envelope_ids: Some(caps.envelope_ids), failure_final_on: final_failure_node(&caps.status), call_window: false };
+    let charge = Charge { target: target.clone(), room: is_room, confirm: plan.confirm, readmission_possible, confirmed: node_ok.is_some(), operation: caps.operations && !is_room, envelope_ids: Some(caps.envelope_ids), failure_final_on: final_failure_node(&caps.status), call_window: None };
     let sent = money_post(state, auth, "/messages/compose", body.clone(), max_msat, Some(charge)).await;
     let sent = match sent {
         // After a reconnect or restart the contact asks for admission again,
@@ -8274,7 +8276,7 @@ async fn do_message_retry(state: &NodeState, recipient: &str, plaintext: &str, a
         confirm_first_contact(state, &target, cap, contact_budget, caps.readmission_possible).await?;
     }
     // Nothing can be paid under a zero cap, re-admission included.
-    let charge = Charge { target: target.clone(), room: false, confirm: None, readmission_possible: readmission_possible && approved_msat.is_some(), confirmed: approved_msat.is_some(), operation: caps.operations, envelope_ids: Some(caps.envelope_ids), failure_final_on: None, call_window: false };
+    let charge = Charge { target: target.clone(), room: false, confirm: None, readmission_possible: readmission_possible && approved_msat.is_some(), confirmed: approved_msat.is_some(), operation: caps.operations, envelope_ids: Some(caps.envelope_ids), failure_final_on: None, call_window: None };
     let text = match money_post_with(state, auth, "/messages/compose", body, cap, Some(charge), Some(&undelivered)).await {
         // The node pays re-admission under a cap that fits the contact's signed
         // quote: Retry delivery (zero cap) asks the owner for that price.
@@ -9285,7 +9287,7 @@ async fn do_call_block(state: &NodeState, peer: &str, call_id: &str, seq: u32) -
             operation: caps.operations,
             envelope_ids: Some(caps.envelope_ids),
             failure_final_on: final_failure_node(&caps.status),
-            call_window: false,
+            call_window: None,
         };
         // Refused or ended while this minute was prepared: nothing is sent.
         consent_payable(state, &consent, hold.reserved_msat)?;
@@ -9549,7 +9551,8 @@ async fn do_call_signal_bounded(
         operation: caps.operations,
         envelope_ids: Some(caps.envelope_ids),
         failure_final_on: final_failure_node(&caps.status),
-        call_window: !continuity && (kind == act::KIND_CALL_ANSWER || (kind == act::KIND_CALL_OFFER && minutes.is_some())),
+        call_window: (!continuity && (kind == act::KIND_CALL_ANSWER || (kind == act::KIND_CALL_OFFER && minutes.is_some())))
+            .then(|| minutes.and_then(|m| m.max_call_minutes)),
     };
     let text = money_post(state, auth, "/messages/compose", body, max_msat, Some(charge)).await?;
     let reply: act::SendReply = text.decode("/messages/compose")?;
@@ -9867,7 +9870,7 @@ async fn do_porch_read(state: &NodeState, peer: &str, path: &str, max_msat: u64)
         operation: false,
         envelope_ids: None,
         failure_final_on: None,
-        call_window: false,
+        call_window: None,
     };
     let (text, accounted) = porch_post(state, auth, body, max_msat, charge).await?;
     porch::project(&text, &target, &path, accounted, now_unix().max(0) as u64).map_err(|e| {
@@ -10072,7 +10075,7 @@ async fn do_file_send(
         operation: false,
         envelope_ids: Some(caps.envelope_ids),
         failure_final_on: None,
-        call_window: false,
+        call_window: None,
     };
     let text = money_post(
         state,
@@ -11636,13 +11639,10 @@ fn remember_reported_call_limit(state: &NodeState, overview: &control::NodeOverv
 /// anything is sent or paid, a paid offer or answer whose freshly read grant
 /// ends before this node's call limit could (the most any node allows while
 /// that limit is not known yet).
-fn call_window_fits(state: &NodeState, grant_expires_at_ms: u64) -> Result<(), ActionError> {
-    call_window_fits_for(state, grant_expires_at_ms, None)
-}
-
-/// [`call_window_fits`] for a call that asked its node for fewer minutes
-/// (`max_call_minutes`): the node ends it there, so the approval need only
-/// outlast those minutes. Never longer than the node's own limit.
+///
+/// A call that asked its node for fewer minutes (`max_call_minutes`, `asked`)
+/// is ended there by the node, so the approval need only outlast those
+/// minutes. Never longer than the node's own limit.
 fn call_window_fits_for(state: &NodeState, grant_expires_at_ms: u64, asked: Option<u16>) -> Result<(), ActionError> {
     let node = state.node_id.lock().unwrap().clone();
     let own = |pair: &Option<(String, u16)>| pair.as_ref()
@@ -16425,7 +16425,7 @@ mod control_act_tests {
             // A minute reaches the node only under an admitted, confirmed consent.
             if kind == 404 { admit_minutes(&node.state, A, CALL_ID); }
             let charge = Charge { target: A.into(), room, confirm: None, readmission_possible: false,
-                confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false };
+                confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: None };
             let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()), path,
                 serde_json::json!({"recipient": A, "is_room": room, "kind": kind, "plaintext": OFFER}),
                 15000, Some(charge), None).await.unwrap_err();
@@ -16477,7 +16477,7 @@ mod control_act_tests {
             journal.save(&prior).unwrap();
             drop(journal);
             let charge = Charge { target: A.into(), room: false, confirm: None, readmission_possible: false,
-                confirmed: false, operation: has_operation_id, envelope_ids: Some(true), failure_final_on: None, call_window: false };
+                confirmed: false, operation: has_operation_id, envelope_ids: Some(true), failure_final_on: None, call_window: None };
             let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()),
                 "/messages/compose", body, 15000, Some(charge), prior.undelivered.as_ref()).await.unwrap_err();
             if has_operation_id && (kind == 400 || !delivery_retry) {
@@ -16798,7 +16798,7 @@ mod control_act_tests {
         let mut body = act::compose_body(ROOM, true, "hi").unwrap();
         body["max_total_msat"] = serde_json::json!(13000);
         body["max_recipient_msat"] = serde_json::json!({A: 7000, C: 6000});
-        let charge = Charge { target: ROOM.into(), room: true, confirm: plan.confirm, readmission_possible: false, confirmed: false, operation: true, envelope_ids: None, failure_final_on: None, call_window: false };
+        let charge = Charge { target: ROOM.into(), room: true, confirm: plan.confirm, readmission_possible: false, confirmed: false, operation: true, envelope_ids: None, failure_final_on: None, call_window: None };
         money_post(&ops.state, auth, "/messages/compose", body, 13000, Some(charge)).await.unwrap();
         assert_eq!(op_ids(&node), [None]);
         assert_eq!(op_ids(&ops), [None], "genome refuses operation_id for rooms (slice 4)");
@@ -17503,7 +17503,7 @@ mod control_act_tests {
                     else if command == "porch" {
                         porch_post(&node.state, Auth::Window(0), serde_json::json!({}), 6000,
                             Charge { target: A.into(), room: false, confirm: None,
-                                readmission_possible: false, confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false }).await.map(|_| ())
+                                readmission_possible: false, confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: None }).await.map(|_| ())
                     }
                     else { money_post_with(&node.state, Auth::Window(0), "/messages/compose",
                         serde_json::json!({}), 7000, None, None).await.map(|_| ()) }
@@ -25166,7 +25166,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             journal.record_outcome(&prior, spend_journal::OperationState::Unpaid, None).unwrap();
         }
         let charge = Charge { target: A.into(), room: false, confirm: None, readmission_possible: false,
-            confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false };
+            confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: None };
         let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()),
             "/messages/compose", body, 15000, Some(charge), None).await.unwrap_err();
         assert_eq!(err.code, "not_dispatched");
@@ -25459,6 +25459,32 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let _ = do_call_signal_bounded(&node.state, A, act::KIND_CALL_OFFER, OFFER, offer, None, Some(&MINUTES), None).await;
         assert_eq!(composes(&node), 1);
         assert!(compose_bodies(&node)[0].get("max_call_minutes").is_none());
+    }
+
+    /// Without `call_continuity_v1`, a call that asked for fewer minutes needs an
+    /// approval that outlasts only those minutes, both before the send and in
+    /// the check under the money lock: five asked minutes under a ten-minute
+    /// approval are sent though the node's own limit is longer; six minutes of
+    /// approval are still too short for them.
+    #[tokio::test]
+    async fn asked_minutes_reach_the_window_check_under_the_money_lock() {
+        for (approval_secs, sent) in [(10 * 60, true), (6 * 60 - 30, false)] {
+            let (node, _dir, g1) = call_grant_node_with(1_000, &["call_minutes_request_v1"]);
+            g1_approved(&node, 500_000).await;
+            with_book(&node.state, true, |b| b.set_limit(A, false, 50_000)).unwrap();
+            let quote = read_call_quote(&node.state, A).await.unwrap();
+            *g1.grant.lock().unwrap() = call_window_grant(approval_secs);
+            let offer = quote.offer_msat.unwrap() + quote.offer_max_routing_fee_msat;
+            let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 5 * 15_000 + 6_000, max_call_minutes: Some(5), renew_minutes: None };
+            let result = do_call_signal_bounded(&node.state, A, act::KIND_CALL_OFFER, OFFER, offer, None, Some(&minute), None).await;
+            if sent {
+                assert_eq!(composes(&node), 1, "{approval_secs}: {:?}", result.err());
+                assert_eq!(compose_bodies(&node)[0]["max_call_minutes"].as_u64(), Some(5));
+            } else {
+                assert_eq!(result.unwrap_err().code, "call_window_short", "{approval_secs}");
+                assert_eq!(composes(&node), 0, "{approval_secs}: nothing sent or paid");
+            }
+        }
     }
 
     /// The legacy guard is kept exactly: without `call_continuity_v1`, an
@@ -27631,7 +27657,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         spend_advance(&node.state, true).await.unwrap();
         let (auth, plan) = plan_message(&node.state, A, false, 5000, None).unwrap();
         let charge = Charge { target: A.into(), room: false, confirm: plan.confirm, readmission_possible: false,
-            confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false };
+            confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: None };
         reserve(&node.state, auth, &charge, "charge-1", 5000).unwrap();
         reserve(&node.state, auth, &charge, "charge-1", 5000).unwrap();
         let rows = with_book(&node.state, false, |b| Ok(b.ledger.iter().filter(|e| e.id == "charge-1").count())).unwrap();
@@ -31084,13 +31110,13 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let node = fake(AuthMode::Unauthenticated, happy());
         let own = node.state.node_id.lock().unwrap().clone().unwrap_or_default();
         let minutes = |m: u64| now_ms() + m * 60_000;
-        assert_eq!(call_window_fits(&node.state, minutes(200)).unwrap_err().code, "call_window_short");
-        assert!(call_window_fits(&node.state, minutes(242)).is_ok());
+        assert_eq!(call_window_fits_for(&node.state, minutes(200), None).unwrap_err().code, "call_window_short");
+        assert!(call_window_fits_for(&node.state, minutes(242), None).is_ok());
         *node.state.call_limit_seen.lock().unwrap() = Some((own.clone(), 60));
-        assert!(call_window_fits(&node.state, minutes(62)).is_ok());
-        assert_eq!(call_window_fits(&node.state, minutes(60)).unwrap_err().code, "call_window_short");
+        assert!(call_window_fits_for(&node.state, minutes(62), None).is_ok());
+        assert_eq!(call_window_fits_for(&node.state, minutes(60), None).unwrap_err().code, "call_window_short");
         *node.state.call_limit_seen.lock().unwrap() = Some(("another-node".into(), 60));
-        assert_eq!(call_window_fits(&node.state, minutes(62)).unwrap_err().code, "call_window_short");
+        assert_eq!(call_window_fits_for(&node.state, minutes(62), None).unwrap_err().code, "call_window_short");
         // Asked minutes: the node ends the call there, so the approval need only outlast them,
         // never more than the node's own limit.
         assert!(call_window_fits_for(&node.state, minutes(11), Some(9)).is_ok());
@@ -31113,22 +31139,22 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         })).unwrap(), 1);
         // Reported 10 minutes: an 11-minute approval is enough, before any hold was seen.
         remember_reported_call_limit(&node.state, &status(&own, Some(10)));
-        assert!(call_window_fits(&node.state, minutes(12)).is_ok());
-        assert_eq!(call_window_fits(&node.state, minutes(10)).unwrap_err().code, "call_window_short");
+        assert!(call_window_fits_for(&node.state, minutes(12), None).is_ok());
+        assert_eq!(call_window_fits_for(&node.state, minutes(10), None).unwrap_err().code, "call_window_short");
         // The node lowered its limit after a 60-minute hold was seen: the report wins.
         *node.state.call_limit_seen.lock().unwrap() = Some((own.clone(), 60));
-        assert!(call_window_fits(&node.state, minutes(12)).is_ok());
+        assert!(call_window_fits_for(&node.state, minutes(12), None).is_ok());
         // A node that reports none (older) or another node's report: the seen limit, else 240.
         remember_reported_call_limit(&node.state, &status(&own, None));
-        assert_eq!(call_window_fits(&node.state, minutes(12)).unwrap_err().code, "call_window_short");
-        assert!(call_window_fits(&node.state, minutes(62)).is_ok());
+        assert_eq!(call_window_fits_for(&node.state, minutes(12), None).unwrap_err().code, "call_window_short");
+        assert!(call_window_fits_for(&node.state, minutes(62), None).is_ok());
         remember_reported_call_limit(&node.state, &status("another-node", Some(10)));
-        assert!(call_window_fits(&node.state, minutes(62)).is_ok());
+        assert!(call_window_fits_for(&node.state, minutes(62), None).is_ok());
         *node.state.call_limit_seen.lock().unwrap() = None;
-        assert_eq!(call_window_fits(&node.state, minutes(200)).unwrap_err().code, "call_window_short");
+        assert_eq!(call_window_fits_for(&node.state, minutes(200), None).unwrap_err().code, "call_window_short");
         // Out of range is unknown.
         remember_reported_call_limit(&node.state, &status(&own, Some(0)));
-        assert_eq!(call_window_fits(&node.state, minutes(200)).unwrap_err().code, "call_window_short");
+        assert_eq!(call_window_fits_for(&node.state, minutes(200), None).unwrap_err().code, "call_window_short");
     }
 
     /// A read that fails while the request is prepared (the budget proposal,
