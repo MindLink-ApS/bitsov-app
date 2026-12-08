@@ -130,7 +130,9 @@ export const TIME_UP_SLACK_MS = 15_000;
  */
 export function paidTimeUsedUp(m: MinutesView, now: number): number | null {
   if (!lastMinuteReached(m)) return null;
-  const ranOut = m.paidUntilMs !== null && now >= m.paidUntilMs - TIME_UP_SLACK_MS;
+  // The paid-until time says the time ran out only if it covers the minute
+  // paid last: a receipt can land before the status read that moves it.
+  const ranOut = m.paidUntilMs !== null && m.paidUntilBlocks >= m.blocks && now >= m.paidUntilMs - TIME_UP_SLACK_MS;
   return ranOut || (m.stop?.code === 'hold_refused' && m.stop.pastHold === true) ? m.blocks : null;
 }
 
@@ -191,8 +193,14 @@ export type MinutesView = {
   confirming: boolean;
   /** Why the last confirmation did not go through (the hold changed, or the host could not be reached). */
   holdError: string | null;
-  /** End of the last paid minute (node clock, Unix ms). */
+  /** End of the last paid minute (node clock, Unix ms), as of the last status read. */
   paidUntilMs: number | null;
+  /**
+   * The minutes `paidUntilMs` covers: the node's next block sequence in the
+   * status read it came from. A receipt advances `blocks` before the next
+   * status read moves `paidUntilMs`, so the two can describe different minutes.
+   */
+  paidUntilBlocks: number;
   /** Minutes paid so far (the node's next block sequence). */
   blocks: number;
   /** Sum of block receipts (each a ceiling), for a node that keeps no reservation (an owner session). */
@@ -269,7 +277,7 @@ export function createCallMinutes(opts: {
   let view: MinutesView = {
     agreedBlockMsat: opts.agreedBlockMsat, reservationMaxMsat: opts.reservationMaxMsat, renews: (opts.renewMinutes ?? 0) > 0, renewMinutes: (opts.renewMinutes ?? 0) > 0 ? opts.renewMinutes! : null,
     reservation: null, confirmed: false, confirming: false, holdError: null,
-    paidUntilMs: null, blocks: 0, receiptsMsat: 0, paying: false, lostMinute: false, undeliveredMinute: false, undeliveredPendingId: null, stop: null, settled: false, final: false,
+    paidUntilMs: null, paidUntilBlocks: 0, blocks: 0, receiptsMsat: 0, paying: false, lostMinute: false, undeliveredMinute: false, undeliveredPendingId: null, stop: null, settled: false, final: false,
   };
   /** Paying blocks (between answer and end). */
   let running = false;
@@ -300,6 +308,7 @@ export function createCallMinutes(opts: {
   const apply = (status: CallStatus) => emit({
     reservation: status.reservation ?? null,
     paidUntilMs: status.paid_until_ms ?? view.paidUntilMs,
+    paidUntilBlocks: status.paid_until_ms != null ? status.next_block_seq : view.paidUntilBlocks,
     blocks: Math.max(view.blocks, status.next_block_seq),
   });
   /**

@@ -23,9 +23,13 @@ const TIME_UP_STOPS = new Set<MinutesStopCode>(['node_ended', 'unpaid', 'hold_re
 /**
  * The call ended because its paid time was used up: the engine found the last minute paid and its time run out
  * at the end, and the end itself was the node's or the link's (never a hangup by a person, a seal or a payment refusal).
+ * Never while a payment may still be open (a signal or minute of unknown outcome, settling or in flight): the
+ * headline then says nothing about the time being used up, so it cannot read as settled.
  */
 export function timeUsedUp(v: CallView): boolean {
   if (!v.timeUsedUp || v.errorKey) return false;
+  const m = v.minutes;
+  if (v.unknownCount > 0 || v.pendingCount > 0 || m?.paying || m?.lostMinute || m?.undeliveredMinute) return false;
   const stop = v.minutes?.stop;
   if (stop && (!TIME_UP_STOPS.has(stop.code) || stop.theirBox || stop.limit)) return false;
   return v.reason === 'failed' || v.reason === 'unpaid' || v.reason === null || (v.reason === 'hangup' && stop?.code === 'node_ended');

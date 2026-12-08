@@ -4,12 +4,12 @@
  * minute, and the ended card adds signals and minutes into one "up to" total.
  * Display only: nothing here pays or stops anything.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallView } from '../src/control/call';
 import { callEndLine, callTotalMsat, timeUsedUp } from '../src/control/callEnd';
 import { endReason } from '../src/control/callReport';
-import { lastPaidMinute, paidTimeUsedUp, TIME_UP_SLACK_MS, type MinutesStop, type MinutesView } from '../src/control/callMinutes';
-import type { CallReservation } from '../src/control/types';
+import { createCallMinutes, lastPaidMinute, paidTimeUsedUp, TIME_UP_SLACK_MS, type MinutesDeps, type MinutesStop, type MinutesView } from '../src/control/callMinutes';
+import type { CallReceipt, CallReservation, CallStatus } from '../src/control/types';
 
 const PRICE = 10_000;
 const hold = (over: Partial<CallReservation> = {}): CallReservation => ({
@@ -18,7 +18,7 @@ const hold = (over: Partial<CallReservation> = {}): CallReservation => ({
 });
 const minutes = (over: Partial<MinutesView> = {}): MinutesView => ({
   agreedBlockMsat: PRICE, reservationMaxMsat: 101_000, reservation: hold(), confirmed: true, confirming: false, holdError: null,
-  paidUntilMs: 600_000, blocks: 10, receiptsMsat: 100_000, paying: false, lostMinute: false, undeliveredMinute: false,
+  paidUntilMs: 600_000, paidUntilBlocks: 10, blocks: 10, receiptsMsat: 100_000, paying: false, lostMinute: false, undeliveredMinute: false,
   undeliveredPendingId: null, stop: null, settled: false, final: false, ...over,
 });
 const ended = (over: Partial<CallView> = {}): CallView => ({
@@ -103,6 +103,25 @@ describe('the paid time used up', () => {
   });
 });
 
+describe('the paid time used up, with a payment still open', () => {
+  it('a signal or minute whose payment may still be open: not said as used up, in the card or the report', () => {
+    for (const [what, over] of [
+      ['a signal of unknown outcome', { unknownCount: 1, unknownMsat: 1_000 }],
+      ['a signal still settling', { pendingCount: 1, pendingMsat: 1_000 }],
+      ['a minute of unknown outcome', { minutes: minutes({ lostMinute: true }) }],
+      ['a minute not yet delivered', { minutes: minutes({ undeliveredMinute: true, undeliveredPendingId: 'p1' }) }],
+      ['a minute in flight', { minutes: minutes({ paying: true }) }],
+    ] as [string, Partial<CallView>][]) {
+      const v = ended(over);
+      expect(timeUsedUp(v), what).toBe(false);
+      expect(callEndLine(v, 'POPS').text, what).not.toMatch(/used up/);
+      expect(endReason(v), what).not.toBe('duration_cap');
+    }
+    // Nothing open: the time used up, as before.
+    expect(timeUsedUp(ended())).toBe(true);
+  });
+});
+
 describe('one total on the ended card', () => {
   it('signals paid, signals still settling and the minutes, as one figure (the field case: 10 + 6 + 100)', () => {
     expect(callTotalMsat(ended({ pendingCount: 1, pendingMsat: 6_000 }))).toBe(116_000);
@@ -116,5 +135,84 @@ describe('one total on the ended card', () => {
     expect(callTotalMsat(ended({ minutes: minutes({ receiptsMsat: 90_000 }) }))).toBe(110_000);
     expect(callTotalMsat(ended({ minutes: minutes({ reservation: hold({ spent_msat: 80_000 }) }) }))).toBe(110_000);
     expect(callTotalMsat(ended({ minutes: null }))).toBe(10_000);
+  });
+});
+
+/**
+ * A receipt moves the paid minutes on before the next status read moves the
+ * paid-until time. A drop in between is not the time used up: the paid time
+ * then covers the minute just paid, which the stale paid-until time does not.
+ */
+describe('a drop while the status read after the last paid minute is stalled', () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_790_000_000_000); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const MINUTES = 3;
+  const ID = '0123456789abcdef0123456789abcdef';
+  function call(stallAfter: number) {
+    const answeredAt = Date.now();
+    const n = { seq: 0, paidUntil: null as number | null, spent: 0 };
+    const reservation = (): CallReservation => ({
+      reserved_msat: MINUTES * PRICE, spent_msat: n.spent, remaining_msat: MINUTES * PRICE - n.spent, per_block_msat: PRICE,
+      per_block_fee_msat: 0, max_call_minutes: MINUTES, released_msat: 0, closed: false,
+    });
+    const status = (): CallStatus => ({
+      id: ID, state: 'live', direction: 'outgoing', paid_until_ms: n.paidUntil, next_block_seq: n.seq,
+      next_block_due_ms: n.seq >= MINUTES ? null : n.paidUntil === null ? answeredAt : n.paidUntil - 20_000, reservation: reservation(),
+    });
+    const ok = <T,>(value: T) => ({ ok: true as const, value });
+    // Once `stallAfter` minutes are paid, the node's status never answers.
+    const read = () => (n.seq >= stallAfter ? new Promise<never>(() => {}) : Promise.resolve(ok(status())));
+    const deps: MinutesDeps = {
+      status: vi.fn(read),
+      hold: vi.fn(read),
+      pay: vi.fn(async (_peer: string, _call: string, seq: number) => {
+        n.seq = seq + 1;
+        n.paidUntil = (n.paidUntil ?? answeredAt) + 60_000;
+        n.spent += PRICE;
+        return ok<CallReceipt>({ message_id: `blk${seq}`, kind: 404, amount_msat: PRICE, total_msat: PRICE, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: 0 });
+      }),
+    };
+    const minutes = createCallMinutes({
+      peer: 'a'.repeat(64), callId: ID, agreedBlockMsat: PRICE, reservationMaxMsat: MINUTES * PRICE, pays: true, renewMinutes: null, deps,
+      now: () => Date.now(), onChange: () => {}, onStop: () => {},
+    });
+    return { minutes, n, answeredAt, deps };
+  }
+
+  it('the last minute paid, its status read stalled: a drop before that minute ends is not the time used up', async () => {
+    const c = call(MINUTES);
+    await c.minutes.refresh();
+    await c.minutes.confirm();
+    c.minutes.start();
+    await vi.advanceTimersByTimeAsync(1);
+    while (c.n.seq < MINUTES) await vi.advanceTimersByTimeAsync(1_000);
+    const view = c.minutes.view();
+    expect(view.blocks).toBe(MINUTES);
+    // The paid-until time is still the one from before the last minute was paid.
+    expect(view.paidUntilMs).toBe(c.answeredAt + (MINUTES - 1) * 60_000);
+    expect(view.paidUntilBlocks).toBe(MINUTES - 1);
+    // A drop within the slack of that stale time: the paid time runs to the end of minute 3.
+    const drop = c.answeredAt + (MINUTES - 1) * 60_000 - TIME_UP_SLACK_MS;
+    expect(paidTimeUsedUp(view, drop)).toBeNull();
+    // Once a status read covers the minute paid last, the same rule holds at its end.
+    const read = { ...view, paidUntilMs: c.n.paidUntil, paidUntilBlocks: MINUTES };
+    expect(paidTimeUsedUp(read, drop)).toBeNull();
+    expect(paidTimeUsedUp(read, c.n.paidUntil! - TIME_UP_SLACK_MS)).toBe(MINUTES);
+    c.minutes.dispose();
+  });
+
+  it('the status read after the last minute answered: the end of the paid time is the time used up', async () => {
+    const c = call(MINUTES + 1);
+    await c.minutes.refresh();
+    await c.minutes.confirm();
+    c.minutes.start();
+    await vi.advanceTimersByTimeAsync(1);
+    while (c.minutes.view().paidUntilBlocks < MINUTES) await vi.advanceTimersByTimeAsync(1_000);
+    const view = c.minutes.view();
+    expect(view.blocks).toBe(MINUTES);
+    expect(view.paidUntilMs).toBe(c.answeredAt + MINUTES * 60_000);
+    expect(paidTimeUsedUp(view, c.answeredAt + MINUTES * 60_000 - TIME_UP_SLACK_MS)).toBe(MINUTES);
+    c.minutes.dispose();
   });
 });

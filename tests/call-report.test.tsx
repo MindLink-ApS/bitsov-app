@@ -20,7 +20,7 @@ const ENDED_AT = LIVE_AT + 312_400;
 const minutes = (patch: Partial<MinutesView> = {}): MinutesView => ({
   agreedBlockMsat: 1000, reservationMaxMsat: 240_000,
   reservation: { reserved_msat: 60_000, spent_msat: 5_050, remaining_msat: 0, per_block_msat: 1000, per_block_fee_msat: 10, max_call_minutes: 60, released_msat: 54_950, closed: true },
-  confirmed: true, confirming: false, holdError: null, paidUntilMs: ENDED_AT, blocks: 5, receiptsMsat: 5_050,
+  confirmed: true, confirming: false, holdError: null, paidUntilMs: ENDED_AT, paidUntilBlocks: 5, blocks: 5, receiptsMsat: 5_050,
   paying: false, lostMinute: false, undeliveredMinute: false, undeliveredPendingId: null, stop: null, settled: true, final: true, ...patch,
 });
 const ended = (patch: Partial<CallView> = {}): CallView => ({
