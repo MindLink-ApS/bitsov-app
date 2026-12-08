@@ -389,7 +389,8 @@ function AppScreen() {
                   remote={pairing().remote}
                   canRestore={!pairing().bootstrap || (!pairing().remote && pairing().bootstrap === 'bootstrap')}
                   bootstrap={!!pairing().bootstrap}
-                  startIntent={setupIntent()}
+                  startIntent={setupIntent}
+                  intentSettled={() => !pairing().remote && !pairing().bootstrap && !status().local_owner && !!status().node_id}
                   onStartUsed={() => setSetupIntent(null)}
                   onContinue={acceptTrust}
                   onRestoring={setRestoring}
@@ -586,21 +587,28 @@ function IdentityGate(props: {
   /** Restore is local; the host checks the node router before submitting. */
   canRestore: boolean;
   bootstrap: boolean;
-  /** Initial action chosen when setting up this Mac; read once on mount. */
-  startIntent?: 'create' | 'restore' | null;
-  /** Called once on mount when a non-null `startIntent` has been consumed. */
+  /** Initial action chosen when setting up this Mac; consumed once settled. */
+  startIntent?: () => 'create' | 'restore' | null;
+  /** True once the local legacy path has settled and this gate owns the intent. */
+  intentSettled?: () => boolean;
+  /** Called once when a non-null `startIntent` has been consumed. */
   onStartUsed?: () => void;
   onContinue: () => Promise<void>;
   onRestoring: (value: boolean) => void;
   restoreError: () => string | null;
   setRestoreError: (value: string | null) => void;
 }) {
-  const initialIntent = untrack(() => props.startIntent);
-  const [showRestore, setShowRestore] = createSignal(
-    initialIntent === 'restore' && untrack(() => props.canRestore && !props.remote),
-  );
-  onMount(() => {
-    if (initialIntent === 'create' || initialIntent === 'restore') props.onStartUsed?.();
+  const [showRestore, setShowRestore] = createSignal(false);
+  let intentUsed = false;
+  createEffect(() => {
+    if (intentUsed) return;
+    const intent = props.startIntent?.() ?? null;
+    if (!intent || !props.intentSettled?.()) return;
+    intentUsed = true;
+    untrack(() => {
+      props.onStartUsed?.();
+      if (intent === 'restore' && props.canRestore && !props.remote) setShowRestore(true);
+    });
   });
   const [phrase, setPhrase] = createSignal('');
   const [busy, setBusy] = createSignal(false);

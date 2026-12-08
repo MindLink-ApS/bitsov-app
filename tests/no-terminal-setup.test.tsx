@@ -28,27 +28,52 @@ function onScreen(root: HTMLElement): string {
   ])].join(' ');
 }
 
-function freshMac(mac: { noTouchId?: boolean; ownerOff?: boolean } = {}) {
+function freshMac(mac: {
+  noTouchId?: boolean;
+  ownerOff?: boolean;
+  staleStatusPolls?: number;
+  delayStaleStatus?: Promise<void>;
+} = {}) {
+  let staleLeft = mac.staleStatusPolls ?? 0;
+  let staleDelay = mac.delayStaleStatus;
   const host = {
     phase: 'fresh' as 'fresh' | 'bootstrap' | 'saved',
     localOwner: !mac.ownerOff,
     ready: !!mac.ownerOff,
+    nodeId: 'a'.repeat(64) as string | null,
     submitted: [] as string[],
     restored: [] as string[],
   };
   const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     switch (cmd) {
       case 'node_status':
-        return host.phase === 'fresh'
-          ? { ready: false, node_id: null, error: null, local_setup_needed: true }
-          : {
-              ready: host.ready,
-              node_id: host.ready ? 'a'.repeat(64) : null,
-              error: null,
-              local_owner: host.localOwner,
-              owner_warning: null,
-              owner_no_touch_id: !!mac.noTouchId,
-            };
+        if (host.phase === 'fresh') {
+          return { ready: false, node_id: null, error: null, local_setup_needed: true };
+        }
+        if (staleLeft > 0) {
+          staleLeft--;
+          if (staleDelay) {
+            const wait = staleDelay;
+            staleDelay = undefined;
+            await wait;
+          }
+          return {
+            ready: false,
+            node_id: null,
+            error: null,
+            local_owner: false,
+            owner_warning: null,
+            owner_no_touch_id: !!mac.noTouchId,
+          };
+        }
+        return {
+          ready: host.ready,
+          node_id: host.ready ? host.nodeId : null,
+          error: null,
+          local_owner: host.localOwner,
+          owner_warning: null,
+          owner_no_touch_id: !!mac.noTouchId,
+        };
       case 'pairing_status':
         return host.phase === 'fresh' ? INITIAL_PAIRING
           : {
@@ -218,7 +243,7 @@ describe.each(['en', 'da'] as const)('owner setup off (%s)', lang => {
   });
 });
 
-it('IdentityGate consumes both restore and create intents once on mount', async () => {
+it('IdentityGate consumes both restore and create intents once when settled', async () => {
   vi.useFakeTimers();
   setLanguagePref('en');
 
@@ -239,7 +264,7 @@ it('IdentityGate consumes both restore and create intents once on mount', async 
 
   dispose?.(); mount.remove();
 
-  // Create intent is also cleared on IdentityGate mount so it cannot linger into a later ceremony.
+  // Create intent is also cleared once IdentityGate settles so it cannot linger into a later ceremony.
   const second = freshMac({ ownerOff: true });
   await vi.advanceTimersByTimeAsync(1);
   mount.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
@@ -250,6 +275,103 @@ it('IdentityGate consumes both restore and create intents once on mount', async 
   await vi.advanceTimersByTimeAsync(1500);
   expect(mount.querySelector('[data-local-owner]')).not.toBeNull();
   expect(second.invoke.mock.calls.map(([cmd]) => cmd)).not.toContain('local_owner_create');
+  button('Create identity')()!.click();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(second.invoke.mock.calls.filter(([cmd]) => cmd === 'local_owner_create')).toHaveLength(1);
+});
+
+it('already-mounted IdentityGate waits until node_id settles before acting on restore intent once', async () => {
+  vi.useFakeTimers();
+  setLanguagePref('en');
+  const { host, invoke } = freshMac({ ownerOff: true });
+  host.nodeId = null;
+  await vi.advanceTimersByTimeAsync(1);
+  mount.querySelector<HTMLButtonElement>('[data-local-setup-restore]')!.click();
+  await vi.advanceTimersByTimeAsync(1);
+
+  expect(mount.querySelector('[data-gate="g6-local-trust"]')).not.toBeNull();
+  expect(mount.querySelector('#restore-phrase')).toBeNull();
+
+  host.nodeId = 'a'.repeat(64);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(mount.querySelector('#restore-phrase')).not.toBeNull();
+  expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain('local_owner_create');
+
+  host.ready = false;
+  await vi.advanceTimersByTimeAsync(1500);
+  host.ready = true;
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(mount.querySelector('#restore-phrase')).toBeNull();
+  expect(mount.querySelector('[data-restore-open]')).not.toBeNull();
+});
+
+it('preserves create intent across a stale non-owner status read before local_owner settles', async () => {
+  vi.useFakeTimers();
+  setLanguagePref('en');
+  const { invoke } = freshMac({ staleStatusPolls: 1 });
+  await vi.advanceTimersByTimeAsync(1);
+  mount.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
+  await vi.advanceTimersByTimeAsync(1);
+
+  expect(mount.querySelector('[data-local-owner]')).toBeNull();
+  expect(mount.querySelector('[data-gate="g6-local-trust"]')).not.toBeNull();
+  expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain('local_owner_create');
+
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(mount.querySelector('[data-local-owner]')).not.toBeNull();
+  expect(mount.textContent).toContain('abandon');
+  expect(button('Create identity')()).toBeUndefined();
+  expect(invoke.mock.calls.filter(([cmd]) => cmd === 'local_owner_create')).toHaveLength(1);
+});
+
+it('preserves restore intent across a stale non-owner status read before local_owner settles', async () => {
+  vi.useFakeTimers();
+  setLanguagePref('en');
+  const { invoke } = freshMac({ staleStatusPolls: 1 });
+  await vi.advanceTimersByTimeAsync(1);
+  mount.querySelector<HTMLButtonElement>('[data-local-setup-restore]')!.click();
+  await vi.advanceTimersByTimeAsync(1);
+
+  expect(mount.querySelector('[data-local-owner]')).toBeNull();
+  expect(mount.querySelector('[data-gate="g6-local-trust"]')).not.toBeNull();
+  expect(mount.querySelector('#restore-phrase')).toBeNull();
+
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(mount.querySelector('[data-local-owner] input[type=password]')).not.toBeNull();
+  expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain('local_owner_create');
+});
+
+it('preserves create intent when a delayed stale status reply resolves after bootstrap pairing', async () => {
+  vi.useFakeTimers();
+  setLanguagePref('en');
+  let releaseStaleStatus!: () => void;
+  const delayStaleStatus = new Promise<void>(resolve => { releaseStaleStatus = resolve; });
+  const { invoke } = freshMac({ staleStatusPolls: 2, delayStaleStatus });
+  await vi.advanceTimersByTimeAsync(1);
+  mount.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
+  await vi.advanceTimersByTimeAsync(1);
+
+  // The post-setup status read is still in flight; the next poll receives bootstrap pairing first.
+  expect(mount.querySelector('[data-gate="g6-local-trust"]')).toBeNull();
+  expect(mount.querySelector('[data-local-owner]')).toBeNull();
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(mount.querySelector('[data-local-owner]')).toBeNull();
+  expect(mount.querySelector('[data-gate="g6-local-trust"]')).not.toBeNull();
+  expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain('local_owner_create');
+
+  // Now the earlier stale status promise resolves after bootstrap pairing is already active.
+  releaseStaleStatus();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(mount.querySelector('[data-local-owner]')).toBeNull();
+  expect(mount.querySelector('[data-gate="g6-local-trust"]')).not.toBeNull();
+  expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain('local_owner_create');
+
+  // Next poll delivers local_owner: true and the ceremony consumes the preserved create intent.
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(mount.querySelector('[data-local-owner]')).not.toBeNull();
+  expect(mount.textContent).toContain('abandon');
+  expect(button('Create identity')()).toBeUndefined();
+  expect(invoke.mock.calls.filter(([cmd]) => cmd === 'local_owner_create')).toHaveLength(1);
 });
 
 it('remounting LocalOwnerCeremony after a brief status blip does not auto-create a second identity', async () => {
