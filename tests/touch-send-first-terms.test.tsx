@@ -7,7 +7,8 @@ import App from '../src/App';
 import { setLanguagePref } from '../src/i18n';
 import { setDenom } from '../src/control/prefs';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
-import { CONTACT_BUDGET_MSAT, contactPerActMsat, contactTermsText } from '../src/control/contactTerms';
+import { ENVELOPE_BUDGET_MSAT, contactTermsText, envelopePerAct } from '../src/control/contactTerms';
+import { TouchApproval } from '../src/control/Shell';
 import { RELATION_ENVELOPE_ID_CAPABILITY } from '../src/control/ownerApproval';
 import { SAMPLE_PRESETS } from '../src/control/sample';
 import type { PairingView } from '../src/onboarding/pairing';
@@ -141,8 +142,8 @@ function stubHost(opts: HostOptions = {}) {
     budget_status: () => (opts.budgetStatus ? opts.budgetStatus(state.budget) : state.budget),
     relation_approve: (args) => {
       const target = (args!.peer as string).toLowerCase();
-      const budgetMsat = (args!.budget_msat as number | null) ?? CONTACT_BUDGET_MSAT;
-      const perAct = (args!.per_act_max_msat as number | null) ?? CONTACT_BUDGET_MSAT;
+      const budgetMsat = (args!.budget_msat as number | null) ?? ENVELOPE_BUDGET_MSAT;
+      const perAct = (args!.per_act_max_msat as number | null) ?? ENVELOPE_BUDGET_MSAT;
       const until = Date.now() + DAY;
       state.spend = spendView('open', {
         basis: 'node_grant',
@@ -260,6 +261,9 @@ describe('touch-send-first contact terms (flag off)', () => {
     });
 
     expect($('[data-touch-terms]')).toBeNull();
+    expect($('[data-touch-approval]')).not.toBeNull();
+    expect($('[data-touch-peer]')?.textContent).toBe(`${host.peer.slice(0, 8)}…${host.peer.slice(-8)}`);
+    expect($('[data-touch-detail] button')?.textContent).toContain('Details');
 
     $('[data-send]')!.click();
     await waitFor(() => expect(host.used('relation_approve')).toHaveLength(1));
@@ -305,8 +309,11 @@ describe('touch-send-first contact terms (flag on)', () => {
         expect(btn.textContent).toBe('Approve & send');
       });
 
+      const approval = $('[data-touch-approval]');
+      expect(approval).not.toBeNull();
       const line = $('[data-touch-terms]');
       expect(line).not.toBeNull();
+      expect(approval!.contains(line!)).toBe(true);
       expect(line!.textContent).toBe(
         `Approve paying up to ${expected.budgetText} in total for up to 24 hours, at most ${expected.perActText} per message, to Robin (${expected.peerKey})`,
       );
@@ -319,6 +326,20 @@ describe('touch-send-first contact terms (flag on)', () => {
         fixtureCase.sentence,
       );
 
+      // TouchApproval keeps its Details toggle and node explanation.
+      const toggle = $<HTMLButtonElement>('[data-touch-detail] button');
+      expect(toggle).not.toBeNull();
+      expect(toggle!.textContent).toContain('Details');
+      expect(toggle!.getAttribute('aria-expanded')).toBe('false');
+      const detail = $<HTMLParagraphElement>('[data-touch-detail] p');
+      expect(detail).not.toBeNull();
+      expect(detail!.hidden).toBe(true);
+      toggle!.click();
+      expect(toggle!.getAttribute('aria-expanded')).toBe('true');
+      expect(detail!.hidden).toBe(false);
+      expect(detail!.textContent).toContain(expected.peerKey);
+      expect(detail!.textContent).toContain('Your node checks every payment against them');
+
       // Clicking Approve & send passes the exact budget and clamped per-message values shown.
       $('[data-send]')!.click();
       await waitFor(() => expect(host.used('relation_approve')).toHaveLength(1));
@@ -327,8 +348,8 @@ describe('touch-send-first contact terms (flag on)', () => {
         budget_msat: expected.budgetMsat,
         per_act_max_msat: expected.perActMsat,
       });
-      expect(expected.budgetMsat).toBe(CONTACT_BUDGET_MSAT);
-      expect(expected.perActMsat).toBe(contactPerActMsat(quoted, CONTACT_BUDGET_MSAT));
+      expect(expected.budgetMsat).toBe(ENVELOPE_BUDGET_MSAT);
+      expect(expected.perActMsat).toBe(envelopePerAct(quoted, ENVELOPE_BUDGET_MSAT));
     },
   );
 
@@ -455,5 +476,36 @@ describe('touch-send-first contact terms (flag on)', () => {
     await waitFor(() => expect($('[data-composer-mode="pay"]')).not.toBeNull());
     $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
     await waitFor(() => expect($('[data-touch-terms]')).toBeNull());
+  });
+
+  it('TouchApproval renders unchanged when exactTerms is unset, and replaces only the summary line when set', () => {
+    const peer = 'ab12cd34000000000000000000000000000000000000000000000000ef56ab78';
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+
+    dispose = render(() => <TouchApproval peer={peer} name="Robin" priceMsat={2000} actions={{} as never} />, mount);
+    expect($('[data-touch-terms]')).toBeNull();
+    expect($('[data-touch-peer]')?.textContent).toBe('ab12cd34…ef56ab78');
+    expect($('[data-touch-budget]')?.textContent).toBe('200 sats');
+    expect($('[data-touch-per-act]')?.textContent).toBe('2 sats');
+    expect($('[data-touch-detail] button')?.textContent).toContain('Details');
+
+    closeApp();
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    const exact = 'Approve paying up to 200 sats in total for up to 24 hours, at most 2 sats per message, to Robin (node ab12cd34…ef56ab78)';
+    dispose = render(
+      () => <TouchApproval peer={peer} name="Robin" priceMsat={2000} actions={{} as never} exactTerms={exact} />,
+      mount,
+    );
+    expect($('[data-touch-terms]')?.textContent).toBe(exact);
+    expect($('[data-touch-peer]')).toBeNull();
+    expect($('[data-touch-budget]')).toBeNull();
+    expect($('[data-touch-per-act]')).toBeNull();
+    const toggle = $<HTMLButtonElement>('[data-touch-detail] button')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    toggle.click();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect($('[data-touch-detail] p')?.textContent).toContain('node ab12cd34…ef56ab78');
   });
 });

@@ -465,7 +465,6 @@ select { font: inherit; font-size: max(var(--input-font-min, 0px), var(--t-sm));
 .spend[data-spend='expired'] .spend-line .dot { background: var(--warn); }
 /* Touch ID for one contact: a slim line above the composer, not a card. Send is the tap. */
 .touch-line { width: min(var(--chat-max), 100%); align-self: center; gap: 0; }
-.touch-terms { width: min(var(--chat-max), 100%); max-width: none; align-self: center; margin: 0; font-size: var(--t-xs); color: var(--muted); }
 .touch-line .spend-line { color: var(--ink); }
 .touch-line .spend-line .dot { background: var(--accent); }
 .touch-line strong { color: var(--accent); font-weight: 600; }

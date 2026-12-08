@@ -37,7 +37,7 @@ import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, WEEKLY_BUDGET_TERMS, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
-import { CONTACT_BUDGET_MSAT, contactPerActMsat, contactTermsText } from './contactTerms';
+import { contactTermsText, ENVELOPE_BUDGET_MSAT, envelopePerAct } from './contactTerms';
 import { pausedUntilText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
@@ -1955,7 +1955,7 @@ export function ControlCenter(props: Props) {
       const revision = contactApprovalRevision;
       const { result: r } = await requestSpendApproval(() =>
         touchSendFirstEnabled()
-          ? source.relationApprove(peer, CONTACT_BUDGET_MSAT, contactPerActMsat(perActMsat, CONTACT_BUDGET_MSAT))
+          ? source.relationApprove(peer, ENVELOPE_BUDGET_MSAT, envelopePerAct(perActMsat, ENVELOPE_BUDGET_MSAT))
           : source.relationApprove(peer, null, perActMsat),
       );
       if (r.ok) {
@@ -6476,10 +6476,13 @@ function Composer(props: {
     ? (isMobilePlatform() ? tr('uiApproveSendBiometrics') : tr('uiApproveSendTouchId'))
     : (isMobilePlatform() ? tr('uiApproveWithBiometrics') : tr('uiApproveWithTouchID'));
 
-  const touchTerms = () =>
-    touchSendFirstEnabled() && !props.budgetStale && liveGrantRemaining() === null && needsTouch() && canContinue('touch')
-      ? contactTermsText(target().toLowerCase(), shown().msat)
-      : null;
+  const touchTerms = (): string | undefined => {
+    if (!touchSendFirstEnabled() || props.budgetStale || liveGrantRemaining() !== null || !needsTouch() || !canContinue('touch')) {
+      return undefined;
+    }
+    const terms = contactTermsText(target().toLowerCase(), shown().msat);
+    return tr('uiApproveSendTerms', terms.budgetText, terms.perActText, `${props.name} (${terms.peerKey})`);
+  };
 
   const label = () => {
     if (paying()) return tr('uiPaying');
@@ -7592,15 +7595,8 @@ function Composer(props: {
       </Switch>
 
       {/* Above the capsule: the terms read before Send, which is the Touch ID tap. */}
-      <Show when={needsTouch() && !props.budgetStale && !touchTerms()}>
-        <TouchApproval peer={target()} name={props.name} priceMsat={shown().msat} actions={props.actions} />
-      </Show>
-      <Show when={touchTerms()}>
-        {(terms) => (
-          <p class="hint touch-terms" data-touch-terms>
-            {tr('uiApproveSendTerms', terms().budgetText, terms().perActText, `${props.name} (${terms().peerKey})`)}
-          </p>
-        )}
+      <Show when={needsTouch() && !props.budgetStale}>
+        <TouchApproval peer={target()} name={props.name} priceMsat={shown().msat} actions={props.actions} exactTerms={touchTerms()} />
       </Show>
       <div class="composer-main signal-bar" data-composer-bar>
         <div class="composer-emoji-wrap">
@@ -8147,10 +8143,7 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
   );
 }
 
-/** What one Touch ID tap allows a contact by default (the host uses the same). */
-export const ENVELOPE_BUDGET_MSAT = 200_000;
-export const envelopePerAct = (priceMsat: number | null) =>
-  Math.min(Math.max(priceMsat ?? 10_000, 1_000), ENVELOPE_BUDGET_MSAT);
+export { ENVELOPE_BUDGET_MSAT, envelopePerAct } from './contactTerms';
 
 /**
  * Touch ID approvals: set up once (the owner approves this Mac at the node),
@@ -8186,7 +8179,7 @@ function DeviceSetup(props: { device: DeviceView | null; now: number; actions: A
  * composer. The terms and the contact's id show here before the tap, and the
  * system dialog repeats them. Send in the composer is the tap.
  */
-export function TouchApproval(props: { peer: string; name: string; priceMsat: number | null; actions: Actions }) {
+export function TouchApproval(props: { peer: string; name: string; priceMsat: number | null; actions: Actions; exactTerms?: string }) {
   const [expanded, setExpanded] = createSignal(false);
   const detailId = createUniqueId();
   const perAct = () => envelopePerAct(props.priceMsat);
@@ -8195,13 +8188,20 @@ export function TouchApproval(props: { peer: string; name: string; priceMsat: nu
     <div class="spend touch-line" data-touch-approval>
       <p class="spend-line">
         <span class="dot" />{' '}
-        <span class="line-text">
-          {/* The petname is local; Touch ID names the same key, never a name. */}
-          <strong>
-            {tr('uiApprove')} {props.name} {tr('extraNode')} <code data-touch-peer>{shortId(props.peer)}</code>{tr('extraWith')} {mobile ? tr('biometrics') : tr('uiTouchID')}.
-          </strong> {tr('uiUpTo105')} <span data-touch-budget>{fmtAmount(ENVELOPE_BUDGET_MSAT, 'up')}</span> {tr('extraInTotalFor24HoursAtMost')}{' '}
-          <span data-touch-per-act>{fmtAmount(perAct(), 'up')}</span> {tr('extraPerMessage')}
-        </span>
+        <Show
+          when={props.exactTerms}
+          fallback={
+            <span class="line-text">
+              {/* The petname is local; Touch ID names the same key, never a name. */}
+              <strong>
+                {tr('uiApprove')} {props.name} {tr('extraNode')} <code data-touch-peer>{shortId(props.peer)}</code>{tr('extraWith')} {mobile ? tr('biometrics') : tr('uiTouchID')}.
+              </strong> {tr('uiUpTo105')} <span data-touch-budget>{fmtAmount(ENVELOPE_BUDGET_MSAT, 'up')}</span> {tr('extraInTotalFor24HoursAtMost')}{' '}
+              <span data-touch-per-act>{fmtAmount(perAct(), 'up')}</span> {tr('extraPerMessage')}
+            </span>
+          }
+        >
+          {(terms) => <span class="line-text" data-touch-terms>{terms()}</span>}
+        </Show>
       </p>
       <div class="quiet-detail" data-touch-detail>
         <button type="button" class="touch-detail-toggle" aria-expanded={expanded()} aria-controls={detailId}

@@ -2,12 +2,16 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  CONTACT_BUDGET_MSAT,
+  ENVELOPE_BUDGET_MSAT,
   contactKeyLabel,
-  contactPerActMsat,
   contactTermsText,
+  envelopePerAct,
   groupedAmount,
 } from '../src/control/contactTerms';
+import {
+  ENVELOPE_BUDGET_MSAT as SHELL_ENVELOPE_BUDGET_MSAT,
+  envelopePerAct as shellEnvelopePerAct,
+} from '../src/control/Shell';
 
 interface FixtureCase {
   name: string;
@@ -25,18 +29,18 @@ describe('contactTerms shared fixture', () => {
     expect(cases.length).toBeGreaterThanOrEqual(6);
     expect(cases.some((c) => c.quoted_msat === null)).toBe(true);
     expect(cases.some((c) => c.quoted_msat !== null && c.quoted_msat < 1_000)).toBe(true);
-    expect(cases.some((c) => c.quoted_msat !== null && c.quoted_msat >= 1_000 && c.quoted_msat < CONTACT_BUDGET_MSAT)).toBe(true);
-    expect(cases.some((c) => c.quoted_msat !== null && c.quoted_msat > CONTACT_BUDGET_MSAT && c.budget_msat == null)).toBe(true);
+    expect(cases.some((c) => c.quoted_msat !== null && c.quoted_msat >= 1_000 && c.quoted_msat < ENVELOPE_BUDGET_MSAT)).toBe(true);
+    expect(cases.some((c) => c.quoted_msat !== null && c.quoted_msat > ENVELOPE_BUDGET_MSAT && c.budget_msat == null)).toBe(true);
     expect(cases.some((c) => c.sentence.includes('\u202f') && c.sentence.includes('sats'))).toBe(true);
     expect(cases.some((c) => c.peer.length === 66)).toBe(true);
   });
 
   it.each(cases)('matches fixture: $name', (c) => {
-    const budget = c.budget_msat ?? CONTACT_BUDGET_MSAT;
+    const budget = c.budget_msat ?? ENVELOPE_BUDGET_MSAT;
     const result = contactTermsText(c.peer, c.quoted_msat, budget);
     expect(result.sentence).toBe(c.sentence);
     expect(result.budgetMsat).toBe(budget);
-    expect(result.perActMsat).toBe(contactPerActMsat(c.quoted_msat, budget));
+    expect(result.perActMsat).toBe(envelopePerAct(c.quoted_msat, budget));
     expect(result.budgetText).toBe(groupedAmount(budget));
     expect(result.perActText).toBe(groupedAmount(result.perActMsat));
     expect(result.peerKey).toBe(contactKeyLabel(c.peer));
@@ -44,18 +48,26 @@ describe('contactTerms shared fixture', () => {
 });
 
 describe('contactTerms helpers', () => {
-  it('uses Rust DEFAULT_BUDGET_MSAT (200_000 msat)', () => {
-    expect(CONTACT_BUDGET_MSAT).toBe(200_000);
+  it('uses Rust DEFAULT_BUDGET_MSAT (200_000 msat) and re-exports the same source from Shell', () => {
+    expect(ENVELOPE_BUDGET_MSAT).toBe(200_000);
+    expect(SHELL_ENVELOPE_BUDGET_MSAT).toBe(ENVELOPE_BUDGET_MSAT);
+    expect(shellEnvelopePerAct).toBe(envelopePerAct);
   });
 
   it('clamps per-act msat identically to Rust default_per_act', () => {
-    expect(contactPerActMsat(null, 200_000)).toBe(10_000);
-    expect(contactPerActMsat(0, 200_000)).toBe(1_000);
-    expect(contactPerActMsat(500, 200_000)).toBe(1_000);
-    expect(contactPerActMsat(2_000, 200_000)).toBe(2_000);
-    expect(contactPerActMsat(200_000, 200_000)).toBe(200_000);
-    expect(contactPerActMsat(500_000, 200_000)).toBe(200_000);
-    expect(contactPerActMsat(null, 500)).toBe(1_000);
+    expect(envelopePerAct(null)).toBe(10_000);
+    expect(envelopePerAct(0)).toBe(1_000);
+    expect(envelopePerAct(500)).toBe(1_000);
+    expect(envelopePerAct(2_000)).toBe(2_000);
+    expect(envelopePerAct(200_000)).toBe(200_000);
+    expect(envelopePerAct(500_000)).toBe(200_000);
+    expect(envelopePerAct(null, 200_000)).toBe(10_000);
+    expect(envelopePerAct(0, 200_000)).toBe(1_000);
+    expect(envelopePerAct(500, 200_000)).toBe(1_000);
+    expect(envelopePerAct(2_000, 200_000)).toBe(2_000);
+    expect(envelopePerAct(200_000, 200_000)).toBe(200_000);
+    expect(envelopePerAct(500_000, 200_000)).toBe(200_000);
+    expect(envelopePerAct(null, 500)).toBe(1_000);
   });
 
   it('formats amounts identically to Rust format::grouped_amount', () => {

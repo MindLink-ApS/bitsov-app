@@ -1,7 +1,7 @@
 import { appEn } from '../appCopy';
 
-/** Contact envelope 24-hour budget. Must equal Rust `device::DEFAULT_BUDGET_MSAT`. */
-export const CONTACT_BUDGET_MSAT = 200_000;
+/** What one Touch ID tap allows a contact by default (must equal Rust `device::DEFAULT_BUDGET_MSAT`). */
+export const ENVELOPE_BUDGET_MSAT = 200_000;
 const DEFAULT_PER_ACT_MSAT = 10_000;
 const MIN_PER_ACT_MSAT = 1_000;
 
@@ -15,14 +15,11 @@ export interface ContactTerms {
 }
 
 /** Matches Rust `device::default_per_act(quoted_msat, budget_msat)`. */
-export function contactPerActMsat(
-  quotedMsat: number | null,
-  budgetMsat: number = CONTACT_BUDGET_MSAT,
+export function envelopePerAct(
+  priceMsat: number | null,
+  budgetMsat: number = ENVELOPE_BUDGET_MSAT,
 ): number {
-  const budget = Math.max(0, Math.trunc(budgetMsat));
-  const raw = quotedMsat === null ? DEFAULT_PER_ACT_MSAT : Math.max(0, Math.trunc(quotedMsat));
-  const max = Math.max(budget, MIN_PER_ACT_MSAT);
-  return Math.min(Math.max(raw, MIN_PER_ACT_MSAT), max);
+  return Math.min(Math.max(priceMsat ?? DEFAULT_PER_ACT_MSAT, MIN_PER_ACT_MSAT), Math.max(budgetMsat, MIN_PER_ACT_MSAT));
 }
 
 /** Matches Rust `device::contact_key(peer)`. */
@@ -51,10 +48,11 @@ export function groupedAmount(msat: number): string {
 export function contactTermsText(
   peer: string,
   quotedMsat: number | null,
-  budgetMsat: number = CONTACT_BUDGET_MSAT,
+  budgetMsat: number = ENVELOPE_BUDGET_MSAT,
 ): ContactTerms {
   const budget = Math.max(0, Math.trunc(budgetMsat));
-  const perActMsat = contactPerActMsat(quotedMsat, budget);
+  const quoted = quotedMsat === null ? null : Math.max(0, Math.trunc(quotedMsat));
+  const perActMsat = envelopePerAct(quoted, budget);
   const budgetText = groupedAmount(budget);
   const perActText = groupedAmount(perActMsat);
   const peerKey = contactKeyLabel(peer);
