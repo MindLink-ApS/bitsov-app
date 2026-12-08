@@ -1,0 +1,51 @@
+[
+  {
+    "name": "null quote defaults to 10 sats per message",
+    "peer": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "quoted_msat": null,
+    "budget_msat": null,
+    "sentence": "approve paying up to 200 sats in total for up to 24 hours, at most 10 sats per message, to node aaaaaaaa…aaaaaaaa"
+  },
+  {
+    "name": "quote below 1 sat clamps up to 1 sat",
+    "peer": "ab12cd34000000000000000000000000000000000000000000000000ef56ab78",
+    "quoted_msat": 500,
+    "budget_msat": null,
+    "sentence": "approve paying up to 200 sats in total for up to 24 hours, at most 1 sat per message, to node ab12cd34…ef56ab78"
+  },
+  {
+    "name": "normal whole-sat quote",
+    "peer": "11223344556677889900aabbccddeeff00112233445566778899aabbccddeeff",
+    "quoted_msat": 2000,
+    "budget_msat": null,
+    "sentence": "approve paying up to 200 sats in total for up to 24 hours, at most 2 sats per message, to node 11223344…ccddeeff"
+  },
+  {
+    "name": "fractional quote above 1000 msat uses U+202F group separator",
+    "peer": "11223344556677889900aabbccddeeff00112233445566778899aabbccddeeff",
+    "quoted_msat": 21187,
+    "budget_msat": null,
+    "sentence": "approve paying up to 200 sats in total for up to 24 hours, at most 21\u202f187 msat per message, to node 11223344…ccddeeff"
+  },
+  {
+    "name": "quote above default budget clamps down to budget",
+    "peer": "deadbeef000000000000000000000000000000000000000000000000cafebabe",
+    "quoted_msat": 500000,
+    "budget_msat": null,
+    "sentence": "approve paying up to 200 sats in total for up to 24 hours, at most 200 sats per message, to node deadbeef…cafebabe"
+  },
+  {
+    "name": "amounts at or above 1000 sats use U+202F group separator",
+    "peer": "ab12cd34000000000000000000000000000000000000000000000000ef56ab78",
+    "quoted_msat": 1500000,
+    "budget_msat": 1234567000,
+    "sentence": "approve paying up to 1\u202f234\u202f567 sats in total for up to 24 hours, at most 1\u202f500 sats per message, to node ab12cd34…ef56ab78"
+  },
+  {
+    "name": "66-hex peer key keeps first 8 and last 8 hex",
+    "peer": "02a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9a",
+    "quoted_msat": 5000,
+    "budget_msat": null,
+    "sentence": "approve paying up to 200 sats in total for up to 24 hours, at most 5 sats per message, to node 02a1b2c3…6d7e8f9a"
+  }
+]

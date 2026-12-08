@@ -625,6 +625,35 @@ mod tests {
     }
 
     #[test]
+    fn shared_contact_intent_terms_fixture_matches_dialog_text() {
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            peer: String,
+            quoted_msat: Option<u64>,
+            #[serde(default)]
+            budget_msat: Option<u64>,
+            sentence: String,
+        }
+
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../tests/fixtures/contact-intent-terms.json"))
+                .expect("valid contact-intent-terms fixture");
+        assert!(cases.len() >= 6);
+        for case in &cases {
+            let budget = case.budget_msat.unwrap_or(DEFAULT_BUDGET_MSAT);
+            let per_act = default_per_act(case.quoted_msat, budget);
+            let got = intent_reason(&contact_key(&case.peer), budget, per_act);
+            assert_eq!(got, case.sentence, "{}", case.name);
+            if case.peer.len() == 64 {
+                let intent = Intent::contact("k1", &case.peer, budget, per_act, 5)
+                    .expect("64-hex peer builds valid contact intent");
+                assert_eq!(contact_intent_reason(&intent), case.sentence, "{}", case.name);
+            }
+        }
+    }
+
+    #[test]
     fn the_view_never_shows_an_expired_command() {
         let r = Record {
             public_key: "04".into(), fingerprint: Some("AAAA-BBBB".into()),

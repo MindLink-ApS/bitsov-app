@@ -37,6 +37,7 @@ import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, WEEKLY_BUDGET_TERMS, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
+import { CONTACT_BUDGET_MSAT, contactPerActMsat, contactTermsText } from './contactTerms';
 import { pausedUntilText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
@@ -1952,7 +1953,11 @@ export function ControlCenter(props: Props) {
     approveContact: async (peer, perActMsat) => {
       clearContactApprovalError();
       const revision = contactApprovalRevision;
-      const { result: r } = await requestSpendApproval(() => source.relationApprove(peer, null, perActMsat));
+      const { result: r } = await requestSpendApproval(() =>
+        touchSendFirstEnabled()
+          ? source.relationApprove(peer, CONTACT_BUDGET_MSAT, contactPerActMsat(perActMsat, CONTACT_BUDGET_MSAT))
+          : source.relationApprove(peer, null, perActMsat),
+      );
       if (r.ok) {
         setBudgetConfirmed(false);
         setSpend(r.value);
@@ -6471,6 +6476,11 @@ function Composer(props: {
     ? (isMobilePlatform() ? tr('uiApproveSendBiometrics') : tr('uiApproveSendTouchId'))
     : (isMobilePlatform() ? tr('uiApproveWithBiometrics') : tr('uiApproveWithTouchID'));
 
+  const touchTerms = () =>
+    touchSendFirstEnabled() && !props.budgetStale && liveGrantRemaining() === null && needsTouch() && canContinue('touch')
+      ? contactTermsText(target().toLowerCase(), shown().msat)
+      : null;
+
   const label = () => {
     if (paying()) return tr('uiPaying');
     if (deviceWait()) return tr('uiWaitingForYourOtherDevice');
@@ -7582,8 +7592,15 @@ function Composer(props: {
       </Switch>
 
       {/* Above the capsule: the terms read before Send, which is the Touch ID tap. */}
-      <Show when={needsTouch() && !props.budgetStale}>
+      <Show when={needsTouch() && !props.budgetStale && !touchTerms()}>
         <TouchApproval peer={target()} name={props.name} priceMsat={shown().msat} actions={props.actions} />
+      </Show>
+      <Show when={touchTerms()}>
+        {(terms) => (
+          <p class="hint touch-terms" data-touch-terms>
+            {tr('uiApproveSendTerms', terms().budgetText, terms().perActText, `${props.name} (${terms().peerKey})`)}
+          </p>
+        )}
       </Show>
       <div class="composer-main signal-bar" data-composer-bar>
         <div class="composer-emoji-wrap">
