@@ -1,5 +1,4 @@
-//! `bitsov-mcp`: connects an AI client to the BitSov app's local MCP endpoint
-//! (ADR H3953 A1, build step 3).
+//! `bitsov-mcp`: connects an AI client to the BitSov app's local MCP endpoint.
 //!
 //! The AI client starts `bitsov-mcp` and speaks MCP over its stdin and stdout.
 //! The shim opens the app's endpoint, proves its client key, and then passes

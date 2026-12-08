@@ -1,4 +1,4 @@
-//! MCP phase 1, slice A1.2: the local endpoint (ADR H3953 A1 §1.3–§1.4).
+//! MCP phase 1: the local endpoint.
 //!
 //! **Not wired.** Nothing in the app creates a listener; the owner's switch
 //! and the shim come in later slices. Compiles only where its parent module
@@ -34,7 +34,7 @@ use super::store::{self, mcp_topic_allowed, r2_preset_allowed, FileIo, R2Preset,
 use crate::ai::{Preset, Topic};
 use crate::at_rest::Sealer;
 
-/// At most this many connections at once (ADR A1 §2); the listener refuses more.
+/// At most this many connections at once; the listener refuses more.
 pub const MAX_CONNECTIONS: usize = 8;
 
 /// The tool name on audit rows for a refused handshake.
@@ -185,7 +185,7 @@ pub struct Host {
     /// may still list them. A caller that loads the file again (a recovery)
     /// removes these again, so a reload never gives access back.
     removed_unsaved: Vec<String>,
-    /// The pairing window the owner opened, if any (ADR A1 §1.4, D7 B1).
+    /// The pairing window the owner opened, if any.
     window: Option<PairingWindow>,
     /// The key the phone-book handles are made with; `None` means channel
     /// reads stay counts only.
@@ -290,8 +290,8 @@ fn hex32(value: &Value) -> Option<[u8; 32]> {
 }
 
 impl Host {
-    /// A refused hello or signature, or a revoked client's frame: audited
-    /// (ADR A1 §1.4). The client id is cleaned and capped like every row.
+    /// A refused hello or signature, or a revoked client's frame: audited.
+    /// The client id is cleaned and capped like every row.
     fn refuse_audited(&mut self, client: &str, reason: &str, now_ms: u64) -> Step {
         self.audit.push(AuditRow {
             at_ms: now_ms,
@@ -745,7 +745,7 @@ impl Host {
 /// Read one frame (shared with the shim): see [`bitsov_mcp_wire::read_frame`].
 pub use bitsov_mcp_wire::read_frame;
 
-/// Windows: the owner-only named pipe (ADR A1 §1.3), built in `bitsov_ffi`.
+/// Windows: the owner-only named pipe, built in `bitsov_ffi`.
 #[cfg(windows)]
 pub mod windows {
     pub use bitsov_ffi::win_private::pipe::{PipeConnection, PipeListener};
@@ -753,7 +753,7 @@ pub mod windows {
     const _: () = assert!(bitsov_ffi::win_private::pipe::MAX_CONNECTIONS == super::MAX_CONNECTIONS);
 }
 
-/// macOS: the owner-only listener (ADR A1 §1.3).
+/// macOS: the owner-only listener.
 #[cfg(target_os = "macos")]
 pub mod unix {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};

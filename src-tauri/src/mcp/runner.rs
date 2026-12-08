@@ -1,4 +1,4 @@
-//! MCP A1.5a: serving connections (ADR H3953 A1 §1.3–§1.4).
+//! MCP phase 1: serving connections.
 //!
 //! **Not wired.** Nothing in the app starts a runner; the owner's switch comes
 //! in a later slice. Compiles only where its parent module does (`cfg(test)`
