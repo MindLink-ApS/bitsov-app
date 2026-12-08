@@ -45,8 +45,11 @@ export const appVersion = (v: unknown = packageVersion) => (typeof v === 'string
 /**
  * Why the call ended, from the app's own state: the paid time used up exactly
  * when the ended card says so, then a payment stop (its code, never its
- * message), then the node's paid-duration cap (every minute of the hold
- * paid), then the hangup reason.
+ * message), then the hangup reason.
+ *
+ * `duration_cap` comes from `timeUsedUp` alone, the same test the ended card
+ * uses, so the report never names the time cap while the card does not (a
+ * person hanging up, a payment still open), and never the other way round.
  */
 export function endReason(view: CallView): string {
   const stop = pick(view.minutes?.stop?.code, STOP_CODES);
@@ -55,10 +58,6 @@ export function endReason(view: CallView): string {
   // person hanging up or a payment refusal: the card's own filters.
   if (timeUsedUp(view)) return 'duration_cap';
   if (stop && PAYMENT_STOPS.has(stop)) return stop;
-  const hold = view.minutes?.reservation;
-  const cap = hold?.max_call_minutes;
-  const blocks = view.minutes?.blocks;
-  if (typeof cap === 'number' && Number.isSafeInteger(cap) && cap > 0 && typeof blocks === 'number' && blocks >= cap) return 'duration_cap';
   if (stop === 'unpaid' || reason === 'unpaid') return 'unpaid';
   if (stop === 'node_ended') return 'node_ended';
   return reason ?? UNKNOWN;
