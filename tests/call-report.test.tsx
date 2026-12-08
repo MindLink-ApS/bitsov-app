@@ -80,7 +80,7 @@ describe('the call report', () => {
     expect(reason(ended({ reason: 'unpaid', minutes: minutes({ stop: stop('unpaid') }) }))).toBe('end_reason: unpaid');
     expect(reason(ended({ reason: 'unpaid', minutes: null }))).toBe('end_reason: unpaid');
     const capped = minutes({ blocks: 60, reservation: { ...minutes().reservation!, max_call_minutes: 60 }, stop: stop('node_ended') });
-    expect(reason(ended({ minutes: capped }))).toBe('end_reason: duration_cap');
+    expect(reason(ended({ minutes: capped, timeUsedUp: 60 }))).toBe('end_reason: duration_cap');
     expect(reason(ended({ reason: 'failed', minutes: minutes({ stop: stop('payment_failed') }) }))).toBe('end_reason: payment_failed');
     expect(reason(ended({ reason: 'failed', minutes: minutes({ stop: stop('budget_limit') }) }))).toBe('end_reason: budget_limit');
     expect(reason(ended({ reason: 'hangup', minutes: minutes({ stop: stop('node_ended') }) }))).toBe('end_reason: node_ended');

@@ -216,3 +216,43 @@ describe('a drop while the status read after the last paid minute is stalled', (
     c.minutes.dispose();
   });
 });
+
+describe('the end reason and the time used up agree', () => {
+  // Every minute of the node's call limit paid, the node ended it.
+  const capped = (over: Partial<MinutesView> = {}) => minutes({ blocks: 10, reservation: hold({ max_call_minutes: 10 }), stop: { code: 'node_ended', message: 'x' }, ...over });
+
+  it('every minute of the call limit paid, but the card does not say the time is used up: the report does not either', () => {
+    for (const [what, over] of [
+      ['no time used up seen by the engine', { minutes: capped(), timeUsedUp: null }],
+      ['a person hanging up', { reason: 'hangup', minutes: capped({ stop: null }) }],
+      ['a signal still settling', { minutes: capped(), pendingCount: 1, pendingMsat: 1_000 }],
+      ['a signal of unknown outcome', { minutes: capped(), unknownCount: 1, unknownMsat: 1_000 }],
+      ['a minute in flight', { minutes: capped({ paying: true }) }],
+      ['a minute of unknown outcome', { minutes: capped({ lostMinute: true }) }],
+      ['their box stopped it', { minutes: capped({ stop: { code: 'node_ended', message: 'x', theirBox: true } }) }],
+      ['a seal that could not stay', { minutes: capped(), errorKey: 'caCallSealEnded' }],
+    ] as [string, Partial<CallView>][]) {
+      const v = ended(over);
+      expect(timeUsedUp(v), what).toBe(false);
+      expect(callEndLine(v, 'POPS').text, what).not.toMatch(/used up/);
+      expect(endReason(v), what).not.toBe('duration_cap');
+    }
+  });
+
+  it('the reason falls back to the stop or the hangup, never to the cap', () => {
+    expect(endReason(ended({ minutes: capped(), timeUsedUp: null }))).toBe('node_ended');
+    expect(endReason(ended({ reason: 'hangup', minutes: capped({ stop: null }) }))).toBe('hangup');
+    expect(endReason(ended({ minutes: capped(), pendingCount: 1, pendingMsat: 1_000 }))).toBe('node_ended');
+  });
+
+  it('duration_cap exactly when the time is used up', () => {
+    const views: CallView[] = [
+      ended(), ended({ minutes: capped() }), ended({ timeUsedUp: null }), ended({ minutes: capped(), timeUsedUp: null }),
+      ended({ reason: 'hangup' }), ended({ reason: 'hangup', minutes: capped() }), ended({ reason: 'unpaid' }),
+      ended({ minutes: capped({ paying: true }) }), ended({ minutes: capped(), pendingCount: 1 }),
+      ended({ minutes: minutes({ stop: { code: 'payment_failed', message: 'x' } }) }),
+    ];
+    for (const v of views) expect(endReason(v) === 'duration_cap').toBe(timeUsedUp(v));
+    expect(endReason(ended({ minutes: capped() }))).toBe('duration_cap');
+  });
+});
