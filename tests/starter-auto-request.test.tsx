@@ -502,3 +502,101 @@ it('stops reading for good when a saved id appears between undecided reads', asy
   expect(api.current).toHaveBeenCalledTimes(1);
   expect(api.request).not.toHaveBeenCalled();
 });
+
+it('persists an adopted request id so a later StarterStep reaches ready cleanly', async () => {
+  const adoptedId = '87654321-4321-4321-8321-cba987654321';
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => ({
+    ...empty, state: 'requested', request_id: adoptedId, verified: false,
+  }));
+  mountAuto(empty, {}, request);
+  await flush();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0][0]).not.toBe(adoptedId);
+  expect(localStorage.getItem('bitsov.starter-request.node-a')).toBe(adoptedId);
+  dispose!();
+
+  const ready: StarterStatus = { ...empty, state: 'ready', request_id: adoptedId, verified: true, push_sats: 10000 };
+  host = document.createElement('div');
+  document.body.append(host);
+  const unmountStep = render(() => (
+    <StarterBalance enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId="node-a"
+      api={{ current: async () => ready, request: vi.fn(async () => ready) }} />
+  ), host);
+  dispose = () => { unmountStep(); host.remove(); };
+  await flush();
+  expect(host.textContent).toContain('Ready');
+  expect(host.textContent).not.toContain('Could not confirm the request.');
+  expect(host.querySelector('.err-note')).toBeNull();
+  expect(host.querySelector('button')).toBeNull();
+  expect(localStorage.getItem('bitsov.starter-request.node-a')).toBeNull();
+});
+
+it('removes the stored key when POST returns an already-terminal verified ready with another id', async () => {
+  const otherId = '87654321-4321-4321-8321-cba987654321';
+  const ready: StarterStatus = { ...empty, state: 'ready', request_id: otherId, verified: true, push_sats: 10000 };
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => ready);
+  mountAuto(empty, {}, request);
+  await flush();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0][0]).not.toBe(otherId);
+  expect(localStorage.getItem('bitsov.starter-request.node-a')).toBeNull();
+  expect(localStorage.getItem('bitsov.starter-auto.node-a')).not.toBeNull();
+  dispose!();
+
+  host = document.createElement('div');
+  document.body.append(host);
+  const unmountStep = render(() => (
+    <StarterBalance enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId="node-a"
+      api={{ current: async () => ready, request: vi.fn(async () => ready) }} />
+  ), host);
+  dispose = () => { unmountStep(); host.remove(); };
+  await flush();
+  expect(host.textContent).toContain('Ready');
+  expect(host.textContent).not.toContain('Could not confirm the request.');
+  expect(host.querySelector('.err-note')).toBeNull();
+  expect(host.querySelector('button')).toBeNull();
+  expect(localStorage.getItem('bitsov.starter-request.node-a')).toBeNull();
+});
+
+it('removes the stored key and keeps the auto marker when POST returns a final refusal', async () => {
+  vi.useFakeTimers();
+  const refused: StarterStatus = { ...empty, state: 'refused', request_id: ID, retry_allowed: false };
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => refused);
+  const first = mountAuto(empty, {}, request);
+  await flush();
+  expect(first.request).toHaveBeenCalledTimes(1);
+  expect(localStorage.getItem('bitsov.starter-request.node-a')).toBeNull();
+  expect(localStorage.getItem('bitsov.starter-auto.node-a')).not.toBeNull();
+
+  await vi.advanceTimersByTimeAsync(15000);
+  await flush();
+  expect(first.request).toHaveBeenCalledTimes(1);
+  dispose!();
+
+  const second = mountAuto(empty);
+  await flush();
+  await vi.advanceTimersByTimeAsync(15000);
+  await flush();
+  expect(second.current).not.toHaveBeenCalled();
+  expect(second.request).not.toHaveBeenCalled();
+});
+
+it('ignores storage failures silently when reconciling the automatic POST response', async () => {
+  const adoptedId = '87654321-4321-4321-8321-cba987654321';
+  const realSetItem = Storage.prototype.setItem;
+  let calls = 0;
+  const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+    calls += 1;
+    if (calls === 3) throw new Error('full');
+    return realSetItem.call(this, k, v);
+  });
+  try {
+    const request = vi.fn(async (_id: string): Promise<StarterStatus> => ({
+      ...empty, state: 'requested', request_id: adoptedId, verified: false,
+    }));
+    const api = mountAuto(empty, {}, request);
+    await flush();
+    expect(api.request).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('bitsov.starter-request.node-a')).toBe(request.mock.calls[0][0]);
+  } finally { setItem.mockReset(); }
+});

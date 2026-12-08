@@ -11,6 +11,7 @@ const scheduled = (s: StarterStatus) => s.state === 'refused' && s.retry_allowed
   && s.retry_after_unix != null && s.detail !== 'auto_retry_exhausted';
 const adopting = (s: StarterStatus) => s.detail?.startsWith('adopt:') === true;
 const confirmed = (s: StarterStatus) => s.state === 'ready' && s.verified === true;
+const terminal = (s: StarterStatus) => confirmed(s) || (s.state === 'refused' && !scheduled(s) && !adopting(s));
 
 export type StarterBalanceProps = {
   enabled?: boolean; network?: string | null; capabilities?: string[]; nodeId: string; api: StarterApi;
@@ -44,6 +45,15 @@ async function writeAheadRequest(
   try { return { ok: true, status: await api.request(id) }; }
   catch { return { ok: false, kind: 'request' }; }
   finally { inFlight.delete(key); }
+}
+
+/** Reconciles stored request ID with a settled status; returns whether storage failed. */
+function reconcileStoredRequest(key: string, next: StarterStatus): boolean {
+  try {
+    if (terminal(next)) localStorage.removeItem(key);
+    else if (next.request_id) localStorage.setItem(key, next.request_id);
+    return false;
+  } catch { return true; }
 }
 
 /** Gate before mounting: an unknown network/capability never triggers discovery. */
@@ -104,7 +114,8 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi }) {
         if (localStorage.getItem(key) != null || localStorage.getItem(marker) != null) return;
         localStorage.setItem(marker, '1');
       } catch { return; }
-      await writeAheadRequest(key, props.api, () => crypto.randomUUID());
+      const result = await writeAheadRequest(key, props.api, () => crypto.randomUUID());
+      if (result.ok) reconcileStoredRequest(key, result.status);
     };
     void poll();
     if (alive && !stopped) timer = window.setInterval(() => { void poll(); }, AUTO_POLL_MS);
@@ -131,21 +142,21 @@ function StarterStep(props: { nodeId: string; api: StarterApi } & Navigation) {
     // The app continues to persist and replay the original owner request ID.
     // A POST response (including host-side 409 adoption) settles this intent.
     // Only a background read may be an older terminal result.
-    const olderTerminal = !fromRequest && next.request_id !== savedId() && savedId() !== null
-      && (confirmed(next) || (next.state === 'refused' && !scheduled(next) && !adopting(next)));
-    try {
-      if (olderTerminal) {
-        // A failed newer POST may not be visible yet. An older refusal must
-        // never erase its write-ahead ID, including on the first restart poll.
-      } else if (confirmed(next) || (next.state === 'refused' && !scheduled(next) && !adopting(next))) {
-        localStorage.removeItem(key);
-        setSavedId(null);
-      } else if (next.request_id) {
-        localStorage.setItem(key, next.request_id);
-        setSavedId(next.request_id);
+    const olderTerminal = !fromRequest && next.request_id !== savedId() && savedId() !== null && terminal(next);
+    if (olderTerminal) {
+      // A failed newer POST may not be visible yet. An older refusal must
+      // never erase its write-ahead ID, including on the first restart poll.
+      setError('request');
+    } else {
+      const storageFailed = reconcileStoredRequest(key, next);
+      if (storageFailed) {
+        setError('storage');
+      } else {
+        if (terminal(next)) setSavedId(null);
+        else if (next.request_id) setSavedId(next.request_id);
+        setError(null);
       }
-      setError(olderTerminal ? 'request' : null);
-    } catch { setError('storage'); }
+    }
     setStatus(next);
   };
   const refresh = async () => {
