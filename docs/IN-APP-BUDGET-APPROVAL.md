@@ -419,3 +419,24 @@ All four items are decided.
    the normal review gate, and a node-repository requirement (section 6). Until
    that setting ships, these flows do not work on such a box. Both real test
    boxes run this way today: they log `seed_password_not_typed`.
+
+## 11. Skipping the first-spend sheet (`VITE_FIRST_SPEND_DEFAULT`)
+
+The renderer build flag `VITE_FIRST_SPEND_DEFAULT=1` (read from the parent build
+process in `vite.config.ts`) is **off by default**. Leaving it unset or setting
+any value other than `1` keeps the first-spend sheet unchanged.
+
+When built with `VITE_FIRST_SPEND_DEFAULT=1`, pressing Send on the first paid
+message skips the "Allow N sats" first-spend sheet only when all of these hold:
+the box's next step is this device's own Touch ID weekly approval (single owner
+device, no key-change pause), the composer is ready and unblocked, a preselected
+daily preset is present and passes the sheet's own refusal checks, and no node
+grant clamps that preset's amount. Instead of opening the sheet, Send submits
+the preselected daily preset through the same `approveBudget` path and shows a
+composer note naming that limit before the Touch ID approval card; nothing is
+sent before approval. In every other case the sheet opens as before.
+
+Turning this flag on is an **owner decision**: it removes a money confirmation
+screen so the person makes one fewer decision on their first paid message. The
+Touch ID weekly approval that follows remains the person's money decision, and
+the daily limit stays changeable in Settings.

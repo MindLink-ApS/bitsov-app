@@ -104,6 +104,13 @@ export function starterBalanceFlag(env: Record<string, string | undefined>): '1'
   return env.VITE_STARTER_BALANCE === '1' ? '1' : '0';
 }
 
+// Skip the first-spend sheet on a single-owner box whose next step is this
+// device's own Touch ID weekly approval. Off by default; only the exact value
+// "1" enables it. Same parent-process rule as the flag above.
+export function firstSpendDefaultFlag(env: Record<string, string | undefined>): '1' | '0' {
+  return env.VITE_FIRST_SPEND_DEFAULT === '1' ? '1' : '0';
+}
+
 // M6 call media path (src/control/callFlags.ts): node-routed audio is the
 // build default; only the exact value "webrtc" selects the pre-M6 lab path
 // (scripts/calls/media-check.py). Same parent-process rule as the flag above.
@@ -182,6 +189,7 @@ export function devPort(env: Record<string, string | undefined>): number {
 export default defineConfig({
   define: {
     'import.meta.env.VITE_STARTER_BALANCE': JSON.stringify(starterBalanceFlag(process.env)),
+    'import.meta.env.VITE_FIRST_SPEND_DEFAULT': JSON.stringify(firstSpendDefaultFlag(process.env)),
     'import.meta.env.VITE_CALL_MEDIA': JSON.stringify(callMediaFlag(process.env)),
     'import.meta.env.VITE_CALL_VIDEO': JSON.stringify(callVideoFlag(process.env)),
     'import.meta.env.VITE_CALL_SEAL': JSON.stringify(callSealFlag(process.env)),

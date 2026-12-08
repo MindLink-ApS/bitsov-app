@@ -8,11 +8,38 @@ import type { BudgetPreset, NodeGrantSummary, PresetId, SpendLapse } from './typ
 
 // Display only: match the box's whole-sat / integer-msat convention, regardless
 // of the wallet denomination. Never round the amount passed to budget_approve.
-const budgetAmount = (msat: number) => msat % 1000 === 0
+export const budgetAmount = (msat: number) => msat % 1000 === 0
   ? `${satsWhole(msat / 1000)} ${msat === 1000 ? 'sat' : 'sats'}`
   : `${satsWhole(msat)} msat`;
 
 export type FirstSpendChoice = Pick<BudgetPreset, 'id' | 'ceiling_msat'>;
+
+export const withinFirstSpendGrant = (n: number, grant?: Pick<NodeGrantSummary, 'budget_msat'>) =>
+  Math.min(n, grant?.budget_msat ?? Infinity);
+
+export type FirstSpendReasonArgs = {
+  preset: Pick<BudgetPreset, 'id' | 'ceiling_msat'> | null | undefined;
+  maxDailyMsat: number;
+  grant?: Pick<NodeGrantSummary, 'budget_msat' | 'remaining_msat'>;
+  blockedReason: string | null;
+  custom?: boolean;
+  amount?: string;
+};
+
+/** Pure refusal check shared by FirstSpendSheet and the default-preset skip path so they cannot drift. */
+export function firstSpendReason(args: FirstSpendReasonArgs): string | null {
+  if (args.blockedReason) return args.blockedReason;
+  if (!args.preset) return t('firstSpendNoPresets');
+  if (args.grant && (args.grant.remaining_msat < 1000 || args.grant.budget_msat < 1000))
+    return t('firstSpendGrantTooLow');
+  if (args.custom && ambiguousThousands(args.amount ?? '', 'sats')) return t('amountUseSpaces');
+  const chosen = args.custom ? parseAmount(args.amount ?? '', 'sats') : args.preset.ceiling_msat;
+  const ceiling = chosen === null ? null : withinFirstSpendGrant(chosen, args.grant);
+  const maximum = Math.min(args.maxDailyMsat, args.grant?.budget_msat ?? Infinity);
+  if (ceiling === null || !Number.isSafeInteger(ceiling) || ceiling < 1000 || ceiling > maximum)
+    return t('firstSpendAmountReason', budgetAmount(maximum));
+  return null;
+}
 
 /** Reviews the app budget before invoking the existing approval action. */
 export function FirstSpendSheet(props: {
@@ -39,7 +66,7 @@ export function FirstSpendSheet(props: {
   const [amount, setAmount] = createSignal('');
   const preset = () => props.presets.find(p => p.id === picked()) ?? props.presets.find(p => p.id === 'careful') ?? props.presets[0];
   const chosen = () => custom() ? parseAmount(amount(), 'sats') : preset()?.ceiling_msat ?? null;
-  const withinGrant = (n: number) => Math.min(n, props.grant?.budget_msat ?? Infinity);
+  const withinGrant = (n: number) => withinFirstSpendGrant(n, props.grant);
   const ceiling = () => chosen() === null ? null : withinGrant(chosen()!);
   const maximum = () => Math.min(props.maxDailyMsat, props.grant?.budget_msat ?? Infinity);
   const distinctPresets = createMemo(() => {
@@ -51,17 +78,14 @@ export function FirstSpendSheet(props: {
       return true;
     });
   });
-  const reason = () => {
-    if (props.blockedReason) return props.blockedReason;
-    if (!preset()) return t('firstSpendNoPresets');
-    if (props.grant && (props.grant.remaining_msat < 1000 || props.grant.budget_msat < 1000))
-      return t('firstSpendGrantTooLow');
-    if (custom() && ambiguousThousands(amount(), 'sats')) return t('amountUseSpaces');
-    const n = ceiling();
-    if (n === null || !Number.isSafeInteger(n) || n < 1000 || n > maximum())
-      return t('firstSpendAmountReason', budgetAmount(maximum()));
-    return null;
-  };
+  const reason = () => firstSpendReason({
+    preset: preset(),
+    maxDailyMsat: props.maxDailyMsat,
+    grant: props.grant,
+    blockedReason: props.blockedReason,
+    custom: custom(),
+    amount: amount(),
+  });
   // Input is in sats; fractional ceilings use exact integer msat, as at the box.
   const daily = () => ceiling() === null ? null : budgetAmount(ceiling()!);
   const titleId = createUniqueId();

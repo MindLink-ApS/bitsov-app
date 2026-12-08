@@ -9,7 +9,8 @@ import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callC
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
 import { OwnerApprovalSheets } from './OwnerApprovalSheet';
-import { FirstSpendSheet, type FirstSpendChoice } from './FirstSpendSheet';
+import { budgetAmount, firstSpendReason, FirstSpendSheet, withinFirstSpendGrant, type FirstSpendChoice } from './FirstSpendSheet';
+import { firstSpendDefault } from './firstSpendFlag';
 import { createAmountDraft } from './amountDraft';
 import { t as tr, possessive, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
 import { CallRepairs } from './CallRepairs';
@@ -6215,6 +6216,22 @@ function Composer(props: {
     const id = presetPick() ?? b?.preset ?? 'careful';
     return b?.presets.find((p) => p.id === id) ?? b?.presets[0] ?? null;
   };
+  const firstSpendGrant = () => props.actions.localApproval?.() ? undefined : budget()?.node_grant ?? undefined;
+  const firstSpendSkipChoice = (): FirstSpendChoice | null => {
+    if (!firstSpendDefault()) return null;
+    if (!needsFirstSpend() || !ready()) return null;
+    const weekly = weeklyCard(props.actions);
+    if (!weekly || !weekly.offer.self || weekly.offer.pausedUntilMs !== null) return null;
+    const preset = presetChosen();
+    if (!preset) return null;
+    const grant = firstSpendGrant();
+    const ceiling = withinFirstSpendGrant(preset.ceiling_msat, grant);
+    if (ceiling !== preset.ceiling_msat) return null;
+    const blocked = disabledReason();
+    if (blocked !== null) return null;
+    if (firstSpendReason({ preset, maxDailyMsat: budget()?.max_daily_msat ?? 0, grant, blockedReason: blocked }) !== null) return null;
+    return { id: preset.id, ceiling_msat: ceiling };
+  };
   const blocked = (): string | null => {
     if (room() && props.roomQuote && props.roomQuote.unreachable.length > 0) {
       const names = props.roomQuote.unreachable.map(props.nameOf).join(', ');
@@ -6530,10 +6547,10 @@ function Composer(props: {
    * so, and "Approved" only once it completes (below).
    */
   const [approvalPending, setApprovalPending] = createSignal(false);
-  const approvedPlain = (ok: boolean, waiting = false) => {
+  const approvedPlain = (ok: boolean, waiting = false, waitingNote?: string) => {
     // A chosen file waits for the next press just as a typed message does.
     if (!ok || !untrack(() => (mode() === 'message' ? draft().trim() !== '' : mode() === 'file' && file() !== null))) return;
-    if (waiting) { setApprovalPending(true); setNote(tr('uiWaitingForYourApprovalAtTheNode')); return; }
+    if (waiting) { setApprovalPending(true); setNote(waitingNote ?? tr('uiWaitingForYourApprovalAtTheNode')); return; }
     setNote(tr('uiApprovedPressSendToSendIt'));
   };
   createEffect(() => {
@@ -6926,7 +6943,7 @@ function Composer(props: {
    * new price shows on Send, which needs another press. `pressed`: an
    * Approve & send continuing after its approval (its words are in its bubble).
    */
-  const submit = async (shownMsat?: number | null, pressed: Pressed | null = null, budgetChoice?: FirstSpendChoice) => {
+  const submit = async (shownMsat?: number | null, pressed: Pressed | null = null, budgetChoice?: FirstSpendChoice, defaultSkipNote?: string) => {
     if (!pressed && consent() && mode() === 'message' && !approvalCleared()) {
       setNote(tr('uiAMessageIsAlreadyWaitingForApprovalIn'));
       return;
@@ -6937,7 +6954,7 @@ function Composer(props: {
     // An unknown payment result: the text stays in the box until it is checked.
     const wait = mode() === 'message' ? queue.blocked() : null;
     if (wait) { setNote(wait); return; }
-    setNote(null);
+    setNote(defaultSkipNote ?? null);
     if (shownMsat !== undefined && (mode() !== 'message' || shown().msat !== shownMsat)) {
       setNote(tr('uiTheMessagePriceChangedSinceYouPressedNothing'));
       return;
@@ -6945,6 +6962,12 @@ function Composer(props: {
     if (budgetChoice && !needsFirstSpend()) return;
     if (!pressed && needsFirstSpend() && !budgetChoice) {
       if (!ready()) return;
+      const choice = firstSpendSkipChoice();
+      if (choice) {
+        const tap = isMobilePlatform() ? tr('biometrics') : tr('uiTouchID');
+        await submit(undefined, null, choice, tr('firstSpendDefaultNote', budgetAmount(choice.ceiling_msat), tap));
+        return;
+      }
       setFirstSpendOpen(true);
       return;
     }
@@ -6981,7 +7004,8 @@ function Composer(props: {
         else if (budgetChoice) approved = await props.actions.approveBudget(budgetChoice.ceiling_msat, budgetChoice.id);
         if (continuing) afterBudget(approved, started);
         setBusy(false);
-        if (!continuing) approvedPlain(approved.ok, approved.waiting);
+        if (!continuing) approvedPlain(approved.ok, approved.waiting, defaultSkipNote);
+        if (defaultSkipNote && !approved.ok && untrack(note) === defaultSkipNote) setNote(null);
         return;
       }
       if (st.kind !== 'first' && st.kind !== 'ok') return;
@@ -7818,7 +7842,7 @@ function Composer(props: {
           presets={budget()?.presets ?? []}
           initialPreset={presetChosen()?.id ?? null}
           maxDailyMsat={budget()?.max_daily_msat ?? 0}
-          grant={props.actions.localApproval?.() ? undefined : budget()?.node_grant ?? undefined}
+          grant={firstSpendGrant()}
           startsNow={props.actions.localApproval?.() === true || !!budget()?.node_grant}
           mayStartNow={props.actions.spendScoped?.() === true}
           lapse={props.spend?.state === 'expired' ? props.spend.lapse : null}

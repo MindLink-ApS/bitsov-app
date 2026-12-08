@@ -186,6 +186,7 @@ export const appEn = {
   "firstSpendFileCost": "File: {0} · routing fee at most: {1} · total at most: {2}",
   "firstSpendCost": "Entry fee: {0} · message: {1} · routing fee at most: {2} · total at most: {3}",
   "firstSpendCostLoading": "Reading the entry fee, message price and routing fee from your node.",
+  "firstSpendDefaultNote": "This app will use your daily limit of up to {0}. Next, approve your weekly budget with {1}. You can change the daily limit in Settings.",
 
   "starterTitle": "Get your starter balance",
   "starterFree": "Free. The hub funds your starter balance.",
@@ -1155,6 +1156,7 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "firstSpendFileCost": "Fil: {0} · routinggebyr højst: {1} · samlet højst: {2}",
   "firstSpendCost": "Adgangsgebyr: {0} · besked: {1} · routinggebyr højst: {2} · samlet højst: {3}",
   "firstSpendCostLoading": "Henter adgangsgebyr, beskedpris og routinggebyr fra din node.",
+  "firstSpendDefaultNote": "Denne app vil bruge din daglige grænse på op til {0}. Godkend derefter dit ugebudget med {1}. Du kan ændre den daglige grænse i Indstillinger.",
 
   "starterTitle": "Få din startsaldo",
   "starterFree": "Gratis. Hubben finansierer din startsaldo.",
