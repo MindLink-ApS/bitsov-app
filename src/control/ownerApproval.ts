@@ -49,6 +49,8 @@ export const OWNER_DEVICE_BREAKER_RESET = 'owner_device_approval_breaker_reset_v
 /** Sub-flags (node #696): a weekly messaging budget an owner device approves once, and its self approval on a box with one owner device. */
 export const OWNER_DEVICE_WEEKLY_BUDGET = 'owner_device_approval_weekly_budget_v1';
 export const OWNER_DEVICE_WEEKLY_BUDGET_SELF = 'owner_device_approval_weekly_budget_self_v1';
+/** Node names each contact's relation envelope id on relation-intent approval and grant reads. */
+export const RELATION_ENVELOPE_ID_CAPABILITY = 'relation_envelope_id_v1';
 /** Node requests expire 300 s after creation; there is no decline or cancel endpoint. */
 export const APPROVAL_LIFETIME_SECS = 300;
 /** The node's cap on each non-call payment under a grant (6 sats), whatever per-payment limit is signed. */
