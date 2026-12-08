@@ -117,6 +117,7 @@ function AppScreen() {
     setSessionTrust(key);
   };
   const [restoring, setRestoring] = createSignal(false);
+  const [setupIntent, setSetupIntent] = createSignal<'create' | 'restore' | null>(null);
   // Lifted so IdentityGate can stay mounted when ready is false (restart_node
   // clears ready). Restore retry/error must not be gated on ready: IdentityGate
   // must still show restore errors if ready is false.
@@ -338,6 +339,7 @@ function AppScreen() {
             trustAck={trustAck}
             onRetry={() => void retryPairing()}
             onSetupLocal={async () => { try { await source().nodeSetupLocal(true); } finally { await poll(); } }}
+            onSetupIntent={setSetupIntent}
             device={device}
             joinDevice={input => source().joinDevice(input)}
             onForgetRemote={() => source().remoteAccessForget()}
@@ -392,7 +394,7 @@ function AppScreen() {
                   restoreError={restoreError}
                   setRestoreError={setRestoreError}
                 />}>
-                  <LocalOwnerCeremony touchId={!status().owner_no_touch_id} onComplete={() => void poll()} />
+                  <LocalOwnerCeremony touchId={!status().owner_no_touch_id} start={setupIntent()} onStartUsed={() => setSetupIntent(null)} onComplete={() => { setSetupIntent(null); void poll(); }} />
                 </Show>
               }>
                 <RemoteOwnerCeremony phone={onPhone} onComplete={() => void poll()} />

@@ -3,16 +3,23 @@ import { createSignal, Show } from 'solid-js';
 import { onboardingDiagnostic } from './pairing';
 
 /**
- * A fresh Mac: nothing exists until the owner asks for it. Only this button
- * creates a local node, with its recovery phrase and wallet.
+ * A fresh Mac: nothing exists until the owner asks for it. Either button
+ * creates the box; the second one then opens the restore form instead of
+ * making new recovery words.
  */
-export function LocalNodeSetup(props: { onConfirm: () => Promise<void> }) {
+export function LocalNodeSetup(props: {
+  onConfirm: () => Promise<void>;
+  onIntent?: (intent: 'create' | 'restore') => void;
+}) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  const confirm = async () => {
+  const confirm = async (intent: 'create' | 'restore') => {
     if (busy()) return;
     setBusy(true); setError(null);
-    try { await props.onConfirm(); }
+    try {
+      props.onIntent?.(intent);
+      await props.onConfirm();
+    }
     catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   };
@@ -21,8 +28,11 @@ export function LocalNodeSetup(props: { onConfirm: () => Promise<void> }) {
     <p>{t('obNothingCreated')}{' '}{t('obSetUpMacExplain')}</p>
     <p class="hint">{t('obSetUpMacOther')}</p>
     <Show when={error()}><p class="error" role="alert">{onboardingDiagnostic(error()!, t('obPairingLinkHelp'))}</p></Show>
-    <button type="button" class="primary" data-local-setup-confirm disabled={busy()} onClick={() => void confirm()}>
+    <button type="button" class="primary" data-local-setup-confirm disabled={busy()} onClick={() => void confirm('create')}>
       {busy() ? t('obSettingUpMac') : t('obSetUpMacConfirm')}
+    </button>
+    <button type="button" class="quiet" data-local-setup-restore disabled={busy()} onClick={() => void confirm('restore')}>
+      {t('obSetUpMacHaveWords')}
     </button>
   </div>;
 }
