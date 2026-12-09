@@ -155,6 +155,9 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
 
   const accept = (next: StarterStatus, fromRequest = false) => {
     if (!alive) return;
+    // Storage is the shared source of truth across StarterAutoStep and StarterStep;
+    // resync before checking olderTerminal so an adopted ID is not misclassified.
+    try { setSavedId(localStorage.getItem(key)); } catch { /* keep current signal value */ }
     // Retryable refusals are still a live lineage: the node creates successors.
     // The app continues to persist and replay the original owner request ID.
     // A POST response (including host-side 409 adoption) settles this intent.
