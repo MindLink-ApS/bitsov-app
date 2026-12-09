@@ -334,18 +334,45 @@ describe('shipped build: first paid message to a new contact', () => {
     expect(mount.textContent).toContain('Second message');
   });
 
+  it('leaving the chat before a refusal comes back still keeps a queued message from its refused cap', async () => {
+    let door = 5000;
+    let release!: () => void;
+    let gate: Promise<void> | undefined;
+    const host = freshMacHost({ door: () => door, sendGate: () => gate });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    door = 7000;
+    gate = new Promise<void>((r) => { release = r; });
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    type($<HTMLTextAreaElement>('[data-composer] textarea')!, 'Second message');
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(100);
+    // The owner moves on before their node answers the first one.
+    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    await vi.advanceTimersByTimeAsync(100);
+    gate = undefined;
+    release();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(host.used('message_send').map((c) => c.args!.max_msat)).toEqual([5000]);
+    expect(host.s.paid).toEqual([]);
+  });
+
   it('once admitted at the new total, the next ordinary message goes out with no Touch ID and no refusal left over', async () => {
     let door = 5000;
     const host = freshMacHost({ door: () => door });
     await upToTheSendButton(host);
     await approveThenSend(host, 1);
-    door = 7000;
+    // 7,500: the paid amounts (5,500 + 2,000) can never be read as the refused 5,000.
+    door = 7500;
     sendButton().click();
     await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
     await vi.advanceTimersByTimeAsync(2000);
     await approveThenSend(host, 2);
     sendButton().click();
-    await waitFor(() => expect(host.s.paid).toEqual([5000, 2000]), { timeout: 5_000 });
+    await waitFor(() => expect(host.s.paid).toEqual([5500, 2000]), { timeout: 5_000 });
     // Admitted now: an ordinary message at their message price, inside the same approval.
     const box = $<HTMLTextAreaElement>('[data-composer] textarea')!;
     type(box, 'And another');
@@ -355,7 +382,7 @@ describe('shipped build: first paid message to a new contact', () => {
     await waitFor(() => expect(host.used('message_send')).toHaveLength(3), { timeout: 5_000 });
     expect(host.used('message_send')[2].args).toMatchObject({ plaintext: 'And another' });
     expect(host.used('relation_approve')).toHaveLength(2);
-    await waitFor(() => expect(host.s.paid).toEqual([5000, 2000, 2000]), { timeout: 5_000 });
+    await waitFor(() => expect(host.s.paid).toEqual([5500, 2000, 2000]), { timeout: 5_000 });
     expect(mount.textContent).not.toContain('refused this total');
   });
 

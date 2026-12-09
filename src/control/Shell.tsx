@@ -6343,9 +6343,9 @@ function Composer(props: {
    * more, before paying. Only while their door is still due: once admitted,
    * an ordinary message is priced on its own.
    */
-  const refusedAt = (peer: string, cap: number) => {
+  const refusedAt = (peer: string, cap: number, doorDue: boolean) => {
     const r = untrack(doorRefused);
-    return !!r && r.peer === peer && cap <= r.msat && untrack(doorWanted);
+    return !!r && r.peer === peer && cap <= r.msat && doorDue;
   };
   /** A paid send to this contact ends any earlier refusal for them. */
   const sentTo = (peer: string) => {
@@ -7113,6 +7113,9 @@ function Composer(props: {
       const cap = shown().msat!;
       if (submittedMode === 'message') { setPaidLine(null); setRaisedFrom(null); }
       const first = st.kind === 'first' ? firstPick() ?? st.suggest : undefined;
+      // Whether this contact still owed their door at the press: the refusal
+      // below is about them even if the owner has moved to another chat since.
+      const doorDue = untrack(doorWanted);
       const dispatch = async (bubble?: string) => {
       // A message is in the stream as "Sending…" (its bubble) by now; the box
       // was freed when it became a send and is never touched from here.
@@ -7121,7 +7124,7 @@ function Composer(props: {
       const unbound = submittedMode === 'message' && bubble && pressed ? stillBound(pressed) : null;
       if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound); return; }
       // Queued behind a send their node refused at this cap: never repeat it.
-      if (submittedMode === 'message' && bubble && refusedAt(submittedPeer, cap)) { queue.withdraw(submittedTrack, bubble, submittedText, tr('uiFirstContactRefusedAtThisTotal')); return; }
+      if (submittedMode === 'message' && bubble && refusedAt(submittedPeer, cap, doorDue)) { queue.withdraw(submittedTrack, bubble, submittedText, tr('uiFirstContactRefusedAtThisTotal')); return; }
       const r = submittedMode === 'file'
         ? await props.actions.file(submittedTrack, submittedFile!, cap, first)
         : await props.actions.send(submittedTrack, submittedText, cap, first, bubble);
@@ -7136,12 +7139,12 @@ function Composer(props: {
       if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer: submittedPeer, price: r.error.admission });
       if (r.ok && readmitFor() === submittedPeer) setReadmitFor(null);
       // Keyed by the peer, not the box: a plain Send has already cleared it.
-      else if (!r.ok && target() === submittedPeer && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorWanted()) {
+      else if (!r.ok && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorDue) {
         // The stranger's price moved: ask for their signed quote again, and
         // never send a message at the refused cap a second time. A file's cap
         // includes the file price, so its refusal says nothing about a message.
         if (submittedMode === 'message') setDoorRefused({ peer: submittedPeer, msat: cap });
-        setDoor(null);
+        if (target() === submittedPeer) setDoor(null);
       } else if (!r.ok && r.error.code === 'grant_readmission') {
         if (target() === submittedPeer) setDoor(null);
         setReadmitFor(submittedPeer);
@@ -7302,12 +7305,13 @@ function Composer(props: {
           setDrafted(false);
         }
         setBusy(false);
+        const doorDue = untrack(doorWanted);
         const go = async () => {
           if (queue.held()) { queue.holdBack(t, bubble, text); return; }
           if (pressed) await followUp(pressed);
           const unbound = pressed ? stillBound(pressed) : null;
           if (unbound) { queue.withdraw(t, bubble, text, unbound); return; }
-          if (refusedAt(peer, cap)) { queue.withdraw(t, bubble, text, tr('uiFirstContactRefusedAtThisTotal')); return; }
+          if (refusedAt(peer, cap, doorDue)) { queue.withdraw(t, bubble, text, tr('uiFirstContactRefusedAtThisTotal')); return; }
           const r = await props.actions.send(t, text, cap, undefined, bubble);
           noteBreaker(r);
           if (unchanged()) {
@@ -7317,11 +7321,12 @@ function Composer(props: {
           if (r.ok) sentTo(peer);
           if (r.ok && readmitQuote()?.peer === peer) setReadmitQuote(null);
           if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer, price: r.error.admission });
-          else if (!r.ok && target() === peer && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorWanted()) {
+          else if (!r.ok && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorDue) {
             // A contact not yet admitted refused this total before paying: read
-            // their quote again; this cap is never sent again.
+            // their quote again; this cap is never sent again, even if the
+            // owner has moved to another chat since.
             setDoorRefused({ peer, msat: cap });
-            setDoor(null);
+            if (target() === peer) setDoor(null);
           }
           if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
           queue.settled(r, t, text, pressedAt(submittedRevision));
