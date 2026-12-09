@@ -187,8 +187,10 @@ describe('EUT-1: file send, quiet copy, delivery tick', () => {
   it('keeps money-safety facts in quiet undelivered copy', () => {
     const retry = undeliveredCopy({ paid_msat: 2000, retry: true });
     expect(retry.body.split('\n')).toHaveLength(1);
-    expect(retry.detail.toLowerCase()).toMatch(/proof|pending|paid/);
-    expect(`${retry.title} ${retry.body} ${retry.detail}`.toLowerCase()).toMatch(/paid|do not send|retry/);
+    expect(retry.detail.toLowerCase()).toContain('without paying again');
+    expect(retry.detail.toLowerCase()).toContain('shows you the price first');
+    expect(`${retry.title} ${retry.body} ${retry.detail}`.toLowerCase()).toMatch(/paid.*do not send/s);
+    expect(retry.body.toLowerCase()).not.toContain('send again');
     const adm = admissionCopy({ admission_msat: 1500, message_msat: 2000, total_msat: 3500, quoted: true });
     expect(adm.body.split('\n')).toHaveLength(1);
     expect(adm.detail).toContain('1.5 sats');

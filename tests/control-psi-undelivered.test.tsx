@@ -133,18 +133,20 @@ describe('paid, not delivered: mapping and copy', () => {
 
   it('says paid, not delivered, and never to send again', () => {
     const retry = undeliveredCopy({ paid_msat: 2000, retry: true });
-    expect(retry.title).toBe('Paid 2 sats · not delivered yet');
-    expect(retry.body).toBe('Do not send again. Retry delivery pays nothing new.');
-    expect(retry.detail).toContain('Retry re-sends the proof already paid for');
-    expect(retry.detail).toContain('asks first with the price');
+    expect(retry.title).toBe('Paid 2 sats. The message has not arrived yet.');
+    expect(retry.body).toBe('Try again costs nothing more. Do not send it as a new message.');
+    expect(retry.detail).toContain('Try again sends it once more without paying again');
+    expect(retry.detail).toContain('stops and shows you the price first');
     expect(retry.body).not.toContain('no second admission');
+    expect(retry.body.toLowerCase()).not.toContain('send again');
+    expect(retry.body.toLowerCase()).not.toMatch(/try sending|send it again/);
     const stop = undeliveredCopy({ paid_msat: 1500, retry: false });
-    expect(stop.title).toBe('Paid about 2 sats · not delivered yet');
-    expect(stop.body).toContain('Do not send again');
+    expect(stop.title).toBe('Paid about 2 sats. The message has not arrived yet.');
+    expect(stop.body).toContain('Do not send it again');
     expect(stop.body).toContain('pay twice');
-    expect(stop.body).not.toContain('Retry');
-    expect(undeliveredCopy({ paid_msat: 1000, retry: true }).title).toBe('Paid 1 sat · not delivered yet');
-    for (const c of [retry, stop]) expect(`${c.title} ${c.body}`.toLowerCase()).not.toMatch(/not sent|try sending|send it again to/);
+    expect(stop.body).not.toMatch(/Retry|Try again/i);
+    expect(undeliveredCopy({ paid_msat: 1000, retry: true }).title).toBe('Paid 1 sat. The message has not arrived yet.');
+    for (const c of [retry, stop]) expect(`${c.title} ${c.body} ${c.detail}`.toLowerCase()).not.toMatch(/not sent|try sending|send it again to/);
   });
 });
 
@@ -194,8 +196,9 @@ describe('paid, not delivered: in the conversation', () => {
     });
     await sendUndelivered(host);
     const card = text('[data-artifact="undelivered"]');
-    expect(card).toContain('Paid 2 sats · not delivered yet');
-    expect(card).toContain('Do not send again');
+    expect(card).toContain('Paid 2 sats. The message has not arrived yet.');
+    expect(card).toContain('Try again costs nothing more. Do not send it as a new message.');
+    expect(text('[data-retry-delivery]')).toBe('Try again');
     expect($('[data-artifact="undelivered"]')!.getAttribute('data-paid-msat')).toBe('2000');
     expect($('[data-artifact="failed"]')).toBeNull();
     // The draft is paid for: it is not left in the composer to be sent twice.
@@ -211,8 +214,8 @@ describe('paid, not delivered: in the conversation', () => {
   it('offers no retry when the node did not say it will not pay again', async () => {
     const host = stubHost({ message_send: () => { throw UNDELIVERED(4000, false); } });
     await sendUndelivered(host);
-    expect(text('[data-artifact="undelivered"]')).toContain('Paid 4 sats · not delivered yet');
-    expect(text('[data-artifact="undelivered"]')).toContain('that could pay twice');
+    expect(text('[data-artifact="undelivered"]')).toContain('Paid 4 sats. The message has not arrived yet.');
+    expect(text('[data-artifact="undelivered"]')).toContain('Do not send it again. That could pay twice.');
     expect($('[data-retry-delivery]')).toBeNull();
     expect(host.used('message_retry')).toHaveLength(0);
   });
