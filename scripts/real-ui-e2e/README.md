@@ -76,7 +76,9 @@ enrollment ticket. It is written at `0600` to `phone-pair-ticket` in the
 private run directory, never to evidence, and never through the command log
 (which records output). The runner logs the path, then keeps the network up
 until `phone-done` appears in the run directory, or `REAL_UI_PHONE_MINUTES`
-(default 30, at most 120) pass. It records A's payments and the channel
+(default 30, at most 120) pass. While it holds, it checks the node socket
+guard on every pass and stops on a violation, and sends the fixture a read-only
+`snapshot` every 10 minutes so the fixture never reaches its own idle limit. It records A's payments and the channel
 capacities in `phone-after.json`; deciding whether the phone's message counts is
 the run plan's job, not this script's. Exit 0 means `phone-done` was created; 2
 means it timed out.

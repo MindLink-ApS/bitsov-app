@@ -74,6 +74,41 @@ def cut_ticket(binary, config, run=None):
     return ticket_link(out.stdout)
 
 
+# The fixture waits at most 1,800 s for its next command, then stops; a hold
+# sends it a read-only command well inside that.
+KEEPALIVE_S = 600
+
+
+def hold_minutes(env=None):
+    """REAL_UI_PHONE_MINUTES, default 30, at least 1, at most 120."""
+    raw = (os.environ if env is None else env).get('REAL_UI_PHONE_MINUTES') or '30'
+    return max(1, min(int(raw), 120))
+
+
+def hold(done, minutes, *, require_clean, alive, keepalive, now, sleep, every=2, keepalive_s=KEEPALIVE_S):
+    """Keep the network up while the phone steps run.
+
+    Every pass first checks the socket guard (a violation raises and ends the
+    run), then whether `done` exists, then that the fixture still runs. It sends
+    `keepalive()` at least every `keepalive_s`, so the fixture never reaches its
+    own idle limit. True only when `done` appeared before the deadline.
+    """
+    deadline = now() + minutes * 60
+    next_ping = now() + keepalive_s
+    while now() < deadline:
+        require_clean()
+        if done.exists():
+            return True
+        if not alive():
+            raise RuntimeError('fixture stopped during the phone hold')
+        if now() >= next_ping:
+            keepalive()
+            next_ping = now() + keepalive_s
+        sleep(every)
+    require_clean()
+    return False
+
+
 TICKET_PREFIX = 'bitsov://pair/'
 
 

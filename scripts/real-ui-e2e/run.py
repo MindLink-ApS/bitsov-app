@@ -145,23 +145,6 @@ def setup_channels(infra):
     r.evidence.write('topology.json', {'infra':infra,'before':capacities(),'setup_seconds':time.monotonic()-started})
 
 
-def hold_for_phone():
-    """Keep the network up while the phone steps run (section 3 of the N2 plan).
-
-    Ends when the operator creates <run dir>/phone-done, or after
-    REAL_UI_PHONE_MINUTES (default 30, at most 120). True only for phone-done.
-    """
-    minutes = min(int(os.environ.get('REAL_UI_PHONE_MINUTES') or 30), 120)
-    done = root / 'phone-done'
-    deadline = time.monotonic() + minutes * 60
-    while time.monotonic() < deadline:
-        if done.exists():
-            return True
-        need(r.procs['fixture'].poll() is None, 'fixture still running')
-        time.sleep(2)
-    return False
-
-
 def main():
     code = 1
     phone_link = None
@@ -213,7 +196,12 @@ def main():
             ticket = phone.write_ticket(phone.ticket_path(root, r.E), phone_link)
             r.log('phone: pairing ticket (one use, 30 min) written to', ticket, '- never copy it into evidence')
             r.log('phone: run the phone steps, then create', root/'phone-done')
-            finished = hold_for_phone()
+            # The operator creates phone-done when the phone steps end.
+            finished = phone.hold(root / 'phone-done', phone.hold_minutes(),
+                                  require_clean=r.network_guard.require_clean,
+                                  alive=lambda: r.procs['fixture'].poll() is None,
+                                  keepalive=lambda: fixture('snapshot'),
+                                  now=time.monotonic, sleep=time.sleep)
             r.evidence.write('phone-after.json', {'phone_done': finished, 'capacities': capacities(),
                                                   'payments_a': r.get('a', '/payments')})
             code = 0 if finished else 2

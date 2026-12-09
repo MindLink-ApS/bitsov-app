@@ -371,4 +371,59 @@ class PhoneEvidenceScrubTests(unittest.TestCase):
         self.assertTrue(any('UI_PORT' in ast.dump(c) for c in checks), 'the Vite port is not checked')
 
 
+
+class PhoneHoldTests(unittest.TestCase):
+    """The phone hold keeps the fixture alive and stops on a socket violation."""
+
+    def setUp(self):
+        self.p = load_phone()
+        self.t = 0.0
+        self.pings, self.checks = [], 0
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.done = Path(self.tmp.name) / 'phone-done'
+
+    def run_hold(self, minutes, *, clean=lambda: None, alive=lambda: True, on_sleep=None):
+        def require_clean():
+            self.checks += 1
+            clean()
+        def sleep(seconds):
+            self.t += seconds
+            if on_sleep:
+                on_sleep(self.t)
+        return self.p.hold(self.done, minutes, require_clean=require_clean, alive=alive,
+                           keepalive=lambda: self.pings.append(self.t), now=lambda: self.t, sleep=sleep)
+
+    def test_a_long_hold_keeps_the_fixture_inside_its_idle_limit(self):
+        self.assertFalse(self.run_hold(120))
+        self.assertGreaterEqual(len(self.pings), 11)
+        gaps = [b - a for a, b in zip([0.0] + self.pings, self.pings + [self.t])]
+        self.assertLess(max(gaps), 1800)
+
+    def test_phone_done_ends_the_hold_with_true(self):
+        self.assertTrue(self.run_hold(30, on_sleep=lambda t: t >= 100 and self.done.touch()))
+        self.assertLess(self.t, 110)
+
+    def test_a_socket_violation_stops_the_hold(self):
+        def clean():
+            if self.t >= 60:
+                raise RuntimeError('loopback breach')
+        with self.assertRaises(RuntimeError):
+            self.run_hold(30, clean=clean)
+        self.assertLess(self.t, 70)
+
+    def test_the_guard_is_checked_on_every_pass_and_at_the_end(self):
+        self.run_hold(1)
+        self.assertEqual(self.checks, 30 + 1)
+
+    def test_a_stopped_fixture_ends_the_hold(self):
+        with self.assertRaises(RuntimeError):
+            self.run_hold(30, alive=lambda: self.t < 40)
+
+    def test_minutes_are_bounded(self):
+        self.assertEqual(self.p.hold_minutes({}), 30)
+        self.assertEqual(self.p.hold_minutes({'REAL_UI_PHONE_MINUTES': '500'}), 120)
+        self.assertEqual(self.p.hold_minutes({'REAL_UI_PHONE_MINUTES': '0'}), 1)
+
+
 if __name__ == '__main__': unittest.main()
