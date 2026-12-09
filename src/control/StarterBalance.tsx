@@ -157,7 +157,8 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
     if (!alive) return;
     // Storage is the shared source of truth across StarterAutoStep and StarterStep;
     // resync before checking olderTerminal so an adopted ID is not misclassified.
-    try { setSavedId(localStorage.getItem(key)); } catch { /* keep current signal value */ }
+    let readFailed = false;
+    try { setSavedId(localStorage.getItem(key)); } catch { readFailed = true; }
     // Retryable refusals are still a live lineage: the node creates successors.
     // The app continues to persist and replay the original owner request ID.
     // A POST response (including host-side 409 adoption) settles this intent.
@@ -166,7 +167,7 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
     if (olderTerminal) {
       // A failed newer POST may not be visible yet. An older refusal must
       // never erase its write-ahead ID, including on the first restart poll.
-      setError('request');
+      setError(readFailed ? 'storage' : 'request');
     } else {
       const storageFailed = reconcileStoredRequest(key, next);
       if (storageFailed) {

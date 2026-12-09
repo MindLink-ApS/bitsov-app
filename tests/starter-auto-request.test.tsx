@@ -922,7 +922,73 @@ it('keeps the current savedId signal if reading localStorage throws during accep
     nodeStatus = { ...empty, state: 'ready', request_id: ID, verified: true, push_sats: 10000 };
     await vi.advanceTimersByTimeAsync(5000);
     await flush();
-    expect(host.querySelector('.err-note')?.textContent).toContain('Could not confirm the request.');
+    expect(host.querySelector('.err-note')?.textContent).toBe(
+      'Could not save your request. Check your device storage before trying again.',
+    );
+    expect(host.textContent).not.toContain('Could not confirm the request.');
   } finally { getItem.mockReset(); }
   expect(localStorage.getItem('bitsov.starter-request.node-a')).toBe(storedId);
+});
+
+it('shows storage error while localStorage reads fail after auto POST adoption and clears it once storage recovers', async () => {
+  vi.useFakeTimers();
+  const adoptedId = '87654321-4321-4321-8321-cba987654321';
+  let nodeStatus: StarterStatus = empty;
+  let resolveAutoRequest!: (status: StarterStatus) => void;
+  const current = vi.fn(async () => nodeStatus);
+  const request = vi.fn((_id: string) => new Promise<StarterStatus>(resolve => { resolveAutoRequest = resolve; }));
+  const sharedApi = { current, request };
+
+  const autoHost = document.createElement('div');
+  document.body.append(autoHost);
+  const unmountAuto = render(() => (
+    <StarterAutoRequest auto setupDone enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId="node-a"
+      api={sharedApi} />
+  ), autoHost);
+  await flush();
+  expect(request).toHaveBeenCalledTimes(1);
+  const writeAheadId = request.mock.calls[0][0];
+  expect(writeAheadId).not.toBe(adoptedId);
+  expect(localStorage.getItem('bitsov.starter-request.node-a')).toBe(writeAheadId);
+
+  const stepHost = document.createElement('div');
+  document.body.append(stepHost);
+  const unmountStep = render(() => (
+    <StarterBalance auto enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId="node-a"
+      api={sharedApi} />
+  ), stepHost);
+  dispose = () => { unmountStep(); stepHost.remove(); unmountAuto(); autoHost.remove(); };
+  await flush();
+
+  resolveAutoRequest({ ...empty, state: 'requested', request_id: adoptedId, verified: false });
+  await flush();
+  expect(localStorage.getItem('bitsov.starter-request.node-a')).toBe(adoptedId);
+
+  const getItem = vi.spyOn(localStorage, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+  try {
+    nodeStatus = { ...empty, state: 'ready', request_id: adoptedId, verified: true, push_sats: 10000 };
+    await vi.advanceTimersByTimeAsync(5000);
+    await flush();
+
+    expect(current).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(stepHost.textContent).toContain('Ready');
+    expect(stepHost.querySelector('.err-note')?.textContent).toBe(
+      'Could not save your request. Check your device storage before trying again.',
+    );
+    expect(stepHost.textContent).not.toContain('Could not confirm the request.');
+    expect(stepHost.querySelector('button')).toBeNull();
+  } finally { getItem.mockReset(); }
+
+  expect(localStorage.getItem('bitsov.starter-request.node-a')).toBe(adoptedId);
+
+  await vi.advanceTimersByTimeAsync(5000);
+  await flush();
+
+  expect(current).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(stepHost.textContent).toContain('Ready');
+  expect(stepHost.querySelector('.err-note')).toBeNull();
+  expect(stepHost.querySelector('button')).toBeNull();
+  expect(localStorage.getItem('bitsov.starter-request.node-a')).toBeNull();
 });
