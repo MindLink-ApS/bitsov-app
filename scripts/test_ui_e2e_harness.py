@@ -231,4 +231,90 @@ class UiHarnessTests(unittest.TestCase):
         self.assertTrue(self.r.network_guard.failures)
 
 
+
+def load_phone():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('real_ui_phone', SCRIPTS / 'real-ui-e2e/phone.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class PhoneModeTests(unittest.TestCase):
+    """REAL_UI_PHONE=1: node A for a phone app. Off by default; never on 3141/3242/1420."""
+
+    def setUp(self):
+        self.p = load_phone()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_only_the_exact_value_one_turns_it_on(self):
+        for value in (None, '', '0', 'true', 'yes', ' 1'):
+            self.assertFalse(self.p.enabled({} if value is None else {'REAL_UI_PHONE': value}))
+        self.assertTrue(self.p.enabled({'REAL_UI_PHONE': '1'}))
+
+    def test_reserved_loopback_ports_are_refused(self):
+        for port in (3141, 3242, 1420):
+            with self.assertRaises(RuntimeError):
+                self.p.check_ports([50001, port])
+            with self.assertRaises(RuntimeError):
+                self.p.with_remote_access('tier = "light"\n', port)
+        self.assertEqual(self.p.check_ports([50001, 50002]), [50001, 50002])
+
+    def test_remote_access_is_one_loopback_table_and_nothing_else_changes(self):
+        config = 'tier = "light"\n[api]\nlisten_addr = "127.0.0.1:50000"\n'
+        out = self.p.with_remote_access(config, 50123)
+        self.assertTrue(out.startswith(config.rstrip('\n')))
+        self.assertEqual(out[len(config.rstrip('\n')):],
+                         '\n\n[remote_access]\nlisten_addr = "127.0.0.1:50123"\nmdns = false\n')
+        with self.assertRaises(RuntimeError):
+            self.p.with_remote_access(out, 50124)
+
+    def test_ticket_is_kept_out_of_evidence_and_written_private_once(self):
+        evidence = self.root / 'evidence'
+        evidence.mkdir()
+        with self.assertRaises(RuntimeError):
+            self.p.ticket_path(evidence / 'run', evidence)
+        path = self.p.ticket_path(self.root, evidence)
+        self.p.write_ticket(path, 'bitsov://pair/abc\n')
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(path.read_text(), 'bitsov://pair/abc\n')
+        with self.assertRaises(FileExistsError):
+            self.p.write_ticket(path, 'bitsov://pair/other')
+
+    def test_cut_ticket_returns_the_one_link_and_never_echoes_output(self):
+        calls = []
+        def fake(argv, **kw):
+            calls.append((argv, kw))
+            return types.SimpleNamespace(returncode=0, stdout='bitsov://pair/xyz\n<qr>\nOpen Add a device…\n')
+        self.assertEqual(self.p.cut_ticket('/bin/konsensus', '/n/a.toml', run=fake), 'bitsov://pair/xyz')
+        self.assertEqual(calls[0][0], ['/bin/konsensus', 'pair-ticket', '--config', '/n/a.toml', '--ttl', '30m'])
+        secret = 'bitsov://pair/secret'
+        fail = lambda argv, **kw: types.SimpleNamespace(returncode=3, stdout=secret)
+        with self.assertRaises(RuntimeError) as e:
+            self.p.cut_ticket('/bin/konsensus', '/n/a.toml', run=fail)
+        self.assertNotIn(secret, str(e.exception))
+        for output in ('', 'bitsov://pair/a\nbitsov://pair/b\n'):
+            with self.assertRaises(RuntimeError) as e:
+                self.p.ticket_link(output)
+            self.assertNotIn('bitsov://pair/', str(e.exception))
+
+    def test_run_keeps_every_phone_step_behind_the_switch(self):
+        tree = ast.parse((SCRIPTS / 'real-ui-e2e/run.py').read_text())
+        guarded = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id == 'PHONE':
+                for inner in node.body:
+                    guarded.update(id(n) for n in ast.walk(inner))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == 'phone' \
+                    and node.func.attr != 'enabled':
+                self.assertIn(id(node), guarded, f'phone.{node.func.attr} outside "if PHONE"')
+            # The ticket never goes through runner.run, which logs output into evidence.
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'run':
+                self.assertNotIn('pair-ticket', ast.dump(node))
+
+
 if __name__ == '__main__': unittest.main()
