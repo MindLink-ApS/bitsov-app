@@ -18533,6 +18533,9 @@ mod control_act_tests {
             admission_msat: 0, message_msat: 7000, max_routing_fee_msat: 0, total_msat: 7000, quoted: true, total_only: true,
         }));
         assert_eq!(serde_json::to_value(&err).unwrap()["admission"]["total_only"], true);
+        assert!(err.message.contains("It costs at most 7000 msat in all"), "{}", err.message);
+        assert!(!err.message.contains("to be admitted again"), "{}", err.message);
+        assert!(!err.message.contains("0 msat in network fees"), "{}", err.message);
         assert_eq!(compose_bodies(&node)[1]["max_total_msat"], 0);
         assert_eq!(pending(&node).unwrap().undelivered, record.undelivered);
         assert_eq!(pending(&node).unwrap().charge_id, None);
@@ -18576,6 +18579,9 @@ mod control_act_tests {
         assert_eq!(serde_json::to_value(&err).unwrap()["admission"], serde_json::json!({
             "admission_msat": 0, "message_msat": 8000, "max_routing_fee_msat": 0, "total_msat": 8000, "quoted": true, "total_only": true,
         }));
+        assert!(err.message.contains("It costs at most 8000 msat in all"), "{}", err.message);
+        assert!(!err.message.contains("to be admitted again"), "{}", err.message);
+        assert!(!err.message.contains("0 msat in network fees"), "{}", err.message);
         assert_eq!(compose_bodies(&node)[1]["max_total_msat"], 0);
         assert_eq!(book(&node), [(record.request_hash.clone(), 14000, true)]);
 

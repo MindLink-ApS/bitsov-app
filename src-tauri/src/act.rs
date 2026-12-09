@@ -474,6 +474,7 @@ impl ActionError {
     /// and admission again if the contact reconnected). The owner approves it.
     pub fn needs_admission(view: Option<AdmissionView>) -> Self {
         let price = match view {
+            Some(v) if v.total_only => format!(" It costs at most {} msat in all: the message price plus network fees.", v.total_msat),
             Some(v) if v.quoted => format!(" Their price: {} msat to be admitted again, then {} msat for this message, plus up to {} msat in network fees ({} msat in all). If your node is still admitted, it pays only the message and its network fee.", v.admission_msat, v.message_msat, v.max_routing_fee_msat, v.total_msat),
             Some(v) => format!(" About {} msat to be admitted again (what it cost before), then {} msat for this message: up to {} msat.", v.admission_msat, v.message_msat, v.total_msat),
             None => " Your node could not tell the price.".into(),
@@ -2745,5 +2746,21 @@ mod tests {
         assert_eq!(serde_json::to_value(&e).unwrap()["admission"], serde_json::json!({"admission_msat": 2000, "message_msat": 1000, "max_routing_fee_msat": 0, "total_msat": 3000, "quoted": true}));
         let total = AdmissionView { admission_msat: 0, message_msat: 8000, max_routing_fee_msat: 0, total_msat: 8000, quoted: true, total_only: true };
         assert_eq!(serde_json::to_value(ActionError::needs_admission(Some(total))).unwrap()["admission"], serde_json::json!({"admission_msat": 0, "message_msat": 8000, "max_routing_fee_msat": 0, "total_msat": 8000, "quoted": true, "total_only": true}));
+    }
+
+    #[test]
+    fn needs_admission_total_only_states_all_in_total_without_parts() {
+        let total = AdmissionView { admission_msat: 0, message_msat: 8000, max_routing_fee_msat: 0, total_msat: 8000, quoted: true, total_only: true };
+        let e = ActionError::needs_admission(Some(total));
+        assert_eq!((e.code, e.admission), ("retry_needs_admission", Some(total)));
+        assert_eq!(
+            e.message,
+            "Retry delivery paid nothing new. Delivering the message needs a new payment: its price, and admission again if the contact reconnected. Nothing was paid. It costs at most 8000 msat in all: the message price plus network fees. Approve it to continue, or stop retrying."
+        );
+        assert!(!e.message.contains("to be admitted again"), "{}", e.message);
+        assert!(!e.message.contains("0 msat in network fees"), "{}", e.message);
+        assert!(!e.message.contains("for this message, plus"), "{}", e.message);
+        let unquoted = ActionError::needs_admission(Some(AdmissionView { quoted: false, ..total }));
+        assert_eq!(unquoted.message, e.message);
     }
 }
