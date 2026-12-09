@@ -6405,7 +6405,8 @@ function Composer(props: {
   const dialFirst = async (t: TrackRef, card: Doorstep | null | undefined, dial: Actions['dialDoor']): Promise<ActionError | null> => {
     if (!card || t.kind !== 'peer' || card.node_id.toLowerCase() !== t.id.toLowerCase()) return null;
     const failed = await dial(card);
-    return failed === null ? null : { code: 'not_dispatched', message: failed };
+    // Said plainly, for message and file alike: the node's own reason is not for the owner.
+    return failed === null ? null : { code: 'not_dispatched', message: tr('dialFailedNothingPaid') };
   };
   /** The card and dial action as they are at the press: the send may run after this chat is gone. */
   const dialAtPress = () => untrack(() => ({ card: props.pendingDoor, dial: props.actions.dialDoor }));
@@ -7223,6 +7224,8 @@ function Composer(props: {
         setOwnerExpired(true);
         setNote(r.error.message);
       } else if (!r.ok && unchanged && (isBudgetStop(r.error) || ['owner_only', 'owner_contact_unavailable'].includes(r.error.code))) setNote(r.error.message);
+      // A file whose card dial failed was never sent (a message shows this as its Unsent card).
+      else if (!r.ok && unchanged && submittedMode === 'file' && unreachable) setNote(r.error.message);
       if (submittedMode === 'message') queue.settled(r, submittedTrack, submittedText, pressedAt(submittedRevision));
       };
       // The owner approved (at the node or on another device): the press becomes
@@ -7418,7 +7421,8 @@ function Composer(props: {
           if (r.ok && atPress.card && t.kind === 'peer') props.actions.doorOpened(t.id);
         }
         if (r.ok && unchanged()) fileGone();
-        else if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
+        // A failed dial never reached the file send: say why, the file stays attached.
+        else if (!r.ok && unchanged() && (isBudgetStop(r.error) || r.error.code === 'not_dispatched')) setNote(r.error.message);
         break;
     }
     setBusy(false);
