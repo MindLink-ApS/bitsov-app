@@ -6320,7 +6320,7 @@ function Composer(props: {
     // A card read but not dialled (VITE_KNOCK_IN_SEND): its signed prices are
     // the quote the owner approves; "Approve & send" dials first, and the node
     // refuses before paying if their live price is over this total.
-    const card = pendingDoor();
+    const card = cardPriced();
     if (card) {
       if (untrack(door)?.peer === target() && untrack(door)?.quote) return;
       setDoor({ peer: target(), quote: cardQuote(card) });
@@ -6391,17 +6391,24 @@ function Composer(props: {
     return d && !room() && props.track.kind === 'peer' && d.node_id.toLowerCase() === target().toLowerCase() ? d : null;
   };
   /**
+   * A read card prices the message by its signed quote only for a contact who
+   * still pays the door. Someone already written to keeps the live price; the
+   * press still dials the card first.
+   */
+  const cardPriced = (): Doorstep | null => (doorWanted() ? pendingDoor() : null);
+  /**
    * A read card not dialled yet (VITE_KNOCK_IN_SEND): every send path dials it
    * here, right before the send, after recipient, text and cap are frozen, so
    * an edit during the dial can never ride on this press. A failed dial is a
    * send that never left: nothing is paid and the message comes back.
    */
-  const dialFirst = async (t: TrackRef): Promise<ActionError | null> => {
-    const card = props.pendingDoor;
+  const dialFirst = async (t: TrackRef, card: Doorstep | null | undefined, dial: Actions['dialDoor']): Promise<ActionError | null> => {
     if (!card || t.kind !== 'peer' || card.node_id.toLowerCase() !== t.id.toLowerCase()) return null;
-    const failed = await props.actions.dialDoor(card);
+    const failed = await dial(card);
     return failed === null ? null : { code: 'not_dispatched', message: failed };
   };
+  /** The card and dial action as they are at the press: the send may run after this chat is gone. */
+  const dialAtPress = () => untrack(() => ({ card: props.pendingDoor, dial: props.actions.dialDoor }));
   const doorQuote = (): FirstContactQuote | null => {
     const d = door();
     return d && !room() && d.peer === target() ? d.quote : null;
@@ -6410,7 +6417,7 @@ function Composer(props: {
   const priceProblem = (): string | null => {
     if (props.admissionResume && mode() === 'message') return null;
     if (ownerExpired()) return tr('uiContactApprovalExpiredGetAFreshQuote');
-    if (!room() && !pendingDoor()) {
+    if (!room() && !cardPriced()) {
       if (props.quoteError) return props.quoteError;
       if (!props.quote) return tr('uiPriceLoading');
       if (props.quote.send_unavailable) return isChainUnavailable(props.quote.send_unavailable) ? tr('chainUnavailable') : peerNotReadyMessage(props.quote.send_unavailable, props.name) ?? tr('uiPriceUnavailable', props.quote.send_unavailable);
@@ -6428,7 +6435,7 @@ function Composer(props: {
       return null;
     }
     // A read card is priced only by its own signed quote, never by a live price read.
-    if (pendingDoor()) return tr('uiPriceLoading');
+    if (cardPriced()) return tr('uiPriceLoading');
     const q = props.quote!;
     if (q.peer_msat === null) return tr('uiPriceUnavailablePeerHasNotSharedAPrice');
     if (!Number.isSafeInteger(q.peer_msat) || q.peer_msat < 0) return tr('uiPriceUnavailableInvalidPeerPrice');
@@ -7166,14 +7173,18 @@ function Composer(props: {
       const cap = shown().msat!;
       if (submittedMode === 'message') { setPaidLine(null); setRaisedFrom(null); }
       const first = st.kind === 'first' ? firstPick() ?? st.suggest : undefined;
+      const atPress = dialAtPress();
       const dispatch = async (bubble?: string) => {
       // A message is in the stream as "Sending…" (its bubble) by now; the box
       // was freed when it became a send and is never touched from here.
       if (submittedMode === 'message' && bubble && queue.held()) { queue.holdBack(submittedTrack, bubble, submittedText); return; }
       if (submittedMode === 'message' && bubble && pressed) await followUp(pressed);
+      // Dial a read card first (pays nothing). The approval stays watched while
+      // it runs, and is checked again after it: leaving the chat or a replaced
+      // approval meanwhile stops it here, before anything is sent or paid.
+      const unreachable = await dialFirst(submittedTrack, atPress.card, atPress.dial);
       const unbound = submittedMode === 'message' && bubble && pressed ? stillBound(pressed) : null;
       if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound); return; }
-      const unreachable = await dialFirst(submittedTrack);
       const r = unreachable ? { ok: false as const, error: unreachable }
         : submittedMode === 'file'
         ? await props.actions.file(submittedTrack, submittedFile!, cap, first)
@@ -7356,12 +7367,14 @@ function Composer(props: {
           setDrafted(false);
         }
         setBusy(false);
+        const atPress = dialAtPress();
         const go = async () => {
           if (queue.held()) { queue.holdBack(t, bubble, text); return; }
           if (pressed) await followUp(pressed);
+          // As in the budget path: dial, then check the approval again, then send.
+          const unreachable = await dialFirst(t, atPress.card, atPress.dial);
           const unbound = pressed ? stillBound(pressed) : null;
           if (unbound) { queue.withdraw(t, bubble, text, unbound); return; }
-          const unreachable = await dialFirst(t);
           const r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.send(t, text, cap, undefined, bubble);
           noteBreaker(r);
           if (unchanged()) {
@@ -7398,7 +7411,8 @@ function Composer(props: {
         {
           const frozenFile = file()!;
           const frozenCap = shown().msat!;
-          const unreachable = await dialFirst(t);
+          const atPress = dialAtPress();
+          const unreachable = await dialFirst(t, atPress.card, atPress.dial);
           r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.file(t, frozenFile, frozenCap);
         }
         if (r.ok && unchanged()) fileGone();

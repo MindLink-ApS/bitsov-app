@@ -51,7 +51,7 @@ const frontDoor = (expiresIn = 3600): FrontDoor => ({
 });
 
 /** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
-function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean } = {}) {
+function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean } = {}) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   const callbacks = new Map<number, (e: unknown) => void>();
@@ -115,7 +115,10 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
     }),
     peers_list: () => (s.contact ? [{ node_id: ROBIN, addr: null, label: 'Robin', connected: true, fingerprint: null }] : []),
     rooms_list: () => [],
-    messages_list: () => [],
+    // `written`: this Mac already wrote to Robin (an earlier paid message), so no door is due.
+    messages_list: () => (opts.written
+      ? [{ id: 'm0', kind: 0, sender: OWN, recipient: ROBIN, timestamp: 1_724_999_000_000, plaintext: 'hi Robin', payment_amount_msat: 2000 }]
+      : []),
     front_door_read: () => frontDoor(opts.expiresIn),
     front_door_open: async () => {
       await opts.dialGate;
@@ -309,6 +312,50 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     await vi.advanceTimersByTimeAsync(2_000);
     expect(host.used('message_send')).toHaveLength(1);
     expect(host.used('message_send').some((c) => c.args!.plaintext === 'EDITED, never approved')).toBe(false);
+  });
+
+  it('leaving the chat during the dial stops it before anything is sent or paid', async () => {
+    let releaseDial!: () => void;
+    const dialGate = new Promise<void>((r) => { releaseDial = r; });
+    const host = freshMacHost({ dialGate });
+    await readCard(host);
+    sendButton().click();
+    await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1), { timeout: 5_000 });
+    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    await vi.advanceTimersByTimeAsync(100);
+    releaseDial();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(host.used('message_send')).toHaveLength(0);
+    expect(host.s.paid).toEqual([]);
+  });
+
+  it('an approval replaced during the dial stops it before anything is sent or paid', async () => {
+    let releaseDial!: () => void;
+    const dialGate = new Promise<void>((r) => { releaseDial = r; });
+    const host = freshMacHost({ dialGate });
+    await readCard(host);
+    sendButton().click();
+    await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1), { timeout: 5_000 });
+    // Another approval for Robin replaces the one this press made, and the app reads it.
+    const grant = (host.s.budget as BudgetView).node_grant!;
+    host.s.budget = { ...host.s.budget, node_grant: { ...grant, envelope_id_by_recipient: { [ROBIN]: 'env-other' } } } as BudgetView;
+    await vi.advanceTimersByTimeAsync(5_000);
+    releaseDial();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(host.used('message_send')).toHaveLength(0);
+    expect(host.s.paid).toEqual([]);
+  });
+
+  it('a card read for someone already written to keeps the live price, and still dials first', async () => {
+    const host = freshMacHost({ written: true, required: () => 2000 });
+    await readCard(host);
+    // No door is due: no card-priced entry fee, and the live message price is what Touch ID signs.
+    expect($('[data-touch-door]')).toBeNull();
+    expect($('[data-touch-per-act]')!.textContent).toBe('2 sats');
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(nodeCalls(host)).toEqual(['front_door_read', 'relation_approve', 'front_door_open', 'message_send']);
+    expect(host.used('message_send')[0].args).toMatchObject({ plaintext: 'Hello Robin', max_msat: 2000 });
   });
 
   it('with a spending window already open, Send still dials the read card first', async () => {
