@@ -6338,6 +6338,11 @@ function Composer(props: {
   // cap the owner confirms; the node pays that very invoice. A missing or
   // expired first-contact quote disables Send and offers a read-only retry.
   const [door, setDoor] = createSignal<{ peer: string; quote: FirstContactQuote | null; loading?: boolean; error?: unknown } | null>(null);
+  /** Their node already refused a message to this contact at this cap or more, before paying. */
+  const refusedAt = (peer: string, cap: number) => {
+    const r = untrack(doorRefused);
+    return !!r && r.peer === peer && cap <= r.msat;
+  };
   const doorQuote = (): FirstContactQuote | null => {
     const d = door();
     return d && !room() && d.peer === target() ? d.quote : null;
@@ -7107,6 +7112,8 @@ function Composer(props: {
       if (submittedMode === 'message' && bubble && pressed) await followUp(pressed);
       const unbound = submittedMode === 'message' && bubble && pressed ? stillBound(pressed) : null;
       if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound); return; }
+      // Queued behind a send their node refused at this cap: never repeat it.
+      if (submittedMode === 'message' && bubble && refusedAt(submittedPeer, cap)) { queue.withdraw(submittedTrack, bubble, submittedText, tr('uiFirstContactRefusedAtThisTotal')); return; }
       const r = submittedMode === 'file'
         ? await props.actions.file(submittedTrack, submittedFile!, cap, first)
         : await props.actions.send(submittedTrack, submittedText, cap, first, bubble);
@@ -7291,6 +7298,7 @@ function Composer(props: {
           if (pressed) await followUp(pressed);
           const unbound = pressed ? stillBound(pressed) : null;
           if (unbound) { queue.withdraw(t, bubble, text, unbound); return; }
+          if (refusedAt(peer, cap)) { queue.withdraw(t, bubble, text, tr('uiFirstContactRefusedAtThisTotal')); return; }
           const r = await props.actions.send(t, text, cap, undefined, bubble);
           noteBreaker(r);
           if (unchanged()) {

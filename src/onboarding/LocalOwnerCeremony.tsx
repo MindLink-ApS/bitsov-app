@@ -191,7 +191,10 @@ export function LocalOwnerCeremony(props: {
     <Show when={step() === 'uncertain'}>
       <p>{t('obLocalSetupUncertain')}</p>
       <button disabled={busy()} onClick={() => run(async () => {
-        await api.reconcile(); if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
+        await api.reconcile();
+        if (alive) { disarmExpiry(); setStep('done'); }
+        // As finalize: the host confirmed it, so report it even if the screen is gone.
+        props.onComplete();
       })}>{t('obCheckNodeContinue')}</button>
     </Show>
     <Show when={step() !== 'start' && step() !== 'restore' && step() !== 'done'}>

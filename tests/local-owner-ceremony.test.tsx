@@ -7,7 +7,7 @@ let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); document.body.innerHTML = ''; });
 const tick = async () => { await new Promise(r => setTimeout(r, 0)); };
 const click = async (text: string) => { [...document.querySelectorAll('button')].find(b => b.textContent === text)!.click(); await tick(); };
-function mount(overrides: Partial<OwnerApi> = {}, props: { start?: 'create' | 'restore' | null; touchId?: boolean; onStartUsed?: () => void } = {}) {
+function mount(overrides: Partial<OwnerApi> = {}, props: { start?: 'create' | 'restore' | null; touchId?: boolean; onStartUsed?: () => void; onComplete?: () => void } = {}) {
   const api: OwnerApi = { create: vi.fn(async () => pending()), cancel: vi.fn(async () => {}), finalize: vi.fn(async () => {}), reconcile: vi.fn(async () => {}), restore: vi.fn(async () => {}), ...overrides };
   dispose = render(() => <LocalOwnerCeremony api={api} onComplete={() => {}} {...props} />, document.body);
   return api;
@@ -42,6 +42,21 @@ it('a lost finalize is reconciled explicitly, never automatically retried', asyn
   await click('Check your box and continue');
   expect(api.reconcile).toHaveBeenCalledTimes(1);
   expect(api.finalize).toHaveBeenCalledTimes(1);
+});
+it('a reconcile confirmed after the screen is gone still reports the finished setup', async () => {
+  let confirm!: () => void;
+  const onComplete = vi.fn();
+  mount({
+    finalize: vi.fn(async () => { throw 'Outcome unknown; check the node'; }),
+    reconcile: vi.fn(() => new Promise<void>((r) => { confirm = r; })),
+  }, { onComplete });
+  await click('Create identity'); await click('I wrote it down');
+  await click('Confirm backup with Touch ID');
+  await click('Check your box and continue');
+  // A status poll takes the setup screen away before the reconcile replies.
+  dispose!(); dispose = undefined;
+  confirm(); await tick();
+  expect(onComplete).toHaveBeenCalledTimes(1);
 });
 it('clears the phrase on expiry and on unmount, including a late create response', async () => {
   const api = mount({ create: vi.fn(async () => ({ ...pending(), expires_at: Date.now() / 1000 + 0.05 })) });

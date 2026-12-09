@@ -47,7 +47,7 @@ const frontDoor = (): FrontDoor => ({
 });
 
 /** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
-function freshMacHost(price: { door: () => number; required?: () => number; admitted?: boolean; settledWithAutopay?: boolean } = { door: () => 5000 }) {
+function freshMacHost(price: { door: () => number; required?: () => number; admitted?: boolean; settledWithAutopay?: boolean; sendGate?: () => Promise<void> | undefined } = { door: () => 5000 }) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   const callbacks = new Map<number, (e: unknown) => void>();
@@ -148,7 +148,8 @@ function freshMacHost(price: { door: () => number; required?: () => number; admi
       s.refused.push(a!.max_msat as number);
       throw { code: 'price_cap_exceeded', message: 'The all-in price changed. Review the new quote.' };
     },
-    message_send: (a) => {
+    message_send: async (a) => {
+      await price.sendGate?.();
       // As the node: a first message to a stranger pays admission + message,
       // and nothing is paid if that is over the cap the app sent.
       if ((a!.max_msat as number) < (price.admitted ? 2000 : (price.required ?? price.door)())) {
@@ -302,6 +303,33 @@ describe('shipped build: first paid message to a new contact', () => {
     sendButton().click();
     await waitFor(() => expect(host.s.paid).toEqual([5000, 2000]), { timeout: 5_000 });
     expect(host.used('message_send').map((c) => c.args!.max_msat)).toEqual([5000, 7000]);
+  });
+
+  it('a message queued behind a refused one never goes out at the refused cap', async () => {
+    let door = 5000;
+    let release!: () => void;
+    let gate: Promise<void> | undefined;
+    const host = freshMacHost({ door: () => door, sendGate: () => gate });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    // Their price goes up; the first send is held at their node while a second is queued.
+    door = 7000;
+    gate = new Promise<void>((r) => { release = r; });
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    const box = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+    type(box, 'Second message');
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(100);
+    gate = undefined;
+    release();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(3_000);
+    // The queued one is held back as not sent, never dispatched at the refused 5,000.
+    expect(host.used('message_send').map((c) => c.args!.max_msat)).toEqual([5000]);
+    expect(host.s.paid).toEqual([]);
+    expect(mount.textContent).toContain('Second message');
   });
 
   it('a refusal at an unchanged total blocks Send instead of repeating the cap', async () => {
