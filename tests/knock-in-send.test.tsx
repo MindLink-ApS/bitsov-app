@@ -51,7 +51,7 @@ const frontDoor = (expiresIn = 3600): FrontDoor => ({
 });
 
 /** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
-function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean } = {}) {
+function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void> } = {}) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   const callbacks = new Map<number, (e: unknown) => void>();
@@ -119,7 +119,9 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
     messages_list: () => (opts.written
       ? [{ id: 'm0', kind: 0, sender: OWN, recipient: ROBIN, timestamp: 1_724_999_000_000, plaintext: 'hi Robin', payment_amount_msat: 2000 }]
       : []),
-    front_door_read: () => frontDoor(opts.expiresIn),
+    file_price: () => ({ principal_msat: 3000, max_routing_fee_msat: 0, total_msat: 3000 }),
+    file_send: (a) => ({ message_id: 'file-1', recipient: a!.recipient as string, filename: a!.filename as string, amount_msat: 3000, sent_at_ms: Date.now() }),
+    front_door_read: async () => { await opts.readGate; return frontDoor(opts.expiresIn); },
     front_door_open: async () => {
       await opts.dialGate;
       if (opts.dialFails) throw { code: 'node', message: 'Recipient is offline.' };
@@ -387,6 +389,57 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     expect(host.used('message_send')).toHaveLength(0);
     expect(host.s.paid).toEqual([]);
     expect(mount.textContent).toContain('Hello Robin');
+  });
+
+  for (const [what, leave] of [
+    ['the paste changes', (q: (sel: string) => HTMLElement | null) => {
+      const box = q('[data-discover-paste]') as HTMLTextAreaElement;
+      box.value = 'bitsov://front-door#someone-else';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    }],
+    ['the owner leaves Discover', (q: (sel: string) => HTMLElement | null) => { q('[data-track="porch"]')!.click(); }],
+  ] as const) {
+    it(`a card read that lands after ${what} opens no conversation`, async () => {
+      let release!: () => void;
+      const host = freshMacHost({ readGate: new Promise<void>((r) => { release = r; }) });
+      await toDiscover(host);
+      type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+      $<HTMLButtonElement>('[data-discover-read]')!.click();
+      await waitFor(() => expect(host.used('front_door_read')).toHaveLength(1));
+      leave($);
+      await vi.advanceTimersByTimeAsync(100);
+      release();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect($('[data-doorstep-name]')).toBeNull();
+      expect($('[data-composer] textarea')).toBeNull();
+    });
+  }
+
+  it('a file sent through an open window ends the card: a later send never redials it', { timeout: 30_000 }, async () => {
+    vi.useRealTimers();
+    vi.stubEnv('VITE_TOUCH_SEND_FIRST', '0');
+    const host = freshMacHost({ openWindow: true, expiresIn: 3 });
+    await toDiscover(host);
+    type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+    $<HTMLButtonElement>('[data-discover-read]')!.click();
+    await waitFor(() => expect($('[data-doorstep-name]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = $<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
+    // The card expires; a message afterwards goes out without dialling it again.
+    await new Promise((r) => setTimeout(r, 4_000));
+    $<HTMLButtonElement>('[data-composer-close]')?.click();
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; });
+    type(box, 'After the file');
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
   });
 
   it('pasting alone makes no node call; reading is on this Mac and says so', async () => {

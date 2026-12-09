@@ -99,6 +99,9 @@ export function DiscoverPanel(props: Props) {
   const [reading, setReading] = createSignal(false);
   const [localConsent, setLocalConsent] = createSignal(false);
   let readRevision = 0;
+  // A read that lands after the paste changed or this screen closed is stale:
+  // it must never open a conversation in place of the current one.
+  onCleanup(() => { readRevision++; });
 
   const nowSecs = () => Math.floor(props.now / 1000);
   const live = () => {
@@ -159,6 +162,8 @@ export function DiscoverPanel(props: Props) {
           rows={3}
           value={pasted()}
           onInput={(e) => {
+            readRevision++;
+            setReading(false);
             setPasted(e.currentTarget.value);
             setCard(null);
             setErr(null);
