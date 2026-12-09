@@ -53,16 +53,20 @@ it('preserves quoted versus estimated admission, fee ceilings, and approval in D
     .toBe('Kræver op til cirka 4 sats mere: beskedens pris og adgang igen, hvis det kræves.');
   expect(admissionCopy({ admission_msat: 0, message_msat: 2000, max_routing_fee_msat: 0, total_msat: 2000, quoted: true }).body)
     .toBe('Betal 2 sats for at sende færdig.');
-  expect(admissionCopy({ admission_msat: 0, message_msat: 8000, max_routing_fee_msat: 0, total_msat: 8000, quoted: true, total_only: true })).toEqual({
+  const totalOnlyDa = admissionCopy({ admission_msat: 0, message_msat: 8000, max_routing_fee_msat: 0, total_msat: 8000, quoted: true, total_only: true });
+  expect(totalOnlyDa).toEqual({
     body: 'Betal højst 8 sats i alt for at sende færdig, inklusive netværksgebyrer.',
-    detail: 'Deres pris for beskeden er ændret, så BitSov viser kun det højeste, det kan koste i alt: 8 sats. Der betales ikke mere uden at spørge dig.',
+    detail: 'BitSov viser det højeste, det kan koste i alt: 8 sats, beskedens pris plus netværksgebyrer. Der betales ikke mere uden at spørge dig.',
     action: 'Betal højst 8 sats og send',
   });
-  expect(admissionCopy({ admission_msat: 0, message_msat: 7500, max_routing_fee_msat: 0, total_msat: 7500, quoted: true, total_only: true })).toEqual({
+  expect(totalOnlyDa.detail.toLowerCase()).not.toContain('ændret');
+  const totalOnlyFractionalDa = admissionCopy({ admission_msat: 0, message_msat: 7500, max_routing_fee_msat: 0, total_msat: 7500, quoted: true, total_only: true });
+  expect(totalOnlyFractionalDa).toEqual({
     body: 'Betal højst ca. 8 sats i alt for at sende færdig, inklusive netværksgebyrer.',
-    detail: 'Deres pris for beskeden er ændret, så BitSov viser kun det højeste, det kan koste i alt: 7,5 sats. Der betales ikke mere uden at spørge dig.',
+    detail: 'BitSov viser det højeste, det kan koste i alt: 7,5 sats, beskedens pris plus netværksgebyrer. Der betales ikke mere uden at spørge dig.',
     action: 'Betal højst ca. 8 sats og send',
   });
+  expect(totalOnlyFractionalDa.detail.toLowerCase()).not.toContain('ændret');
 });
 it('keeps the English money warnings unchanged', () => {
   setLanguagePref('en');
@@ -109,9 +113,11 @@ it('keeps the English money warnings unchanged', () => {
     .toBe('Needs up to about 4 sats more: the message price and admission again if it is due.');
   expect(admissionCopy({ admission_msat: 0, message_msat: 2000, max_routing_fee_msat: 0, total_msat: 2000, quoted: true }).body)
     .toBe('Pay 2 sats to finish sending.');
-  expect(admissionCopy({ admission_msat: 0, message_msat: 8000, max_routing_fee_msat: 0, total_msat: 8000, quoted: true, total_only: true })).toEqual({
+  const totalOnlyEn = admissionCopy({ admission_msat: 0, message_msat: 8000, max_routing_fee_msat: 0, total_msat: 8000, quoted: true, total_only: true });
+  expect(totalOnlyEn).toEqual({
     body: 'Pay up to 8 sats in total to finish sending, including network fees.',
-    detail: 'Their message price changed, so BitSov shows only the most this can cost in all: 8 sats. Nothing more is paid without asking you.',
+    detail: 'BitSov shows the most this can cost in all: 8 sats, the message price plus network fees. Nothing more is paid without asking you.',
     action: 'Pay up to 8 sats and send',
   });
+  expect(totalOnlyEn.detail.toLowerCase()).not.toContain('changed');
 });
