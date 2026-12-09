@@ -63,6 +63,7 @@ const FLAGS = {
   A: { VITE_TRUST_IN_SETUP: '1', VITE_TOUCH_SEND_FIRST: '1', VITE_STARTER_BALANCE: '1', VITE_STARTER_AUTO: '1' },
   B: { VITE_TRUST_IN_SETUP: '1', VITE_TOUCH_SEND_FIRST: '1', VITE_STARTER_BALANCE: '1', VITE_STARTER_AUTO: '0' },
   C: { VITE_TRUST_IN_SETUP: '0', VITE_TOUCH_SEND_FIRST: '0', VITE_STARTER_BALANCE: '0', VITE_STARTER_AUTO: '0' },
+  AK: { VITE_TRUST_IN_SETUP: '1', VITE_TOUCH_SEND_FIRST: '1', VITE_STARTER_BALANCE: '1', VITE_STARTER_AUTO: '1', VITE_KNOCK_IN_SEND: '1' },
 } as const;
 
 const spendView = (state: SpendView['state'], extra: Partial<SpendView> = {}): SpendView => ({
@@ -464,5 +465,37 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       '1 PAYS "Send"',
     ]);
     expect(person.total()).toBe(11);
+  });
+
+  it('AK (as A, plus Knock folded into Approve & send) = 6', async () => {
+    const { host, person } = await setup(FLAGS.AK);
+    await person.step('CHOICE', 'Start screen: "Paste a contact\'s card" (of three)', async () => {
+      welcome('Paste a contact’s card').click();
+      await waitFor(() => expect($('[data-discover-paste]')).not.toBeNull());
+    });
+    await person.step('OUTSIDE', 'Get Robin\'s card link (from a note or message)');
+    await person.step('TYPED', 'Paste the card, "Read card" (opens the conversation)', () => {
+      type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+      $<HTMLButtonElement>('[data-discover-read]')!.click();
+    });
+    await waitFor(() => expect($('[data-doorstep-name]')).not.toBeNull());
+    expect(host.used('front_door_open')).toHaveLength(0);
+    await waitFor(() => expect(host.used('starter_request')).toHaveLength(1), { timeout: 5_000 });
+    await person.step('WAIT', 'Starter balance arrives (the app asked for it at setup)', () => host.starterArrives());
+    const approve = await sendFirstMessage(host, person, true);
+    expect(host.used('front_door_open')).toHaveLength(1);
+    paidOnce(host, approve);
+    expect(person.list()).toEqual([
+      '1 CHOICE Create my box on this Mac (or a box at home)',
+      '1 TASK Write the 12 words down, "I wrote it down"',
+      '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
+      '1 CHOICE Start screen: "Paste a contact\'s card" (of three)',
+      '0 OUTSIDE Get Robin\'s card link (from a note or message)',
+      '1 TYPED Paste the card, "Read card" (opens the conversation)',
+      '0 WAIT Starter balance arrives (the app asked for it at setup)',
+      '1 PAYS Type the message, "Approve & send"',
+      '0 ONLY Touch ID sheet for that approval',
+    ]);
+    expect(person.total()).toBe(6);
   });
 });

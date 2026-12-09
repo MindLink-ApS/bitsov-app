@@ -37,6 +37,7 @@ import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, WEEKLY_BUDGET_TERMS, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
+import { knockInSendEnabled } from './knockInSend';
 import { pausedUntilText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
@@ -336,6 +337,10 @@ export type Actions = {
   stopRetrying: (t: TrackRef | null, pendingId: string | null) => Promise<Outcome<string>>;
   /** The door card: a stranger's signed quote, or null when the node cannot give one. */
   doorQuote: (peer: string) => Promise<FirstContactQuote | null>;
+  /** VITE_KNOCK_IN_SEND: dial a read card's node (pays nothing). An error message, or null when dialled. */
+  dialDoor: (step: Doorstep) => Promise<string | null>;
+  /** VITE_KNOCK_IN_SEND: the first send to this read card finished; price it live from now on. */
+  doorOpened: (peer: string) => void;
   ownerRequest: (peer: string, cap: number, budget: number) => Promise<Outcome<OwnerContactApproval | null>>;
   ownerStatus: (id: string, recipient?: string, maxMsat?: number) => Promise<Outcome<OwnerContactApproval>>;
   /** Our node already holds an E2EE session with this contact: it admitted them, so a new client needs no first-contact approval. */
@@ -2046,6 +2051,15 @@ export function ControlCenter(props: Props) {
       return { ...approvalResult(r), readsFrom };
     },
     doorQuote: (peer) => source.firstContactQuote(peer),
+    dialDoor: async (step) => {
+      try {
+        await source.frontDoorOpen(step.link, false);
+        return null;
+      } catch (e) {
+        return asActionError(e).message;
+      }
+    },
+    doorOpened: (peer) => { if (doorstep[peer.toLowerCase()]?.pending) setDoorstep(peer.toLowerCase(), 'pending', false); },
     ownerRequest: (peer, cap, budget) => act(() => source.firstContactRequest(peer, cap, budget)),
     ownerStatus: (id, recipient, maxMsat) => act(() => maxMsat === undefined ? source.firstContactStatus(id, recipient) : source.firstContactStatus(id, recipient, maxMsat)),
     knownAtNode: (peer) => peerById().get(peer.toLowerCase())?.session === true,
@@ -2581,6 +2595,24 @@ export function ControlCenter(props: Props) {
                       setDoorstep(card.node_id.toLowerCase(), step);
                       openDoorstep(step);
                     }}
+                    onRead={knockInSendEnabled() ? (card) => {
+                      // Read, not dialled: the first "Approve & send" dials, approves and sends.
+                      const step: Doorstep = {
+                        node_id: card.node_id,
+                        network: card.network,
+                        endpoint: card.endpoint,
+                        reach: card.reach,
+                        admission_msat: card.prices.admission_msat,
+                        message_msat: card.prices.message_msat,
+                        issued_at: card.issued_at,
+                        expires_at: card.expires_at,
+                        link: card.link,
+                        pending: true,
+                        display_name: card.profile.display_name,
+                      };
+                      setDoorstep(card.node_id.toLowerCase(), step);
+                      openDoorstep(step);
+                    } : undefined}
                   />
                 </Match>
                 <Match when={t().kind === 'bound' ? localRoom((t() as { id: string }).id) : undefined}>
@@ -3634,6 +3666,10 @@ function Conversation(props: {
         <Show when={props.doorstep}>
           {(c) => (
             <p class="day" data-doorstep={c().node_id}>
+              <Show when={c().pending && c().display_name}>
+                <strong class="doorstep-name" data-doorstep-name>{tr('doorstepNameOnCard', c().display_name!)}</strong>{' '}
+                <code>{shortId(c().node_id)}</code>{' '}
+              </Show>
               {tr('chatDoorstep', props.name, fmtAmount(allIn(c().admission_msat), 'up'), fmtAmount(allIn(c().message_msat), 'up'))}
             </p>
           )}
@@ -3734,6 +3770,7 @@ function Conversation(props: {
         // Admission is per direction: messages they sent us do not open their
         // door for ours. A first contact is our first outgoing message.
         firstContact={props.track.kind === 'peer' && !props.messages.some((m) => isOutgoing(m, props.ownId))}
+        pendingDoor={knockInSendEnabled() && props.doorstep?.pending ? props.doorstep : null}
         spend={props.spend}
         spendError={props.spendError}
         budget={props.budget}
@@ -5780,6 +5817,8 @@ function Composer(props: {
   roomQuote: RoomQuote | null;
   filePrice: PaymentQuote | null;
   firstContact: boolean;
+  /** VITE_KNOCK_IN_SEND: a read card not dialled yet. */
+  pendingDoor?: Doorstep | null;
   spend: SpendView | null;
   spendError: string | undefined;
   budget?: BudgetView | null;
@@ -6278,6 +6317,15 @@ function Composer(props: {
   const stand = () => budgetStand(budget(), target(), room(), mode() === 'message' && props.admissionResume ? 0 : shown().msat, readmit());
   createEffect(() => {
     if (props.moneyBlocked) { setDoor(null); return; }
+    // A card read but not dialled (VITE_KNOCK_IN_SEND): its signed prices are
+    // the quote the owner approves; "Approve & send" dials first, and the node
+    // refuses before paying if their live price is over this total.
+    const card = pendingDoor();
+    if (card) {
+      if (untrack(door)?.peer === target() && untrack(door)?.quote) return;
+      setDoor({ peer: target(), quote: cardQuote(card) });
+      return;
+    }
     // A contact not yet admitted is priced by their door quote (admission +
     // message + fee ceiling) whenever the next press approves or sends: a
     // Touch ID approval, the open spend window, or the first-spend sheet.
@@ -6338,6 +6386,10 @@ function Composer(props: {
   // cap the owner confirms; the node pays that very invoice. A missing or
   // expired first-contact quote disables Send and offers a read-only retry.
   const [door, setDoor] = createSignal<{ peer: string; quote: FirstContactQuote | null; loading?: boolean; error?: unknown } | null>(null);
+  const pendingDoor = (): Doorstep | null => {
+    const d = props.pendingDoor;
+    return d && !room() && props.track.kind === 'peer' && d.node_id.toLowerCase() === target().toLowerCase() ? d : null;
+  };
   const doorQuote = (): FirstContactQuote | null => {
     const d = door();
     return d && !room() && d.peer === target() ? d.quote : null;
@@ -6346,7 +6398,7 @@ function Composer(props: {
   const priceProblem = (): string | null => {
     if (props.admissionResume && mode() === 'message') return null;
     if (ownerExpired()) return tr('uiContactApprovalExpiredGetAFreshQuote');
-    if (!room()) {
+    if (!room() && !pendingDoor()) {
       if (props.quoteError) return props.quoteError;
       if (!props.quote) return tr('uiPriceLoading');
       if (props.quote.send_unavailable) return isChainUnavailable(props.quote.send_unavailable) ? tr('chainUnavailable') : peerNotReadyMessage(props.quote.send_unavailable, props.name) ?? tr('uiPriceUnavailable', props.quote.send_unavailable);
@@ -6363,6 +6415,8 @@ function Composer(props: {
       if (refused && refused.peer === target() && d.quote.total_msat <= refused.msat) return tr('uiFirstContactRefusedAtThisTotal');
       return null;
     }
+    // A read card is priced only by its own signed quote, never by a live price read.
+    if (pendingDoor()) return tr('uiPriceLoading');
     const q = props.quote!;
     if (q.peer_msat === null) return tr('uiPriceUnavailablePeerHasNotSharedAPrice');
     if (!Number.isSafeInteger(q.peer_msat) || q.peer_msat < 0) return tr('uiPriceUnavailableInvalidPeerPrice');
@@ -7044,6 +7098,14 @@ function Composer(props: {
     }
     if (needsTouch()) {
       if (pressed) { setNote(TOUCH_AGAIN()); return; }
+      const card = pendingDoor();
+      if (card) {
+        // The one press: dial their node (pays nothing), then approve and send.
+        setBusy(true);
+        const failed = await props.actions.dialDoor(card);
+        setBusy(false);
+        if (failed) { setNote(failed); return; }
+      }
       // Where the host names each contact's envelope, the message waits in its
       // bubble and goes once that very envelope is live (approve & send);
       // otherwise this contact is approved and the draft stays (plain flow).
@@ -7118,6 +7180,7 @@ function Composer(props: {
       }
       if (r.ok && readmitQuote()?.peer === submittedPeer) setReadmitQuote(null);
       if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer: submittedPeer, price: r.error.admission });
+      if (r.ok) props.actions.doorOpened(submittedPeer);
       if (r.ok && readmitFor() === submittedPeer) setReadmitFor(null);
       // Keyed by the peer, not the box: a plain Send has already cleared it.
       else if (!r.ok && target() === submittedPeer && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorWanted()) {
@@ -7125,6 +7188,7 @@ function Composer(props: {
         // never send at the refused cap a second time.
         setDoorRefused({ peer: submittedPeer, msat: cap });
         setDoor(null);
+        props.actions.doorOpened(submittedPeer);
       } else if (!r.ok && r.error.code === 'grant_readmission') {
         if (target() === submittedPeer) setDoor(null);
         setReadmitFor(submittedPeer);
@@ -7297,12 +7361,14 @@ function Composer(props: {
             if (!r.ok && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) { setRaisedFrom(cap); setReadmitQuote(null); }
           }
           if (r.ok && readmitQuote()?.peer === peer) setReadmitQuote(null);
+          if (r.ok) props.actions.doorOpened(peer);
           if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer, price: r.error.admission });
           else if (!r.ok && target() === peer && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorWanted()) {
             // A contact not yet admitted refused this total before paying: read
             // their quote again; this cap is never sent again.
             setDoorRefused({ peer, msat: cap });
             setDoor(null);
+            props.actions.doorOpened(peer);
           }
           if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
           queue.settled(r, t, text, pressedAt(submittedRevision));
@@ -7668,7 +7734,8 @@ function Composer(props: {
             // Signal-like: Enter sends, Shift+Enter is a new line.
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
               e.preventDefault();
-              if (!e.repeat) void submit();
+              // A first message to a card just read pays their entry fee: only the button sends it.
+              if (!e.repeat && !pendingDoor()) void submit();
             }
           }}
           aria-label={tr('uiMessage', props.name)}
@@ -8160,6 +8227,19 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
 
 /** What one Touch ID tap allows a contact by default (the host uses the same). */
 export const ENVELOPE_BUDGET_MSAT = 200_000;
+/** A read card's signed prices as a first-contact quote: entry fee + message + fee ceiling. */
+export const cardQuote = (card: Doorstep): FirstContactQuote => {
+  const fee = routingFee(card.admission_msat) + routingFee(card.message_msat);
+  return {
+    recipient: card.node_id,
+    admission_msat: card.admission_msat,
+    message_msat: card.message_msat,
+    max_routing_fee_msat: fee,
+    total_msat: card.admission_msat + card.message_msat + fee,
+    expires_at: card.expires_at,
+  };
+};
+
 export const envelopePerAct = (priceMsat: number | null) =>
   Math.min(Math.max(priceMsat ?? 10_000, 1_000), ENVELOPE_BUDGET_MSAT);
 

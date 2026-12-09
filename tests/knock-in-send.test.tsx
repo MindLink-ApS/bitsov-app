@@ -1,0 +1,346 @@
+// VITE_KNOCK_IN_SEND: reading a public card opens its conversation, and the
+// first "Approve & send" dials their node, approves and sends in one press.
+// The consent must be the one Knock gave, with one press fewer.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render } from 'solid-js/web';
+import App from '../src/App';
+import { setLanguagePref } from '../src/i18n';
+import { INITIAL_PAIRING } from '../src/onboarding/pairing';
+import { resetContactsForTests } from '../src/control/petnames';
+import { RELATION_ENVELOPE_ID_CAPABILITY } from '../src/control/ownerApproval';
+import { resetLocalSetupCompletedForTests } from '../src/control/setupSession';
+import type { BudgetView, FrontDoor, SpendView } from '../src/control/types';
+import type { StarterStatus as StarterStatusLike } from '../src/control/starter';
+import viteConfig, { knockInSendFlag } from '../vite.config';
+import { knockInSendEnabled } from '../src/control/knockInSend';
+import { waitFor } from './helpers/fake-clock';
+
+const phrase = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
+const OWN = 'a1b2c3d4'.repeat(8);
+const ROBIN = 'c'.repeat(64);
+const DAY = 86_400_000;
+const CARD_LINK = 'bitsov://front-door#robin-card';
+const NODE_CALLS = ['front_door_read', 'front_door_open', 'first_contact_quote', 'relation_approve', 'message_send'];
+
+const spendView = (state: SpendView['state'], extra: Partial<SpendView> = {}): SpendView => ({
+  state,
+  basis: null,
+  open_until_ms: null,
+  pending: null,
+  window_ms: 600_000,
+  granted_op: null,
+  armed_by_request: null,
+  ...extra,
+});
+
+const frontDoor = (expiresIn = 3600): FrontDoor => ({
+  node_id: ROBIN,
+  network: 'signet',
+  endpoint: 'robin.example:9735',
+  reach: 'public',
+  seq: 1,
+  issued_at: Math.floor(Date.now() / 1000) - 60,
+  expires_at: Math.floor(Date.now() / 1000) + expiresIn,
+  prices: { admission_msat: 3000, message_msat: 2000, page_msat: 1000, price_epoch: 1 },
+  profile: { kind: 'person', display_name: 'Robin', tagline: '', about: '' },
+  media: [],
+  links: [],
+  link: CARD_LINK,
+  verified: true,
+  fresh: true,
+});
+
+/** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
+function freshMacHost(opts: { required?: () => number; expiresIn?: number } = {}) {
+  resetContactsForTests();
+  const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
+  const callbacks = new Map<number, (e: unknown) => void>();
+  const s = {
+    phase: 'fresh' as 'fresh' | 'bootstrap' | 'settled',
+    trusted: null as string | null,
+    starter: { state: 'not_requested', hub_configured: true } as StarterStatusLike,
+    balance_msat: 0,
+    contact: false,
+    paid: [] as number[],
+    refused: [] as number[],
+    spend: spendView('locked'),
+    budget: {
+      paused: false,
+      autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null },
+      waiting_for_owner: false,
+      armed_by_request: null,
+      preset: 'careful',
+      ceiling_msat: 500_000,
+      spent_msat: 0,
+      unsettled_msat: 0,
+      rows: [],
+      presets: [],
+      window_ms: DAY,
+      max_daily_msat: 100_000_000,
+      node_grant: null,
+    } as unknown as BudgetView,
+  };
+  const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
+    node_status: () => s.phase === 'fresh'
+      ? { ready: false, node_id: null, error: null, local_setup_needed: true }
+      : s.phase === 'bootstrap'
+        ? { ready: false, node_id: null, error: null, local_owner: true, owner_warning: null, owner_no_touch_id: false }
+        : { ready: true, node_id: OWN, error: null, local_owner: false, owner_warning: null, owner_no_touch_id: false },
+    pairing_status: () => s.phase === 'fresh'
+      ? INITIAL_PAIRING
+      : s.phase === 'bootstrap'
+        ? { ...INITIAL_PAIRING, state: 'paired', remote: false, scopes: ['identity'], bootstrap: 'bootstrap' }
+        : { ...INITIAL_PAIRING, state: 'paired', remote: false, scopes: ['read', 'receive', 'spend'], bootstrap: null, trust_acknowledged_node_id: s.trusted },
+    node_setup_local: () => { s.phase = 'bootstrap'; },
+    local_owner_create: () => ({ ceremony_id: 'd'.repeat(32), node_id: OWN, mnemonic: phrase, backup_check: [0, 4, 9], expires_at: 9999999999 }),
+    local_owner_finalize: () => { s.phase = 'settled'; },
+    local_owner_reconcile: () => undefined,
+    trust_acknowledge: (a) => { s.trusted = a?.node_id as string; return true; },
+    node_overview: () => ({
+      node_id: OWN, status: 'ok', version: 'api v2', connected_peers: s.contact ? 1 : 0, e2ee_sessions: s.contact ? 1 : 0,
+      pending_deliveries: 0, lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk',
+      chain_backend: 'esplora', network: 'signet', read_at: Date.now(),
+      capabilities: [RELATION_ENVELOPE_ID_CAPABILITY, 'front_door_v1', 'starter_channel_request_v1'],
+    }),
+    peers_list: () => (s.contact ? [{ node_id: ROBIN, addr: null, label: 'Robin', connected: true, fingerprint: null }] : []),
+    rooms_list: () => [],
+    messages_list: () => [],
+    front_door_read: () => frontDoor(opts.expiresIn),
+    front_door_open: () => { s.contact = true; return frontDoor(opts.expiresIn); },
+    front_door_mine: () => null,
+    price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
+    first_contact_quote: (a) => ({
+      recipient: a!.peer as string, admission_msat: (opts.required?.() ?? 5000) - 2000, message_msat: 2000, max_routing_fee_msat: 0, total_msat: opts.required?.() ?? 5000,
+      expires_at: Math.floor(Date.now() / 1000) + 60,
+    }),
+    payments_overview: () => ({ balance_msat: s.balance_msat, lightning_outbound_msat: s.balance_msat, channels: [] }),
+    fund_state: () => null,
+    invoice_create: (a) => ({ bolt11: 'lntbs1outsidepayment', amount_msat: a!.amount_msat as number, note: null, expires_at_ms: Date.now() + 3_600_000 }),
+    invoice_status: () => ({ state: s.balance_msat > 0 ? 'paid' : 'waiting', amount_msat: s.balance_msat > 0 ? s.balance_msat : null }),
+    starter_current: () => s.starter,
+    starter_request: (a) => {
+      s.starter = { state: 'requested', hub_configured: true, request_id: a!.request_id as string, verified: false };
+      return s.starter;
+    },
+    device_key_status: () => ({ available: true, state: 'registered', fingerprint: 'AB', owner_action: null, expires_at_ms: null }),
+    owner_device_keys: () => ({ device_keys: [{ fingerprint: 'AB', active: true }], cooldown_until: null }),
+    owner_approvals_pending: () => [],
+    spend_status: () => s.spend,
+    budget_status: () => s.budget,
+    relation_approve: (a) => {
+      const peer = (a!.peer as string).toLowerCase();
+      const perAct = (a!.per_act_max_msat as number | null) ?? 200_000;
+      const until = Date.now() + DAY;
+      s.spend = spendView('open', { basis: 'node_grant', open_until_ms: Date.now() + 600_000, granted_op: 'cd34', envelope_id: 'env-1' });
+      s.budget = {
+        ...s.budget,
+        node_grant: {
+          budget_msat: 200_000, remaining_msat: 200_000, per_call_max_msat: perAct, message_per_payment_max_msat: perAct,
+          expires_at_ms: until, envelopes: { [peer]: until }, envelope_id_by_recipient: { [peer]: 'env-1' },
+        },
+      } as BudgetView;
+      return s.spend;
+    },
+    message_send: (a) => {
+      // As the node: a first message to a stranger pays admission + message,
+      // and nothing is paid if that is over the cap the app sent.
+      if ((a!.max_msat as number) < (opts.required?.() ?? 5000)) {
+        s.refused.push(a!.max_msat as number);
+        throw { code: 'price_cap_exceeded', message: 'The all-in price changed. Review the new quote.' };
+      }
+      s.paid.push(3000, 2000);
+      return {
+        message_id: 'first-paid', recipient: a!.recipient as string, is_room: false, delivered: true,
+        amount_msat: 2000, readmission_msat: 3000, fee_paid_msat: 0, sent_at_ms: Date.now(),
+      };
+    },
+    live_link: () => null,
+    'plugin:event|listen': (a) => a!.handler as number,
+    'plugin:event|unlisten': () => null,
+  };
+  vi.stubGlobal('__TAURI_INTERNALS__', {
+    transformCallback: (cb: (e: unknown) => void) => { const id = callbacks.size + 1; callbacks.set(id, cb); return id; },
+    invoke: (cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      const reply = replies[cmd];
+      if (!reply) return Promise.reject(new Error(`unavailable: ${cmd}`));
+      try { return Promise.resolve(reply(args)); } catch (e) { return Promise.reject(e); }
+    },
+  });
+  vi.stubGlobal('__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => {} });
+  /** The starter hub opens the channel: money arrives with no action by the person. */
+  const starterArrives = () => {
+    s.starter = { ...s.starter, state: 'ready', verified: true, push_sats: 20_000 };
+    s.balance_msat = 20_000_000;
+  };
+  /** Someone outside the app pays the invoice: money arrives with no action in the app. */
+  const outsidePays = (msat: number) => { s.balance_msat = msat; };
+  return { calls, s, used: (cmd: string) => calls.filter((c) => c.cmd === cmd), starterArrives, outsidePays };
+}
+
+
+describe('VITE_KNOCK_IN_SEND build flag', () => {
+  it('defaults off unless set to the exact value "1"', () => {
+    for (const v of [undefined, '', '0', 'true', 'yes']) {
+      expect(knockInSendFlag(v === undefined ? {} : { VITE_KNOCK_IN_SEND: v })).toBe('0');
+      expect(knockInSendEnabled(v === undefined ? {} : { VITE_KNOCK_IN_SEND: v })).toBe(false);
+    }
+    expect(knockInSendFlag({ VITE_KNOCK_IN_SEND: '1' })).toBe('1');
+    expect(knockInSendEnabled({ VITE_KNOCK_IN_SEND: '1' })).toBe(true);
+    expect((viteConfig as { define?: Record<string, unknown> }).define?.['import.meta.env.VITE_KNOCK_IN_SEND']).toBe('"0"');
+  });
+});
+
+describe('first message to a read card, Knock folded into "Approve & send"', () => {
+  let dispose: (() => void) | undefined;
+  let mount: HTMLElement;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setLanguagePref('en');
+    localStorage.clear();
+    resetLocalSetupCompletedForTests();
+    for (const [k, v] of Object.entries({ VITE_TRUST_IN_SETUP: '1', VITE_TOUCH_SEND_FIRST: '1', VITE_STARTER_BALANCE: '0', VITE_STARTER_AUTO: '0' })) vi.stubEnv(k, v);
+  });
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+    mount?.remove();
+    document.body.innerHTML = '';
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    localStorage.clear();
+    resetLocalSetupCompletedForTests();
+  });
+
+  const $ = <T extends HTMLElement = HTMLElement>(sel: string) => mount.querySelector<T>(sel);
+  const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const sendButton = () => $<HTMLButtonElement>('[data-send]')!;
+  const nodeCalls = (host: ReturnType<typeof freshMacHost>) => host.calls.filter((c) => NODE_CALLS.includes(c.cmd)).map((c) => c.cmd);
+
+  /** Fresh Mac, set up, money in, on the Discover screen with nothing pasted. */
+  async function toDiscover(host: ReturnType<typeof freshMacHost>, flag: '1' | '0' = '1') {
+    vi.stubEnv('VITE_KNOCK_IN_SEND', flag);
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <App />, mount);
+    await waitFor(() => expect($('[data-local-setup-confirm]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
+    await waitFor(() => expect(mount.textContent).toContain('abandon'));
+    $<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await waitFor(() => expect(mount.querySelectorAll('[data-local-owner] input')).toHaveLength(3));
+    const inputs = [...mount.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
+    ['abandon', 'above', 'abuse'].forEach((w, i) => type(inputs[i], w));
+    $<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await waitFor(() => expect($('[data-welcome]')).not.toBeNull(), { timeout: 10_000 });
+    host.outsidePays(20_000_000);
+    [...mount.querySelectorAll<HTMLButtonElement>('[data-welcome] button')].find((b) => b.textContent === 'Paste a contact’s card')!.click();
+    await waitFor(() => expect($('[data-discover-paste]')).not.toBeNull());
+  }
+
+  async function readCard(host: ReturnType<typeof freshMacHost>) {
+    await toDiscover(host);
+    type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+    $<HTMLButtonElement>('[data-discover-read]')!.click();
+    await waitFor(() => expect($('[data-doorstep-name]')).not.toBeNull());
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; });
+    type(box, 'Hello Robin');
+    await waitFor(() => {
+      expect(sendButton().disabled).toBe(false);
+      expect(sendButton().textContent).toBe('Approve & send');
+    }, { timeout: 5_000 });
+    return box;
+  }
+
+  it('the send card shows name, key, entry fee, message, fee ceiling and total; Touch ID signs that total', async () => {
+    const host = freshMacHost();
+    await readCard(host);
+    // Name prominent, with the key fragment the Touch ID dialog names.
+    expect($('[data-doorstep-name]')!.textContent).toBe('Robin (the name on their card)');
+    expect($('[data-doorstep]')!.textContent).toContain(`${ROBIN.slice(0, 8)}…${ROBIN.slice(-8)}`);
+    expect($('[data-touch-peer]')!.textContent).toBe(`${ROBIN.slice(0, 8)}…${ROBIN.slice(-8)}`);
+    // The signed card: entry fee 3 + message 2 + fee ceiling 10 (5 + 5) = 15 sats.
+    expect(mount.textContent).toContain('Entry fee: 3 sats · message: 2 sats · routing fee at most: 10 sats · total at most: 15 sats');
+    expect($('[data-touch-door]')!.textContent).toContain('entry fee 3 sats + message 2 sats + network fee at most 10 sats = at most 15 sats, the amount Touch ID signs per message.');
+    expect($('[data-touch-per-act]')!.textContent).toBe('15 sats');
+    expect(nodeCalls(host)).toEqual(['front_door_read']);
+
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    // One press: dial (pays nothing), then Touch ID at exactly the shown total, then the send at it.
+    expect(nodeCalls(host)).toEqual(['front_door_read', 'front_door_open', 'relation_approve', 'message_send']);
+    expect(host.used('front_door_open')[0].args).toEqual({ text: CARD_LINK, allow_local: false });
+    expect(host.used('relation_approve')[0].args).toMatchObject({ peer: ROBIN, per_act_max_msat: 15_000 });
+    expect(host.used('message_send')[0].args).toMatchObject({ recipient: ROBIN, plaintext: 'Hello Robin', max_msat: 15_000 });
+    expect(host.s.paid).toEqual([3000, 2000]);
+  });
+
+  it('pasting alone makes no node call; reading is on this Mac and says so', async () => {
+    const host = freshMacHost();
+    await toDiscover(host);
+    expect($('[data-discover-read-local]')!.textContent).toBe('Reading a card happens on this Mac: nothing is sent to their node and nothing is paid.');
+    type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(nodeCalls(host)).toEqual([]);
+    $<HTMLButtonElement>('[data-discover-read]')!.click();
+    await waitFor(() => expect($('[data-doorstep-name]')).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(5_000);
+    // front_door_read parses the signed link on this Mac (bitsov_app::front_door::read); nothing dials.
+    expect(nodeCalls(host)).toEqual(['front_door_read']);
+    expect(host.s.paid).toEqual([]);
+  });
+
+  it('an expired card stops Send: nothing dialled, nothing paid', async () => {
+    const host = freshMacHost({ expiresIn: 60 });
+    await readCard(host);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await waitFor(() => expect(sendButton().disabled).toBe(true));
+    expect(mount.textContent).toContain('first-contact quote expired');
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(nodeCalls(host)).toEqual(['front_door_read']);
+    expect(host.s.paid).toEqual([]);
+  });
+
+  it('their live price over the card: refused before paying, the new total re-shown, a fresh Touch ID', async () => {
+    const host = freshMacHost({ required: () => 20_000 });
+    await readCard(host);
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([15_000]), { timeout: 5_000 });
+    expect(host.s.paid).toEqual([]);
+    // From now on it is priced live (dialled): their quote is read and shown.
+    await waitFor(() => expect(host.used('first_contact_quote').length).toBeGreaterThan(0), { timeout: 5_000 });
+    await waitFor(() => expect(mount.textContent).toContain('total at most: 20 sats'), { timeout: 5_000 });
+    await waitFor(() => expect(sendButton().textContent).toBe('Approve & send'), { timeout: 5_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('relation_approve')).toHaveLength(2), { timeout: 5_000 });
+    expect(host.used('relation_approve')[1].args).toMatchObject({ per_act_max_msat: 20_000 });
+    await waitFor(() => expect(host.s.paid).toEqual([3000, 2000]), { timeout: 5_000 });
+    expect(host.used('message_send').map((c) => c.args!.max_msat)).toEqual([15_000, 20_000]);
+  });
+
+  it('Return never sends it, and Approve & send is not focused', async () => {
+    const host = freshMacHost();
+    const box = await readCard(host);
+    expect(document.activeElement).not.toBe(sendButton());
+    box.focus();
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(nodeCalls(host)).toEqual(['front_door_read']);
+    expect(box.value).toBe('Hello Robin');
+  });
+
+  it('flag off: Read card then Knock, as before', async () => {
+    const host = freshMacHost();
+    await toDiscover(host, '0');
+    expect($('[data-discover-read-local]')).toBeNull();
+    type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+    $<HTMLButtonElement>('[data-discover-read]')!.click();
+    await waitFor(() => expect($('[data-discover-knock]')).not.toBeNull());
+    expect($('[data-doorstep-name]')).toBeNull();
+  });
+});

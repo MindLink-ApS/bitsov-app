@@ -403,6 +403,10 @@ export type Doorstep = {
   expires_at: number;
   /** `bitsov://front-door#…` */
   link: string;
+  /** VITE_KNOCK_IN_SEND: read, not dialled yet; "Approve & send" dials first. */
+  pending?: boolean;
+  /** The name on their card: their own claim, display only. */
+  display_name?: string;
 };
 
 /** First-run funding shapes (unchanged from CS-2). */
