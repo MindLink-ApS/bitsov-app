@@ -24,6 +24,7 @@ import { Onboarding, type NodeTarget } from './onboarding/Onboarding';
 import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type PairingView } from './onboarding/pairing';
 import { amount as fmtAmount } from './control/format';
 import { ControlCenter } from './control/Shell';
+import { markLocalSetupCompleted } from './control/setupSession';
 import { INITIAL_PILL_STATUS, pillStatusAfter, transientNodeError, type PillStatus } from './control/state';
 import { hostSource, inHost, sampleRequest, type SampleStart, type Source } from './control/source';
 import { sampleSource } from './control/sample';
@@ -271,6 +272,28 @@ function AppScreen() {
       notePillStatus(failed);
     }
   };
+  let alive = true;
+  let pendingLocalSetupMark = false;
+  const markCompletedLocalNode = () => {
+    if (!alive || !pendingLocalSetupMark) return;
+    if (source().mode !== 'node' || pairing().remote) {
+      pendingLocalSetupMark = false;
+      return;
+    }
+    const current = status();
+    if (current.ready && !current.locked && !current.retry_after_secs && !pairing().bootstrap && current.node_id) {
+      pendingLocalSetupMark = false;
+      markLocalSetupCompleted(current.node_id);
+    }
+  };
+  const completeLocalSetup = () => {
+    setSetupIntent(null);
+    void poll().then(() => {
+      if (!alive) return;
+      pendingLocalSetupMark = true;
+      markCompletedLocalNode();
+    });
+  };
   const poll = async () => {
     await readStatus();
     void watches.tick(watchesAllowed(), statusWatchSamples(status().ready, status().locked === true, readWatchSamples?.() ?? {}));
@@ -285,6 +308,7 @@ function AppScreen() {
     } catch {
       /* keep the last known pairing state; node_status carries host errors */
     }
+    markCompletedLocalNode();
     // This command reads /pair/device-keys remotely. Once setup is complete,
     // the shell owns its paced refresh; the status poll must not duplicate it.
     if (status().locked || shellOpen() || status().retry_after_secs) return;
@@ -317,6 +341,7 @@ function AppScreen() {
     timer = window.setInterval(() => void poll(), 1500);
   });
   onCleanup(() => {
+    alive = false;
     if (timer) window.clearInterval(timer);
   });
 
@@ -429,7 +454,7 @@ function AppScreen() {
                     onTrustPending={rememberTrustInSetup}
                     onTrustPendingCancelled={() => setTrustReadInSetup(null)}
                     onTrustReadInSetup={rememberTrustInSetup}
-                    onComplete={() => { setSetupIntent(null); void poll(); }}
+                    onComplete={completeLocalSetup}
                   />
                 </Show>
               }>

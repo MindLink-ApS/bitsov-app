@@ -65,6 +65,7 @@ import { ContactPanel } from './ContactPanel';
 import { onEscape } from './escapeStack';
 import { custodyBadge, CustodyBadgeView } from './custody';
 import { CopyButton, NO_CHANNELS, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
+import { StarterAutoRequest } from './StarterBalance';
 import { artifactActivity, logActivity, type LoggedActivity } from './wallet';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
@@ -2936,6 +2937,14 @@ export function ControlCenter(props: Props) {
       </Show>
       <Show when={roomPlan() && props.active}>
         <NewRoomPanel contacts={roomContacts()} contactsPending={!peersLoaded()} contactsError={!!errors.peers} nodeRooms={nodeRooms()} onCreate={(picks) => void createRoom(picks)} onCancel={() => setRoomPlan(false)} />
+      </Show>
+      <Show when={props.active}>
+        <StarterAutoRequest
+          nodeId={ownId()}
+          network={overview()?.network}
+          capabilities={overview()?.capabilities}
+          api={{ current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) }}
+        />
       </Show>
       <Show when={props.active && walletTab()}>
         {(tab) => (
