@@ -51,7 +51,7 @@ const frontDoor = (expiresIn = 3600): FrontDoor => ({
 });
 
 /** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
-function freshMacHost(opts: { required?: () => number; expiresIn?: number } = {}) {
+function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean } = {}) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   const callbacks = new Map<number, (e: unknown) => void>();
@@ -80,6 +80,17 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number } = {}
       node_grant: null,
     } as unknown as BudgetView,
   };
+  if (opts.openWindow) {
+    const until = Date.now() + DAY;
+    s.spend = spendView('open', { basis: 'node_grant', open_until_ms: Date.now() + 600_000, granted_op: 'cd34', envelope_id: 'env-0' });
+    s.budget = {
+      ...s.budget,
+      node_grant: {
+        budget_msat: 200_000, remaining_msat: 200_000, per_call_max_msat: 50_000, message_per_payment_max_msat: 50_000,
+        expires_at_ms: until, envelopes: { [ROBIN]: until }, envelope_id_by_recipient: { [ROBIN]: 'env-0' },
+      },
+    } as BudgetView;
+  }
   const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
     node_status: () => s.phase === 'fresh'
       ? { ready: false, node_id: null, error: null, local_setup_needed: true }
@@ -106,7 +117,10 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number } = {}
     rooms_list: () => [],
     messages_list: () => [],
     front_door_read: () => frontDoor(opts.expiresIn),
-    front_door_open: () => { s.contact = true; return frontDoor(opts.expiresIn); },
+    front_door_open: async () => {
+      await opts.dialGate;
+      if (opts.dialFails) throw { code: 'node', message: 'Recipient is offline.' };
+      s.contact = true; return frontDoor(opts.expiresIn); },
     front_door_mine: () => null,
     price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
     first_contact_quote: (a) => ({
@@ -271,12 +285,61 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
 
     sendButton().click();
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
-    // One press: dial (pays nothing), then Touch ID at exactly the shown total, then the send at it.
-    expect(nodeCalls(host)).toEqual(['front_door_read', 'front_door_open', 'relation_approve', 'message_send']);
+    // One press: Touch ID at exactly the shown total, then (message frozen) the dial, then the send at it.
+    expect(nodeCalls(host)).toEqual(['front_door_read', 'relation_approve', 'front_door_open', 'message_send']);
     expect(host.used('front_door_open')[0].args).toEqual({ text: CARD_LINK, allow_local: false });
     expect(host.used('relation_approve')[0].args).toMatchObject({ peer: ROBIN, per_act_max_msat: 15_000 });
     expect(host.used('message_send')[0].args).toMatchObject({ recipient: ROBIN, plaintext: 'Hello Robin', max_msat: 15_000 });
     expect(host.s.paid).toEqual([3000, 2000]);
+  });
+
+  it('an edit during a slow dial never rides on the press: the frozen text is sent', async () => {
+    let releaseDial!: () => void;
+    const dialGate = new Promise<void>((r) => { releaseDial = r; });
+    const host = freshMacHost({ dialGate });
+    const box = await readCard(host);
+    sendButton().click();
+    await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1), { timeout: 5_000 });
+    expect(host.used('message_send')).toHaveLength(0);
+    // The owner types while their node is being dialled.
+    type(box, 'EDITED, never approved');
+    releaseDial();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(host.used('message_send')[0].args).toMatchObject({ plaintext: 'Hello Robin', max_msat: 15_000 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(host.used('message_send')).toHaveLength(1);
+    expect(host.used('message_send').some((c) => c.args!.plaintext === 'EDITED, never approved')).toBe(false);
+  });
+
+  it('with a spending window already open, Send still dials the read card first', async () => {
+    vi.stubEnv('VITE_TOUCH_SEND_FIRST', '0');
+    const host = freshMacHost({ openWindow: true });
+    await toDiscover(host);
+    type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+    $<HTMLButtonElement>('[data-discover-read]')!.click();
+    await waitFor(() => expect($('[data-doorstep-name]')).not.toBeNull());
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; });
+    type(box, 'Hello Robin');
+    await waitFor(() => {
+      expect(sendButton().disabled).toBe(false);
+      expect(sendButton().textContent).toBe('Send');
+    }, { timeout: 5_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(nodeCalls(host)).toEqual(['front_door_read', 'front_door_open', 'message_send']);
+    expect(host.used('message_send')[0].args).toMatchObject({ plaintext: 'Hello Robin', max_msat: 15_000 });
+    expect(host.s.paid).toEqual([3000, 2000]);
+  });
+
+  it('a dial that fails pays nothing and gives the message back', async () => {
+    const host = freshMacHost({ dialFails: true });
+    await readCard(host);
+    sendButton().click();
+    await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(host.used('message_send')).toHaveLength(0);
+    expect(host.s.paid).toEqual([]);
+    expect(mount.textContent).toContain('Hello Robin');
   });
 
   it('pasting alone makes no node call; reading is on this Mac and says so', async () => {

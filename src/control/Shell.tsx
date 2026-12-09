@@ -6390,6 +6390,18 @@ function Composer(props: {
     const d = props.pendingDoor;
     return d && !room() && props.track.kind === 'peer' && d.node_id.toLowerCase() === target().toLowerCase() ? d : null;
   };
+  /**
+   * A read card not dialled yet (VITE_KNOCK_IN_SEND): every send path dials it
+   * here, right before the send, after recipient, text and cap are frozen, so
+   * an edit during the dial can never ride on this press. A failed dial is a
+   * send that never left: nothing is paid and the message comes back.
+   */
+  const dialFirst = async (t: TrackRef): Promise<ActionError | null> => {
+    const card = props.pendingDoor;
+    if (!card || t.kind !== 'peer' || card.node_id.toLowerCase() !== t.id.toLowerCase()) return null;
+    const failed = await props.actions.dialDoor(card);
+    return failed === null ? null : { code: 'not_dispatched', message: failed };
+  };
   const doorQuote = (): FirstContactQuote | null => {
     const d = door();
     return d && !room() && d.peer === target() ? d.quote : null;
@@ -7098,14 +7110,6 @@ function Composer(props: {
     }
     if (needsTouch()) {
       if (pressed) { setNote(TOUCH_AGAIN()); return; }
-      const card = pendingDoor();
-      if (card) {
-        // The one press: dial their node (pays nothing), then approve and send.
-        setBusy(true);
-        const failed = await props.actions.dialDoor(card);
-        setBusy(false);
-        if (failed) { setNote(failed); return; }
-      }
       // Where the host names each contact's envelope, the message waits in its
       // bubble and goes once that very envelope is live (approve & send);
       // otherwise this contact is approved and the draft stays (plain flow).
@@ -7169,7 +7173,9 @@ function Composer(props: {
       if (submittedMode === 'message' && bubble && pressed) await followUp(pressed);
       const unbound = submittedMode === 'message' && bubble && pressed ? stillBound(pressed) : null;
       if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound); return; }
-      const r = submittedMode === 'file'
+      const unreachable = await dialFirst(submittedTrack);
+      const r = unreachable ? { ok: false as const, error: unreachable }
+        : submittedMode === 'file'
         ? await props.actions.file(submittedTrack, submittedFile!, cap, first)
         : await props.actions.send(submittedTrack, submittedText, cap, first, bubble);
       const unchanged = composerRevision === submittedRevision;
@@ -7354,7 +7360,8 @@ function Composer(props: {
           if (pressed) await followUp(pressed);
           const unbound = pressed ? stillBound(pressed) : null;
           if (unbound) { queue.withdraw(t, bubble, text, unbound); return; }
-          const r = await props.actions.send(t, text, cap, undefined, bubble);
+          const unreachable = await dialFirst(t);
+          const r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.send(t, text, cap, undefined, bubble);
           noteBreaker(r);
           if (unchanged()) {
             paymentResult(r);
@@ -7387,7 +7394,12 @@ function Composer(props: {
         } else if (!r.ok && unchanged()) setNote(r.error.message);
         break;
       case 'file':
-        r = await props.actions.file(t, file()!, shown().msat!);
+        {
+          const frozenFile = file()!;
+          const frozenCap = shown().msat!;
+          const unreachable = await dialFirst(t);
+          r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.file(t, frozenFile, frozenCap);
+        }
         if (r.ok && unchanged()) fileGone();
         else if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
         break;
