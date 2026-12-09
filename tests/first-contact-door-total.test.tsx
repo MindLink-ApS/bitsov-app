@@ -47,22 +47,24 @@ const frontDoor = (): FrontDoor => ({
 });
 
 /** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
-function freshMacHost(price: { door: () => number; required?: () => number; admitted?: boolean } = { door: () => 5000 }) {
+function freshMacHost(price: { door: () => number; required?: () => number; admitted?: boolean; settledWithAutopay?: boolean } = { door: () => 5000 }) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   const callbacks = new Map<number, (e: unknown) => void>();
   const s = {
-    phase: 'fresh' as 'fresh' | 'bootstrap' | 'settled',
-    trusted: null as string | null,
+    phase: (price.settledWithAutopay ? 'settled' : 'fresh') as 'fresh' | 'bootstrap' | 'settled',
+    trusted: (price.settledWithAutopay ? OWN : null) as string | null,
     starter: { state: 'not_requested', hub_configured: true } as StarterStatusLike,
     balance_msat: 0,
-    contact: false,
+    contact: Boolean(price.settledWithAutopay),
     paid: [] as number[],
     refused: [] as number[],
     spend: spendView('locked'),
     budget: {
       paused: false,
-      autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null },
+      autopay: price.settledWithAutopay
+        ? { state: 'open', open_until_ms: Date.now() + DAY, ceiling_msat: 500_000, basis: 'owner' }
+        : { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null },
       waiting_for_owner: false,
       armed_by_request: null,
       preset: 'careful',
@@ -70,7 +72,7 @@ function freshMacHost(price: { door: () => number; required?: () => number; admi
       spent_msat: 0,
       unsettled_msat: 0,
       rows: [],
-      presets: [],
+      presets: [{ id: 'careful', contact_msat: 50_000, room_msat: 100_000, ceiling_msat: 500_000 }],
       window_ms: DAY,
       max_daily_msat: 100_000_000,
       node_grant: null,
@@ -138,6 +140,13 @@ function freshMacHost(price: { door: () => number; required?: () => number; admi
         },
       } as BudgetView;
       return s.spend;
+    },
+    first_contact_request: () => null,
+    file_price: () => ({ principal_msat: 6000, max_routing_fee_msat: 0, total_msat: 6000 }),
+    file_send: (a) => {
+      // Their node refuses the file's cap before paying.
+      s.refused.push(a!.max_msat as number);
+      throw { code: 'price_cap_exceeded', message: 'The all-in price changed. Review the new quote.' };
     },
     message_send: (a) => {
       // As the node: a first message to a stranger pays admission + message,
@@ -325,5 +334,49 @@ describe('shipped build: first paid message to a new contact', () => {
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
     expect(host.used('message_send')[0].args).toMatchObject({ max_msat: 2000 });
     expect(host.s.paid).toEqual([2000]);
+  });
+
+  it('a refused FILE cap never blocks a first message at its own door total', { timeout: 30_000 }, async () => {
+    vi.useRealTimers();
+    // A set-up Mac spending from its budget; Robin is known but not yet admitted.
+    const host = freshMacHost({ door: () => 5000, settledWithAutopay: true });
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <App />, mount);
+    const press = async (sent: () => number) => {
+      for (let i = 0; i < 4 && sent() === 0; i++) {
+        await vi.waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+        sendButton().click();
+        await new Promise((r) => setTimeout(r, 300));
+        if ($('[data-first-spend-sheet]')) {
+          await vi.waitFor(() => expect($<HTMLButtonElement>('[data-first-spend-allow]')!.disabled).toBe(false), { timeout: 5_000 });
+          $<HTMLButtonElement>('[data-first-spend-allow]')!.click();
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      }
+    };
+    await vi.waitFor(() => expect($(`[data-track="peer:${ROBIN}"]`)).not.toBeNull(), { timeout: 10_000 });
+    $<HTMLButtonElement>(`[data-track="peer:${ROBIN}"]`)!.click();
+    await vi.waitFor(() => expect($('[data-composer-mode="file"]')).not.toBeNull(), { timeout: 5_000 });
+    // A 6-sat file first: their node refuses its cap before paying.
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = $<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await press(() => host.used('file_send').length);
+    await vi.waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(host.used('file_send')[0].args!.max_msat as number).toBeGreaterThanOrEqual(5000);
+    expect(host.s.paid).toEqual([]);
+
+    // Back to a message: its door total (5 sats) is under the refused file cap, and still sendable.
+    $<HTMLButtonElement>('[data-composer-close]')!.click();
+    const box = await vi.waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; });
+    type(box, 'Hello Robin');
+    await new Promise((r) => setTimeout(r, 500));
+    expect(mount.textContent).not.toContain('refused this total');
+    await press(() => host.used('message_send').length);
+    await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(host.used('message_send')[0].args).toMatchObject({ plaintext: 'Hello Robin' });
+    expect(host.s.paid).toEqual([3000, 2000]);
   });
 });

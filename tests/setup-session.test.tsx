@@ -59,6 +59,8 @@ function mountFreshLocalMac(options: {
   readyOnSaved?: boolean;
   initialPhase?: 'fresh' | 'saved';
   nodeId?: string;
+  /** The box settles at once, but the finalize reply waits for this. */
+  finalizeReply?: Promise<void>;
 } = {}) {
   const host = {
     phase: options.initialPhase ?? ('fresh' as 'fresh' | 'bootstrap' | 'saved'),
@@ -104,6 +106,7 @@ function mountFreshLocalMac(options: {
       case 'local_owner_finalize':
         host.phase = 'saved';
         if (options.readyOnSaved !== false) host.ready = true;
+        await options.finalizeReply;
         return;
       case 'identity_restore':
         host.phase = 'saved';
@@ -148,6 +151,35 @@ describe('App local owner ceremony marks setupSession', () => {
     await vi.waitFor(() => expect(localSetupCompletedFor(NODE_A)).toBe(true));
     expect(localSetupCompletedFor(NODE_A.toLowerCase())).toBe(true);
     expect(localSetupCompletedFor(NODE_B)).toBe(false);
+  });
+
+  it('marks the node id even when a poll unmounts the ceremony before finalize replies', async () => {
+    vi.useFakeTimers();
+    setLanguagePref('en');
+    let reply!: () => void;
+    const finalizeReply = new Promise<void>((r) => { reply = r; });
+    const { host } = mountFreshLocalMac({ readyOnSaved: true, nodeId: NODE_A, finalizeReply });
+    await vi.advanceTimersByTimeAsync(1);
+    mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    const inputs = [...mount!.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
+    ['abandon', 'above', 'abuse'].forEach((word, i) => {
+      inputs[i].value = word;
+      inputs[i].dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    // The box is saved and ready; a poll sees it and the ceremony leaves the screen.
+    expect(host.phase).toBe('saved');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(mount!.querySelector('[data-local-owner]')).toBeNull();
+    expect(localSetupCompletedFor(NODE_A)).toBe(false);
+    // Then finalize replies: the setup this Mac just did still counts as completed.
+    reply();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(localSetupCompletedFor(NODE_A)).toBe(true);
   });
 
   it('waits until the first ready local status has a node id and marks only once', async () => {

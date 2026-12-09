@@ -7191,8 +7191,9 @@ function Composer(props: {
       // Keyed by the peer, not the box: a plain Send has already cleared it.
       else if (!r.ok && target() === submittedPeer && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorWanted()) {
         // The stranger's price moved: ask for their signed quote again, and
-        // never send at the refused cap a second time.
-        setDoorRefused({ peer: submittedPeer, msat: cap });
+        // never send a message at the refused cap a second time. A file's cap
+        // includes the file price, so its refusal says nothing about a message.
+        if (submittedMode === 'message') setDoorRefused({ peer: submittedPeer, msat: cap });
         setDoor(null);
         props.actions.doorOpened(submittedPeer);
       } else if (!r.ok && r.error.code === 'grant_readmission') {
