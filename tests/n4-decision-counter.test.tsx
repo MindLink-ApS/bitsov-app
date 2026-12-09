@@ -1,17 +1,27 @@
-// N4: an independent count of the owner's decisions from a fresh first start
-// on this Mac to the first paid message. The count is kept only by this file:
-// every action of the simulated person goes through `person.decide` (counts 1)
-// or `person.free` (counts 0, with the reason), and nothing is read from an app
-// counter, flag or state. OS steps (download, drag to Applications, the
-// quarantine prompt) happen before the app runs and are outside this test.
+// N4: an independent count of the owner's APP decisions from a fresh first
+// start on this Mac to the first paid message. The count is kept only by this
+// file: every press of the simulated person goes through `person.step`, which
+// names the rule it was counted under; nothing is read from an app counter,
+// flag or state.
 //
-// Counting rule (N4 kit §4, app column):
-// - each screen where the person must act counts 1, however many keys are typed
-//   on it; a press plus its Touch ID on the same screen is 1;
-// - a confirmation screen or sheet counts 0 only if it shows nothing new (no
-//   amount, recipient or permission shown for the first time), else 1;
-// - getting the contact's card from outside the app and pasting it counts 1;
-// - waiting with no action counts 0.
+// App decisions only: installing (download, drag, OS prompts) and getting
+// things from outside the app (the contact's card, money paid in from another
+// wallet) are listed as OUTSIDE with 0 and counted in the kit's other column.
+//
+// The one counting rule (N4 kit §4, applied to every press, every run):
+//   CHOICE   1  the person picks between options on the screen
+//   TASK     1  the screen gives a task (write the words down)
+//   TYPED    1  typing and the press that submits it, together
+//   NEW      1  the press confirms something shown for the first time
+//               (a recipient, an amount or a permission)
+//   PAYS     1  the press makes money leave
+//   ONLY     0  the only way forward and nothing new (opening the next
+//               step, a Back after a finished task, a Touch ID sheet showing
+//               exactly what the screen already showed)
+//   WAIT     0  nothing to do but wait
+//   OUTSIDE  0  done outside the app (other column)
+//
+// Every run names its flag set. C is the shipped build: all four flags off.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import App from '../src/App';
@@ -30,24 +40,30 @@ const ROBIN = 'c'.repeat(64);
 const DAY = 86_400_000;
 const CARD_LINK = 'bitsov://front-door#robin-card';
 
-type Step = { label: string; counts: 0 | 1; why: string };
+const RULES = { CHOICE: 1, TASK: 1, TYPED: 1, NEW: 1, PAYS: 1, ONLY: 0, WAIT: 0, OUTSIDE: 0 } as const;
+type Rule = keyof typeof RULES;
+type Step = { label: string; rule: Rule };
 
 /** The independent counter: the only way the test acts as the person. */
 function makePerson() {
   const steps: Step[] = [];
   return {
     steps,
-    async decide(label: string, why: string, fn: () => void | Promise<void>) {
-      steps.push({ label, counts: 1, why });
+    async step(rule: Rule, label: string, fn: () => void | Promise<void> = () => {}) {
+      steps.push({ label, rule });
       await fn();
     },
-    async free(label: string, why: string, fn: () => void | Promise<void>) {
-      steps.push({ label, counts: 0, why });
-      await fn();
-    },
-    total: () => steps.reduce((n, s) => n + s.counts, 0),
+    total: () => steps.reduce((n, s) => n + RULES[s.rule], 0),
+    list: () => steps.map((s) => `${RULES[s.rule]} ${s.rule} ${s.label}`),
   };
 }
+type Person = ReturnType<typeof makePerson>;
+
+const FLAGS = {
+  A: { VITE_TRUST_IN_SETUP: '1', VITE_TOUCH_SEND_FIRST: '1', VITE_STARTER_BALANCE: '1', VITE_STARTER_AUTO: '1' },
+  B: { VITE_TRUST_IN_SETUP: '1', VITE_TOUCH_SEND_FIRST: '1', VITE_STARTER_BALANCE: '1', VITE_STARTER_AUTO: '0' },
+  C: { VITE_TRUST_IN_SETUP: '0', VITE_TOUCH_SEND_FIRST: '0', VITE_STARTER_BALANCE: '0', VITE_STARTER_AUTO: '0' },
+} as const;
 
 const spendView = (state: SpendView['state'], extra: Partial<SpendView> = {}): SpendView => ({
   state,
@@ -89,6 +105,7 @@ function freshMacHost() {
     balance_msat: 0,
     contact: false,
     paid: [] as number[],
+    refused: [] as number[],
     spend: spendView('locked'),
     budget: {
       paused: false,
@@ -141,6 +158,8 @@ function freshMacHost() {
     }),
     payments_overview: () => ({ balance_msat: s.balance_msat, lightning_outbound_msat: s.balance_msat, channels: [] }),
     fund_state: () => null,
+    invoice_create: (a) => ({ bolt11: 'lntbs1outsidepayment', amount_msat: a!.amount_msat as number, note: null, expires_at_ms: Date.now() + 3_600_000 }),
+    invoice_status: () => ({ state: s.balance_msat > 0 ? 'paid' : 'waiting', amount_msat: s.balance_msat > 0 ? s.balance_msat : null }),
     starter_current: () => s.starter,
     starter_request: (a) => {
       s.starter = { state: 'requested', hub_configured: true, request_id: a!.request_id as string, verified: false };
@@ -166,6 +185,12 @@ function freshMacHost() {
       return s.spend;
     },
     message_send: (a) => {
+      // As the node: a first message to a stranger pays admission + message,
+      // and nothing is paid if that is over the cap the app sent.
+      if ((a!.max_msat as number) < 5000) {
+        s.refused.push(a!.max_msat as number);
+        throw { code: 'price_cap_exceeded', message: 'The all-in price changed. Review the new quote.' };
+      }
       s.paid.push(3000, 2000);
       return {
         message_id: 'first-paid', recipient: a!.recipient as string, is_room: false, delivered: true,
@@ -191,10 +216,13 @@ function freshMacHost() {
     s.starter = { ...s.starter, state: 'ready', verified: true, push_sats: 20_000 };
     s.balance_msat = 20_000_000;
   };
-  return { calls, s, used: (cmd: string) => calls.filter((c) => c.cmd === cmd), starterArrives };
+  /** Someone outside the app pays the invoice: money arrives with no action in the app. */
+  const outsidePays = (msat: number) => { s.balance_msat = msat; };
+  return { calls, s, used: (cmd: string) => calls.filter((c) => c.cmd === cmd), starterArrives, outsidePays };
 }
 
-describe('N4: decisions from a fresh first start to the first paid message', () => {
+
+describe('N4: app decisions from a fresh first start to the first paid message', () => {
   let dispose: (() => void) | undefined;
   let mount: HTMLElement;
 
@@ -217,8 +245,8 @@ describe('N4: decisions from a fresh first start to the first paid message', () 
   });
 
   const $ = <T extends HTMLElement = HTMLElement>(sel: string) => mount.querySelector<T>(sel);
-  const button = (text: string | RegExp) =>
-    [...mount.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+  const button = (text: string | RegExp, within: ParentNode = mount) =>
+    [...within.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
       typeof text === 'string' ? b.textContent?.trim() === text : text.test(b.textContent ?? ''));
   const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
     el.value = value;
@@ -226,88 +254,102 @@ describe('N4: decisions from a fresh first start to the first paid message', () 
   };
   const noTerminal = () => expect(mount.textContent ?? '').not.toMatch(/\bTerminal\b|run this command|\$ [a-z]/i);
 
-  async function firstRun(auto: boolean) {
-    vi.stubEnv('VITE_TRUST_IN_SETUP', '1');
-    vi.stubEnv('VITE_TOUCH_SEND_FIRST', '1');
-    vi.stubEnv('VITE_STARTER_BALANCE', '1');
-    if (auto) vi.stubEnv('VITE_STARTER_AUTO', '1');
+  async function setup(flags: Record<string, string>) {
+    for (const [k, v] of Object.entries(flags)) vi.stubEnv(k, v);
     const host = freshMacHost();
     const person = makePerson();
     mount = document.createElement('div');
     document.body.appendChild(mount);
     dispose = render(() => <App />, mount);
 
-    // 1. Fresh Mac: create the box here.
     await waitFor(() => expect($('[data-local-setup-confirm]')).not.toBeNull());
     noTerminal();
-    await person.decide('Create my box on this Mac', 'first screen; the person chooses to set up here', () => {
+    await person.step('CHOICE', 'Create my box on this Mac (or a box at home)', () => {
       $<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
     });
-
-    // 2. Recovery words on paper.
     await waitFor(() => expect(mount.textContent).toContain('abandon'));
-    await person.decide('Write the recovery words down, then "I wrote it down"', 'a new screen with a task', () => {
+    await person.step('TASK', 'Write the 12 words down, "I wrote it down"', () => {
       $<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     });
-
-    // 3. Three words + Touch ID (also accepts the trust text, VITE_TRUST_IN_SETUP).
     await waitFor(() => expect(mount.querySelectorAll('[data-local-owner] input')).toHaveLength(3));
-    expect($('[data-gate="g6-local-trust-in-setup"]')).not.toBeNull();
-    await person.decide('Type 3 of the words + Touch ID', 'one screen: typing and its Touch ID press', () => {
+    expect($('[data-gate="g6-local-trust-in-setup"]') !== null).toBe(flags.VITE_TRUST_IN_SETUP === '1');
+    await person.step('TYPED', 'Type 3 of the words, "Confirm backup with Touch ID"', () => {
       const inputs = [...mount.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
       ['abandon', 'above', 'abuse'].forEach((w, i) => type(inputs[i], w));
       $<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     });
+    if (flags.VITE_TRUST_IN_SETUP !== '1') {
+      await waitFor(() => expect($('[data-trust-continue]')).not.toBeNull(), { timeout: 5_000 });
+      await person.step('NEW', '"I understand — continue" (what this Mac holds, shown for the first time)', () => {
+        $<HTMLButtonElement>('[data-trust-continue]')!.click();
+      });
+    }
     await waitFor(() => expect($('[data-welcome]')).not.toBeNull(), { timeout: 10_000 });
     expect($('[data-trust-continue]')).toBeNull();
+    expect(host.used('trust_acknowledge')).toHaveLength(1);
     noTerminal();
-
     return { host, person };
   }
 
-  async function addContact(person: ReturnType<typeof makePerson>) {
-    // 4. The contact: their card comes from outside the app (a note), pasted in.
-    await person.decide('Add the contact: "Paste a contact\'s card", paste it, Read card', 'card from outside the app, pasted (kit row 9)', async () => {
-      button(/Paste a contact/)!.click();
+  const welcome = (label: string) => [...mount.querySelectorAll<HTMLButtonElement>('[data-welcome] button')].find((b) => b.textContent === label)!;
+
+  async function backToWelcome(person: Person, label: string) {
+    await person.step('ONLY', label, async () => {
+      while (!$('[data-welcome]')) {
+        $<HTMLButtonElement>('[data-wallet-close]')!.click();
+        await vi.advanceTimersByTimeAsync(50);
+      }
+    });
+  }
+
+  async function addContact(host: ReturnType<typeof freshMacHost>, person: Person) {
+    await person.step('CHOICE', 'Start screen: "Paste a contact\'s card" (of three)', async () => {
+      welcome('Paste a contact’s card').click();
       await waitFor(() => expect($('[data-discover-paste]')).not.toBeNull());
+    });
+    await person.step('OUTSIDE', 'Get Robin\'s card link (from a note or message)');
+    await person.step('TYPED', 'Paste the card, "Read card"', () => {
       type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
       $<HTMLButtonElement>('[data-discover-read]')!.click();
     });
     await waitFor(() => expect($('[data-discover-knock]')).not.toBeNull());
-    await person.decide('Knock (the card shows their name and prices for the first time)', 'shows a recipient and amounts for the first time', () => {
+    await person.step('NEW', 'Knock (the card shows the name and prices for the first time)', () => {
       $<HTMLButtonElement>('[data-discover-knock]')!.click();
     });
+    await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1));
   }
 
-  async function sendFirstMessage(host: ReturnType<typeof freshMacHost>, person: ReturnType<typeof makePerson>) {
+  /** Typing the message plus the first money press; then a second Send press where the build needs one. */
+  async function sendFirstMessage(host: ReturnType<typeof freshMacHost>, person: Person, oneTouch: boolean) {
     const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; });
     expect(host.used('message_send')).toHaveLength(0);
     expect(host.s.paid).toEqual([]);
-    // Typing the message and pressing "Approve & send" happen on one screen.
     type(box, 'Hello Robin');
+    const first = oneTouch ? 'Approve & send' : 'Approve with Touch ID';
     await waitFor(() => {
       const btn = $<HTMLButtonElement>('[data-send]')!;
       expect(btn.disabled).toBe(false);
-      expect(btn.textContent).toBe('Approve & send');
+      expect(btn.textContent).toBe(first);
     }, { timeout: 5_000 });
     const before = mount.textContent ?? '';
-    await person.decide('Type the message, then "Approve & send"', 'the money decision: recipient and price are on this screen', () => {
+    await person.step(oneTouch ? 'PAYS' : 'NEW', `Type the message, "${first}"`, () => {
       $<HTMLButtonElement>('[data-send]')!.click();
     });
     await waitFor(() => expect(host.used('relation_approve')).toHaveLength(1), { timeout: 5_000 });
-    // The Touch ID sheet signs exactly what the screen showed before the press.
+    // §4: the Touch ID sheet counts 0 only if it shows exactly what the screen showed.
     const approve = host.used('relation_approve')[0].args!;
     const perActSats = Math.ceil((approve.per_act_max_msat as number) / 1000);
-    const sheetIsNothingNew = before.includes(`at most ${perActSats} sats per message`)
+    const nothingNew = before.includes(`at most ${perActSats} sats per message`)
       && before.includes('Up to 200 sats in total')
       && before.includes(`node ${ROBIN.slice(0, 8)}`);
-    const sheetWhy = sheetIsNothingNew
-      ? 'Touch ID sheet shows only the recipient and amounts already on the screen (§4: 0)'
-      : 'Touch ID sheet shows a figure the screen did not (§4: 1)';
-    if (sheetIsNothingNew) await person.free('Touch ID for that send', sheetWhy, () => {});
-    else await person.decide('Touch ID for that send', sheetWhy, () => {});
+    await person.step(nothingNew ? 'ONLY' : 'NEW', 'Touch ID sheet for that approval');
+    if (!oneTouch) {
+      expect(host.used('message_send')).toHaveLength(0);
+      await waitFor(() => expect($('[data-send]')!.textContent).toBe('Send'), { timeout: 5_000 });
+      await person.step('PAYS', '"Send"', () => { $<HTMLButtonElement>('[data-send]')!.click(); });
+    }
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
-    return { before, approve };
+    return approve;
   }
 
   /** What must hold for any run, independent of the count. */
@@ -320,74 +362,116 @@ describe('N4: decisions from a fresh first start to the first paid message', () 
     expect(cap).toBeLessThanOrEqual(approve.per_act_max_msat as number);
     expect(host.s.paid.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(cap);
     expect(host.used('relation_approve')).toHaveLength(1);
-    expect(host.used('trust_acknowledge')).toHaveLength(1);
     expect(host.used('owner_approval_request')).toHaveLength(0);
     noTerminal();
   }
 
-  const label = (st: Step[]) => st.map((x) => `${x.counts} ${x.label}`);
-
-  it('A: all four owner options on (auto starter included) — measured 6', async () => {
-    const { host, person } = await firstRun(true);
-    await addContact(person);
-    await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1));
+  it('A (trust in setup, Touch ID first send, starter balance, automatic starter: all on) = 7', async () => {
+    const { host, person } = await setup(FLAGS.A);
+    await addContact(host, person);
     expect(host.s.paid).toEqual([]);
-    // The starter balance is requested by the app after setup (VITE_STARTER_AUTO).
     await waitFor(() => expect(host.used('starter_request')).toHaveLength(1), { timeout: 5_000 });
-    await person.free('Starter balance arrives', 'the app asked for it at setup; the person only waits', () => host.starterArrives());
-    const { approve } = await sendFirstMessage(host, person);
-    paidOnce(host, approve);
-
-    expect(label(person.steps)).toEqual([
-      '1 Create my box on this Mac',
-      '1 Write the recovery words down, then "I wrote it down"',
-      '1 Type 3 of the words + Touch ID',
-      '1 Add the contact: "Paste a contact\'s card", paste it, Read card',
-      '1 Knock (the card shows their name and prices for the first time)',
-      '0 Starter balance arrives',
-      '1 Type the message, then "Approve & send"',
-      '0 Touch ID for that send',
-    ]);
-    // N4 level 3 asks for <= 5. Measured here: 6. The step over the line is
-    // Knock: after Read card the person must press again on a card that shows
-    // the recipient and prices for the first time.
-    expect(person.total()).toBe(6);
-  });
-
-  it('B: automatic starter off (owner GO still open) — measured 7', async () => {
-    const { host, person } = await firstRun(false);
-    await person.decide('Get the starter balance: "Add money", "Get your starter balance", "Get starter balance"', 'one intent; the two presses before it only open the place to do it', async () => {
-      [...mount.querySelectorAll<HTMLButtonElement>('[data-welcome] button')].find((b) => b.textContent === 'Add money')!.click();
-      await waitFor(() => expect($('[data-starter-entry]')).not.toBeNull());
-      $<HTMLButtonElement>('[data-starter-entry]')!.click();
-      await waitFor(() => expect(button('Get starter balance')).toBeDefined());
-      button('Get starter balance')!.click();
-    });
-    await waitFor(() => expect(host.used('starter_request')).toHaveLength(1));
-    await person.free('Starter balance arrives; Back, Back to the start screen', 'waiting, then returning; nothing to choose', async () => {
-      host.starterArrives();
-      $<HTMLButtonElement>('[data-wallet-close]')!.click();
-      await waitFor(() => expect($('[data-starter-balance]')).toBeNull());
-      $<HTMLButtonElement>('[data-wallet-close]')!.click();
-      await waitFor(() => expect($('[data-welcome]')).not.toBeNull());
-    });
-    await addContact(person);
-    await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1));
-    expect(host.s.paid).toEqual([]);
-    const { approve } = await sendFirstMessage(host, person);
-    paidOnce(host, approve);
-
-    expect(label(person.steps)).toEqual([
-      '1 Create my box on this Mac',
-      '1 Write the recovery words down, then "I wrote it down"',
-      '1 Type 3 of the words + Touch ID',
-      '1 Get the starter balance: "Add money", "Get your starter balance", "Get starter balance"',
-      '0 Starter balance arrives; Back, Back to the start screen',
-      '1 Add the contact: "Paste a contact\'s card", paste it, Read card',
-      '1 Knock (the card shows their name and prices for the first time)',
-      '1 Type the message, then "Approve & send"',
-      '0 Touch ID for that send',
+    await person.step('WAIT', 'Starter balance arrives (the app asked for it at setup)', () => host.starterArrives());
+    paidOnce(host, await sendFirstMessage(host, person, true));
+    expect(person.list()).toEqual([
+      '1 CHOICE Create my box on this Mac (or a box at home)',
+      '1 TASK Write the 12 words down, "I wrote it down"',
+      '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
+      '1 CHOICE Start screen: "Paste a contact\'s card" (of three)',
+      '0 OUTSIDE Get Robin\'s card link (from a note or message)',
+      '1 TYPED Paste the card, "Read card"',
+      '1 NEW Knock (the card shows the name and prices for the first time)',
+      '0 WAIT Starter balance arrives (the app asked for it at setup)',
+      '1 PAYS Type the message, "Approve & send"',
+      '0 ONLY Touch ID sheet for that approval',
     ]);
     expect(person.total()).toBe(7);
+  });
+
+  it('B (as A, automatic starter off) = 9', async () => {
+    const { host, person } = await setup(FLAGS.B);
+    await person.step('CHOICE', 'Start screen: "Add money" (of three)', async () => {
+      welcome('Add money').click();
+      await waitFor(() => expect($('[data-starter-entry]')).not.toBeNull());
+    });
+    await person.step('ONLY', '"Get your starter balance" (opens the next step)', async () => {
+      $<HTMLButtonElement>('[data-starter-entry]')!.click();
+      await waitFor(() => expect(button('Get starter balance')).toBeDefined());
+    });
+    await person.step('CHOICE', '"Get starter balance" (or "Not now")', () => { button('Get starter balance')!.click(); });
+    await waitFor(() => expect(host.used('starter_request')).toHaveLength(1));
+    await person.step('WAIT', 'Starter balance arrives', () => host.starterArrives());
+    await backToWelcome(person, 'Back, Back to the start screen (task done)');
+    await addContact(host, person);
+    expect(host.s.paid).toEqual([]);
+    paidOnce(host, await sendFirstMessage(host, person, true));
+    expect(person.list()).toEqual([
+      '1 CHOICE Create my box on this Mac (or a box at home)',
+      '1 TASK Write the 12 words down, "I wrote it down"',
+      '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
+      '1 CHOICE Start screen: "Add money" (of three)',
+      '0 ONLY "Get your starter balance" (opens the next step)',
+      '1 CHOICE "Get starter balance" (or "Not now")',
+      '0 WAIT Starter balance arrives',
+      '0 ONLY Back, Back to the start screen (task done)',
+      '1 CHOICE Start screen: "Paste a contact\'s card" (of three)',
+      '0 OUTSIDE Get Robin\'s card link (from a note or message)',
+      '1 TYPED Paste the card, "Read card"',
+      '1 NEW Knock (the card shows the name and prices for the first time)',
+      '1 PAYS Type the message, "Approve & send"',
+      '0 ONLY Touch ID sheet for that approval',
+    ]);
+    expect(person.total()).toBe(9);
+  });
+
+  it('C (shipped build: all four flags off) = 11 presses and no paid message', async () => {
+    const { host, person } = await setup(FLAGS.C);
+    await person.step('CHOICE', 'Start screen: "Add money" (of three)', async () => {
+      welcome('Add money').click();
+      await waitFor(() => expect($('[data-receive-create]')).not.toBeNull());
+    });
+    expect($('[data-starter-entry]')).toBeNull();
+    await person.step('TYPED', 'Type an amount, "Create invoice"', async () => {
+      type($<HTMLInputElement>('[data-receive-amount] input, input[data-receive-amount]')!, '20000');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-receive-create]')!.disabled).toBe(false));
+      $<HTMLButtonElement>('[data-receive-create]')!.click();
+      await waitFor(() => expect($('[data-bolt11]')).not.toBeNull());
+    });
+    await person.step('OUTSIDE', 'Pay the invoice from another wallet', () => host.outsidePays(20_000_000));
+    await person.step('WAIT', 'The payment arrives');
+    await backToWelcome(person, 'Back to the start screen (task done)');
+    await addContact(host, person);
+    expect(host.s.paid).toEqual([]);
+    const approve = await sendFirstMessage(host, person, false);
+    // Shipped build, first contact: Touch ID signs the bare message price
+    // (2,000 msat per act) and Send goes out with that as its cap, so the
+    // stranger's 3,000 admission does not fit. A node that charges admission
+    // refuses before paying; the message is back in the box and Send would
+    // repeat the same cap. Nothing is paid, so no paid message is reached.
+    expect(approve.per_act_max_msat).toBe(2000);
+    expect(host.used('message_send')[0].args).toMatchObject({ recipient: ROBIN, plaintext: 'Hello Robin', max_msat: 2000 });
+    expect(host.s.refused).toEqual([2000]);
+    expect(host.s.paid).toEqual([]);
+    await waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Not sent.'));
+    noTerminal();
+    expect(person.list()).toEqual([
+      '1 CHOICE Create my box on this Mac (or a box at home)',
+      '1 TASK Write the 12 words down, "I wrote it down"',
+      '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
+      '1 NEW "I understand — continue" (what this Mac holds, shown for the first time)',
+      '1 CHOICE Start screen: "Add money" (of three)',
+      '1 TYPED Type an amount, "Create invoice"',
+      '0 OUTSIDE Pay the invoice from another wallet',
+      '0 WAIT The payment arrives',
+      '0 ONLY Back to the start screen (task done)',
+      '1 CHOICE Start screen: "Paste a contact\'s card" (of three)',
+      '0 OUTSIDE Get Robin\'s card link (from a note or message)',
+      '1 TYPED Paste the card, "Read card"',
+      '1 NEW Knock (the card shows the name and prices for the first time)',
+      '1 NEW Type the message, "Approve with Touch ID"',
+      '0 ONLY Touch ID sheet for that approval',
+      '1 PAYS "Send"',
+    ]);
+    expect(person.total()).toBe(11);
   });
 });
