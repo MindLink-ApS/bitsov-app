@@ -28,6 +28,25 @@ def load_runner(root):
     return module
 
 
+
+def skip_if_process_inspection_denied(test):
+    """Skip, never pass, when a sandbox refuses process inspection (EPERM).
+
+    Any other error, and every failed assertion, still fails the test.
+    """
+    import errno
+    import functools
+
+    @functools.wraps(test)
+    def run(self, *args, **kwargs):
+        try:
+            return test(self, *args, **kwargs)
+        except PermissionError as error:
+            if error.errno == errno.EPERM or 'Operation not permitted' in str(error):
+                self.skipTest(f'process inspection denied by sandbox: {error}')
+            raise
+    return run
+
 class UiHarnessTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -119,6 +138,7 @@ class UiHarnessTests(unittest.TestCase):
                 self.r.main()
         self.assertEqual(calls, [])
 
+    @skip_if_process_inspection_denied
     def test_stop_reaps_children_when_launcher_already_exited(self):
         import signal
         child_file = self.root / 'child.pid'
@@ -139,6 +159,7 @@ class UiHarnessTests(unittest.TestCase):
         finally:
             if running(): os.kill(child, signal.SIGKILL)
 
+    @skip_if_process_inspection_denied
     def test_capture_write_failure_still_leaves_owned_child_stoppable(self):
         from unittest.mock import Mock
         self.r.evidence.write = Mock(side_effect=OSError('synthetic disk failure'))
@@ -427,6 +448,20 @@ class PhoneHoldTests(unittest.TestCase):
         self.run_hold(1)
         self.assertEqual(self.checks, 30 + 1)
 
+    def test_a_dead_node_ends_the_hold(self):
+        procs = {name: types.SimpleNamespace(poll=lambda: None) for name in self.p.HELD_PROCESSES}
+        self.assertTrue(self.p.all_alive(procs))
+        for dead in ('node-a', 'node-b'):
+            injected = {**procs, dead: types.SimpleNamespace(poll=lambda: 1)}
+            self.assertFalse(self.p.all_alive(injected))
+            self.t = 0.0
+            with self.assertRaisesRegex(RuntimeError, 'stopped'):
+                self.run_hold(30, alive=lambda: self.p.all_alive(injected))
+            self.assertLess(self.t, 5)
+        self.assertFalse(self.p.all_alive({k: v for k, v in procs.items() if k != 'node-a'}))
+        source = (SCRIPTS / 'real-ui-e2e/run.py').read_text()
+        self.assertIn('alive=lambda: phone.all_alive(r.procs)', source)
+
     def test_a_stopped_fixture_ends_the_hold(self):
         with self.assertRaises(RuntimeError):
             self.run_hold(30, alive=lambda: self.t < 40)
@@ -435,6 +470,33 @@ class PhoneHoldTests(unittest.TestCase):
         self.assertEqual(self.p.hold_minutes({}), 30)
         self.assertEqual(self.p.hold_minutes({'REAL_UI_PHONE_MINUTES': '500'}), 120)
         self.assertEqual(self.p.hold_minutes({'REAL_UI_PHONE_MINUTES': '0'}), 1)
+
+
+
+class SandboxSkipTests(unittest.TestCase):
+    """The sandbox skip turns only an EPERM into a skip."""
+
+    def test_only_operation_not_permitted_is_skipped(self):
+        import errno
+
+        class Probe(unittest.TestCase):
+            def runTest(self):
+                pass
+
+        def raising(error):
+            @skip_if_process_inspection_denied
+            def test(self):
+                raise error
+            return test
+
+        with self.assertRaises(unittest.SkipTest):
+            raising(PermissionError(errno.EPERM, 'Operation not permitted'))(Probe())
+        with self.assertRaises(PermissionError):
+            raising(PermissionError(errno.EACCES, 'Permission denied'))(Probe())
+        with self.assertRaises(AssertionError):
+            raising(AssertionError('a real failure'))(Probe())
+        with self.assertRaises(OSError):
+            raising(OSError('other'))(Probe())
 
 
 if __name__ == '__main__': unittest.main()

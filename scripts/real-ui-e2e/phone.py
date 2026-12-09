@@ -78,6 +78,14 @@ def cut_ticket(binary, config, run=None):
 # sends it a read-only command well inside that.
 KEEPALIVE_S = 600
 
+# Every process the phone run needs up while it holds.
+HELD_PROCESSES = ('fixture', 'node-a', 'node-b')
+
+
+def all_alive(procs, names=HELD_PROCESSES):
+    """True only if every named process exists and has not exited."""
+    return all(name in procs and procs[name].poll() is None for name in names)
+
 
 def hold_minutes(env=None):
     """REAL_UI_PHONE_MINUTES, default 30, at least 1, at most 120."""
@@ -100,7 +108,7 @@ def hold(done, minutes, *, require_clean, alive, keepalive, now, sleep, every=2,
         if done.exists():
             return True
         if not alive():
-            raise RuntimeError('fixture stopped during the phone hold')
+            raise RuntimeError('a node or the fixture stopped during the phone hold')
         if now() >= next_ping:
             keepalive()
             next_ping = now() + keepalive_s

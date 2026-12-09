@@ -200,7 +200,7 @@ def main():
             # The operator creates phone-done when the phone steps end.
             finished = phone.hold(root / 'phone-done', phone.hold_minutes(),
                                   require_clean=r.network_guard.require_clean,
-                                  alive=lambda: r.procs['fixture'].poll() is None,
+                                  alive=lambda: phone.all_alive(r.procs),
                                   keepalive=lambda: fixture('snapshot'),
                                   now=time.monotonic, sleep=time.sleep)
             r.evidence.write('phone-after.json', {'phone_done': finished, 'capacities': capacities(),
