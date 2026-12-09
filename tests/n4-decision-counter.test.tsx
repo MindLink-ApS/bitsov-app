@@ -424,7 +424,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
     expect(person.total()).toBe(9);
   });
 
-  it('C (shipped build: all four flags off) = 11 presses and no paid message', async () => {
+  it('C (shipped build: all four flags off, with the door-total fix) = 11', async () => {
     const { host, person } = await setup(FLAGS.C);
     await person.step('CHOICE', 'Start screen: "Add money" (of three)', async () => {
       welcome('Add money').click();
@@ -442,18 +442,9 @@ describe('N4: app decisions from a fresh first start to the first paid message',
     await backToWelcome(person, 'Back to the start screen (task done)');
     await addContact(host, person);
     expect(host.s.paid).toEqual([]);
-    const approve = await sendFirstMessage(host, person, false);
-    // Shipped build, first contact: Touch ID signs the bare message price
-    // (2,000 msat per act) and Send goes out with that as its cap, so the
-    // stranger's 3,000 admission does not fit. A node that charges admission
-    // refuses before paying; the message is back in the box and Send would
-    // repeat the same cap. Nothing is paid, so no paid message is reached.
-    expect(approve.per_act_max_msat).toBe(2000);
-    expect(host.used('message_send')[0].args).toMatchObject({ recipient: ROBIN, plaintext: 'Hello Robin', max_msat: 2000 });
-    expect(host.s.refused).toEqual([2000]);
-    expect(host.s.paid).toEqual([]);
-    await waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Not sent.'));
-    noTerminal();
+    // With the door-total fix (#770) Touch ID signs the stranger's whole door
+    // total and Send goes out at it: one paid message, nothing paid before.
+    paidOnce(host, await sendFirstMessage(host, person, false));
     expect(person.list()).toEqual([
       '1 CHOICE Create my box on this Mac (or a box at home)',
       '1 TASK Write the 12 words down, "I wrote it down"',

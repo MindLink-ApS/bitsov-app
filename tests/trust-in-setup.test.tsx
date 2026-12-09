@@ -386,7 +386,8 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     resolveFinalize();
     await tick();
     expect(onUnmountTrust).not.toHaveBeenCalled();
-    expect(onComplete).not.toHaveBeenCalled();
+    // The host finished setup: that is still reported once, so the app can count it.
+    expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
   it('signals onTrustPending before finalize resolves, cancels on mounted reject, and stays silent when unmounted or ineligible', async () => {
@@ -854,11 +855,12 @@ describe('App trust-in-setup end-to-end flow', () => {
     expect(mount!.querySelector('[data-trust-continue]')).toBeNull();
     expect(mount!.querySelector('[data-composer-bar]')).not.toBeNull();
 
-    // Resolving the deferred finalize after unmount does nothing else (no second acknowledgement or poll).
+    // Resolving the deferred finalize after unmount reports the completed setup (one
+    // status read to mark it), and nothing else: no second acknowledgement.
     const statusCallsBefore = invoke.mock.calls.filter(([cmd]) => cmd === 'node_status').length;
     finalizeControl.resolve!();
     await vi.advanceTimersByTimeAsync(1);
-    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'node_status').length).toBe(statusCallsBefore);
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'node_status').length).toBe(statusCallsBefore + 1);
     expect(trustCalls(invoke)).toHaveLength(1);
     expect(mount!.querySelector('[data-composer-bar]')).not.toBeNull();
 
