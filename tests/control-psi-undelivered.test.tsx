@@ -373,6 +373,46 @@ describe('paid, not delivered: in the conversation', () => {
     await vi.waitFor(() => expect(mount.textContent).toContain('hello Robin'));
   });
 
+  it('drops the earlier message price hint after an approved retry hits price_cap_exceeded', async () => {
+    const admission = { admission_msat: 0, message_msat: 8000, max_routing_fee_msat: 0, total_msat: 8000, quoted: true, total_only: true };
+    const host = stubHost({
+      message_send: () => {
+        throw {
+          ...UNDELIVERED(2000, true),
+          undelivered: { paid_msat: 2000, retry: true, message_due_msat: 2000 },
+        };
+      },
+      message_retry: (args) => {
+        if (args!.approved_msat === null) {
+          throw {
+            code: 'retry_needs_admission',
+            message: TOTAL_ONLY_HOST_MESSAGE,
+            admission,
+          };
+        }
+        throw {
+          code: 'price_cap_exceeded',
+          message: 'The node refused the changed price before any payment. Refresh the quote.',
+        };
+      },
+    });
+    await sendUndelivered(host);
+    expect(text('[data-undelivered-message-due]')).toBe('The message itself still costs 2 sats.');
+
+    $<HTMLButtonElement>('[data-retry-delivery]')!.click();
+    await vi.waitFor(() => expect($('[data-retry-approve]')).not.toBeNull());
+    expect($('[data-undelivered-message-due]')).toBeNull();
+
+    $<HTMLButtonElement>('[data-retry-approve]')!.click();
+    await vi.waitFor(() => expect($('[data-retry-delivery]')).not.toBeNull());
+    expect($('[data-retry-approve]')).toBeNull();
+    expect(text('[data-retry-note]')).toContain('The node refused the changed price before any payment. Refresh the quote.');
+    expect($('[data-undelivered-message-due]')).toBeNull();
+    expect(text('[data-artifact="undelivered"]')).not.toContain('still costs 2 sats');
+    expect(host.used('message_retry').map((c) => c.args!.approved_msat)).toEqual([null, 8000]);
+    expect(host.used('message_send')).toHaveLength(1);
+  });
+
   it('translates the total-only retry host note in Danish', async () => {
     setLanguagePref('da');
     const admission = { admission_msat: 0, message_msat: 8000, max_routing_fee_msat: 0, total_msat: 8000, quoted: true, total_only: true };
