@@ -300,6 +300,17 @@ class PhoneModeTests(unittest.TestCase):
                 self.p.ticket_link(output)
             self.assertNotIn('bitsov://pair/', str(e.exception))
 
+    def test_phone_node_a_starts_with_owner_control_and_node_b_without(self):
+        tree = ast.parse((SCRIPTS / 'real-ui-e2e/run.py').read_text())
+        argv = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'in_pty' \
+                    and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[1], ast.List):
+                argv[node.args[0].value] = [e.value for e in node.args[1].elts if isinstance(e, ast.Constant)]
+        self.assertIn('--owner-control', argv['node-a'])
+        self.assertEqual(argv['node-a'][argv['node-a'].index('start'):][:2], ['start', '--config'])
+        self.assertNotIn('--owner-control', argv['node-b'])
+
     def test_run_keeps_every_phone_step_behind_the_switch(self):
         tree = ast.parse((SCRIPTS / 'real-ui-e2e/run.py').read_text())
         guarded = set()

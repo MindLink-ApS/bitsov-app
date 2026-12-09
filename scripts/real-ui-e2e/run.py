@@ -187,7 +187,8 @@ def main():
         need(r.wait_until(lambda: r.api('b', 'GET', '/health')[0] == 200, 90), 'node B startup')
         if PHONE:
             # Node A on its own, exactly as B: no Mac app, no window driver.
-            proc = r.in_pty('node-a', ['sandbox-exec', '-f', str(r.SANDBOX), r.BIN, 'start', '--config', str(r.ROOTS['a']/'konsensus.toml')], r.ROOTS['a'], {**os.environ, 'RUST_LOG':'info'})
+            # As the Mac app's dev path starts it: the owner grants from A's terminal.
+            proc = r.in_pty('node-a', ['sandbox-exec', '-f', str(r.SANDBOX), r.BIN, 'start', '--config', str(r.ROOTS['a']/'konsensus.toml'), '--owner-control'], r.ROOTS['a'], {**os.environ, 'RUST_LOG':'info'})
             r.network_guard.add('a', proc)
             need(r.wait_until(lambda: r.api('a', 'GET', '/health')[0] == 200, 90), 'node A startup')
             for n in ('a', 'b'): r.pair_reader(n)
