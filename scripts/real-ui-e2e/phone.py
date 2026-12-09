@@ -1,4 +1,4 @@
-"""Opt-in phone mode for the real regtest harness (REAL_UI_PHONE=1).
+"""Opt-in phone mode for the real-window regtest run (REAL_UI_PHONE=1).
 
 Node A is started on its own, like node B, with remote access on one loopback
 port of its own, and prints a one-use pairing ticket for a phone app. The Mac app
@@ -72,6 +72,47 @@ def cut_ticket(binary, config, run=None):
     if out.returncode != 0:
         raise RuntimeError(f'pair-ticket exited {out.returncode}')
     return ticket_link(out.stdout)
+
+
+TICKET_PREFIX = 'bitsov://pair/'
+
+
+def ticket_needles(link=None):
+    """Byte strings that must never be in evidence: the link prefix always; with a
+    link, the link, its payload, and the one-use code inside it."""
+    needles = {TICKET_PREFIX.encode()}
+    if link:
+        payload = link[len(TICKET_PREFIX):] if link.startswith(TICKET_PREFIX) else link
+        needles.update({link.encode(), payload.encode()})
+        try:
+            import base64
+            import json
+            value = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+            code = value.get('code') if isinstance(value, dict) else None
+            if isinstance(code, str) and len(code) >= 16:
+                needles.add(code.encode())
+        except (ValueError, TypeError):
+            pass
+    return needles
+
+
+def scrub_evidence(evidence, link=None):
+    """Scan every file under evidence (text or not) for the ticket.
+
+    A file that holds any of it is deleted. Returns the paths found, relative to
+    evidence (never their content): any hit fails the run.
+    """
+    needles = ticket_needles(link)
+    root = Path(evidence)
+    hits = []
+    for path in sorted(root.rglob('*')):
+        if path.is_symlink() or not path.is_file():
+            continue
+        data = path.read_bytes()
+        if any(n in data for n in needles):
+            hits.append(str(path.relative_to(root)))
+            path.unlink()
+    return hits
 
 
 def ticket_link(output):

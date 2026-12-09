@@ -164,6 +164,7 @@ def hold_for_phone():
 
 def main():
     code = 1
+    phone_link = None
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, r.interrupted)
     try:
@@ -177,7 +178,9 @@ def main():
         if PHONE:
             # Node A's own remote-access port: the only node address a phone is given.
             r.ports['phone'] = [r.free_port()]
-            phone.check_ports([p for ports in r.ports.values() for p in ports])
+            # Every port this run picks or was handed (UIE2E_A_API is in ports['a']),
+            # the Vite port included.
+            phone.check_ports([p for ports in r.ports.values() for p in ports] + [r.UI_PORT])
         r.in_pty('fixture', ['sandbox-exec', '-f', str(r.SANDBOX), str(root/'fixture'),
                  'regtest_e2e::real_ui_fixture', '--ignored', '--nocapture', '--test-threads=1'], root, os.environ.copy())
         need(r.wait_until((root/'fixture-ready.json').exists, 120), 'chain/router startup')
@@ -206,7 +209,8 @@ def main():
             need(r.wait_until(lambda: r.api('a', 'GET', '/health')[0] == 200, 90), 'node A startup')
             for n in ('a', 'b'): r.pair_reader(n)
             setup_channels(infra)
-            ticket = phone.write_ticket(phone.ticket_path(root, r.E), phone.cut_ticket(r.BIN, r.ROOTS['a']/'konsensus.toml'))
+            phone_link = phone.cut_ticket(r.BIN, r.ROOTS['a']/'konsensus.toml')
+            ticket = phone.write_ticket(phone.ticket_path(root, r.E), phone_link)
             r.log('phone: pairing ticket (one use, 30 min) written to', ticket, '- never copy it into evidence')
             r.log('phone: run the phone steps, then create', root/'phone-done')
             finished = hold_for_phone()
@@ -255,6 +259,14 @@ def main():
         for category in ('Caches','WebKit','Application Support','Saved Application State'):
             cache = Path.home()/'Library'/category/(bundle_id+'.savedState' if category=='Saved Application State' else bundle_id)
             if cache.exists(): shutil.rmtree(cache)
+        if PHONE:
+            # Node A's own output (teed to evidence) could carry the ticket: look in
+            # every evidence file, delete any that holds it, and fail the run.
+            leaked = phone.scrub_evidence(r.E, phone_link)
+            phone_link = None
+            if leaked:
+                code = 1
+                r.evidence.write('phone-ticket-leak.json', {'deleted_files': leaked})
         scan = r.evidence.scan()
         if not scan or r.network_guard.failures or r.capture_errors: code=1
         captures = list((r.E/'screenshots').glob('*.png'))

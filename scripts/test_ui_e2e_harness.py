@@ -317,4 +317,58 @@ class PhoneModeTests(unittest.TestCase):
                 self.assertNotIn('pair-ticket', ast.dump(node))
 
 
+
+class PhoneEvidenceScrubTests(unittest.TestCase):
+    """A pairing ticket that reaches evidence (e.g. node A's own log) fails the run."""
+
+    def setUp(self):
+        self.p = load_phone()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.evidence = Path(self.tmp.name)
+        import base64
+        self.code = base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip('=')
+        payload = base64.urlsafe_b64encode(json.dumps({'v': 2, 'endpoint': '127.0.0.1:50123', 'code': self.code}).encode()).decode().rstrip('=')
+        self.link = 'bitsov://pair/' + payload
+        (self.evidence / 'runner.log').write_text('node A ready\n')
+        (self.evidence / 'screens').mkdir()
+        (self.evidence / 'screens' / 'a.png').write_bytes(b'\x89PNG\x00clean')
+
+    def test_clean_evidence_is_kept(self):
+        self.assertEqual(self.p.scrub_evidence(self.evidence, self.link), [])
+        self.assertTrue((self.evidence / 'runner.log').exists())
+
+    def test_a_planted_ticket_is_found_and_its_file_deleted(self):
+        planted = {
+            'node-a.log': f'INFO remote access ticket {self.link}\n'.encode(),     # the whole link
+            'sub/payload.txt': self.link[len('bitsov://pair/'):].encode(),         # payload without scheme
+            'code.bin': b'\x00\x01' + self.code.encode() + b'\xff',             # only the one-use code, in binary
+            'other.log': b'any bitsov://pair/ link at all\n',                     # the prefix alone
+        }
+        for name, data in planted.items():
+            path = self.evidence / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(data)
+        hits = self.p.scrub_evidence(self.evidence, self.link)
+        self.assertEqual(sorted(hits), sorted(planted))
+        for name in planted:
+            self.assertFalse((self.evidence / name).exists(), name)
+        self.assertTrue((self.evidence / 'runner.log').exists())
+        self.assertTrue((self.evidence / 'screens' / 'a.png').exists())
+        for hit in hits:
+            self.assertNotIn(self.code, hit)
+
+    def test_without_a_link_the_prefix_is_still_caught(self):
+        (self.evidence / 'node-a.log').write_text('bitsov://pair/xyz')
+        self.assertEqual(self.p.scrub_evidence(self.evidence, None), ['node-a.log'])
+
+    def test_run_scrubs_before_the_final_scan_and_checks_the_vite_port(self):
+        source = (SCRIPTS / 'real-ui-e2e/run.py').read_text()
+        self.assertLess(source.index('phone.scrub_evidence('), source.index('scan = r.evidence.scan()'))
+        tree = ast.parse(source)
+        checks = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                  and n.func.attr == 'check_ports']
+        self.assertTrue(any('UI_PORT' in ast.dump(c) for c in checks), 'the Vite port is not checked')
+
+
 if __name__ == '__main__': unittest.main()
