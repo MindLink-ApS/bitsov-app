@@ -466,6 +466,42 @@ describe('acting from the track', () => {
     await waitFor(() => expect(unsentReason()).toContain('The approval was cancelled or lapsed before it went through.'));
   }, 30_000);
 
+  it('a refusal landing after the chat was reopened still holds back what the reopened chat queued', async () => {
+    let release!: () => void;
+    const wait = new Promise<void>((r) => { release = r; });
+    const sent: string[] = [];
+    const host = stubHost({
+      message_send: async (args) => {
+        sent.push(args!.plaintext as string);
+        if (sent.length === 1) await wait;
+        // Not yet admitted: their node refuses this cap before paying.
+        throw { code: 'price_changed', message: 'Their price changed. Nothing was paid.' };
+      },
+    });
+    host.spend.v = openView(null, 'cd34');
+    await openShell();
+    const ready = () => waitFor(() => {
+      expect(text('[data-send]')).toMatch(/^Send/);
+      expect(($('[data-send]') as HTMLButtonElement).disabled).toBe(false);
+    }, { timeout: 8_000 });
+    type('[data-composer] textarea', 'first');
+    await ready();
+    submit();
+    await waitFor(() => expect(sent).toEqual(['first']));
+    // Leave and open the chat again while the first waits at their node: a new chat view.
+    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    await waitFor(() => expect($('[data-composer] textarea')).toBeNull());
+    $<HTMLButtonElement>(`[data-track="peer:${A}"]`)!.click();
+    await waitFor(() => expect($('[data-composer] textarea')).not.toBeNull());
+    type('[data-composer] textarea', 'from the reopened chat');
+    await ready();
+    submit();
+    await vi.advanceTimersByTimeAsync(100);
+    release();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(sent).toEqual(['first']);
+  }, 30_000);
+
   it('a refusal for one new contact never lifts another one\'s: their queued message stays unsent', async () => {
     const B = 'b'.repeat(64);
     const gates: (() => void)[] = [];

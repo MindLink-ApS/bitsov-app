@@ -274,6 +274,11 @@ type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
  * What the conversation can do. Messages pay inside the owner's budget; every
  * other spending call is refused by the host outside the ten-minute window.
  */
+export type DoorRefusals = {
+  cap: (peer: string) => number | undefined;
+  record: (peer: string, msat: number) => void;
+  clear: (peer: string) => void;
+};
 export type Actions = {
   remote?: () => boolean;
   localApproval?: () => boolean;
@@ -325,6 +330,12 @@ export type Actions = {
   discardUnsent: (t: TrackRef, id: string) => void;
   /** The one app-level send queue (it outlives any composer). */
   queue: SendQueue;
+  /**
+   * Door totals their nodes refused before paying, per contact. App-wide, as
+   * the send queue is: a refusal that lands after the chat was left and opened
+   * again still holds back what the new chat queued.
+   */
+  doorRefusals: DoorRefusals;
   /** A message that did not go and paid nothing, kept whole on its track. */
   keepUnsent: (t: TrackRef, text: string, reason: string) => void;
   /**
@@ -1381,6 +1392,15 @@ export function ControlCenter(props: Props) {
     setSendLive((l) => ({ text: '', seq: l.seq + 1 }));
     setTimeout(() => setSendLive((l) => ({ ...l, text })), 0);
   };
+  const [refusedDoors, setRefusedDoors] = createSignal<Readonly<Record<string, number>>>({});
+  const doorRefusals: DoorRefusals = {
+    cap: (peer) => refusedDoors()[peer],
+    record: (peer, msat) => setRefusedDoors((m) => ({ ...m, [peer]: msat })),
+    clear: (peer) => {
+      if (untrack(refusedDoors)[peer] === undefined) return;
+      setRefusedDoors((m) => { const { [peer]: _, ...rest } = m; return rest; });
+    },
+  };
   const queue: SendQueue = {
     enqueue: (job) => {
       queued++;
@@ -2107,6 +2127,7 @@ export function ControlCenter(props: Props) {
     },
     discardUnsent: (t, id) => dropArtifact(t, id),
     queue,
+    doorRefusals,
     send: async (t, text, maxMsat, firstContactMsat, pendingBubble) => {
       if (t.kind !== 'peer' && t.kind !== 'room') return { ok: false, error: { code: 'invalid', message: tr('caNothingToSendTo') } };
       // Optimistic: the message shows at once as "Sending · up to N"; the
@@ -6219,11 +6240,12 @@ function Composer(props: {
     }
     return remaining >= cost ? remaining : null;
   };
-  // Door totals their nodes refused before paying, per contact: never sent again
-  // as the cap. Per contact, so a refusal for one never replaces another's.
-  const [doorRefused, setDoorRefused] = createSignal<Readonly<Record<string, number>>>({});
-  const refusedCap = (peer: string): number | undefined => doorRefused()[peer];
-  const recordRefusal = (peer: string, msat: number) => setDoorRefused((m) => ({ ...m, [peer]: msat }));
+  // Door totals their nodes refused before paying, per contact (app-wide):
+  // never sent again as the cap.
+  // Taken once: the queued sends that read it may run after this chat is gone.
+  const refusals = untrack(() => props.actions.doorRefusals);
+  const refusedCap = (peer: string): number | undefined => refusals.cap(peer);
+  const recordRefusal = (peer: string, msat: number) => refusals.record(peer, msat);
   /** The next tap here needs a new contact approval, not an already live grant. */
   const needsTouch = () =>
     touchable() && !budget()?.paused && props.spend?.state !== 'pending' && liveGrantRemaining() === null &&
@@ -6352,8 +6374,7 @@ function Composer(props: {
   };
   /** A paid send to this contact ends any earlier refusal for them. */
   const sentTo = (peer: string) => {
-    if (untrack(() => refusedCap(peer)) === undefined) return;
-    setDoorRefused((m) => { const { [peer]: _, ...rest } = m; return rest; });
+    refusals.clear(peer);
   };
   const doorQuote = (): FirstContactQuote | null => {
     const d = door();
