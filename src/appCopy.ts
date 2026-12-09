@@ -185,6 +185,8 @@ export const appEn = {
   "firstSpendBusy": "Waiting for the current action to finish.",
   "firstSpendFileCost": "File: {0} · routing fee at most: {1} · total at most: {2}",
   "firstSpendCost": "Entry fee: {0} · message: {1} · routing fee at most: {2} · total at most: {3}",
+  "touchDoorItemised": "This first message: entry fee {0} + message {1} + network fee at most {2} = at most {3}, the amount Touch ID signs per message.",
+  "touchDoorAfterwards": "Afterwards, until this approval ends, up to {0} per message to {1}.",
   "firstSpendCostLoading": "Reading the entry fee, message price and routing fee from your node.",
 
   "starterTitle": "Get your starter balance",
@@ -444,6 +446,7 @@ export const appEn = {
   "uiPriceUnavailableInvalidPrice": "price unavailable · invalid price",
   "uiPriceUnavailableFirstContactQuoteUnavailable": "Price unavailable · first-contact quote unavailable",
   "uiPriceUnavailableFirstContactQuoteExpired": "Price unavailable · first-contact quote expired",
+  "uiFirstContactRefusedAtThisTotal": "Their node refused this total before anything was paid. Get a fresh price to send.",
   "uiPriceUnavailablePeerHasNotSharedAPrice": "price unavailable · peer has not shared a price",
   "uiPriceUnavailableInvalidPeerPrice": "price unavailable · invalid peer price",
   "uiPriceUnavailablePeerPriceIsStale": "price unavailable · peer price is stale",
@@ -1154,6 +1157,8 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "firstSpendBusy": "Venter på, at den aktuelle handling afsluttes.",
   "firstSpendFileCost": "Fil: {0} · routinggebyr højst: {1} · samlet højst: {2}",
   "firstSpendCost": "Adgangsgebyr: {0} · besked: {1} · routinggebyr højst: {2} · samlet højst: {3}",
+  "touchDoorItemised": "Denne første besked: adgangsgebyr {0} + besked {1} + netværksgebyr højst {2} = højst {3}, det beløb Touch ID underskriver pr. besked.",
+  "touchDoorAfterwards": "Bagefter, indtil godkendelsen udløber, op til {0} pr. besked til {1}.",
   "firstSpendCostLoading": "Henter adgangsgebyr, beskedpris og routinggebyr fra din node.",
 
   "starterTitle": "Få din startsaldo",
@@ -1413,6 +1418,7 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "uiPriceUnavailableInvalidPrice": "prisen er utilgængelig · ugyldig pris",
   "uiPriceUnavailableFirstContactQuoteUnavailable": "Prisen er utilgængelig · tilbud til første kontakt mangler",
   "uiPriceUnavailableFirstContactQuoteExpired": "Prisen er utilgængelig · tilbud til første kontakt udløbet",
+  "uiFirstContactRefusedAtThisTotal": "Deres node afviste denne samlede pris, før noget blev betalt. Hent en ny pris for at sende.",
   "uiPriceUnavailablePeerHasNotSharedAPrice": "prisen er utilgængelig · kontakten har ikke delt en pris",
   "uiPriceUnavailableInvalidPeerPrice": "prisen er utilgængelig · ugyldig kontaktpris",
   "uiPriceUnavailablePeerPriceIsStale": "prisen er utilgængelig · kontaktens pris er forældet",
