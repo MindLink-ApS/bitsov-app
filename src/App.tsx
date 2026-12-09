@@ -10,6 +10,7 @@ import type { AssistantId } from './control/assistants';
 import { LockedNode, RememberUnlock } from './onboarding/LockedNode';
 import { RemoteOwnerCeremony } from './onboarding/RemoteOwnerCeremony';
 import { LocalOwnerCeremony } from './onboarding/LocalOwnerCeremony';
+import { LocalTrustDisclosure } from './onboarding/LocalTrustDisclosure';
 import { InitializationRepair } from './onboarding/InitializationRepair';
 import { restoreFailureKind } from './onboarding/restoreFailure';
 import { OfflineNode } from './control/OfflineNode';
@@ -23,6 +24,7 @@ import { Onboarding, type NodeTarget } from './onboarding/Onboarding';
 import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type PairingView } from './onboarding/pairing';
 import { amount as fmtAmount } from './control/format';
 import { ControlCenter } from './control/Shell';
+import { markLocalSetupCompleted } from './control/setupSession';
 import { INITIAL_PILL_STATUS, pillStatusAfter, transientNodeError, type PillStatus } from './control/state';
 import { hostSource, inHost, sampleRequest, type SampleStart, type Source } from './control/source';
 import { sampleSource } from './control/sample';
@@ -116,6 +118,12 @@ function AppScreen() {
     }
     setSessionTrust(key);
   };
+  // Session-only: lower-cased node id from local owner setup when confirming with the G6 disclosure shown.
+  const [trustReadInSetup, setTrustReadInSetup] = createSignal<string | null>(null);
+  const rememberTrustInSetup = (nodeId: string) => {
+    const id = nodeId.trim().toLowerCase();
+    if (!onPhone && source().mode === 'node' && id) setTrustReadInSetup(id);
+  };
   const [restoring, setRestoring] = createSignal(false);
   const [setupIntent, setSetupIntent] = createSignal<'create' | 'restore' | null>(null);
   // Lifted so IdentityGate can stay mounted when ready is false (restart_node
@@ -131,6 +139,23 @@ function AppScreen() {
     restoring() || restoreError() !== null);
   createEffect(() => {
     if (source().mode === 'node' && trustAck() && trustKey()) setSessionTrust(trustKey());
+  });
+  // Stored at the confirm press so a poll settling before the finalize reply unmounts the ceremony cannot drop it;
+  // only a finalized, verified identity reaches a settled non-bootstrap status with that exact node id.
+  createEffect(() => {
+    const expected = trustReadInSetup();
+    if (!expected) return;
+    if (onPhone || source().mode !== 'node' || pairing().remote || trustAck()) {
+      setTrustReadInSetup(null);
+      return;
+    }
+    if (pairing().bootstrap || !status().ready || !status().node_id ||
+        !['paired', 'fallback'].includes(pairing().state) || networkRefused()) return;
+    // Clear first so a mismatch never retries and a failed save never loops;
+    // IdentityGate remains as fallback.
+    setTrustReadInSetup(null);
+    if (status().node_id?.toLowerCase() !== expected) return;
+    void untrack(() => acceptTrust()).catch(() => {});
   });
   let migratingTrust = false;
   let migrationBoundary: string | null = null;
@@ -247,6 +272,28 @@ function AppScreen() {
       notePillStatus(failed);
     }
   };
+  let alive = true;
+  let pendingLocalSetupMark = false;
+  const markCompletedLocalNode = () => {
+    if (!alive || !pendingLocalSetupMark) return;
+    if (source().mode !== 'node' || pairing().remote) {
+      pendingLocalSetupMark = false;
+      return;
+    }
+    const current = status();
+    if (current.ready && !current.locked && !current.retry_after_secs && !pairing().bootstrap && current.node_id) {
+      pendingLocalSetupMark = false;
+      markLocalSetupCompleted(current.node_id);
+    }
+  };
+  const completeLocalSetup = () => {
+    setSetupIntent(null);
+    void poll().then(() => {
+      if (!alive) return;
+      pendingLocalSetupMark = true;
+      markCompletedLocalNode();
+    });
+  };
   const poll = async () => {
     await readStatus();
     void watches.tick(watchesAllowed(), statusWatchSamples(status().ready, status().locked === true, readWatchSamples?.() ?? {}));
@@ -261,6 +308,7 @@ function AppScreen() {
     } catch {
       /* keep the last known pairing state; node_status carries host errors */
     }
+    markCompletedLocalNode();
     // This command reads /pair/device-keys remotely. Once setup is complete,
     // the shell owns its paced refresh; the status poll must not duplicate it.
     if (status().locked || shellOpen() || status().retry_after_secs) return;
@@ -282,6 +330,7 @@ function AppScreen() {
     }
   };
   const useSample = (start: SampleStart) => {
+    setTrustReadInSetup(null);
     setSource(sampleSource({ organism, noPeers, peerCount, rooms }));
     setSessionTrust(start === 'shell' ? 'sample' : null);
     void poll();
@@ -292,6 +341,7 @@ function AppScreen() {
     timer = window.setInterval(() => void poll(), 1500);
   });
   onCleanup(() => {
+    alive = false;
     if (timer) window.clearInterval(timer);
   });
 
@@ -397,7 +447,15 @@ function AppScreen() {
                   restoreError={restoreError}
                   setRestoreError={setRestoreError}
                 />}>
-                  <LocalOwnerCeremony touchId={!status().owner_no_touch_id} start={setupIntent()} onStartUsed={() => setSetupIntent(null)} onComplete={() => { setSetupIntent(null); void poll(); }} />
+                  <LocalOwnerCeremony
+                    touchId={!status().owner_no_touch_id}
+                    start={setupIntent()}
+                    onStartUsed={() => setSetupIntent(null)}
+                    onTrustPending={rememberTrustInSetup}
+                    onTrustPendingCancelled={() => setTrustReadInSetup(null)}
+                    onTrustReadInSetup={rememberTrustInSetup}
+                    onComplete={completeLocalSetup}
+                  />
                 </Show>
               }>
                 <RemoteOwnerCeremony phone={onPhone} onComplete={() => void poll()} />
@@ -708,16 +766,7 @@ function IdentityGate(props: {
       <Show
         when={props.remote}
         fallback={
-          <section class="panel disclosure" data-gate="g6-local-trust">
-            <h2>{t('obLocalTrustTitle')}</h2>
-            <p>{t('obLocalTrustAwake')}</p>
-            <p>{t('obLocalTrustPrograms')}</p>
-            <details class="node-details" data-local-trust-address>
-              <summary>{t('obLocalTrustDetails')}</summary>
-              <p>{t('obLocalTrustAddress')} <code>127.0.0.1</code></p>
-            </details>
-            <p>{t('obTrustKeysStay')}</p>
-          </section>
+          <LocalTrustDisclosure data-gate="g6-local-trust" address="127.0.0.1" />
         }
       >
         <section class="panel disclosure" data-gate="g6-remote-trust">

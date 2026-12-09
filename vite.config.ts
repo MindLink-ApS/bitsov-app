@@ -104,6 +104,12 @@ export function starterBalanceFlag(env: Record<string, string | undefined>): '1'
   return env.VITE_STARTER_BALANCE === '1' ? '1' : '0';
 }
 
+// Automatic starter balance request stays off unless the exact value "1" is
+// set in the parent build process. Same parent-process rule as the flag above.
+export function starterAutoFlag(env: Record<string, string | undefined>): '1' | '0' {
+  return env.VITE_STARTER_AUTO === '1' ? '1' : '0';
+}
+
 // M6 call media path (src/control/callFlags.ts): node-routed audio is the
 // build default; only the exact value "webrtc" selects the pre-M6 lab path
 // (scripts/calls/media-check.py). Same parent-process rule as the flag above.
@@ -121,6 +127,18 @@ export function callVideoFlag(env: Record<string, string | undefined>): 'node' |
 // parent-process rule as the flags above; src-tauri/build.rs reads it too.
 export function callSealFlag(env: Record<string, string | undefined>): 'sealed' | 'off' {
   return env.VITE_CALL_SEAL === 'sealed' ? 'sealed' : 'off';
+}
+
+// Owner option (src/onboarding/trustInSetup.ts): off by default; only the exact
+// value "1" in the parent build process enables showing Gate G6 inside setup.
+export function trustInSetupFlag(env: Record<string, string | undefined>): '1' | '0' {
+  return env.VITE_TRUST_IN_SETUP === '1' ? '1' : '0';
+}
+
+// First-message Touch ID send stays off unless the exact value "1" is set.
+// Same parent-process rule as the flags above.
+export function touchSendFirstFlag(env: Record<string, string | undefined>): '1' | '0' {
+  return env.VITE_TOUCH_SEND_FIRST === '1' ? '1' : '0';
 }
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -182,9 +200,12 @@ export function devPort(env: Record<string, string | undefined>): number {
 export default defineConfig({
   define: {
     'import.meta.env.VITE_STARTER_BALANCE': JSON.stringify(starterBalanceFlag(process.env)),
+    'import.meta.env.VITE_STARTER_AUTO': JSON.stringify(starterAutoFlag(process.env)),
     'import.meta.env.VITE_CALL_MEDIA': JSON.stringify(callMediaFlag(process.env)),
     'import.meta.env.VITE_CALL_VIDEO': JSON.stringify(callVideoFlag(process.env)),
     'import.meta.env.VITE_CALL_SEAL': JSON.stringify(callSealFlag(process.env)),
+    'import.meta.env.VITE_TRUST_IN_SETUP': JSON.stringify(trustInSetupFlag(process.env)),
+    'import.meta.env.VITE_TOUCH_SEND_FIRST': JSON.stringify(touchSendFirstFlag(process.env)),
     __APP_COMMIT__: JSON.stringify(appCommit(process.env)),
     __APP_VERSION__: JSON.stringify(appVersion()),
   },

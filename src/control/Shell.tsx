@@ -35,7 +35,8 @@ import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQr
 import { appPlatform, deviceWord, isMobilePlatform } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
-import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, refusalText, weeklyOffer, WEEKLY_BUDGET_TERMS, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
+import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, WEEKLY_BUDGET_TERMS, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
+import { touchSendFirstEnabled } from './touchSendFirst';
 import { pausedUntilText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
@@ -64,6 +65,7 @@ import { ContactPanel } from './ContactPanel';
 import { onEscape } from './escapeStack';
 import { custodyBadge, CustodyBadgeView } from './custody';
 import { CopyButton, NO_CHANNELS, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
+import { StarterAutoRequest } from './StarterBalance';
 import { artifactActivity, logActivity, type LoggedActivity } from './wallet';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
@@ -408,6 +410,7 @@ export function ControlCenter(props: Props) {
   let callPanel: HTMLElement | undefined;
   const [now, setNow] = createSignal(Date.now());
   const [overview, setOverview] = createSignal<NodeOverview | null>(null);
+  const [overviewConfirmed, setOverviewConfirmed] = createSignal(false);
   const [readinessRefused, setReadinessRefused] = createSignal(false);
   const moneyBlocked = () => !live() || readinessRefused() || overview()?.money_ready === false;
   // The node's own STUN responder, if `/status` reports one (offered in Settings).
@@ -417,15 +420,33 @@ export function ControlCenter(props: Props) {
       ? { port: o.stun_port, url: o.stun_url ?? null } : null;
   }, null, { equals: (a, b) => a?.port === b?.port && a?.url === b?.url });
   let overviewRevision = 0;
+  const dropOverviewCapabilities = () => {
+    if (!touchSendFirstEnabled()) return;
+    overviewRevision += 1;
+    setOverviewConfirmed(false);
+  };
   const live = () => props.active && (props.live ?? (props.ready && !props.retryAfterSecs));
   const polling = pollingSource(() => props.source, live, () => props.remote === true);
   createEffect(() => { if (live()) polling.resume(); });
   onCleanup(polling.close);
   const source = readinessSource(() => polling.source, moneyBlocked, () => {
     overviewRevision += 1;
+    if (touchSendFirstEnabled()) setOverviewConfirmed(false);
     setReadinessRefused(true);
     setOverview((old) => old ? { ...old, money_ready: false, readiness: null } : old);
   });
+  const relationEnvelopeIdCapable = () => {
+    if (!touchSendFirstEnabled()) return false;
+    if (!overviewConfirmed() || !!errors.overview || !live()) return false;
+    const o = overview();
+    const current = props.ownId?.toLowerCase() ?? '';
+    if (!o || !current || !o.node_id || o.node_id.toLowerCase() !== current) return false;
+    return o.capabilities?.includes(RELATION_ENVELOPE_ID_CAPABILITY) === true;
+  };
+  const reconnect = () => {
+    if (touchSendFirstEnabled()) dropOverviewCapabilities();
+    return props.onReconnect?.();
+  };
   // Only owner-authenticated /status supplies the node's STUN URL and source.
   createEffect(() => {
     const o = overview();
@@ -790,16 +811,18 @@ export function ControlCenter(props: Props) {
     }).finally(() => setRoomPages(id, 'loading', false));
   };
 
-  const attempt = async <T,>(area: string, run: () => Promise<T>, apply: (v: T) => void) => {
+  const attempt = async <T,>(area: string, run: () => Promise<T>, apply: (v: T) => void, onError?: () => void) => {
     try {
       apply(await run());
       setErrors(area, undefined);
     } catch (e) {
+      onError?.();
       setErrors(area, asActionError(e).code === 'not_ready' ? undefined : typeof e === 'string' ? e : asActionError(e).message);
     }
   };
   const loadOverview = () => {
     const revision = ++overviewRevision;
+    const expectedNode = touchSendFirstEnabled() ? (props.ownId?.toLowerCase() ?? '') : '';
     return attempt('overview', () => source.nodeOverview(), (value) => {
       if (revision !== overviewRevision) return;
       const recovering = (readinessRefused() || overview()?.money_ready === false) && value.money_ready !== false;
@@ -813,6 +836,12 @@ export function ControlCenter(props: Props) {
         if (t?.kind === 'peer') void loadPrice(t);
         if (t?.kind === 'room') void attempt('quote', () => source.roomQuote(t.id), (q) => { if (track() && trackKey(track()!) === trackKey(t)) setRoomQuote(q); });
       }
+      if (touchSendFirstEnabled()) {
+        const currentNode = props.ownId?.toLowerCase() ?? '';
+        setOverviewConfirmed(!!value.node_id && !!currentNode && value.node_id.toLowerCase() === expectedNode && value.node_id.toLowerCase() === currentNode);
+      }
+    }, () => {
+      if (touchSendFirstEnabled() && revision === overviewRevision) setOverviewConfirmed(false);
     });
   };
   const loadPeers = () => attempt('peers', () => source.peers(), (value) => {
@@ -1028,6 +1057,7 @@ export function ControlCenter(props: Props) {
     deliveryChecks.stop();
     generation += 1;
     polling.stop();
+    if (touchSendFirstEnabled()) dropOverviewCapabilities();
     budgetRevision += 1;
     setBudgetConfirmed(false);
     timers.forEach(clearTimeout);
@@ -1035,6 +1065,24 @@ export function ControlCenter(props: Props) {
     unlisten?.();
     unlisten = undefined;
   };
+
+  // Drop confirmed overview capabilities on any connection or node change so a
+  // pre-switch or pre-reconnect read can never bind a later approval.
+  const liveMemo = createMemo(live);
+  const overviewScope = createMemo(() => `${props.ownId?.toLowerCase() ?? ''}|${props.remote === true ? '1' : '0'}`);
+  const sourceMemo = createMemo(() => props.source);
+  createEffect(on(liveMemo, (isLive) => {
+    if (touchSendFirstEnabled() && !isLive) dropOverviewCapabilities();
+  }, { defer: true }));
+  createEffect(on(
+    [overviewScope, sourceMemo],
+    () => {
+      if (!touchSendFirstEnabled()) return;
+      dropOverviewCapabilities();
+      if (live()) void loadOverview();
+    },
+    { defer: true },
+  ));
 
   // Memoised: the host poll hands App a fresh status object every 1.5 s, and
   // the subscription must restart only when `active` actually flips.
@@ -1077,11 +1125,18 @@ export function ControlCenter(props: Props) {
           .onLive((event) => {
             if (event.type === 'link') {
               if (mine !== generation) return;
-              if (event.state === 'open' && link() !== null && link() !== 'open') reconcileCallHistory();
-              if (event.state === 'open' && link() !== 'open') deliveryChecks.catchUp();
+              const prevLink = link();
+              if (event.state === 'open' && prevLink !== null && prevLink !== 'open') reconcileCallHistory();
+              if (event.state === 'open' && prevLink !== 'open') deliveryChecks.catchUp();
               setLink(event.state);
-              if (event.state !== 'open') { budgetRevision += 1; setBudgetConfirmed(false); }
-              else if (live()) void loadSpend().then(() => { if (mine === generation && live()) return loadBudget(); });
+              if (event.state !== 'open') {
+                if (touchSendFirstEnabled()) dropOverviewCapabilities();
+                budgetRevision += 1;
+                setBudgetConfirmed(false);
+              } else if (live()) {
+                if (touchSendFirstEnabled() && prevLink !== null && prevLink !== 'open') void loadOverview();
+                void loadSpend().then(() => { if (mine === generation && live()) return loadBudget(); });
+              }
               // Back after a gap: re-read the open track so nothing is missed.
               if (event.state === 'open' && live() && track()) loadThread(track()!);
               if (event.state === 'open' && live() && caps().membrane) void loadMembrane();
@@ -1913,7 +1968,12 @@ export function ControlCenter(props: Props) {
       // The read started next is the first one after this approval returned.
       const readsFrom = budgetReadSeq + 1;
       void loadBudget();
-      return { ok: r.ok, envelopeId: r.ok ? r.value.envelope_id ?? null : null, readsFrom };
+      return {
+        ok: r.ok,
+        envelopeId: r.ok ? r.value.envelope_id ?? null : null,
+        readsFrom,
+        remoteUnsupported: !r.ok && r.error.code === 'device_remote_unsupported',
+      };
     },
     budgetReadApplied,
     followUpRead: () => (budgetReadApplied() === 0 && budgetInFlight && budgetInFlight.stamp > budgetResetAt ? budgetInFlight.done : null),
@@ -2388,7 +2448,7 @@ export function ControlCenter(props: Props) {
         peersPending={!peersLoaded()}
         peersError={errors.peers}
         peersErrorInMain={!phoneShell() && !track() && !peersLoaded() && walletTab() === null}
-        onReconnect={async () => { await props.onReconnect?.(); await loadPeers(); }}
+        onReconnect={async () => { await reconnect(); await loadPeers(); }}
         rooms={rooms()}
         nodeRooms={nodeRooms()}
         nodeKnown={overview() !== null}
@@ -2448,7 +2508,7 @@ export function ControlCenter(props: Props) {
             <Show when={peersLoaded()} fallback={
               <div class="empty-track">
                 <Show when={errors.peers} fallback={<DelayedSpinner />}>
-                  <SoftError message={errors.peers!} summary={tr('caCouldNotLoadContacts')} onReconnect={async () => { await props.onReconnect?.(); await loadPeers(); }} />
+                  <SoftError message={errors.peers!} summary={tr('caCouldNotLoadContacts')} onReconnect={async () => { await reconnect(); await loadPeers(); }} />
                 </Show>
               </div>
             }>{welcomeHome()}</Show>
@@ -2601,11 +2661,12 @@ export function ControlCenter(props: Props) {
                     budgetError={errors.budget ?? errors.budgetPoll}
                     approvalError={approvalErrorFor(t())}
                     budgetStale={grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll))}
+                    relationEnvelopeIdCapable={relationEnvelopeIdCapable()}
                     actions={actions}
                     now={now()}
                     error={threadError[trackKey(t())]}
                     read={threadRead[trackKey(t())] ?? 'pending'}
-                    onReconnect={async () => { await props.onReconnect?.(); await loadThread(t()); }}
+                    onReconnect={async () => { await reconnect(); await loadThread(t()); }}
                     prefill={prefill()}
                     onPrefillUsed={() => setPrefill(null)}
                     onContext={() => setContextOpen(true)}
@@ -2744,7 +2805,7 @@ export function ControlCenter(props: Props) {
               onScan={mobileQrScannerAvailable() ? scanPairingLink : cameraQrScannerAvailable() ? scanPairingLinkWithCamera : undefined}
               mobile={isMobilePlatform()}
               phone={isMobilePlatform()}
-            /> : undefined} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} onReconnect={async () => { await props.onReconnect?.(); await loadOverview(); await loadPeers(); }} />
+            /> : undefined} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
           </Match>
           <Match when={tab() === 'devices'}>
             {/* The host offers Add a device only to a remote node (add_device::supported checks remote mode). */}
@@ -2756,7 +2817,7 @@ export function ControlCenter(props: Props) {
           </Match>
           <Match when={tab() === 'wallet'}>
             <button type="button" class="primary soft" data-open-wallet-page onClick={() => openWallet()}>{tr('caOpenWallet')}</button>
-            <WalletPanel moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} onReconnect={async () => { await props.onReconnect?.(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked)} />
+            <WalletPanel moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} onReconnect={async () => { await reconnect(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked)} />
           </Match>
           <Match when={tab() === 'budget'}>
             <BudgetPanel
@@ -2877,6 +2938,14 @@ export function ControlCenter(props: Props) {
       <Show when={roomPlan() && props.active}>
         <NewRoomPanel contacts={roomContacts()} contactsPending={!peersLoaded()} contactsError={!!errors.peers} nodeRooms={nodeRooms()} onCreate={(picks) => void createRoom(picks)} onCancel={() => setRoomPlan(false)} />
       </Show>
+      <Show when={props.active}>
+        <StarterAutoRequest
+          nodeId={ownId()}
+          network={overview()?.network}
+          capabilities={overview()?.capabilities}
+          api={{ current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) }}
+        />
+      </Show>
       <Show when={props.active && walletTab()}>
         {(tab) => (
           <PairingActivityProvider onActivity={active => { walletBusy = active; }}>
@@ -2903,7 +2972,7 @@ export function ControlCenter(props: Props) {
             actions={walletActions}
             reads={{ fundingAddress: () => source.fundingAddress(), invoiceStatus: (b) => source.invoiceStatus(b), messages: (id) => source.messages(id) }}
             onRefresh={() => void loadWallet()}
-            onReconnect={async () => { await props.onReconnect?.(); await loadWallet(); }}
+            onReconnect={async () => { await reconnect(); await loadWallet(); }}
             custody={overview()?.custody_mode}
           />
           </PairingActivityProvider>
@@ -3427,6 +3496,7 @@ function Conversation(props: {
   budgetError: string | undefined;
   approvalError?: string;
   budgetStale: boolean;
+  relationEnvelopeIdCapable: boolean;
   actions: Actions;
   now: number;
   error: string | undefined;
@@ -3670,6 +3740,7 @@ function Conversation(props: {
         budgetError={props.budgetError}
         approvalError={props.approvalError}
         budgetStale={props.budgetStale}
+        relationEnvelopeIdCapable={props.relationEnvelopeIdCapable}
         actions={props.actions}
         nameOf={props.nameOf}
         now={props.now}
@@ -5367,7 +5438,7 @@ export type ApprovalResult = { ok: boolean; requestId: string | null; grantedOp:
  * only budget reads stamped at or after this started after the approval
  * returned, so only they can confirm or replace that envelope.
  */
-export type TouchApproval = { ok: boolean; envelopeId: string | null; readsFrom: number };
+export type TouchApproval = { ok: boolean; envelopeId: string | null; readsFrom: number; remoteUnsupported?: boolean };
 const approvalResult = (r: Outcome<SpendView | BudgetView>): ApprovalResult => r.ok
   ? {
       ok: true, requestId: r.value.request_id ?? null, grantedOp: r.value.granted_op ?? null, bindable: 'granted_op' in r.value,
@@ -5715,6 +5786,7 @@ function Composer(props: {
   budgetError?: string;
   approvalError?: string;
   budgetStale?: boolean;
+  relationEnvelopeIdCapable?: boolean;
   actions: Actions;
   nameOf: (id: string) => string;
   now: number;
@@ -6192,6 +6264,14 @@ function Composer(props: {
     if (kind === 'ok' || kind === 'contact_used' || kind === 'total_used') return false;
     return props.firstContact;
   };
+  // Build flag VITE_TOUCH_SEND_FIRST (default off): first-message Touch ID on
+  // a node whose confirmed overview names relation_envelope_id_v1, before any
+  // grant exists yet.
+  const touchFirstBindable = () => {
+    if (!touchSendFirstEnabled()) return false;
+    const b = budget();
+    return !props.budgetStale && !!b && b.node_grant == null && props.relationEnvelopeIdCapable === true;
+  };
   // A resume replaces a held charge. Only the host knows its fee allowance,
   // so let it check the replacement against the book rather than counting
   // the full cap twice here. Approval, pause and grant gates still apply.
@@ -6406,12 +6486,16 @@ function Composer(props: {
     return ` · ${mode() === 'file' ? tr('uiFileUpTo', figure) : figure}`;
   };
 
+  const touchLabel = () => touchSendFirstEnabled() && canContinue('touch')
+    ? (isMobilePlatform() ? tr('uiApproveSendBiometrics') : tr('uiApproveSendTouchId'))
+    : (isMobilePlatform() ? tr('uiApproveWithBiometrics') : tr('uiApproveWithTouchID'));
+
   const label = () => {
     if (paying()) return tr('uiPaying');
     if (deviceWait()) return tr('uiWaitingForYourOtherDevice');
     if (ownerWait()) return tr('uiWaitingForContactApproval');
     if (needsTouch()) {
-      return isMobilePlatform() ? tr('uiApproveWithBiometrics') : tr('uiApproveWithTouchID');
+      return touchLabel();
     }
     if (viaBudget()) {
       const price = labelPrice();
@@ -6443,7 +6527,7 @@ function Composer(props: {
     if (!needsTouch() && !viaBudget() && spends() && !line().open && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable' && canContinue('grant')) {
       return tr('uiApproveSend');
     }
-    if (needsTouch()) return isMobilePlatform() ? tr('uiApproveWithBiometrics') : tr('uiApproveWithTouchID');
+    if (needsTouch()) return touchLabel();
     // A budget press only approves or resumes; it sends nothing.
     if (viaBudget() && (mode() === 'message' || mode() === 'file')) {
       const k = stand().kind;
@@ -6522,7 +6606,7 @@ function Composer(props: {
    * Touch ID binds only where the host names each contact's node envelope
    * (relation_envelope_id_v1): decided before the tap, on a confirmed read.
    */
-  const touchBindable = () => !props.budgetStale && !!budget()?.node_grant?.envelope_id_by_recipient;
+  const touchBindable = () => !props.budgetStale && (!!budget()?.node_grant?.envelope_id_by_recipient || touchFirstBindable());
   /** A budget press binds only where the host names the request that armed autopay (armed_by_request): decided before the tap. */
   const budgetBindable = () => { const b = budget(); return !props.budgetStale && !!b && 'armed_by_request' in b; };
   /**
@@ -6574,7 +6658,7 @@ function Composer(props: {
    * plain flow, at once. The words go back to the box when it is free in their
    * chat, else they stay as an Unsent card. Nothing is sent.
    */
-  const backToPlain = () => {
+  const backToPlain = (reason = tr('uiApprovedPressSendToSendIt238'), noteText: string | null = tr('uiApprovedPressSendToSendIt')) => {
     const c = untrack(consent);
     if (!c) return;
     setConsent(null);
@@ -6582,8 +6666,8 @@ function Composer(props: {
       props.actions.settleWaiting(c.track, c.bubble, '');
       setDraft(c.text);
       setDrafted(true);
-      setNote(tr('uiApprovedPressSendToSendIt'));
-    } else props.actions.settleWaiting(c.track, c.bubble, tr('uiApprovedPressSendToSendIt238'));
+      if (noteText !== null) setNote(noteText);
+    } else props.actions.settleWaiting(c.track, c.bubble, reason);
   };
   const approvalCleared = () => !needsTouch() && (viaBudget() ? stand().kind === 'ok' || stand().kind === 'first' : !spends() || line().open);
   /**
@@ -6969,7 +7053,11 @@ function Composer(props: {
       const started = continuing ? untrack(consent) : null;
       setBusy(true);
       const approved = await props.actions.approveContact(target(), msat);
-      if (continuing) afterTouch(approved, started);
+      if (continuing) {
+        if (touchSendFirstEnabled() && !approved.ok && approved.remoteUnsupported) {
+          if (untrack(consent) === started) backToPlain(tr('relationApprovalRemoteUnsupported'), null);
+        } else afterTouch(approved, started);
+      }
       setBusy(false);
       if (!continuing) approvedPlain(approved.ok);
       return;
