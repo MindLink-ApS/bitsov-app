@@ -29,23 +29,46 @@ def load_runner(root):
 
 
 
-def skip_if_process_inspection_denied(test):
-    """Skip, never pass, when a sandbox refuses process inspection (EPERM).
+def process_inspection_denied():
+    """True only if this environment refuses process inspection itself (EPERM).
 
-    Any other error, and every failed assertion, still fails the test.
+    Probed on a throwaway child of our own, in its own session, before any code
+    under test runs: signal 0 to its process group, then ps on its pid. Nothing
+    from the code under test can turn into a skip this way.
     """
     import errno
+    try:
+        child = subprocess.Popen(['/bin/sleep', '5'], start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except PermissionError as error:
+        if error.errno == errno.EPERM:
+            return True
+        raise
+    try:
+        os.killpg(child.pid, 0)
+        subprocess.run(['/bin/ps', '-p', str(child.pid), '-o', 'pid='], capture_output=True, check=False)
+        return False
+    except PermissionError as error:
+        if error.errno == errno.EPERM:
+            return True
+        raise
+    finally:
+        child.kill()
+        child.wait()
+
+
+def skip_if_process_inspection_denied(test):
+    """Skip, never pass, where the probe above is refused; otherwise run the test
+    as it is, so an EPERM from the code under test still fails it."""
     import functools
 
     @functools.wraps(test)
     def run(self, *args, **kwargs):
-        try:
-            return test(self, *args, **kwargs)
-        except PermissionError as error:
-            if error.errno == errno.EPERM or 'Operation not permitted' in str(error):
-                self.skipTest(f'process inspection denied by sandbox: {error}')
-            raise
+        if process_inspection_denied():
+            self.skipTest('process inspection denied by sandbox (probe: EPERM)')
+        return test(self, *args, **kwargs)
     return run
+
 
 class UiHarnessTests(unittest.TestCase):
     def setUp(self):
@@ -474,29 +497,40 @@ class PhoneHoldTests(unittest.TestCase):
 
 
 class SandboxSkipTests(unittest.TestCase):
-    """The sandbox skip turns only an EPERM into a skip."""
+    """Only a refused probe skips; the test body is never caught."""
 
-    def test_only_operation_not_permitted_is_skipped(self):
+    def decorated(self, error):
         import errno
+        ran = []
 
         class Probe(unittest.TestCase):
             def runTest(self):
                 pass
 
-        def raising(error):
-            @skip_if_process_inspection_denied
-            def test(self):
+        @skip_if_process_inspection_denied
+        def test(case):
+            ran.append(True)
+            if error:
                 raise error
-            return test
+        return test, Probe(), ran
 
-        with self.assertRaises(unittest.SkipTest):
-            raising(PermissionError(errno.EPERM, 'Operation not permitted'))(Probe())
-        with self.assertRaises(PermissionError):
-            raising(PermissionError(errno.EACCES, 'Permission denied'))(Probe())
-        with self.assertRaises(AssertionError):
-            raising(AssertionError('a real failure'))(Probe())
-        with self.assertRaises(OSError):
-            raising(OSError('other'))(Probe())
+    def test_a_refused_probe_skips_before_the_body_runs(self):
+        test, case, ran = self.decorated(AssertionError('never reached'))
+        with patch(f'{__name__}.process_inspection_denied', return_value=True):
+            with self.assertRaises(unittest.SkipTest):
+                test(case)
+        self.assertEqual(ran, [])
 
+    def test_an_eperm_from_the_body_after_a_passing_probe_fails(self):
+        import errno
+        for error in (PermissionError(errno.EPERM, 'Operation not permitted'), AssertionError('real'), OSError('other')):
+            test, case, ran = self.decorated(error)
+            with patch(f'{__name__}.process_inspection_denied', return_value=False):
+                with self.assertRaises(type(error)):
+                    test(case)
+            self.assertEqual(ran, [True])
+
+    def test_the_probe_answers_here(self):
+        self.assertIsInstance(process_inspection_denied(), bool)
 
 if __name__ == '__main__': unittest.main()
