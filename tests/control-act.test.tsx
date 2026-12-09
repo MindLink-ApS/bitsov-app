@@ -502,6 +502,50 @@ describe('acting from the track', () => {
     expect(sent).toEqual(['first']);
   }, 30_000);
 
+  it('a refusal on one of the owner\'s nodes does not hold back a message sent from another', async () => {
+    const OTHER = '2'.repeat(64);
+    let own = OWN;
+    let release!: () => void;
+    const wait = new Promise<void>((r) => { release = r; });
+    const sent: string[] = [];
+    const host = stubHost({
+      node_status: () => ({ ready: true, node_id: own, error: null }),
+      message_send: async (args) => {
+        sent.push(args!.plaintext as string);
+        if (sent.length === 1) await wait;
+        // Node A: not yet admitted there, refused before paying. Node B: sent.
+        if (sent.length === 1) throw { code: 'price_changed', message: 'Their price changed. Nothing was paid.' };
+        return { message_id: `sent-${sent.length}`, recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+      },
+    });
+    host.spend.v = openView(null, 'cd34');
+    await openShell();
+    const ready = () => waitFor(() => {
+      expect(text('[data-send]')).toMatch(/^Send/);
+      expect(($('[data-send]') as HTMLButtonElement).disabled).toBe(false);
+    }, { timeout: 8_000 });
+    type('[data-composer] textarea', 'from node A');
+    await ready();
+    submit();
+    await waitFor(() => expect(sent).toEqual(['from node A']));
+    release();
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The app is now paired to the owner's other node.
+    own = OTHER;
+    await vi.advanceTimersByTimeAsync(5_000);
+    // The other node asks for its own trust confirmation, then the same contact's chat.
+    const confirm = (b: Element) => /I understand|Jeg forstår/.test(b.textContent ?? '');
+    await waitFor(() => expect([...mount.querySelectorAll('button')].some(confirm)).toBe(true), { timeout: 8_000 });
+    [...mount.querySelectorAll<HTMLButtonElement>('button')].find(confirm)!.click();
+    await waitFor(() => expect($(`[data-track="peer:${A}"]`)).not.toBeNull(), { timeout: 8_000 });
+    $<HTMLButtonElement>(`[data-track="peer:${A}"]`)!.click();
+    await waitFor(() => expect($('[data-composer] textarea')).not.toBeNull());
+    type('[data-composer] textarea', 'from node B');
+    await ready();
+    submit();
+    await waitFor(() => expect(sent).toEqual(['from node A', 'from node B']), { timeout: 8_000 });
+  }, 30_000);
+
   it('a refusal for one new contact never lifts another one\'s: their queued message stays unsent', async () => {
     const B = 'b'.repeat(64);
     const gates: (() => void)[] = [];

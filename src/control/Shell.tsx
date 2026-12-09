@@ -1392,13 +1392,18 @@ export function ControlCenter(props: Props) {
     setSendLive((l) => ({ text: '', seq: l.seq + 1 }));
     setTimeout(() => setSendLive((l) => ({ ...l, text })), 0);
   };
-  const [refusedDoors, setRefusedDoors] = createSignal<Readonly<Record<string, number>>>({});
+  // Keyed by this app's own node and the contact: a refusal their node gave
+  // one of the owner's nodes says nothing about another. A Map, so no key is
+  // ever read from an object's prototype.
+  const [refusedDoors, setRefusedDoors] = createSignal<ReadonlyMap<string, number>>(new Map());
+  const refusalKey = (peer: string, node = untrack(ownId)) => `${node.toLowerCase()}|${peer.toLowerCase()}`;
   const doorRefusals: DoorRefusals = {
-    cap: (peer) => refusedDoors()[peer],
-    record: (peer, msat) => setRefusedDoors((m) => ({ ...m, [peer]: msat })),
+    cap: (peer) => refusedDoors().get(refusalKey(peer, ownId())),
+    record: (peer, msat) => setRefusedDoors((m) => new Map(m).set(refusalKey(peer), msat)),
     clear: (peer) => {
-      if (untrack(refusedDoors)[peer] === undefined) return;
-      setRefusedDoors((m) => { const { [peer]: _, ...rest } = m; return rest; });
+      const key = refusalKey(peer);
+      if (!untrack(refusedDoors).has(key)) return;
+      setRefusedDoors((m) => { const next = new Map(m); next.delete(key); return next; });
     },
   };
   const queue: SendQueue = {
