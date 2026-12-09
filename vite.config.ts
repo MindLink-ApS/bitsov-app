@@ -123,6 +123,12 @@ export function callSealFlag(env: Record<string, string | undefined>): 'sealed' 
   return env.VITE_CALL_SEAL === 'sealed' ? 'sealed' : 'off';
 }
 
+// Owner option (src/onboarding/trustInSetup.ts): off by default; only the exact
+// value "1" in the parent build process enables showing Gate G6 inside setup.
+export function trustInSetupFlag(env: Record<string, string | undefined>): '1' | '0' {
+  return env.VITE_TRUST_IN_SETUP === '1' ? '1' : '0';
+}
+
 const root = dirname(fileURLToPath(import.meta.url));
 
 // The app's build identity, shown and copied in the Node panel (M6 P2: freeze
@@ -185,6 +191,7 @@ export default defineConfig({
     'import.meta.env.VITE_CALL_MEDIA': JSON.stringify(callMediaFlag(process.env)),
     'import.meta.env.VITE_CALL_VIDEO': JSON.stringify(callVideoFlag(process.env)),
     'import.meta.env.VITE_CALL_SEAL': JSON.stringify(callSealFlag(process.env)),
+    'import.meta.env.VITE_TRUST_IN_SETUP': JSON.stringify(trustInSetupFlag(process.env)),
     __APP_COMMIT__: JSON.stringify(appCommit(process.env)),
     __APP_VERSION__: JSON.stringify(appVersion()),
   },
