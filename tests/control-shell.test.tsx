@@ -52,7 +52,10 @@ function stubHost(overrides: Record<string, (args?: Record<string, unknown>) => 
     room_members: () => [OWN, A, B],
     messages_list: (args) =>
       args?.peer === A
-        ? [{ id: 'm1', kind: 0, sender: A, recipient: OWN, timestamp: 1_725_000_000_000, plaintext: 'hello from Robin', payment_amount_msat: 2000 }]
+        // Robin is already admitted (an earlier paid message from us): these
+        // tests are about Touch ID, not a first contact's door total.
+        ? [{ id: 'm0', kind: 0, sender: OWN, recipient: A, timestamp: 1_724_999_000_000, plaintext: 'hi Robin', payment_amount_msat: 2000 },
+          { id: 'm1', kind: 0, sender: A, recipient: OWN, timestamp: 1_725_000_000_000, plaintext: 'hello from Robin', payment_amount_msat: 2000 }]
         : [],
     price_quote: (args) =>
       args?.peer === A

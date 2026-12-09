@@ -6219,10 +6219,13 @@ function Composer(props: {
     }
     return remaining >= cost ? remaining : null;
   };
+  // A door total the node refused before paying: never sent again as the cap.
+  const [doorRefused, setDoorRefused] = createSignal<{ peer: string; msat: number } | null>(null);
   /** The next tap here needs a new contact approval, not an already live grant. */
   const needsTouch = () =>
     touchable() && !budget()?.paused && props.spend?.state !== 'pending' && liveGrantRemaining() === null &&
-    (!(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
+    // A higher door total after a refusal is never sent on the old approval: a fresh Touch ID.
+    (doorRefused()?.peer === target() || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
       props.actions.noEnvelopeFor()?.toLowerCase() === target().toLowerCase() ||
       !!budget()?.node_grant?.envelopes && (budget()!.node_grant!.envelopes![target().toLowerCase()] ?? 0) <= Math.max(props.now, Date.now()));
   /**
@@ -6275,7 +6278,12 @@ function Composer(props: {
   const stand = () => budgetStand(budget(), target(), room(), mode() === 'message' && props.admissionResume ? 0 : shown().msat, readmit());
   createEffect(() => {
     if (props.moneyBlocked) { setDoor(null); return; }
-    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || (touchSendFirstEnabled() && needsTouch() && touchFirstBindable()))))) return;
+    // A contact not yet admitted is priced by their door quote (admission +
+    // message + fee ceiling) whenever the next press approves or sends: a
+    // Touch ID approval, the open spend window, or the first-spend sheet.
+    // Otherwise the approval and the cap would be the bare message price,
+    // which the admission does not fit, and the node refuses every send.
+    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open)))) return;
     const peer = target();
     if (untrack(door)?.peer === peer) return;
     const request = { peer, quote: null, loading: true };
@@ -6351,6 +6359,8 @@ function Composer(props: {
       if (!d.quote) return isChainUnavailable(d.error) ? tr('chainUnavailable') : peerNotReadyMessage(d.error, props.name) ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
       if (!Number.isSafeInteger(d.quote.total_msat) || d.quote.total_msat <= 0) return tr('uiPriceUnavailableInvalidPrice');
       if (d.quote.expires_at * 1000 <= props.now) return tr('uiPriceUnavailableFirstContactQuoteExpired');
+      const refused = doorRefused();
+      if (refused && refused.peer === target() && d.quote.total_msat <= refused.msat) return tr('uiFirstContactRefusedAtThisTotal');
       return null;
     }
     const q = props.quote!;
@@ -7109,8 +7119,11 @@ function Composer(props: {
       if (r.ok && readmitQuote()?.peer === submittedPeer) setReadmitQuote(null);
       if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer: submittedPeer, price: r.error.admission });
       if (r.ok && readmitFor() === submittedPeer) setReadmitFor(null);
-      else if (!r.ok && unchanged && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorWanted()) {
-        // The stranger's price moved: ask for their signed quote again.
+      // Keyed by the peer, not the box: a plain Send has already cleared it.
+      else if (!r.ok && target() === submittedPeer && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorWanted()) {
+        // The stranger's price moved: ask for their signed quote again, and
+        // never send at the refused cap a second time.
+        setDoorRefused({ peer: submittedPeer, msat: cap });
         setDoor(null);
       } else if (!r.ok && r.error.code === 'grant_readmission') {
         if (target() === submittedPeer) setDoor(null);
@@ -7285,6 +7298,12 @@ function Composer(props: {
           }
           if (r.ok && readmitQuote()?.peer === peer) setReadmitQuote(null);
           if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer, price: r.error.admission });
+          else if (!r.ok && target() === peer && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorWanted()) {
+            // A contact not yet admitted refused this total before paying: read
+            // their quote again; this cap is never sent again.
+            setDoorRefused({ peer, msat: cap });
+            setDoor(null);
+          }
           if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
           queue.settled(r, t, text, pressedAt(submittedRevision));
         };
@@ -7592,7 +7611,7 @@ function Composer(props: {
 
       {/* Above the capsule: the terms read before Send, which is the Touch ID tap. */}
       <Show when={needsTouch() && !props.budgetStale}>
-        <TouchApproval peer={target()} name={props.name} priceMsat={shown().msat} actions={props.actions} />
+        <TouchApproval peer={target()} name={props.name} priceMsat={shown().msat} actions={props.actions} door={doorWanted() ? doorQuote() : null} />
       </Show>
       <div class="composer-main signal-bar" data-composer-bar>
         <div class="composer-emoji-wrap">
@@ -8178,7 +8197,7 @@ function DeviceSetup(props: { device: DeviceView | null; now: number; actions: A
  * composer. The terms and the contact's id show here before the tap, and the
  * system dialog repeats them. Send in the composer is the tap.
  */
-export function TouchApproval(props: { peer: string; name: string; priceMsat: number | null; actions: Actions }) {
+export function TouchApproval(props: { peer: string; name: string; priceMsat: number | null; actions: Actions; door?: FirstContactQuote | null }) {
   const [expanded, setExpanded] = createSignal(false);
   const detailId = createUniqueId();
   const perAct = () => envelopePerAct(props.priceMsat);
@@ -8195,6 +8214,17 @@ export function TouchApproval(props: { peer: string; name: string; priceMsat: nu
           <span data-touch-per-act>{fmtAmount(perAct(), 'up')}</span> {tr('extraPerMessage')}
         </span>
       </p>
+      {/* A contact not yet admitted: the per-message amount signed is their whole door
+          total, itemised here, and it stays that amount for later messages too. */}
+      <Show when={props.door && props.door.total_msat === perAct() ? props.door : null}>
+        {(q) => (
+          <p class="hint" data-touch-door>
+            {tr('touchDoorItemised', fmtAmount(q().admission_msat, 'up'), fmtAmount(q().message_msat, 'up'),
+              fmtAmount(q().max_routing_fee_msat ?? 0, 'up'), fmtAmount(q().total_msat, 'up'))}{' '}
+            {tr('touchDoorAfterwards', fmtAmount(q().total_msat, 'up'), props.name)}
+          </p>
+        )}
+      </Show>
       <div class="quiet-detail" data-touch-detail>
         <button type="button" class="touch-detail-toggle" aria-expanded={expanded()} aria-controls={detailId}
           onClick={() => setExpanded(value => !value)}>
