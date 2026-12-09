@@ -2,7 +2,7 @@ import { knockInSendEnabled } from './knockInSend';
 import { t as tr } from '../i18n';
 import { OperatorDetails } from './OperatorDetails';
 import { usePairingActivity } from '../pairingActivity';
-import { For, Show, createMemo, createSignal, onCleanup } from 'solid-js';
+import { For, Show, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
 import { copyPlainText } from '../assistant/copy';
 import { qrSvg } from '../qr';
 import type { FrontDoor, FrontDoorPublish } from './types';
@@ -84,6 +84,10 @@ type Props = {
   onKnocked: (card: FrontDoor) => void;
   /** VITE_KNOCK_IN_SEND: a live public card was read; open its conversation (nothing dialled). */
   onRead?: (card: FrontDoor) => void;
+  /** VITE_PASTE_ON_WELCOME: a link pasted on the start screen, read as this screen opens. */
+  initialLink?: string;
+  /** The initial link was taken, so it is never read again. */
+  onInitialLinkTaken?: () => void;
 };
 
 /**
@@ -129,6 +133,15 @@ export function DiscoverPanel(props: Props) {
       },
     );
   };
+
+  // A link pasted on the start screen: read it once, as if pasted here.
+  const startLink = untrack(() => props.initialLink);
+  if (startLink?.trim()) {
+    setPasted(startLink);
+    untrack(() => props.onInitialLinkTaken?.());
+    // Now, not later: a read started after this screen closed would not be stale-guarded.
+    read();
+  }
 
   const knock = async () => {
     const c = live();
