@@ -188,7 +188,9 @@ describe('EUT-1: file send, quiet copy, delivery tick', () => {
     const retry = undeliveredCopy({ paid_msat: 2000, retry: true });
     expect(retry.body.split('\n')).toHaveLength(1);
     expect(retry.detail.toLowerCase()).toContain('without paying again');
-    expect(retry.detail.toLowerCase()).toContain('shows you the price first');
+    expect(retry.detail.toLowerCase()).toContain('message price');
+    expect(retry.detail.toLowerCase()).toContain('shows you that price before it pays');
+    for (const part of [retry.body, retry.detail]) expect(part.toLowerCase()).not.toMatch(/costs nothing|koster ikke|nothing more/);
     expect(`${retry.title} ${retry.body} ${retry.detail}`.toLowerCase()).toMatch(/paid.*do not send/s);
     expect(retry.body.toLowerCase()).not.toContain('send again');
     const adm = admissionCopy({ admission_msat: 1500, message_msat: 2000, total_msat: 3500, quoted: true });
