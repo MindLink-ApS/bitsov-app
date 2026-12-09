@@ -6219,13 +6219,16 @@ function Composer(props: {
     }
     return remaining >= cost ? remaining : null;
   };
-  // A door total the node refused before paying: never sent again as the cap.
-  const [doorRefused, setDoorRefused] = createSignal<{ peer: string; msat: number } | null>(null);
+  // Door totals their nodes refused before paying, per contact: never sent again
+  // as the cap. Per contact, so a refusal for one never replaces another's.
+  const [doorRefused, setDoorRefused] = createSignal<Readonly<Record<string, number>>>({});
+  const refusedCap = (peer: string): number | undefined => doorRefused()[peer];
+  const recordRefusal = (peer: string, msat: number) => setDoorRefused((m) => ({ ...m, [peer]: msat }));
   /** The next tap here needs a new contact approval, not an already live grant. */
   const needsTouch = () =>
     touchable() && !budget()?.paused && props.spend?.state !== 'pending' && liveGrantRemaining() === null &&
     // A higher door total after a refusal is never sent on the old approval: a fresh Touch ID.
-    (doorRefused()?.peer === target() || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
+    (refusedCap(target()) !== undefined || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
       props.actions.noEnvelopeFor()?.toLowerCase() === target().toLowerCase() ||
       !!budget()?.node_grant?.envelopes && (budget()!.node_grant!.envelopes![target().toLowerCase()] ?? 0) <= Math.max(props.now, Date.now()));
   /**
@@ -6344,12 +6347,13 @@ function Composer(props: {
    * an ordinary message is priced on its own.
    */
   const refusedAt = (peer: string, cap: number, doorDue: boolean) => {
-    const r = untrack(doorRefused);
-    return !!r && r.peer === peer && cap <= r.msat && doorDue;
+    const r = untrack(() => refusedCap(peer));
+    return r !== undefined && cap <= r && doorDue;
   };
   /** A paid send to this contact ends any earlier refusal for them. */
   const sentTo = (peer: string) => {
-    if (untrack(doorRefused)?.peer === peer) setDoorRefused(null);
+    if (untrack(() => refusedCap(peer)) === undefined) return;
+    setDoorRefused((m) => { const { [peer]: _, ...rest } = m; return rest; });
   };
   const doorQuote = (): FirstContactQuote | null => {
     const d = door();
@@ -6372,8 +6376,8 @@ function Composer(props: {
       if (!d.quote) return isChainUnavailable(d.error) ? tr('chainUnavailable') : peerNotReadyMessage(d.error, props.name) ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
       if (!Number.isSafeInteger(d.quote.total_msat) || d.quote.total_msat <= 0) return tr('uiPriceUnavailableInvalidPrice');
       if (d.quote.expires_at * 1000 <= props.now) return tr('uiPriceUnavailableFirstContactQuoteExpired');
-      const refused = doorRefused();
-      if (refused && refused.peer === target() && d.quote.total_msat <= refused.msat) return tr('uiFirstContactRefusedAtThisTotal');
+      const refused = refusedCap(target());
+      if (refused !== undefined && d.quote.total_msat <= refused) return tr('uiFirstContactRefusedAtThisTotal');
       return null;
     }
     const q = props.quote!;
@@ -7143,7 +7147,7 @@ function Composer(props: {
         // The stranger's price moved: ask for their signed quote again, and
         // never send a message at the refused cap a second time. A file's cap
         // includes the file price, so its refusal says nothing about a message.
-        if (submittedMode === 'message') setDoorRefused({ peer: submittedPeer, msat: cap });
+        if (submittedMode === 'message') recordRefusal(submittedPeer, cap);
         if (target() === submittedPeer) setDoor(null);
       } else if (!r.ok && r.error.code === 'grant_readmission') {
         if (target() === submittedPeer) setDoor(null);
@@ -7325,7 +7329,7 @@ function Composer(props: {
             // A contact not yet admitted refused this total before paying: read
             // their quote again; this cap is never sent again, even if the
             // owner has moved to another chat since.
-            setDoorRefused({ peer, msat: cap });
+            recordRefusal(peer, cap);
             if (target() === peer) setDoor(null);
           }
           if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);

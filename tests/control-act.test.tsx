@@ -466,6 +466,61 @@ describe('acting from the track', () => {
     await waitFor(() => expect(unsentReason()).toContain('The approval was cancelled or lapsed before it went through.'));
   }, 30_000);
 
+  it('a refusal for one new contact never lifts another one\'s: their queued message stays unsent', async () => {
+    const B = 'b'.repeat(64);
+    const gates: (() => void)[] = [];
+    const waits = [0, 1].map((i) => new Promise<void>((r) => { gates[i] = r; }));
+    const sent: string[] = [];
+    const host = stubHost({
+      peers_list: () => [
+        { node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null },
+        { node_id: B, addr: null, label: 'Sam', connected: true, fingerprint: null },
+      ],
+      message_send: async (args) => {
+        sent.push(args!.plaintext as string);
+        const n = sent.length;
+        if (n <= 2) await waits[n - 1];
+        // Neither contact is admitted yet: both refuse this cap before paying.
+        throw { code: 'price_changed', message: 'Their price changed. Nothing was paid.' };
+      },
+    });
+    host.spend.v = openView(null, 'cd34');
+    await openShell();
+    // To Robin (not yet admitted) first; it waits at their node.
+    type('[data-composer] textarea', 'robin-1');
+    await waitFor(() => {
+      expect(text('[data-send]')).toMatch(/^Send/);
+      expect(($('[data-send]') as HTMLButtonElement).disabled).toBe(false);
+    }, { timeout: 8_000 });
+    submit();
+    await waitFor(() => expect(sent).toEqual(['robin-1']));
+    // Then Sam, queued behind it, and Robin again, queued behind Sam.
+    $<HTMLButtonElement>(`[data-track="peer:${B}"]`)!.click();
+    await waitFor(() => expect($(`[data-track="peer:${B}"]`)?.getAttribute('aria-current')).toBe('true'));
+    type('[data-composer] textarea', 'sam-1');
+    await waitFor(() => {
+      expect(text('[data-send]')).toMatch(/^Send/);
+      expect(($('[data-send]') as HTMLButtonElement).disabled).toBe(false);
+    }, { timeout: 8_000 });
+    submit();
+    await vi.advanceTimersByTimeAsync(200);
+    $<HTMLButtonElement>(`[data-track="peer:${A}"]`)!.click();
+    await waitFor(() => expect($(`[data-track="peer:${A}"]`)?.getAttribute('aria-current')).toBe('true'));
+    type('[data-composer] textarea', 'robin-2');
+    await waitFor(() => {
+      expect(text('[data-send]')).toMatch(/^Send/);
+      expect(($('[data-send]') as HTMLButtonElement).disabled).toBe(false);
+    }, { timeout: 8_000 });
+    submit();
+    await vi.advanceTimersByTimeAsync(100);
+    // Robin refuses, then Sam refuses: Sam's refusal must not replace Robin's.
+    gates[0]();
+    await waitFor(() => expect(sent).toEqual(['robin-1', 'sam-1']));
+    gates[1]();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(sent).toEqual(['robin-1', 'sam-1']);
+  }, 30_000);
+
   it('every kind: the price moving while it is queued cancels it for good, even if it moves back', async () => {
     const gates: (() => void)[] = [];
     const gate = (i: number) => new Promise<void>((r) => { gates[i] = r; });
