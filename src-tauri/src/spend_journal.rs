@@ -168,6 +168,9 @@ pub struct Undelivered {
     /// reply carrying the same hash paid nothing new.
     #[serde(default)]
     pub payment_hash: Option<String>,
+    /// The recipient's message price still due on a retry (principal only), when reported.
+    #[serde(default)]
+    pub message_due_msat: Option<u64>,
 }
 
 /// The identity of a compose, without its caps: recipient, kind and a hash of
@@ -2965,7 +2968,7 @@ mod tests {
                 Some((id.clone(), operation(&body)))).unwrap();
             if undelivered {
                 p.undelivered = Some(Undelivered { peer: "peer".into(), paid_msat: 1000, retry: true,
-                    op: operation(&body), admission_msat: 1000, in_flight: false, attempts: 0, payment_hash: Some("hash".into()) });
+                    op: operation(&body), admission_msat: 1000, in_flight: false, attempts: 0, payment_hash: Some("hash".into()), message_due_msat: None });
             } else { p.resumable = true; }
             // Crash after the pending snapshot's rename, before the ledger transition.
             std::fs::write(dir.path().join("spend-pending.json"), serde_json::to_vec(&p).unwrap()).unwrap();

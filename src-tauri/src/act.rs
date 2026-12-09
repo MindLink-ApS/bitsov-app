@@ -148,6 +148,8 @@ pub struct ActionError {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining_msat: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_msat: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
 }
 
@@ -158,6 +160,9 @@ pub struct UndeliveredView {
     pub paid_msat: u64,
     /// The node said a retry re-sends its paid proof rather than paying again.
     pub retry: bool,
+    /// The recipient's message price still due on a retry (principal only), when reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_due_msat: Option<u64>,
 }
 
 /// Admission may be due again (the node reconnected): its price and the
@@ -228,6 +233,22 @@ pub fn readmission_capped_refusal(status: u16, body: &str) -> bool {
 
 /// Genome's stable `reason` for the capped re-admission refusal.
 pub const READMISSION_REQUIRED: &str = "readmission_required";
+
+/// Stable `reason` on 409 `price_cap_exceeded` when admission already covers
+/// the live connection and only the message is still due.
+pub const MESSAGE_PRICE_DUE: &str = "message_price_due";
+
+/// 409 `price_cap_exceeded` with `reason: "message_price_due"` and the exact
+/// all-in `required_msat` cap computed by the node.
+pub fn message_price_due_refusal(status: u16, body: &str) -> Option<u64> {
+    if status != 409 { return None; }
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    if v["code"] == "price_cap_exceeded" && v["reason"] == MESSAGE_PRICE_DUE {
+        v.get("required_msat").and_then(serde_json::Value::as_u64)
+    } else {
+        None
+    }
+}
 
 pub const READMISSION_CAPPED: &str = "Not sent - nothing was paid. This contact asks your box to pay their admission again (every reconnect or box restart starts unpaid), and your box cannot pay that under the app's all-in cap yet. The app will not retry; sending the same message again reuses its operation, so it can never be paid twice.";
 
@@ -416,6 +437,7 @@ impl ActionError {
             pending_id: None,
             reason: None,
             remaining_msat: None,
+            required_msat: None,
             operation_id: None,
         }
     }
@@ -434,9 +456,16 @@ impl ActionError {
             "Do not send it again: that could pay twice. Check the pending result first."
         };
         Self {
-            undelivered: Some(UndeliveredView { paid_msat, retry }),
+            undelivered: Some(UndeliveredView { paid_msat, retry, message_due_msat: None }),
             ..Self::new("payment_settled_undelivered", format!("Payment settled ({paid_msat} msat paid), message not yet delivered. {next}"))
         }
+    }
+    /// Attach the recipient's message price still due on a retry, when reported.
+    pub fn with_message_due(mut self, message_due_msat: Option<u64>) -> Self {
+        if let Some(u) = self.undelivered.as_mut() {
+            u.message_due_msat = message_due_msat;
+        }
+        self
     }
     /// Retry delivery paid nothing new; a payment is still due (the message,
     /// and admission again if the contact reconnected). The owner approves it.
@@ -963,6 +992,12 @@ pub struct SettledIncomplete {
     /// The node itself says a retry re-sends the held proof and pays no second
     /// admission (genome #100: same connection only; a new one pays again).
     pub retry_safe: bool,
+    /// Structured 502 field: admission settled across calls, when reported.
+    pub admission_msat: Option<u64>,
+    /// Structured 502 field: whether the message itself was paid, when reported.
+    pub message_paid: Option<bool>,
+    /// Structured 502 field: the recipient's message price still due on a retry (principal only).
+    pub message_due_msat: Option<u64>,
 }
 
 /// The node's own statements that a retry pays no second admission. Anything
@@ -976,18 +1011,40 @@ pub fn settled_incomplete(status: u16, body: &str) -> Option<SettledIncomplete> 
         let handover = v["code"] == "session_handover" || (v["code"] == 409 && v["reason"] == "session_handover");
         if !handover || !v["error"].as_str()?.contains("existing payment is retained") { return None; }
         return Some(SettledIncomplete {
-            amount_msat: 0, prior_admission_msat: None, current_call_msat: None, retry_safe: v["retry_allowed"] == true,
+            amount_msat: 0,
+            prior_admission_msat: None,
+            current_call_msat: None,
+            retry_safe: v["retry_allowed"] == true,
+            admission_msat: None,
+            message_paid: None,
+            message_due_msat: None,
         });
     }
     if v["code"] != "payment_settled_send_incomplete" { return None; }
     let amount_msat = v["amount_msat"].as_u64()?;
+    let admission_msat = v.get("admission_msat").and_then(serde_json::Value::as_u64);
+    let message_paid = v.get("message_paid").and_then(serde_json::Value::as_bool);
+    let message_due_msat = v.get("message_due_msat").and_then(serde_json::Value::as_u64);
+    let structured_safe = v.get("admission_paid").and_then(serde_json::Value::as_bool) == Some(true)
+        && v.get("retry_pays_admission_on_this_connection").and_then(serde_json::Value::as_bool) == Some(false)
+        && message_paid == Some(false);
     let reason = v["error"].as_str().unwrap_or_default();
     let prior_admission_msat = msat_after(reason, "prior admission: ");
     let current_call_msat = msat_after(reason, "current call: ");
-    let lower = reason.to_ascii_lowercase();
-    let retry_safe = prior_admission_msat.is_some() && current_call_msat == Some(amount_msat)
-        && RETRY_SAFE.iter().any(|s| lower.contains(s));
-    Some(SettledIncomplete { amount_msat, prior_admission_msat, current_call_msat, retry_safe })
+    let retry_safe = structured_safe || {
+        let lower = reason.to_ascii_lowercase();
+        prior_admission_msat.is_some() && current_call_msat == Some(amount_msat)
+            && RETRY_SAFE.iter().any(|s| lower.contains(s))
+    };
+    Some(SettledIncomplete {
+        amount_msat,
+        prior_admission_msat,
+        current_call_msat,
+        retry_safe,
+        admission_msat,
+        message_paid,
+        message_due_msat,
+    })
 }
 
 fn msat_after(reason: &str, key: &str) -> Option<u64> {
@@ -2442,7 +2499,10 @@ mod tests {
     #[test]
     fn settled_incomplete_reads_amount_and_admission_fields() {
         let got = settled_incomplete(502, &psi(2000, 0, 2000, SESSION_TIMEOUT)).unwrap();
-        assert_eq!(got, SettledIncomplete { amount_msat: 2000, prior_admission_msat: Some(0), current_call_msat: Some(2000), retry_safe: true });
+        assert_eq!(got, SettledIncomplete {
+            amount_msat: 2000, prior_admission_msat: Some(0), current_call_msat: Some(2000), retry_safe: true,
+            admission_msat: None, message_paid: None, message_due_msat: None,
+        });
         // A retry on the same connection: the prior admission is not a new debit.
         let again = settled_incomplete(502, &psi(0, 2000, 0, SESSION_TIMEOUT)).unwrap();
         assert_eq!((again.amount_msat, again.prior_admission_msat, again.retry_safe), (0, Some(2000), true));
@@ -2454,7 +2514,10 @@ mod tests {
     fn settled_incomplete_offers_no_retry_unless_the_node_says_so() {
         // A message paid, then not stored: sending again would pay again.
         let stored = serde_json::json!({"error":"file payment settled but storing message failed: disk","code":"payment_settled_send_incomplete","amount_msat":3000}).to_string();
-        assert_eq!(settled_incomplete(502, &stored).unwrap(), SettledIncomplete { amount_msat: 3000, prior_admission_msat: None, current_call_msat: None, retry_safe: false });
+        assert_eq!(settled_incomplete(502, &stored).unwrap(), SettledIncomplete {
+            amount_msat: 3000, prior_admission_msat: None, current_call_msat: None, retry_safe: false,
+            admission_msat: None, message_paid: None, message_due_msat: None,
+        });
         assert!(!settled_incomplete(502, &psi(4000, 0, 4000, "bad request: no route")).unwrap().retry_safe);
         // The reported total must be the current call the reason names.
         assert!(!settled_incomplete(502, &psi(4000, 0, 2000, SESSION_TIMEOUT)).unwrap().retry_safe);
@@ -2463,6 +2526,138 @@ mod tests {
         assert!(settled_incomplete(502, r#"{"error":"no route","code":502}"#).is_none());
         assert!(settled_incomplete(502, r#"{"code":"payment_settled_send_incomplete"}"#).is_none(), "no amount, no mapping");
         assert!(settled_incomplete(502, "bad gateway").is_none());
+    }
+
+    #[test]
+    fn settled_incomplete_uses_structured_fields_without_parsing_error_text() {
+        let body = json!({
+            "code": "payment_settled_send_incomplete",
+            "amount_msat": 2000,
+            "error": "completely reworded node failure",
+            "admission_paid": true,
+            "admission_msat": 2000,
+            "retry_pays_admission_on_this_connection": false,
+            "message_paid": false,
+            "message_due_msat": 2000,
+        }).to_string();
+        assert_eq!(settled_incomplete(502, &body).unwrap(), SettledIncomplete {
+            amount_msat: 2000,
+            prior_admission_msat: None,
+            current_call_msat: None,
+            retry_safe: true,
+            admission_msat: Some(2000),
+            message_paid: Some(false),
+            message_due_msat: Some(2000),
+        });
+        // Omitted error text and null message_due_msat still map cleanly when the message is unpaid.
+        let unpaid_no_due = json!({
+            "code": "payment_settled_send_incomplete",
+            "amount_msat": 0,
+            "admission_paid": true,
+            "admission_msat": 2000,
+            "retry_pays_admission_on_this_connection": false,
+            "message_paid": false,
+            "message_due_msat": null,
+        }).to_string();
+        let got = settled_incomplete(502, &unpaid_no_due).unwrap();
+        assert!(got.retry_safe);
+        assert_eq!((got.admission_msat, got.message_paid, got.message_due_msat), (Some(2000), Some(false), None));
+    }
+
+    #[test]
+    fn settled_incomplete_structured_requires_message_unpaid() {
+        // Message already paid and then not stored: sending again could pay the message twice.
+        let paid_msg = json!({
+            "code": "payment_settled_send_incomplete",
+            "amount_msat": 3000,
+            "error": "completely reworded node failure",
+            "admission_paid": true,
+            "admission_msat": 2000,
+            "retry_pays_admission_on_this_connection": false,
+            "message_paid": true,
+            "message_due_msat": null,
+        }).to_string();
+        let got = settled_incomplete(502, &paid_msg).unwrap();
+        assert!(!got.retry_safe);
+        assert_eq!((got.admission_msat, got.message_paid, got.message_due_msat), (Some(2000), Some(true), None));
+
+        // Missing message_paid is not safe via the structured path; falls back to text rules.
+        let missing_paid = json!({
+            "code": "payment_settled_send_incomplete",
+            "amount_msat": 2000,
+            "error": "completely reworded node failure",
+            "admission_paid": true,
+            "admission_msat": 2000,
+            "retry_pays_admission_on_this_connection": false,
+            "message_due_msat": 2000,
+        }).to_string();
+        let got = settled_incomplete(502, &missing_paid).unwrap();
+        assert!(!got.retry_safe);
+        assert_eq!((got.admission_msat, got.message_paid, got.message_due_msat), (Some(2000), None, Some(2000)));
+
+        let legacy_text = json!({
+            "code": "payment_settled_send_incomplete",
+            "amount_msat": 2000,
+            "error": format!("payment settled but send did not complete (prior admission: 0 msat; current call: 2000 msat): {SESSION_TIMEOUT}"),
+            "admission_paid": true,
+            "retry_pays_admission_on_this_connection": false,
+        }).to_string();
+        assert!(settled_incomplete(502, &legacy_text).unwrap().retry_safe);
+    }
+
+    #[test]
+    fn settled_incomplete_structured_retry_pays_admission_falls_back_to_text_rules() {
+        // Structured flag says retry would pay admission: not safe via structured path.
+        let reworded = json!({
+            "code": "payment_settled_send_incomplete",
+            "amount_msat": 2000,
+            "error": "completely reworded node failure",
+            "admission_paid": true,
+            "admission_msat": 2000,
+            "retry_pays_admission_on_this_connection": true,
+            "message_paid": false,
+            "message_due_msat": 2000,
+        }).to_string();
+        let got = settled_incomplete(502, &reworded).unwrap();
+        assert!(!got.retry_safe);
+        assert_eq!((got.message_paid, got.message_due_msat), (Some(false), Some(2000)));
+        // Falls back to the English-text rules when the structured path does not mark it safe.
+        let legacy_text = json!({
+            "code": "payment_settled_send_incomplete",
+            "amount_msat": 2000,
+            "error": format!("payment settled but send did not complete (prior admission: 0 msat; current call: 2000 msat): {SESSION_TIMEOUT}"),
+            "admission_paid": true,
+            "retry_pays_admission_on_this_connection": true,
+        }).to_string();
+        assert!(settled_incomplete(502, &legacy_text).unwrap().retry_safe);
+    }
+
+    #[test]
+    fn settled_incomplete_absent_structured_fields_keeps_text_fallback() {
+        let safe = settled_incomplete(502, &psi(2000, 0, 2000, SESSION_TIMEOUT)).unwrap();
+        assert!(safe.retry_safe);
+        assert_eq!((safe.admission_msat, safe.message_paid, safe.message_due_msat), (None, None, None));
+        let unsafe_body = json!({
+            "code": "payment_settled_send_incomplete",
+            "amount_msat": 2000,
+            "error": "completely reworded node failure",
+        }).to_string();
+        let got = settled_incomplete(502, &unsafe_body).unwrap();
+        assert!(!got.retry_safe);
+        assert_eq!((got.admission_msat, got.message_paid, got.message_due_msat), (None, None, None));
+    }
+
+    #[test]
+    fn message_price_due_refusal_matches_reason_and_required_msat() {
+        let coded = r#"{"code":"price_cap_exceeded","reason":"message_price_due","required_msat":7000,"error":"cap too low"}"#;
+        assert_eq!(message_price_due_refusal(409, coded), Some(7000));
+        assert!(!readmission_capped_refusal(409, coded));
+        assert_eq!(message_price_due_refusal(400, coded), None);
+        assert_eq!(message_price_due_refusal(409, r#"{"code":"price_cap_exceeded","reason":"message_price_due"}"#), None);
+        assert_eq!(message_price_due_refusal(409, r#"{"code":"price_cap_exceeded","reason":"readmission_required","required_msat":7000}"#), None);
+        assert_eq!(message_price_due_refusal(409, r#"{"code":"price_cap_exceeded","required_msat":7000}"#), None);
+        assert_eq!(message_price_due_refusal(409, r#"{"code":"operation_mismatch","reason":"message_price_due","required_msat":7000}"#), None);
+        assert_eq!(message_price_due_refusal(409, "not json"), None);
     }
 
     #[test]
@@ -2488,6 +2683,7 @@ mod tests {
             }).to_string();
             assert_eq!(settled_incomplete(409, &body), Some(SettledIncomplete {
                 amount_msat: 0, prior_admission_msat: None, current_call_msat: None, retry_safe: true,
+                admission_msat: None, message_paid: None, message_due_msat: None,
             }));
             for status in [400, 500, 502, 503] {
                 assert!(settled_incomplete(status, &body).is_none());
@@ -2516,7 +2712,7 @@ mod tests {
     fn undelivered_copy_never_says_not_sent() {
         let retry = ActionError::undelivered(2000, true);
         assert_eq!(retry.code, "payment_settled_undelivered");
-        assert_eq!(retry.undelivered, Some(UndeliveredView { paid_msat: 2000, retry: true }));
+        assert_eq!(retry.undelivered, Some(UndeliveredView { paid_msat: 2000, retry: true, message_due_msat: None }));
         assert!(retry.message.starts_with("Payment settled (2000 msat paid), message not yet delivered. Do not send it again."), "{}", retry.message);
         assert!(retry.message.contains("Retry delivery pays nothing new") && retry.message.contains("asks you first"), "{}", retry.message);
         assert!(!retry.message.contains("no second admission"), "never promise what the node does not enforce");
@@ -2524,9 +2720,12 @@ mod tests {
         assert!(stop.message.contains("Do not send it again") && !stop.message.contains("Retry"), "{}", stop.message);
         let wire = serde_json::to_value(&stop).unwrap();
         assert_eq!(wire["undelivered"], serde_json::json!({"paid_msat": 3000, "retry": false}));
+        let with_due = serde_json::to_value(ActionError::undelivered(2000, true).with_message_due(Some(2000))).unwrap();
+        assert_eq!(with_due["undelivered"], serde_json::json!({"paid_msat": 2000, "retry": true, "message_due_msat": 2000}));
         assert!(serde_json::to_value(ActionError::node("x")).unwrap().get("undelivered").is_none());
         assert!(serde_json::to_value(ActionError::node("x")).unwrap().get("admission").is_none());
         assert!(serde_json::to_value(ActionError::node("x")).unwrap().get("pending_id").is_none());
+        assert!(serde_json::to_value(ActionError::node("x")).unwrap().get("required_msat").is_none());
         assert_eq!(serde_json::to_value(retry.for_pending("r1")).unwrap()["pending_id"], "r1");
     }
 

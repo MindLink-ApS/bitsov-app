@@ -104,6 +104,10 @@ const UNDELIVERED = (paid_msat: number, retry: boolean, pending_id = 'rec-1') =>
 describe('paid, not delivered: mapping and copy', () => {
   it('keeps the amount and the retry flag from the host error', () => {
     expect(asActionError(UNDELIVERED(2000, true))).toEqual(UNDELIVERED(2000, true));
+    expect(asActionError({ code: 'payment_settled_undelivered', message: 'm', undelivered: { paid_msat: 2000, retry: true, message_due_msat: 2000 } }).undelivered)
+      .toEqual({ paid_msat: 2000, retry: true, message_due_msat: 2000 });
+    expect(asActionError({ code: 'payment_settled_undelivered', message: 'm', undelivered: { paid_msat: 2000, retry: true, message_due_msat: -1 } }).undelivered)
+      .toEqual({ paid_msat: 2000, retry: true });
     expect(asActionError({ code: 'payment_settled_undelivered', message: 'm', undelivered: { paid_msat: 2000, retry: 'yes' } }).undelivered).toEqual({ paid_msat: 2000, retry: false });
     expect(asActionError({ code: 'payment_settled_undelivered', message: 'm', undelivered: { paid_msat: -1, retry: true } }).undelivered).toBeUndefined();
     expect(asActionError({ code: 'node', message: 'm' })).toEqual({ code: 'node', message: 'm' });
@@ -113,6 +117,8 @@ describe('paid, not delivered: mapping and copy', () => {
   it('keeps an admission price only when it adds up', () => {
     const admission = { admission_msat: 2000, message_msat: 2000, max_routing_fee_msat: 10000, total_msat: 14000, quoted: true };
     expect(asActionError({ code: 'retry_needs_admission', message: 'm', admission }).admission).toEqual(admission);
+    const messageOnly = { admission_msat: 0, message_msat: 2000, max_routing_fee_msat: 5000, total_msat: 7000, quoted: true };
+    expect(asActionError({ code: 'retry_needs_admission', message: 'm', admission: messageOnly }).admission).toEqual(messageOnly);
     expect(asActionError({ code: 'retry_needs_admission', message: 'm', admission: { ...admission, total_msat: 3000 } }).admission).toBeUndefined();
     expect(asActionError({ code: 'retry_needs_admission', message: 'm', admission: { ...admission, quoted: 'yes' } }).admission?.quoted).toBe(false);
     for (const fee of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
@@ -123,21 +129,32 @@ describe('paid, not delivered: mapping and copy', () => {
   it('shows the price to approve, and never promises what the node does not enforce', () => {
     const quoted = admissionCopy({ admission_msat: 1500, message_msat: 2000, total_msat: 3500, quoted: true });
     // The ceiling rounds up, never down: 3.5 sats is shown as about 4.
-    expect(quoted.body).toBe('Needs up to about 4 sats more: the message price and fees, plus admission again only if it is due.');
+    expect(quoted.body).toBe('Needs up to about 4 sats more: the message price and admission again if it is due.');
     expect(quoted.detail).toContain('1.5 sats to be admitted again, then 2 sats for this message');
     expect(quoted.action).toBe('Approve up to about 4 sats and retry');
     const estimate = admissionCopy({ admission_msat: 2000, message_msat: 2000, total_msat: 4000, quoted: false });
-    expect(estimate.body).toBe('Needs up to about 4 sats more: the message price, plus admission again only if it is due.');
+    expect(estimate.body).toBe('Needs up to about 4 sats more: the message price and admission again if it is due.');
     expect(estimate.detail).toContain('refuses before paying if the real price is higher');
+    const messageDue = admissionCopy({ admission_msat: 0, message_msat: 2000, max_routing_fee_msat: 5000, total_msat: 7000, quoted: true });
+    expect(messageDue).toEqual({
+      body: 'Pay 2 sats to finish sending, plus up to 5 sats network fee.',
+      detail: 'Their price for this message is 2 sats. Network fees are at most 5 sats (7 sats in all). Nothing more is paid without asking you.',
+      action: 'Pay up to 7 sats and send',
+    });
+    const messageDueNoFee = admissionCopy({ admission_msat: 0, message_msat: 2000, max_routing_fee_msat: 0, total_msat: 2000, quoted: true });
+    expect(messageDueNoFee.body).toBe('Pay 2 sats to finish sending.');
   });
 
   it('says paid, not delivered, and never to send again', () => {
     const retry = undeliveredCopy({ paid_msat: 2000, retry: true });
     expect(retry.title).toBe('Paid 2 sats. The message has not arrived yet.');
     expect(retry.body).toBe('Try again pays nothing without asking you first. Do not send it as a new message.');
-    expect(retry.detail).toContain('Try again sends it once more without paying again');
+    expect(retry.detail).toContain('Try again sends it once more.');
+    expect(retry.detail).not.toContain('without paying again');
     expect(retry.detail).toContain('message price');
     expect(retry.detail).toContain('BitSov shows you that price before it pays.');
+    expect(undeliveredCopy({ paid_msat: 2000, retry: true, message_due_msat: 2000 }).messageDue).toBe('The message itself still costs 2 sats.');
+    expect(undeliveredCopy({ paid_msat: 2000, retry: false, message_due_msat: 2000 }).messageDue).toBeUndefined();
     for (const part of [retry.body, retry.detail]) expect(part.toLowerCase()).not.toMatch(/costs nothing|koster ikke|nothing more/);
     expect(retry.body).not.toContain('no second admission');
     expect(retry.body.toLowerCase()).not.toContain('send again');
@@ -237,7 +254,7 @@ describe('paid, not delivered: in the conversation', () => {
     // Nothing paid yet: the price is shown, and the free retry is gone.
     expect(text('[data-retry-note]')).toContain('Nothing was paid');
     expect($('[data-admission-price]')!.getAttribute('data-admission-price')).toBe('14000');
-    expect(text('[data-admission-line]')).toContain('Needs up to 14 sats more: the message price and fees, plus admission again only if it is due.');
+    expect(text('[data-admission-line]')).toContain('Needs up to 4 sats more: the message price and admission again if it is due, plus up to 10 sats network fees.');
     expect(text('[data-admission-detail]')).toContain('2 sats to be admitted again, then 2 sats for this message');
     expect(text('[data-admission-detail]')).toContain('up to 10 sats network fees (14 sats in all)');
     expect($('[data-retry-delivery]')).toBeNull();
@@ -265,7 +282,7 @@ describe('paid, not delivered: in the conversation', () => {
     $<HTMLButtonElement>('[data-retry-delivery]')!.click();
     await vi.waitFor(() => expect($('[data-retry-approve]')).not.toBeNull());
     expect(text('[data-admission-line]')).toContain('the message price');
-    expect(text('[data-admission-line]')).toBe('Needs up to about 14 sats more: the message price, plus admission again only if it is due.');
+    expect(text('[data-admission-line]')).toBe('Needs up to about 4 sats more: the message price and admission again if it is due, plus up to 10 sats network fees.');
     expect(host.used('message_retry')).toHaveLength(1);
     expect(host.used('message_retry')[0].args!.approved_msat).toBeNull();
     expect(host.used('message_send')).toHaveLength(1);
@@ -274,6 +291,48 @@ describe('paid, not delivered: in the conversation', () => {
     await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
     expect(host.used('message_retry')).toHaveLength(2);
     expect(host.used('message_retry').map((c) => c.args!.approved_msat)).toEqual([null, 14000]);
+    expect(host.used('message_send')).toHaveLength(1);
+    await vi.waitFor(() => expect(mount.textContent).toContain('hello Robin'));
+  });
+
+  it('shows the remaining message price and asks for the exact message cap when only the message is due', async () => {
+    const admission = { admission_msat: 0, message_msat: 2000, max_routing_fee_msat: 5000, total_msat: 7000, quoted: true };
+    const host = stubHost({
+      message_send: () => {
+        throw {
+          ...UNDELIVERED(2000, true),
+          undelivered: { paid_msat: 2000, retry: true, message_due_msat: 2000 },
+        };
+      },
+      message_retry: (args) => {
+        if (args!.approved_msat === null) {
+          throw {
+            code: 'retry_needs_admission',
+            message: 'Retry delivery paid nothing new. Delivering the message needs a new payment. Nothing was paid.',
+            admission,
+          };
+        }
+        return { message_id: 'sent-exact', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, max_routing_fee_msat: 5000, total_msat: 7000, sent_at_ms: Date.now() };
+      },
+    });
+    await sendUndelivered(host);
+    expect(text('[data-artifact="undelivered"]')).toContain('The message itself still costs 2 sats.');
+    expect(text('[data-undelivered-message-due]')).toBe('The message itself still costs 2 sats.');
+
+    $<HTMLButtonElement>('[data-retry-delivery]')!.click();
+    await vi.waitFor(() => expect($('[data-retry-approve]')).not.toBeNull());
+    expect(text('[data-admission-line]')).toBe('Pay 2 sats to finish sending, plus up to 5 sats network fee.');
+    expect(text('[data-admission-detail]')).toContain('Their price for this message is 2 sats. Network fees are at most 5 sats (7 sats in all). Nothing more is paid without asking you.');
+    expect(text('[data-retry-approve]')).toBe('Pay up to 7 sats and send');
+    expect($('[data-admission-price]')!.getAttribute('data-admission-price')).toBe('7000');
+    expect(host.used('message_retry')).toHaveLength(1);
+    expect(host.used('message_retry')[0].args!.approved_msat).toBeNull();
+    expect(host.used('message_send')).toHaveLength(1);
+
+    $<HTMLButtonElement>('[data-retry-approve]')!.click();
+    await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
+    expect(host.used('message_retry')).toHaveLength(2);
+    expect(host.used('message_retry').map((c) => c.args!.approved_msat)).toEqual([null, 7000]);
     expect(host.used('message_send')).toHaveLength(1);
     await vi.waitFor(() => expect(mount.textContent).toContain('hello Robin'));
   });

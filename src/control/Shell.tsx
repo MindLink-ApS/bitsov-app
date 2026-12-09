@@ -5313,6 +5313,9 @@ function UndeliveredView(props: {
     <div class="artifact out failed" data-artifact="undelivered" data-paid-msat={props.a.paid.paid_msat}>
       <span class="kind">{copy().title}</span>
       <span data-undelivered-line>{copy().body}</span>
+      <Show when={copy().messageDue}>
+        {(line) => <span class="hint" data-undelivered-message-due>{line()}</span>}
+      </Show>
       <details class="quiet-detail" data-undelivered-detail>
         <summary>{tr('uiDetails')}</summary>
         <p>{copy().detail}</p>
