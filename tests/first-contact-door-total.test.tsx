@@ -57,6 +57,8 @@ function freshMacHost(price: { door: () => number; required?: () => number; admi
     starter: { state: 'not_requested', hub_configured: true } as StarterStatusLike,
     balance_msat: 0,
     contact: Boolean(price.settledWithAutopay),
+    // Admitted once a paid first message lands (or from the start).
+    admitted: Boolean(price.admitted),
     paid: [] as number[],
     refused: [] as number[],
     spend: spendView('locked'),
@@ -102,7 +104,7 @@ function freshMacHost(price: { door: () => number; required?: () => number; admi
     }),
     peers_list: () => (s.contact ? [{ node_id: ROBIN, addr: null, label: 'Robin', connected: true, fingerprint: null }] : []),
     rooms_list: () => [],
-    messages_list: () => (price.admitted
+    messages_list: () => (s.admitted
       ? [{ id: 'earlier', kind: 0, sender: OWN, recipient: ROBIN, timestamp: Date.now() - DAY, plaintext: 'hi again', payment_amount_msat: 2000 }]
       : []),
     front_door_read: () => frontDoor(),
@@ -152,12 +154,12 @@ function freshMacHost(price: { door: () => number; required?: () => number; admi
       await price.sendGate?.();
       // As the node: a first message to a stranger pays admission + message,
       // and nothing is paid if that is over the cap the app sent.
-      if ((a!.max_msat as number) < (price.admitted ? 2000 : (price.required ?? price.door)())) {
+      if ((a!.max_msat as number) < (s.admitted ? 2000 : (price.required ?? price.door)())) {
         s.refused.push(a!.max_msat as number);
         throw { code: 'price_cap_exceeded', message: 'The all-in price changed. Review the new quote.' };
       }
-      if (price.admitted) s.paid.push(2000);
-      else s.paid.push(price.door() - 2000, 2000);
+      if (s.admitted) s.paid.push(2000);
+      else { s.paid.push(price.door() - 2000, 2000); s.admitted = true; }
       return {
         message_id: 'first-paid', recipient: a!.recipient as string, is_room: false, delivered: true,
         amount_msat: 2000, readmission_msat: 3000, fee_paid_msat: 0, sent_at_ms: Date.now(),
@@ -330,6 +332,31 @@ describe('shipped build: first paid message to a new contact', () => {
     expect(host.used('message_send').map((c) => c.args!.max_msat)).toEqual([5000]);
     expect(host.s.paid).toEqual([]);
     expect(mount.textContent).toContain('Second message');
+  });
+
+  it('once admitted at the new total, the next ordinary message goes out with no Touch ID and no refusal left over', async () => {
+    let door = 5000;
+    const host = freshMacHost({ door: () => door });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    door = 7000;
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(2000);
+    await approveThenSend(host, 2);
+    sendButton().click();
+    await waitFor(() => expect(host.s.paid).toEqual([5000, 2000]), { timeout: 5_000 });
+    // Admitted now: an ordinary message at their message price, inside the same approval.
+    const box = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+    type(box, 'And another');
+    await vi.advanceTimersByTimeAsync(2000);
+    await waitFor(() => expect(sendButton().textContent).toBe('Send'), { timeout: 5_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(3), { timeout: 5_000 });
+    expect(host.used('message_send')[2].args).toMatchObject({ plaintext: 'And another' });
+    expect(host.used('relation_approve')).toHaveLength(2);
+    await waitFor(() => expect(host.s.paid).toEqual([5000, 2000, 2000]), { timeout: 5_000 });
+    expect(mount.textContent).not.toContain('refused this total');
   });
 
   it('a refusal at an unchanged total blocks Send instead of repeating the cap', async () => {

@@ -6338,10 +6338,18 @@ function Composer(props: {
   // cap the owner confirms; the node pays that very invoice. A missing or
   // expired first-contact quote disables Send and offers a read-only retry.
   const [door, setDoor] = createSignal<{ peer: string; quote: FirstContactQuote | null; loading?: boolean; error?: unknown } | null>(null);
-  /** Their node already refused a message to this contact at this cap or more, before paying. */
+  /**
+   * Their node already refused a first message to this contact at this cap or
+   * more, before paying. Only while their door is still due: once admitted,
+   * an ordinary message is priced on its own.
+   */
   const refusedAt = (peer: string, cap: number) => {
     const r = untrack(doorRefused);
-    return !!r && r.peer === peer && cap <= r.msat;
+    return !!r && r.peer === peer && cap <= r.msat && untrack(doorWanted);
+  };
+  /** A paid send to this contact ends any earlier refusal for them. */
+  const sentTo = (peer: string) => {
+    if (untrack(doorRefused)?.peer === peer) setDoorRefused(null);
   };
   const doorQuote = (): FirstContactQuote | null => {
     const d = door();
@@ -7123,6 +7131,7 @@ function Composer(props: {
         paymentResult(r);
         if (!r.ok && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) { setRaisedFrom(cap); setReadmitQuote(null); }
       }
+      if (r.ok) sentTo(submittedPeer);
       if (r.ok && readmitQuote()?.peer === submittedPeer) setReadmitQuote(null);
       if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer: submittedPeer, price: r.error.admission });
       if (r.ok && readmitFor() === submittedPeer) setReadmitFor(null);
@@ -7305,6 +7314,7 @@ function Composer(props: {
             paymentResult(r);
             if (!r.ok && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) { setRaisedFrom(cap); setReadmitQuote(null); }
           }
+          if (r.ok) sentTo(peer);
           if (r.ok && readmitQuote()?.peer === peer) setReadmitQuote(null);
           if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer, price: r.error.admission });
           else if (!r.ok && target() === peer && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorWanted()) {
