@@ -5303,6 +5303,7 @@ function UndeliveredView(props: {
   const [busy, setBusy] = createSignal(false);
   usePairingActivity(() => busy() || !!props.a.ownerApproval);
   const copy = () => undeliveredCopy(props.a.paid);
+  const showingAsk = () => Boolean(props.a.paid.retry && props.onRetry && props.a.admission);
   const run = async (f: () => Promise<unknown>) => {
     if (busy()) return;
     setBusy(true);
@@ -5313,7 +5314,7 @@ function UndeliveredView(props: {
     <div class="artifact out failed" data-artifact="undelivered" data-paid-msat={props.a.paid.paid_msat}>
       <span class="kind">{copy().title}</span>
       <span data-undelivered-line>{copy().body}</span>
-      <Show when={copy().messageDue}>
+      <Show when={!showingAsk() ? copy().messageDue : undefined}>
         {(line) => <span class="hint" data-undelivered-message-due>{line()}</span>}
       </Show>
       <details class="quiet-detail" data-undelivered-detail>

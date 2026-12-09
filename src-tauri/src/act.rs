@@ -176,6 +176,9 @@ pub struct AdmissionView {
     pub total_msat: u64,
     /// The contact's own signed quote; false: an estimate from what was paid before.
     pub quoted: bool,
+    /// The node gave only the all-in total; the parts are unknown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub total_only: bool,
 }
 
 pub const MONEY_NOT_READY: &str = "Money is not ready yet. Your box will retry automatically.";
@@ -2731,7 +2734,7 @@ mod tests {
 
     #[test]
     fn needs_admission_shows_the_price_or_says_it_is_unknown() {
-        let v = AdmissionView { admission_msat: 2000, message_msat: 1000, max_routing_fee_msat: 0, total_msat: 3000, quoted: true };
+        let v = AdmissionView { admission_msat: 2000, message_msat: 1000, max_routing_fee_msat: 0, total_msat: 3000, quoted: true, total_only: false };
         let e = ActionError::needs_admission(Some(v));
         assert_eq!((e.code, e.admission), ("retry_needs_admission", Some(v)));
         assert!(e.message.contains("Nothing was paid") && e.message.contains("3000 msat in all"), "{}", e.message);
@@ -2740,5 +2743,7 @@ mod tests {
         let unknown = ActionError::needs_admission(None);
         assert!(unknown.admission.is_none() && unknown.message.contains("could not tell the price"));
         assert_eq!(serde_json::to_value(&e).unwrap()["admission"], serde_json::json!({"admission_msat": 2000, "message_msat": 1000, "max_routing_fee_msat": 0, "total_msat": 3000, "quoted": true}));
+        let total = AdmissionView { admission_msat: 0, message_msat: 8000, max_routing_fee_msat: 0, total_msat: 8000, quoted: true, total_only: true };
+        assert_eq!(serde_json::to_value(ActionError::needs_admission(Some(total))).unwrap()["admission"], serde_json::json!({"admission_msat": 0, "message_msat": 8000, "max_routing_fee_msat": 0, "total_msat": 8000, "quoted": true, "total_only": true}));
     }
 }

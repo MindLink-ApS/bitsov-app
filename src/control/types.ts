@@ -540,8 +540,9 @@ export type OpList = { operations: OpView[]; skipped: number; has_more: boolean;
  * still needs a payment: the message's price, and admission again if the
  * contact reconnected. `total_msat` is the cap the owner approves. `quoted`:
  * the contact's own signed quote; otherwise an estimate from the admission paid before.
+ * `total_only`: the node gave only the all-in total; the parts are unknown.
  */
-export type AdmissionPrice = { admission_msat: number; message_msat: number; max_routing_fee_msat?: number; total_msat: number; quoted: boolean };
+export type AdmissionPrice = { admission_msat: number; message_msat: number; max_routing_fee_msat?: number; total_msat: number; quoted: boolean; total_only?: boolean };
 
 /**
  * The node settled payment but the message did not go. `retry`: the node said a

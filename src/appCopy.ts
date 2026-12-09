@@ -274,6 +274,8 @@ export const appEn = {
   "messageDueBody": "Pay {0} to finish sending, plus up to {1} network fee.",
   "messageDueBodyNoFee": "Pay {0} to finish sending.",
   "messageDueDetail": "Their price for this message is {0}. Network fees are at most {1} ({2} in all). Nothing more is paid without asking you.",
+  "messageDueTotalBody": "Pay up to {0} in total to finish sending, including network fees.",
+  "messageDueTotalDetail": "Their message price changed, so BitSov shows only the most this can cost in all: {0}. Nothing more is paid without asking you.",
   "messageDueAction": "Pay up to {0} and send",
 
   "uiProfileAndSettings": "Profile and settings",
@@ -1250,6 +1252,8 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "messageDueBody": "Betal {0} for at sende færdig, plus højst {1} i netværksgebyr.",
   "messageDueBodyNoFee": "Betal {0} for at sende færdig.",
   "messageDueDetail": "Deres pris for denne besked er {0}. Netværksgebyrer er højst {1} ({2} i alt). Der betales ikke mere uden at spørge dig.",
+  "messageDueTotalBody": "Betal højst {0} i alt for at sende færdig, inklusive netværksgebyrer.",
+  "messageDueTotalDetail": "Deres pris for beskeden er ændret, så BitSov viser kun det højeste, det kan koste i alt: {0}. Der betales ikke mere uden at spørge dig.",
   "messageDueAction": "Betal højst {0} og send",
 
   "uiProfileAndSettings": "Profil og indstillinger",

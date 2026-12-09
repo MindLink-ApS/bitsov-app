@@ -223,7 +223,14 @@ export function asActionError(e: unknown): ActionError {
     if (admission && msat(admission.admission_msat) && msat(admission.message_msat) && msat(admission.total_msat)
       && msat(admission.max_routing_fee_msat ?? 0)
       && admission.total_msat === admission.admission_msat + admission.message_msat + (admission.max_routing_fee_msat ?? 0)) {
-      out.admission = { admission_msat: admission.admission_msat, message_msat: admission.message_msat, max_routing_fee_msat: admission.max_routing_fee_msat ?? 0, total_msat: admission.total_msat, quoted: admission.quoted === true };
+      out.admission = {
+        admission_msat: admission.admission_msat,
+        message_msat: admission.message_msat,
+        max_routing_fee_msat: admission.max_routing_fee_msat ?? 0,
+        total_msat: admission.total_msat,
+        quoted: admission.quoted === true,
+        ...(admission.total_only === true ? { total_only: true } : {}),
+      };
     }
     return out;
   }
@@ -257,6 +264,13 @@ export function admissionCopy(a: AdmissionPrice): { body: string; detail: string
   const est = (m: number) => `${estimatedSats(m, true, 'up').replace(/^≈ /, '')} ${satUnit(m, 'up')}`;
   // Details keep exact amounts so the parts visibly add up to the total.
   const x = (m: number) => exactAmount(m);
+  if (a.total_only) {
+    return {
+      body: t('messageDueTotalBody', s(a.total_msat)),
+      detail: t('messageDueTotalDetail', x(a.total_msat)),
+      action: t('messageDueAction', s(a.total_msat)),
+    };
+  }
   const fee = a.max_routing_fee_msat ?? 0;
   if (a.admission_msat === 0) {
     return {

@@ -8203,6 +8203,7 @@ async fn readmit_under_quote(
         max_routing_fee_msat: quote.max_routing_fee_msat,
         total_msat: quote.total_msat,
         quoted: true,
+        total_only: false,
     };
     // Approval and budget limits still win over a price confirmation. Reading
     // a new quote is not permission to reserve or pay it.
@@ -8297,7 +8298,7 @@ async fn do_message_retry(state: &NodeState, recipient: &str, plaintext: &str, a
         Err(e) if e.code == "readmission_capped" => {
             return Err(ActionError::new("readmission_capped", act::READMISSION_CAPPED_RETRY).for_operation(e.operation_id.as_deref()));
         }
-        // Admission already covers the live connection: only the message price and its fee ceiling are due.
+        // Admission already covers the live connection: the node gave only the all-in total still due.
         Err(ActionError {
             code: "price_cap_exceeded",
             required_msat: Some(required_msat),
@@ -8305,16 +8306,13 @@ async fn do_message_retry(state: &NodeState, recipient: &str, plaintext: &str, a
             ref operation_id,
             ..
         }) if approved_msat.is_none() && reason.as_deref() == Some(act::MESSAGE_PRICE_DUE) => {
-            let (message_msat, max_routing_fee_msat) = match undelivered.message_due_msat {
-                Some(due) if due <= required_msat => (due, required_msat - due),
-                _ => (required_msat, 0),
-            };
             let view = act::AdmissionView {
                 admission_msat: 0,
-                message_msat,
-                max_routing_fee_msat,
+                message_msat: required_msat,
+                max_routing_fee_msat: 0,
                 total_msat: required_msat,
                 quoted: true,
+                total_only: true,
             };
             return Err(ActionError::needs_admission(Some(view)).for_operation(operation_id.as_deref()));
         }
@@ -8354,7 +8352,7 @@ async fn do_message_retry(state: &NodeState, recipient: &str, plaintext: &str, a
 async fn needs_admission(state: &NodeState, target: &str, undelivered: &spend_journal::Undelivered) -> ActionError {
     if let Ok(q) = read_first_contact_quote(state, target).await {
         return ActionError::needs_admission(Some(act::AdmissionView {
-            admission_msat: q.admission_msat, message_msat: q.message_msat, max_routing_fee_msat: q.max_routing_fee_msat, total_msat: q.total_msat, quoted: true,
+            admission_msat: q.admission_msat, message_msat: q.message_msat, max_routing_fee_msat: q.max_routing_fee_msat, total_msat: q.total_msat, quoted: true, total_only: false,
         }));
     }
     let message_msat = read_price_quote(state, Some(target)).await.ok()
@@ -8368,6 +8366,7 @@ async fn needs_admission(state: &NodeState, target: &str, undelivered: &spend_jo
             max_routing_fee_msat,
             total_msat: undelivered.admission_msat.checked_add(m)?.checked_add(max_routing_fee_msat)?,
             quoted: false,
+            total_only: false,
         })
     }).filter(|v| v.admission_msat > 0);
     ActionError::needs_admission(view)
@@ -18429,7 +18428,7 @@ mod control_act_tests {
         let bodies = compose_bodies(&node);
         assert_eq!(bodies[1], serde_json::json!({"recipient": A, "is_room": false, "kind": 0, "plaintext": "gm", "max_total_msat": 0}), "a zero cap: nothing can be paid");
         // Nothing paid, the record is back exactly, the fence holds.
-        assert_eq!(err.admission, Some(act::AdmissionView { admission_msat: 2000, message_msat: 50_000, max_routing_fee_msat: 10000, total_msat: 62_000, quoted: false }));
+        assert_eq!(err.admission, Some(act::AdmissionView { admission_msat: 2000, message_msat: 50_000, max_routing_fee_msat: 10000, total_msat: 62_000, quoted: false, total_only: false }));
         assert!(err.message.contains("Nothing was paid") && err.message.contains("up to 62000 msat"), "{}", err.message);
         assert_eq!(pending(&node).unwrap().undelivered, record.undelivered);
         assert_eq!(book(&node), [(record.request_hash.clone(), 14000, true)], "the book gained nothing");
@@ -18460,7 +18459,7 @@ mod control_act_tests {
         let err = do_message_retry(&node.state, &A.to_uppercase(), "gm", None).await.unwrap_err();
         assert_eq!(err.code, "retry_needs_admission", "{}", err.message);
         // No signed quote on this node: an estimate from the admission paid before.
-        assert_eq!(err.admission, Some(act::AdmissionView { admission_msat: 2000, message_msat: 2000, max_routing_fee_msat: 10000, total_msat: 14000, quoted: false }));
+        assert_eq!(err.admission, Some(act::AdmissionView { admission_msat: 2000, message_msat: 2000, max_routing_fee_msat: 10000, total_msat: 14000, quoted: false, total_only: false }));
         assert_eq!(compose_bodies(&node)[1]["max_total_msat"], 0);
         // Refused before paying: the prior record is back exactly, the book gained nothing.
         assert_eq!(pending(&node).unwrap().undelivered, record.undelivered);
@@ -18531,8 +18530,9 @@ mod control_act_tests {
         let err = do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
         assert_eq!(err.code, "retry_needs_admission", "{}", err.message);
         assert_eq!(err.admission, Some(act::AdmissionView {
-            admission_msat: 0, message_msat: 2000, max_routing_fee_msat: 5000, total_msat: 7000, quoted: true,
+            admission_msat: 0, message_msat: 7000, max_routing_fee_msat: 0, total_msat: 7000, quoted: true, total_only: true,
         }));
+        assert_eq!(serde_json::to_value(&err).unwrap()["admission"]["total_only"], true);
         assert_eq!(compose_bodies(&node)[1]["max_total_msat"], 0);
         assert_eq!(pending(&node).unwrap().undelivered, record.undelivered);
         assert_eq!(pending(&node).unwrap().charge_id, None);
@@ -18554,6 +18554,38 @@ mod control_act_tests {
     }
 
     #[tokio::test]
+    async fn psi_message_price_due_after_price_rise_reports_total_only() {
+        let node = fake(AuthMode::Local, compose_script(vec![
+            structured_psi_502(2000, 2000, Some(2000)),
+            message_price_due_409(8000),
+            delivered("m2", 3000),
+        ]));
+        spend_advance(&node.state, true).await.unwrap();
+        let initial = do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+        assert_eq!(initial.code, "payment_settled_undelivered", "{}", initial.message);
+        assert_eq!(initial.undelivered, Some(act::UndeliveredView {
+            paid_msat: 2000, retry: true, message_due_msat: Some(2000),
+        }));
+        let record = pending(&node).expect("the fence stays");
+
+        let err = do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
+        assert_eq!(err.code, "retry_needs_admission", "{}", err.message);
+        assert_eq!(err.admission, Some(act::AdmissionView {
+            admission_msat: 0, message_msat: 8000, max_routing_fee_msat: 0, total_msat: 8000, quoted: true, total_only: true,
+        }));
+        assert_eq!(serde_json::to_value(&err).unwrap()["admission"], serde_json::json!({
+            "admission_msat": 0, "message_msat": 8000, "max_routing_fee_msat": 0, "total_msat": 8000, "quoted": true, "total_only": true,
+        }));
+        assert_eq!(compose_bodies(&node)[1]["max_total_msat"], 0);
+        assert_eq!(book(&node), [(record.request_hash.clone(), 14000, true)]);
+
+        let receipt = do_message_retry(&node.state, A, "gm", Some(8000)).await.unwrap();
+        assert_eq!((receipt.message_id.as_str(), receipt.amount_msat), ("m2", 3000));
+        assert_eq!(compose_bodies(&node)[2]["max_total_msat"], 8000);
+        assert!(pending(&node).is_none());
+    }
+
+    #[tokio::test]
     async fn psi_structured_502_with_plain_cap_refusal_keeps_estimate_path() {
         let node = fake(AuthMode::Local, compose_script(vec![
             structured_psi_502(2000, 2000, Some(2000)),
@@ -18566,8 +18598,9 @@ mod control_act_tests {
         let err = do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
         assert_eq!(err.code, "retry_needs_admission", "{}", err.message);
         assert_eq!(err.admission, Some(act::AdmissionView {
-            admission_msat: 2000, message_msat: 2000, max_routing_fee_msat: 10000, total_msat: 14000, quoted: false,
+            admission_msat: 2000, message_msat: 2000, max_routing_fee_msat: 10000, total_msat: 14000, quoted: false, total_only: false,
         }));
+        assert!(serde_json::to_value(&err).unwrap()["admission"].get("total_only").is_none());
         assert_eq!(compose_bodies(&node)[1]["max_total_msat"], 0);
         assert_eq!(pending(&node).unwrap().undelivered, record.undelivered);
         assert_eq!(book(&node), [(record.request_hash.clone(), 14000, true)]);
@@ -18591,7 +18624,7 @@ mod control_act_tests {
         let err = do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
         assert_eq!(err.code, "retry_needs_admission", "{}", err.message);
         assert_eq!(err.admission, Some(act::AdmissionView {
-            admission_msat: 0, message_msat: 7000, max_routing_fee_msat: 0, total_msat: 7000, quoted: true,
+            admission_msat: 0, message_msat: 7000, max_routing_fee_msat: 0, total_msat: 7000, quoted: true, total_only: true,
         }));
         assert_eq!(compose_bodies(&node)[1]["max_total_msat"], 0);
         assert_eq!(book(&node), [(record.request_hash.clone(), 14000, true)]);
@@ -18632,7 +18665,7 @@ mod control_act_tests {
 
         let err = do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
         assert_eq!(err.code, "retry_needs_admission", "{}", err.message);
-        assert_eq!(err.admission, Some(act::AdmissionView { admission_msat: 1500, message_msat: 2000, max_routing_fee_msat: 0, total_msat: 3500, quoted: true }));
+        assert_eq!(err.admission, Some(act::AdmissionView { admission_msat: 1500, message_msat: 2000, max_routing_fee_msat: 0, total_msat: 3500, quoted: true, total_only: false }));
         assert!(err.message.contains("3500 msat in all"), "{}", err.message);
         let bodies = compose_bodies(&node);
         assert_eq!(bodies.len(), 1);
@@ -30524,7 +30557,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         spend_advance(&node.state, true).await.unwrap();
         let e = do_message_send(&node.state, A, false, "gm", 7000, None).await.unwrap_err();
         assert_eq!(e.code, "readmission_quoted", "{}", e.message);
-        assert_eq!(e.admission, Some(act::AdmissionView { admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 10_000, total_msat: 12_000, quoted: true }));
+        assert_eq!(e.admission, Some(act::AdmissionView { admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 10_000, total_msat: 12_000, quoted: true, total_only: false }));
         assert_eq!(readmit.lock().unwrap().pays, 0, "nothing was paid");
         let record = pending(&node).expect("kept for the same message");
         assert!(record.resumable && !record.budgeted, "resumable, reservation released");
@@ -30576,7 +30609,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(first.undelivered.is_some());
         let e = do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
         assert_eq!(e.code, "retry_needs_admission", "{}", e.message);
-        assert_eq!(e.admission, Some(act::AdmissionView { admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 10_000, total_msat: 12_000, quoted: true }));
+        assert_eq!(e.admission, Some(act::AdmissionView { admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 10_000, total_msat: 12_000, quoted: true, total_only: false }));
     }
 
     #[tokio::test]
