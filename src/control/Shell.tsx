@@ -700,6 +700,14 @@ export function ControlCenter(props: Props) {
   const [introduced, setIntroduced] = createStore<Record<string, Introduction>>({});
   /** Front-door Knocks: distinct from introductions so we never re-dial as introduce. */
   const [doorstep, setDoorstep] = createStore<Record<string, Doorstep>>({});
+  /**
+   * A newly read or knocked card replaces what was kept for that contact, it
+   * is never merged in: a store merge would keep fields of the old card (a
+   * read card's `pending`, its unknown first send) on a door the Knock opened.
+   */
+  const putDoorstep = (step: Doorstep) => {
+    setDoorstep(step.node_id.toLowerCase(), reconcile(step));
+  };
   // Refused door totals by contact (lower-cased id). Outside the composer, so
   // leaving the chat, or writing to someone else, never forgets a refusal.
   const [doorRefusals, setDoorRefusals] = createStore<Record<string, number | undefined>>({});
@@ -2632,8 +2640,10 @@ export function ControlCenter(props: Props) {
                         issued_at: card.issued_at,
                         expires_at: card.expires_at,
                         link: card.link,
+                        // Knocked: their door is open, nothing waits on a first send.
+                        pending: false,
                       };
-                      setDoorstep(card.node_id.toLowerCase(), step);
+                      putDoorstep(step);
                       openDoorstep(step);
                     }}
                     onRead={knockInSendEnabled() ? (card) => {
@@ -2651,7 +2661,7 @@ export function ControlCenter(props: Props) {
                         pending: true,
                         display_name: card.profile.display_name,
                       };
-                      setDoorstep(card.node_id.toLowerCase(), step);
+                      putDoorstep(step);
                       openDoorstep(step);
                     } : undefined}
                   />

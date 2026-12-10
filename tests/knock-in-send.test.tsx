@@ -33,11 +33,11 @@ const spendView = (state: SpendView['state'], extra: Partial<SpendView> = {}): S
   ...extra,
 });
 
-const frontDoor = (expiresIn = 3600): FrontDoor => ({
+const frontDoor = (expiresIn = 3600, reach: FrontDoor['reach'] = 'public'): FrontDoor => ({
   node_id: ROBIN,
   network: 'signet',
   endpoint: 'robin.example:9735',
-  reach: 'public',
+  reach,
   seq: 1,
   issued_at: Math.floor(Date.now() / 1000) - 60,
   expires_at: Math.floor(Date.now() / 1000) + expiresIn,
@@ -51,7 +51,7 @@ const frontDoor = (expiresIn = 3600): FrontDoor => ({
 });
 
 /** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
-function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean; unknownFirst?: boolean; nodeClockBehindMs?: number } = {}) {
+function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean; unknownFirst?: boolean; nodeClockBehindMs?: number; reach?: () => FrontDoor['reach'] } = {}) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   // What the node holds as sent: the thread the app reads back.
@@ -128,11 +128,11 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
     spend_reconcile: () => { firstSettled = true; return 'Accounted: the earlier payment settled and the message was delivered.'; },
     file_price: () => ({ principal_msat: 3000, max_routing_fee_msat: 0, total_msat: 3000 }),
     file_send: (a) => ({ message_id: 'file-1', recipient: a!.recipient as string, filename: a!.filename as string, amount_msat: 3000, sent_at_ms: Date.now() }),
-    front_door_read: async () => { await opts.readGate; return frontDoor(opts.expiresIn); },
+    front_door_read: async () => { await opts.readGate; return frontDoor(opts.expiresIn, opts.reach?.()); },
     front_door_open: async () => {
       await opts.dialGate;
       if (opts.dialFails) throw { code: 'node', message: 'Recipient is offline.' };
-      s.contact = true; return frontDoor(opts.expiresIn); },
+      s.contact = true; return frontDoor(opts.expiresIn, opts.reach?.()); },
     front_door_mine: () => null,
     price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
     first_contact_quote: (a) => ({
@@ -604,6 +604,35 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     await vi.advanceTimersByTimeAsync(2_000);
     expect(nodeCalls(host)).toEqual(['front_door_read']);
     expect(box.value).toBe('Hello Robin');
+  });
+
+  // A Knock opens their door. A public card read for them before must not
+  // stay waiting behind it: the next message would dial again (and could be
+  // refused) although the Knock already went through.
+  it('a Knock after a read card ends the read card: the next message does not dial again', { timeout: 30_000 }, async () => {
+    let reach: FrontDoor['reach'] = 'public';
+    const host = freshMacHost({ reach: () => reach });
+    await readCard(host);
+    // They hand over a local card instead; it is read and knocked on.
+    reach = 'local';
+    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    await waitFor(() => expect($('[data-discover-paste]')).not.toBeNull());
+    type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+    $<HTMLButtonElement>('[data-discover-read]')!.click();
+    await waitFor(() => expect($('[data-discover-local]')).not.toBeNull(), { timeout: 5_000 });
+    $<HTMLInputElement>('[data-discover-local]')!.click();
+    await waitFor(() => expect($<HTMLButtonElement>('[data-discover-knock]')!.disabled).toBe(false), { timeout: 5_000 });
+    $<HTMLButtonElement>('[data-discover-knock]')!.click();
+    await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1), { timeout: 5_000 });
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    type(box, 'After the knock');
+    for (let i = 0; i < 4 && host.used('message_send').length === 0; i++) {
+      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
   });
 
   it('flag off: Read card then Knock, as before', async () => {
