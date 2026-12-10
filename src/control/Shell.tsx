@@ -7267,6 +7267,9 @@ function Composer(props: {
         setOwnerExpired(true);
         setNote(r.error.message);
       } else if (!r.ok && unchanged && (isBudgetStop(r.error) || ['owner_only', 'owner_contact_unavailable'].includes(r.error.code))) setNote(r.error.message);
+      // A file whose card could not be dialled never reached the file send, so no
+      // card says why: say it here. The file stays chosen for another try.
+      else if (!r.ok && unchanged && submittedMode === 'file' && unreachable) setNote(r.error.message);
       if (submittedMode === 'message') queue.settled(r, submittedTrack, submittedText, pressedAt(submittedRevision));
       };
       // The owner approved (at the node or on another device): the press becomes
@@ -7476,6 +7479,8 @@ function Composer(props: {
         }
         if (r.ok && unchanged()) fileGone();
         else if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
+        // Its card could not be dialled: nothing was sent, and no card says so. The file stays chosen.
+        else if (!r.ok && unchanged() && r.error.code === 'not_dispatched') setNote(r.error.message);
         break;
     }
     setBusy(false);
@@ -7532,6 +7537,8 @@ function Composer(props: {
 
   const disabled = () =>
     (mode() === 'message' && !draft().trim()) || (mode() === 'file' && !file()) || props.moneyBlocked || (spends() && !!props.budgetStale) || busy() || contactWaiting() || (mode() === 'message' && priceProblem() !== null) ||
+    // A file to a read card dials that card first, as a message does: an expired one stops it too.
+    (mode() === 'file' && cardExpired()) ||
     (needsTouch() ? false : viaBudget()
       ? ['waiting', 'contact_used', 'total_used', 'grant_limited', 'unknown'].includes(stand().kind) || ((stand().kind === 'first' || stand().kind === 'ok' || stand().kind === 'off') && !ready())
       : spends() && !line().open
@@ -7542,6 +7549,7 @@ function Composer(props: {
     if (!disabled()) return null;
     if (mode() === 'message' && !draft().trim()) return tr('uiTypeAMessageFirst');
     if (mode() === 'file' && !file()) return tr('uiChooseAFileFor', props.name);
+    if (mode() === 'file' && cardExpired()) return tr('uiTheirCardHasExpired');
     if (props.moneyBlocked) return tr('firstSpendOffline');
     if (spends() && props.budgetStale) return tr('firstSpendChecking');
     if (busy()) return tr('firstSpendBusy');
@@ -7636,6 +7644,11 @@ function Composer(props: {
                 <span class="hint" data-file-price={mode() === 'file' && shown().msat !== null ? shown().msat! : undefined}>
                   {shown().msat !== null ? tr('uiUpToIncludesMaxRoutingFee', fmtAmount(shown().msat!, 'up')) : shown().basis} {tr('uiFilesUpTo14MB')}
                 </span>
+                {/* As under the message bar: an expired card is replaced by a new one from them, never retried. */}
+                <Show when={cardExpired()}>
+                  <span class="hint" data-file-card-expired>{tr('uiTheirCardHasExpired')}</span>
+                  <button type="button" class="link" data-read-new-card disabled={busy()} onClick={() => props.actions.openDiscover()}>{tr('uiReadANewCard')}</button>
+                </Show>
               </div>
               <button type="submit" class="primary soft money" disabled={disabled()} data-send title={label()} aria-label={label()}>
                 {label()}
