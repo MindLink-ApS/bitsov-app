@@ -99,6 +99,14 @@ export function DiscoverPanel(props: Props) {
   const [reading, setReading] = createSignal(false);
   const [localConsent, setLocalConsent] = createSignal(false);
   let readRevision = 0;
+  /** A read still out answers for a link that is no longer here: its answer is dropped. */
+  const forgetRead = () => {
+    readRevision += 1;
+    setReading(false);
+  };
+  // Left Discover while a read was out: it must not open that card's chat over
+  // wherever the person went since.
+  onCleanup(() => { readRevision += 1; });
 
   const nowSecs = () => Math.floor(props.now / 1000);
   const live = () => {
@@ -160,6 +168,8 @@ export function DiscoverPanel(props: Props) {
           value={pasted()}
           onInput={(e) => {
             setPasted(e.currentTarget.value);
+            // A read still out is for the old link: never let it open that chat.
+            forgetRead();
             setCard(null);
             setErr(null);
           }}
