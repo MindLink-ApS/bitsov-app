@@ -321,6 +321,36 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     expect(host.used('message_send').some((c) => c.args!.plaintext === 'EDITED, never approved')).toBe(false);
   });
 
+  // The first send opens their door; a message queued behind it must not dial
+  // the card again (it may have expired by then, or the redial may fail).
+  // Money: each message is dispatched and paid exactly once.
+  it('a second message queued during the first slow dial is sent without dialling the card again', { timeout: 30_000 }, async () => {
+    vi.stubEnv('VITE_TOUCH_SEND_FIRST', '0');
+    let releaseDial!: () => void;
+    const dialGate = new Promise<void>((r) => { releaseDial = r; });
+    const host = freshMacHost({ openWindow: true, dialGate });
+    await toDiscover(host);
+    type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+    $<HTMLButtonElement>('[data-discover-read]')!.click();
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; });
+    type(box, 'Hello Robin');
+    await waitFor(() => {
+      expect(sendButton().disabled).toBe(false);
+      expect(sendButton().textContent).toBe('Send');
+    }, { timeout: 5_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1), { timeout: 5_000 });
+    // While their node is being dialled, a second message is typed and sent.
+    type(box, 'Second message');
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(500);
+    releaseDial();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(2), { timeout: 5_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
+    expect(host.used('message_send').map((c) => c.args!.plaintext)).toEqual(['Hello Robin', 'Second message']);
+  });
+
   it('leaving the chat during the dial stops it before anything is sent or paid', async () => {
     let releaseDial!: () => void;
     const dialGate = new Promise<void>((r) => { releaseDial = r; });
