@@ -149,10 +149,11 @@ pub fn parse_allowance(body: &str) -> Result<Option<Allowance>, ActionError> {
 /// An elevation proposal the node opens by itself inside a live weekly
 /// budget: at most the room left today and this week, at most its per-payment
 /// limit, at most a day and never past its end. `None` when it cannot fit
-/// (then the request takes the owner path, as before), or when less than
-/// `minimum` (a call's hold) would be left.
-pub fn proposal_within(amount_msat: u64, minimum: Option<u64>, allowance: &Allowance, now_s: i64) -> Option<serde_json::Value> {
-    if !allowance.weekly_live(now_s) {
+/// (then the request takes the owner path, as before), when less than
+/// `minimum` (a call's hold and signals) would be left, or when `hold` (a
+/// call's one reservation payment) is more than the budget's per-payment limit.
+pub fn proposal_within(amount_msat: u64, minimum: Option<u64>, hold: Option<u64>, allowance: &Allowance, now_s: i64) -> Option<serde_json::Value> {
+    if !allowance.weekly_live(now_s) || hold.is_some_and(|h| h > allowance.per_call_max_msat) {
         return None;
     }
     let room = allowance.remaining_msat.min(allowance.weekly_remaining_msat?).min(allowance.daily_msat);
