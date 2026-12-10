@@ -41,6 +41,14 @@ export function LocalOwnerCeremony(props: {
   onTrustPendingCancelled?: () => void;
   /** Called with the created node id after finalize resolves when the local trust disclosure was shown for that press. */
   onTrustReadInSetup?: (nodeId: string) => void;
+  /**
+   * Called just before a finalize, restore or reconcile call is awaited, and
+   * whether or not this ceremony is still mounted when it returns: a status
+   * poll can remove the ceremony while the host is finishing.
+   */
+  onFinishing?: () => void;
+  /** Called when that call rejects, mounted or not. */
+  onFinishFailed?: () => void;
 }) {
   usePairingActivity(() => true);
   const api = props.api ?? ownerApi;
@@ -117,6 +125,7 @@ export function LocalOwnerCeremony(props: {
     clear(); setStep('uncertain');
     try {
       if (trustNodeId) props.onTrustPending?.(trustNodeId);
+      props.onFinishing?.();
       await api.finalize(submitted);
       if (alive) {
         disarmExpiry();
@@ -127,6 +136,7 @@ export function LocalOwnerCeremony(props: {
       // taken this screen away, or the setup this Mac did is never counted.
       props.onComplete();
     } catch (e) {
+      props.onFinishFailed?.();
       if (alive && trustNodeId) props.onTrustPendingCancelled?.();
       throw e;
     } finally { submitted.fill(''); }
@@ -139,7 +149,8 @@ export function LocalOwnerCeremony(props: {
     clear();
     if (!value) { setError(t('obEnterRecovery')); return; }
     void run(async () => {
-      await api.restore(value);
+      props.onFinishing?.();
+      try { await api.restore(value); } catch (e) { props.onFinishFailed?.(); throw e; }
       if (alive) { disarmExpiry(); setStep('done'); }
       props.onComplete();
     });
@@ -191,7 +202,9 @@ export function LocalOwnerCeremony(props: {
     <Show when={step() === 'uncertain'}>
       <p>{t('obLocalSetupUncertain')}</p>
       <button disabled={busy()} onClick={() => run(async () => {
-        await api.reconcile(); if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
+        props.onFinishing?.();
+        try { await api.reconcile(); } catch (e) { props.onFinishFailed?.(); throw e; }
+        if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
       })}>{t('obCheckNodeContinue')}</button>
     </Show>
     <Show when={step() !== 'start' && step() !== 'restore' && step() !== 'done'}>

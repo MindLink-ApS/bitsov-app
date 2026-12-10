@@ -514,43 +514,38 @@ describe('weekly budget in the app', () => {
   //    `[data-composer-note]` to "Approved. Press Send to send it." /
   //    "Godkendt. Tryk Send for at sende.", leaves `'gm Robin'` in the composer,
   //    and never calls `message_send` without a second Send press.
-  it.fails.each(['en', 'da'] as const)('flag off: this Mac is the only owner device, and the waiting message needs a second press (%s)', async (lang) => {
+  it.each(['en', 'da'] as const)('flag off: this Mac is the only owner device, and the waiting message needs a second press (%s)', async (lang) => {
     setLanguagePref(lang);
     const host = stubHost(SELF, 1, { registered: true, withBudget: true });
     await openApp();
-    const notes: string[] = [];
-    const seenNote = () => { const n = $('[data-composer-note]')?.textContent; if (n) notes.push(n); };
-    const observer = new MutationObserver(seenNote);
-    observer.observe(mount, { childList: true, subtree: true, characterData: true });
-    try {
-      const box = $('[data-composer] textarea') as HTMLTextAreaElement;
-      box.value = 'gm Robin';
-      box.dispatchEvent(new Event('input', { bubbles: true }));
-      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
-      let sendPresses = 0;
-      const pressSend = () => { sendPresses += 1; $('[data-send]')!.click(); };
-      pressSend();
-      await waitFor(() => expect($('[data-first-spend-sheet]')).not.toBeNull());
-      await waitFor(() => expect($<HTMLButtonElement>('[data-first-spend-allow]')!.disabled).toBe(false));
-      $('[data-first-spend-allow]')!.click();
-      await waitFor(() => expect($('[data-weekly-ask]')?.textContent).toBe(lang === 'da' ? 'Godkend med Touch ID' : 'Approve with Touch ID'));
-      expect($('[data-approval="pending"]')).toBeNull();
-      expect(visible('[data-weekly-budget]')).not.toMatch(CLI);
-      expect(host.used('message_send')).toHaveLength(0);
-      $('[data-weekly-ask]')!.click();
-      await waitFor(() => expect(host.used('weekly_budget_self_approve')).toHaveLength(1));
-      await waitFor(() => expect(host.used('weekly_budget_open')).toHaveLength(1));
-      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
-      const selfIndex = host.calls.findIndex((c) => c.cmd === 'weekly_budget_self_approve');
-      const sendIndex = host.calls.findIndex((c) => c.cmd === 'message_send');
-      expect(sendIndex).toBeGreaterThan(selfIndex);
-      expect(host.used('message_send')[0].args).toMatchObject({ plaintext: 'gm Robin' });
-      expect(sendPresses).toBe(1);
-      seenNote();
-      expect(notes.join('\n')).not.toMatch(/Press Send to send it|Tryk Send for at sende/);
-    } finally {
-      observer.disconnect();
-    }
+    const box = $('[data-composer] textarea') as HTMLTextAreaElement;
+    box.value = 'gm Robin';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    await waitFor(() => {
+      const send = $<HTMLButtonElement>('[data-send]')!;
+      expect(send.disabled).toBe(false);
+      expect(send.textContent).toBe(lang === 'da' ? 'Godkend med Touch ID' : 'Approve with Touch ID');
+    });
+    // First press: per-contact Touch ID only. No first-spend sheet, no weekly budget.
+    $('[data-send]')!.click();
+    await waitFor(() => expect(host.used('relation_approve')).toHaveLength(1));
+    await waitFor(() => expect($('[data-composer-note]')?.textContent ?? '').toMatch(lang === 'da' ? /Tryk Send for at sende/ : /Press Send to send it/));
+    expect($('[data-first-spend-sheet]')).toBeNull();
+    expect(host.used('budget_approve')).toHaveLength(0);
+    expect(host.used('weekly_budget_self_approve')).toHaveLength(0);
+    expect(host.used('weekly_budget_open')).toHaveLength(0);
+    expect((($('[data-composer] textarea') as HTMLTextAreaElement)).value).toBe('gm Robin');
+    // Nothing goes on its own, however long it waits.
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(host.used('message_send')).toHaveLength(0);
+    // Second press: exactly one send, of the waiting text.
+    await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+    $('[data-send]')!.click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+    expect(host.used('message_send')[0].args).toMatchObject({ plaintext: 'gm Robin' });
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(host.used('message_send')).toHaveLength(1);
+    expect(host.used('relation_approve')).toHaveLength(1);
   });
 
   it.each(['en', 'da'] as const)('flag on: this Mac is the only owner device, one Touch ID, and the waiting message goes (%s)', async (lang) => {

@@ -9,6 +9,8 @@
  */
 export type TouchSendFirstEnv = { VITE_TOUCH_SEND_FIRST?: string };
 
-export function touchSendFirstEnabled(env: TouchSendFirstEnv = import.meta.env as TouchSendFirstEnv): boolean {
-  return env.VITE_TOUCH_SEND_FIRST === '1';
+export function touchSendFirstEnabled(env?: TouchSendFirstEnv): boolean {
+  // A direct member read, so the build's `define` (vite.config.ts) decides it,
+  // not whatever else is on the env object.
+  return (env ? env.VITE_TOUCH_SEND_FIRST : import.meta.env.VITE_TOUCH_SEND_FIRST) === '1';
 }
