@@ -407,6 +407,7 @@ fn only_local_is_on_without_a_settings_file() {
     assert!(views[1..].iter().all(|view| !view.enabled && view.host.is_none()));
 }
 
+#[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "uses a loopback server as the remote, which this build refuses")]
 #[test]
 fn a_remote_turns_on_only_when_enabled_with_https_and_a_variable_name() {
     let entry = |endpoint: &str, enabled: bool, key: Option<&str>| RemoteConfig {
@@ -443,6 +444,7 @@ fn a_remote_turns_on_only_when_enabled_with_https_and_a_variable_name() {
     assert_eq!(remotes[0].host, "127.0.0.1");
 }
 
+#[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "uses a loopback server as the remote, which this build refuses")]
 #[test]
 fn the_badge_says_who_is_paid_and_what_leaves() {
     let entry = |endpoint: &str, enabled: bool, key: Option<&str>| RemoteConfig {
@@ -557,6 +559,64 @@ fn the_settings_file_rejects_unknown_fields() {
     assert!(load_providers_file(&dir.path().join("missing.json")).is_none());
 }
 
+// ---- remotes that name this machine --------------------------------------------
+
+#[test]
+fn hosts_that_name_this_machine() {
+    for host in ["127.0.0.1", "127.5.6.7", "::1", "0.0.0.0", "::", "::ffff:127.0.0.1", "::ffff:0.0.0.0",
+                 "localhost", "LOCALHOST.", "ai.localhost"] {
+        assert!(host_is_this_machine(host), "{host}");
+    }
+    for host in ["198.51.100.2", "203.0.113.8", "2001:db8::1", "ai.example.org", "notlocalhost.org", "localhost.example.org"] {
+        assert!(!host_is_this_machine(host), "{host}");
+    }
+}
+
+#[test]
+fn a_remote_naming_this_machine_is_off_where_loopback_models_are() {
+    let file: ProvidersFile = serde_json::from_str(
+        r#"{"shared":{"label":"x","endpoint":"http://127.0.0.1:11434/v1/chat/completions","model":"m","enabled":true}}"#,
+    ).unwrap();
+    let (views, remotes) = providers(Some(&file), None);
+    let shared = views.iter().find(|v| v.kind == ProviderKind::Shared).unwrap();
+    // On in a desktop build (unchanged); off on a phone, a Simulator or regtest-test build.
+    assert_eq!(shared.enabled, local::LOCAL_AI_ALLOWED, "{:?}", shared.note);
+    assert_eq!(remotes.len(), usize::from(local::LOCAL_AI_ALLOWED));
+    assert!(remote_host_allowed(true, "127.0.0.1"));
+    assert!(!remote_host_allowed(false, "127.0.0.1"));
+    assert!(!remote_host_allowed(false, "localhost"));
+    assert!(remote_host_allowed(false, "ai.example.org"));
+}
+
+#[tokio::test]
+async fn where_loopback_models_are_off_a_remote_send_opens_nothing_to_this_machine() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let loopback = remote(&format!("http://127.0.0.1:{port}/v1/chat/completions"));
+    let err = send_where(false, &loopback, "{}".into(), None).await.unwrap_err();
+    assert!(err.contains("Nothing was sent"), "{err}");
+    let none = tokio::time::timeout(Duration::from_millis(300), listener.accept()).await;
+    assert!(none.is_err(), "a refused send connected");
+    // Control: the same send, allowed, does connect to that listener.
+    let sending = tokio::spawn(async move { send_where(true, &loopback, "{}".into(), None).await });
+    let some = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await;
+    sending.abort();
+    assert!(some.is_ok(), "an allowed send never connected: the check above proves nothing");
+    // A name for this machine is refused the same way, before any lookup.
+    let mut by_name = remote("https://ai.example.org/v1");
+    by_name.endpoint = format!("https://localhost:{port}/v1");
+    let err = send_where(false, &by_name, "{}".into(), None).await.unwrap_err();
+    assert!(err.contains("Nothing was sent"), "{err}");
+}
+
+#[tokio::test]
+async fn the_resolver_never_hands_out_this_machine() {
+    use reqwest::dns::Resolve;
+    // `localhost` resolves from the hosts file: no network is used.
+    let name: reqwest::dns::Name = "localhost".parse().unwrap();
+    assert!(NotThisMachine.resolve(name).await.is_err());
+}
+
 // ---- disclosure ----------------------------------------------------------------
 
 #[test]
@@ -669,6 +729,7 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(future)
 }
 
+#[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "uses a loopback server as the remote, which this build refuses")]
 #[test]
 fn the_send_carries_exactly_the_disclosed_bytes_and_the_key() {
     let reply = json!({"choices": [{"message": {"content": "You spent 3 sats.\u{7}\nThat is all."}}]}).to_string();
@@ -687,6 +748,7 @@ fn the_send_carries_exactly_the_disclosed_bytes_and_the_key() {
     assert!(head.to_ascii_lowercase().contains("authorization: bearer sk-test"));
 }
 
+#[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "uses a loopback server as the remote, which this build refuses")]
 #[test]
 fn a_refusal_or_redirect_is_an_error_that_quotes_nothing() {
     let (endpoint, _seen) = one_shot("500 Internal Server Error", "{\"error\":\"SECRET_BODY_TEXT\"}");
@@ -706,7 +768,22 @@ fn unfinished_response(headers: &str, body: Vec<u8>) -> (String, mpsc::Sender<()
     let headers = headers.to_string();
     let (release, wait) = mpsc::channel();
     let thread = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
+        // Never wait for a client forever: a build that refuses this machine
+        // as a remote never connects, and a blocking accept would then hang
+        // the join in the test (and the whole test run). Past the deadline
+        // this thread panics, so join returns Err and the test fails instead.
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => panic!("no client connected to the test server within 5 s: {e}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut request = Vec::new();
@@ -725,6 +802,17 @@ fn unfinished_response(headers: &str, body: Vec<u8>) -> (String, mpsc::Sender<()
 }
 
 #[test]
+fn the_test_server_fails_instead_of_hanging_when_no_client_connects() {
+    // What a refusing build does to the tests below: nothing ever connects.
+    let started = Instant::now();
+    let (_endpoint, _release, thread) = unfinished_response("Content-Length: 0", Vec::new());
+    let joined = thread.join();
+    assert!(joined.is_err(), "the server thread must fail, not wait forever");
+    assert!(started.elapsed() < Duration::from_secs(30), "took {:?}", started.elapsed());
+}
+
+#[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "uses a loopback server as the remote, which this build refuses")]
+#[test]
 fn remote_response_rejects_oversized_content_length_before_waiting_for_body() {
     let (endpoint, release, thread) = unfinished_response(
         &format!("Content-Length: {}", MAX_REMOTE_BYTES + 1), Vec::new(),
@@ -738,6 +826,7 @@ fn remote_response_rejects_oversized_content_length_before_waiting_for_body() {
     assert!(error.contains("answer was too large"), "{error}");
 }
 
+#[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "uses a loopback server as the remote, which this build refuses")]
 #[test]
 fn remote_response_caps_chunked_bytes_before_eof_or_json_parsing() {
     let mut body = Vec::new();
@@ -757,6 +846,7 @@ fn remote_response_caps_chunked_bytes_before_eof_or_json_parsing() {
     assert!(error.contains("answer was too large"), "{error}");
 }
 
+#[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "uses a loopback server as the remote, which this build refuses")]
 #[test]
 fn remote_response_accepts_valid_json_up_to_the_byte_limit() {
     for size in [MAX_REMOTE_BYTES - 1, MAX_REMOTE_BYTES] {

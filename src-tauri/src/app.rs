@@ -127,13 +127,21 @@ mod owner_contact;
 const API_BASE: &str = "http://127.0.0.1:3141/api/v1";
 
 /// The shared, fixed loopback API root that the desktop app's node or home-node
-/// proxy binds. A debug `regtest-test` build never uses it: this is `None` at
-/// compile time, so that build cannot probe or connect to another app's proxy on
-/// a shared loopback (the iOS simulator shares the Mac's) and cannot be switched
-/// back at runtime. Every other build: `Some(API_BASE)`, unchanged.
+/// proxy binds. A debug `regtest-test` build and every iOS Simulator build never
+/// use it: this is `None` at compile time, so such a build cannot probe or connect
+/// to another app's proxy on a shared loopback (the Simulator shares the Mac's)
+/// and cannot be switched back at runtime. Every other build: `Some(API_BASE)`.
 const fn shared_loopback_api_base() -> Option<&'static str> {
-    if crate::network_policy::REGTEST_TEST_BUILD { None } else { Some(API_BASE) }
+    shared_loopback_api_base_for(crate::network_policy::REGTEST_TEST_BUILD, crate::network_policy::SIMULATOR_BUILD)
 }
+
+const fn shared_loopback_api_base_for(regtest_test_build: bool, simulator_build: bool) -> Option<&'static str> {
+    if regtest_test_build || simulator_build { None } else { Some(API_BASE) }
+}
+
+// Checked by the compiler on every Simulator target, whatever the features.
+#[cfg(all(target_os = "ios", target_abi = "sim"))]
+const _: () = assert!(shared_loopback_api_base().is_none() && !crate::ai::local::LOCAL_AI_ALLOWED);
 
 /// The API root of a phone's own loopback proxy, the only local address its
 /// requests go to; the proxy forwards to the node in the pairing ticket.
@@ -11885,8 +11893,8 @@ async fn ai_read(
         let assistant = assistant.ok_or("Choose an assistant first.")?;
         let path = ai_local_path(window.app_handle())?;
         drop(window);
-        let saved = ai::local::load_local_file(&path).ok_or(ai::local::HOWTO)?;
-        let choice = ai::local::resolve_saved(Some(&saved)).await.ok_or(ai::local::HOWTO)?;
+        let saved = ai::local::load_local_file(&path).ok_or(ai::local::hint())?;
+        let choice = ai::local::resolve_saved(Some(&saved)).await.ok_or(ai::local::hint())?;
         let turn = ai::tool_loop::run(assistant, &request.question, &request.draft_text,
             |body| ai::local::tool_completion(&choice, body),
             |topic, since| ai_read_topic(state.inner(), topic, since)).await?;
@@ -11963,10 +11971,10 @@ async fn ai_disclose(
         ai::ProviderKind::Local => {
             let path = ai_local_path(window.app_handle())?;
             let saved = ai::local::load_local_file(&path)
-                .ok_or_else(|| ai::local::HOWTO.to_string())?;
+                .ok_or_else(|| ai::local::hint().to_string())?;
             let choice = ai::local::resolve_saved(Some(&saved))
                 .await
-                .ok_or_else(|| ai::local::HOWTO.to_string())?;
+                .ok_or_else(|| ai::local::hint().to_string())?;
             choice.as_remote()
         }
         other => ai_provider_set(window.app_handle())
@@ -12041,7 +12049,7 @@ async fn ai_local_select(
     let preferred = port.or_else(|| ai::local::load_local_file(&path).map(|s| s.port));
     let probe = ai::local::probe(preferred)
         .await
-        .ok_or_else(|| ai::local::HOWTO.to_string())?;
+        .ok_or_else(|| ai::local::hint().to_string())?;
     let model = ai::short(&model, 80).ok_or("Pick a model name.")?;
     if !probe.models.iter().any(|name| name == &model) {
         return Err("That model is not on the local server right now.".into());
@@ -13948,8 +13956,22 @@ mod regtest_loopback_tests {
 
     fn port(base: &str) -> u16 { loopback_addr(base).expect("a loopback proxy root").port() }
 
+    /// The rule for each kind of build, whatever this test binary was built as.
+    #[test]
+    fn only_a_device_or_desktop_build_without_regtest_test_keeps_the_shared_root() {
+        use super::shared_loopback_api_base_for as root;
+        assert_eq!(root(false, false), Some(API_BASE));
+        assert_eq!(root(true, false), None);
+        assert_eq!(root(false, true), None);
+        assert_eq!(root(true, true), None);
+        assert_eq!(
+            shared_loopback_api_base(),
+            root(crate::network_policy::REGTEST_TEST_BUILD, crate::network_policy::SIMULATOR_BUILD)
+        );
+    }
+
     /// Default and release builds: the phone proxy keeps the shared API root.
-    #[cfg(not(feature = "regtest-test"))]
+    #[cfg(not(any(feature = "regtest-test", all(target_os = "ios", target_abi = "sim"))))]
     #[test]
     fn default_build_keeps_the_shared_loopback_api_base() {
         assert_eq!(shared_loopback_api_base(), Some(API_BASE));

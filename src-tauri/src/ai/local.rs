@@ -16,12 +16,17 @@ use super::{
     MAX_REMOTE_BYTES, Preset, ProviderKind, DEFAULT_PRESET,
 };
 
-/// Whether this build may talk to a local model on loopback at all.
+/// Whether this build may talk to a model server on this machine's loopback at
+/// all, as the Own tier or as a configured remote.
 ///
-/// Not on a phone, and not in a debug `regtest-test` build: the iOS Simulator
-/// shares the Mac's loopback, so a probe there reaches whatever the Mac runs on
-/// 11434/8080. Decided at compile time; nothing at runtime can turn it on.
-pub const LOCAL_AI_ALLOWED: bool = local_ai_allowed(cfg!(any(mobile, feature = "mobile")), crate::network_policy::REGTEST_TEST_BUILD);
+/// Not on a phone, not in any iOS Simulator build, and not in a debug
+/// `regtest-test` build: the Simulator shares the Mac's loopback, so a probe
+/// there reaches whatever the Mac runs on 11434/8080. Decided at compile time;
+/// nothing at runtime can turn it on.
+pub const LOCAL_AI_ALLOWED: bool = local_ai_allowed(
+    cfg!(any(mobile, feature = "mobile")) || crate::network_policy::SIMULATOR_BUILD,
+    crate::network_policy::REGTEST_TEST_BUILD,
+);
 
 const fn local_ai_allowed(mobile: bool, regtest_test_build: bool) -> bool {
     !mobile && !regtest_test_build
@@ -337,6 +342,12 @@ pub fn status_from(probe: Option<LocalProbe>, saved: Option<&LocalFile>) -> Loca
     }
 }
 
+/// The hint for this build: how to start a local model, or that they run on a
+/// computer where local models are off.
+pub fn hint() -> &'static str {
+    howto_for(LOCAL_AI_ALLOWED)
+}
+
 /// The hint shown when no local model answers: how to start one, or, where
 /// local models are off, that they run on a computer.
 fn howto_for(allowed: bool) -> &'static str {
@@ -397,7 +408,9 @@ mod tests {
         assert!(!local_ai_allowed(true, true));
         assert_eq!(
             LOCAL_AI_ALLOWED,
-            !cfg!(any(mobile, feature = "mobile")) && !crate::network_policy::REGTEST_TEST_BUILD
+            !cfg!(any(mobile, feature = "mobile"))
+                && !crate::network_policy::SIMULATOR_BUILD
+                && !crate::network_policy::REGTEST_TEST_BUILD
         );
         assert_eq!(howto_for(false), NOT_ON_THIS_DEVICE);
         assert_ne!(howto_for(true), NOT_ON_THIS_DEVICE);
@@ -482,7 +495,7 @@ mod tests {
             .block_on(future)
     }
 
-    #[cfg_attr(any(mobile, feature = "mobile", all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
+    #[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
     #[test]
     fn tool_transport_keeps_loopback_and_rejects_bad_envelopes() {
         for kind in [LocalKind::Ollama, LocalKind::OpenAiCompat] {
@@ -504,7 +517,7 @@ mod tests {
         }
     }
 
-    #[cfg_attr(any(mobile, feature = "mobile", all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
+    #[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
     #[test]
     fn tool_transport_refuses_redirects() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -521,7 +534,7 @@ mod tests {
         server.join().unwrap();
     }
 
-    #[cfg_attr(any(mobile, feature = "mobile", all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
+    #[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
     #[test]
     fn probe_finds_ollama_tags_on_loopback() {
         let tags = json!({"models": [{"name": "llama3.2:latest"}, {"name": "qwen2.5"}]}).to_string();
@@ -533,7 +546,7 @@ mod tests {
         assert_eq!(seen.recv_timeout(Duration::from_secs(2)).unwrap(), "/api/tags");
     }
 
-    #[cfg_attr(any(mobile, feature = "mobile", all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
+    #[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
     #[test]
     fn probe_finds_openai_compatible_models() {
         let models = json!({"data": [{"id": "Qwen2.5-3B"}, {"id": "tiny"}]}).to_string();
@@ -552,7 +565,7 @@ mod tests {
         );
     }
 
-    #[cfg_attr(any(mobile, feature = "mobile", all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
+    #[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
     #[test]
     fn probe_skips_dead_ports_and_prefers_saved() {
         let tags = json!({"models": [{"name": "only-here"}]}).to_string();
@@ -601,7 +614,7 @@ mod tests {
         assert!(resolve_choice(&missing, &probe).is_none());
     }
 
-    #[cfg_attr(any(mobile, feature = "mobile", all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
+    #[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
     #[test]
     fn status_howto_when_nothing_runs() {
         let status = status_from(None, None);
@@ -627,7 +640,7 @@ mod tests {
         assert!(load_local_file(&path).is_none());
     }
 
-    #[cfg_attr(any(mobile, feature = "mobile", all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
+    #[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
     #[test]
     fn ask_posts_chat_completions_on_loopback_only() {
         use crate::ai::{Freshness, Topic, TopicRead};

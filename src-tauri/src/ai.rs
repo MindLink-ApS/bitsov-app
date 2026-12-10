@@ -517,6 +517,53 @@ pub fn endpoint_host(endpoint: &str) -> Option<String> {
     }
 }
 
+/// Whether an address names this machine: a loopback or unspecified IP (also as
+/// an IPv4-mapped IPv6 address). Connecting to `0.0.0.0` reaches loopback too.
+pub fn ip_is_this_machine(ip: std::net::IpAddr) -> bool {
+    let ip = match ip {
+        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(ip),
+        v4 => v4,
+    };
+    ip.is_loopback() || ip.is_unspecified()
+}
+
+/// Whether a host, as [`endpoint_host`] returns it, names this machine: such an
+/// IP literal, or `localhost` / a `*.localhost` name.
+pub fn host_is_this_machine(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip_is_this_machine(ip),
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    }
+}
+
+/// Where loopback models are off (a phone, any iOS Simulator build, a
+/// `regtest-test` build), a remote may not name this machine either: in the
+/// Simulator that is the Mac.
+fn remote_host_allowed(allowed_here: bool, host: &str) -> bool {
+    allowed_here || !host_is_this_machine(host)
+}
+
+/// A resolver that drops every address naming this machine, so a remote's
+/// name cannot lead back to loopback. Used only where loopback models are off.
+struct NotThisMachine;
+
+impl reqwest::dns::Resolve for NotThisMachine {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let found: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await?
+                .filter(|addr| !ip_is_this_machine(addr.ip()))
+                .collect();
+            if found.is_empty() {
+                return Err("that name only leads to this device".into());
+            }
+            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 const DEFAULT_LABELS: [(ProviderKind, &str); 2] = [
     (ProviderKind::Shared, "Shared open model"),
     (ProviderKind::Frontier, "Frontier model"),
@@ -567,6 +614,8 @@ pub fn providers(
             Some("Off in this computer's settings.".to_string())
         } else if host.is_none() {
             Some("Off. Its address is not https.".to_string())
+        } else if host.as_deref().is_some_and(|host| !remote_host_allowed(local::LOCAL_AI_ALLOWED, host)) {
+            Some("Off. It points at this device itself, which is not used here.".to_string())
         } else if !key_ok {
             Some("Off. Its key setting is not a variable name.".to_string())
         } else {
@@ -802,14 +851,26 @@ pub fn answer_text(body: &[u8]) -> Option<String> {
 
 /// Send the stored body once. The error text never quotes the response.
 pub async fn send(remote: &Remote, body: String, key: Option<String>) -> Result<RemoteAnswer, String> {
+    send_where(local::LOCAL_AI_ALLOWED, remote, body, key).await
+}
+
+/// `send`, with whether this machine's loopback may be reached made explicit.
+/// Where it may not, nothing is opened to a host that names this machine, and a
+/// name is resolved only to addresses that do not.
+async fn send_where(allowed_here: bool, remote: &Remote, body: String, key: Option<String>) -> Result<RemoteAnswer, String> {
+    if !allowed_here && !endpoint_host(&remote.endpoint).is_some_and(|host| remote_host_allowed(false, &host)) {
+        return Err(format!("{} points at this device itself. Nothing was sent.", remote.label));
+    }
     let https = remote.endpoint.starts_with("https://");
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .https_only(https)
-        .timeout(REMOTE_TIMEOUT)
-        .build()
-        .map_err(|_| "Could not start the request.".to_string())?;
+        .timeout(REMOTE_TIMEOUT);
+    if !allowed_here {
+        builder = builder.dns_resolver(std::sync::Arc::new(NotThisMachine));
+    }
+    let client = builder.build().map_err(|_| "Could not start the request.".to_string())?;
     let sent_bytes = body.len();
     let mut request = client
         .post(&remote.endpoint)
