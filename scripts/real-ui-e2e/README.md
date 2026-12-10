@@ -83,8 +83,15 @@ on its own terminal, which is this runner's. During the hold, the operator asks
 for it by writing one line `<op> <sats> <for>` (for example `op123 20 10m`) to
 `phone-grant` in the run directory, as a `0600` file of the same user. The
 runner then issues the grant itself through `konsensus grant`, once per run, at
-most 50 sats and 24 h, logs "grant issued from the node owner's console for op
-<op>" (never the phrase) and deletes the file. A malformed, second, linked or
+most 50 sats and 24 h, deletes the file, and logs "grant issued by the harness
+on A's console, on a run-dir request (same uid)" with the op (never the phrase).
+`phone-after.json` records it as `spend_grant` with `grant_source:
+"harness-file"`.
+
+**This bypasses the human-at-console step, and it is for regtest only.** Any
+process of the same user can write that file, so such a grant is the harness's,
+not an owner's approval, and a run that uses it must never be reported as
+owner-approved. A malformed, second, linked or
 non-`0600` request is refused, logged and deleted; a file of another user or a
 run directory that is not `0700` stops the run. It records A's payments and the channel
 capacities in `phone-after.json`; deciding whether the phone's message counts is

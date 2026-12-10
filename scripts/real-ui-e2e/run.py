@@ -198,7 +198,8 @@ def main():
             r.log('phone: pairing ticket (one use, 30 min) written to', ticket, '- never copy it into evidence')
             r.log('phone: run the phone steps, then create', root/'phone-done')
             # A's spend grant needs the phrase A printed on its terminal, which is
-            # this runner's pty: the runner issues it, once, on the operator's request.
+            # this runner's pty: the runner issues it, once, on a run-dir request.
+            # That bypasses a human at the console (regtest only; see the README).
             grants = phone.GrantDesk(
                 root,
                 issue=lambda op, sats, duration: r.owner_grant(op, '--budget', str(sats), '--for', duration),
@@ -213,7 +214,9 @@ def main():
                                   now=time.monotonic, sleep=time.sleep,
                                   grants=grants)
             r.evidence.write('phone-after.json', {'phone_done': finished, 'capacities': capacities(),
-                                                  'payments_a': r.get('a', '/payments')})
+                                                  'payments_a': r.get('a', '/payments'),
+                                                  # None, or {'grant_source': 'harness-file', op, sats, for}.
+                                                  'spend_grant': grants.grant})
             code = 0 if finished else 2
         else:
             wrapper = r.ROOTS['a']/'konsensus-dev-sidecar'

@@ -99,10 +99,14 @@ def hold_minutes(env=None):
 #
 # Node A runs with --owner-control: a spend grant needs the phrase node A prints
 # on its own terminal. In phone mode that terminal is this runner's pty, so the
-# runner issues the grant itself, once, when the operator asks for it with a
-# file. The phrase is never written anywhere; the log names only the op.
+# runner issues the grant itself, once, when a request file asks for it. Any
+# process of the same user can write that file: this bypasses the human at the
+# console, so it is regtest only and is recorded as a harness grant, never as an
+# owner's approval. The phrase is never written anywhere; the log names the op.
 
 GRANT_FILE = 'phone-grant'
+# How such a grant is named in evidence: by the harness, from a file, not a person.
+GRANT_SOURCE = 'harness-file'
 # Regtest only, and well under anything real: at most 50 sats (50,000 msat).
 GRANT_MAX_SATS = 50
 # The console's own limit for a grant's lifetime.
@@ -149,6 +153,7 @@ class GrantDesk:
         self.log = log
         self.uid = os.getuid() if uid is None else uid
         self.issued = False
+        self.grant = None
 
     def _refuse(self, why, remove=True):
         self.log('phone: grant request refused:', why)
@@ -179,12 +184,28 @@ class GrantDesk:
         if stat.S_IMODE(info.st_mode) != 0o600:
             self._refuse('not mode 0600')
             return False
-        fd = os.open(self.path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
         try:
+            fd = os.open(self.path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+        except FileNotFoundError:
+            return False  # gone between the checks and the open
+        except OSError as e:
+            # ELOOP: it became a link after the checks.
+            self._refuse(f'could not be opened safely ({e.strerror})')
+            return False
+        try:
+            opened = os.fstat(fd)
+            # What was opened must be the file that was checked (no swap between).
+            if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino) or not stat.S_ISREG(opened.st_mode) \
+                    or opened.st_uid != self.uid or stat.S_IMODE(opened.st_mode) != 0o600:
+                self._refuse('changed between the checks and the open')
+                return False
             text = os.read(fd, 512).decode('utf-8', 'replace')
         finally:
             os.close(fd)
+        try:
             self.path.unlink()
+        except FileNotFoundError:
+            pass
         if self.issued:
             self.log('phone: grant request refused: one grant per run, and it was already issued')
             return False
@@ -195,7 +216,9 @@ class GrantDesk:
             return False
         self.issued = True
         self.issue(op, sats, duration)
-        self.log(f'phone: grant issued from the node owner\'s console for op {op} ({sats} sats, for {duration})')
+        self.grant = {'grant_source': GRANT_SOURCE, 'op': op, 'sats': sats, 'for': duration}
+        self.log(f"phone: grant issued by the harness on A's console, on a run-dir request (same uid), "
+                 f'for op {op} ({sats} sats, for {duration})')
         return True
 
 

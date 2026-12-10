@@ -522,9 +522,56 @@ class PhoneGrantTests(unittest.TestCase):
         self.assertTrue(self.desk.poll())
         self.assertEqual(self.issued, [('op_ab-12', 20, '10m')])
         self.assertFalse(self.path.exists(), 'the request file is deleted after reading')
-        self.assertIn("grant issued from the node owner's console for op op_ab-12", self.logs[-1])
+        self.assertIn("grant issued by the harness on A's console, on a run-dir request (same uid), for op op_ab-12", self.logs[-1])
+        self.assertNotIn('owner', self.logs[-1].replace("A's console", ''))
+        self.assertEqual(self.desk.grant, {'grant_source': 'harness-file', 'op': 'op_ab-12', 'sats': 20, 'for': '10m'})
         # The log never carries anything but the op, the amount and the time.
         self.assertNotRegex(' '.join(self.logs), r'phrase|code:')
+
+    def test_a_request_that_vanishes_or_turns_into_a_link_never_kills_the_hold(self):
+        real_open = os.open
+        def vanish(path, *a, **k):
+            if Path(path) == self.path:
+                self.path.unlink()
+                raise FileNotFoundError(path)
+            return real_open(path, *a, **k)
+        self.ask('op1 20 10m')
+        with patch.object(self.p.os, 'open', vanish):
+            self.assertFalse(self.desk.poll())
+        def loop(path, *a, **k):
+            if Path(path) == self.path:
+                raise OSError(62, 'Too many levels of symbolic links')
+            return real_open(path, *a, **k)
+        self.ask('op1 20 10m')
+        with patch.object(self.p.os, 'open', loop):
+            self.assertFalse(self.desk.poll())
+        self.assertIn('could not be opened safely', self.logs[-1])
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.issued, [])
+
+    def test_a_file_swapped_between_the_check_and_the_open_is_refused(self):
+        self.ask('op1 20 10m')
+        other = self.root / 'other'
+        other.write_text('op9 50 24h')
+        os.chmod(other, 0o600)
+        real_open = os.open
+        def swap(path, *a, **k):
+            if Path(path) == self.path:
+                os.replace(other, self.path)  # a different inode, after lstat
+            return real_open(path, *a, **k)
+        with patch.object(self.p.os, 'open', swap):
+            self.assertFalse(self.desk.poll())
+        self.assertIn('changed between the checks and the open', self.logs[-1])
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.issued, [])
+
+    def test_the_readme_says_it_bypasses_the_console_and_is_regtest_only(self):
+        readme = (SCRIPTS / 'real-ui-e2e/README.md').read_text()
+        self.assertIn('bypasses the human-at-console step', readme)
+        self.assertIn('regtest only', readme)
+        self.assertIn('never be reported as\nowner-approved', readme)
+        source = (SCRIPTS / 'real-ui-e2e/run.py').read_text()
+        self.assertIn("'spend_grant': grants.grant", source)
 
     def test_nothing_to_do_without_a_request(self):
         self.assertFalse(self.desk.poll())
