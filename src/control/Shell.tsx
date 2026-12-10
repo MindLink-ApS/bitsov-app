@@ -6528,6 +6528,8 @@ function Composer(props: {
     if (props.admissionResume && mode() === 'message') return null;
     if (ownerExpired()) return tr('uiContactApprovalExpiredGetAFreshQuote');
     if (!room() && !cardPriced()) {
+      // Priced live, but the send would dial this expired card first.
+      if (cardExpired()) return tr('uiTheirCardHasExpired');
       if (props.quoteError) return props.quoteError;
       if (!props.quote) return tr('uiPriceLoading');
       if (props.quote.send_unavailable) return isChainUnavailable(props.quote.send_unavailable) ? tr('chainUnavailable') : peerNotReadyMessage(props.quote.send_unavailable, props.name) ?? tr('uiPriceUnavailable', props.quote.send_unavailable);
@@ -6588,9 +6590,14 @@ function Composer(props: {
       fmtAmount(q.max_routing_fee_msat ?? 0, 'up'), shownTotal(q.total_msat, [q.admission_msat, q.message_msat, q.max_routing_fee_msat ?? 0]));
   };
 
-  /** A read card past its expiry: its signed prices are gone, and only a new card from them brings fresh ones. */
+  /**
+   * A read card past its expiry: its signed prices are gone, and only a new
+   * card from them brings fresh ones. Any card still waiting for its first
+   * send, however the message is priced: someone already written to keeps the
+   * live price, but the send would still dial this card, and fail.
+   */
   const cardExpired = () => {
-    const card = cardPriced();
+    const card = pendingDoor();
     return !!card && card.expires_at * 1000 <= props.now;
   };
   const retryPrice = () => {

@@ -711,6 +711,23 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     expect(host.s.paid).toEqual([3000, 2000]);
   });
 
+  // Someone already written to keeps the live price, so their card's own
+  // quote never says it expired; the card is still dialled before the send.
+  // Money: an expired card stops Send for them too, nothing dialled or paid.
+  it('an expired card for someone already written to stops Send too, and offers "Read a new card"', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ written: true, required: () => 2000, expiresIn: 60 });
+    await readCard(host);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await waitFor(() => expect(sendButton().disabled).toBe(true), { timeout: 5_000 });
+    expect(mount.textContent).toContain('card has expired');
+    expect($('[data-price-retry]')).toBeNull();
+    expect($('[data-read-new-card]')).not.toBeNull();
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(nodeCalls(host)).toEqual(['front_door_read']);
+    expect(host.s.paid).toEqual([]);
+  });
+
   it('a live read card keeps Retry, not "Read a new card"', async () => {
     const host = freshMacHost({ expiresIn: 3600 });
     await readCard(host);
