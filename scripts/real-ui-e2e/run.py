@@ -197,12 +197,21 @@ def main():
             ticket = phone.write_ticket(phone.ticket_path(root, r.E), phone_link)
             r.log('phone: pairing ticket (one use, 30 min) written to', ticket, '- never copy it into evidence')
             r.log('phone: run the phone steps, then create', root/'phone-done')
+            # A's spend grant needs the phrase A printed on its terminal, which is
+            # this runner's pty: the runner issues it, once, on the operator's request.
+            grants = phone.GrantDesk(
+                root,
+                issue=lambda op, sats, duration: r.owner_grant(op, '--budget', str(sats), '--for', duration),
+                log=r.log)
+            r.log('phone: for the spend grant, write "<op> <sats> <for>" to', root/phone.GRANT_FILE,
+                  f'(mode 0600, at most {phone.GRANT_MAX_SATS} sats, one per run)')
             # The operator creates phone-done when the phone steps end.
             finished = phone.hold(root / 'phone-done', phone.hold_minutes(),
                                   require_clean=r.network_guard.require_clean,
                                   alive=lambda: phone.all_alive(r.procs),
                                   keepalive=lambda: fixture('snapshot'),
-                                  now=time.monotonic, sleep=time.sleep)
+                                  now=time.monotonic, sleep=time.sleep,
+                                  grants=grants)
             r.evidence.write('phone-after.json', {'phone_done': finished, 'capacities': capacities(),
                                                   'payments_a': r.get('a', '/payments')})
             code = 0 if finished else 2
