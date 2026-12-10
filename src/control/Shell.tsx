@@ -711,6 +711,22 @@ export function ControlCenter(props: Props) {
   // Refused door totals by contact (lower-cased id). Outside the composer, so
   // leaving the chat, or writing to someone else, never forgets a refusal.
   const [doorRefusals, setDoorRefusals] = createStore<Record<string, number | undefined>>({});
+  /**
+   * Sends to a contact whose result was unknown, by operation id. If the node
+   * later confirms one paid (a receipt, or its record after a check), the
+   * contact was admitted: a refusal of an earlier first-message total no
+   * longer says anything about their price.
+   */
+  const admittingOps = new Map<string, string>();
+  const noteUnknownTo = (t: TrackRef, r: Outcome<unknown>) => {
+    if (!r.ok && t.kind === 'peer' && r.error.operation_id && !provenUnpaid(r.error.code)) admittingOps.set(r.error.operation_id, t.id.toLowerCase());
+  };
+  const admittedBy = (opId: string) => {
+    const peer = admittingOps.get(opId);
+    if (peer === undefined) return;
+    admittingOps.delete(opId);
+    setDoorRefusals(peer, undefined);
+  };
   /** An introduction that finished while the owner was elsewhere: shown, never navigated to. */
   const [introNotice, setIntroNotice] = createSignal<Introduction | null>(null);
   const openIntroduced = (card: Introduction) => {
@@ -1346,6 +1362,7 @@ export function ControlCenter(props: Props) {
   const confirmOperation = (t: TrackRef, opId: string | undefined, messageId: string) => {
     if (!opId) return;
     confirmedOps.add(opId);
+    admittedBy(opId);
     // A receipt for the send whose result was unknown: its card's door is open.
     if (t.kind === 'peer') endCard(t.id, opId);
     setArtifacts(trackKey(t), (old) => (old ?? [])
@@ -1367,6 +1384,7 @@ export function ControlCenter(props: Props) {
     if (step?.pending && step.unknown_op && list.operations.some((o) => o.op_id === step.unknown_op && DOOR_OPEN_OP.has(o.state))) {
       endCard(t.id, step.unknown_op);
     }
+    for (const o of list.operations) if (DOOR_OPEN_OP.has(o.state)) admittedBy(o.op_id);
     // A snapshot may predate a receipt: a confirmed operation is never shown as open again.
     const byId = new Map(list.operations.filter((o) => o.peer.toLowerCase() === t.id.toLowerCase() && !confirmedOps.has(o.op_id)).map((o) => [o.op_id, o]));
     const known = new Set((threads.t[key] ?? []).map((m) => m.id));
@@ -2172,6 +2190,7 @@ export function ControlCenter(props: Props) {
         : Object.fromEntries((roomQuote()?.members ?? []).map((m) => [m.node_id, m.msat]));
       const settled = await act(() => source.send(t.id, t.kind === 'room', text, maxMsat, t.kind === 'room' ? memberCaps : undefined, firstContactMsat));
       const r = settled;
+      noteUnknownTo(t, r);
       // A first send to a read card whose result is not known: remember its
       // operation, so the node's later word on that operation can end the card.
       if (!r.ok && t.kind === 'peer' && r.error.operation_id && !provenUnpaid(r.error.code) && doorstep[t.id.toLowerCase()]?.pending) {
@@ -2344,6 +2363,7 @@ export function ControlCenter(props: Props) {
       void loadBudget();
       void loadWallet();
       if (!r.ok && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) void attempt('quote', () => source.filePrice(), setFilePrice);
+      noteUnknownTo(t, r);
       if (r.ok) {
         confirmOperation(t, r.value.operation_id, r.value.message_id);
         if (isVoiceNote(200, file.name)) voiceUrls.set(r.value.message_id, Promise.resolve(URL.createObjectURL(file)));
@@ -7502,8 +7522,12 @@ function Composer(props: {
           // The file reached them: their card is dialled for good, as after a message.
           if (r.ok && atPress.card && t.kind === 'peer') props.actions.doorOpened(t.id);
         }
-        if (r.ok) props.actions.doorOpened(peer);
-        else if (pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
+        if (r.ok) {
+          props.actions.doorOpened(peer);
+          // The file reached them, so they are admitted: a message refusal from
+          // before says nothing about their price now (as on the budget path).
+          props.actions.setDoorRefused(peer, null);
+        } else if (pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
           // Their door price moved: read their quote again. A file's cap
           // includes the file price, so its refusal never blocks a message.
           if (untrack(door)?.peer === peer) setDoor(null);
