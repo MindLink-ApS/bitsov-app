@@ -101,12 +101,12 @@ def hold_minutes(env=None):
 # on its own terminal. In phone mode that terminal is this runner's pty, so the
 # runner issues the grant itself, once, when a request file asks for it. Any
 # process of the same user can write that file: this bypasses the human at the
-# console, so it is regtest only and is recorded as a harness grant, never as an
+# console, so it is regtest only and is recorded as the runner's grant, never as an
 # owner's approval. The phrase is never written anywhere; the log names the op.
 
 GRANT_FILE = 'phone-grant'
-# How such a grant is named in evidence: by the harness, from a file, not a person.
-GRANT_SOURCE = 'harness-file'
+# How such a grant is named in evidence: by the test runner, from a file, not a person.
+GRANT_SOURCE = 'runner-file'
 # One short line; anything longer is refused whole, never read in part.
 GRANT_MAX_BYTES = 512
 # Regtest only, and well under anything real: at most 50 sats (50,000 msat).
@@ -223,7 +223,7 @@ class GrantDesk:
         self.issued = True
         self.issue(op, sats, duration)
         self.grant = {'grant_source': GRANT_SOURCE, 'op': op, 'sats': sats, 'for': duration}
-        self.log(f"phone: grant issued by the harness on A's console, on a run-dir request (same uid), "
+        self.log(f"phone: grant issued by the test runner on A's console, on a run-dir request (same uid), "
                  f'for op {op} ({sats} sats, for {duration})')
         return True
 

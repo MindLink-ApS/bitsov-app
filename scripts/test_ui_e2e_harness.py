@@ -522,9 +522,9 @@ class PhoneGrantTests(unittest.TestCase):
         self.assertTrue(self.desk.poll())
         self.assertEqual(self.issued, [('op_ab-12', 20, '10m')])
         self.assertFalse(self.path.exists(), 'the request file is deleted after reading')
-        self.assertIn("grant issued by the harness on A's console, on a run-dir request (same uid), for op op_ab-12", self.logs[-1])
+        self.assertIn("grant issued by the test runner on A's console, on a run-dir request (same uid), for op op_ab-12", self.logs[-1])
         self.assertNotIn('owner', self.logs[-1].replace("A's console", ''))
-        self.assertEqual(self.desk.grant, {'grant_source': 'harness-file', 'op': 'op_ab-12', 'sats': 20, 'for': '10m'})
+        self.assertEqual(self.desk.grant, {'grant_source': 'runner-file', 'op': 'op_ab-12', 'sats': 20, 'for': '10m'})
         # The log never carries anything but the op, the amount and the time.
         self.assertNotRegex(' '.join(self.logs), r'phrase|code:')
 

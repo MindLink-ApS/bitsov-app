@@ -215,7 +215,7 @@ def main():
                                   grants=grants)
             r.evidence.write('phone-after.json', {'phone_done': finished, 'capacities': capacities(),
                                                   'payments_a': r.get('a', '/payments'),
-                                                  # None, or {'grant_source': 'harness-file', op, sats, for}.
+                                                  # None, or {'grant_source': 'runner-file', op, sats, for}.
                                                   'spend_grant': grants.grant})
             code = 0 if finished else 2
         else:
