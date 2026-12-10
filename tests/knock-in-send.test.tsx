@@ -682,6 +682,41 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     expect(host.s.paid).toEqual([]);
   });
 
+  // Reading the same link again gives the same expired card, so Retry cannot
+  // bring it back: the way on is a new card. (The test host signs each read
+  // afresh, standing in for the new card they send.) Money: nothing is dialled
+  // or paid on the expired card; the message goes once, on the new one.
+  it('an expired card offers "Read a new card", and a new card read in Discover sends', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ expiresIn: 60 });
+    await readCard(host);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await waitFor(() => expect(mount.textContent).toContain('first-contact quote expired'));
+    expect(sendButton().disabled).toBe(true);
+    expect($('[data-price-retry]')).toBeNull();
+    $<HTMLButtonElement>('[data-read-new-card]')!.click();
+    const paste = await waitFor(() => { const p = $<HTMLTextAreaElement>('[data-discover-paste]'); expect(p).not.toBeNull(); return p!; });
+    expect(nodeCalls(host)).toEqual(['front_door_read']);
+    expect(host.s.paid).toEqual([]);
+    type(paste, CARD_LINK);
+    $<HTMLButtonElement>('[data-discover-read]')!.click();
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; });
+    type(box, 'Hello Robin');
+    await waitFor(() => {
+      expect(sendButton().disabled).toBe(false);
+      expect(sendButton().textContent).toBe('Approve & send');
+    }, { timeout: 5_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
+    expect(host.s.paid).toEqual([3000, 2000]);
+  });
+
+  it('a live read card keeps Retry, not "Read a new card"', async () => {
+    const host = freshMacHost({ expiresIn: 3600 });
+    await readCard(host);
+    expect($('[data-read-new-card]')).toBeNull();
+  });
+
   it('their live price over the card: refused before paying, the new total re-shown, a fresh Touch ID', async () => {
     const host = freshMacHost({ required: () => 20_000 });
     await readCard(host);
