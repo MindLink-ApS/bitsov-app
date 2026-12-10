@@ -7,6 +7,8 @@ and the window scenario are not started. Off by default: the Mac run is unchange
 Pure helpers only (no processes, no sockets), so they can be tested on their own.
 """
 import os
+import re
+import stat
 from pathlib import Path
 
 # Ports another app on this Mac may own: a node or desktop proxy (3141, 3242) or
@@ -93,13 +95,148 @@ def hold_minutes(env=None):
     return max(1, min(int(raw), 120))
 
 
-def hold(done, minutes, *, require_clean, alive, keepalive, now, sleep, every=2, keepalive_s=KEEPALIVE_S):
+# ---- the owner's spend grant during the hold ----------------------------------
+#
+# Node A runs with --owner-control: a spend grant needs the phrase node A prints
+# on its own terminal. In phone mode that terminal is this runner's pty, so the
+# runner issues the grant itself, once, when a request file asks for it. Any
+# process of the same user can write that file: this bypasses the human at the
+# console, so it is regtest only and is recorded as the runner's grant, never as an
+# owner's approval. The phrase is never written anywhere; the log names the op.
+
+GRANT_FILE = 'phone-grant'
+# How such a grant is named in evidence: by the test runner, from a file, not a person.
+GRANT_SOURCE = 'runner-file'
+# One short line; anything longer is refused whole, never read in part.
+GRANT_MAX_BYTES = 512
+# Regtest only, and well under anything real: at most 50 sats (50,000 msat).
+GRANT_MAX_SATS = 50
+# The console's own limit for a grant's lifetime.
+GRANT_MAX_SECS = 24 * 3600
+_OP = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')  # never starts with '-': no flag injection
+_FOR = re.compile(r'([1-9][0-9]{0,5})([smh])')
+_UNIT_SECS = {'s': 1, 'm': 60, 'h': 3600}
+
+
+def parse_grant_request(text):
+    """`<op> <budget sats> <for>` on one line -> (op, sats, for). ValueError otherwise."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) != 1:
+        raise ValueError('expected exactly one line: <op> <budget sats> <for>')
+    parts = lines[0].split()
+    if len(parts) != 3:
+        raise ValueError('expected exactly three fields: <op> <budget sats> <for>')
+    op, budget, duration = parts
+    if not _OP.fullmatch(op):
+        raise ValueError('the op is not an op id')
+    if not budget.isdigit() or not 1 <= int(budget) <= GRANT_MAX_SATS:
+        raise ValueError(f'the budget must be whole sats from 1 to {GRANT_MAX_SATS}')
+    match = _FOR.fullmatch(duration)
+    if not match or int(match[1]) * _UNIT_SECS[match[2]] > GRANT_MAX_SECS:
+        raise ValueError('the time must look like 10m, 2h or 90s, and be at most 24h')
+    return op, int(budget), duration
+
+
+class GrantDesk:
+    """Exactly one owner grant per run, asked for with `<run dir>/phone-grant`.
+
+    `poll()` is called only from `hold()`, so a request counts only while the
+    phone hold runs. The run dir must be 0700 and the file a regular 0600 file
+    of this user (not a link); anything else is refused and logged. The file is
+    deleted once read, refused or not. A file of another user, or a run dir that
+    is not private, stops the run. After the one grant, any further request is
+    refused.
+    """
+
+    def __init__(self, root, issue, log, uid=None):
+        self.root = Path(root)
+        self.path = self.root / GRANT_FILE
+        self.issue = issue
+        self.log = log
+        self.uid = os.getuid() if uid is None else uid
+        self.issued = False
+        self.grant = None
+
+    def _refuse(self, why, remove=True):
+        self.log('phone: grant request refused:', why)
+        if remove:
+            try:
+                self.path.unlink()
+            except FileNotFoundError:
+                pass
+
+    def poll(self):
+        """Handle a pending request, if any. True only on the pass that issues the grant."""
+        try:
+            info = os.lstat(self.path)
+        except FileNotFoundError:
+            return False
+        root = os.lstat(self.root)
+        if not stat.S_ISDIR(root.st_mode) or root.st_uid != self.uid or stat.S_IMODE(root.st_mode) != 0o700:
+            # Not ours to judge or delete: a run dir anyone else can write to.
+            self._refuse('the run dir is not 0700 and owned by this user', remove=False)
+            raise RuntimeError('phone grant: the run dir is not private; stopping')
+        if info.st_uid != self.uid:
+            # Someone else put it in our private run dir: never act on it.
+            self._refuse('not owned by this user', remove=False)
+            raise RuntimeError('phone grant: a request file of another user; stopping')
+        if not stat.S_ISREG(info.st_mode):
+            self._refuse('not a regular file')
+            return False
+        if stat.S_IMODE(info.st_mode) != 0o600:
+            self._refuse('not mode 0600')
+            return False
+        try:
+            fd = os.open(self.path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+        except FileNotFoundError:
+            return False  # gone between the checks and the open
+        except OSError as e:
+            # ELOOP: it became a link after the checks.
+            self._refuse(f'could not be opened safely ({e.strerror})')
+            return False
+        try:
+            opened = os.fstat(fd)
+            # What was opened must be the file that was checked (no swap between).
+            if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino) or not stat.S_ISREG(opened.st_mode) \
+                    or opened.st_uid != self.uid or stat.S_IMODE(opened.st_mode) != 0o600:
+                self._refuse('changed between the checks and the open')
+                return False
+            raw = os.read(fd, GRANT_MAX_BYTES + 1)
+        finally:
+            os.close(fd)
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+        if self.issued:
+            self.log('phone: grant request refused: one grant per run, and it was already issued')
+            return False
+        if len(raw) > GRANT_MAX_BYTES:
+            self.log(f'phone: grant request refused: longer than {GRANT_MAX_BYTES} bytes')
+            return False
+        text = raw.decode('utf-8', 'replace')
+        try:
+            op, sats, duration = parse_grant_request(text)
+        except ValueError as e:
+            self.log('phone: grant request refused:', e)
+            return False
+        self.issued = True
+        self.issue(op, sats, duration)
+        self.grant = {'grant_source': GRANT_SOURCE, 'op': op, 'sats': sats, 'for': duration}
+        self.log(f"phone: grant issued by the test runner on A's console, on a run-dir request (same uid), "
+                 f'for op {op} ({sats} sats, for {duration})')
+        return True
+
+
+def hold(done, minutes, *, require_clean, alive, keepalive, now, sleep, every=2, keepalive_s=KEEPALIVE_S, grants=None):
     """Keep the network up while the phone steps run.
 
     Every pass first checks the socket guard (a violation raises and ends the
     run), then whether `done` exists, then that the fixture still runs. It sends
     `keepalive()` at least every `keepalive_s`, so the fixture never reaches its
-    own idle limit. True only when `done` appeared before the deadline.
+    own idle limit. With `grants` (a GrantDesk), it also handles the operator's
+    one owner-grant request on each pass. True only when `done` appeared before
+    the deadline.
     """
     deadline = now() + minutes * 60
     next_ping = now() + keepalive_s
@@ -109,6 +246,8 @@ def hold(done, minutes, *, require_clean, alive, keepalive, now, sleep, every=2,
             return True
         if not alive():
             raise RuntimeError('a node or the fixture stopped during the phone hold')
+        if grants is not None:
+            grants.poll()
         if now() >= next_ping:
             keepalive()
             next_ping = now() + keepalive_s

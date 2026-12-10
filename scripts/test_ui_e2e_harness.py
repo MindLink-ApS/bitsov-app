@@ -496,6 +496,202 @@ class PhoneHoldTests(unittest.TestCase):
 
 
 
+class PhoneGrantTests(unittest.TestCase):
+    """The operator's one owner-grant request during the phone hold."""
+
+    def setUp(self):
+        self.p = load_phone()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / 'run'
+        self.root.mkdir(mode=0o700)
+        os.chmod(self.root, 0o700)
+        self.issued, self.logs = [], []
+        self.desk = self.p.GrantDesk(self.root, issue=lambda *a: self.issued.append(a),
+                                     log=lambda *a: self.logs.append(' '.join(map(str, a))))
+        self.path = self.root / self.p.GRANT_FILE
+
+    def ask(self, text, mode=0o600):
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        with os.fdopen(fd, 'w') as f:
+            f.write(text)
+        os.chmod(self.path, mode)
+
+    def test_one_valid_request_issues_one_grant_and_logs_no_phrase(self):
+        self.ask('op_ab-12 20 10m\n')
+        self.assertTrue(self.desk.poll())
+        self.assertEqual(self.issued, [('op_ab-12', 20, '10m')])
+        self.assertFalse(self.path.exists(), 'the request file is deleted after reading')
+        self.assertIn("grant issued by the test runner on A's console, on a run-dir request (same uid), for op op_ab-12", self.logs[-1])
+        self.assertNotIn('owner', self.logs[-1].replace("A's console", ''))
+        self.assertEqual(self.desk.grant, {'grant_source': 'runner-file', 'op': 'op_ab-12', 'sats': 20, 'for': '10m'})
+        # The log never carries anything but the op, the amount and the time.
+        self.assertNotRegex(' '.join(self.logs), r'phrase|code:')
+
+    def test_a_request_that_vanishes_or_turns_into_a_link_never_kills_the_hold(self):
+        real_open = os.open
+        def vanish(path, *a, **k):
+            if Path(path) == self.path:
+                self.path.unlink()
+                raise FileNotFoundError(path)
+            return real_open(path, *a, **k)
+        self.ask('op1 20 10m')
+        with patch.object(self.p.os, 'open', vanish):
+            self.assertFalse(self.desk.poll())
+        def loop(path, *a, **k):
+            if Path(path) == self.path:
+                raise OSError(62, 'Too many levels of symbolic links')
+            return real_open(path, *a, **k)
+        self.ask('op1 20 10m')
+        with patch.object(self.p.os, 'open', loop):
+            self.assertFalse(self.desk.poll())
+        self.assertIn('could not be opened safely', self.logs[-1])
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.issued, [])
+
+    def test_a_file_swapped_between_the_check_and_the_open_is_refused(self):
+        self.ask('op1 20 10m')
+        other = self.root / 'other'
+        other.write_text('op9 50 24h')
+        os.chmod(other, 0o600)
+        real_open = os.open
+        def swap(path, *a, **k):
+            if Path(path) == self.path:
+                os.replace(other, self.path)  # a different inode, after lstat
+            return real_open(path, *a, **k)
+        with patch.object(self.p.os, 'open', swap):
+            self.assertFalse(self.desk.poll())
+        self.assertIn('changed between the checks and the open', self.logs[-1])
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.issued, [])
+
+    def test_the_readme_says_it_bypasses_the_console_and_is_regtest_only(self):
+        readme = (SCRIPTS / 'real-ui-e2e/README.md').read_text()
+        self.assertIn('bypasses the human-at-console step', readme)
+        self.assertIn('regtest only', readme)
+        self.assertIn('never be reported as\nowner-approved', readme)
+        source = (SCRIPTS / 'real-ui-e2e/run.py').read_text()
+        self.assertIn("'spend_grant': grants.grant", source)
+
+    def test_a_request_longer_than_the_limit_is_refused_whole(self):
+        # A valid first line, padding, then a second line past the read limit.
+        limit = 512  # literal on purpose: the test must not lean on the constant it checks
+        for text in ['op1 20 10m\n' + ' ' * limit + '\nop2 50 24h\n', 'op1 20 10m' + ' ' * limit]:
+            with self.subTest(size=len(text)):
+                self.ask(text)
+                self.assertFalse(self.desk.poll())
+                self.assertFalse(self.path.exists())
+                self.assertIn(f'longer than {limit} bytes', self.logs[-1])
+        self.assertEqual(self.issued, [])
+        # Exactly at the limit is still read and judged as a line.
+        self.ask('op1 20 10m' + ' ' * (limit - len('op1 20 10m')))
+        self.assertTrue(self.desk.poll())
+        self.assertEqual(self.p.GRANT_MAX_BYTES, limit)
+
+    def test_nothing_to_do_without_a_request(self):
+        self.assertFalse(self.desk.poll())
+        self.assertEqual(self.issued, [])
+        self.assertEqual(self.logs, [])
+
+    def test_a_second_request_is_refused_and_logged(self):
+        self.ask('op1 20 10m')
+        self.assertTrue(self.desk.poll())
+        self.ask('op2 20 10m')
+        self.assertFalse(self.desk.poll())
+        self.assertEqual(len(self.issued), 1)
+        self.assertFalse(self.path.exists())
+        self.assertIn('already issued', self.logs[-1])
+
+    def test_malformed_requests_are_refused_deleted_and_logged(self):
+        for text in ['', 'op1 20', 'op1 20 10m extra', 'op1 20 10m\nop2 20 10m', 'op;rm 20 10m',
+                     '--yes 20 10m', 'op1 0 10m', 'op1 51 10m', 'op1 -5 10m', 'op1 20.5 10m',
+                     'op1 1e3 10m', 'op1 20 25h', 'op1 20 1441m', 'op1 20 10d', 'op1 20 0m', 'op1 20 10']:
+            with self.subTest(text=text):
+                self.logs.clear()
+                self.ask(text)
+                self.assertFalse(self.desk.poll())
+                self.assertEqual(self.issued, [])
+                self.assertFalse(self.path.exists())
+                self.assertIn('refused', self.logs[-1])
+        # The limits themselves are accepted.
+        self.ask(f'op1 {self.p.GRANT_MAX_SATS} 24h')
+        self.assertTrue(self.desk.poll())
+
+    def test_a_request_not_mode_0600_is_refused_and_deleted(self):
+        for mode in (0o644, 0o640, 0o400, 0o700):
+            with self.subTest(mode=oct(mode)):
+                self.ask('op1 20 10m', mode=mode)
+                self.assertFalse(self.desk.poll())
+                self.assertFalse(self.path.exists())
+                self.assertIn('0600', self.logs[-1])
+        self.assertEqual(self.issued, [])
+
+    def test_a_link_or_a_directory_is_refused(self):
+        target = Path(self.tmp.name) / 'elsewhere'
+        target.write_text('op1 20 10m')
+        os.chmod(target, 0o600)
+        os.symlink(target, self.path)
+        self.assertFalse(self.desk.poll())
+        self.assertFalse(self.path.exists(), 'the link is removed')
+        self.assertTrue(target.exists(), 'its target is never touched')
+        self.path.mkdir()
+        with self.assertRaises(OSError):
+            self.desk.poll()
+        self.assertEqual(self.issued, [])
+
+    def test_a_file_of_another_user_stops_the_run(self):
+        desk = self.p.GrantDesk(self.root, issue=lambda *a: self.issued.append(a),
+                                log=lambda *a: self.logs.append(' '.join(map(str, a))), uid=os.getuid() + 1)
+        self.ask('op1 20 10m')
+        os.chmod(self.root, 0o700)
+        # Our run dir counts as another user's too for this desk, so it stops on the dir first.
+        with self.assertRaisesRegex(RuntimeError, 'not private|another user'):
+            desk.poll()
+        self.assertEqual(self.issued, [])
+
+    def test_a_run_dir_that_is_not_private_stops_the_run(self):
+        for mode in (0o750, 0o755, 0o777):
+            with self.subTest(mode=oct(mode)):
+                os.chmod(self.root, 0o700)
+                if not self.path.exists():
+                    self.ask('op1 20 10m')
+                os.chmod(self.root, mode)
+                with self.assertRaisesRegex(RuntimeError, 'not private'):
+                    self.desk.poll()
+                os.chmod(self.root, 0o700)
+                self.assertTrue(self.path.exists(), 'never deleted in a dir that is not ours alone')
+        self.assertEqual(self.issued, [])
+
+    def test_requests_are_handled_only_while_the_hold_runs(self):
+        t = [0.0]
+        self.ask('op1 20 10m')
+        done = self.root / 'phone-done'
+        def sleep(seconds):
+            t[0] += seconds
+            if t[0] >= 10:
+                done.touch()
+        self.assertTrue(self.p.hold(done, 1, require_clean=lambda: None, alive=lambda: True,
+                                    keepalive=lambda: None, now=lambda: t[0], sleep=sleep, grants=self.desk))
+        self.assertEqual(self.issued, [('op1', 20, '10m')])
+        # No desk passed (the Mac run, or after the hold): nothing reads the file.
+        self.ask('op2 20 10m')
+        done.unlink()
+        t[0] = 0.0
+        self.p.hold(done, 1, require_clean=lambda: None, alive=lambda: True,
+                    keepalive=lambda: None, now=lambda: t[0], sleep=sleep)
+        self.assertTrue(self.path.exists())
+        self.assertEqual(len(self.issued), 1)
+
+    def test_the_runner_wires_the_desk_into_the_phone_hold_only(self):
+        source = (SCRIPTS / 'real-ui-e2e/run.py').read_text()
+        self.assertIn('grants=grants)', source)
+        self.assertIn("r.owner_grant(op, '--budget', str(sats), '--for', duration)", source)
+        tree = ast.parse(source)
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+                 and getattr(n.func, 'attr', '') == 'GrantDesk']
+        self.assertEqual(len(calls), 1)
+
+
 class SandboxSkipTests(unittest.TestCase):
     """Only a refused probe skips; the test body is never caught."""
 
