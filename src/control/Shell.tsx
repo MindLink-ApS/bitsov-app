@@ -67,7 +67,7 @@ import { ContactPanel } from './ContactPanel';
 import { onEscape } from './escapeStack';
 import { custodyBadge, CustodyBadgeView } from './custody';
 import { CopyButton, NO_CHANNELS, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
-import { StarterAutoRequest } from './StarterBalance';
+import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { artifactActivity, logActivity, type LoggedActivity } from './wallet';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
@@ -3049,8 +3049,8 @@ export function ControlCenter(props: Props) {
       <Show when={props.active}>
         <StarterAutoRequest
           nodeId={ownId()}
-          network={overview()?.network}
-          capabilities={overview()?.capabilities}
+          network={starterReadFor(ownId(), overview()).network}
+          capabilities={starterReadFor(ownId(), overview()).capabilities}
           api={{ current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) }}
         />
       </Show>
@@ -3063,7 +3063,7 @@ export function ControlCenter(props: Props) {
             onClose={closeWallet}
             embedded={phoneShell()}
             wallet={wallet()}
-            starter={{ nodeId: ownId(), network: overview()?.network, capabilities: overview()?.capabilities,
+            starter={{ nodeId: ownId(), ...starterReadFor(ownId(), overview()),
               api: { current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) } }}
             pendingResult={<Reconcile actions={actions} hasPending={(budget()?.unsettled_msat ?? 0) > 0} />}
             walletError={errors.wallet}
