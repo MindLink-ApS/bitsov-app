@@ -148,7 +148,9 @@ describe('paid, not delivered: mapping and copy', () => {
   });
 });
 
-describe('paid, not delivered: in the conversation', () => {
+// Each test mounts the whole app shell and walks a send through it: 0.2–0.4 s alone, but past the 5 s
+// default on a loaded machine running the full suite. The waits inside stay event-driven.
+describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => {
   let dispose: (() => void) | undefined;
   let mount: HTMLElement;
 

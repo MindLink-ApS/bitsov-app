@@ -270,7 +270,9 @@ function stubHost(overrides: Record<string, Reply> = {}) {
   };
 }
 
-describe('rooms in the shell', () => {
+// Each test mounts the whole app shell and walks it through trust, contacts and a room: 0.1–0.8 s alone,
+// but past the 5 s default on a loaded machine running the full suite. The waits inside stay event-driven.
+describe('rooms in the shell', { timeout: 20_000 }, () => {
   let AB: RoomBinding;
   let ABD: RoomBinding;
   beforeAll(async () => {
