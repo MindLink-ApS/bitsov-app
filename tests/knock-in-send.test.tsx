@@ -728,6 +728,69 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     expect(host.s.paid).toEqual([]);
   });
 
+  // A file to a read card dials it first, as a message does: the same expiry
+  // and the same failed-dial rules hold in file mode. Money: nothing paid.
+  const attach = async () => {
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = await waitFor(() => { const i = $<HTMLInputElement>('[data-file-input]'); expect(i).not.toBeNull(); return i!; });
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => expect(mount.textContent).toContain('brief.txt'));
+  };
+  const pressUntil = async (done: () => boolean) => {
+    for (let i = 0; i < 4 && !done(); i++) {
+      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      await vi.advanceTimersByTimeAsync(500);
+      if ($('[data-first-spend-sheet]')) {
+        await waitFor(() => expect($<HTMLButtonElement>('[data-first-spend-allow]')!.disabled).toBe(false), { timeout: 5_000 });
+        $<HTMLButtonElement>('[data-first-spend-allow]')!.click();
+        await vi.advanceTimersByTimeAsync(500);
+      }
+    }
+  };
+
+  it('file mode: an expired card stops the file Send too and offers "Read a new card"', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ expiresIn: 60 });
+    await readCard(host);
+    await attach();
+    await vi.advanceTimersByTimeAsync(120_000);
+    await waitFor(() => expect(sendButton().disabled).toBe(true), { timeout: 5_000 });
+    expect($('[data-file-card-expired]')).not.toBeNull();
+    expect($('[data-read-new-card]')).not.toBeNull();
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(nodeCalls(host)).toEqual(['front_door_read']);
+    expect(host.used('file_send')).toHaveLength(0);
+    expect(host.s.paid).toEqual([]);
+  });
+
+  it('file mode, plain Send: a failed dial says why, and the file stays chosen', { timeout: 30_000 }, async () => {
+    vi.stubEnv('VITE_TOUCH_SEND_FIRST', '0');
+    const host = freshMacHost({ openWindow: true, dialFails: true });
+    await toDiscover(host);
+    type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+    $<HTMLButtonElement>('[data-discover-read]')!.click();
+    await waitFor(() => expect($('[data-doorstep-name]')).not.toBeNull());
+    await attach();
+    await pressUntil(() => host.used('front_door_open').length > 0);
+    await waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Recipient is offline.'), { timeout: 5_000 });
+    expect(mount.textContent).toContain('brief.txt');
+    expect(host.used('file_send')).toHaveLength(0);
+    expect(host.s.paid).toEqual([]);
+  });
+
+  it('file mode, Approve & send: a failed dial says why, and the file stays chosen', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ dialFails: true });
+    await readCard(host);
+    await attach();
+    await pressUntil(() => host.used('front_door_open').length > 0);
+    await waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Recipient is offline.'), { timeout: 5_000 });
+    expect(mount.textContent).toContain('brief.txt');
+    expect(host.used('file_send')).toHaveLength(0);
+    expect(host.s.paid).toEqual([]);
+  });
+
   it('a live read card keeps Retry, not "Read a new card"', async () => {
     const host = freshMacHost({ expiresIn: 3600 });
     await readCard(host);
