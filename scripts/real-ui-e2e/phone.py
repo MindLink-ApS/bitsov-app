@@ -63,10 +63,16 @@ def lan_address(value, name):
 def lan_interface(value, name):
     """This Mac's LAN interface as address/prefix (e.g. 10.0.0.20/24), or RuntimeError."""
     address, slash, prefix = (value or '').partition('/')
-    if not slash or not prefix.isdigit() or not 0 <= int(prefix) <= 32:
+    # ASCII digits only: str.isdigit() also accepts digits int() cannot read.
+    if not slash or not (prefix.isascii() and prefix.isdigit()) or not 0 <= int(prefix) <= 32:
         raise RuntimeError(f'{name} must be this Mac\'s LAN address with its prefix length, '
                            'for example 10.0.0.20/24')
-    return ipaddress.IPv4Interface(f'{lan_address(address, name)}/{int(prefix)}')
+    interface = ipaddress.IPv4Interface(f'{lan_address(address, name)}/{int(prefix)}')
+    # The network must stay inside its private block, or the same-network check
+    # would let the phone be any address the prefix reaches.
+    if not any(interface.network.subnet_of(net) for net in LAN_NETWORKS):
+        raise RuntimeError(f'{name}: /{prefix} is wider than its private LAN range')
+    return interface
 
 
 def lan_host(ip, network, name):

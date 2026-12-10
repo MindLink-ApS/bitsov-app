@@ -2126,7 +2126,8 @@ export function ControlCenter(props: Props) {
         await source.frontDoorOpen(step.link, false);
         return null;
       } catch (e) {
-        return asActionError(e).message;
+        // Said plainly, for message and file alike: see plainDialFailure.
+        return plainDialFailure(e);
       }
     },
     openDiscover: () => setTrack({ kind: 'discover' }),
@@ -6506,9 +6507,7 @@ function Composer(props: {
     // or hit an expired card). Asked of the app, not this chat, at send time.
     if (!props.actions.doorPending(card.node_id)) return null;
     const failed = await dial(card);
-    // Said plainly, for message and file alike: the node's own reason is not for the owner,
-    // while a permanent cause (expired card, closed mesh, …) keeps its own plain words.
-    return failed === null ? null : { code: 'not_dispatched', message: plainDialFailure(failed) };
+    return failed === null ? null : { code: 'not_dispatched', message: failed };
   };
   /**
    * Checked again right before a message is dispatched, not only at the press:

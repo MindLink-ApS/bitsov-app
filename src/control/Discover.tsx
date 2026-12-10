@@ -161,7 +161,7 @@ export function DiscoverPanel(props: Props) {
       );
       props.onKnocked(opened);
     } catch (e) {
-      setErr(plainDialFailure(asActionError(e).message));
+      setErr(plainDialFailure(e));
     } finally {
       setOpening(false);
     }
