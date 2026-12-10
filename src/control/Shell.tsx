@@ -7502,8 +7502,12 @@ function Composer(props: {
           // The file reached them: their card is dialled for good, as after a message.
           if (r.ok && atPress.card && t.kind === 'peer') props.actions.doorOpened(t.id);
         }
-        if (r.ok) props.actions.doorOpened(peer);
-        else if (pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
+        if (r.ok) {
+          props.actions.doorOpened(peer);
+          // The file reached them, so they are admitted: a message refusal from
+          // before says nothing about their price now (as on the budget path).
+          props.actions.setDoorRefused(peer, null);
+        } else if (pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
           // Their door price moved: read their quote again. A file's cap
           // includes the file price, so its refusal never blocks a message.
           if (untrack(door)?.peer === peer) setDoor(null);
