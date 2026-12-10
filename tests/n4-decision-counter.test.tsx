@@ -65,6 +65,32 @@ const BACKUP_SHEET = (() => {
   return m[1];
 })();
 
+/**
+ * What the macOS Touch ID dialog says for a contact's approval, built here from
+ * the host's own format string (device.rs intent_reason, contact_key; format.rs
+ * grouped_amount), independently of the app's code.
+ */
+const SEND_SHEET = (() => {
+  const src = readFileSync(join(__dirname, '../src-tauri/src/device.rs'), 'utf8');
+  const template = src.match(/pub fn intent_reason[\s\S]*?format!\(\s*"([^"]+)"/)?.[1];
+  if (!template) throw new Error('intent_reason was not found in device.rs');
+  const grouped = (msat: number) => {
+    const text = msat === 1000 ? '1 sat' : msat % 1000 === 0 ? `${msat / 1000} sats` : `${msat} msat`;
+    const [digits, unit] = text.split(' ');
+    return `${[...digits].map((c, i) => (i > 0 && (digits.length - i) % 3 === 0 ? '\u202f' : '') + c).join('')} ${unit}`;
+  };
+  // A null budget or per-message limit is filled by the host: DEFAULT_BUDGET_MSAT and default_per_act.
+  const dflt = Number(src.match(/pub const DEFAULT_BUDGET_MSAT: u64 = ([\d_]+);/)?.[1].replace(/_/g, ''));
+  if (!dflt) throw new Error('DEFAULT_BUDGET_MSAT was not found in device.rs');
+  return (peer: string, budgetArg: unknown, perActArg: unknown) => {
+    const budgetMsat = typeof budgetArg === 'number' ? budgetArg : dflt;
+    const perActMsat = Math.min(Math.max(typeof perActArg === 'number' ? perActArg : 10_000, 1_000), Math.max(budgetMsat, 1_000));
+    const p = peer.toLowerCase();
+    const amounts = [grouped(budgetMsat), grouped(perActMsat)];
+    return template.replace(/\{\}/g, () => amounts.shift()!).replace('{contact}', `node ${p.slice(0, 8)}…${p.slice(-8)}`);
+  };
+})();
+
 const RULES = { CHOICE: 1, TASK: 1, TYPED: 1, NEW: 1, PAYS: 1, ONLY: 0, WAIT: 0, OUTSIDE: 0 } as const;
 type Rule = keyof typeof RULES;
 type Step = { label: string; rule: Rule };
@@ -378,13 +404,11 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       $<HTMLButtonElement>('[data-send]')!.click();
     });
     await waitFor(() => expect(host.used('relation_approve')).toHaveLength(1), { timeout: 5_000 });
-    // §4: the Touch ID sheet counts 0 only if it shows exactly what the screen showed.
+    // §4: the Touch ID sheet counts 0 only if it shows exactly what the screen showed:
+    // its whole sentence (both amounts, the 24 hours, the contact's first and last 8).
     const approve = host.used('relation_approve')[0].args!;
-    const perActSats = Math.ceil((approve.per_act_max_msat as number) / 1000);
-    const nothingNew = before.includes(`at most ${perActSats} sats per message`)
-      && before.includes('Up to 200 sats in total')
-      && before.includes(`node ${ROBIN.slice(0, 8)}`);
-    await person.step(nothingNew ? 'ONLY' : 'NEW', 'Touch ID sheet for that approval');
+    const sheet = SEND_SHEET(approve.peer as string, approve.budget_msat, approve.per_act_max_msat);
+    await person.step(before.includes(sheet) ? 'ONLY' : 'NEW', 'Touch ID sheet for that approval');
     if (!oneTouch) {
       expect(host.used('message_send')).toHaveLength(0);
       await waitFor(() => expect($('[data-send]')!.textContent).toBe('Send'), { timeout: 5_000 });

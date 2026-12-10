@@ -37,6 +37,7 @@ import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, WEEKLY_BUDGET_TERMS, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
+import { sendPromptReason } from './sendPrompt';
 import { knockInSendEnabled } from './knockInSend';
 import { pausedUntilText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
@@ -8497,6 +8498,11 @@ export function TouchApproval(props: { peer: string; name: string; priceMsat: nu
             {tr('touchDoorAfterwards', fmtAmount(q().total_msat, 'up'), props.name)}
           </p>
         )}
+      </Show>
+      {/* The dialog's own words, before the press: Touch ID then shows nothing new. */}
+      {/* macOS only: the host words the Touch ID dialog; a phone's biometric prompt is its own. */}
+      <Show when={!mobile}>
+        <p class="hint" data-touch-sheet-text>{tr('touchSheetAsks', sendPromptReason(props.peer, ENVELOPE_BUDGET_MSAT, perAct()))}</p>
       </Show>
       <div class="quiet-detail" data-touch-detail>
         <button type="button" class="touch-detail-toggle" aria-expanded={expanded()} aria-controls={detailId}

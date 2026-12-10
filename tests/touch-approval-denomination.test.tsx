@@ -36,6 +36,9 @@ describe('Touch ID approval terms', () => {
     const text = show();
     expect(mount.querySelector('[data-touch-budget]')?.textContent).toBe('0.000002 BTC');
     expect(mount.querySelector('[data-touch-per-act]')?.textContent).toBe('0.00000002 BTC');
-    expect(text).not.toMatch(/sats?\b/);
+    // The Touch ID dialog's own sentence is quoted as the host writes it (in sats); everything else follows BTC.
+    const sheet = mount.querySelector('[data-touch-sheet-text]')?.textContent ?? '';
+    expect(sheet).toContain('approve paying up to 200 sats in total for up to 24 hours, at most 2 sats per message');
+    expect(text.replace(sheet, '')).not.toMatch(/sats?\b/);
   });
 });
