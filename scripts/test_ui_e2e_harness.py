@@ -315,8 +315,10 @@ class PhoneModeTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.p.with_remote_access(out, 50124)
 
-    # Placeholder LAN addresses (never a real network's).
-    LISTEN, PEER = '10.0.0.5', '10.0.0.9'
+    # Placeholder LAN addresses (never a real network's). LISTEN is this Mac's
+    # interface with its real prefix; lan_access() hands back the address alone.
+    LISTEN, PEER = '10.0.0.5/24', '10.0.0.9'
+    LISTEN_IP = '10.0.0.5'
 
     def test_lan_access_is_off_unless_both_addresses_and_phone_mode(self):
         self.assertIsNone(self.p.lan_access({}))
@@ -327,32 +329,56 @@ class PhoneModeTests(unittest.TestCase):
         for one in ({'REAL_UI_PHONE_LISTEN': self.LISTEN}, {'REAL_UI_PHONE_PEER': self.PEER}):
             with self.assertRaises(RuntimeError):
                 self.p.lan_access({'REAL_UI_PHONE': '1', **one})
-        self.assertEqual(self.p.lan_access({'REAL_UI_PHONE': '1', **both}), (self.LISTEN, self.PEER))
+        self.assertEqual(self.p.lan_access({'REAL_UI_PHONE': '1', **both}), (self.LISTEN_IP, self.PEER))
         with self.assertRaises(RuntimeError):
             self.p.lan_access({'REAL_UI_PHONE': '1', 'REAL_UI_PHONE_LISTEN': self.LISTEN,
-                               'REAL_UI_PHONE_PEER': self.LISTEN})
+                               'REAL_UI_PHONE_PEER': self.LISTEN_IP})
+
+    def lan(self, listen, peer):
+        return self.p.lan_access({'REAL_UI_PHONE': '1', 'REAL_UI_PHONE_LISTEN': listen,
+                                  'REAL_UI_PHONE_PEER': peer})
+
+    def test_lan_network_and_broadcast_follow_the_real_prefix(self):
+        # On a /22, x.x.0.255 and x.x.1.0 are ordinary hosts: a /24 guess would refuse them.
+        for listen, peer in (('10.8.0.255/22', '10.8.1.0'), ('10.4.1.0/22', '10.4.0.255'),
+                             ('172.16.5.10/16', '172.16.9.255'), ('10.0.0.4/31', '10.0.0.5')):
+            with self.subTest(listen=listen, peer=peer):
+                self.assertEqual(self.lan(listen, peer), (listen.split('/')[0], peer))
+        for listen, peer in (('10.8.0.10/22', '10.8.0.0'),    # the network address
+                             ('10.8.0.10/22', '10.8.3.255'),  # the broadcast address
+                             ('10.8.0.0/22', '10.8.0.10'),    # listen is the network address
+                             ('10.8.3.255/22', '10.8.0.10'),  # listen is the broadcast address
+                             ('10.8.0.10/24', '10.8.1.10'),   # the phone is on another network
+                             ('10.0.0.5/32', '10.0.0.6'),           # no room for a phone
+                             ('10.0.0.5', '10.0.0.9'),              # no prefix: the size is unknown
+                             ('10.0.0.5/33', '10.0.0.9'), ('10.0.0.5/x', '10.0.0.9'),
+                             ('10.0.0.5/255.255.255.0', '10.0.0.9')):  # prefix length only
+            with self.subTest(listen=listen, peer=peer), self.assertRaises(RuntimeError):
+                self.lan(listen, peer)
 
     def test_lan_addresses_must_be_one_private_ipv4_address(self):
         home = self.p.LAN_NETWORKS[2]  # the 192.168/16 range
-        for good in ('10.1.2.3', '172.16.0.10', '172.31.255.254', str(home[276])):
+        # Whether a last octet of 0 or 255 is a host depends on the prefix: lan_access() decides.
+        for good in ('10.1.2.3', '172.16.0.10', '172.31.255.254', str(home[276]),
+                     str(home[256]), str(home[511])):
             self.assertEqual(self.p.lan_address(good, 'x'), good)
         for bad in ('127.0.0.1', '0.0.0.0', '169.254.1.1', '172.32.0.1', '198.51.100.7',
-                    '224.0.0.1', '255.255.255.255', str(home[256]), str(home[511]),
+                    '224.0.0.1', '255.255.255.255',
                     'fd00::1', 'localhost', '10.0.0.5:9', '10.0.0.5 ', ''):
             with self.subTest(bad=bad), self.assertRaises(RuntimeError):
                 self.p.lan_address(bad, 'x')
 
     def test_lan_listener_moves_only_remote_access(self):
         config = 'tier = "light"\n[api]\nlisten_addr = "127.0.0.1:50000"\n'
-        out = self.p.with_remote_access(config, 50123, host=self.LISTEN)
+        out = self.p.with_remote_access(config, 50123, host=self.LISTEN_IP)
         self.assertTrue(out.startswith(config.rstrip('\n')))
         self.assertEqual(out[len(config.rstrip('\n')):],
-                         f'\n\n[remote_access]\nlisten_addr = "{self.LISTEN}:50123"\nmdns = false\n')
+                         f'\n\n[remote_access]\nlisten_addr = "{self.LISTEN_IP}:50123"\nmdns = false\n')
         for bad in ('0.0.0.0', '198.51.100.7'):
             with self.assertRaises(RuntimeError):
                 self.p.with_remote_access(config, 50123, host=bad)
         with self.assertRaises(RuntimeError):
-            self.p.with_remote_access(config, 3141, host=self.LISTEN)
+            self.p.with_remote_access(config, 3141, host=self.LISTEN_IP)
 
     def test_switch_off_leaves_the_config_byte_identical(self):
         config = 'tier = "light"\n'
