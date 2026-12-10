@@ -315,6 +315,8 @@ export type Actions = {
   send: (t: TrackRef, text: string, maxMsat: number, firstContactMsat?: number, sendingId?: string) => Promise<Outcome<unknown>>;
   /** Puts a message in the stream as "Sending · up to N" before its send runs; `send` replaces it. */
   beginSending: (t: TrackRef, text: string, capMsat: number, waiting?: boolean | 'allowed') => string;
+  /** Takes a "Sending" bubble away when its send never ran (nothing was dispatched); `send` does this itself otherwise. */
+  dropSending: (t: TrackRef, id: string) => void;
   /**
    * A waiting bubble: `null` hands it to the send path (it becomes "Sending");
    * a reason ends it before anything was dispatched, kept whole as Unsent;
@@ -2099,6 +2101,9 @@ export function ControlCenter(props: Props) {
       type: 'sending', text, capMsat, ...(waiting ? { waiting: true as const } : {}), ...(waiting === 'allowed' ? { waitWord: 'allowed' as const } : {}),
       ...(t.kind === 'room' ? { memberCaps: Object.fromEntries((roomQuote()?.members ?? []).map((m) => [m.node_id, m.msat])) } : {}),
     }),
+    dropSending: (t, id) => {
+      if ((artifacts[trackKey(t)] ?? []).find((x) => x.id === id)?.type === 'sending') dropArtifact(t, id);
+    },
     keepUnsent: (t, text, reason) => { addArtifact(t, { type: 'unsent', text, why: 'refused', reason }); },
     settleWaiting: (t, id, reason) => {
       const a = (artifacts[trackKey(t)] ?? []).find((x) => x.id === id);
@@ -7194,6 +7199,9 @@ function Composer(props: {
       const unreachable = await dialFirst(submittedTrack, atPress.card, atPress.dial);
       const unbound = submittedMode === 'message' && bubble && pressed ? stillBound(pressed) : null;
       if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound); return; }
+      // The dial failed, so send never runs and never replaces the bubble: take it away
+      // here, or "Sending" stays forever and holds back restoring the host's open ops.
+      if (unreachable && bubble) props.actions.dropSending(submittedTrack, bubble);
       const r = unreachable ? { ok: false as const, error: unreachable }
         : submittedMode === 'file'
         ? await props.actions.file(submittedTrack, submittedFile!, cap, first)
@@ -7389,6 +7397,8 @@ function Composer(props: {
           const unreachable = await dialFirst(t, atPress.card, atPress.dial);
           const unbound = pressed ? stillBound(pressed) : null;
           if (unbound) { queue.withdraw(t, bubble, text, unbound); return; }
+          // As in the budget path: a failed dial never reaches send, which would take the bubble away.
+          if (unreachable) props.actions.dropSending(t, bubble);
           const r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.send(t, text, cap, undefined, bubble);
           noteBreaker(r);
           if (unchanged()) {
