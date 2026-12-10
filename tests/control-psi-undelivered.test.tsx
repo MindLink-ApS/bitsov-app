@@ -171,8 +171,8 @@ describe('paid, not delivered: mapping and copy', () => {
   it('says paid, not delivered, and never to send again', () => {
     const retry = undeliveredCopy({ paid_msat: 2000, retry: true });
     expect(retry.title).toBe('Paid 2 sats. The message has not arrived yet.');
-    expect(retry.body).toBe('Try again pays nothing without asking you first. Do not send it as a new message.');
-    expect(retry.detail).toContain('Try again sends it once more.');
+    expect(retry.body).toBe('Deliver again pays nothing without asking you first. Do not send it as a new message.');
+    expect(retry.detail).toContain('Deliver again sends it once more.');
     expect(retry.detail).not.toContain('without paying again');
     expect(retry.detail).toContain('message price');
     expect(retry.detail).toContain('BitSov shows you that price before it pays.');
@@ -242,7 +242,7 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
     await sendUndelivered(host);
     const card = text('[data-artifact="undelivered"]');
     expect(card).toContain('Paid 2 sats. The message has not arrived yet.');
-    expect(card).toContain('Try again pays nothing without asking you first. Do not send it as a new message.');
+    expect(card).toContain('Deliver again pays nothing without asking you first. Do not send it as a new message.');
     expect(text('[data-retry-delivery]')).toBe('Deliver again');
     expect($('[data-artifact="undelivered"]')!.getAttribute('data-paid-msat')).toBe('2000');
     expect($('[data-artifact="failed"]')).toBeNull();

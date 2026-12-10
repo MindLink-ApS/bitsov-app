@@ -8,8 +8,8 @@ it('preserves both paid-but-undelivered warnings exactly in Danish', () => {
   const retry = undeliveredCopy({ paid_msat: 1500, retry: true });
   expect(retry).toEqual({
     title: 'Betalt ca. 2 sats. Beskeden er ikke kommet frem endnu.',
-    body: 'Prøv igen betaler intet uden at spørge dig først. Send den ikke som en ny besked.',
-    detail: 'Betalingen er gået igennem, men beskeden er ikke nået frem til modtageren. Prøv igen sender den en gang til. En første besked kan stadig kræve beskedens pris. BitSov viser dig prisen, før der betales.',
+    body: 'Lever igen betaler intet uden at spørge dig først. Send den ikke som en ny besked.',
+    detail: 'Betalingen er gået igennem, men beskeden er ikke nået frem til modtageren. Lever igen sender den en gang til. En første besked kan stadig kræve beskedens pris. BitSov viser dig prisen, før der betales.',
   });
   expect(undeliveredCopy({ paid_msat: 2000, retry: true, message_due_msat: 2000 }).messageDue)
     .toBe('Selve beskeden koster stadig 2 sats.');
@@ -73,8 +73,8 @@ it('keeps the English money warnings unchanged', () => {
   const retry = undeliveredCopy({ paid_msat: 1000, retry: true });
   expect(retry).toEqual({
     title: 'Paid 1 sat. The message has not arrived yet.',
-    body: 'Try again pays nothing without asking you first. Do not send it as a new message.',
-    detail: 'The payment went through, but the message has not reached the other person. Try again sends it once more. A first message may still need its message price. BitSov shows you that price before it pays.',
+    body: 'Deliver again pays nothing without asking you first. Do not send it as a new message.',
+    detail: 'The payment went through, but the message has not reached the other person. Deliver again sends it once more. A first message may still need its message price. BitSov shows you that price before it pays.',
   });
   expect(undeliveredCopy({ paid_msat: 2000, retry: true, message_due_msat: 2000 }).messageDue)
     .toBe('The message itself still costs 2 sats.');
