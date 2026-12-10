@@ -8,8 +8,8 @@ it('preserves both paid-but-undelivered warnings exactly in Danish', () => {
   const retry = undeliveredCopy({ paid_msat: 1500, retry: true });
   expect(retry).toEqual({
     title: 'Betalt ca. 2 sats. Beskeden er ikke kommet frem endnu.',
-    body: 'Prøv igen betaler intet uden at spørge dig først. Send den ikke som en ny besked.',
-    detail: 'Betalingen er gået igennem, men beskeden er ikke nået frem til modtageren. Prøv igen sender den en gang til. En første besked kan stadig kræve beskedens pris. BitSov viser dig prisen, før der betales.',
+    body: 'Lever igen betaler intet uden at spørge dig først. Send den ikke som en ny besked.',
+    detail: 'Betalingen er gået igennem, men beskeden er ikke nået frem til modtageren. Lever igen sender den en gang til. En første besked kan stadig kræve beskedens pris. BitSov viser dig prisen, før der betales.',
   });
   expect(undeliveredCopy({ paid_msat: 2000, retry: true, message_due_msat: 2000 }).messageDue)
     .toBe('Selve beskeden koster stadig 2 sats.');
@@ -21,7 +21,7 @@ it('preserves both paid-but-undelivered warnings exactly in Danish', () => {
     body: 'Send den ikke igen. Så kan du komme til at betale to gange.',
     detail: 'Betalingen er gået igennem, men beskeden er ikke nået frem til modtageren. Tjek denne besked, før du sender noget andet.',
   });
-  expect(t('caRetryDelivery')).toBe('Prøv igen');
+  expect(t('caRetryDelivery')).toBe('Lever igen');
   expect(retry.body.toLowerCase()).not.toMatch(/send igen|send den igen|prøv at sende/);
   for (const part of [retry.body, retry.detail]) expect(part.toLowerCase()).not.toMatch(/costs nothing|koster ikke|nothing more/);
   expect(retry.detail.toLowerCase()).toContain('beskedens pris');
@@ -73,8 +73,8 @@ it('keeps the English money warnings unchanged', () => {
   const retry = undeliveredCopy({ paid_msat: 1000, retry: true });
   expect(retry).toEqual({
     title: 'Paid 1 sat. The message has not arrived yet.',
-    body: 'Try again pays nothing without asking you first. Do not send it as a new message.',
-    detail: 'The payment went through, but the message has not reached the other person. Try again sends it once more. A first message may still need its message price. BitSov shows you that price before it pays.',
+    body: 'Deliver again pays nothing without asking you first. Do not send it as a new message.',
+    detail: 'The payment went through, but the message has not reached the other person. Deliver again sends it once more. A first message may still need its message price. BitSov shows you that price before it pays.',
   });
   expect(undeliveredCopy({ paid_msat: 2000, retry: true, message_due_msat: 2000 }).messageDue)
     .toBe('The message itself still costs 2 sats.');
@@ -86,7 +86,7 @@ it('keeps the English money warnings unchanged', () => {
     body: 'Do not send it again. That could pay twice.',
     detail: 'The payment went through, but the message has not reached the other person. Check this message before you send anything else.',
   });
-  expect(t('caRetryDelivery')).toBe('Try again');
+  expect(t('caRetryDelivery')).toBe('Deliver again');
   expect(retry.body.toLowerCase()).not.toContain('send again');
   for (const part of [retry.body, retry.detail]) expect(part.toLowerCase()).not.toMatch(/costs nothing|koster ikke|nothing more/);
   expect(retry.detail.toLowerCase()).toContain('message price');

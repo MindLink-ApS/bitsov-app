@@ -187,7 +187,7 @@ describe('EUT-1: file send, quiet copy, delivery tick', () => {
   it('keeps money-safety facts in quiet undelivered copy', () => {
     const retry = undeliveredCopy({ paid_msat: 2000, retry: true });
     expect(retry.body.split('\n')).toHaveLength(1);
-    expect(retry.detail.toLowerCase()).toContain('try again sends it once more.');
+    expect(retry.detail.toLowerCase()).toContain('deliver again sends it once more.');
     expect(retry.detail.toLowerCase()).not.toContain('without paying again');
     expect(retry.detail.toLowerCase()).toContain('message price');
     expect(retry.detail.toLowerCase()).toContain('shows you that price before it pays');
