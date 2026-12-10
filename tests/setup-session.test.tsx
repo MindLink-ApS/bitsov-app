@@ -59,6 +59,8 @@ function mountFreshLocalMac(options: {
   readyOnSaved?: boolean;
   initialPhase?: 'fresh' | 'saved';
   nodeId?: string;
+  /** The host applies finalize at once, but the call returns only when this settles. */
+  finalizeReturns?: Promise<void>;
 } = {}) {
   const host = {
     phase: options.initialPhase ?? ('fresh' as 'fresh' | 'bootstrap' | 'saved'),
@@ -104,6 +106,7 @@ function mountFreshLocalMac(options: {
       case 'local_owner_finalize':
         host.phase = 'saved';
         if (options.readyOnSaved !== false) host.ready = true;
+        if (options.finalizeReturns) await options.finalizeReturns;
         return;
       case 'identity_restore':
         host.phase = 'saved';
@@ -187,6 +190,63 @@ describe('App local owner ceremony marks setupSession', () => {
     await vi.advanceTimersByTimeAsync(1500);
     expect(localSetupCompletedFor(NODE_A)).toBe(true);
     expect(localSetupCompletedFor(NODE_B)).toBe(false);
+  });
+
+  it('marks the node id when a status poll unmounts the ceremony before finalize returns', async () => {
+    vi.useFakeTimers();
+    setLanguagePref('en');
+    let returnFinalize!: () => void;
+    const finalizeReturns = new Promise<void>((r) => { returnFinalize = r; });
+    mountFreshLocalMac({ readyOnSaved: true, nodeId: NODE_A, finalizeReturns });
+
+    await vi.advanceTimersByTimeAsync(1);
+    mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    const inputs = [...mount!.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
+    ['abandon', 'above', 'abuse'].forEach((word, i) => {
+      inputs[i].value = word;
+      inputs[i].dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+
+    // The host has finalized; a status poll sees it and the ceremony goes away
+    // while its finalize call has not returned yet.
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(mount!.querySelector('[data-local-owner]')).toBeNull();
+
+    // Finalize returns to an unmounted ceremony: the node still counts as set up.
+    returnFinalize();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(localSetupCompletedFor(NODE_A)).toBe(true);
+  });
+
+  it('a failed finalize marks nothing, even after the node later reports ready', async () => {
+    vi.useFakeTimers();
+    setLanguagePref('en');
+    let failFinalize!: (e: unknown) => void;
+    const finalizeReturns = new Promise<void>((_, reject) => { failFinalize = reject; });
+    const { host } = mountFreshLocalMac({ readyOnSaved: false, nodeId: NODE_A, finalizeReturns });
+
+    await vi.advanceTimersByTimeAsync(1);
+    mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    const inputs = [...mount!.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
+    ['abandon', 'above', 'abuse'].forEach((word, i) => {
+      inputs[i].value = word;
+      inputs[i].dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    failFinalize(new Error('Outcome unknown; check the node'));
+    await vi.advanceTimersByTimeAsync(1);
+    host.ready = true;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(localSetupCompletedFor(NODE_A)).toBe(false);
   });
 
   it('marks the node id after a local owner restore completes', async () => {
