@@ -38,6 +38,7 @@ import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprov
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, WEEKLY_BUDGET_TERMS, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
 import { sendPromptReason } from './sendPrompt';
+import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
 import { knockInSendEnabled } from './knockInSend';
 import { pausedUntilText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
@@ -353,6 +354,8 @@ export type Actions = {
   doorPending: (peer: string) => boolean;
   /** A door total this contact's node refused before paying (msat), or null. Kept per contact for the app's life, not per open chat. */
   doorRefusedFor: (peer: string) => number | null;
+  /** The refusal itself, with the sequence number a Try-again pass binds to. */
+  doorRefusal: (peer: string) => DoorRefusal | null;
   /** Records (msat) or lifts (null) the refused door total for one contact. */
   setDoorRefused: (peer: string, msat: number | null) => void;
   ownerRequest: (peer: string, cap: number, budget: number) => Promise<Outcome<OwnerContactApproval | null>>;
@@ -717,7 +720,9 @@ export function ControlCenter(props: Props) {
   };
   // Refused door totals by contact (lower-cased id). Outside the composer, so
   // leaving the chat, or writing to someone else, never forgets a refusal.
-  const [doorRefusals, setDoorRefusals] = createStore<Record<string, number | undefined>>({});
+  const [doorRefusals, setDoorRefusals] = createStore<Record<string, DoorRefusal | undefined>>({});
+  /** Every stored refusal is a new one, even at the same total. */
+  let doorRefusalSeq = 0;
   /**
    * Sends to a contact whose result was unknown, by operation id. If the node
    * later confirms one paid (a receipt, or its record after a check), the
@@ -2135,8 +2140,9 @@ export function ControlCenter(props: Props) {
     openDiscover: () => setTrack({ kind: 'discover' }),
     doorPending: (peer) => doorstep[peer.toLowerCase()]?.pending === true,
     doorOpened: (peer) => { if (doorstep[peer.toLowerCase()]?.pending) setDoorstep(peer.toLowerCase(), 'pending', false); },
-    doorRefusedFor: (peer) => doorRefusals[peer.toLowerCase()] ?? null,
-    setDoorRefused: (peer, msat) => setDoorRefusals(peer.toLowerCase(), msat ?? undefined),
+    doorRefusedFor: (peer) => doorRefusals[peer.toLowerCase()]?.msat ?? null,
+    doorRefusal: (peer) => doorRefusals[peer.toLowerCase()] ?? null,
+    setDoorRefused: (peer, msat) => setDoorRefusals(peer.toLowerCase(), msat === null ? undefined : { msat, seq: ++doorRefusalSeq }),
     ownerRequest: (peer, cap, budget) => act(() => source.firstContactRequest(peer, cap, budget)),
     ownerStatus: (id, recipient, maxMsat) => act(() => maxMsat === undefined ? source.firstContactStatus(id, recipient) : source.firstContactStatus(id, recipient, maxMsat)),
     knownAtNode: (peer) => peerById().get(peer.toLowerCase())?.session === true,
@@ -6451,16 +6457,23 @@ function Composer(props: {
   // and one Send press. It never clears the stored refusal, so the queue and
   // every retry still see it; only this composer's own pre-check is lifted, for
   // the press that takes it. The press still goes the normal way.
-  const [doorPass, setDoorPass] = createSignal<{ peer: string; total: number } | null>(null);
-  const passFits = (peer: string, total: number) => { const p = doorPass(); return !!p && p.peer === peer.toLowerCase() && p.total === total; };
+  const [doorPass, setDoorPass] = createSignal<DoorPass | null>(null);
+  const passFitsHere = (peer: string, total: number) => passFits(doorPass(), peer, total, props.actions.doorRefusal(peer));
   /** Used up by the press that asks for it, whatever happens to that press. */
-  const takePass = (peer: string, cap: number) => { const fits = untrack(() => passFits(peer, cap)); setDoorPass(null); return fits; };
+  /** The refusal this press's pass lifts (its sequence number), or null. */
+  const takePass = (peer: string, cap: number): number | null => {
+    const pass = untrack(doorPass);
+    const fits = untrack(() => passFitsHere(peer, cap));
+    setDoorPass(null);
+    return fits && pass ? pass.seq : null;
+  };
   // Another contact, or a quote at any other total: the pass is void.
   createEffect(() => {
     const p = doorPass();
     if (!p) return;
     const d = door();
-    if (target().toLowerCase() !== p.peer || (d?.quote && d.quote.total_msat !== p.total)) setDoorPass(null);
+    const refusal = props.actions.doorRefusal(p.peer);
+    if (target().toLowerCase() !== p.peer || (d?.quote && d.quote.total_msat !== p.total) || refusal?.seq !== p.seq) setDoorPass(null);
   });
   /** The fresh door quote this contact refused before, when no pass is live for it. */
   const refusedHere = () => {
@@ -6468,7 +6481,7 @@ function Composer(props: {
     const q = d && !d.loading ? d.quote : null;
     if (!q || !Number.isSafeInteger(q.total_msat) || q.total_msat <= 0 || q.expires_at * 1000 <= props.now) return null;
     const refused = refusedFor(target());
-    return refused !== null && q.total_msat <= refused && !passFits(target(), q.total_msat) ? { peer: target(), total: q.total_msat } : null;
+    return refused !== null && q.total_msat <= refused && !passFitsHere(target(), q.total_msat) ? { peer: target(), total: q.total_msat } : null;
   };
   const needsFirstSpend = () => viaBudget() && stand().kind === 'off' && !needsTouch();
   createEffect(() => { if (!needsFirstSpend()) setFirstSpendOpen(false); });
@@ -6545,10 +6558,9 @@ function Composer(props: {
    * their node already refused. Never dispatched, never dialled: it comes back
    * unsent. (A file's cap includes the file price, so a refusal never blocks it.)
    */
-  /** `passed`: this very press took a "Try again" pass for this contact at exactly `cap`. */
-  const refusedAtSend = (peer: string, cap: number, passed = false): ActionError | null => {
-    const refused = props.actions.doorRefusedFor(peer);
-    return refused !== null && cap <= refused && !passed ? { code: 'not_dispatched', message: tr('uiFirstContactRefusedAtThisTotal') } : null;
+  /** `lifted`: the refusal this very press took a "Try again" pass for (its sequence number). */
+  const refusedAtSend = (peer: string, cap: number, lifted: number | null = null): ActionError | null => {
+    return refusalBlocks(props.actions.doorRefusal(peer), cap, lifted) ? { code: 'not_dispatched', message: tr('uiFirstContactRefusedAtThisTotal') } : null;
   };
   /** The card and dial action as they are at the press: the send may run after this chat is gone. */
   const dialAtPress = () => untrack(() => ({ card: props.pendingDoor, dial: props.actions.dialDoor }));
@@ -6576,7 +6588,7 @@ function Composer(props: {
       if (!Number.isSafeInteger(d.quote.total_msat) || d.quote.total_msat <= 0) return tr('uiPriceUnavailableInvalidPrice');
       if (d.quote.expires_at * 1000 <= props.now) return tr('uiPriceUnavailableFirstContactQuoteExpired');
       const refused = refusedFor(target());
-      if (refused !== null && d.quote.total_msat <= refused && !passFits(target(), d.quote.total_msat)) return tr('uiFirstContactRefusedAtThisTotal');
+      if (refused !== null && d.quote.total_msat <= refused && !passFitsHere(target(), d.quote.total_msat)) return tr('uiFirstContactRefusedAtThisTotal');
       return null;
     }
     // A read card is priced only by its own signed quote, never by a live price read.
@@ -6826,7 +6838,7 @@ function Composer(props: {
    * (hand-off when a fresh grant read names E for this contact); `readsFrom`
    * the first budget read that started after it; `keySeen`: E was seen live.
    */
-  type Pressed = { bubble: string; track: TrackRef; text: string; msat: number; until: number; taken: boolean; kind: ApprovalKind; approved: boolean; key: string | null; requestId: string | null; keySeen: boolean; requestSeen: boolean; envelope: string | null; readsFrom: number; cancelled: boolean; cancelReason: string | null; doorPass: boolean };
+  type Pressed = { bubble: string; track: TrackRef; text: string; msat: number; until: number; taken: boolean; kind: ApprovalKind; approved: boolean; key: string | null; requestId: string | null; keySeen: boolean; requestSeen: boolean; envelope: string | null; readsFrom: number; cancelled: boolean; cancelReason: string | null; doorPass: number | null };
   const [consent, setConsent] = createSignal<Pressed | null>(null);
   /** The host names the grant of an open window (#227): only then can grant, preset and resume continue. */
   const bindable = () => props.spend != null && 'granted_op' in props.spend;
@@ -7330,14 +7342,14 @@ function Composer(props: {
       const submittedDoor = doorWanted();
       const cap = shown().msat!;
       // This press's pass (taken at the press, or by the press that waited for its approval).
-      let passed = submittedMode === 'message' && (pressed ? pressed.doorPass : takePass(submittedPeer, cap));
+      let passed: number | null = submittedMode === 'message' ? (pressed ? pressed.doorPass : takePass(submittedPeer, cap)) : null;
       if (submittedMode === 'message') { setPaidLine(null); setRaisedFrom(null); }
       const first = st.kind === 'first' ? firstPick() ?? st.suggest : undefined;
       const atPress = dialAtPress();
       const dispatch = async (bubble?: string) => {
       // A message is in the stream as "Sending…" (its bubble) by now; the box
       // was freed when it became a send and is never touched from here.
-      if (submittedMode === 'message' && bubble && queue.held()) { passed = false; queue.holdBack(submittedTrack, bubble, submittedText); return; }
+      if (submittedMode === 'message' && bubble && queue.held()) { passed = null; queue.holdBack(submittedTrack, bubble, submittedText); return; }
       if (submittedMode === 'message' && bubble && pressed) await followUp(pressed);
       // Dial a read card first (pays nothing). The approval stays watched while
       // it runs, and is checked again after it: leaving the chat or a replaced
@@ -7533,7 +7545,7 @@ function Composer(props: {
         const cap = shown().msat!;
         const text = pressed ? pressed.text : draft();
         // As in the budget path: this press's pass, never a held message's.
-        let passed = pressed ? pressed.doorPass : takePass(peer, cap);
+        let passed: number | null = pressed ? pressed.doorPass : takePass(peer, cap);
         // Optimistic, as in the budget path: the bubble now, the send in turn.
         const bubble = bubbleFor(t, text, cap, pressed);
         if (!pressed) {
@@ -7543,7 +7555,7 @@ function Composer(props: {
         setBusy(false);
         const atPress = dialAtPress();
         const go = async () => {
-          if (queue.held()) { passed = false; queue.holdBack(t, bubble, text); return; }
+          if (queue.held()) { passed = null; queue.holdBack(t, bubble, text); return; }
           if (pressed) await followUp(pressed);
           // As in the budget path: dial, then check the approval again, then send.
           const unreachable = refusedAtSend(peer, cap, passed) ?? await dialFirst(t, atPress.card, atPress.dial);
@@ -8064,7 +8076,7 @@ function Composer(props: {
               <span class="door-try-again" data-door-try-again>
                 {' '}{tr('doorRefusedTryAgainAsk')}{' '}
                 <button type="button" class="link" data-door-try-again-button disabled={busy()}
-                  onClick={() => setDoorPass({ peer: r().peer.toLowerCase(), total: r().total })}>{tr('doorTryAgainAtThisTotal')}</button>
+                  onClick={() => setDoorPass(passFor(r().peer, r().total, props.actions.doorRefusal(r().peer)))}>{tr('doorTryAgainAtThisTotal')}</button>
               </span>
             )}
           </Show>
