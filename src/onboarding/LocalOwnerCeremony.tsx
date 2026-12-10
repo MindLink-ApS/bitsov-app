@@ -131,8 +131,10 @@ export function LocalOwnerCeremony(props: {
         disarmExpiry();
         setStep('done');
         if (disclosureShown && !expired && nodeId) props.onTrustReadInSetup?.(nodeId);
-        props.onComplete();
       }
+      // The host finished it: report it even if a status poll has already
+      // taken this screen away, or the setup this Mac did is never counted.
+      props.onComplete();
     } catch (e) {
       props.onFinishFailed?.();
       // Mounted or not, like onFinishFailed: a status poll can remove this
@@ -152,7 +154,8 @@ export function LocalOwnerCeremony(props: {
     void run(async () => {
       props.onFinishing?.();
       try { await api.restore(value); } catch (e) { props.onFinishFailed?.(); throw e; }
-      if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
+      if (alive) { disarmExpiry(); setStep('done'); }
+      props.onComplete();
     });
   };
   return <section ref={root} class="panel" aria-label={t('obSetupMacOwner')} data-local-owner>
