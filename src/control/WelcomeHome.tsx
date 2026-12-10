@@ -1,5 +1,5 @@
 import { t as tr } from '../i18n';
-import { createUniqueId } from 'solid-js';
+import { createSignal, createUniqueId, Show } from 'solid-js';
 import type { NodeOverview } from './types';
 
 /** Navigation only: no admission, payment, publication or contact creation. */
@@ -9,9 +9,12 @@ export function WelcomeHome(props: {
   walletReady: boolean;
   onShare: () => void;
   onAddContact: () => void;
+  /** VITE_PASTE_ON_WELCOME: read this profile link (opens Browse, reading it). */
+  onReadCard?: (link: string) => void;
   onAddSats: () => void;
 }) {
   const id = createUniqueId();
+  const [link, setLink] = createSignal('');
   const shareReason = () => !props.overview ? tr('caWaitingForYourNodeSCapabilities')
     : !props.overview.capabilities?.includes('front_door_v1') ? tr('caProfileCardsAreNotAvailableOnThisNodeYet')
     : tr('caOpenYourProfileToCreateOrShareYourCard');
@@ -34,7 +37,21 @@ export function WelcomeHome(props: {
         <article>
           <h2>{tr('caAddAContact')}</h2>
           <p class="hint" id={`${id}-contact`}>{tr('caPasteAProfileCardToPreviewItCameraScanning')}</p>
-          <button type="button" class="primary soft" aria-describedby={`${id}-contact`} onClick={props.onAddContact}>{tr('caPasteAContactSCard')}</button>
+          <Show when={props.onReadCard} fallback={
+            <button type="button" class="primary soft" aria-describedby={`${id}-contact`} onClick={props.onAddContact}>{tr('caPasteAContactSCard')}</button>
+          }>
+            {(readCard) => (
+              <>
+                <label class="field">
+                  <span>{tr('caProfileLink')}</span>
+                  <textarea data-welcome-paste rows={2} value={link()} aria-describedby={`${id}-contact`}
+                    onInput={(e) => setLink(e.currentTarget.value)} placeholder="bitsov://front-door#…" />
+                </label>
+                <button type="button" class="primary soft" data-welcome-read disabled={!link().trim()}
+                  onClick={() => readCard()(link())}>{tr('caReadCard')}</button>
+              </>
+            )}
+          </Show>
         </article>
         <article>
           <h2>{tr('caAddSats')}</h2>

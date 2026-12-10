@@ -37,7 +37,7 @@ export function LocalOwnerCeremony(props: {
   onStartUsed?: () => void;
   /** Called with the created node id before finalize is awaited when the local trust disclosure was shown for that press. */
   onTrustPending?: (nodeId: string) => void;
-  /** Called if finalize rejects while the ceremony is still mounted after `onTrustPending` ran. */
+  /** Called if finalize rejects after `onTrustPending` ran, whether or not the ceremony is still mounted. */
   onTrustPendingCancelled?: () => void;
   /** Called with the created node id after finalize resolves when the local trust disclosure was shown for that press. */
   onTrustReadInSetup?: (nodeId: string) => void;
@@ -137,7 +137,10 @@ export function LocalOwnerCeremony(props: {
       props.onComplete();
     } catch (e) {
       props.onFinishFailed?.();
-      if (alive && trustNodeId) props.onTrustPendingCancelled?.();
+      // Mounted or not, like onFinishFailed: a status poll can remove this
+      // screen while the call is out, and the pending trust read must not
+      // outlive a finalize that failed.
+      if (trustNodeId) props.onTrustPendingCancelled?.();
       throw e;
     } finally { submitted.fill(''); }
   });

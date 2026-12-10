@@ -58,10 +58,16 @@ function freshMacHost(price: {
   hold?: () => Promise<void>;
   /** The file send is accepted instead of refused. */
   fileOk?: boolean;
+  /** The file is paid and delivered, but its answer is lost: only the payment check confirms it. */
+  fileUnknown?: boolean;
+  /** With `fileUnknown`: the uncertain answer names this contact's pending payment, not Robin's file. */
+  fileUnknownOpPeer?: string;
 } = { door: () => 5000 }) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   const callbacks = new Map<number, (e: unknown) => void>();
+  let fileSent = false;
+  let fileSettled = false;
   const s = {
     phase: (price.settledWithAutopay || price.nodeGrant ? 'settled' : 'fresh') as 'fresh' | 'bootstrap' | 'settled',
     trusted: (price.settledWithAutopay || price.nodeGrant ? OWN : null) as string | null,
@@ -169,13 +175,27 @@ function freshMacHost(price: {
     },
     file_price: () => ({ principal_msat: 6000, max_routing_fee_msat: 0, total_msat: 6000 }),
     file_send: (a) => {
+      if (price.fileUnknown) {
+        fileSent = true;
+        throw { code: 'payment_unknown', message: 'The payment result is not known yet.', operation_id: 'op-file' };
+      }
       if (price.fileOk) {
-        return { message_id: 'file-paid', recipient: a!.recipient as string, delivered: true, amount_msat: 6000, fee_paid_msat: 0, sent_at_ms: Date.now() };
+        // Delivered and paid: the node has admitted Robin.
+        price.admitted = true;
+        return { message_id: 'file-paid', recipient: a!.recipient as string, filename: a!.filename as string, delivered: true, amount_msat: 6000, fee_paid_msat: 0, sent_at_ms: Date.now() };
       }
       // Their node refuses the file's cap before paying.
       s.refused.push(a!.max_msat as number);
       throw { code: 'price_cap_exceeded', message: 'The all-in price changed. Review the new quote.' };
     },
+    // The payment check settles the lost file answer: delivered, so Robin is admitted.
+    spend_reconcile: () => { if (fileSent) { fileSettled = true; if (!price.fileUnknownOpPeer) price.admitted = true; } return 'Accounted: the earlier payment settled and the file was delivered.'; },
+    op_list: () => ({
+      operations: fileSent
+        ? [{ op_id: 'op-file', kind: price.fileUnknownOpPeer ? 'message' : 'file', peer: price.fileUnknownOpPeer ?? ROBIN, call_id: null, state: fileSettled ? 'settled' : 'unknown', cap_msat: 6000, paid_msat: fileSettled ? 6000 : null, message_id: fileSettled ? 'file-paid' : null }]
+        : [],
+      skipped: 0, has_more: false,
+    }),
     message_send: (a) => (price.hold ? price.hold().then(() => sendAsNode(a)) : sendAsNode(a)),
     live_link: () => null,
     'plugin:event|listen': (a) => a!.handler as number,
@@ -472,6 +492,139 @@ describe('shipped build: first paid message to a new contact', () => {
     expect(host.s.paid).toEqual([]);
   });
 
+  // The refusal is kept by the app per contact, not by the open composer.
+  // Money: a send at a refused cap is never dispatched again (message_send
+  // count unchanged), and nothing is paid (the node refuses it anyway).
+  it('a refusal survives leaving the chat for Discover and coming back', async () => {
+    let required = 5000;
+    const host = freshMacHost({ door: () => 5000, required: () => required });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    required = 6000;
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    await waitFor(() => expect(mount.textContent).toContain('Their node refused this total before anything was paid.'), { timeout: 5_000 });
+    // Away to Discover (the composer goes), then back to Robin's chat.
+    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    await waitFor(() => expect($('[data-composer]')).toBeNull(), { timeout: 5_000 });
+    await waitFor(() => expect($(`[data-track="peer:${ROBIN}"]`)).not.toBeNull(), { timeout: 60_000 });
+    $<HTMLButtonElement>(`[data-track="peer:${ROBIN}"]`)!.click();
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; });
+    type(box, 'Hello again');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(mount.textContent).toContain('Their node refused this total before anything was paid.');
+    expect(sendButton().disabled).toBe(true);
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(host.used('message_send')).toHaveLength(1);
+    expect(host.s.refused).toEqual([5000]);
+    expect(host.s.paid).toEqual([]);
+  });
+
+  it('a refusal from a second contact never lifts the first one (A, then B, then A)', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ door: () => 5000, required: () => 6000, sam: true });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    // Sam, also a first contact, refuses his own total too.
+    await waitFor(() => expect($(`[data-track="peer:${SAM}"]`)).not.toBeNull(), { timeout: 60_000 });
+    $<HTMLButtonElement>(`[data-track="peer:${SAM}"]`)!.click();
+    await waitFor(() => expect($('[data-composer] textarea')).not.toBeNull(), { timeout: 5_000 });
+    type($<HTMLTextAreaElement>('[data-composer] textarea')!, 'Hello Sam');
+    await waitFor(() => {
+      expect(sendButton().disabled).toBe(false);
+      expect(sendButton().textContent).toBe('Approve with Touch ID');
+    }, { timeout: 5_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('relation_approve')).toHaveLength(2), { timeout: 5_000 });
+    // The approval may carry the message itself; if it stops at Send, press it.
+    await vi.advanceTimersByTimeAsync(1_000);
+    if (host.s.refused.length < 2 && sendButton().textContent === 'Send') sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000, 5000]), { timeout: 5_000 });
+    expect(host.used('message_send').map((c) => c.args?.recipient)).toEqual([ROBIN, SAM]);
+    // Back to Robin: his refusal still holds, so his refused cap is not sent again.
+    $<HTMLButtonElement>(`[data-track="peer:${ROBIN}"]`)!.click();
+    await waitFor(() => expect(mount.textContent).toContain('Their node refused this total before anything was paid.'), { timeout: 5_000 });
+    type($<HTMLTextAreaElement>('[data-composer] textarea')!, 'Hello again');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sendButton().disabled).toBe(true);
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(host.used('message_send')).toHaveLength(2);
+    expect(host.s.paid).toEqual([]);
+  });
+
+  it('a message queued behind a refused send is never dispatched at the refused cap', { timeout: 30_000 }, async () => {
+    let release!: () => void;
+    let held = false;
+    const host = freshMacHost({
+      door: () => 5000,
+      required: () => 6000,
+      hold: () => (held ? new Promise<void>((r) => { release = r; }) : Promise.resolve()),
+    });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    held = true;
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    // A second message, same total, queued while the first is still out.
+    const box = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+    type(box, 'Second message');
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(500);
+    held = false;
+    release();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    // Money: the queued one never reached the node, and nothing was paid.
+    expect(host.used('message_send')).toHaveLength(1);
+    expect(host.s.paid).toEqual([]);
+    // Its words are kept: back in the box or as an unsent card.
+    expect(box.value === 'Second message' || (mount.textContent ?? '').includes('Second message')).toBe(true);
+    expect($('[data-sending]')).toBeNull();
+  });
+
+  it('the same holds on the budget path: a queued message never goes at the refused cap', { timeout: 30_000 }, async () => {
+    vi.useRealTimers();
+    let release!: () => void;
+    let held = true;
+    const host = freshMacHost({
+      door: () => 5000, required: () => 6000, settledWithAutopay: true,
+      hold: () => (held ? new Promise<void>((r) => { release = r; }) : Promise.resolve()),
+    });
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <App />, mount);
+    await vi.waitFor(() => expect($(`[data-track="peer:${ROBIN}"]`)).not.toBeNull(), { timeout: 10_000 });
+    $<HTMLButtonElement>(`[data-track="peer:${ROBIN}"]`)!.click();
+    const box = await vi.waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    type(box, 'Hello Robin');
+    for (let i = 0; i < 4 && host.used('message_send').length === 0; i++) {
+      await vi.waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      await new Promise((r) => setTimeout(r, 300));
+      if ($('[data-first-spend-sheet]')) {
+        await vi.waitFor(() => expect($<HTMLButtonElement>('[data-first-spend-allow]')!.disabled).toBe(false), { timeout: 5_000 });
+        $<HTMLButtonElement>('[data-first-spend-allow]')!.click();
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    }
+    await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    type(box, 'Second message');
+    await vi.waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    sendButton().click();
+    await new Promise((r) => setTimeout(r, 300));
+    held = false;
+    release();
+    await vi.waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(host.used('message_send')).toHaveLength(1);
+    expect(host.s.paid).toEqual([]);
+    expect($('[data-sending]')).toBeNull();
+  });
+
   it('a first contact under an active node grant is capped at its door total', { timeout: 30_000 }, async () => {
     vi.useRealTimers();
     // Guard: the door-quote effect also runs under a live node grant (no window,
@@ -500,6 +653,119 @@ describe('shipped build: first paid message to a new contact', () => {
     expect(host.s.refused).toEqual([]);
     expect(host.s.paid).toEqual([3000, 2000]);
     expect(host.used('relation_approve')).toHaveLength(0);
+  });
+
+  // A file that reached them admitted them: a message refusal from before
+  // says nothing about their price now. Left in place, it held back every
+  // ordinary message while Send looked enabled.
+  it('a refused message, then a file that reaches them: the next ordinary message goes', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ door: () => 5000, required: () => 6000, fileOk: true });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    // A file next, the direct way: it reaches them.
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = $<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    for (let i = 0; i < 4 && host.used('file_send').length === 0; i++) {
+      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
+    const before = host.used('message_send').length;
+    // Back to a message: an ordinary one, at their live price.
+    $<HTMLButtonElement>('[data-composer-close]')?.click();
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    type(box, 'After the file');
+    for (let i = 0; i < 4 && host.used('message_send').length === before; i++) {
+      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(before + 1), { timeout: 5_000 });
+    // Their live price now, no longer held at the refused door total.
+    expect(host.used('message_send')[before].args).toMatchObject({ recipient: ROBIN, max_msat: 2000 });
+    // Money: only the first message was refused; nothing else.
+    expect(host.s.refused).toEqual([5000]);
+  });
+
+  it('the same when the file\'s answer is lost and the payment check confirms it', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ door: () => 5000, required: () => 6000, fileUnknown: true });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    // A file next, the direct way: it reaches them.
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = $<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    for (let i = 0; i < 4 && host.used('file_send').length === 0; i++) {
+      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
+    // Its answer was lost: the payment check confirms it went through.
+    const check = await waitFor(() => { const b = $<HTMLButtonElement>('[data-spend-reconcile]'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    check.click();
+    await waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const before = host.used('message_send').length;
+    // Back to a message: an ordinary one, at their live price.
+    $<HTMLButtonElement>('[data-composer-close]')?.click();
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    type(box, 'After the file');
+    for (let i = 0; i < 4 && host.used('message_send').length === before; i++) {
+      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(before + 1), { timeout: 5_000 });
+    // Their live price now, no longer held at the refused door total.
+    expect(host.used('message_send')[before].args).toMatchObject({ recipient: ROBIN, max_msat: 2000 });
+    // Money: only the first message was refused; nothing else.
+    expect(host.s.refused).toEqual([5000]);
+  });
+
+  // An uncertain answer's operation id can name another contact's pending
+  // payment. That payment settling says nothing about Robin: his refusal stays.
+  it('an uncertain file answer naming another contact\'s payment never clears this contact\'s refusal', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ door: () => 5000, required: () => 6000, fileUnknown: true, fileUnknownOpPeer: SAM });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = $<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    for (let i = 0; i < 4 && host.used('file_send').length === 0; i++) {
+      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
+    const check = await waitFor(() => { const b = $<HTMLButtonElement>('[data-spend-reconcile]'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    check.click();
+    await waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Back to a message for Robin: still at the total his node refused.
+    $<HTMLButtonElement>('[data-composer-close]')?.click();
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    type(box, 'Another try');
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Pressed anyway: the refusal still holds at the dispatch, so nothing goes.
+    for (let n = 0; n < 2; n++) {
+      if (!sendButton().disabled) sendButton().click();
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    // Money: the refused cap is never sent again.
+    expect(host.used('message_send')).toHaveLength(1);
+    expect(host.s.refused).toEqual([5000]);
   });
 
   it('a refused file on the open line reads the door again and never blocks the message', { timeout: 30_000 }, async () => {
