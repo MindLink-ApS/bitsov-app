@@ -517,6 +517,74 @@ pub fn endpoint_host(endpoint: &str) -> Option<String> {
     }
 }
 
+/// Whether an address names this machine: a loopback or unspecified IP (also as
+/// an IPv4-mapped IPv6 address). Connecting to `0.0.0.0` reaches loopback too.
+pub fn ip_is_this_machine(ip: std::net::IpAddr) -> bool {
+    let ip = match ip {
+        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(ip),
+        v4 => v4,
+    };
+    ip.is_loopback() || ip.is_unspecified()
+}
+
+/// Whether a host, as [`endpoint_host`] returns it, names this machine: such an
+/// IP literal, or `localhost` / a `*.localhost` name.
+pub fn host_is_this_machine(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip_is_this_machine(ip),
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    }
+}
+
+/// The endpoint as the request will use it: passes [`endpoint_host`]'s rules
+/// and parses as a URL. The URL parser is the one the request uses, so an
+/// IPv4 literal written any way it accepts (`127.1`, `2130706433`,
+/// `0x7f000001`, `0177.0.0.1`, `0`) is decided as the address it connects to.
+fn endpoint_url(endpoint: &str) -> Option<reqwest::Url> {
+    endpoint_host(endpoint)?;
+    reqwest::Url::parse(endpoint).ok()
+}
+
+/// Whether a parsed endpoint leads to this machine. The parser has already
+/// written an IP literal in its one canonical form (`127.0.0.1`, `[::1]`), so
+/// it is decided by its address (no resolver runs for those); a name goes by
+/// the name rule, and the resolver then drops any address of this machine.
+/// No host is refused too.
+fn url_names_this_machine(url: &reqwest::Url) -> bool {
+    match url.host_str() {
+        Some(host) => host_is_this_machine(host.trim_start_matches('[').trim_end_matches(']')),
+        None => true,
+    }
+}
+
+/// Where loopback models are off (a phone, any iOS Simulator build, a
+/// `regtest-test` build), a remote may not lead to this machine either: in
+/// the Simulator that is the Mac. Decided on the parsed URL.
+fn remote_endpoint_allowed(allowed_here: bool, endpoint: &str) -> bool {
+    allowed_here || endpoint_url(endpoint).is_some_and(|url| !url_names_this_machine(&url))
+}
+
+/// A resolver that drops every address naming this machine, so a remote's
+/// name cannot lead back to loopback. Used only where loopback models are off.
+struct NotThisMachine;
+
+impl reqwest::dns::Resolve for NotThisMachine {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let found: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await?
+                .filter(|addr| !ip_is_this_machine(addr.ip()))
+                .collect();
+            if found.is_empty() {
+                return Err("that name only leads to this device".into());
+            }
+            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 const DEFAULT_LABELS: [(ProviderKind, &str); 2] = [
     (ProviderKind::Shared, "Shared open model"),
     (ProviderKind::Frontier, "Frontier model"),
@@ -567,6 +635,8 @@ pub fn providers(
             Some("Off in this computer's settings.".to_string())
         } else if host.is_none() {
             Some("Off. Its address is not https.".to_string())
+        } else if !remote_endpoint_allowed(local::LOCAL_AI_ALLOWED, &entry.endpoint) {
+            Some("Off. It points at this device itself, which is not used here.".to_string())
         } else if !key_ok {
             Some("Off. Its key setting is not a variable name.".to_string())
         } else {
@@ -802,17 +872,33 @@ pub fn answer_text(body: &[u8]) -> Option<String> {
 
 /// Send the stored body once. The error text never quotes the response.
 pub async fn send(remote: &Remote, body: String, key: Option<String>) -> Result<RemoteAnswer, String> {
-    let https = remote.endpoint.starts_with("https://");
-    let client = reqwest::Client::builder()
+    send_where(local::LOCAL_AI_ALLOWED, remote, body, key).await
+}
+
+/// `send`, with whether this machine's loopback may be reached made explicit.
+/// Where it may not, nothing is opened to a host that names this machine, and a
+/// name is resolved only to addresses that do not.
+async fn send_where(allowed_here: bool, remote: &Remote, body: String, key: Option<String>) -> Result<RemoteAnswer, String> {
+    // Parsed once: the check and the request use the same URL.
+    let Some(url) = endpoint_url(&remote.endpoint) else {
+        return Err(format!("{} has no usable address. Nothing was sent.", remote.label));
+    };
+    if !allowed_here && url_names_this_machine(&url) {
+        return Err(format!("{} points at this device itself. Nothing was sent.", remote.label));
+    }
+    let https = url.scheme() == "https";
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .https_only(https)
-        .timeout(REMOTE_TIMEOUT)
-        .build()
-        .map_err(|_| "Could not start the request.".to_string())?;
+        .timeout(REMOTE_TIMEOUT);
+    if !allowed_here {
+        builder = builder.dns_resolver(std::sync::Arc::new(NotThisMachine));
+    }
+    let client = builder.build().map_err(|_| "Could not start the request.".to_string())?;
     let sent_bytes = body.len();
     let mut request = client
-        .post(&remote.endpoint)
+        .post(url)
         .header("content-type", "application/json")
         .body(body);
     if let Some(key) = key {

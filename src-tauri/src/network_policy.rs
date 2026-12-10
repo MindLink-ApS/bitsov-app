@@ -15,6 +15,12 @@ use serde::Serialize;
 /// True only in a debug build with the non-default `regtest-test` feature.
 pub(crate) const REGTEST_TEST_BUILD: bool = cfg!(all(debug_assertions, feature = "regtest-test"));
 
+/// True in every iOS Simulator build (`aarch64-apple-ios-sim`, `x86_64-apple-ios`:
+/// both `target_abi = "sim"`), debug or release, with or without features. The
+/// Simulator shares the Mac's loopback, so such a build must not use a fixed
+/// loopback port or probe one: whatever the Mac runs there would answer.
+pub(crate) const SIMULATOR_BUILD: bool = cfg!(all(target_os = "ios", target_abi = "sim"));
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum NetworkRefusal {
