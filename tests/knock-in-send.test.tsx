@@ -51,7 +51,7 @@ const frontDoor = (expiresIn = 3600, reach: FrontDoor['reach'] = 'public'): Fron
 });
 
 /** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
-function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean; unknownFirst?: boolean; unknownFileFirst?: boolean; nodeClockBehindMs?: number; reach?: () => FrontDoor['reach']; undeliveredFirst?: boolean } = {}) {
+function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean; unknownFirst?: boolean; unknownFileFirst?: boolean; nodeClockBehindMs?: number; reach?: () => FrontDoor['reach']; undeliveredFirst?: boolean; dialFailsWith?: string } = {}) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   // What the node holds as sent: the thread the app reads back.
@@ -138,7 +138,9 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
     front_door_read: async () => { await opts.readGate; return frontDoor(opts.expiresIn, opts.reach?.()); },
     front_door_open: async () => {
       await opts.dialGate;
-      if (opts.dialFails) throw { code: 'node', message: 'Recipient is offline.' };
+      // The real host's shape: the command path, then the node's own reason.
+      if (opts.dialFails) throw '/front-door/open failed (502): Recipient is offline.';
+      if (opts.dialFailsWith) throw opts.dialFailsWith;
       s.contact = true; return frontDoor(opts.expiresIn, opts.reach?.()); },
     front_door_mine: () => null,
     price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
@@ -810,6 +812,27 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     expect(host.used('file_send')).toHaveLength(0);
     expect(host.s.paid).toEqual([]);
   });
+
+  // A permanent cause is not "try again in a little while": the host's own plain words stay.
+  for (const own of [
+    'Your node only connects to peers you added yourself, and a front door does not add one. Nothing was sent.',
+    'Your node cannot open front doors yet.',
+  ]) {
+    it(`a dial that cannot work keeps its own words, not "try again": ${own.slice(0, 40)}…`, { timeout: 30_000 }, async () => {
+      vi.stubEnv('VITE_TOUCH_SEND_FIRST', '0');
+      const host = freshMacHost({ openWindow: true, dialFailsWith: own });
+      await toDiscover(host);
+      type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+      $<HTMLButtonElement>('[data-discover-read]')!.click();
+      await waitFor(() => expect($('[data-doorstep-name]')).not.toBeNull());
+      await attach();
+      await pressUntil(() => host.used('front_door_open').length > 0);
+      await waitFor(() => expect($('[data-composer-note]')?.textContent).toContain(own), { timeout: 5_000 });
+      expect(mount.textContent).not.toContain('Try again in a little while.');
+      expect(host.used('file_send')).toHaveLength(0);
+      expect(host.s.paid).toEqual([]);
+    });
+  }
 
   it('file mode, Approve & send: a failed dial says why, and the file stays chosen', { timeout: 30_000 }, async () => {
     const host = freshMacHost({ dialFails: true });

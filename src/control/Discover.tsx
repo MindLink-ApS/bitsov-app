@@ -1,5 +1,6 @@
 import { knockInSendEnabled } from './knockInSend';
 import { t as tr } from '../i18n';
+import { plainDialFailure } from './dialFailure';
 import { OperatorDetails } from './OperatorDetails';
 import { usePairingActivity } from '../pairingActivity';
 import { For, Show, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
@@ -160,7 +161,7 @@ export function DiscoverPanel(props: Props) {
       );
       props.onKnocked(opened);
     } catch (e) {
-      setErr(asActionError(e).message);
+      setErr(plainDialFailure(asActionError(e).message));
     } finally {
       setOpening(false);
     }
