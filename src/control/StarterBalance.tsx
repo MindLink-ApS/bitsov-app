@@ -20,6 +20,22 @@ export type StarterBalanceProps = {
 };
 type Navigation = { open?: boolean; onOpen?: () => void; onHidden?: () => void };
 
+/**
+ * The network and capabilities of an overview, only if that overview is from
+ * `nodeId` (compared lower-cased). An overview read from another node (a stale
+ * read after a switch) says nothing about this one: no network, no
+ * capabilities, so no starter request.
+ */
+export function starterReadFor(
+  nodeId: string | null | undefined,
+  overview: { node_id?: string | null; network?: string | null; capabilities?: string[] | null } | null | undefined,
+): { network?: string | null; capabilities?: string[] } {
+  const own = nodeId?.trim().toLowerCase();
+  const read = overview?.node_id?.trim().toLowerCase();
+  if (!own || !read || own !== read) return {};
+  return { network: overview!.network, capabilities: overview!.capabilities ?? undefined };
+}
+
 const eligibleNodeId = (props: StarterBalanceProps) =>
   (props.enabled ?? (import.meta.env.VITE_STARTER_BALANCE === '1'))
   && props.network === 'signet'
