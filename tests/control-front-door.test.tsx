@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import type { JSX } from 'solid-js';
 import { DiscoverPanel, FrontDoorEditor, frontDoorOwnerAsk } from '../src/control/Discover';
@@ -23,6 +23,54 @@ describe('front door Discover and editor', () => {
     document.body.appendChild(root);
     return render(node, root);
   }
+
+  // VITE_KNOCK_IN_SEND: a read public card opens its chat. A read that answers
+  // late, after the link changed or Discover closed, must open nothing.
+  describe('a card read that answers late', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    function gatedRead() {
+      vi.stubEnv('VITE_KNOCK_IN_SEND', '1');
+      const source = sampleSource();
+      const read = source.frontDoorRead.bind(source);
+      let release!: () => void;
+      source.frontDoorRead = (link) => new Promise((resolve, reject) => { release = () => void read(link).then(resolve, reject); });
+      const opened: string[] = [];
+      const dispose = mount(() => (
+        <DiscoverPanel source={source} now={Date.now()} onKnocked={() => {}} onRead={(c) => opened.push(c.node_id)} />
+      ));
+      const paste = root.querySelector<HTMLTextAreaElement>('[data-discover-paste]')!;
+      const type = (v: string) => { paste.value = v; paste.dispatchEvent(new Event('input', { bubbles: true })); };
+      type(SAMPLE_PUBLIC_FRONT_DOOR_LINK);
+      root.querySelector<HTMLButtonElement>('[data-discover-read]')!.click();
+      return { opened, dispose, type, release: () => release() };
+    }
+
+    it('opens the card when nothing changed meanwhile (control)', async () => {
+      const g = gatedRead();
+      g.release();
+      await viWait();
+      expect(g.opened).toHaveLength(1);
+    });
+
+    it('opens nothing when the link was changed while it was out', async () => {
+      const g = gatedRead();
+      g.type('bitsov://front-door#another');
+      expect(root.querySelector('[data-discover-reading]')).toBeNull();
+      g.release();
+      await viWait();
+      expect(g.opened).toEqual([]);
+      expect(root.querySelector('[data-fd-name]')).toBeNull();
+    });
+
+    it('opens nothing when Discover was closed while it was out', async () => {
+      const g = gatedRead();
+      g.dispose();
+      g.release();
+      await viWait();
+      expect(g.opened).toEqual([]);
+    });
+  });
 
   it('reads a pasted sample card and shows Knock', async () => {
     const source = sampleSource();

@@ -1,3 +1,4 @@
+import { knockInSendEnabled } from './knockInSend';
 import { t as tr } from '../i18n';
 import { OperatorDetails } from './OperatorDetails';
 import { usePairingActivity } from '../pairingActivity';
@@ -81,6 +82,8 @@ type Props = {
   now: number;
   /** After Knock dials, open the peer track for first contact. */
   onKnocked: (card: FrontDoor) => void;
+  /** VITE_KNOCK_IN_SEND: a live public card was read; open its conversation (nothing dialled). */
+  onRead?: (card: FrontDoor) => void;
 };
 
 /**
@@ -96,6 +99,14 @@ export function DiscoverPanel(props: Props) {
   const [reading, setReading] = createSignal(false);
   const [localConsent, setLocalConsent] = createSignal(false);
   let readRevision = 0;
+  /** A read still out answers for a link that is no longer here: its answer is dropped. */
+  const forgetRead = () => {
+    readRevision += 1;
+    setReading(false);
+  };
+  // Left Discover while a read was out: it must not open that card's chat over
+  // wherever the person went since.
+  onCleanup(() => { readRevision += 1; });
 
   const nowSecs = () => Math.floor(props.now / 1000);
   const live = () => {
@@ -112,7 +123,11 @@ export function DiscoverPanel(props: Props) {
     const done = () => { if (revision === readRevision) setReading(false); };
     props.source.frontDoorRead(pasted()).finally(done).then(
       (c) => {
-        if (revision === readRevision) setCard(c);
+        if (revision !== readRevision) return;
+        setCard(c);
+        // No separate Knock: a live public card goes straight to its conversation,
+        // where "Approve & send" dials, approves and sends in one press.
+        if (knockInSendEnabled() && props.onRead && c.reach === 'public' && c.expires_at > nowSecs()) props.onRead(c);
       },
       (e) => {
         if (revision === readRevision) setErr(asActionError(e).message);
@@ -153,6 +168,8 @@ export function DiscoverPanel(props: Props) {
           value={pasted()}
           onInput={(e) => {
             setPasted(e.currentTarget.value);
+            // A read still out is for the old link: never let it open that chat.
+            forgetRead();
             setCard(null);
             setErr(null);
           }}
@@ -171,7 +188,10 @@ export function DiscoverPanel(props: Props) {
       <Show when={card()} keyed>
         {(c) => <FrontDoorCardView card={c} now={props.now} shareQr />}
       </Show>
-      <Show when={live()}>
+      <Show when={knockInSendEnabled()}>
+        <p class="hint" data-discover-read-local>{tr('discoverReadIsLocal')}</p>
+      </Show>
+      <Show when={live() && !(knockInSendEnabled() && props.onRead && live()!.reach === 'public') ? live() : null}>
         {(c) => (
           <>
             <Show when={c().reach === 'local'}>

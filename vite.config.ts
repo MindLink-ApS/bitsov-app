@@ -141,6 +141,12 @@ export function touchSendFirstFlag(env: Record<string, string | undefined>): '1'
   return env.VITE_TOUCH_SEND_FIRST === '1' ? '1' : '0';
 }
 
+// Knock folded into the first "Approve & send" stays off unless the exact
+// value "1" is set (owner decision pending).
+export function knockInSendFlag(env: Record<string, string | undefined>): '1' | '0' {
+  return env.VITE_KNOCK_IN_SEND === '1' ? '1' : '0';
+}
+
 const root = dirname(fileURLToPath(import.meta.url));
 
 // The app's build identity, shown and copied in the Node panel (M6 P2: freeze
@@ -206,6 +212,7 @@ export default defineConfig({
     'import.meta.env.VITE_CALL_SEAL': JSON.stringify(callSealFlag(process.env)),
     'import.meta.env.VITE_TRUST_IN_SETUP': JSON.stringify(trustInSetupFlag(process.env)),
     'import.meta.env.VITE_TOUCH_SEND_FIRST': JSON.stringify(touchSendFirstFlag(process.env)),
+    'import.meta.env.VITE_KNOCK_IN_SEND': JSON.stringify(knockInSendFlag(process.env)),
     __APP_COMMIT__: JSON.stringify(appCommit(process.env)),
     __APP_VERSION__: JSON.stringify(appVersion()),
   },
