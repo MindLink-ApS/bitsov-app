@@ -6331,7 +6331,7 @@ function Composer(props: {
     // Touch ID approval, the open spend window, or the first-spend sheet.
     // Otherwise the approval and the cap would be the bare message price,
     // which the admission does not fit, and the node refuses every send.
-    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open)))) return;
+    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null)))) return;
     const peer = target();
     if (untrack(door)?.peer === peer) return;
     const request = { peer, quote: null, loading: true };
@@ -6341,6 +6341,14 @@ function Composer(props: {
     }).catch((error) => {
       if (untrack(door) === request) setDoor({ peer, quote: null, error });
     });
+  });
+  // A door quote read after the refusal that asks for less than the refused
+  // total is new terms from their node: the refusal no longer applies. The
+  // same or a higher total keeps it (blocked, or a fresh Touch ID).
+  createEffect(() => {
+    const refused = doorRefused();
+    const d = door();
+    if (refused && d?.quote && d.peer === refused.peer && Number.isSafeInteger(d.quote.total_msat) && d.quote.total_msat < refused.msat) setDoorRefused(null);
   });
   const needsFirstSpend = () => viaBudget() && stand().kind === 'off' && !needsTouch();
   createEffect(() => { if (!needsFirstSpend()) setFirstSpendOpen(false); });
@@ -7170,6 +7178,7 @@ function Composer(props: {
       const submittedText = pressed ? pressed.text : draft();
       const submittedFile = file();
       const submittedMode = mode();
+      const submittedDoor = doorWanted();
       const cap = shown().msat!;
       if (submittedMode === 'message') { setPaidLine(null); setRaisedFrom(null); }
       const first = st.kind === 'first' ? firstPick() ?? st.suggest : undefined;
@@ -7198,14 +7207,16 @@ function Composer(props: {
       if (r.ok && readmitQuote()?.peer === submittedPeer) setReadmitQuote(null);
       if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer: submittedPeer, price: r.error.admission });
       if (r.ok) props.actions.doorOpened(submittedPeer);
+      if (r.ok && untrack(doorRefused)?.peer === submittedPeer) setDoorRefused(null);
       if (r.ok && readmitFor() === submittedPeer) setReadmitFor(null);
-      // Keyed by the peer, not the box: a plain Send has already cleared it.
-      else if (!r.ok && target() === submittedPeer && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorWanted()) {
+      // Keyed by the peer submitted at the press, not the open track: a switch
+      // while the send is out still records the refusal for that contact.
+      else if (!r.ok && submittedDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
         // The stranger's price moved: ask for their signed quote again, and
         // never send a message at the refused cap a second time. A file's cap
         // includes the file price, so its refusal says nothing about a message.
         if (submittedMode === 'message') setDoorRefused({ peer: submittedPeer, msat: cap });
-        setDoor(null);
+        if (untrack(door)?.peer === submittedPeer) setDoor(null);
         props.actions.doorOpened(submittedPeer);
       } else if (!r.ok && r.error.code === 'grant_readmission') {
         if (target() === submittedPeer) setDoor(null);
@@ -7352,10 +7363,13 @@ function Composer(props: {
     const t = props.track;
     const submittedRevision = composerRevision;
     const unchanged = () => composerRevision === submittedRevision;
+    // As in the budget path: whether this send pays a door, and to whom, is
+    // fixed at the press, whatever track is open when the answer comes.
+    const peer = target();
+    const pressDoor = doorWanted();
     let r: Awaited<ReturnType<Actions['send']>>;
     switch (mode()) {
       case 'message': {
-        const peer = target();
         setPaidLine(null);
         setRaisedFrom(null);
         const cap = shown().msat!;
@@ -7383,12 +7397,13 @@ function Composer(props: {
           }
           if (r.ok && readmitQuote()?.peer === peer) setReadmitQuote(null);
           if (r.ok) props.actions.doorOpened(peer);
+          if (r.ok && untrack(doorRefused)?.peer === peer) setDoorRefused(null);
           if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer, price: r.error.admission });
-          else if (!r.ok && target() === peer && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorWanted()) {
+          else if (!r.ok && pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
             // A contact not yet admitted refused this total before paying: read
             // their quote again; this cap is never sent again.
             setDoorRefused({ peer, msat: cap });
-            setDoor(null);
+            if (untrack(door)?.peer === peer) setDoor(null);
             props.actions.doorOpened(peer);
           }
           if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
@@ -7414,6 +7429,13 @@ function Composer(props: {
           const atPress = dialAtPress();
           const unreachable = await dialFirst(t, atPress.card, atPress.dial);
           r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.file(t, frozenFile, frozenCap);
+        }
+        if (r.ok) props.actions.doorOpened(peer);
+        else if (pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
+          // Their door price moved: read their quote again. A file's cap
+          // includes the file price, so its refusal never blocks a message.
+          if (untrack(door)?.peer === peer) setDoor(null);
+          props.actions.doorOpened(peer);
         }
         if (r.ok && unchanged()) fileGone();
         else if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
