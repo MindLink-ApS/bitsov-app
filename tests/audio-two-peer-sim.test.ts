@@ -372,7 +372,9 @@ const harsh = (codec: 'opus' | 'mulaw'): Condition[] => [
 const perMin = (n: number, o: Outcome) => (n / o.minutes).toFixed(1);
 const harshRow = (o: Outcome) => [o.name, o.clicksPerMin.toFixed(1), o.dropoutsPerMin.toFixed(1), perMin(o.stats.underruns, o), perMin(o.stats.skipped, o), perMin(o.stats.lost, o), perMin(o.stats.late, o), perMin(o.hostDropped, o), o.maxStep.toFixed(3), o.stats.target].join(' | ');
 
-describe('two-peer call audio simulation', () => {
+// Each case runs 20–60 s of audio through two real call engines and both worklets under fake timers:
+// up to a quarter second alone, past the 5 s default on a loaded machine. Nothing reads the wall clock.
+describe('two-peer call audio simulation', { timeout: 30_000 }, () => {
   it.each(['opus', 'mulaw'] as const)('prints the harsh table for %s when asked', async (codec) => {
     const out = process.env.AUDIO_SIM_HARSH;
     if (!out) return;
