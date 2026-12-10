@@ -51,7 +51,7 @@ const frontDoor = (expiresIn = 3600): FrontDoor => ({
 });
 
 /** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
-function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void> } = {}) {
+function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean } = {}) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   const callbacks = new Map<number, (e: unknown) => void>();
@@ -174,6 +174,11 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
       };
     },
     live_link: () => null,
+    // `ops`: the host holds one open message op for Robin from an earlier run (restorable).
+    op_list: () => ({
+      operations: opts.ops ? [{ op_id: 'op-earlier', kind: 'message', peer: ROBIN, call_id: null, state: 'unknown', cap_msat: 4000, paid_msat: null, message_id: null }] : [],
+      skipped: 0, has_more: false,
+    }),
     'plugin:event|listen': (a) => a!.handler as number,
     'plugin:event|unlisten': () => null,
   };
@@ -382,13 +387,58 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
 
   it('a dial that fails pays nothing and gives the message back', async () => {
     const host = freshMacHost({ dialFails: true });
-    await readCard(host);
+    const box = await readCard(host);
     sendButton().click();
     await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1), { timeout: 5_000 });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(host.used('message_send')).toHaveLength(0);
     expect(host.s.paid).toEqual([]);
-    expect(mount.textContent).toContain('Hello Robin');
+    // Back in the box (not just visible: a stuck "Sending" bubble showed it too).
+    expect(box.value).toBe('Hello Robin');
+    expect(mount.textContent).toContain('Your message is back in the box');
+  });
+
+  // Each path: a failed dial never reaches send, which is what takes the "Sending"
+  // bubble away. It must still go, the text must come back, and the host's open
+  // ops must be restorable (a bubble left sending holds that back).
+  it('a dial that fails under Approve & send leaves no "Sending" bubble, gives the text back and lets open ops restore', async () => {
+    const host = freshMacHost({ dialFails: true, ops: true });
+    const box = await readCard(host);
+    sendButton().click();
+    await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(host.used('message_send')).toHaveLength(0);
+    expect(host.s.paid).toEqual([]);
+    expect($('[data-sending]')).toBeNull();
+    expect(box.value).toBe('Hello Robin');
+    await vi.advanceTimersByTimeAsync(60_000);
+    await waitFor(() => expect($('[data-artifact="restored"]')).not.toBeNull(), { timeout: 5_000 });
+    expect($('[data-sending]')).toBeNull();
+  });
+
+  it('a dial that fails under Send with a window open leaves no "Sending" bubble, gives the text back and lets open ops restore', async () => {
+    vi.stubEnv('VITE_TOUCH_SEND_FIRST', '0');
+    const host = freshMacHost({ dialFails: true, openWindow: true, ops: true });
+    await toDiscover(host);
+    type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+    $<HTMLButtonElement>('[data-discover-read]')!.click();
+    await waitFor(() => expect($('[data-doorstep-name]')).not.toBeNull());
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; });
+    type(box, 'Hello Robin');
+    await waitFor(() => {
+      expect(sendButton().disabled).toBe(false);
+      expect(sendButton().textContent).toBe('Send');
+    }, { timeout: 5_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(host.used('message_send')).toHaveLength(0);
+    expect(host.s.paid).toEqual([]);
+    expect($('[data-sending]')).toBeNull();
+    expect(box.value).toBe('Hello Robin');
+    await vi.advanceTimersByTimeAsync(60_000);
+    await waitFor(() => expect($('[data-artifact="restored"]')).not.toBeNull(), { timeout: 5_000 });
+    expect($('[data-sending]')).toBeNull();
   });
 
   for (const [what, leave] of [

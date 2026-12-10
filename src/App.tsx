@@ -286,6 +286,12 @@ function AppScreen() {
       markLocalSetupCompleted(current.node_id);
     }
   };
+  // Set while the host finishes a local setup, outside the ceremony: a status
+  // poll can unmount the ceremony before its call returns, and its own
+  // onComplete then never runs. The mark itself still waits for a ready,
+  // finished (non-bootstrap) local status in markCompletedLocalNode.
+  const localSetupFinishing = () => { pendingLocalSetupMark = true; };
+  const localSetupFailed = () => { pendingLocalSetupMark = false; };
   const completeLocalSetup = () => {
     setSetupIntent(null);
     void poll().then(() => {
@@ -455,6 +461,8 @@ function AppScreen() {
                     onTrustPendingCancelled={() => setTrustReadInSetup(null)}
                     onTrustReadInSetup={rememberTrustInSetup}
                     onComplete={completeLocalSetup}
+                    onFinishing={localSetupFinishing}
+                    onFinishFailed={localSetupFailed}
                   />
                 </Show>
               }>
