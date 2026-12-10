@@ -243,7 +243,7 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
     const card = text('[data-artifact="undelivered"]');
     expect(card).toContain('Paid 2 sats. The message has not arrived yet.');
     expect(card).toContain('Try again pays nothing without asking you first. Do not send it as a new message.');
-    expect(text('[data-retry-delivery]')).toBe('Try again');
+    expect(text('[data-retry-delivery]')).toBe('Deliver again');
     expect($('[data-artifact="undelivered"]')!.getAttribute('data-paid-msat')).toBe('2000');
     expect($('[data-artifact="failed"]')).toBeNull();
     // The draft is paid for: it is not left in the composer to be sent twice.

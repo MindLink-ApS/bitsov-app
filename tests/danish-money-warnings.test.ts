@@ -21,7 +21,7 @@ it('preserves both paid-but-undelivered warnings exactly in Danish', () => {
     body: 'Send den ikke igen. Så kan du komme til at betale to gange.',
     detail: 'Betalingen er gået igennem, men beskeden er ikke nået frem til modtageren. Tjek denne besked, før du sender noget andet.',
   });
-  expect(t('caRetryDelivery')).toBe('Prøv igen');
+  expect(t('caRetryDelivery')).toBe('Lever igen');
   expect(retry.body.toLowerCase()).not.toMatch(/send igen|send den igen|prøv at sende/);
   for (const part of [retry.body, retry.detail]) expect(part.toLowerCase()).not.toMatch(/costs nothing|koster ikke|nothing more/);
   expect(retry.detail.toLowerCase()).toContain('beskedens pris');
@@ -86,7 +86,7 @@ it('keeps the English money warnings unchanged', () => {
     body: 'Do not send it again. That could pay twice.',
     detail: 'The payment went through, but the message has not reached the other person. Check this message before you send anything else.',
   });
-  expect(t('caRetryDelivery')).toBe('Try again');
+  expect(t('caRetryDelivery')).toBe('Deliver again');
   expect(retry.body.toLowerCase()).not.toContain('send again');
   for (const part of [retry.body, retry.detail]) expect(part.toLowerCase()).not.toMatch(/costs nothing|koster ikke|nothing more/);
   expect(retry.detail.toLowerCase()).toContain('message price');
