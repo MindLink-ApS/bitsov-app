@@ -573,6 +573,21 @@ class PhoneGrantTests(unittest.TestCase):
         source = (SCRIPTS / 'real-ui-e2e/run.py').read_text()
         self.assertIn("'spend_grant': grants.grant", source)
 
+    def test_a_request_longer_than_the_limit_is_refused_whole(self):
+        # A valid first line, padding, then a second line past the read limit.
+        limit = 512  # literal on purpose: the test must not lean on the constant it checks
+        for text in ['op1 20 10m\n' + ' ' * limit + '\nop2 50 24h\n', 'op1 20 10m' + ' ' * limit]:
+            with self.subTest(size=len(text)):
+                self.ask(text)
+                self.assertFalse(self.desk.poll())
+                self.assertFalse(self.path.exists())
+                self.assertIn(f'longer than {limit} bytes', self.logs[-1])
+        self.assertEqual(self.issued, [])
+        # Exactly at the limit is still read and judged as a line.
+        self.ask('op1 20 10m' + ' ' * (limit - len('op1 20 10m')))
+        self.assertTrue(self.desk.poll())
+        self.assertEqual(self.p.GRANT_MAX_BYTES, limit)
+
     def test_nothing_to_do_without_a_request(self):
         self.assertFalse(self.desk.poll())
         self.assertEqual(self.issued, [])

@@ -107,6 +107,8 @@ def hold_minutes(env=None):
 GRANT_FILE = 'phone-grant'
 # How such a grant is named in evidence: by the harness, from a file, not a person.
 GRANT_SOURCE = 'harness-file'
+# One short line; anything longer is refused whole, never read in part.
+GRANT_MAX_BYTES = 512
 # Regtest only, and well under anything real: at most 50 sats (50,000 msat).
 GRANT_MAX_SATS = 50
 # The console's own limit for a grant's lifetime.
@@ -199,7 +201,7 @@ class GrantDesk:
                     or opened.st_uid != self.uid or stat.S_IMODE(opened.st_mode) != 0o600:
                 self._refuse('changed between the checks and the open')
                 return False
-            text = os.read(fd, 512).decode('utf-8', 'replace')
+            raw = os.read(fd, GRANT_MAX_BYTES + 1)
         finally:
             os.close(fd)
         try:
@@ -209,6 +211,10 @@ class GrantDesk:
         if self.issued:
             self.log('phone: grant request refused: one grant per run, and it was already issued')
             return False
+        if len(raw) > GRANT_MAX_BYTES:
+            self.log(f'phone: grant request refused: longer than {GRANT_MAX_BYTES} bytes')
+            return False
+        text = raw.decode('utf-8', 'replace')
         try:
             op, sats, duration = parse_grant_request(text)
         except ValueError as e:
