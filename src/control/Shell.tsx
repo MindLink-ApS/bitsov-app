@@ -315,6 +315,8 @@ export type Actions = {
   send: (t: TrackRef, text: string, maxMsat: number, firstContactMsat?: number, sendingId?: string) => Promise<Outcome<unknown>>;
   /** Puts a message in the stream as "Sending · up to N" before its send runs; `send` replaces it. */
   beginSending: (t: TrackRef, text: string, capMsat: number, waiting?: boolean | 'allowed') => string;
+  /** Takes a "Sending" bubble away when its send never ran (nothing was dispatched); `send` does this itself otherwise. */
+  dropSending: (t: TrackRef, id: string) => void;
   /**
    * A waiting bubble: `null` hands it to the send path (it becomes "Sending");
    * a reason ends it before anything was dispatched, kept whole as Unsent;
@@ -2099,6 +2101,9 @@ export function ControlCenter(props: Props) {
       type: 'sending', text, capMsat, ...(waiting ? { waiting: true as const } : {}), ...(waiting === 'allowed' ? { waitWord: 'allowed' as const } : {}),
       ...(t.kind === 'room' ? { memberCaps: Object.fromEntries((roomQuote()?.members ?? []).map((m) => [m.node_id, m.msat])) } : {}),
     }),
+    dropSending: (t, id) => {
+      if ((artifacts[trackKey(t)] ?? []).find((x) => x.id === id)?.type === 'sending') dropArtifact(t, id);
+    },
     keepUnsent: (t, text, reason) => { addArtifact(t, { type: 'unsent', text, why: 'refused', reason }); },
     settleWaiting: (t, id, reason) => {
       const a = (artifacts[trackKey(t)] ?? []).find((x) => x.id === id);
@@ -6331,7 +6336,7 @@ function Composer(props: {
     // Touch ID approval, the open spend window, or the first-spend sheet.
     // Otherwise the approval and the cap would be the bare message price,
     // which the admission does not fit, and the node refuses every send.
-    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open)))) return;
+    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null)))) return;
     const peer = target();
     if (untrack(door)?.peer === peer) return;
     const request = { peer, quote: null, loading: true };
@@ -6341,6 +6346,14 @@ function Composer(props: {
     }).catch((error) => {
       if (untrack(door) === request) setDoor({ peer, quote: null, error });
     });
+  });
+  // A door quote read after the refusal that asks for less than the refused
+  // total is new terms from their node: the refusal no longer applies. The
+  // same or a higher total keeps it (blocked, or a fresh Touch ID).
+  createEffect(() => {
+    const refused = doorRefused();
+    const d = door();
+    if (refused && d?.quote && d.peer === refused.peer && Number.isSafeInteger(d.quote.total_msat) && d.quote.total_msat < refused.msat) setDoorRefused(null);
   });
   const needsFirstSpend = () => viaBudget() && stand().kind === 'off' && !needsTouch();
   createEffect(() => { if (!needsFirstSpend()) setFirstSpendOpen(false); });
@@ -7171,6 +7184,7 @@ function Composer(props: {
       const submittedText = pressed ? pressed.text : draft();
       const submittedFile = file();
       const submittedMode = mode();
+      const submittedDoor = doorWanted();
       const cap = shown().msat!;
       if (submittedMode === 'message') { setPaidLine(null); setRaisedFrom(null); }
       const first = st.kind === 'first' ? firstPick() ?? st.suggest : undefined;
@@ -7186,6 +7200,9 @@ function Composer(props: {
       const unreachable = await dialFirst(submittedTrack, atPress.card, atPress.dial);
       const unbound = submittedMode === 'message' && bubble && pressed ? stillBound(pressed) : null;
       if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound); return; }
+      // The dial failed, so send never runs and never replaces the bubble: take it away
+      // here, or "Sending" stays forever and holds back restoring the host's open ops.
+      if (unreachable && bubble) props.actions.dropSending(submittedTrack, bubble);
       const r = unreachable ? { ok: false as const, error: unreachable }
         : submittedMode === 'file'
         ? await props.actions.file(submittedTrack, submittedFile!, cap, first)
@@ -7199,14 +7216,16 @@ function Composer(props: {
       if (r.ok && readmitQuote()?.peer === submittedPeer) setReadmitQuote(null);
       if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer: submittedPeer, price: r.error.admission });
       if (r.ok) props.actions.doorOpened(submittedPeer);
+      if (r.ok && untrack(doorRefused)?.peer === submittedPeer) setDoorRefused(null);
       if (r.ok && readmitFor() === submittedPeer) setReadmitFor(null);
-      // Keyed by the peer, not the box: a plain Send has already cleared it.
-      else if (!r.ok && target() === submittedPeer && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorWanted()) {
+      // Keyed by the peer submitted at the press, not the open track: a switch
+      // while the send is out still records the refusal for that contact.
+      else if (!r.ok && submittedDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
         // The stranger's price moved: ask for their signed quote again, and
         // never send a message at the refused cap a second time. A file's cap
         // includes the file price, so its refusal says nothing about a message.
         if (submittedMode === 'message') setDoorRefused({ peer: submittedPeer, msat: cap });
-        setDoor(null);
+        if (untrack(door)?.peer === submittedPeer) setDoor(null);
         props.actions.doorOpened(submittedPeer);
       } else if (!r.ok && r.error.code === 'grant_readmission') {
         if (target() === submittedPeer) setDoor(null);
@@ -7355,10 +7374,13 @@ function Composer(props: {
     const t = props.track;
     const submittedRevision = composerRevision;
     const unchanged = () => composerRevision === submittedRevision;
+    // As in the budget path: whether this send pays a door, and to whom, is
+    // fixed at the press, whatever track is open when the answer comes.
+    const peer = target();
+    const pressDoor = doorWanted();
     let r: Awaited<ReturnType<Actions['send']>>;
     switch (mode()) {
       case 'message': {
-        const peer = target();
         setPaidLine(null);
         setRaisedFrom(null);
         const cap = shown().msat!;
@@ -7378,6 +7400,8 @@ function Composer(props: {
           const unreachable = await dialFirst(t, atPress.card, atPress.dial);
           const unbound = pressed ? stillBound(pressed) : null;
           if (unbound) { queue.withdraw(t, bubble, text, unbound); return; }
+          // As in the budget path: a failed dial never reaches send, which would take the bubble away.
+          if (unreachable) props.actions.dropSending(t, bubble);
           const r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.send(t, text, cap, undefined, bubble);
           noteBreaker(r);
           if (unchanged()) {
@@ -7386,12 +7410,13 @@ function Composer(props: {
           }
           if (r.ok && readmitQuote()?.peer === peer) setReadmitQuote(null);
           if (r.ok) props.actions.doorOpened(peer);
+          if (r.ok && untrack(doorRefused)?.peer === peer) setDoorRefused(null);
           if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer, price: r.error.admission });
-          else if (!r.ok && target() === peer && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorWanted()) {
+          else if (!r.ok && pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
             // A contact not yet admitted refused this total before paying: read
             // their quote again; this cap is never sent again.
             setDoorRefused({ peer, msat: cap });
-            setDoor(null);
+            if (untrack(door)?.peer === peer) setDoor(null);
             props.actions.doorOpened(peer);
           }
           if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
@@ -7419,6 +7444,13 @@ function Composer(props: {
           r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.file(t, frozenFile, frozenCap);
           // The file reached them: their card is dialled for good, as after a message.
           if (r.ok && atPress.card && t.kind === 'peer') props.actions.doorOpened(t.id);
+        }
+        if (r.ok) props.actions.doorOpened(peer);
+        else if (pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
+          // Their door price moved: read their quote again. A file's cap
+          // includes the file price, so its refusal never blocks a message.
+          if (untrack(door)?.peer === peer) setDoor(null);
+          props.actions.doorOpened(peer);
         }
         if (r.ok && unchanged()) fileGone();
         // A failed dial never reached the file send: say why, the file stays attached.

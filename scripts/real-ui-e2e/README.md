@@ -61,3 +61,28 @@ Native screenshot failure is reported, not silently treated as success.
 Evidence is scanned with the run's exact known credentials and the existing
 media-aware scanner. Native image pixels are not OCR-scanned; only the test
 app window is captured, using disposable identities.
+
+## Phone mode (`REAL_UI_PHONE=1`, off by default)
+
+For a phone app (a debug `regtest-test` build in the iOS Simulator) instead of
+the Mac window. With the exact value `1`, node A starts on its own, exactly as
+B does: no Mac app, no window driver, no window captures. A gets one extra
+listener, `[remote_access]` on its own ephemeral `127.0.0.1` port with
+`mdns = false`. A loopback listener advertises only itself, so the ticket names
+exactly that port. The run refuses 3141, 3242 and 1420 for every port it picks.
+
+After the channels are set up, `konsensus pair-ticket --ttl 30m` cuts one
+enrollment ticket. It is written at `0600` to `phone-pair-ticket` in the
+private run directory, never to evidence, and never through the command log
+(which records output). The runner logs the path, then keeps the network up
+until `phone-done` appears in the run directory, or `REAL_UI_PHONE_MINUTES`
+(default 30, at most 120) pass. While it holds, it checks the node socket
+guard on every pass and stops on a violation, and sends the fixture a read-only
+`snapshot` every 10 minutes so the fixture never reaches its own idle limit. It records A's payments and the channel
+capacities in `phone-after.json`; deciding whether the phone's message counts is
+the run plan's job, not this script's. Exit 0 means `phone-done` was created; 2
+means it timed out.
+
+The phone steps and the simulator's socket watch are not part of this script.
+The iOS Simulator shares this Mac's loopback, so a phone run also needs the
+socket watch and stop rule from its run plan.
