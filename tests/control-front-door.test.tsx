@@ -257,7 +257,6 @@ describe('front door Discover and editor', () => {
     for (const [what, reason] of [
       ['the node refused the dial', '/front-door/open failed (502): Recipient is offline.'],
       ['the node gave no reason', '/front-door/open failed (503)'],
-      ['the request to the node failed', '/front-door/open request failed: error sending request for url'],
       ['the answer could not be read', '/front-door/open decode failed: expected value at line 1 column 1'],
     ] as const) {
       it(`${what}: plain words, never the node's own`, async () => {
@@ -267,6 +266,24 @@ describe('front door Discover and editor', () => {
         expect(shown).not.toContain('Recipient is offline.');
       });
     }
+
+    it('your own box did not answer: it says so, not that their box did not', async () => {
+      const shown = await knockFails('/front-door/open request failed: error sending request for url');
+      expect(shown).toContain('Your box did not answer just now. Nothing was sent and nothing was paid. Try again in a little while.');
+      expect(shown).not.toContain('/front-door/open');
+    });
+
+    it('a refusal code from their card says what to do, never the code', async () => {
+      const shown = await knockFails('/front-door/open failed (400): front_door_invalid: this is your own front door');
+      expect(shown).toContain('This is your own card. Nothing was sent and nothing was paid.');
+      expect(shown).not.toContain('front_door_invalid');
+    });
+
+    it('a text the app does not know is not shown as is', async () => {
+      const shown = await knockFails('peer_not_ready:not_synced');
+      expect(shown).toContain(UNREACHED);
+      expect(shown).not.toContain('peer_not_ready');
+    });
 
     it('the node reached someone else: the card did not lead to their box', async () => {
       const shown = await knockFails('/front-door/open: the node connected to someone else');

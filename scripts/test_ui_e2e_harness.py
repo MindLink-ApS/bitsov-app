@@ -352,9 +352,17 @@ class PhoneModeTests(unittest.TestCase):
                              ('10.0.0.5/32', '10.0.0.6'),           # no room for a phone
                              ('10.0.0.5', '10.0.0.9'),              # no prefix: the size is unknown
                              ('10.0.0.5/33', '10.0.0.9'), ('10.0.0.5/x', '10.0.0.9'),
-                             ('10.0.0.5/255.255.255.0', '10.0.0.9')):  # prefix length only
+                             ('10.0.0.5/255.255.255.0', '10.0.0.9'),  # prefix length only
+                             # Wider than its private block: the "same network" would reach outside it.
+                             ('10.0.0.20/1', '10.200.0.1'), ('10.0.0.20/7', '10.200.0.1'),
+                             ('172.16.5.10/11', '172.16.9.1'),
+                             # Digits other than ASCII 0-9 are not a prefix length.
+                             ('10.0.0.5/2\u2074', '10.0.0.9'), ('10.0.0.5/\uff12\uff14', '10.0.0.9')):
             with self.subTest(listen=listen, peer=peer), self.assertRaises(RuntimeError):
                 self.lan(listen, peer)
+        # As wide as its private block is fine.
+        self.assertEqual(self.lan('10.0.0.20/8', '10.200.0.1'), ('10.0.0.20', '10.200.0.1'))
+        self.assertEqual(self.lan('172.16.5.10/12', '172.31.0.1'), ('172.16.5.10', '172.31.0.1'))
 
     def test_lan_addresses_must_be_one_private_ipv4_address(self):
         home = self.p.LAN_NETWORKS[2]  # the 192.168/16 range
