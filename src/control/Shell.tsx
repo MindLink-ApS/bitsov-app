@@ -7354,8 +7354,10 @@ function Composer(props: {
       // Dial a read card first (pays nothing). The approval stays watched while
       // it runs, and is checked again after it: leaving the chat or a replaced
       // approval meanwhile stops it here, before anything is sent or paid.
+      // Checked again after the dial: a refusal another press stored meanwhile counts too.
       const unreachable = (submittedMode === 'message' ? refusedAtSend(submittedPeer, cap, passed) : null)
-        ?? await dialFirst(submittedTrack, atPress.card, atPress.dial);
+        ?? await dialFirst(submittedTrack, atPress.card, atPress.dial)
+        ?? (submittedMode === 'message' ? refusedAtSend(submittedPeer, cap, passed) : null);
       const unbound = submittedMode === 'message' && bubble && pressed ? stillBound(pressed) : null;
       if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound); return; }
       // The dial failed, so send never runs and never replaces the bubble: take it away
@@ -7558,7 +7560,8 @@ function Composer(props: {
           if (queue.held()) { passed = null; queue.holdBack(t, bubble, text); return; }
           if (pressed) await followUp(pressed);
           // As in the budget path: dial, then check the approval again, then send.
-          const unreachable = refusedAtSend(peer, cap, passed) ?? await dialFirst(t, atPress.card, atPress.dial);
+          // Checked again after the dial: a refusal another press stored meanwhile counts too.
+          const unreachable = refusedAtSend(peer, cap, passed) ?? await dialFirst(t, atPress.card, atPress.dial) ?? refusedAtSend(peer, cap, passed);
           const unbound = pressed ? stillBound(pressed) : null;
           if (unbound) { queue.withdraw(t, bubble, text, unbound); return; }
           // As in the budget path: a failed dial never reaches send, which would take the bubble away.
