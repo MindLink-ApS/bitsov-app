@@ -142,9 +142,11 @@ class GrantDesk:
 
     `poll()` is called only from `hold()`, so a request counts only while the
     phone hold runs. The run dir must be 0700 and the file a regular 0600 file
-    of this user (not a link); anything else is refused and logged. The file is
-    deleted once read, refused or not. A file of another user, or a run dir that
-    is not private, stops the run. After the one grant, any further request is
+    of this user (not a link); anything else is refused and logged. A regular
+    file is deleted once read, refused or not. Anything that is not a regular
+    file (a directory, a link, a socket) is refused and left in place, logged
+    once, and the hold goes on. A file of another user, or a run dir that is
+    not private, stops the run. After the one grant, any further request is
     refused.
     """
 
@@ -156,14 +158,20 @@ class GrantDesk:
         self.uid = os.getuid() if uid is None else uid
         self.issued = False
         self.grant = None
+        # Entries refused and left in place, by (device, inode): logged once, not every pass.
+        self._left = set()
 
     def _refuse(self, why, remove=True):
         self.log('phone: grant request refused:', why)
         if remove:
+            # Never raises into hold(): whatever is there now (a directory swapped
+            # in, say) is left in place and said so, and the hold goes on.
             try:
                 self.path.unlink()
             except FileNotFoundError:
                 pass
+            except OSError as e:
+                self.log(f'phone: the refused request could not be removed ({e.strerror}); left in place')
 
     def poll(self):
         """Handle a pending request, if any. True only on the pass that issues the grant."""
@@ -181,7 +189,13 @@ class GrantDesk:
             self._refuse('not owned by this user', remove=False)
             raise RuntimeError('phone grant: a request file of another user; stopping')
         if not stat.S_ISREG(info.st_mode):
-            self._refuse('not a regular file')
+            # Not ours to remove (a directory, a link, a socket): refused, left
+            # alone, logged once. The hold goes on; a regular 0600 file in its
+            # place later is handled as usual.
+            key = (info.st_dev, info.st_ino)
+            if key not in self._left:
+                self._left.add(key)
+                self._refuse('not a regular file; left in place', remove=False)
             return False
         if stat.S_IMODE(info.st_mode) != 0o600:
             self._refuse('not mode 0600')
