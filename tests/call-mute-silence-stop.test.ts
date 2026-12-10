@@ -145,10 +145,11 @@ function phone() {
   calls = createCallEngine(deps);
   const engine = calls;
   // The capture worklet posts a frame every 20 ms: a quiet room's noise floor, or exact zeros.
-  // A disconnected capture worklet hears nothing and posts nothing: the frames stop with the call's audio graph.
-  const pump = setInterval(() => {
+  // A disconnected capture worklet hears nothing and posts nothing; a capture node made later
+  // (a new call's audio graph) gets frames again, so the pump only skips, never stops.
+  setInterval(() => {
     const capture = [...FakeWorkletNode.made].reverse().find((m) => m.name === 'bitsov-call-capture')?.node;
-    if (capture?.disconnected) { clearInterval(pump); return; }
+    if (capture?.disconnected) return;
     const zero = osSilenced || !mic.enabled;
     // A fresh buffer each frame, as the worklet transfers a new one every time.
     capture?.port.onmessage?.({ data: { type: 'frame', pcm: zero ? new Float32Array(960) : NOISE_FLOOR.slice() } });
