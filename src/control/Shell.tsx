@@ -190,6 +190,7 @@ import type {
   SpendView,
   DeviceView,
   TrackRef,
+  Undelivered,
   WalletOverview,
 } from './types';
 
@@ -2297,6 +2298,7 @@ export function ControlCenter(props: Props) {
       update({ ownerApproval: null });
       const r = await act(() => source.retry(t.id, text, approvedMsat));
       void loadBudget();
+      const withoutDue = ({ message_due_msat: _, ...rest }: Undelivered) => rest;
       if (r.ok) {
         setPendingRevision((v) => v + 1);
         update(null);
@@ -2309,14 +2311,14 @@ export function ControlCenter(props: Props) {
         update({ ownerApproval: null, note: isChainUnavailable(r.error) ? tr('chainUnavailableRetry') : null });
       } else if (r.error.code === 'retry_needs_admission') {
         // Stopped before paying: the price to approve, when the node could tell.
-        update({ admission: r.error.admission ?? null, note: r.error.message });
+        update({ paid: withoutDue(a.paid), admission: r.error.admission ?? null, note: r.error.message });
       } else {
         // A refusal before dispatch (approval, price) keeps the retry; anything else ends it.
         // A refused approved price is spent: Retry delivery asks for the current one.
         // Only a code proven unpaid keeps Retry delivery: any other (e.g. budget_unreadable after a paid
         // retry, app.rs refine_retry_fee) may have paid, so retrying from here could pay again.
         const ends = r.error.code === 'retry_unavailable' || !provenUnpaid(r.error.code);
-        update({ paid: { ...a.paid, retry: !ends }, note: r.error.message, admission: r.error.code === 'price_cap_exceeded' ? null : a.admission });
+        update({ paid: { ...withoutDue(a.paid), retry: !ends }, note: r.error.message, admission: r.error.code === 'price_cap_exceeded' ? null : a.admission });
       }
       return r;
     },
@@ -5499,6 +5501,7 @@ function UndeliveredView(props: {
   const [busy, setBusy] = createSignal(false);
   usePairingActivity(() => busy() || !!props.a.ownerApproval);
   const copy = () => undeliveredCopy(props.a.paid);
+  const showingAsk = () => Boolean(props.a.paid.retry && props.onRetry && props.a.admission);
   const run = async (f: () => Promise<unknown>) => {
     if (busy()) return;
     setBusy(true);
@@ -5509,6 +5512,9 @@ function UndeliveredView(props: {
     <div class="artifact out failed" data-artifact="undelivered" data-paid-msat={props.a.paid.paid_msat}>
       <span class="kind">{copy().title}</span>
       <span data-undelivered-line>{copy().body}</span>
+      <Show when={!showingAsk() ? copy().messageDue : undefined}>
+        {(line) => <span class="hint" data-undelivered-message-due>{line()}</span>}
+      </Show>
       <details class="quiet-detail" data-undelivered-detail>
         <summary>{tr('uiDetails')}</summary>
         <p>{copy().detail}</p>

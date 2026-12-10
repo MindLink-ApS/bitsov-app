@@ -509,6 +509,8 @@ export type ActionError = {
   reason?: string;
   /** `approval_budget_exceeded`: what the node says is left. */
   remaining_msat?: number;
+  /** `price_cap_exceeded` (`message_price_due`): exact all-in cap the retry needs. */
+  required_msat?: number;
   /** `payment_settled_undelivered` only. */
   undelivered?: Undelivered;
   /** `retry_needs_admission` / `readmission_quoted`: the price to approve, when the node could tell. */
@@ -544,14 +546,16 @@ export type OpList = { operations: OpView[]; skipped: number; has_more: boolean;
  * still needs a payment: the message's price, and admission again if the
  * contact reconnected. `total_msat` is the cap the owner approves. `quoted`:
  * the contact's own signed quote; otherwise an estimate from the admission paid before.
+ * `total_only`: the node gave only the all-in total; the parts are unknown.
  */
-export type AdmissionPrice = { admission_msat: number; message_msat: number; max_routing_fee_msat?: number; total_msat: number; quoted: boolean };
+export type AdmissionPrice = { admission_msat: number; message_msat: number; max_routing_fee_msat?: number; total_msat: number; quoted: boolean; total_only?: boolean };
 
 /**
  * The node settled payment but the message did not go. `retry`: the node said a
- * retry re-sends its paid proof rather than paying again.
+ * retry re-sends its paid proof rather than paying again. `message_due_msat`:
+ * the recipient's message price still due on a retry (principal only), when reported.
  */
-export type Undelivered = { paid_msat: number; retry: boolean };
+export type Undelivered = { paid_msat: number; retry: boolean; message_due_msat?: number };
 
 /** Public owner handoff only; no owner credential is exposed to the app. */
 export type OwnerContactApproval = {
