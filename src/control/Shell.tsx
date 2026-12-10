@@ -6505,7 +6505,8 @@ function Composer(props: {
     // or hit an expired card). Asked of the app, not this chat, at send time.
     if (!props.actions.doorPending(card.node_id)) return null;
     const failed = await dial(card);
-    return failed === null ? null : { code: 'not_dispatched', message: failed };
+    // Said plainly, for message and file alike: the node's own reason is not for the owner.
+    return failed === null ? null : { code: 'not_dispatched', message: tr('dialFailedNothingPaid') };
   };
   /**
    * Checked again right before a message is dispatched, not only at the press:

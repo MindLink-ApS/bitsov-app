@@ -553,6 +553,36 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     });
   }
 
+  for (const [path, openWindow] of [['an open window', true], ['the contact budget', false]] as const) {
+    it(`a file whose dial fails through ${path} says so plainly, pays nothing and stays attached`, { timeout: 30_000 }, async () => {
+      vi.useRealTimers();
+      vi.stubEnv('VITE_TOUCH_SEND_FIRST', '0');
+      const host = freshMacHost({ dialFails: true, openWindow });
+      await toDiscover(host);
+      type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+      $<HTMLButtonElement>('[data-discover-read]')!.click();
+      await waitFor(() => expect($('[data-doorstep-name]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+      const input = $<HTMLInputElement>('[data-file-input]')!;
+      Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      if (!openWindow) {
+        // A file approval does not chain into the send: the second press sends.
+        await waitFor(() => expect(sendButton().textContent).toMatch(/^Send/), { timeout: 5_000 });
+        await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+        sendButton().click();
+      }
+      await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1), { timeout: 5_000 });
+      await waitFor(() => expect(mount.textContent).toContain('We could not reach their box just now. Nothing was sent and nothing was paid. Try again in a little while.'), { timeout: 5_000 });
+      expect(host.used('file_send')).toHaveLength(0);
+      expect(host.s.paid).toEqual([]);
+      expect(mount.textContent).toContain('brief.txt');
+      expect(mount.textContent).not.toContain('Recipient is offline.');
+    });
+  }
+
   it('a first FILE whose answer was lost, confirmed by the check, ends the card: after it expires a message still goes', { timeout: 30_000 }, async () => {
     vi.stubEnv('VITE_TOUCH_SEND_FIRST', '0');
     const host = freshMacHost({ openWindow: true, unknownFileFirst: true, expiresIn: 120 });
@@ -774,7 +804,8 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     await waitFor(() => expect($('[data-doorstep-name]')).not.toBeNull());
     await attach();
     await pressUntil(() => host.used('front_door_open').length > 0);
-    await waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Recipient is offline.'), { timeout: 5_000 });
+    await waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('We could not reach their box just now. Nothing was sent and nothing was paid. Try again in a little while.'), { timeout: 5_000 });
+    expect(mount.textContent).not.toContain('Recipient is offline.');
     expect(mount.textContent).toContain('brief.txt');
     expect(host.used('file_send')).toHaveLength(0);
     expect(host.s.paid).toEqual([]);
@@ -785,7 +816,8 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     await readCard(host);
     await attach();
     await pressUntil(() => host.used('front_door_open').length > 0);
-    await waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Recipient is offline.'), { timeout: 5_000 });
+    await waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('We could not reach their box just now. Nothing was sent and nothing was paid. Try again in a little while.'), { timeout: 5_000 });
+    expect(mount.textContent).not.toContain('Recipient is offline.');
     expect(mount.textContent).toContain('brief.txt');
     expect(host.used('file_send')).toHaveLength(0);
     expect(host.s.paid).toEqual([]);
