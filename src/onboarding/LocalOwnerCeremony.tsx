@@ -5,6 +5,7 @@ import { usePairingActivity } from '../pairingActivity';
 import { invoke } from '@tauri-apps/api/core';
 import { LocalTrustDisclosure } from './LocalTrustDisclosure';
 import { trustInSetup } from './trustInSetup';
+import { BACKUP_TOUCH_ID_REASON } from './backupSheet';
 export interface PendingOwner {
   ceremony_id: string; node_id: string; mnemonic: string;
   backup_check: number[]; expires_at: number;
@@ -200,6 +201,8 @@ export function LocalOwnerCeremony(props: {
           <p>{t('obLocalTrustInSetup')}</p>
         </LocalTrustDisclosure>
       </Show>
+      {/* The Touch ID sheet's own words, shown before the press, so the sheet shows nothing new. */}
+      <Show when={touchId()}><p data-backup-sheet-text>{t('obBackupTouchIdAsks', BACKUP_TOUCH_ID_REASON)}</p></Show>
       <button disabled={busy()} onClick={finalize}>{touchId() ? t('obConfirmBackupTouchId') : t('obConfirmBackup')}</button>
     </Show>
     <Show when={step() === 'uncertain'}>
