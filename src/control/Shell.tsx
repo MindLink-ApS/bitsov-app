@@ -45,6 +45,7 @@ import { pollingSource } from './polling';
 import { deliveryPoller } from './deliveryPoll';
 import { readSpendPreset, saveSpendPreset } from './prefs';
 import { WelcomeHome } from './WelcomeHome';
+import { pasteOnWelcomeEnabled } from './pasteOnWelcome';
 import { ChainNotice } from './ChainNotice';
 import { DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
@@ -2405,9 +2406,12 @@ export function ControlCenter(props: Props) {
   };
   const closeWallet = () => { setWalletTab(null); if (phoneShell()) setPhoneTab('chats'); };
 
+  // VITE_PASTE_ON_WELCOME: a link read on the start screen, handed to Browse once.
+  const [welcomeLink, setWelcomeLink] = createSignal<string | null>(null);
   const welcomeHome = () => <WelcomeHome overview={overview()} moneyBlocked={moneyBlocked()} walletReady={wallet() !== null && !errors.wallet}
       onShare={() => { setTab('frontdoor'); setContextOpen(true); }}
       onAddContact={() => setTrack({ kind: 'discover' })}
+      onReadCard={pasteOnWelcomeEnabled() ? (link) => { setWelcomeLink(link); setTrack({ kind: 'discover' }); } : undefined}
       onAddSats={() => openWallet('receive')} />;
 
   // Desktop: the money notice floats over the message list (StreamFrame) when there is one, and
@@ -2585,6 +2589,8 @@ export function ControlCenter(props: Props) {
                   <DiscoverPanel
                     source={source}
                     now={now()}
+                    initialLink={welcomeLink() ?? undefined}
+                    onInitialLinkTaken={() => setWelcomeLink(null)}
                     onKnocked={(card) => {
                       const step: Doorstep = {
                         node_id: card.node_id,
