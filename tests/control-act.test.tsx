@@ -473,6 +473,9 @@ describe('acting from the track', () => {
     let price = 2000;
     const sent: string[] = [];
     const host = stubHost({
+      // Already written to: an ordinary price change, not a first contact's
+      // refused total (whose queued messages are never dispatched again).
+      messages_list: () => [{ id: 'm0', kind: 0, sender: OWN, recipient: A, timestamp: 1_724_999_000_000, plaintext: 'earlier', payment_amount_msat: 2000 }],
       price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: price, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
       spend_request: () => { host.spend.v = openView(null, 'cd35'); return { ...host.spend.v, request_id: null }; },
       message_send: async (args) => {

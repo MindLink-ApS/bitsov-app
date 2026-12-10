@@ -78,7 +78,22 @@ private run directory, never to evidence, and never through the command log
 until `phone-done` appears in the run directory, or `REAL_UI_PHONE_MINUTES`
 (default 30, at most 120) pass. While it holds, it checks the node socket
 guard on every pass and stops on a violation, and sends the fixture a read-only
-`snapshot` every 10 minutes so the fixture never reaches its own idle limit. It records A's payments and the channel
+`snapshot` every 10 minutes so the fixture never reaches its own idle limit. Node A runs with `--owner-control`, so a spend grant needs the phrase A prints
+on its own terminal, which is this runner's. During the hold, the operator asks
+for it by writing one line `<op> <sats> <for>` (for example `op123 20 10m`) to
+`phone-grant` in the run directory, as a `0600` file of the same user. The
+runner then issues the grant itself through `konsensus grant`, once per run, at
+most 50 sats and 24 h, deletes the file, and logs "grant issued by the test
+runner on A's console, on a run-dir request (same uid)" with the op (never the phrase).
+`phone-after.json` records it as `spend_grant` with `grant_source:
+"runner-file"`.
+
+**This bypasses the human-at-console step, and it is for regtest only.** Any
+process of the same user can write that file, so such a grant is the runner's,
+not an owner's approval, and a run that uses it must never be reported as
+owner-approved. A malformed, second, linked or
+non-`0600` request is refused, logged and deleted; a file of another user or a
+run directory that is not `0700` stops the run. It records A's payments and the channel
 capacities in `phone-after.json`; deciding whether the phone's message counts is
 the run plan's job, not this script's. Exit 0 means `phone-done` was created; 2
 means it timed out.
