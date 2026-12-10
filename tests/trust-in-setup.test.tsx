@@ -389,7 +389,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     expect(onComplete).not.toHaveBeenCalled();
   });
 
-  it('signals onTrustPending before finalize resolves, cancels on mounted reject, and stays silent when unmounted or ineligible', async () => {
+  it('signals onTrustPending before finalize resolves, cancels on a reject mounted or not, and stays silent when ineligible', async () => {
     vi.stubEnv('VITE_TRUST_IN_SETUP', '1');
 
     // 1. Signals onTrustPending before finalize resolves; rejection while mounted calls onTrustPendingCancelled.
@@ -423,7 +423,8 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     dispose!();
     mount!.remove();
 
-    // 2. Unmounting before finalize rejects does not call onTrustPendingCancelled.
+    // 2. Unmounted before finalize rejects (a status poll took the screen away):
+    //    the pending trust read is still cancelled, exactly once.
     let rejectUnmounted!: (err: Error) => void;
     const onPendingUnmounted = vi.fn();
     const onCancelledUnmounted = vi.fn();
@@ -444,7 +445,24 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     dispose = undefined;
     rejectUnmounted(new Error('Late failure'));
     await tick();
-    expect(onCancelledUnmounted).not.toHaveBeenCalled();
+    expect(onCancelledUnmounted).toHaveBeenCalledTimes(1);
+
+    // 2b. Unmounted before finalize resolves: nothing is cancelled.
+    let resolveUnmounted!: () => void;
+    const onCancelledResolved = vi.fn();
+    mountCeremony(
+      { finalize: vi.fn(() => new Promise<void>((resolve) => { resolveUnmounted = resolve; })) },
+      { touchId: true, onTrustPending: vi.fn(), onTrustPendingCancelled: onCancelledResolved },
+    );
+    await clickButton(mount!, 'Create identity');
+    await clickButton(mount!, 'I wrote it down');
+    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    await tick();
+    dispose!();
+    dispose = undefined;
+    resolveUnmounted();
+    await tick();
+    expect(onCancelledResolved).not.toHaveBeenCalled();
 
     // 3. No Touch ID or missing node_id never calls onTrustPending or onTrustPendingCancelled even if finalize rejects.
     for (const [override, touchId] of [
