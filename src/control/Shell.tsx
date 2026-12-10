@@ -1047,15 +1047,6 @@ export function ControlCenter(props: Props) {
       if (t.kind === 'peer') {
         foldRooms(page, false);
         if (page.some(m => isCallKind(m.kind))) noteCallHistory(t.id.toLowerCase());
-        // A read card stays pending until its first send settles. A send whose
-        // result was unknown never says so; the node's thread does: a paid message
-        // of ours to them, sent after the card was read, means their door is open.
-        const peer = t.id.toLowerCase();
-        const step = doorstep[peer];
-        const me = ownId().toLowerCase();
-        if (step?.pending && step.read_at_ms !== undefined && me && page.some((m) =>
-          m.sender?.toLowerCase() === me && m.recipient?.toLowerCase() === peer &&
-          (m.payment_amount_msat ?? 0) > 0 && m.timestamp >= step.read_at_ms!)) setDoorstep(peer, 'pending', false);
       }
       // After the thread, so a restored send whose message is already here is not shown twice.
       loadOps(t);
@@ -1329,6 +1320,12 @@ export function ControlCenter(props: Props) {
    * names the operation an error is about, which may be another one (its
    * pending fence), so it never identifies, deletes or relabels that card as sent.
    */
+  /** A pending read card ends when the operation it waits on is the one confirmed. */
+  const endCard = (peer: string, opId: string) => {
+    const key = peer.toLowerCase();
+    const step = doorstep[key];
+    if (step?.pending && step.unknown_op === opId) setDoorstep(key, { ...step, pending: false, unknown_op: undefined });
+  };
   const opOf = (a: Artifact): string | undefined =>
     a.type === 'failed' ? a.error.operation_id : a.type === 'undelivered' ? a.operationId : a.type === 'restored' ? a.op.op_id : undefined;
   /** Operations a receipt confirmed: an op list snapshot never brings them back as open. */
@@ -1341,6 +1338,8 @@ export function ControlCenter(props: Props) {
   const confirmOperation = (t: TrackRef, opId: string | undefined, messageId: string) => {
     if (!opId) return;
     confirmedOps.add(opId);
+    // A receipt for the send whose result was unknown: its card's door is open.
+    if (t.kind === 'peer') endCard(t.id, opId);
     setArtifacts(trackKey(t), (old) => (old ?? [])
       .filter((a) => a.type !== 'restored' || a.op.op_id !== opId)
       // A failed card linked to it keeps its words; its cached money claim (e.g. "not paid") is superseded by the receipt.
@@ -1354,6 +1353,12 @@ export function ControlCenter(props: Props) {
   const foldOps = (t: TrackRef, list: OpList) => {
     if (t.kind !== 'peer') return;
     const key = trackKey(t);
+    // A read card whose first send's result was unknown: the node's record of
+    // that very operation (by id, never by clock) says whether it went through.
+    const step = doorstep[t.id.toLowerCase()];
+    if (step?.pending && step.unknown_op && list.operations.some((o) => o.op_id === step.unknown_op && DOOR_OPEN_OP.has(o.state))) {
+      endCard(t.id, step.unknown_op);
+    }
     // A snapshot may predate a receipt: a confirmed operation is never shown as open again.
     const byId = new Map(list.operations.filter((o) => o.peer.toLowerCase() === t.id.toLowerCase() && !confirmedOps.has(o.op_id)).map((o) => [o.op_id, o]));
     const known = new Set((threads.t[key] ?? []).map((m) => m.id));
@@ -2019,8 +2024,8 @@ export function ControlCenter(props: Props) {
         void loadWallet();
       }
       // The check may have settled an open operation: re-read the host's record
-      // for this chat, and its thread (a settled send is now there, which also
-      // ends a read card that send was the first to).
+      // for this chat (which also ends a read card whose first send it was), and
+      // its thread, where a settled send now shows.
       const here = track();
       if (here) { loadOps(here); loadThread(here); }
       return r;
@@ -2159,6 +2164,11 @@ export function ControlCenter(props: Props) {
         : Object.fromEntries((roomQuote()?.members ?? []).map((m) => [m.node_id, m.msat]));
       const settled = await act(() => source.send(t.id, t.kind === 'room', text, maxMsat, t.kind === 'room' ? memberCaps : undefined, firstContactMsat));
       const r = settled;
+      // A first send to a read card whose result is not known: remember its
+      // operation, so the node's later word on that operation can end the card.
+      if (!r.ok && t.kind === 'peer' && r.error.operation_id && !provenUnpaid(r.error.code) && doorstep[t.id.toLowerCase()]?.pending) {
+        setDoorstep(t.id.toLowerCase(), 'unknown_op', r.error.operation_id);
+      }
       // Classified by error code only. An error's operation_id is a link: the
       // host reuses an id for a resend over a resumable record, and names its
       // pending fence's op, so an id never proves that nothing was dispatched.
@@ -2639,7 +2649,6 @@ export function ControlCenter(props: Props) {
                         expires_at: card.expires_at,
                         link: card.link,
                         pending: true,
-                        read_at_ms: Date.now(),
                         display_name: card.profile.display_name,
                       };
                       setDoorstep(card.node_id.toLowerCase(), step);
@@ -5528,6 +5537,8 @@ const ECHO_SKEW_MS = 120_000;
 /** Op states whose result the host has not established. */
 const OPEN_OP = new Set<OperationState>(['dispatching', 'unknown']);
 /** Op states the host still treats as unfinished: restored after a restart, each said as it is. */
+/** Operation states in which the first-contact payment went through: their door is open. */
+const DOOR_OPEN_OP = new Set<OperationState>(['paid', 'paid_undelivered', 'settled']);
 const RESTORE_OP = new Set<OperationState>(['dispatching', 'unknown', 'paid', 'paid_undelivered', 'admission_resumable']);
 /**
  * The host's record of an operation, in accounting terms only (`paid_msat`

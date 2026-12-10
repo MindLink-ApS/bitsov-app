@@ -51,10 +51,11 @@ const frontDoor = (expiresIn = 3600): FrontDoor => ({
 });
 
 /** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
-function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean; unknownFirst?: boolean } = {}) {
+function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean; unknownFirst?: boolean; nodeClockBehindMs?: number } = {}) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   // What the node holds as sent: the thread the app reads back.
+  let firstSettled = false;
   const stored: { id: string; kind: number; sender: string; recipient: string; timestamp: number; plaintext: string; payment_amount_msat: number }[] = [];
   const callbacks = new Map<number, (e: unknown) => void>();
   const s = {
@@ -124,7 +125,7 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
     ],
     // `unknownFirst`: the node settled the first send, but its answer was lost;
     // the payment check confirms it.
-    spend_reconcile: () => 'Accounted: the earlier payment settled and the message was delivered.',
+    spend_reconcile: () => { firstSettled = true; return 'Accounted: the earlier payment settled and the message was delivered.'; },
     file_price: () => ({ principal_msat: 3000, max_routing_fee_msat: 0, total_msat: 3000 }),
     file_send: (a) => ({ message_id: 'file-1', recipient: a!.recipient as string, filename: a!.filename as string, amount_msat: 3000, sent_at_ms: Date.now() }),
     front_door_read: async () => { await opts.readGate; return frontDoor(opts.expiresIn); },
@@ -174,8 +175,8 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
         throw { code: 'price_cap_exceeded', message: 'The all-in price changed. Review the new quote.' };
       }
       s.paid.push(3000, 2000);
-      stored.push({ id: `m${stored.length + 1}`, kind: 0, sender: OWN, recipient: a!.recipient as string, timestamp: Date.now(), plaintext: a!.plaintext as string, payment_amount_msat: 2000 });
-      if (opts.unknownFirst && stored.length === 1) throw { code: 'payment_unknown', message: 'The payment result is not known yet.' };
+      stored.push({ id: `m${stored.length + 1}`, kind: 0, sender: OWN, recipient: a!.recipient as string, timestamp: Date.now() - (opts.nodeClockBehindMs ?? 0), plaintext: a!.plaintext as string, payment_amount_msat: 2000 });
+      if (opts.unknownFirst && stored.length === 1) throw { code: 'payment_unknown', message: 'The payment result is not known yet.', operation_id: 'op-first' };
       return {
         message_id: 'first-paid', recipient: a!.recipient as string, is_room: false, delivered: true,
         amount_msat: 2000, readmission_msat: 3000, fee_paid_msat: 0, sent_at_ms: Date.now(),
@@ -184,7 +185,13 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
     live_link: () => null,
     // `ops`: the host holds one open message op for Robin from an earlier run (restorable).
     op_list: () => ({
-      operations: opts.ops ? [{ op_id: 'op-earlier', kind: 'message', peer: ROBIN, call_id: null, state: 'unknown', cap_msat: 4000, paid_msat: null, message_id: null }] : [],
+      operations: [
+        ...(opts.ops ? [{ op_id: 'op-earlier', kind: 'message', peer: ROBIN, call_id: null, state: 'unknown', cap_msat: 4000, paid_msat: null, message_id: null }] : []),
+        // The first send whose answer was lost: unknown until the check settles it.
+        ...(opts.unknownFirst && stored.length > 0
+          ? [{ op_id: 'op-first', kind: 'message', peer: ROBIN, call_id: null, state: firstSettled ? 'settled' : 'unknown', cap_msat: 15_000, paid_msat: firstSettled ? 5000 : null, message_id: firstSettled ? 'm1' : null }]
+          : []),
+      ],
       skipped: 0, has_more: false,
     }),
     'plugin:event|listen': (a) => a!.handler as number,
@@ -504,6 +511,27 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
   // expired card is never dialled again.
   it('a first send whose result was unknown, confirmed by the check, ends the card: after it expires the next message still goes', { timeout: 30_000 }, async () => {
     const host = freshMacHost({ unknownFirst: true, expiresIn: 120 });
+    await readCard(host);
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
+    // The owner checks the payment: settled. The node's thread now holds the message.
+    const check = await waitFor(() => { const b = $<HTMLButtonElement>('[data-spend-reconcile]'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    check.click();
+    await waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    // The card expires (the spending window from the first approval is still open).
+    await vi.advanceTimersByTimeAsync(150_000);
+    type($<HTMLTextAreaElement>('[data-composer] textarea')!, 'Second message');
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 10_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(2), { timeout: 10_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
+    expect(host.used('message_send')[1].args).toMatchObject({ plaintext: 'Second message' });
+  });
+
+  it('the same with the node clock ten minutes behind: the check ends the card by its operation, not by time', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ unknownFirst: true, expiresIn: 120, nodeClockBehindMs: 600_000 });
     await readCard(host);
     sendButton().click();
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
