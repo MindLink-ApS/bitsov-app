@@ -6,9 +6,10 @@ import { setLanguagePref } from '../src/i18n';
 import type { PairingView } from '../src/onboarding/pairing';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { setShowLegacyRoomsUi } from '../src/control/Shell';
-import type { ActionError, SpendView } from '../src/control/types';
+import type { ActionError, BudgetView, SpendView } from '../src/control/types';
+import { SAMPLE_PRESETS } from '../src/control/sample';
 import {
-  approvalReason, refusalText, termLines, weeklyOffer, WEEKLY_BUDGET_TERMS,
+  approvalReason, refusalText, RELATION_ENVELOPE_ID_CAPABILITY, termLines, weeklyOffer, WEEKLY_BUDGET_TERMS,
   type ApprovalView, type DeviceKeysView,
 } from '../src/control/ownerApproval';
 import NODE_STATUS_OVERVIEW from './fixtures/node-status-overview.json';
@@ -304,13 +305,31 @@ const view = (state: SpendView['state'], extra: Partial<SpendView> = {}): SpendV
   state, basis: null, open_until_ms: null, pending: null, window_ms: 600_000, granted_op: null, armed_by_request: null, ...extra,
 });
 
-function stubHost(capabilities: string[], ownerDevices: number, o: { registered?: boolean; pendingAtStart?: boolean; cooldownUntil?: number; openGate?: Promise<void> } = {}) {
+const DAY = 86_400_000;
+function stubHost(capabilities: string[], ownerDevices: number, o: { registered?: boolean; pendingAtStart?: boolean; cooldownUntil?: number; openGate?: Promise<void>; withBudget?: boolean } = {}) {
   resetContactsForTests();
   setPetname(A, 'Robin');
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   const callbacks = new Map<number, (e: unknown) => void>();
   const consolePending = () => view('pending', { pending: { op_id: 'ab12', expires_at_ms: Date.now() + 900_000, owner_action: 'konsensus grant --op ab12', owner_can_grant: true } });
   const spend = { v: o.pendingAtStart ? consolePending() : view('locked') };
+  const budget: { v: BudgetView } = {
+    v: {
+      paused: false,
+      autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null },
+      waiting_for_owner: false,
+      armed_by_request: null,
+      preset: 'careful',
+      ceiling_msat: 500_000,
+      spent_msat: 0,
+      unsettled_msat: 0,
+      rows: [{ target: A, room: false, limit_msat: 50_000, spent_msat: 0 }],
+      presets: SAMPLE_PRESETS,
+      window_ms: DAY,
+      max_daily_msat: 100_000_000,
+      node_grant: null,
+    },
+  };
   let approved = false;
   const REPLIES: Record<string, (args?: Record<string, unknown>) => unknown> = {
     node_status: () => ({ ready: true, node_id: OWN, error: null }),
@@ -334,6 +353,35 @@ function stubHost(capabilities: string[], ownerDevices: number, o: { registered?
       spend.v = consolePending();
       return { ...spend.v, request_id: 'ab12' };
     },
+    ...(o.withBudget ? {
+      budget_status: () => budget.v,
+      first_contact_quote: (args) => ({ recipient: args!.peer, admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 0, total_msat: 2000, expires_at: Math.floor(Date.now() / 1000) + 60 }),
+      budget_approve: (args) => {
+        spend.v = consolePending();
+        budget.v = {
+          ...budget.v,
+          paused: false,
+          waiting_for_owner: true,
+          autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null },
+          armed_by_request: null,
+          ceiling_msat: (args?.ceiling_msat as number) ?? budget.v.ceiling_msat,
+        };
+        return { ...budget.v, request_id: 'ab12', granted_op: null };
+      },
+      relation_approve: (args) => {
+        const peer = (args!.peer as string).toLowerCase();
+        const until = Date.now() + DAY;
+        spend.v = view('open', { basis: 'node_grant', open_until_ms: Date.now() + 600_000, granted_op: 'cd34', armed_by_request: null, envelope_id: 'env-1' });
+        budget.v = {
+          ...budget.v,
+          node_grant: {
+            budget_msat: 200_000, remaining_msat: 200_000, per_call_max_msat: 200_000, expires_at_ms: until,
+            envelopes: { [peer]: until }, envelope_id_by_recipient: { [peer]: 'env-1' },
+          },
+        };
+        return spend.v;
+      },
+    } : {}),
     owner_approval_request: (args) => weeklyView(ownerDevices === 1 && !!o.registered && capabilities.includes(SELF[2]), {
       request: (args!.request as ApprovalView['request']),
     }),
@@ -343,6 +391,14 @@ function stubHost(capabilities: string[], ownerDevices: number, o: { registered?
     weekly_budget_open: () => {
       const opened = () => {
         spend.v = view('open', { basis: 'node_grant', open_until_ms: Date.now() + 600_000, granted_op: 'cd34', armed_by_request: 'ef56' });
+        if (o.withBudget) {
+          budget.v = {
+            ...budget.v,
+            waiting_for_owner: false,
+            autopay: { state: 'open', open_until_ms: Date.now() + DAY, ceiling_msat: budget.v.ceiling_msat, basis: 'node_grant' },
+            armed_by_request: 'ef56',
+          };
+        }
         return { ...spend.v, request_id: 'ef56' };
       };
       if (!o.openGate) return opened();
@@ -376,6 +432,7 @@ describe('weekly budget in the app', () => {
     setShowLegacyRoomsUi(false);
     setLanguagePref('en');
     dispose?.(); dispose = undefined; mount?.remove();
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
@@ -438,6 +495,94 @@ describe('weekly budget in the app', () => {
     await vi.advanceTimersByTimeAsync(WEEKLY_POLL_MS);
     await waitFor(() => expect(host.used('weekly_budget_open')).toHaveLength(1));
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+  });
+
+  // What actually happens today on a 1:1 peer chat when this Mac is the box's
+  // only owner device (`device_key_status.state === 'registered'`, required by
+  // `weeklyOffer` for `self: true`):
+  // 1. `needsTouch()` in `src/control/Shell.tsx` is true before the first send
+  //    (because `touchable()` is true and `liveGrantRemaining()` is null), which
+  //    makes `needsFirstSpend()` false and labels `[data-send]` "Approve with
+  //    Touch ID" / "Godkend med Touch ID".
+  // 2. Pressing Send never opens `FirstSpendSheet`, never calls `budget_approve`,
+  //    never shows `[data-weekly-budget]`, and never calls
+  //    `weekly_budget_self_approve` or `weekly_budget_open`. Instead `submit()`
+  //    calls `relation_approve` (per-contact Touch ID).
+  // 3. Because `budget().node_grant` is null before the first approval,
+  //    `touchBindable()` is false, so `canContinue('touch')` is false: even after
+  //    `relation_approve` succeeds, `approvedPlain(true)` sets
+  //    `[data-composer-note]` to "Approved. Press Send to send it." /
+  //    "Godkendt. Tryk Send for at sende.", leaves `'gm Robin'` in the composer,
+  //    and never calls `message_send` without a second Send press.
+  it.each(['en', 'da'] as const)('flag off: this Mac is the only owner device, and the waiting message needs a second press (%s)', async (lang) => {
+    setLanguagePref(lang);
+    const host = stubHost(SELF, 1, { registered: true, withBudget: true });
+    await openApp();
+    const box = $('[data-composer] textarea') as HTMLTextAreaElement;
+    box.value = 'gm Robin';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    await waitFor(() => {
+      const send = $<HTMLButtonElement>('[data-send]')!;
+      expect(send.disabled).toBe(false);
+      expect(send.textContent).toBe(lang === 'da' ? 'Godkend med Touch ID' : 'Approve with Touch ID');
+    });
+    // First press: per-contact Touch ID only. No first-spend sheet, no weekly budget.
+    $('[data-send]')!.click();
+    await waitFor(() => expect(host.used('relation_approve')).toHaveLength(1));
+    await waitFor(() => expect($('[data-composer-note]')?.textContent ?? '').toMatch(lang === 'da' ? /Tryk Send for at sende/ : /Press Send to send it/));
+    expect($('[data-first-spend-sheet]')).toBeNull();
+    expect(host.used('budget_approve')).toHaveLength(0);
+    expect(host.used('weekly_budget_self_approve')).toHaveLength(0);
+    expect(host.used('weekly_budget_open')).toHaveLength(0);
+    expect((($('[data-composer] textarea') as HTMLTextAreaElement)).value).toBe('gm Robin');
+    // Nothing goes on its own, however long it waits.
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(host.used('message_send')).toHaveLength(0);
+    // Second press: exactly one send, of the waiting text.
+    await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+    $('[data-send]')!.click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+    expect(host.used('message_send')[0].args).toMatchObject({ plaintext: 'gm Robin' });
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(host.used('message_send')).toHaveLength(1);
+    expect(host.used('relation_approve')).toHaveLength(1);
+  });
+
+  it.each(['en', 'da'] as const)('flag on: this Mac is the only owner device, one Touch ID, and the waiting message goes (%s)', async (lang) => {
+    vi.stubEnv('VITE_TOUCH_SEND_FIRST', '1');
+    setLanguagePref(lang);
+    const host = stubHost([...SELF, RELATION_ENVELOPE_ID_CAPABILITY], 1, { registered: true, withBudget: true });
+    await openApp();
+    const notes: string[] = [];
+    const seenNote = () => { const n = $('[data-composer-note]')?.textContent; if (n) notes.push(n); };
+    const observer = new MutationObserver(seenNote);
+    observer.observe(mount, { childList: true, subtree: true, characterData: true });
+    try {
+      const box = $('[data-composer] textarea') as HTMLTextAreaElement;
+      box.value = 'gm Robin';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      await waitFor(() => {
+        const send = $<HTMLButtonElement>('[data-send]')!;
+        expect(send.disabled).toBe(false);
+        expect(send.textContent).toBe(lang === 'da' ? 'Godkend & send' : 'Approve & send');
+      });
+      let sendPresses = 0;
+      const pressSend = () => { sendPresses += 1; $('[data-send]')!.click(); };
+      pressSend();
+      await waitFor(() => expect(host.used('relation_approve')).toHaveLength(1));
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      const approveIndex = host.calls.findIndex((c) => c.cmd === 'relation_approve');
+      const sendIndex = host.calls.findIndex((c) => c.cmd === 'message_send');
+      expect(sendIndex).toBeGreaterThan(approveIndex);
+      expect(host.used('message_send')[0].args).toMatchObject({ plaintext: 'gm Robin' });
+      expect(sendPresses).toBe(1);
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(host.used('message_send')).toHaveLength(1);
+      seenNote();
+      expect(notes.join('\n')).not.toMatch(/Press Send to send it|Tryk Send for at sende/);
+    } finally {
+      observer.disconnect();
+    }
   });
 
   it('a spending read that shows the replacement before the weekly open answers keeps the waiting message', async () => {

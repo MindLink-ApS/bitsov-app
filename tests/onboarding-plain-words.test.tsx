@@ -15,7 +15,7 @@ const FIRST_RUN_KEYS: CopyKey[] = [
   'obSetUpMacExplain', 'obSetUpMacOther', 'obSetUpMacConfirm',
   'obCreateIdentityBelow', 'obReadTrust', 'obRestoreOnMac', 'obRestoreAtNode',
   'obRecoveryControlsIdentity',
-  'obLocalTrustAwake', 'obLocalTrustPrograms', 'obTrustContinue',
+  'obLocalTrustAwake', 'obLocalTrustPrograms', 'obLocalTrustInSetup', 'obTrustContinue',
   'obAccess', 'obScopeRead', 'obScopeReceive', 'obScopeSpend', 'obScopeIdentity',
 ];
 
