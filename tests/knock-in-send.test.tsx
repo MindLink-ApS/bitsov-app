@@ -33,11 +33,11 @@ const spendView = (state: SpendView['state'], extra: Partial<SpendView> = {}): S
   ...extra,
 });
 
-const frontDoor = (expiresIn = 3600): FrontDoor => ({
+const frontDoor = (expiresIn = 3600, reach: FrontDoor['reach'] = 'public'): FrontDoor => ({
   node_id: ROBIN,
   network: 'signet',
   endpoint: 'robin.example:9735',
-  reach: 'public',
+  reach,
   seq: 1,
   issued_at: Math.floor(Date.now() / 1000) - 60,
   expires_at: Math.floor(Date.now() / 1000) + expiresIn,
@@ -51,9 +51,12 @@ const frontDoor = (expiresIn = 3600): FrontDoor => ({
 });
 
 /** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
-function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean } = {}) {
+function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean; unknownFirst?: boolean; nodeClockBehindMs?: number; reach?: () => FrontDoor['reach'] } = {}) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
+  // What the node holds as sent: the thread the app reads back.
+  let firstSettled = false;
+  const stored: { id: string; kind: number; sender: string; recipient: string; timestamp: number; plaintext: string; payment_amount_msat: number }[] = [];
   const callbacks = new Map<number, (e: unknown) => void>();
   const s = {
     phase: 'fresh' as 'fresh' | 'bootstrap' | 'settled',
@@ -116,16 +119,20 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
     peers_list: () => (s.contact ? [{ node_id: ROBIN, addr: null, label: 'Robin', connected: true, fingerprint: null }] : []),
     rooms_list: () => [],
     // `written`: this Mac already wrote to Robin (an earlier paid message), so no door is due.
-    messages_list: () => (opts.written
-      ? [{ id: 'm0', kind: 0, sender: OWN, recipient: ROBIN, timestamp: 1_724_999_000_000, plaintext: 'hi Robin', payment_amount_msat: 2000 }]
-      : []),
+    messages_list: () => [
+      ...(opts.written ? [{ id: 'm0', kind: 0, sender: OWN, recipient: ROBIN, timestamp: 1_724_999_000_000, plaintext: 'hi Robin', payment_amount_msat: 2000 }] : []),
+      ...stored,
+    ],
+    // `unknownFirst`: the node settled the first send, but its answer was lost;
+    // the payment check confirms it.
+    spend_reconcile: () => { firstSettled = true; return 'Accounted: the earlier payment settled and the message was delivered.'; },
     file_price: () => ({ principal_msat: 3000, max_routing_fee_msat: 0, total_msat: 3000 }),
     file_send: (a) => ({ message_id: 'file-1', recipient: a!.recipient as string, filename: a!.filename as string, amount_msat: 3000, sent_at_ms: Date.now() }),
-    front_door_read: async () => { await opts.readGate; return frontDoor(opts.expiresIn); },
+    front_door_read: async () => { await opts.readGate; return frontDoor(opts.expiresIn, opts.reach?.()); },
     front_door_open: async () => {
       await opts.dialGate;
       if (opts.dialFails) throw { code: 'node', message: 'Recipient is offline.' };
-      s.contact = true; return frontDoor(opts.expiresIn); },
+      s.contact = true; return frontDoor(opts.expiresIn, opts.reach?.()); },
     front_door_mine: () => null,
     price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
     first_contact_quote: (a) => ({
@@ -168,6 +175,8 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
         throw { code: 'price_cap_exceeded', message: 'The all-in price changed. Review the new quote.' };
       }
       s.paid.push(3000, 2000);
+      stored.push({ id: `m${stored.length + 1}`, kind: 0, sender: OWN, recipient: a!.recipient as string, timestamp: Date.now() - (opts.nodeClockBehindMs ?? 0), plaintext: a!.plaintext as string, payment_amount_msat: 2000 });
+      if (opts.unknownFirst && stored.length === 1) throw { code: 'payment_unknown', message: 'The payment result is not known yet.', operation_id: 'op-first' };
       return {
         message_id: 'first-paid', recipient: a!.recipient as string, is_room: false, delivered: true,
         amount_msat: 2000, readmission_msat: 3000, fee_paid_msat: 0, sent_at_ms: Date.now(),
@@ -176,7 +185,13 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
     live_link: () => null,
     // `ops`: the host holds one open message op for Robin from an earlier run (restorable).
     op_list: () => ({
-      operations: opts.ops ? [{ op_id: 'op-earlier', kind: 'message', peer: ROBIN, call_id: null, state: 'unknown', cap_msat: 4000, paid_msat: null, message_id: null }] : [],
+      operations: [
+        ...(opts.ops ? [{ op_id: 'op-earlier', kind: 'message', peer: ROBIN, call_id: null, state: 'unknown', cap_msat: 4000, paid_msat: null, message_id: null }] : []),
+        // The first send whose answer was lost: unknown until the check settles it.
+        ...(opts.unknownFirst && stored.length > 0
+          ? [{ op_id: 'op-first', kind: 'message', peer: ROBIN, call_id: null, state: firstSettled ? 'settled' : 'unknown', cap_msat: 15_000, paid_msat: firstSettled ? 5000 : null, message_id: firstSettled ? 'm1' : null }]
+          : []),
+      ],
       skipped: 0, has_more: false,
     }),
     'plugin:event|listen': (a) => a!.handler as number,
@@ -492,6 +507,50 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     expect(host.used('front_door_open')).toHaveLength(1);
   });
 
+  // Money: the second message is dispatched and paid exactly once; the
+  // expired card is never dialled again.
+  it('a first send whose result was unknown, confirmed by the check, ends the card: after it expires the next message still goes', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ unknownFirst: true, expiresIn: 120 });
+    await readCard(host);
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
+    // The owner checks the payment: settled. The node's thread now holds the message.
+    const check = await waitFor(() => { const b = $<HTMLButtonElement>('[data-spend-reconcile]'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    check.click();
+    await waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    // The card expires (the spending window from the first approval is still open).
+    await vi.advanceTimersByTimeAsync(150_000);
+    type($<HTMLTextAreaElement>('[data-composer] textarea')!, 'Second message');
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 10_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(2), { timeout: 10_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
+    expect(host.used('message_send')[1].args).toMatchObject({ plaintext: 'Second message' });
+  });
+
+  it('the same with the node clock ten minutes behind: the check ends the card by its operation, not by time', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ unknownFirst: true, expiresIn: 120, nodeClockBehindMs: 600_000 });
+    await readCard(host);
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
+    // The owner checks the payment: settled. The node's thread now holds the message.
+    const check = await waitFor(() => { const b = $<HTMLButtonElement>('[data-spend-reconcile]'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    check.click();
+    await waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    // The card expires (the spending window from the first approval is still open).
+    await vi.advanceTimersByTimeAsync(150_000);
+    type($<HTMLTextAreaElement>('[data-composer] textarea')!, 'Second message');
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 10_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(2), { timeout: 10_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
+    expect(host.used('message_send')[1].args).toMatchObject({ plaintext: 'Second message' });
+  });
+
   it('pasting alone makes no node call; reading is on this Mac and says so', async () => {
     const host = freshMacHost();
     await toDiscover(host);
@@ -545,6 +604,35 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     await vi.advanceTimersByTimeAsync(2_000);
     expect(nodeCalls(host)).toEqual(['front_door_read']);
     expect(box.value).toBe('Hello Robin');
+  });
+
+  // A Knock opens their door. A public card read for them before must not
+  // stay waiting behind it: the next message would dial again (and could be
+  // refused) although the Knock already went through.
+  it('a Knock after a read card ends the read card: the next message does not dial again', { timeout: 30_000 }, async () => {
+    let reach: FrontDoor['reach'] = 'public';
+    const host = freshMacHost({ reach: () => reach });
+    await readCard(host);
+    // They hand over a local card instead; it is read and knocked on.
+    reach = 'local';
+    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    await waitFor(() => expect($('[data-discover-paste]')).not.toBeNull());
+    type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+    $<HTMLButtonElement>('[data-discover-read]')!.click();
+    await waitFor(() => expect($('[data-discover-local]')).not.toBeNull(), { timeout: 5_000 });
+    $<HTMLInputElement>('[data-discover-local]')!.click();
+    await waitFor(() => expect($<HTMLButtonElement>('[data-discover-knock]')!.disabled).toBe(false), { timeout: 5_000 });
+    $<HTMLButtonElement>('[data-discover-knock]')!.click();
+    await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1), { timeout: 5_000 });
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    type(box, 'After the knock');
+    for (let i = 0; i < 4 && host.used('message_send').length === 0; i++) {
+      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
   });
 
   it('flag off: Read card then Knock, as before', async () => {

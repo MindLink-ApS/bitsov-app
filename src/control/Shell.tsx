@@ -344,6 +344,10 @@ export type Actions = {
   dialDoor: (step: Doorstep) => Promise<string | null>;
   /** VITE_KNOCK_IN_SEND: the first send to this read card finished; price it live from now on. */
   doorOpened: (peer: string) => void;
+  /** A door total this contact's node refused before paying (msat), or null. Kept per contact for the app's life, not per open chat. */
+  doorRefusedFor: (peer: string) => number | null;
+  /** Records (msat) or lifts (null) the refused door total for one contact. */
+  setDoorRefused: (peer: string, msat: number | null) => void;
   ownerRequest: (peer: string, cap: number, budget: number) => Promise<Outcome<OwnerContactApproval | null>>;
   ownerStatus: (id: string, recipient?: string, maxMsat?: number) => Promise<Outcome<OwnerContactApproval>>;
   /** Our node already holds an E2EE session with this contact: it admitted them, so a new client needs no first-contact approval. */
@@ -696,6 +700,17 @@ export function ControlCenter(props: Props) {
   const [introduced, setIntroduced] = createStore<Record<string, Introduction>>({});
   /** Front-door Knocks: distinct from introductions so we never re-dial as introduce. */
   const [doorstep, setDoorstep] = createStore<Record<string, Doorstep>>({});
+  /**
+   * A newly read or knocked card replaces what was kept for that contact, it
+   * is never merged in: a store merge would keep fields of the old card (a
+   * read card's `pending`, its unknown first send) on a door the Knock opened.
+   */
+  const putDoorstep = (step: Doorstep) => {
+    setDoorstep(step.node_id.toLowerCase(), reconcile(step));
+  };
+  // Refused door totals by contact (lower-cased id). Outside the composer, so
+  // leaving the chat, or writing to someone else, never forgets a refusal.
+  const [doorRefusals, setDoorRefusals] = createStore<Record<string, number | undefined>>({});
   /** An introduction that finished while the owner was elsewhere: shown, never navigated to. */
   const [introNotice, setIntroNotice] = createSignal<Introduction | null>(null);
   const openIntroduced = (card: Introduction) => {
@@ -1313,6 +1328,12 @@ export function ControlCenter(props: Props) {
    * names the operation an error is about, which may be another one (its
    * pending fence), so it never identifies, deletes or relabels that card as sent.
    */
+  /** A pending read card ends when the operation it waits on is the one confirmed. */
+  const endCard = (peer: string, opId: string) => {
+    const key = peer.toLowerCase();
+    const step = doorstep[key];
+    if (step?.pending && step.unknown_op === opId) setDoorstep(key, { ...step, pending: false, unknown_op: undefined });
+  };
   const opOf = (a: Artifact): string | undefined =>
     a.type === 'failed' ? a.error.operation_id : a.type === 'undelivered' ? a.operationId : a.type === 'restored' ? a.op.op_id : undefined;
   /** Operations a receipt confirmed: an op list snapshot never brings them back as open. */
@@ -1325,6 +1346,8 @@ export function ControlCenter(props: Props) {
   const confirmOperation = (t: TrackRef, opId: string | undefined, messageId: string) => {
     if (!opId) return;
     confirmedOps.add(opId);
+    // A receipt for the send whose result was unknown: its card's door is open.
+    if (t.kind === 'peer') endCard(t.id, opId);
     setArtifacts(trackKey(t), (old) => (old ?? [])
       .filter((a) => a.type !== 'restored' || a.op.op_id !== opId)
       // A failed card linked to it keeps its words; its cached money claim (e.g. "not paid") is superseded by the receipt.
@@ -1338,6 +1361,12 @@ export function ControlCenter(props: Props) {
   const foldOps = (t: TrackRef, list: OpList) => {
     if (t.kind !== 'peer') return;
     const key = trackKey(t);
+    // A read card whose first send's result was unknown: the node's record of
+    // that very operation (by id, never by clock) says whether it went through.
+    const step = doorstep[t.id.toLowerCase()];
+    if (step?.pending && step.unknown_op && list.operations.some((o) => o.op_id === step.unknown_op && DOOR_OPEN_OP.has(o.state))) {
+      endCard(t.id, step.unknown_op);
+    }
     // A snapshot may predate a receipt: a confirmed operation is never shown as open again.
     const byId = new Map(list.operations.filter((o) => o.peer.toLowerCase() === t.id.toLowerCase() && !confirmedOps.has(o.op_id)).map((o) => [o.op_id, o]));
     const known = new Set((threads.t[key] ?? []).map((m) => m.id));
@@ -2002,9 +2031,11 @@ export function ControlCenter(props: Props) {
         void loadBudget();
         void loadWallet();
       }
-      // The check may have settled an open operation: re-read the host's record for this chat.
+      // The check may have settled an open operation: re-read the host's record
+      // for this chat (which also ends a read card whose first send it was), and
+      // its thread, where a settled send now shows.
       const here = track();
-      if (here) loadOps(here);
+      if (here) { loadOps(here); loadThread(here); }
       return r;
     },
     approveBudget: async (ceilingMsat, preset) => {
@@ -2063,6 +2094,8 @@ export function ControlCenter(props: Props) {
       }
     },
     doorOpened: (peer) => { if (doorstep[peer.toLowerCase()]?.pending) setDoorstep(peer.toLowerCase(), 'pending', false); },
+    doorRefusedFor: (peer) => doorRefusals[peer.toLowerCase()] ?? null,
+    setDoorRefused: (peer, msat) => setDoorRefusals(peer.toLowerCase(), msat ?? undefined),
     ownerRequest: (peer, cap, budget) => act(() => source.firstContactRequest(peer, cap, budget)),
     ownerStatus: (id, recipient, maxMsat) => act(() => maxMsat === undefined ? source.firstContactStatus(id, recipient) : source.firstContactStatus(id, recipient, maxMsat)),
     knownAtNode: (peer) => peerById().get(peer.toLowerCase())?.session === true,
@@ -2139,6 +2172,11 @@ export function ControlCenter(props: Props) {
         : Object.fromEntries((roomQuote()?.members ?? []).map((m) => [m.node_id, m.msat]));
       const settled = await act(() => source.send(t.id, t.kind === 'room', text, maxMsat, t.kind === 'room' ? memberCaps : undefined, firstContactMsat));
       const r = settled;
+      // A first send to a read card whose result is not known: remember its
+      // operation, so the node's later word on that operation can end the card.
+      if (!r.ok && t.kind === 'peer' && r.error.operation_id && !provenUnpaid(r.error.code) && doorstep[t.id.toLowerCase()]?.pending) {
+        setDoorstep(t.id.toLowerCase(), 'unknown_op', r.error.operation_id);
+      }
       // Classified by error code only. An error's operation_id is a link: the
       // host reuses an id for a resend over a resumable record, and names its
       // pending fence's op, so an id never proves that nothing was dispatched.
@@ -2602,8 +2640,10 @@ export function ControlCenter(props: Props) {
                         issued_at: card.issued_at,
                         expires_at: card.expires_at,
                         link: card.link,
+                        // Knocked: their door is open, nothing waits on a first send.
+                        pending: false,
                       };
-                      setDoorstep(card.node_id.toLowerCase(), step);
+                      putDoorstep(step);
                       openDoorstep(step);
                     }}
                     onRead={knockInSendEnabled() ? (card) => {
@@ -2621,7 +2661,7 @@ export function ControlCenter(props: Props) {
                         pending: true,
                         display_name: card.profile.display_name,
                       };
-                      setDoorstep(card.node_id.toLowerCase(), step);
+                      putDoorstep(step);
                       openDoorstep(step);
                     } : undefined}
                   />
@@ -5507,6 +5547,8 @@ const ECHO_SKEW_MS = 120_000;
 /** Op states whose result the host has not established. */
 const OPEN_OP = new Set<OperationState>(['dispatching', 'unknown']);
 /** Op states the host still treats as unfinished: restored after a restart, each said as it is. */
+/** Operation states in which the first-contact payment went through: their door is open. */
+const DOOR_OPEN_OP = new Set<OperationState>(['paid', 'paid_undelivered', 'settled']);
 const RESTORE_OP = new Set<OperationState>(['dispatching', 'unknown', 'paid', 'paid_undelivered', 'admission_resumable']);
 /**
  * The host's record of an operation, in accounting terms only (`paid_msat`
@@ -6270,12 +6312,13 @@ function Composer(props: {
     return remaining >= cost ? remaining : null;
   };
   // A door total the node refused before paying: never sent again as the cap.
-  const [doorRefused, setDoorRefused] = createSignal<{ peer: string; msat: number } | null>(null);
+  // Held by the Shell per contact, so it outlives this composer and other chats.
+  const refusedFor = (peer: string) => props.actions.doorRefusedFor(peer);
   /** The next tap here needs a new contact approval, not an already live grant. */
   const needsTouch = () =>
     touchable() && !budget()?.paused && props.spend?.state !== 'pending' && liveGrantRemaining() === null &&
     // A higher door total after a refusal is never sent on the old approval: a fresh Touch ID.
-    (doorRefused()?.peer === target() || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
+    (refusedFor(target()) !== null || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
       props.actions.noEnvelopeFor()?.toLowerCase() === target().toLowerCase() ||
       !!budget()?.node_grant?.envelopes && (budget()!.node_grant!.envelopes![target().toLowerCase()] ?? 0) <= Math.max(props.now, Date.now()));
   /**
@@ -6357,9 +6400,9 @@ function Composer(props: {
   // total is new terms from their node: the refusal no longer applies. The
   // same or a higher total keeps it (blocked, or a fresh Touch ID).
   createEffect(() => {
-    const refused = doorRefused();
     const d = door();
-    if (refused && d?.quote && d.peer === refused.peer && Number.isSafeInteger(d.quote.total_msat) && d.quote.total_msat < refused.msat) setDoorRefused(null);
+    const refused = d ? refusedFor(d.peer) : null;
+    if (d && refused !== null && d.quote && Number.isSafeInteger(d.quote.total_msat) && d.quote.total_msat < refused) props.actions.setDoorRefused(d.peer, null);
   });
   const needsFirstSpend = () => viaBudget() && stand().kind === 'off' && !needsTouch();
   createEffect(() => { if (!needsFirstSpend()) setFirstSpendOpen(false); });
@@ -6426,6 +6469,16 @@ function Composer(props: {
     const failed = await dial(card);
     return failed === null ? null : { code: 'not_dispatched', message: failed };
   };
+  /**
+   * Checked again right before a message is dispatched, not only at the press:
+   * a message queued behind a send that was refused must not go out at a cap
+   * their node already refused. Never dispatched, never dialled: it comes back
+   * unsent. (A file's cap includes the file price, so a refusal never blocks it.)
+   */
+  const refusedAtSend = (peer: string, cap: number): ActionError | null => {
+    const refused = props.actions.doorRefusedFor(peer);
+    return refused !== null && cap <= refused ? { code: 'not_dispatched', message: tr('uiFirstContactRefusedAtThisTotal') } : null;
+  };
   /** The card and dial action as they are at the press: the send may run after this chat is gone. */
   const dialAtPress = () => untrack(() => ({ card: props.pendingDoor, dial: props.actions.dialDoor }));
   const doorQuote = (): FirstContactQuote | null => {
@@ -6449,8 +6502,8 @@ function Composer(props: {
       if (!d.quote) return isChainUnavailable(d.error) ? tr('chainUnavailable') : peerNotReadyMessage(d.error, props.name) ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
       if (!Number.isSafeInteger(d.quote.total_msat) || d.quote.total_msat <= 0) return tr('uiPriceUnavailableInvalidPrice');
       if (d.quote.expires_at * 1000 <= props.now) return tr('uiPriceUnavailableFirstContactQuoteExpired');
-      const refused = doorRefused();
-      if (refused && refused.peer === target() && d.quote.total_msat <= refused.msat) return tr('uiFirstContactRefusedAtThisTotal');
+      const refused = refusedFor(target());
+      if (refused !== null && d.quote.total_msat <= refused) return tr('uiFirstContactRefusedAtThisTotal');
       return null;
     }
     // A read card is priced only by its own signed quote, never by a live price read.
@@ -7202,7 +7255,8 @@ function Composer(props: {
       // Dial a read card first (pays nothing). The approval stays watched while
       // it runs, and is checked again after it: leaving the chat or a replaced
       // approval meanwhile stops it here, before anything is sent or paid.
-      const unreachable = await dialFirst(submittedTrack, atPress.card, atPress.dial);
+      const unreachable = (submittedMode === 'message' ? refusedAtSend(submittedPeer, cap) : null)
+        ?? await dialFirst(submittedTrack, atPress.card, atPress.dial);
       const unbound = submittedMode === 'message' && bubble && pressed ? stillBound(pressed) : null;
       if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound); return; }
       // The dial failed, so send never runs and never replaces the bubble: take it away
@@ -7221,7 +7275,7 @@ function Composer(props: {
       if (r.ok && readmitQuote()?.peer === submittedPeer) setReadmitQuote(null);
       if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer: submittedPeer, price: r.error.admission });
       if (r.ok) props.actions.doorOpened(submittedPeer);
-      if (r.ok && untrack(doorRefused)?.peer === submittedPeer) setDoorRefused(null);
+      if (r.ok) props.actions.setDoorRefused(submittedPeer, null);
       if (r.ok && readmitFor() === submittedPeer) setReadmitFor(null);
       // Keyed by the peer submitted at the press, not the open track: a switch
       // while the send is out still records the refusal for that contact.
@@ -7229,7 +7283,7 @@ function Composer(props: {
         // The stranger's price moved: ask for their signed quote again, and
         // never send a message at the refused cap a second time. A file's cap
         // includes the file price, so its refusal says nothing about a message.
-        if (submittedMode === 'message') setDoorRefused({ peer: submittedPeer, msat: cap });
+        if (submittedMode === 'message') props.actions.setDoorRefused(submittedPeer, cap);
         if (untrack(door)?.peer === submittedPeer) setDoor(null);
         props.actions.doorOpened(submittedPeer);
       } else if (!r.ok && r.error.code === 'grant_readmission') {
@@ -7400,7 +7454,7 @@ function Composer(props: {
           if (queue.held()) { queue.holdBack(t, bubble, text); return; }
           if (pressed) await followUp(pressed);
           // As in the budget path: dial, then check the approval again, then send.
-          const unreachable = await dialFirst(t, atPress.card, atPress.dial);
+          const unreachable = refusedAtSend(peer, cap) ?? await dialFirst(t, atPress.card, atPress.dial);
           const unbound = pressed ? stillBound(pressed) : null;
           if (unbound) { queue.withdraw(t, bubble, text, unbound); return; }
           // As in the budget path: a failed dial never reaches send, which would take the bubble away.
@@ -7413,12 +7467,12 @@ function Composer(props: {
           }
           if (r.ok && readmitQuote()?.peer === peer) setReadmitQuote(null);
           if (r.ok) props.actions.doorOpened(peer);
-          if (r.ok && untrack(doorRefused)?.peer === peer) setDoorRefused(null);
+          if (r.ok) props.actions.setDoorRefused(peer, null);
           if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer, price: r.error.admission });
           else if (!r.ok && pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
             // A contact not yet admitted refused this total before paying: read
             // their quote again; this cap is never sent again.
-            setDoorRefused({ peer, msat: cap });
+            props.actions.setDoorRefused(peer, cap);
             if (untrack(door)?.peer === peer) setDoor(null);
             props.actions.doorOpened(peer);
           }

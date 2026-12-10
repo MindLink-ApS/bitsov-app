@@ -472,6 +472,139 @@ describe('shipped build: first paid message to a new contact', () => {
     expect(host.s.paid).toEqual([]);
   });
 
+  // The refusal is kept by the app per contact, not by the open composer.
+  // Money: a send at a refused cap is never dispatched again (message_send
+  // count unchanged), and nothing is paid (the node refuses it anyway).
+  it('a refusal survives leaving the chat for Discover and coming back', async () => {
+    let required = 5000;
+    const host = freshMacHost({ door: () => 5000, required: () => required });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    required = 6000;
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    await waitFor(() => expect(mount.textContent).toContain('Their node refused this total before anything was paid.'), { timeout: 5_000 });
+    // Away to Discover (the composer goes), then back to Robin's chat.
+    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    await waitFor(() => expect($('[data-composer]')).toBeNull(), { timeout: 5_000 });
+    await waitFor(() => expect($(`[data-track="peer:${ROBIN}"]`)).not.toBeNull(), { timeout: 60_000 });
+    $<HTMLButtonElement>(`[data-track="peer:${ROBIN}"]`)!.click();
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; });
+    type(box, 'Hello again');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(mount.textContent).toContain('Their node refused this total before anything was paid.');
+    expect(sendButton().disabled).toBe(true);
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(host.used('message_send')).toHaveLength(1);
+    expect(host.s.refused).toEqual([5000]);
+    expect(host.s.paid).toEqual([]);
+  });
+
+  it('a refusal from a second contact never lifts the first one (A, then B, then A)', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ door: () => 5000, required: () => 6000, sam: true });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    // Sam, also a first contact, refuses his own total too.
+    await waitFor(() => expect($(`[data-track="peer:${SAM}"]`)).not.toBeNull(), { timeout: 60_000 });
+    $<HTMLButtonElement>(`[data-track="peer:${SAM}"]`)!.click();
+    await waitFor(() => expect($('[data-composer] textarea')).not.toBeNull(), { timeout: 5_000 });
+    type($<HTMLTextAreaElement>('[data-composer] textarea')!, 'Hello Sam');
+    await waitFor(() => {
+      expect(sendButton().disabled).toBe(false);
+      expect(sendButton().textContent).toBe('Approve with Touch ID');
+    }, { timeout: 5_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('relation_approve')).toHaveLength(2), { timeout: 5_000 });
+    // The approval may carry the message itself; if it stops at Send, press it.
+    await vi.advanceTimersByTimeAsync(1_000);
+    if (host.s.refused.length < 2 && sendButton().textContent === 'Send') sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000, 5000]), { timeout: 5_000 });
+    expect(host.used('message_send').map((c) => c.args?.recipient)).toEqual([ROBIN, SAM]);
+    // Back to Robin: his refusal still holds, so his refused cap is not sent again.
+    $<HTMLButtonElement>(`[data-track="peer:${ROBIN}"]`)!.click();
+    await waitFor(() => expect(mount.textContent).toContain('Their node refused this total before anything was paid.'), { timeout: 5_000 });
+    type($<HTMLTextAreaElement>('[data-composer] textarea')!, 'Hello again');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sendButton().disabled).toBe(true);
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(host.used('message_send')).toHaveLength(2);
+    expect(host.s.paid).toEqual([]);
+  });
+
+  it('a message queued behind a refused send is never dispatched at the refused cap', { timeout: 30_000 }, async () => {
+    let release!: () => void;
+    let held = false;
+    const host = freshMacHost({
+      door: () => 5000,
+      required: () => 6000,
+      hold: () => (held ? new Promise<void>((r) => { release = r; }) : Promise.resolve()),
+    });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    held = true;
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    // A second message, same total, queued while the first is still out.
+    const box = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+    type(box, 'Second message');
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(500);
+    held = false;
+    release();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    // Money: the queued one never reached the node, and nothing was paid.
+    expect(host.used('message_send')).toHaveLength(1);
+    expect(host.s.paid).toEqual([]);
+    // Its words are kept: back in the box or as an unsent card.
+    expect(box.value === 'Second message' || (mount.textContent ?? '').includes('Second message')).toBe(true);
+    expect($('[data-sending]')).toBeNull();
+  });
+
+  it('the same holds on the budget path: a queued message never goes at the refused cap', { timeout: 30_000 }, async () => {
+    vi.useRealTimers();
+    let release!: () => void;
+    let held = true;
+    const host = freshMacHost({
+      door: () => 5000, required: () => 6000, settledWithAutopay: true,
+      hold: () => (held ? new Promise<void>((r) => { release = r; }) : Promise.resolve()),
+    });
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <App />, mount);
+    await vi.waitFor(() => expect($(`[data-track="peer:${ROBIN}"]`)).not.toBeNull(), { timeout: 10_000 });
+    $<HTMLButtonElement>(`[data-track="peer:${ROBIN}"]`)!.click();
+    const box = await vi.waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    type(box, 'Hello Robin');
+    for (let i = 0; i < 4 && host.used('message_send').length === 0; i++) {
+      await vi.waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      await new Promise((r) => setTimeout(r, 300));
+      if ($('[data-first-spend-sheet]')) {
+        await vi.waitFor(() => expect($<HTMLButtonElement>('[data-first-spend-allow]')!.disabled).toBe(false), { timeout: 5_000 });
+        $<HTMLButtonElement>('[data-first-spend-allow]')!.click();
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    }
+    await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    type(box, 'Second message');
+    await vi.waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    sendButton().click();
+    await new Promise((r) => setTimeout(r, 300));
+    held = false;
+    release();
+    await vi.waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(host.used('message_send')).toHaveLength(1);
+    expect(host.s.paid).toEqual([]);
+    expect($('[data-sending]')).toBeNull();
+  });
+
   it('a first contact under an active node grant is capped at its door total', { timeout: 30_000 }, async () => {
     vi.useRealTimers();
     // Guard: the door-quote effect also runs under a live node grant (no window,
