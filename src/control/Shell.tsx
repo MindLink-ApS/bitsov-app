@@ -7439,6 +7439,8 @@ function Composer(props: {
           const atPress = dialAtPress();
           const unreachable = await dialFirst(t, atPress.card, atPress.dial);
           r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.file(t, frozenFile, frozenCap);
+          // The file reached them: their card is dialled for good, as after a message.
+          if (r.ok && atPress.card && t.kind === 'peer') props.actions.doorOpened(t.id);
         }
         if (r.ok) props.actions.doorOpened(peer);
         else if (pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
