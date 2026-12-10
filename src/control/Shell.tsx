@@ -1047,6 +1047,15 @@ export function ControlCenter(props: Props) {
       if (t.kind === 'peer') {
         foldRooms(page, false);
         if (page.some(m => isCallKind(m.kind))) noteCallHistory(t.id.toLowerCase());
+        // A read card stays pending until its first send settles. A send whose
+        // result was unknown never says so; the node's thread does: a paid message
+        // of ours to them, sent after the card was read, means their door is open.
+        const peer = t.id.toLowerCase();
+        const step = doorstep[peer];
+        const me = ownId().toLowerCase();
+        if (step?.pending && step.read_at_ms !== undefined && me && page.some((m) =>
+          m.sender?.toLowerCase() === me && m.recipient?.toLowerCase() === peer &&
+          (m.payment_amount_msat ?? 0) > 0 && m.timestamp >= step.read_at_ms!)) setDoorstep(peer, 'pending', false);
       }
       // After the thread, so a restored send whose message is already here is not shown twice.
       loadOps(t);
@@ -2009,9 +2018,11 @@ export function ControlCenter(props: Props) {
         void loadBudget();
         void loadWallet();
       }
-      // The check may have settled an open operation: re-read the host's record for this chat.
+      // The check may have settled an open operation: re-read the host's record
+      // for this chat, and its thread (a settled send is now there, which also
+      // ends a read card that send was the first to).
       const here = track();
-      if (here) loadOps(here);
+      if (here) { loadOps(here); loadThread(here); }
       return r;
     },
     approveBudget: async (ceilingMsat, preset) => {
@@ -2628,6 +2639,7 @@ export function ControlCenter(props: Props) {
                         expires_at: card.expires_at,
                         link: card.link,
                         pending: true,
+                        read_at_ms: Date.now(),
                         display_name: card.profile.display_name,
                       };
                       setDoorstep(card.node_id.toLowerCase(), step);

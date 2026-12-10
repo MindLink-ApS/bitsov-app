@@ -51,9 +51,11 @@ const frontDoor = (expiresIn = 3600): FrontDoor => ({
 });
 
 /** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
-function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean } = {}) {
+function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean; unknownFirst?: boolean } = {}) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
+  // What the node holds as sent: the thread the app reads back.
+  const stored: { id: string; kind: number; sender: string; recipient: string; timestamp: number; plaintext: string; payment_amount_msat: number }[] = [];
   const callbacks = new Map<number, (e: unknown) => void>();
   const s = {
     phase: 'fresh' as 'fresh' | 'bootstrap' | 'settled',
@@ -116,9 +118,13 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
     peers_list: () => (s.contact ? [{ node_id: ROBIN, addr: null, label: 'Robin', connected: true, fingerprint: null }] : []),
     rooms_list: () => [],
     // `written`: this Mac already wrote to Robin (an earlier paid message), so no door is due.
-    messages_list: () => (opts.written
-      ? [{ id: 'm0', kind: 0, sender: OWN, recipient: ROBIN, timestamp: 1_724_999_000_000, plaintext: 'hi Robin', payment_amount_msat: 2000 }]
-      : []),
+    messages_list: () => [
+      ...(opts.written ? [{ id: 'm0', kind: 0, sender: OWN, recipient: ROBIN, timestamp: 1_724_999_000_000, plaintext: 'hi Robin', payment_amount_msat: 2000 }] : []),
+      ...stored,
+    ],
+    // `unknownFirst`: the node settled the first send, but its answer was lost;
+    // the payment check confirms it.
+    spend_reconcile: () => 'Accounted: the earlier payment settled and the message was delivered.',
     file_price: () => ({ principal_msat: 3000, max_routing_fee_msat: 0, total_msat: 3000 }),
     file_send: (a) => ({ message_id: 'file-1', recipient: a!.recipient as string, filename: a!.filename as string, amount_msat: 3000, sent_at_ms: Date.now() }),
     front_door_read: async () => { await opts.readGate; return frontDoor(opts.expiresIn); },
@@ -168,6 +174,8 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
         throw { code: 'price_cap_exceeded', message: 'The all-in price changed. Review the new quote.' };
       }
       s.paid.push(3000, 2000);
+      stored.push({ id: `m${stored.length + 1}`, kind: 0, sender: OWN, recipient: a!.recipient as string, timestamp: Date.now(), plaintext: a!.plaintext as string, payment_amount_msat: 2000 });
+      if (opts.unknownFirst && stored.length === 1) throw { code: 'payment_unknown', message: 'The payment result is not known yet.' };
       return {
         message_id: 'first-paid', recipient: a!.recipient as string, is_room: false, delivered: true,
         amount_msat: 2000, readmission_msat: 3000, fee_paid_msat: 0, sent_at_ms: Date.now(),
@@ -490,6 +498,29 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     sendButton().click();
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
     expect(host.used('front_door_open')).toHaveLength(1);
+  });
+
+  // Money: the second message is dispatched and paid exactly once; the
+  // expired card is never dialled again.
+  it('a first send whose result was unknown, confirmed by the check, ends the card: after it expires the next message still goes', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ unknownFirst: true, expiresIn: 120 });
+    await readCard(host);
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
+    // The owner checks the payment: settled. The node's thread now holds the message.
+    const check = await waitFor(() => { const b = $<HTMLButtonElement>('[data-spend-reconcile]'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    check.click();
+    await waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    // The card expires (the spending window from the first approval is still open).
+    await vi.advanceTimersByTimeAsync(150_000);
+    type($<HTMLTextAreaElement>('[data-composer] textarea')!, 'Second message');
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 10_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(2), { timeout: 10_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
+    expect(host.used('message_send')[1].args).toMatchObject({ plaintext: 'Second message' });
   });
 
   it('pasting alone makes no node call; reading is on this Mac and says so', async () => {

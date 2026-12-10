@@ -405,6 +405,8 @@ export type Doorstep = {
   link: string;
   /** VITE_KNOCK_IN_SEND: read, not dialled yet; "Approve & send" dials first. */
   pending?: boolean;
+  /** When this app read the card (ms). A paid message sent after it proves the door open. */
+  read_at_ms?: number;
   /** The name on their card: their own claim, display only. */
   display_name?: string;
 };
