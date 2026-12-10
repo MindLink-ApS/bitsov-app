@@ -58,10 +58,14 @@ function freshMacHost(price: {
   hold?: () => Promise<void>;
   /** The file send is accepted instead of refused. */
   fileOk?: boolean;
+  /** The file is paid and delivered, but its answer is lost: only the payment check confirms it. */
+  fileUnknown?: boolean;
 } = { door: () => 5000 }) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   const callbacks = new Map<number, (e: unknown) => void>();
+  let fileSent = false;
+  let fileSettled = false;
   const s = {
     phase: (price.settledWithAutopay || price.nodeGrant ? 'settled' : 'fresh') as 'fresh' | 'bootstrap' | 'settled',
     trusted: (price.settledWithAutopay || price.nodeGrant ? OWN : null) as string | null,
@@ -169,6 +173,10 @@ function freshMacHost(price: {
     },
     file_price: () => ({ principal_msat: 6000, max_routing_fee_msat: 0, total_msat: 6000 }),
     file_send: (a) => {
+      if (price.fileUnknown) {
+        fileSent = true;
+        throw { code: 'payment_unknown', message: 'The payment result is not known yet.', operation_id: 'op-file' };
+      }
       if (price.fileOk) {
         // Delivered and paid: the node has admitted Robin.
         price.admitted = true;
@@ -178,6 +186,14 @@ function freshMacHost(price: {
       s.refused.push(a!.max_msat as number);
       throw { code: 'price_cap_exceeded', message: 'The all-in price changed. Review the new quote.' };
     },
+    // The payment check settles the lost file answer: delivered, so Robin is admitted.
+    spend_reconcile: () => { if (fileSent) { fileSettled = true; price.admitted = true; } return 'Accounted: the earlier payment settled and the file was delivered.'; },
+    op_list: () => ({
+      operations: fileSent
+        ? [{ op_id: 'op-file', kind: 'file', peer: ROBIN, call_id: null, state: fileSettled ? 'settled' : 'unknown', cap_msat: 6000, paid_msat: fileSettled ? 6000 : null, message_id: fileSettled ? 'file-paid' : null }]
+        : [],
+      skipped: 0, has_more: false,
+    }),
     message_send: (a) => (price.hold ? price.hold().then(() => sendAsNode(a)) : sendAsNode(a)),
     live_link: () => null,
     'plugin:event|listen': (a) => a!.handler as number,
@@ -657,6 +673,45 @@ describe('shipped build: first paid message to a new contact', () => {
       await vi.advanceTimersByTimeAsync(500);
     }
     await waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
+    const before = host.used('message_send').length;
+    // Back to a message: an ordinary one, at their live price.
+    $<HTMLButtonElement>('[data-composer-close]')?.click();
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    type(box, 'After the file');
+    for (let i = 0; i < 4 && host.used('message_send').length === before; i++) {
+      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(before + 1), { timeout: 5_000 });
+    // Their live price now, no longer held at the refused door total.
+    expect(host.used('message_send')[before].args).toMatchObject({ recipient: ROBIN, max_msat: 2000 });
+    // Money: only the first message was refused; nothing else.
+    expect(host.s.refused).toEqual([5000]);
+  });
+
+  it('the same when the file\'s answer is lost and the payment check confirms it', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ door: () => 5000, required: () => 6000, fileUnknown: true });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    // A file next, the direct way: it reaches them.
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = $<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    for (let i = 0; i < 4 && host.used('file_send').length === 0; i++) {
+      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
+    // Its answer was lost: the payment check confirms it went through.
+    const check = await waitFor(() => { const b = $<HTMLButtonElement>('[data-spend-reconcile]'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    check.click();
+    await waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(1_000);
     const before = host.used('message_send').length;
     // Back to a message: an ordinary one, at their live price.
     $<HTMLButtonElement>('[data-composer-close]')?.click();
