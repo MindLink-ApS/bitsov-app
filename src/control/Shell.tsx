@@ -68,6 +68,7 @@ import { onEscape } from './escapeStack';
 import { custodyBadge, CustodyBadgeView } from './custody';
 import { CopyButton, NO_CHANNELS, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
+import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, type LoggedActivity } from './wallet';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
@@ -6505,8 +6506,9 @@ function Composer(props: {
     // or hit an expired card). Asked of the app, not this chat, at send time.
     if (!props.actions.doorPending(card.node_id)) return null;
     const failed = await dial(card);
-    // Said plainly, for message and file alike: the node's own reason is not for the owner.
-    return failed === null ? null : { code: 'not_dispatched', message: tr('dialFailedNothingPaid') };
+    // Said plainly, for message and file alike: the node's own reason is not for the owner,
+    // while a permanent cause (expired card, closed mesh, …) keeps its own plain words.
+    return failed === null ? null : { code: 'not_dispatched', message: plainDialFailure(failed) };
   };
   /**
    * Checked again right before a message is dispatched, not only at the press:
