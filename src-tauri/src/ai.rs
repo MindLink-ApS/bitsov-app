@@ -537,11 +537,32 @@ pub fn host_is_this_machine(host: &str) -> bool {
     }
 }
 
+/// The endpoint as the request will use it: passes [`endpoint_host`]'s rules
+/// and parses as a URL. The URL parser is the one the request uses, so an
+/// IPv4 literal written any way it accepts (`127.1`, `2130706433`,
+/// `0x7f000001`, `0177.0.0.1`, `0`) is decided as the address it connects to.
+fn endpoint_url(endpoint: &str) -> Option<reqwest::Url> {
+    endpoint_host(endpoint)?;
+    reqwest::Url::parse(endpoint).ok()
+}
+
+/// Whether a parsed endpoint leads to this machine. The parser has already
+/// written an IP literal in its one canonical form (`127.0.0.1`, `[::1]`), so
+/// it is decided by its address (no resolver runs for those); a name goes by
+/// the name rule, and the resolver then drops any address of this machine.
+/// No host is refused too.
+fn url_names_this_machine(url: &reqwest::Url) -> bool {
+    match url.host_str() {
+        Some(host) => host_is_this_machine(host.trim_start_matches('[').trim_end_matches(']')),
+        None => true,
+    }
+}
+
 /// Where loopback models are off (a phone, any iOS Simulator build, a
-/// `regtest-test` build), a remote may not name this machine either: in the
-/// Simulator that is the Mac.
-fn remote_host_allowed(allowed_here: bool, host: &str) -> bool {
-    allowed_here || !host_is_this_machine(host)
+/// `regtest-test` build), a remote may not lead to this machine either: in
+/// the Simulator that is the Mac. Decided on the parsed URL.
+fn remote_endpoint_allowed(allowed_here: bool, endpoint: &str) -> bool {
+    allowed_here || endpoint_url(endpoint).is_some_and(|url| !url_names_this_machine(&url))
 }
 
 /// A resolver that drops every address naming this machine, so a remote's
@@ -614,7 +635,7 @@ pub fn providers(
             Some("Off in this computer's settings.".to_string())
         } else if host.is_none() {
             Some("Off. Its address is not https.".to_string())
-        } else if host.as_deref().is_some_and(|host| !remote_host_allowed(local::LOCAL_AI_ALLOWED, host)) {
+        } else if !remote_endpoint_allowed(local::LOCAL_AI_ALLOWED, &entry.endpoint) {
             Some("Off. It points at this device itself, which is not used here.".to_string())
         } else if !key_ok {
             Some("Off. Its key setting is not a variable name.".to_string())
@@ -858,10 +879,14 @@ pub async fn send(remote: &Remote, body: String, key: Option<String>) -> Result<
 /// Where it may not, nothing is opened to a host that names this machine, and a
 /// name is resolved only to addresses that do not.
 async fn send_where(allowed_here: bool, remote: &Remote, body: String, key: Option<String>) -> Result<RemoteAnswer, String> {
-    if !allowed_here && !endpoint_host(&remote.endpoint).is_some_and(|host| remote_host_allowed(false, &host)) {
+    // Parsed once: the check and the request use the same URL.
+    let Some(url) = endpoint_url(&remote.endpoint) else {
+        return Err(format!("{} has no usable address. Nothing was sent.", remote.label));
+    };
+    if !allowed_here && url_names_this_machine(&url) {
         return Err(format!("{} points at this device itself. Nothing was sent.", remote.label));
     }
-    let https = remote.endpoint.starts_with("https://");
+    let https = url.scheme() == "https";
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -873,7 +898,7 @@ async fn send_where(allowed_here: bool, remote: &Remote, body: String, key: Opti
     let client = builder.build().map_err(|_| "Could not start the request.".to_string())?;
     let sent_bytes = body.len();
     let mut request = client
-        .post(&remote.endpoint)
+        .post(url)
         .header("content-type", "application/json")
         .body(body);
     if let Some(key) = key {

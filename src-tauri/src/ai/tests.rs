@@ -582,10 +582,50 @@ fn a_remote_naming_this_machine_is_off_where_loopback_models_are() {
     // On in a desktop build (unchanged); off on a phone, a Simulator or regtest-test build.
     assert_eq!(shared.enabled, local::LOCAL_AI_ALLOWED, "{:?}", shared.note);
     assert_eq!(remotes.len(), usize::from(local::LOCAL_AI_ALLOWED));
-    assert!(remote_host_allowed(true, "127.0.0.1"));
-    assert!(!remote_host_allowed(false, "127.0.0.1"));
-    assert!(!remote_host_allowed(false, "localhost"));
-    assert!(remote_host_allowed(false, "ai.example.org"));
+    assert!(remote_endpoint_allowed(true, "http://127.0.0.1:11434/v1"));
+    assert!(!remote_endpoint_allowed(false, "http://127.0.0.1:11434/v1"));
+    assert!(!remote_endpoint_allowed(false, "https://localhost/v1"));
+    assert!(remote_endpoint_allowed(false, "https://ai.example.org/v1"));
+}
+
+#[test]
+fn an_ip_literal_for_this_machine_is_refused_however_it_is_written() {
+    // Each is a way the URL parser accepts to write loopback or "any": the
+    // request would connect to this machine without asking a resolver.
+    for endpoint in [
+        "https://127.1/v1",
+        "https://2130706433/v1",
+        "https://0x7f000001/v1",
+        "https://0x7f.0.0.1/v1",
+        "https://0177.0.0.1/v1",
+        "https://0/v1",
+        "https://127.0.0.1./v1",
+        "https://[::ffff:7f00:1]/v1",
+        "https://[::1]/v1",
+        "https://[::]/v1",
+        "https://LOCALHOST/v1",
+    ] {
+        assert!(!remote_endpoint_allowed(false, endpoint), "{endpoint} must be refused where loopback models are off");
+        assert!(remote_endpoint_allowed(true, endpoint), "{endpoint} is unchanged where they are on");
+    }
+    // Controls: other places stay allowed.
+    for endpoint in ["https://ai.example.org/v1", "https://198.51.100.2/v1", "https://[2001:db8::1]/v1", "https://128.1/v1"] {
+        assert!(remote_endpoint_allowed(false, endpoint), "{endpoint}");
+    }
+}
+
+#[tokio::test]
+async fn a_non_canonical_loopback_literal_opens_nothing_either() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    for host in ["127.1", "2130706433", "0x7f000001", "0177.0.0.1"] {
+        let mut odd = remote("https://ai.example.org/v1");
+        odd.endpoint = format!("https://{host}:{port}/v1/chat/completions");
+        let err = send_where(false, &odd, "{}".into(), None).await.unwrap_err();
+        assert!(err.contains("Nothing was sent"), "{host}: {err}");
+    }
+    let none = tokio::time::timeout(Duration::from_millis(300), listener.accept()).await;
+    assert!(none.is_err(), "a refused send connected");
 }
 
 #[tokio::test]
