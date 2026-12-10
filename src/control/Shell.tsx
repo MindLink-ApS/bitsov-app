@@ -1534,6 +1534,9 @@ export function ControlCenter(props: Props) {
   /** A message the node took: show it in the thread with what it paid. */
   const sentOne = (t: TrackRef, receipt: SendReceipt, text: string, entrance = true) => {
     confirmOperation(t, receipt.operation_id, receipt.message_id);
+    // A message reached them (a send, a Retry delivery, a room leg): their door
+    // is open, so a read card for them no longer waits for its first send.
+    if (t.kind === 'peer' && doorstep[t.id.toLowerCase()]?.pending) setDoorstep(t.id.toLowerCase(), 'pending', false);
     setPaid(receipt.message_id, receipt.amount_msat);
     setAllowances(receipt.message_id, {
       total_msat: receipt.total_msat ?? receipt.amount_msat + (receipt.readmission_msat ?? 0) + (receipt.max_routing_fee_msat ?? 0),
