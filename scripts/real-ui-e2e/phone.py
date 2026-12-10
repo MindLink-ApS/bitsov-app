@@ -46,22 +46,45 @@ LAN_NETWORKS = (
 
 
 def lan_address(value, name):
-    """One IPv4 address in a private LAN range, or RuntimeError."""
+    """One IPv4 address in a private LAN range, or RuntimeError.
+
+    Whether it is a host or the network's own or broadcast address depends on
+    the network's real prefix, which lan_access() checks.
+    """
     try:
         ip = ipaddress.IPv4Address(value)
     except ValueError:
         raise RuntimeError(f'{name} must be one IPv4 address') from None
-    if not any(ip in net for net in LAN_NETWORKS) or ip.packed[3] in (0, 255):
+    if not any(ip in net for net in LAN_NETWORKS):
         raise RuntimeError(f'{name} must be a private LAN address')
     return str(ip)
+
+
+def lan_interface(value, name):
+    """This Mac's LAN interface as address/prefix (e.g. 10.0.0.20/24), or RuntimeError."""
+    address, slash, prefix = (value or '').partition('/')
+    if not slash or not prefix.isdigit() or not 0 <= int(prefix) <= 32:
+        raise RuntimeError(f'{name} must be this Mac\'s LAN address with its prefix length, '
+                           'for example 10.0.0.20/24')
+    return ipaddress.IPv4Interface(f'{lan_address(address, name)}/{int(prefix)}')
+
+
+def lan_host(ip, network, name):
+    """Refuse the network's own address and its broadcast address (both are hosts on a /31)."""
+    if network.prefixlen < 31 and ip in (network.network_address, network.broadcast_address):
+        raise RuntimeError(f'{name} is the network or broadcast address of {network}')
 
 
 def lan_access(env=None, phone=None):
     """(listen, peer) for a real phone on this LAN, or None (the default).
 
-    REAL_UI_PHONE_LISTEN: this Mac's LAN address for A's remote-access listener.
-    REAL_UI_PHONE_PEER: the phone's LAN address, the only peer the guard allows.
+    REAL_UI_PHONE_LISTEN: this Mac's LAN address with its prefix length (for
+    example 10.0.0.20/24), for A's remote-access listener.
+    REAL_UI_PHONE_PEER: the phone's LAN address on that same network, the only
+    peer the guard allows.
     Both or neither, and only in phone mode (run.py reads them only then).
+    The network and broadcast addresses come from the real prefix, so a host
+    on a larger network whose last octet is 0 or 255 is accepted.
     """
     env = os.environ if env is None else env
     listen, peer = env.get('REAL_UI_PHONE_LISTEN'), env.get('REAL_UI_PHONE_PEER')
@@ -71,11 +94,16 @@ def lan_access(env=None, phone=None):
         raise RuntimeError('REAL_UI_PHONE_LISTEN/PEER need REAL_UI_PHONE=1')
     if not listen or not peer:
         raise RuntimeError('set both REAL_UI_PHONE_LISTEN and REAL_UI_PHONE_PEER, or neither')
-    listen = lan_address(listen, 'REAL_UI_PHONE_LISTEN')
-    peer = lan_address(peer, 'REAL_UI_PHONE_PEER')
-    if listen == peer:
+    interface = lan_interface(listen, 'REAL_UI_PHONE_LISTEN')
+    network = interface.network
+    peer = ipaddress.IPv4Address(lan_address(peer, 'REAL_UI_PHONE_PEER'))
+    lan_host(interface.ip, network, 'REAL_UI_PHONE_LISTEN')
+    lan_host(peer, network, 'REAL_UI_PHONE_PEER')
+    if peer not in network:
+        raise RuntimeError(f'REAL_UI_PHONE_PEER must be on this Mac\'s network {network}')
+    if peer == interface.ip:
         raise RuntimeError('the phone address must differ from the listen address')
-    return listen, peer
+    return str(interface.ip), str(peer)
 
 
 def with_remote_access(config, port, host='127.0.0.1'):
