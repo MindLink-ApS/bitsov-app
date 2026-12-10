@@ -194,6 +194,7 @@ export const appEn = {
   "doorstepNameOnCard": "{0} (the name on their card)",
   "touchDoorItemised": "This first message: entry fee {0} + message {1} + network fee at most {2} = at most {3}, the amount Touch ID signs per message.",
   "touchDoorAfterwards": "Afterwards, until this approval ends, up to {0} per message to {1}.",
+  "touchSheetAsks": "Touch ID will then ask to {0}.",
   "firstSpendCostLoading": "Reading the entry fee, message price and routing fee from your node.",
 
   "starterTitle": "Get your starter balance",
@@ -1179,6 +1180,7 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "doorstepNameOnCard": "{0} (navnet på deres kort)",
   "touchDoorItemised": "Denne første besked: adgangsgebyr {0} + besked {1} + netværksgebyr højst {2} = højst {3}, det beløb Touch ID underskriver pr. besked.",
   "touchDoorAfterwards": "Bagefter, indtil godkendelsen udløber, op til {0} pr. besked til {1}.",
+  "touchSheetAsks": "Touch ID beder derefter på engelsk om at »{0}«.",
   "firstSpendCostLoading": "Henter adgangsgebyr, beskedpris og routinggebyr fra din node.",
 
   "starterTitle": "Få din startsaldo",
