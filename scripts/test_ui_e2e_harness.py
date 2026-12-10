@@ -315,6 +315,53 @@ class PhoneModeTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.p.with_remote_access(out, 50124)
 
+    # Placeholder LAN addresses (never a real network's).
+    LISTEN, PEER = '10.0.0.5', '10.0.0.9'
+
+    def test_lan_access_is_off_unless_both_addresses_and_phone_mode(self):
+        self.assertIsNone(self.p.lan_access({}))
+        self.assertIsNone(self.p.lan_access({'REAL_UI_PHONE': '1'}))
+        both = {'REAL_UI_PHONE_LISTEN': self.LISTEN, 'REAL_UI_PHONE_PEER': self.PEER}
+        with self.assertRaises(RuntimeError):
+            self.p.lan_access(both)  # not in phone mode
+        for one in ({'REAL_UI_PHONE_LISTEN': self.LISTEN}, {'REAL_UI_PHONE_PEER': self.PEER}):
+            with self.assertRaises(RuntimeError):
+                self.p.lan_access({'REAL_UI_PHONE': '1', **one})
+        self.assertEqual(self.p.lan_access({'REAL_UI_PHONE': '1', **both}), (self.LISTEN, self.PEER))
+        with self.assertRaises(RuntimeError):
+            self.p.lan_access({'REAL_UI_PHONE': '1', 'REAL_UI_PHONE_LISTEN': self.LISTEN,
+                               'REAL_UI_PHONE_PEER': self.LISTEN})
+
+    def test_lan_addresses_must_be_one_private_ipv4_address(self):
+        home = self.p.LAN_NETWORKS[2]  # the 192.168/16 range
+        for good in ('10.1.2.3', '172.16.0.10', '172.31.255.254', str(home[276])):
+            self.assertEqual(self.p.lan_address(good, 'x'), good)
+        for bad in ('127.0.0.1', '0.0.0.0', '169.254.1.1', '172.32.0.1', '198.51.100.7',
+                    '224.0.0.1', '255.255.255.255', str(home[256]), str(home[511]),
+                    'fd00::1', 'localhost', '10.0.0.5:9', '10.0.0.5 ', ''):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                self.p.lan_address(bad, 'x')
+
+    def test_lan_listener_moves_only_remote_access(self):
+        config = 'tier = "light"\n[api]\nlisten_addr = "127.0.0.1:50000"\n'
+        out = self.p.with_remote_access(config, 50123, host=self.LISTEN)
+        self.assertTrue(out.startswith(config.rstrip('\n')))
+        self.assertEqual(out[len(config.rstrip('\n')):],
+                         f'\n\n[remote_access]\nlisten_addr = "{self.LISTEN}:50123"\nmdns = false\n')
+        for bad in ('0.0.0.0', '198.51.100.7'):
+            with self.assertRaises(RuntimeError):
+                self.p.with_remote_access(config, 50123, host=bad)
+        with self.assertRaises(RuntimeError):
+            self.p.with_remote_access(config, 3141, host=self.LISTEN)
+
+    def test_switch_off_leaves_the_config_byte_identical(self):
+        config = 'tier = "light"\n'
+        self.assertIsNone(self.p.lan_access({'REAL_UI_PHONE': '1'}))
+        self.assertEqual(self.p.with_remote_access(config, 50123),
+                         'tier = "light"\n\n[remote_access]\nlisten_addr = "127.0.0.1:50123"\nmdns = false\n')
+        self.assertEqual(self.p.with_remote_access(config, 50123),
+                         self.p.with_remote_access(config, 50123, host='127.0.0.1'))
+
     def test_ticket_is_kept_out_of_evidence_and_written_private_once(self):
         evidence = self.root / 'evidence'
         evidence.mkdir()

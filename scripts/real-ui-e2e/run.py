@@ -21,6 +21,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import phone  # noqa: E402
 # REAL_UI_PHONE=1: node A for a phone app instead of the Mac window (off by default).
 PHONE = phone.enabled()
+# REAL_UI_PHONE_LISTEN + REAL_UI_PHONE_PEER (phone mode only, off by default):
+# A's remote-access listener on one LAN address, for a real phone at PEER.
+LAN = None
+if PHONE:
+    LAN = phone.lan_access(phone=True)
 sequence = 0
 started = time.monotonic()
 bundle_id = 'tech.mindlink.bitsov.real-ui-e2e-' + root.name.rsplit('.',1)[-1].lower()
@@ -179,7 +184,8 @@ def main():
             configure(n, infra)
         if PHONE:
             config_a = r.ROOTS['a'] / 'konsensus.toml'
-            config_a.write_text(phone.with_remote_access(config_a.read_text(), r.ports['phone'][0]))
+            config_a.write_text(phone.with_remote_access(config_a.read_text(), r.ports['phone'][0],
+                                                         **({'host': LAN[0]} if LAN else {})))
             r.evidence.write('config-a.toml', config_a.read_text())
         r.evidence.write('runtime.json', {'ports':r.ports,'vite_port':r.UI_PORT,'ids':r.ids,'network':'regtest'})
         proc = r.in_pty('node-b', ['sandbox-exec', '-f', str(r.SANDBOX), r.BIN, 'start', '--config', str(r.ROOTS['b']/'konsensus.toml')], r.ROOTS['b'], {**os.environ, 'RUST_LOG':'info'})
@@ -188,6 +194,10 @@ def main():
         if PHONE:
             # Node A on its own, exactly as B: no Mac app, no window driver.
             # As the Mac app's dev path starts it: the owner grants from A's terminal.
+            if LAN:
+                # Exactly A's remote-access listener and the phone's connections to it.
+                r.network_guard.allow_lan('a', LAN[0], r.ports['phone'][0], LAN[1])
+                r.log('phone: remote access on this Mac\'s LAN address, port', r.ports['phone'][0])
             proc = r.in_pty('node-a', ['sandbox-exec', '-f', str(r.SANDBOX), r.BIN, 'start', '--config', str(r.ROOTS['a']/'konsensus.toml'), '--owner-control'], r.ROOTS['a'], {**os.environ, 'RUST_LOG':'info'})
             r.network_guard.add('a', proc)
             need(r.wait_until(lambda: r.api('a', 'GET', '/health')[0] == 200, 90), 'node A startup')
