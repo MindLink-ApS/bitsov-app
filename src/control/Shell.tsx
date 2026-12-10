@@ -343,6 +343,8 @@ export type Actions = {
   dialDoor: (step: Doorstep) => Promise<string | null>;
   /** VITE_KNOCK_IN_SEND: the first send to this read card finished; price it live from now on. */
   doorOpened: (peer: string) => void;
+  /** Opens Discover, where a contact's card link is read. */
+  openDiscover: () => void;
   ownerRequest: (peer: string, cap: number, budget: number) => Promise<Outcome<OwnerContactApproval | null>>;
   ownerStatus: (id: string, recipient?: string, maxMsat?: number) => Promise<Outcome<OwnerContactApproval>>;
   /** Our node already holds an E2EE session with this contact: it admitted them, so a new client needs no first-contact approval. */
@@ -2061,6 +2063,7 @@ export function ControlCenter(props: Props) {
         return asActionError(e).message;
       }
     },
+    openDiscover: () => setTrack({ kind: 'discover' }),
     doorOpened: (peer) => { if (doorstep[peer.toLowerCase()]?.pending) setDoorstep(peer.toLowerCase(), 'pending', false); },
     ownerRequest: (peer, cap, budget) => act(() => source.firstContactRequest(peer, cap, budget)),
     ownerStatus: (id, recipient, maxMsat) => act(() => maxMsat === undefined ? source.firstContactStatus(id, recipient) : source.firstContactStatus(id, recipient, maxMsat)),
@@ -6491,6 +6494,11 @@ function Composer(props: {
       fmtAmount(q.max_routing_fee_msat ?? 0, 'up'), shownTotal(q.total_msat, [q.admission_msat, q.message_msat, q.max_routing_fee_msat ?? 0]));
   };
 
+  /** A read card past its expiry: its signed prices are gone, and only a new card from them brings fresh ones. */
+  const cardExpired = () => {
+    const card = cardPriced();
+    return !!card && card.expires_at * 1000 <= props.now;
+  };
   const retryPrice = () => {
     if (doorWanted() && door()) setDoor(null);
     props.refreshPrice();
@@ -7894,7 +7902,10 @@ function Composer(props: {
           <span data-send-price aria-live="polite">{priceLine()}</span>
           <Show when={firstContactCostLine()}><span class="first-contact-cost" data-first-contact-cost>{firstContactCostLine()}</span></Show>
           <Show when={priceProblem() && priceProblem() !== tr('uiPriceLoading')}>
-            {' '}<button type="button" class="link" data-price-retry disabled={busy()} onClick={retryPrice}>{tr('uiRetry')}</button>
+            {' '}<Show when={cardExpired()} fallback={<button type="button" class="link" data-price-retry disabled={busy()} onClick={retryPrice}>{tr('uiRetry')}</button>}>
+              {/* Reading the same link again gives the same expired card: the way on is a new card from them. */}
+              <button type="button" class="link" data-read-new-card disabled={busy()} onClick={() => props.actions.openDiscover()}>{tr('uiReadANewCard')}</button>
+            </Show>
           </Show>
         </div>
       </Show>
