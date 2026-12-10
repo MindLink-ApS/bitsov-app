@@ -51,7 +51,7 @@ const frontDoor = (expiresIn = 3600): FrontDoor => ({
 });
 
 /** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
-function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean } = {}) {
+function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean; undeliveredFirst?: boolean } = {}) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   const callbacks = new Map<number, (e: unknown) => void>();
@@ -168,11 +168,19 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
         throw { code: 'price_cap_exceeded', message: 'The all-in price changed. Review the new quote.' };
       }
       s.paid.push(3000, 2000);
+      // `undeliveredFirst`: the first message is paid but not delivered; Retry delivery sends it.
+      if (opts.undeliveredFirst && s.paid.length === 2) {
+        throw { code: 'payment_settled_undelivered', message: 'Paid, not delivered.', pending_id: 'paid-record', undelivered: { paid_msat: 5000, retry: true } };
+      }
       return {
-        message_id: 'first-paid', recipient: a!.recipient as string, is_room: false, delivered: true,
+        message_id: `paid-${s.paid.length}`, recipient: a!.recipient as string, is_room: false, delivered: true,
         amount_msat: 2000, readmission_msat: 3000, fee_paid_msat: 0, sent_at_ms: Date.now(),
       };
     },
+    message_retry: (a) => ({
+      message_id: 'retried', recipient: a!.recipient as string, is_room: false, delivered: true,
+      amount_msat: 0, fee_paid_msat: 0, sent_at_ms: Date.now(),
+    }),
     live_link: () => null,
     // `ops`: the host holds one open message op for Robin from an earlier run (restorable).
     op_list: () => ({
@@ -349,6 +357,31 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     await waitFor(() => expect(host.used('message_send')).toHaveLength(2), { timeout: 5_000 });
     expect(host.used('front_door_open')).toHaveLength(1);
     expect(host.used('message_send').map((c) => c.args!.plaintext)).toEqual(['Hello Robin', 'Second message']);
+  });
+
+  // The first message is paid but not delivered; Retry delivery delivers it.
+  // That opened their door as surely as a delivered first send: the next
+  // message must not dial the card again (it may have expired, or the dial
+  // may fail and hold the message back).
+  it('a first message delivered by Retry delivery ends the read card: the next message does not dial again', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ undeliveredFirst: true });
+    const box = await readCard(host);
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    const retry = await waitFor(() => { const b = $<HTMLButtonElement>('[data-retry-delivery]'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    retry.click();
+    await waitFor(() => expect(host.used('message_retry')).toHaveLength(1), { timeout: 5_000 });
+    await waitFor(() => expect($('[data-retry-delivery]')).toBeNull(), { timeout: 5_000 });
+    type(box, 'Second message');
+    for (let i = 0; i < 4 && host.used('message_send').length < 2; i++) {
+      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(2), { timeout: 5_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
+    // Money: the first message was paid once; Retry delivery paid nothing more.
+    expect(host.s.paid.slice(0, 2)).toEqual([3000, 2000]);
   });
 
   it('leaving the chat during the dial stops it before anything is sent or paid', async () => {
