@@ -405,6 +405,8 @@ export type Doorstep = {
   link: string;
   /** VITE_KNOCK_IN_SEND: read, not dialled yet; "Approve & send" dials first. */
   pending?: boolean;
+  /** The operation of a first send to this card whose result was unknown: once the node reports it paid, the door is open. */
+  unknown_op?: string;
   /** The name on their card: their own claim, display only. */
   display_name?: string;
 };
