@@ -344,6 +344,8 @@ export type Actions = {
   dialDoor: (step: Doorstep) => Promise<string | null>;
   /** VITE_KNOCK_IN_SEND: the first send to this read card finished; price it live from now on. */
   doorOpened: (peer: string) => void;
+  /** Whether this contact's read card still waits for its first send (not opened by any send yet). */
+  doorPending: (peer: string) => boolean;
   /** A door total this contact's node refused before paying (msat), or null. Kept per contact for the app's life, not per open chat. */
   doorRefusedFor: (peer: string) => number | null;
   /** Records (msat) or lifts (null) the refused door total for one contact. */
@@ -2121,6 +2123,7 @@ export function ControlCenter(props: Props) {
         return asActionError(e).message;
       }
     },
+    doorPending: (peer) => doorstep[peer.toLowerCase()]?.pending === true,
     doorOpened: (peer) => { if (doorstep[peer.toLowerCase()]?.pending) setDoorstep(peer.toLowerCase(), 'pending', false); },
     doorRefusedFor: (peer) => doorRefusals[peer.toLowerCase()] ?? null,
     setDoorRefused: (peer, msat) => setDoorRefusals(peer.toLowerCase(), msat ?? undefined),
@@ -6491,6 +6494,10 @@ function Composer(props: {
    */
   const dialFirst = async (t: TrackRef, card: Doorstep | null | undefined, dial: Actions['dialDoor']): Promise<ActionError | null> => {
     if (!card || t.kind !== 'peer' || card.node_id.toLowerCase() !== t.id.toLowerCase()) return null;
+    // A send queued behind the first one: that send opened their door while
+    // this one waited, so dialling the card again is needless (and may fail,
+    // or hit an expired card). Asked of the app, not this chat, at send time.
+    if (!props.actions.doorPending(card.node_id)) return null;
     const failed = await dial(card);
     return failed === null ? null : { code: 'not_dispatched', message: failed };
   };
