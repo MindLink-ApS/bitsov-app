@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
-import { StarterAutoRequest, StarterBalance } from '../src/control/StarterBalance';
+import { StarterAutoRequest, StarterBalance, starterReadFor } from '../src/control/StarterBalance';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { markLocalSetupCompleted, resetLocalSetupCompletedForTests } from '../src/control/setupSession';
@@ -378,6 +378,53 @@ it('triggers automatically from Shell only when flags are on and local setup com
   expect(on.starterCurrent).toHaveBeenCalledTimes(1);
   expect(on.starterCurrent).toHaveBeenCalledWith(SAMPLE_OWN_ID);
   expect(on.starterRequest).toHaveBeenCalledWith(SAMPLE_OWN_ID, localStorage.getItem(`bitsov.starter-request.${SAMPLE_OWN_ID}`));
+});
+
+it('starterReadFor passes network and capabilities only from an overview of the same node', () => {
+  const read = { node_id: 'NODE-A', network: 'signet', capabilities: ['starter_channel_request_v1'] };
+  expect(starterReadFor('node-a', read)).toEqual({ network: 'signet', capabilities: ['starter_channel_request_v1'] });
+  expect(starterReadFor('node-b', read)).toEqual({});
+  expect(starterReadFor('node-a', { ...read, node_id: null })).toEqual({});
+  expect(starterReadFor('', read)).toEqual({});
+  expect(starterReadFor('node-a', null)).toEqual({});
+  expect(starterReadFor('node-a', { ...read, capabilities: null })).toEqual({ network: 'signet', capabilities: undefined });
+});
+
+it('does not start the starter request from Shell on an overview read from another node', async () => {
+  vi.stubEnv('VITE_STARTER_BALANCE', '1');
+  vi.stubEnv('VITE_STARTER_AUTO', '1');
+  markLocalSetupCompleted(SAMPLE_OWN_ID);
+  const mountWith = async (overviewNodeId: string) => {
+    const source = sampleSource();
+    const overview = await source.nodeOverview();
+    source.nodeOverview = async () => ({
+      ...overview, node_id: overviewNodeId, network: 'signet', capabilities: ['starter_channel_request_v1'],
+    });
+    const starterCurrent = vi.fn(async () => empty);
+    const starterRequest = vi.fn(async (_nodeId: string, id: string) => ({ ...pending, request_id: id }));
+    source.starterCurrent = starterCurrent;
+    source.starterRequest = starterRequest;
+    host = document.createElement('div');
+    document.body.append(host);
+    const unmount = render(() => (
+      <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={null} />
+    ), host);
+    dispose = () => { unmount(); host.remove(); };
+    return { starterCurrent, starterRequest };
+  };
+
+  // A stale read from another node: signet and capable, but not this node.
+  const other = await mountWith('02' + 'ab'.repeat(32));
+  await flush();
+  expect(other.starterCurrent).not.toHaveBeenCalled();
+  expect(other.starterRequest).not.toHaveBeenCalled();
+  dispose!();
+  dispose = undefined;
+
+  // Control: the same read from this node (any case) does start it.
+  const own = await mountWith(SAMPLE_OWN_ID.toUpperCase());
+  await vi.waitFor(() => expect(own.starterRequest).toHaveBeenCalledTimes(1));
+  expect(own.starterCurrent).toHaveBeenCalledWith(SAMPLE_OWN_ID);
 });
 
 it('retries after current() rejects and requests once when eligible on the next tick', async () => {
