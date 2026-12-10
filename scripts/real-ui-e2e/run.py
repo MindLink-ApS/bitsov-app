@@ -22,7 +22,8 @@ import phone  # noqa: E402
 # REAL_UI_PHONE=1: node A for a phone app instead of the Mac window (off by default).
 PHONE = phone.enabled()
 # REAL_UI_PHONE_LISTEN + REAL_UI_PHONE_PEER (phone mode only, off by default):
-# A's remote-access listener on one LAN address, for a real phone at PEER.
+# A's remote-access listener on one LAN address (LISTEN = address/prefix, e.g.
+# 10.0.0.20/24), for a real phone at PEER on that same network.
 LAN = None
 if PHONE:
     LAN = phone.lan_access(phone=True)
