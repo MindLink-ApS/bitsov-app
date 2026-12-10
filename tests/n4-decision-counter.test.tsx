@@ -408,7 +408,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
     noTerminal();
   }
 
-  it('A (trust in setup, Touch ID first send, starter balance, automatic starter on; Knock fold and start-screen paste off) = 8', async () => {
+  it('A (trust in setup, Touch ID first send, starter balance, automatic starter on; Knock fold and start-screen paste off) = 7', async () => {
     const { host, person } = await setup(FLAGS.A);
     await addContact(host, person);
     expect(host.s.paid).toEqual([]);
@@ -419,7 +419,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       '1 CHOICE Create my box on this Mac (or a box at home)',
       '1 TASK Write the 12 words down, "I wrote it down"',
       '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
-      `1 NEW Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
+      `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '1 CHOICE Start screen: "Paste a contact\'s card" (of three)',
       '0 OUTSIDE Get Robin\'s card link (from a note or message)',
       '1 TYPED Paste the card, "Read card"',
@@ -428,10 +428,10 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       '1 PAYS Type the message, "Approve & send"',
       '0 ONLY Touch ID sheet for that approval',
     ]);
-    expect(person.total()).toBe(8);
+    expect(person.total()).toBe(7);
   });
 
-  it('B (as A, automatic starter off) = 10', async () => {
+  it('B (as A, automatic starter off) = 9', async () => {
     const { host, person } = await setup(FLAGS.B);
     await person.step('CHOICE', 'Start screen: "Add money" (of three)', async () => {
       welcome('Add money').click();
@@ -452,7 +452,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       '1 CHOICE Create my box on this Mac (or a box at home)',
       '1 TASK Write the 12 words down, "I wrote it down"',
       '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
-      `1 NEW Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
+      `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '1 CHOICE Start screen: "Add money" (of three)',
       '0 ONLY "Get your starter balance" (opens the next step)',
       '1 CHOICE "Get starter balance" (or "Not now")',
@@ -465,10 +465,10 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       '1 PAYS Type the message, "Approve & send"',
       '0 ONLY Touch ID sheet for that approval',
     ]);
-    expect(person.total()).toBe(10);
+    expect(person.total()).toBe(9);
   });
 
-  it('C (shipped build: all six flags off, with the door-total fix) = 12', async () => {
+  it('C (shipped build: all six flags off, with the door-total fix) = 11', async () => {
     const { host, person } = await setup(FLAGS.C);
     await person.step('CHOICE', 'Start screen: "Add money" (of three)', async () => {
       welcome('Add money').click();
@@ -493,7 +493,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       '1 CHOICE Create my box on this Mac (or a box at home)',
       '1 TASK Write the 12 words down, "I wrote it down"',
       '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
-      `1 NEW Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
+      `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '1 NEW "I understand — continue" (what this Mac holds, shown for the first time)',
       '1 CHOICE Start screen: "Add money" (of three)',
       '1 TYPED Type an amount, "Create invoice"',
@@ -508,10 +508,10 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       '0 ONLY Touch ID sheet for that approval',
       '1 PAYS "Send"',
     ]);
-    expect(person.total()).toBe(12);
+    expect(person.total()).toBe(11);
   });
 
-  it('AK (as A, plus Knock folded into Approve & send) = 7', async () => {
+  it('AK (as A, plus Knock folded into Approve & send) = 6', async () => {
     const { host, person } = await setup(FLAGS.AK);
     await person.step('CHOICE', 'Start screen: "Paste a contact\'s card" (of three)', async () => {
       welcome('Paste a contact’s card').click();
@@ -533,7 +533,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       '1 CHOICE Create my box on this Mac (or a box at home)',
       '1 TASK Write the 12 words down, "I wrote it down"',
       '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
-      `1 NEW Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
+      `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '1 CHOICE Start screen: "Paste a contact\'s card" (of three)',
       '0 OUTSIDE Get Robin\'s card link (from a note or message)',
       '1 TYPED Paste the card, "Read card" (opens the conversation)',
@@ -541,10 +541,10 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       '1 PAYS Type the message, "Approve & send"',
       '0 ONLY Touch ID sheet for that approval',
     ]);
-    expect(person.total()).toBe(7);
+    expect(person.total()).toBe(6);
   });
 
-  it('AK5 without a starter hub (the person adds money from another wallet) = 8', async () => {
+  it('AK5 without a starter hub (the person adds money from another wallet) = 7', async () => {
     const { host, person } = await setup(FLAGS.AK5, { hub: false });
     expect(host.used('starter_request')).toHaveLength(0);
     await person.step('CHOICE', 'Start screen: "Add money"', async () => {
@@ -574,7 +574,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       '1 CHOICE Create my box on this Mac (or a box at home)',
       '1 TASK Write the 12 words down, "I wrote it down"',
       '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
-      `1 NEW Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
+      `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '1 CHOICE Start screen: "Add money"',
       '1 TYPED Type an amount, "Create invoice"',
       '0 OUTSIDE Pay the invoice from another wallet',
@@ -585,10 +585,10 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       '1 PAYS Type the message, "Approve & send"',
       '0 ONLY Touch ID sheet for that approval',
     ]);
-    expect(person.total()).toBe(8);
+    expect(person.total()).toBe(7);
   });
 
-  it('AK5 (as AK, plus the card pasted on the start screen; a starter hub is configured) = 6', async () => {
+  it('AK5 (as AK, plus the card pasted on the start screen; a starter hub is configured) = 5', async () => {
     const { host, person } = await setup(FLAGS.AK5);
     // No "Paste a contact's card" button: the start screen holds the box itself.
     expect(welcome('Paste a contact’s card')).toBeUndefined();
@@ -608,13 +608,13 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       '1 CHOICE Create my box on this Mac (or a box at home)',
       '1 TASK Write the 12 words down, "I wrote it down"',
       '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
-      `1 NEW Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
+      `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '0 OUTSIDE Get Robin\'s card link (from a note or message)',
       '1 TYPED Paste the card on the start screen, "Read card" (opens the conversation)',
       '0 WAIT Starter balance arrives (the app asked for it at setup)',
       '1 PAYS Type the message, "Approve & send"',
       '0 ONLY Touch ID sheet for that approval',
     ]);
-    expect(person.total()).toBe(6);
+    expect(person.total()).toBe(5);
   });
 });
