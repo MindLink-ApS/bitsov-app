@@ -344,6 +344,10 @@ export type Actions = {
   dialDoor: (step: Doorstep) => Promise<string | null>;
   /** VITE_KNOCK_IN_SEND: the first send to this read card finished; price it live from now on. */
   doorOpened: (peer: string) => void;
+  /** A door total this contact's node refused before paying (msat), or null. Kept per contact for the app's life, not per open chat. */
+  doorRefusedFor: (peer: string) => number | null;
+  /** Records (msat) or lifts (null) the refused door total for one contact. */
+  setDoorRefused: (peer: string, msat: number | null) => void;
   ownerRequest: (peer: string, cap: number, budget: number) => Promise<Outcome<OwnerContactApproval | null>>;
   ownerStatus: (id: string, recipient?: string, maxMsat?: number) => Promise<Outcome<OwnerContactApproval>>;
   /** Our node already holds an E2EE session with this contact: it admitted them, so a new client needs no first-contact approval. */
@@ -696,6 +700,9 @@ export function ControlCenter(props: Props) {
   const [introduced, setIntroduced] = createStore<Record<string, Introduction>>({});
   /** Front-door Knocks: distinct from introductions so we never re-dial as introduce. */
   const [doorstep, setDoorstep] = createStore<Record<string, Doorstep>>({});
+  // Refused door totals by contact (lower-cased id). Outside the composer, so
+  // leaving the chat, or writing to someone else, never forgets a refusal.
+  const [doorRefusals, setDoorRefusals] = createStore<Record<string, number | undefined>>({});
   /** An introduction that finished while the owner was elsewhere: shown, never navigated to. */
   const [introNotice, setIntroNotice] = createSignal<Introduction | null>(null);
   const openIntroduced = (card: Introduction) => {
@@ -2063,6 +2070,8 @@ export function ControlCenter(props: Props) {
       }
     },
     doorOpened: (peer) => { if (doorstep[peer.toLowerCase()]?.pending) setDoorstep(peer.toLowerCase(), 'pending', false); },
+    doorRefusedFor: (peer) => doorRefusals[peer.toLowerCase()] ?? null,
+    setDoorRefused: (peer, msat) => setDoorRefusals(peer.toLowerCase(), msat ?? undefined),
     ownerRequest: (peer, cap, budget) => act(() => source.firstContactRequest(peer, cap, budget)),
     ownerStatus: (id, recipient, maxMsat) => act(() => maxMsat === undefined ? source.firstContactStatus(id, recipient) : source.firstContactStatus(id, recipient, maxMsat)),
     knownAtNode: (peer) => peerById().get(peer.toLowerCase())?.session === true,
@@ -6270,12 +6279,13 @@ function Composer(props: {
     return remaining >= cost ? remaining : null;
   };
   // A door total the node refused before paying: never sent again as the cap.
-  const [doorRefused, setDoorRefused] = createSignal<{ peer: string; msat: number } | null>(null);
+  // Held by the Shell per contact, so it outlives this composer and other chats.
+  const refusedFor = (peer: string) => props.actions.doorRefusedFor(peer);
   /** The next tap here needs a new contact approval, not an already live grant. */
   const needsTouch = () =>
     touchable() && !budget()?.paused && props.spend?.state !== 'pending' && liveGrantRemaining() === null &&
     // A higher door total after a refusal is never sent on the old approval: a fresh Touch ID.
-    (doorRefused()?.peer === target() || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
+    (refusedFor(target()) !== null || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
       props.actions.noEnvelopeFor()?.toLowerCase() === target().toLowerCase() ||
       !!budget()?.node_grant?.envelopes && (budget()!.node_grant!.envelopes![target().toLowerCase()] ?? 0) <= Math.max(props.now, Date.now()));
   /**
@@ -6357,9 +6367,9 @@ function Composer(props: {
   // total is new terms from their node: the refusal no longer applies. The
   // same or a higher total keeps it (blocked, or a fresh Touch ID).
   createEffect(() => {
-    const refused = doorRefused();
     const d = door();
-    if (refused && d?.quote && d.peer === refused.peer && Number.isSafeInteger(d.quote.total_msat) && d.quote.total_msat < refused.msat) setDoorRefused(null);
+    const refused = d ? refusedFor(d.peer) : null;
+    if (d && refused !== null && d.quote && Number.isSafeInteger(d.quote.total_msat) && d.quote.total_msat < refused) props.actions.setDoorRefused(d.peer, null);
   });
   const needsFirstSpend = () => viaBudget() && stand().kind === 'off' && !needsTouch();
   createEffect(() => { if (!needsFirstSpend()) setFirstSpendOpen(false); });
@@ -6449,8 +6459,8 @@ function Composer(props: {
       if (!d.quote) return isChainUnavailable(d.error) ? tr('chainUnavailable') : peerNotReadyMessage(d.error, props.name) ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
       if (!Number.isSafeInteger(d.quote.total_msat) || d.quote.total_msat <= 0) return tr('uiPriceUnavailableInvalidPrice');
       if (d.quote.expires_at * 1000 <= props.now) return tr('uiPriceUnavailableFirstContactQuoteExpired');
-      const refused = doorRefused();
-      if (refused && refused.peer === target() && d.quote.total_msat <= refused.msat) return tr('uiFirstContactRefusedAtThisTotal');
+      const refused = refusedFor(target());
+      if (refused !== null && d.quote.total_msat <= refused) return tr('uiFirstContactRefusedAtThisTotal');
       return null;
     }
     // A read card is priced only by its own signed quote, never by a live price read.
@@ -7221,7 +7231,7 @@ function Composer(props: {
       if (r.ok && readmitQuote()?.peer === submittedPeer) setReadmitQuote(null);
       if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer: submittedPeer, price: r.error.admission });
       if (r.ok) props.actions.doorOpened(submittedPeer);
-      if (r.ok && untrack(doorRefused)?.peer === submittedPeer) setDoorRefused(null);
+      if (r.ok) props.actions.setDoorRefused(submittedPeer, null);
       if (r.ok && readmitFor() === submittedPeer) setReadmitFor(null);
       // Keyed by the peer submitted at the press, not the open track: a switch
       // while the send is out still records the refusal for that contact.
@@ -7229,7 +7239,7 @@ function Composer(props: {
         // The stranger's price moved: ask for their signed quote again, and
         // never send a message at the refused cap a second time. A file's cap
         // includes the file price, so its refusal says nothing about a message.
-        if (submittedMode === 'message') setDoorRefused({ peer: submittedPeer, msat: cap });
+        if (submittedMode === 'message') props.actions.setDoorRefused(submittedPeer, cap);
         if (untrack(door)?.peer === submittedPeer) setDoor(null);
         props.actions.doorOpened(submittedPeer);
       } else if (!r.ok && r.error.code === 'grant_readmission') {
@@ -7413,12 +7423,12 @@ function Composer(props: {
           }
           if (r.ok && readmitQuote()?.peer === peer) setReadmitQuote(null);
           if (r.ok) props.actions.doorOpened(peer);
-          if (r.ok && untrack(doorRefused)?.peer === peer) setDoorRefused(null);
+          if (r.ok) props.actions.setDoorRefused(peer, null);
           if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer, price: r.error.admission });
           else if (!r.ok && pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
             // A contact not yet admitted refused this total before paying: read
             // their quote again; this cap is never sent again.
-            setDoorRefused({ peer, msat: cap });
+            props.actions.setDoorRefused(peer, cap);
             if (untrack(door)?.peer === peer) setDoor(null);
             props.actions.doorOpened(peer);
           }
