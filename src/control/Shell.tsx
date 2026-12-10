@@ -345,6 +345,8 @@ export type Actions = {
   doorOpened: (peer: string) => void;
   /** Whether this contact's read card still waits for its first send (not opened by any send yet). */
   doorPending: (peer: string) => boolean;
+  /** Opens Discover, where a contact's card link is read. */
+  openDiscover: () => void;
   ownerRequest: (peer: string, cap: number, budget: number) => Promise<Outcome<OwnerContactApproval | null>>;
   ownerStatus: (id: string, recipient?: string, maxMsat?: number) => Promise<Outcome<OwnerContactApproval>>;
   /** Our node already holds an E2EE session with this contact: it admitted them, so a new client needs no first-contact approval. */
@@ -2067,6 +2069,7 @@ export function ControlCenter(props: Props) {
       }
     },
     doorPending: (peer) => doorstep[peer.toLowerCase()]?.pending === true,
+    openDiscover: () => setTrack({ kind: 'discover' }),
     doorOpened: (peer) => { if (doorstep[peer.toLowerCase()]?.pending) setDoorstep(peer.toLowerCase(), 'pending', false); },
     ownerRequest: (peer, cap, budget) => act(() => source.firstContactRequest(peer, cap, budget)),
     ownerStatus: (id, recipient, maxMsat) => act(() => maxMsat === undefined ? source.firstContactStatus(id, recipient) : source.firstContactStatus(id, recipient, maxMsat)),
@@ -6441,6 +6444,8 @@ function Composer(props: {
     if (props.admissionResume && mode() === 'message') return null;
     if (ownerExpired()) return tr('uiContactApprovalExpiredGetAFreshQuote');
     if (!room() && !cardPriced()) {
+      // Priced live, but the send would dial this expired card first.
+      if (cardExpired()) return tr('uiTheirCardHasExpired');
       if (props.quoteError) return props.quoteError;
       if (!props.quote) return tr('uiPriceLoading');
       if (props.quote.send_unavailable) return isChainUnavailable(props.quote.send_unavailable) ? tr('chainUnavailable') : peerNotReadyMessage(props.quote.send_unavailable, props.name) ?? tr('uiPriceUnavailable', props.quote.send_unavailable);
@@ -6501,6 +6506,16 @@ function Composer(props: {
       fmtAmount(q.max_routing_fee_msat ?? 0, 'up'), shownTotal(q.total_msat, [q.admission_msat, q.message_msat, q.max_routing_fee_msat ?? 0]));
   };
 
+  /**
+   * A read card past its expiry: its signed prices are gone, and only a new
+   * card from them brings fresh ones. Any card still waiting for its first
+   * send, however the message is priced: someone already written to keeps the
+   * live price, but the send would still dial this card, and fail.
+   */
+  const cardExpired = () => {
+    const card = pendingDoor();
+    return !!card && card.expires_at * 1000 <= props.now;
+  };
   const retryPrice = () => {
     if (doorWanted() && door()) setDoor(null);
     props.refreshPrice();
@@ -7904,7 +7919,10 @@ function Composer(props: {
           <span data-send-price aria-live="polite">{priceLine()}</span>
           <Show when={firstContactCostLine()}><span class="first-contact-cost" data-first-contact-cost>{firstContactCostLine()}</span></Show>
           <Show when={priceProblem() && priceProblem() !== tr('uiPriceLoading')}>
-            {' '}<button type="button" class="link" data-price-retry disabled={busy()} onClick={retryPrice}>{tr('uiRetry')}</button>
+            {' '}<Show when={cardExpired()} fallback={<button type="button" class="link" data-price-retry disabled={busy()} onClick={retryPrice}>{tr('uiRetry')}</button>}>
+              {/* Reading the same link again gives the same expired card: the way on is a new card from them. */}
+              <button type="button" class="link" data-read-new-card disabled={busy()} onClick={() => props.actions.openDiscover()}>{tr('uiReadANewCard')}</button>
+            </Show>
           </Show>
         </div>
       </Show>
