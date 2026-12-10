@@ -373,6 +373,152 @@ describe('shipped build: first paid message to a new contact', () => {
     expect(host.s.paid).toEqual([]);
   });
 
+  // "Try again at this total" (D7, six conditions): a one-shot pass for one
+  // contact, one exact total and one press. The stored refusal is never
+  // cleared by it, so queued messages and retries still see it.
+  const REFUSED = 'Their node refused this total before anything was paid.';
+  const tryAgain = () => $<HTMLButtonElement>('[data-door-try-again-button]');
+  async function refusedOnce(host: ReturnType<typeof freshMacHost>, accept: (v: number) => void) {
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    accept(6000);
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    await waitFor(() => expect(mount.textContent).toContain(REFUSED), { timeout: 5_000 });
+    await waitFor(() => expect(tryAgain()).not.toBeNull(), { timeout: 5_000 });
+    expect($('[data-door-try-again]')!.textContent).toContain('Their node refused this total before. Nothing was paid. Try again at this total?');
+    expect(sendButton().disabled).toBe(true);
+  }
+
+  it('Try again at the same total: that one press goes the normal way and is paid once', async () => {
+    let required = 5000;
+    const host = freshMacHost({ door: () => 5000, required: () => required });
+    await refusedOnce(host, (v) => { required = v; });
+    required = 5000;
+    tryAgain()!.click();
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    expect(mount.textContent).not.toContain(REFUSED);
+    sendButton().click();
+    await waitFor(() => expect(host.s.paid).not.toEqual([]), { timeout: 5_000 });
+    const paid = host.s.paid.length;
+    // The same cap as the refused send, under the same approval: nothing new was signed.
+    expect(host.used('message_send').map((c) => c.args!.max_msat)).toEqual([5000, 5000]);
+    expect(host.used('relation_approve')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(host.s.paid).toHaveLength(paid);
+    expect(host.used('message_send')).toHaveLength(2);
+  });
+
+  it('Try again that is refused again: blocked once more, nothing paid, the pass is gone', async () => {
+    const host = freshMacHost({ door: () => 5000, required: () => 6000 });
+    await refusedOnce(host, () => {});
+    tryAgain()!.click();
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000, 5000]), { timeout: 5_000 });
+    await waitFor(() => expect(mount.textContent).toContain(REFUSED), { timeout: 5_000 });
+    // A second press, without a new Try again, sends nothing.
+    type($<HTMLTextAreaElement>('[data-composer] textarea')!, 'Hello again');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sendButton().disabled).toBe(true);
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(host.used('message_send')).toHaveLength(2);
+    expect(host.s.paid).toEqual([]);
+  });
+
+  it('a queued message never goes at the refused total, even while a Try again pass is live', { timeout: 30_000 }, async () => {
+    let release!: () => void;
+    let held = false;
+    const host = freshMacHost({
+      door: () => 5000,
+      required: () => 6000,
+      hold: () => (held ? new Promise<void>((r) => { release = r; }) : Promise.resolve()),
+    });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    held = true;
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5_000 });
+    type($<HTMLTextAreaElement>('[data-composer] textarea')!, 'Second message');
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(500);
+    held = false;
+    release();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    await waitFor(() => expect(tryAgain()).not.toBeNull(), { timeout: 5_000 });
+    // The pass is live now; nothing goes until a press takes it.
+    tryAgain()!.click();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(host.used('message_send')).toHaveLength(1);
+    expect(host.s.paid).toEqual([]);
+  });
+
+  it('the pass never carries to another contact (Robin, then Sam, then Robin)', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ door: () => 5000, required: () => 6000, sam: true });
+    await refusedOnce(host, () => {});
+    // Sam refuses his own total too.
+    await waitFor(() => expect($(`[data-track="peer:${SAM}"]`)).not.toBeNull(), { timeout: 60_000 });
+    $<HTMLButtonElement>(`[data-track="peer:${SAM}"]`)!.click();
+    await waitFor(() => expect($('[data-composer] textarea')).not.toBeNull(), { timeout: 5_000 });
+    type($<HTMLTextAreaElement>('[data-composer] textarea')!, 'Hello Sam');
+    await waitFor(() => {
+      expect(sendButton().disabled).toBe(false);
+      expect(sendButton().textContent).toBe('Approve with Touch ID');
+    }, { timeout: 5_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('relation_approve')).toHaveLength(2), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    if (host.s.refused.length < 2 && sendButton().textContent === 'Send') sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000, 5000]), { timeout: 5_000 });
+    // Try again on Sam, then back to Robin: Robin's refusal still blocks.
+    await waitFor(() => expect(tryAgain()).not.toBeNull(), { timeout: 5_000 });
+    tryAgain()!.click();
+    $<HTMLButtonElement>(`[data-track="peer:${ROBIN}"]`)!.click();
+    await waitFor(() => expect(mount.textContent).toContain(REFUSED), { timeout: 5_000 });
+    type($<HTMLTextAreaElement>('[data-composer] textarea')!, 'Hello again');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sendButton().disabled).toBe(true);
+    sendButton().click();
+    // And back to Sam: the pass did not survive the switch.
+    $<HTMLButtonElement>(`[data-track="peer:${SAM}"]`)!.click();
+    await waitFor(() => expect(mount.textContent).toContain(REFUSED), { timeout: 5_000 });
+    type($<HTMLTextAreaElement>('[data-composer] textarea')!, 'Hello Sam again');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sendButton().disabled).toBe(true);
+    sendButton().click();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(host.used('message_send')).toHaveLength(2);
+    expect(host.s.paid).toEqual([]);
+  });
+
+  it('a quote at another total voids the pass: back at the refused total, it is blocked again', { timeout: 30_000 }, async () => {
+    let door = 5000;
+    const host = freshMacHost({ door: () => door, required: () => 6000 });
+    await refusedOnce(host, () => {});
+    tryAgain()!.click();
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    // Their quote runs out and is read again at another total: the pass is void.
+    door = 5500;
+    await vi.advanceTimersByTimeAsync(61_000);
+    await waitFor(() => expect($('[data-price-retry]')).not.toBeNull(), { timeout: 5_000 });
+    $<HTMLButtonElement>('[data-price-retry]')!.click();
+    // A higher total is not the refused one: it asks for a new Touch ID approval at that total.
+    await waitFor(() => expect(sendButton().textContent).toBe('Approve with Touch ID'), { timeout: 5_000 });
+    expect(mount.textContent).not.toContain(REFUSED);
+    // And back at the refused total: blocked, the button offered afresh.
+    door = 5000;
+    await vi.advanceTimersByTimeAsync(61_000);
+    await waitFor(() => expect($('[data-price-retry]')).not.toBeNull(), { timeout: 5_000 });
+    $<HTMLButtonElement>('[data-price-retry]')!.click();
+    await waitFor(() => expect(mount.textContent).toContain(REFUSED), { timeout: 5_000 });
+    expect(tryAgain()).not.toBeNull();
+    expect(sendButton().disabled).toBe(true);
+    expect(host.used('message_send')).toHaveLength(1);
+    expect(host.s.paid).toEqual([]);
+  });
+
   it('a contact already admitted keeps the message price: no door quote, no itemised door line', async () => {
     const host = freshMacHost({ door: () => 5000, admitted: true });
     await upToTheSendButton(host);
