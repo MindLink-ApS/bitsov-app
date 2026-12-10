@@ -28,6 +28,48 @@ def load_runner(root):
     return module
 
 
+
+def process_inspection_denied():
+    """True only if this environment refuses process inspection itself (EPERM).
+
+    Probed on a throwaway child of our own, in its own session, before any code
+    under test runs: signal 0 to its process group, then ps on its pid. Nothing
+    from the code under test can turn into a skip this way.
+    """
+    import errno
+    try:
+        child = subprocess.Popen(['/bin/sleep', '5'], start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except PermissionError as error:
+        if error.errno == errno.EPERM:
+            return True
+        raise
+    try:
+        os.killpg(child.pid, 0)
+        subprocess.run(['/bin/ps', '-p', str(child.pid), '-o', 'pid='], capture_output=True, check=False)
+        return False
+    except PermissionError as error:
+        if error.errno == errno.EPERM:
+            return True
+        raise
+    finally:
+        child.kill()
+        child.wait()
+
+
+def skip_if_process_inspection_denied(test):
+    """Skip, never pass, where the probe above is refused; otherwise run the test
+    as it is, so an EPERM from the code under test still fails it."""
+    import functools
+
+    @functools.wraps(test)
+    def run(self, *args, **kwargs):
+        if process_inspection_denied():
+            self.skipTest('process inspection denied by sandbox (probe: EPERM)')
+        return test(self, *args, **kwargs)
+    return run
+
+
 class UiHarnessTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -119,6 +161,7 @@ class UiHarnessTests(unittest.TestCase):
                 self.r.main()
         self.assertEqual(calls, [])
 
+    @skip_if_process_inspection_denied
     def test_stop_reaps_children_when_launcher_already_exited(self):
         import signal
         child_file = self.root / 'child.pid'
@@ -139,6 +182,7 @@ class UiHarnessTests(unittest.TestCase):
         finally:
             if running(): os.kill(child, signal.SIGKILL)
 
+    @skip_if_process_inspection_denied
     def test_capture_write_failure_still_leaves_owned_child_stoppable(self):
         from unittest.mock import Mock
         self.r.evidence.write = Mock(side_effect=OSError('synthetic disk failure'))
@@ -230,5 +274,263 @@ class UiHarnessTests(unittest.TestCase):
         self.r.network_guard.close()
         self.assertTrue(self.r.network_guard.failures)
 
+
+
+def load_phone():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('real_ui_phone', SCRIPTS / 'real-ui-e2e/phone.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class PhoneModeTests(unittest.TestCase):
+    """REAL_UI_PHONE=1: node A for a phone app. Off by default; never on 3141/3242/1420."""
+
+    def setUp(self):
+        self.p = load_phone()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_only_the_exact_value_one_turns_it_on(self):
+        for value in (None, '', '0', 'true', 'yes', ' 1'):
+            self.assertFalse(self.p.enabled({} if value is None else {'REAL_UI_PHONE': value}))
+        self.assertTrue(self.p.enabled({'REAL_UI_PHONE': '1'}))
+
+    def test_reserved_loopback_ports_are_refused(self):
+        for port in (3141, 3242, 1420):
+            with self.assertRaises(RuntimeError):
+                self.p.check_ports([50001, port])
+            with self.assertRaises(RuntimeError):
+                self.p.with_remote_access('tier = "light"\n', port)
+        self.assertEqual(self.p.check_ports([50001, 50002]), [50001, 50002])
+
+    def test_remote_access_is_one_loopback_table_and_nothing_else_changes(self):
+        config = 'tier = "light"\n[api]\nlisten_addr = "127.0.0.1:50000"\n'
+        out = self.p.with_remote_access(config, 50123)
+        self.assertTrue(out.startswith(config.rstrip('\n')))
+        self.assertEqual(out[len(config.rstrip('\n')):],
+                         '\n\n[remote_access]\nlisten_addr = "127.0.0.1:50123"\nmdns = false\n')
+        with self.assertRaises(RuntimeError):
+            self.p.with_remote_access(out, 50124)
+
+    def test_ticket_is_kept_out_of_evidence_and_written_private_once(self):
+        evidence = self.root / 'evidence'
+        evidence.mkdir()
+        with self.assertRaises(RuntimeError):
+            self.p.ticket_path(evidence / 'run', evidence)
+        path = self.p.ticket_path(self.root, evidence)
+        self.p.write_ticket(path, 'bitsov://pair/abc\n')
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(path.read_text(), 'bitsov://pair/abc\n')
+        with self.assertRaises(FileExistsError):
+            self.p.write_ticket(path, 'bitsov://pair/other')
+
+    def test_cut_ticket_returns_the_one_link_and_never_echoes_output(self):
+        calls = []
+        def fake(argv, **kw):
+            calls.append((argv, kw))
+            return types.SimpleNamespace(returncode=0, stdout='bitsov://pair/xyz\n<qr>\nOpen Add a device…\n')
+        self.assertEqual(self.p.cut_ticket('/bin/konsensus', '/n/a.toml', run=fake), 'bitsov://pair/xyz')
+        self.assertEqual(calls[0][0], ['/bin/konsensus', 'pair-ticket', '--config', '/n/a.toml', '--ttl', '30m'])
+        secret = 'bitsov://pair/secret'
+        fail = lambda argv, **kw: types.SimpleNamespace(returncode=3, stdout=secret)
+        with self.assertRaises(RuntimeError) as e:
+            self.p.cut_ticket('/bin/konsensus', '/n/a.toml', run=fail)
+        self.assertNotIn(secret, str(e.exception))
+        for output in ('', 'bitsov://pair/a\nbitsov://pair/b\n'):
+            with self.assertRaises(RuntimeError) as e:
+                self.p.ticket_link(output)
+            self.assertNotIn('bitsov://pair/', str(e.exception))
+
+    def test_phone_node_a_starts_with_owner_control_and_node_b_without(self):
+        tree = ast.parse((SCRIPTS / 'real-ui-e2e/run.py').read_text())
+        argv = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'in_pty' \
+                    and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[1], ast.List):
+                argv[node.args[0].value] = [e.value for e in node.args[1].elts if isinstance(e, ast.Constant)]
+        self.assertIn('--owner-control', argv['node-a'])
+        self.assertEqual(argv['node-a'][argv['node-a'].index('start'):][:2], ['start', '--config'])
+        self.assertNotIn('--owner-control', argv['node-b'])
+
+    def test_run_keeps_every_phone_step_behind_the_switch(self):
+        tree = ast.parse((SCRIPTS / 'real-ui-e2e/run.py').read_text())
+        guarded = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id == 'PHONE':
+                for inner in node.body:
+                    guarded.update(id(n) for n in ast.walk(inner))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == 'phone' \
+                    and node.func.attr != 'enabled':
+                self.assertIn(id(node), guarded, f'phone.{node.func.attr} outside "if PHONE"')
+            # The ticket never goes through runner.run, which logs output into evidence.
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'run':
+                self.assertNotIn('pair-ticket', ast.dump(node))
+
+
+
+class PhoneEvidenceScrubTests(unittest.TestCase):
+    """A pairing ticket that reaches evidence (e.g. node A's own log) fails the run."""
+
+    def setUp(self):
+        self.p = load_phone()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.evidence = Path(self.tmp.name)
+        import base64
+        self.code = base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip('=')
+        payload = base64.urlsafe_b64encode(json.dumps({'v': 2, 'endpoint': '127.0.0.1:50123', 'code': self.code}).encode()).decode().rstrip('=')
+        self.link = 'bitsov://pair/' + payload
+        (self.evidence / 'runner.log').write_text('node A ready\n')
+        (self.evidence / 'screens').mkdir()
+        (self.evidence / 'screens' / 'a.png').write_bytes(b'\x89PNG\x00clean')
+
+    def test_clean_evidence_is_kept(self):
+        self.assertEqual(self.p.scrub_evidence(self.evidence, self.link), [])
+        self.assertTrue((self.evidence / 'runner.log').exists())
+
+    def test_a_planted_ticket_is_found_and_its_file_deleted(self):
+        planted = {
+            'node-a.log': f'INFO remote access ticket {self.link}\n'.encode(),     # the whole link
+            'sub/payload.txt': self.link[len('bitsov://pair/'):].encode(),         # payload without scheme
+            'code.bin': b'\x00\x01' + self.code.encode() + b'\xff',             # only the one-use code, in binary
+            'other.log': b'any bitsov://pair/ link at all\n',                     # the prefix alone
+        }
+        for name, data in planted.items():
+            path = self.evidence / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(data)
+        hits = self.p.scrub_evidence(self.evidence, self.link)
+        self.assertEqual(sorted(hits), sorted(planted))
+        for name in planted:
+            self.assertFalse((self.evidence / name).exists(), name)
+        self.assertTrue((self.evidence / 'runner.log').exists())
+        self.assertTrue((self.evidence / 'screens' / 'a.png').exists())
+        for hit in hits:
+            self.assertNotIn(self.code, hit)
+
+    def test_without_a_link_the_prefix_is_still_caught(self):
+        (self.evidence / 'node-a.log').write_text('bitsov://pair/xyz')
+        self.assertEqual(self.p.scrub_evidence(self.evidence, None), ['node-a.log'])
+
+    def test_run_scrubs_before_the_final_scan_and_checks_the_vite_port(self):
+        source = (SCRIPTS / 'real-ui-e2e/run.py').read_text()
+        self.assertLess(source.index('phone.scrub_evidence('), source.index('scan = r.evidence.scan()'))
+        tree = ast.parse(source)
+        checks = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                  and n.func.attr == 'check_ports']
+        self.assertTrue(any('UI_PORT' in ast.dump(c) for c in checks), 'the Vite port is not checked')
+
+
+
+class PhoneHoldTests(unittest.TestCase):
+    """The phone hold keeps the fixture alive and stops on a socket violation."""
+
+    def setUp(self):
+        self.p = load_phone()
+        self.t = 0.0
+        self.pings, self.checks = [], 0
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.done = Path(self.tmp.name) / 'phone-done'
+
+    def run_hold(self, minutes, *, clean=lambda: None, alive=lambda: True, on_sleep=None):
+        def require_clean():
+            self.checks += 1
+            clean()
+        def sleep(seconds):
+            self.t += seconds
+            if on_sleep:
+                on_sleep(self.t)
+        return self.p.hold(self.done, minutes, require_clean=require_clean, alive=alive,
+                           keepalive=lambda: self.pings.append(self.t), now=lambda: self.t, sleep=sleep)
+
+    def test_a_long_hold_keeps_the_fixture_inside_its_idle_limit(self):
+        self.assertFalse(self.run_hold(120))
+        self.assertGreaterEqual(len(self.pings), 11)
+        gaps = [b - a for a, b in zip([0.0] + self.pings, self.pings + [self.t])]
+        self.assertLess(max(gaps), 1800)
+
+    def test_phone_done_ends_the_hold_with_true(self):
+        self.assertTrue(self.run_hold(30, on_sleep=lambda t: t >= 100 and self.done.touch()))
+        self.assertLess(self.t, 110)
+
+    def test_a_socket_violation_stops_the_hold(self):
+        def clean():
+            if self.t >= 60:
+                raise RuntimeError('loopback breach')
+        with self.assertRaises(RuntimeError):
+            self.run_hold(30, clean=clean)
+        self.assertLess(self.t, 70)
+
+    def test_the_guard_is_checked_on_every_pass_and_at_the_end(self):
+        self.run_hold(1)
+        self.assertEqual(self.checks, 30 + 1)
+
+    def test_a_dead_node_ends_the_hold(self):
+        procs = {name: types.SimpleNamespace(poll=lambda: None) for name in self.p.HELD_PROCESSES}
+        self.assertTrue(self.p.all_alive(procs))
+        for dead in ('node-a', 'node-b'):
+            injected = {**procs, dead: types.SimpleNamespace(poll=lambda: 1)}
+            self.assertFalse(self.p.all_alive(injected))
+            self.t = 0.0
+            with self.assertRaisesRegex(RuntimeError, 'stopped'):
+                self.run_hold(30, alive=lambda: self.p.all_alive(injected))
+            self.assertLess(self.t, 5)
+        self.assertFalse(self.p.all_alive({k: v for k, v in procs.items() if k != 'node-a'}))
+        source = (SCRIPTS / 'real-ui-e2e/run.py').read_text()
+        self.assertIn('alive=lambda: phone.all_alive(r.procs)', source)
+
+    def test_a_stopped_fixture_ends_the_hold(self):
+        with self.assertRaises(RuntimeError):
+            self.run_hold(30, alive=lambda: self.t < 40)
+
+    def test_minutes_are_bounded(self):
+        self.assertEqual(self.p.hold_minutes({}), 30)
+        self.assertEqual(self.p.hold_minutes({'REAL_UI_PHONE_MINUTES': '500'}), 120)
+        self.assertEqual(self.p.hold_minutes({'REAL_UI_PHONE_MINUTES': '0'}), 1)
+
+
+
+class SandboxSkipTests(unittest.TestCase):
+    """Only a refused probe skips; the test body is never caught."""
+
+    def decorated(self, error):
+        import errno
+        ran = []
+
+        class Probe(unittest.TestCase):
+            def runTest(self):
+                pass
+
+        @skip_if_process_inspection_denied
+        def test(case):
+            ran.append(True)
+            if error:
+                raise error
+        return test, Probe(), ran
+
+    def test_a_refused_probe_skips_before_the_body_runs(self):
+        test, case, ran = self.decorated(AssertionError('never reached'))
+        with patch(f'{__name__}.process_inspection_denied', return_value=True):
+            with self.assertRaises(unittest.SkipTest):
+                test(case)
+        self.assertEqual(ran, [])
+
+    def test_an_eperm_from_the_body_after_a_passing_probe_fails(self):
+        import errno
+        for error in (PermissionError(errno.EPERM, 'Operation not permitted'), AssertionError('real'), OSError('other')):
+            test, case, ran = self.decorated(error)
+            with patch(f'{__name__}.process_inspection_denied', return_value=False):
+                with self.assertRaises(type(error)):
+                    test(case)
+            self.assertEqual(ran, [True])
+
+    def test_the_probe_answers_here(self):
+        self.assertIsInstance(process_inspection_denied(), bool)
 
 if __name__ == '__main__': unittest.main()
