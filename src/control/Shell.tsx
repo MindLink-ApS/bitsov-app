@@ -718,14 +718,23 @@ export function ControlCenter(props: Props) {
    * longer says anything about their price.
    */
   const admittingOps = new Map<string, string>();
+  /**
+   * A message or file to a contact whose result is not known. Its operation
+   * is remembered for that contact (and, for a read card's first send, on the
+   * card). An uncertain error's id may name another contact's pending payment,
+   * so it counts only when the record that later confirms it names this contact.
+   */
   const noteUnknownTo = (t: TrackRef, r: Outcome<unknown>) => {
-    if (!r.ok && t.kind === 'peer' && r.error.operation_id && !provenUnpaid(r.error.code)) admittingOps.set(r.error.operation_id, t.id.toLowerCase());
+    if (r.ok || t.kind !== 'peer' || !r.error.operation_id || provenUnpaid(r.error.code)) return;
+    const peer = t.id.toLowerCase();
+    admittingOps.set(r.error.operation_id, peer);
+    if (doorstep[peer]?.pending) setDoorstep(peer, 'unknown_op', r.error.operation_id);
   };
-  const admittedBy = (opId: string) => {
-    const peer = admittingOps.get(opId);
-    if (peer === undefined) return;
+  /** The node confirmed `opId` paid, in a record that names `peer`. */
+  const admittedBy = (opId: string, peer: string) => {
+    if (admittingOps.get(opId) !== peer.toLowerCase()) return;
     admittingOps.delete(opId);
-    setDoorRefusals(peer, undefined);
+    setDoorRefusals(peer.toLowerCase(), undefined);
   };
   /** An introduction that finished while the owner was elsewhere: shown, never navigated to. */
   const [introNotice, setIntroNotice] = createSignal<Introduction | null>(null);
@@ -1362,7 +1371,7 @@ export function ControlCenter(props: Props) {
   const confirmOperation = (t: TrackRef, opId: string | undefined, messageId: string) => {
     if (!opId) return;
     confirmedOps.add(opId);
-    admittedBy(opId);
+    if (t.kind === 'peer') admittedBy(opId, t.id);
     // A receipt for the send whose result was unknown: its card's door is open.
     if (t.kind === 'peer') endCard(t.id, opId);
     setArtifacts(trackKey(t), (old) => (old ?? [])
@@ -1381,10 +1390,11 @@ export function ControlCenter(props: Props) {
     // A read card whose first send's result was unknown: the node's record of
     // that very operation (by id, never by clock) says whether it went through.
     const step = doorstep[t.id.toLowerCase()];
-    if (step?.pending && step.unknown_op && list.operations.some((o) => o.op_id === step.unknown_op && DOOR_OPEN_OP.has(o.state))) {
+    const own = (o: OpView) => o.peer.toLowerCase() === t.id.toLowerCase();
+    if (step?.pending && step.unknown_op && list.operations.some((o) => own(o) && o.op_id === step.unknown_op && DOOR_OPEN_OP.has(o.state))) {
       endCard(t.id, step.unknown_op);
     }
-    for (const o of list.operations) if (DOOR_OPEN_OP.has(o.state)) admittedBy(o.op_id);
+    for (const o of list.operations) if (DOOR_OPEN_OP.has(o.state)) admittedBy(o.op_id, o.peer);
     // A snapshot may predate a receipt: a confirmed operation is never shown as open again.
     const byId = new Map(list.operations.filter((o) => o.peer.toLowerCase() === t.id.toLowerCase() && !confirmedOps.has(o.op_id)).map((o) => [o.op_id, o]));
     const known = new Set((threads.t[key] ?? []).map((m) => m.id));
@@ -2191,11 +2201,6 @@ export function ControlCenter(props: Props) {
       const settled = await act(() => source.send(t.id, t.kind === 'room', text, maxMsat, t.kind === 'room' ? memberCaps : undefined, firstContactMsat));
       const r = settled;
       noteUnknownTo(t, r);
-      // A first send to a read card whose result is not known: remember its
-      // operation, so the node's later word on that operation can end the card.
-      if (!r.ok && t.kind === 'peer' && r.error.operation_id && !provenUnpaid(r.error.code) && doorstep[t.id.toLowerCase()]?.pending) {
-        setDoorstep(t.id.toLowerCase(), 'unknown_op', r.error.operation_id);
-      }
       // Classified by error code only. An error's operation_id is a link: the
       // host reuses an id for a resend over a resumable record, and names its
       // pending fence's op, so an id never proves that nothing was dispatched.

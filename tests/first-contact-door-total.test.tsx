@@ -60,6 +60,8 @@ function freshMacHost(price: {
   fileOk?: boolean;
   /** The file is paid and delivered, but its answer is lost: only the payment check confirms it. */
   fileUnknown?: boolean;
+  /** With `fileUnknown`: the uncertain answer names this contact's pending payment, not Robin's file. */
+  fileUnknownOpPeer?: string;
 } = { door: () => 5000 }) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
@@ -187,10 +189,10 @@ function freshMacHost(price: {
       throw { code: 'price_cap_exceeded', message: 'The all-in price changed. Review the new quote.' };
     },
     // The payment check settles the lost file answer: delivered, so Robin is admitted.
-    spend_reconcile: () => { if (fileSent) { fileSettled = true; price.admitted = true; } return 'Accounted: the earlier payment settled and the file was delivered.'; },
+    spend_reconcile: () => { if (fileSent) { fileSettled = true; if (!price.fileUnknownOpPeer) price.admitted = true; } return 'Accounted: the earlier payment settled and the file was delivered.'; },
     op_list: () => ({
       operations: fileSent
-        ? [{ op_id: 'op-file', kind: 'file', peer: ROBIN, call_id: null, state: fileSettled ? 'settled' : 'unknown', cap_msat: 6000, paid_msat: fileSettled ? 6000 : null, message_id: fileSettled ? 'file-paid' : null }]
+        ? [{ op_id: 'op-file', kind: price.fileUnknownOpPeer ? 'message' : 'file', peer: price.fileUnknownOpPeer ?? ROBIN, call_id: null, state: fileSettled ? 'settled' : 'unknown', cap_msat: 6000, paid_msat: fileSettled ? 6000 : null, message_id: fileSettled ? 'file-paid' : null }]
         : [],
       skipped: 0, has_more: false,
     }),
@@ -726,6 +728,43 @@ describe('shipped build: first paid message to a new contact', () => {
     // Their live price now, no longer held at the refused door total.
     expect(host.used('message_send')[before].args).toMatchObject({ recipient: ROBIN, max_msat: 2000 });
     // Money: only the first message was refused; nothing else.
+    expect(host.s.refused).toEqual([5000]);
+  });
+
+  // An uncertain answer's operation id can name another contact's pending
+  // payment. That payment settling says nothing about Robin: his refusal stays.
+  it('an uncertain file answer naming another contact\'s payment never clears this contact\'s refusal', { timeout: 30_000 }, async () => {
+    const host = freshMacHost({ door: () => 5000, required: () => 6000, fileUnknown: true, fileUnknownOpPeer: SAM });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = $<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    for (let i = 0; i < 4 && host.used('file_send').length === 0; i++) {
+      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+      sendButton().click();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
+    const check = await waitFor(() => { const b = $<HTMLButtonElement>('[data-spend-reconcile]'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    check.click();
+    await waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Back to a message for Robin: still at the total his node refused.
+    $<HTMLButtonElement>('[data-composer-close]')?.click();
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    type(box, 'Another try');
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Pressed anyway: the refusal still holds at the dispatch, so nothing goes.
+    for (let n = 0; n < 2; n++) {
+      if (!sendButton().disabled) sendButton().click();
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    // Money: the refused cap is never sent again.
+    expect(host.used('message_send')).toHaveLength(1);
     expect(host.s.refused).toEqual([5000]);
   });
 

@@ -51,11 +51,12 @@ const frontDoor = (expiresIn = 3600, reach: FrontDoor['reach'] = 'public'): Fron
 });
 
 /** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
-function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean; unknownFirst?: boolean; nodeClockBehindMs?: number; reach?: () => FrontDoor['reach'] } = {}) {
+function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean; unknownFirst?: boolean; unknownFileFirst?: boolean; nodeClockBehindMs?: number; reach?: () => FrontDoor['reach'] } = {}) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   // What the node holds as sent: the thread the app reads back.
   let firstSettled = false;
+  let fileSent = false;
   const stored: { id: string; kind: number; sender: string; recipient: string; timestamp: number; plaintext: string; payment_amount_msat: number }[] = [];
   const callbacks = new Map<number, (e: unknown) => void>();
   const s = {
@@ -122,12 +123,18 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
     messages_list: () => [
       ...(opts.written ? [{ id: 'm0', kind: 0, sender: OWN, recipient: ROBIN, timestamp: 1_724_999_000_000, plaintext: 'hi Robin', payment_amount_msat: 2000 }] : []),
       ...stored,
+      // The lost-answer file, once the check settled it: in the thread, as a node keeps it.
+      ...(fileSent && firstSettled ? [{ id: 'file-1', kind: 0, sender: OWN, recipient: ROBIN, timestamp: Date.now(), plaintext: '[file: brief.txt]', payment_amount_msat: 6000 }] : []),
     ],
     // `unknownFirst`: the node settled the first send, but its answer was lost;
     // the payment check confirms it.
     spend_reconcile: () => { firstSettled = true; return 'Accounted: the earlier payment settled and the message was delivered.'; },
     file_price: () => ({ principal_msat: 3000, max_routing_fee_msat: 0, total_msat: 3000 }),
-    file_send: (a) => ({ message_id: 'file-1', recipient: a!.recipient as string, filename: a!.filename as string, amount_msat: 3000, sent_at_ms: Date.now() }),
+    // `unknownFileFirst`: the first file is paid and delivered, but its answer is lost.
+    file_send: (a) => {
+      if (opts.unknownFileFirst && !fileSent) { fileSent = true; throw { code: 'payment_unknown', message: 'The payment result is not known yet.', operation_id: 'op-file-first' }; }
+      return { message_id: 'file-1', recipient: a!.recipient as string, filename: a!.filename as string, amount_msat: 3000, sent_at_ms: Date.now() };
+    },
     front_door_read: async () => { await opts.readGate; return frontDoor(opts.expiresIn, opts.reach?.()); },
     front_door_open: async () => {
       await opts.dialGate;
@@ -188,6 +195,9 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
       operations: [
         ...(opts.ops ? [{ op_id: 'op-earlier', kind: 'message', peer: ROBIN, call_id: null, state: 'unknown', cap_msat: 4000, paid_msat: null, message_id: null }] : []),
         // The first send whose answer was lost: unknown until the check settles it.
+        ...(fileSent
+          ? [{ op_id: 'op-file-first', kind: 'file', peer: ROBIN, call_id: null, state: firstSettled ? 'settled' : 'unknown', cap_msat: 15_000, paid_msat: firstSettled ? 6000 : null, message_id: firstSettled ? 'file-1' : null }]
+          : []),
         ...(opts.unknownFirst && stored.length > 0
           ? [{ op_id: 'op-first', kind: 'message', peer: ROBIN, call_id: null, state: firstSettled ? 'settled' : 'unknown', cap_msat: 15_000, paid_msat: firstSettled ? 5000 : null, message_id: firstSettled ? 'm1' : null }]
           : []),
@@ -479,6 +489,37 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
       expect($('[data-composer] textarea')).toBeNull();
     });
   }
+
+  it('a first FILE whose answer was lost, confirmed by the check, ends the card: after it expires a message still goes', { timeout: 30_000 }, async () => {
+    vi.stubEnv('VITE_TOUCH_SEND_FIRST', '0');
+    const host = freshMacHost({ openWindow: true, unknownFileFirst: true, expiresIn: 120 });
+    await toDiscover(host);
+    type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+    $<HTMLButtonElement>('[data-discover-read]')!.click();
+    await waitFor(() => expect($('[data-doorstep-name]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = $<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
+    // The owner checks the payment: the file went through.
+    const check = await waitFor(() => { const b = $<HTMLButtonElement>('[data-spend-reconcile]'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    check.click();
+    await waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1), { timeout: 5_000 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    // The card expires; a message afterwards goes without dialling it again.
+    await vi.advanceTimersByTimeAsync(150_000);
+    $<HTMLButtonElement>('[data-composer-close]')?.click();
+    const box = await waitFor(() => { const b = $<HTMLTextAreaElement>('[data-composer] textarea'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    type(box, 'After the file');
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 10_000 });
+    sendButton().click();
+    await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 10_000 });
+    expect(host.used('front_door_open')).toHaveLength(1);
+  });
 
   it('a file sent through an open window ends the card: a later send never redials it', { timeout: 30_000 }, async () => {
     vi.useRealTimers();
