@@ -6448,6 +6448,16 @@ function Composer(props: {
     const failed = await dial(card);
     return failed === null ? null : { code: 'not_dispatched', message: failed };
   };
+  /**
+   * Checked again right before a message is dispatched, not only at the press:
+   * a message queued behind a send that was refused must not go out at a cap
+   * their node already refused. Never dispatched, never dialled: it comes back
+   * unsent. (A file's cap includes the file price, so a refusal never blocks it.)
+   */
+  const refusedAtSend = (peer: string, cap: number): ActionError | null => {
+    const refused = props.actions.doorRefusedFor(peer);
+    return refused !== null && cap <= refused ? { code: 'not_dispatched', message: tr('uiFirstContactRefusedAtThisTotal') } : null;
+  };
   /** The card and dial action as they are at the press: the send may run after this chat is gone. */
   const dialAtPress = () => untrack(() => ({ card: props.pendingDoor, dial: props.actions.dialDoor }));
   const doorQuote = (): FirstContactQuote | null => {
@@ -7224,7 +7234,8 @@ function Composer(props: {
       // Dial a read card first (pays nothing). The approval stays watched while
       // it runs, and is checked again after it: leaving the chat or a replaced
       // approval meanwhile stops it here, before anything is sent or paid.
-      const unreachable = await dialFirst(submittedTrack, atPress.card, atPress.dial);
+      const unreachable = (submittedMode === 'message' ? refusedAtSend(submittedPeer, cap) : null)
+        ?? await dialFirst(submittedTrack, atPress.card, atPress.dial);
       const unbound = submittedMode === 'message' && bubble && pressed ? stillBound(pressed) : null;
       if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound); return; }
       // The dial failed, so send never runs and never replaces the bubble: take it away
@@ -7422,7 +7433,7 @@ function Composer(props: {
           if (queue.held()) { queue.holdBack(t, bubble, text); return; }
           if (pressed) await followUp(pressed);
           // As in the budget path: dial, then check the approval again, then send.
-          const unreachable = await dialFirst(t, atPress.card, atPress.dial);
+          const unreachable = refusedAtSend(peer, cap) ?? await dialFirst(t, atPress.card, atPress.dial);
           const unbound = pressed ? stillBound(pressed) : null;
           if (unbound) { queue.withdraw(t, bubble, text, unbound); return; }
           // As in the budget path: a failed dial never reaches send, which would take the bubble away.
