@@ -626,17 +626,58 @@ class PhoneGrantTests(unittest.TestCase):
                 self.assertIn('0600', self.logs[-1])
         self.assertEqual(self.issued, [])
 
-    def test_a_link_or_a_directory_is_refused(self):
+    def test_a_link_is_refused_and_left_alone(self):
         target = Path(self.tmp.name) / 'elsewhere'
         target.write_text('op1 20 10m')
         os.chmod(target, 0o600)
         os.symlink(target, self.path)
         self.assertFalse(self.desk.poll())
-        self.assertFalse(self.path.exists(), 'the link is removed')
+        self.assertTrue(os.path.islink(self.path), 'the link is left in place')
         self.assertTrue(target.exists(), 'its target is never touched')
+        self.assertIn('not a regular file; left in place', self.logs[-1])
+        self.assertEqual(self.issued, [])
+
+    def test_a_directory_is_refused_left_alone_and_logged_once(self):
         self.path.mkdir()
-        with self.assertRaises(OSError):
-            self.desk.poll()
+        (self.path / 'keep').write_text('x')
+        for _ in range(5):
+            self.assertFalse(self.desk.poll())
+        self.assertTrue(self.path.is_dir())
+        self.assertTrue((self.path / 'keep').exists(), 'nothing inside it is touched')
+        self.assertEqual(sum('not a regular file' in line for line in self.logs), 1)
+        self.assertEqual(self.issued, [])
+        # Removed by the operator, a proper request then works as usual.
+        (self.path / 'keep').unlink()
+        self.path.rmdir()
+        self.ask('op1 20 10m')
+        self.assertTrue(self.desk.poll())
+        self.assertEqual(self.issued, [('op1', 20, '10m')])
+
+    def test_a_directory_never_ends_the_hold(self):
+        self.path.mkdir()
+        t = [0.0]
+        done = self.root / 'phone-done'
+        def sleep(seconds):
+            t[0] += seconds
+            if t[0] >= 20:
+                done.touch()
+        self.assertTrue(self.p.hold(done, 1, require_clean=lambda: None, alive=lambda: True,
+                                    keepalive=lambda: None, now=lambda: t[0], sleep=sleep, grants=self.desk))
+        self.assertTrue(self.path.is_dir())
+        self.assertEqual(self.issued, [])
+
+    def test_a_directory_swapped_in_after_the_checks_is_refused_without_raising(self):
+        self.ask('op1 20 10m')
+        real_open = os.open
+        def swap(path, *a, **k):
+            if Path(path) == self.path:
+                self.path.unlink()
+                self.path.mkdir()  # a directory now, where the checked file was
+            return real_open(path, *a, **k)
+        with patch.object(self.p.os, 'open', swap):
+            self.assertFalse(self.desk.poll())
+        self.assertTrue(self.path.is_dir())
+        self.assertIn('left in place', ' '.join(self.logs))
         self.assertEqual(self.issued, [])
 
     def test_a_file_of_another_user_stops_the_run(self):
