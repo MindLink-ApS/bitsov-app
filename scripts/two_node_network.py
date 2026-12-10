@@ -2,7 +2,8 @@
 
 Seatbelt's localhost rule also allows this Mac's LAN addresses. Nodes bind to
 127.0.0.1, and lsof snapshots check both endpoints while they run and before
-shutdown. A socket that opens and closes between samples can escape observation.
+shutdown. An opt-in phone run (allow_lan) additionally allows exactly one
+node's LAN listener and TCP connections on it from one phone address. A socket that opens and closes between samples can escape observation.
 """
 import ipaddress
 import subprocess
@@ -27,13 +28,31 @@ def internet_socket_lines(output):
             if len(line.split()) >= 5 and line.split()[4] in ('IPv4', 'IPv6')]
 
 
-def offending_socket_lines(output):
+def allowed_lan_endpoints(protocol, endpoints, allow):
+    """With allow = (listen_ip, port, peer_ip): A's one LAN listener, or a TCP
+    connection on it whose other end is exactly the phone."""
+    if allow is None or protocol != 'TCP':
+        return False
+    listen, port, peer = allow
+    local = f'{listen}:{port}'
+    if endpoints == [local]:
+        return True
+    if len(endpoints) != 2 or endpoints[0] != local:
+        return False
+    host, _, remote_port = endpoints[1].rpartition(':')
+    return host == peer and remote_port.isdecimal()
+
+
+def offending_socket_lines(output, allow=None):
     bad = []
     for line in internet_socket_lines(output):
         fields = line.split(None, 8)
-        if (len(fields) != 9 or fields[7] not in ('TCP', 'UDP')
-                or not all(loopback_endpoint(endpoint)
-                           for endpoint in fields[8].split()[0].split('->'))):
+        if len(fields) != 9 or fields[7] not in ('TCP', 'UDP'):
+            bad.append(line)
+            continue
+        endpoints = fields[8].split()[0].split('->')
+        if not (all(loopback_endpoint(endpoint) for endpoint in endpoints)
+                or allowed_lan_endpoints(fields[7], endpoints, allow)):
             bad.append(line)
     return bad
 
@@ -48,6 +67,8 @@ class NodeSocketGuard:
         self.stopped = threading.Event()
         self.thread = None
         self.processes = {}
+        # Opt-in phone run only: node -> (listen_ip, port, peer_ip).
+        self.allowed = {}
         self.failures = []
         self.samples = self.periodic_samples = self.before_stop_samples = 0
         self.socket_lines = 0
@@ -68,6 +89,12 @@ class NodeSocketGuard:
                 self.thread = threading.Thread(target=self.watch, daemon=True)
                 self.thread.start()
 
+    def allow_lan(self, node, listen, port, peer):
+        """Allow exactly node's listener on listen:port and TCP connections on
+        it from peer. Every other non-loopback socket still fails."""
+        with self.lock:
+            self.allowed[node] = (listen, int(port), peer)
+
     def remove(self, node):
         with self.lock:
             self.processes.pop(node, None)
@@ -87,7 +114,7 @@ class NodeSocketGuard:
                 # Preserve every observed violation even if the child exited
                 # during inspection. Disappearance only excuses lookup errors.
                 lines = internet_socket_lines(result.stdout)
-                bad = offending_socket_lines(result.stdout)
+                bad = offending_socket_lines(result.stdout, self.allowed.get(node))
                 for line in bad:
                     self.fail(node, process.pid, 'non-loopback or unreadable endpoint', line)
                 if process.poll() is None and (
@@ -135,4 +162,6 @@ class NodeSocketGuard:
                 'periodic_samples': self.periodic_samples,
                 'before_stop_samples': self.before_stop_samples,
                 'socket_lines': self.socket_lines, 'failures': list(self.failures),
+                **({'allowed_lan': {node: {'port': port} for node, (_, port, _) in self.allowed.items()}}
+                   if self.allowed else {}),
             }

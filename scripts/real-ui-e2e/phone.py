@@ -4,8 +4,14 @@ Node A is started on its own, like node B, with remote access on one loopback
 port of its own, and prints a one-use pairing ticket for a phone app. The Mac app
 and the window scenario are not started. Off by default: the Mac run is unchanged.
 
+Opt-in on top of that (REAL_UI_PHONE_LISTEN + REAL_UI_PHONE_PEER): a real phone
+on this Mac's LAN. Only A's remote-access listener moves to the given LAN address;
+every other port stays on loopback, and the socket guard allows exactly that
+listener and connections to it from the given phone address.
+
 Pure helpers only (no processes, no sockets), so they can be tested on their own.
 """
+import ipaddress
 import os
 import re
 import stat
@@ -30,16 +36,62 @@ def check_ports(ports):
     return ports
 
 
-def with_remote_access(config, port):
-    """A's config plus remote access on 127.0.0.1:<port> only, with no LAN discovery.
+# Home and office LAN ranges (RFC 1918). Loopback, wildcards, link-local,
+# documentation and public addresses are all refused.
+LAN_NETWORKS = (
+    ipaddress.IPv4Network('10.0.0.0/8'),
+    ipaddress.IPv4Network('172.16.0.0/12'),
+    ipaddress.IPv4Network((0xC0A8_0000, 16)),  # 192.168/16
+)
 
-    A loopback listener advertises only itself (genome endpoints::candidates),
-    so the ticket names exactly this port.
+
+def lan_address(value, name):
+    """One IPv4 address in a private LAN range, or RuntimeError."""
+    try:
+        ip = ipaddress.IPv4Address(value)
+    except ValueError:
+        raise RuntimeError(f'{name} must be one IPv4 address') from None
+    if not any(ip in net for net in LAN_NETWORKS) or ip.packed[3] in (0, 255):
+        raise RuntimeError(f'{name} must be a private LAN address')
+    return str(ip)
+
+
+def lan_access(env=None, phone=None):
+    """(listen, peer) for a real phone on this LAN, or None (the default).
+
+    REAL_UI_PHONE_LISTEN: this Mac's LAN address for A's remote-access listener.
+    REAL_UI_PHONE_PEER: the phone's LAN address, the only peer the guard allows.
+    Both or neither, and only in phone mode (run.py reads them only then).
+    """
+    env = os.environ if env is None else env
+    listen, peer = env.get('REAL_UI_PHONE_LISTEN'), env.get('REAL_UI_PHONE_PEER')
+    if not listen and not peer:
+        return None
+    if not (enabled(env) if phone is None else phone):
+        raise RuntimeError('REAL_UI_PHONE_LISTEN/PEER need REAL_UI_PHONE=1')
+    if not listen or not peer:
+        raise RuntimeError('set both REAL_UI_PHONE_LISTEN and REAL_UI_PHONE_PEER, or neither')
+    listen = lan_address(listen, 'REAL_UI_PHONE_LISTEN')
+    peer = lan_address(peer, 'REAL_UI_PHONE_PEER')
+    if listen == peer:
+        raise RuntimeError('the phone address must differ from the listen address')
+    return listen, peer
+
+
+def with_remote_access(config, port, host='127.0.0.1'):
+    """A's config plus remote access on <host>:<port> only, with no LAN discovery.
+
+    By default the listener is loopback. With lan_access() it is one LAN
+    address of this Mac. A listener bound to one address advertises only that
+    address (genome endpoints::reachable), so the ticket names exactly this
+    host and port.
     """
     check_ports([port])
+    if host != '127.0.0.1':
+        host = lan_address(host, 'remote-access host')
     if '[remote_access]' in config:
         raise RuntimeError('config already has a [remote_access] table')
-    return config.rstrip('\n') + f'\n\n[remote_access]\nlisten_addr = "127.0.0.1:{port}"\nmdns = false\n'
+    return config.rstrip('\n') + f'\n\n[remote_access]\nlisten_addr = "{host}:{port}"\nmdns = false\n'
 
 
 def ticket_path(root, evidence):
