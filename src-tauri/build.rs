@@ -1,6 +1,17 @@
+include!("src/build_network.rs");
+
 fn main() {
-    // Same parent-process flag as vite.config.ts; only the exact value "1" opts in.
+    // Same parent-process rule as vite.config.ts (`n4Flag`): the starter balance
+    // is on only in a build for a test network. The value set here is the one
+    // the host's option_env!("VITE_STARTER_BALANCE") reads.
     println!("cargo:rerun-if-env-changed=VITE_STARTER_BALANCE");
+    println!("cargo:rerun-if-env-changed=BITSOV_BUILD_NETWORK");
+    let network = std::env::var("BITSOV_BUILD_NETWORK").ok();
+    let starter = std::env::var("VITE_STARTER_BALANCE").ok();
+    match starter_balance_build(network.as_deref(), starter.as_deref()) {
+        Some(on) => println!("cargo:rustc-env=VITE_STARTER_BALANCE={}", if on { "1" } else { "0" }),
+        None => panic!("VITE_STARTER_BALANCE=1 needs BITSOV_BUILD_NETWORK=signet or regtest. A build for any other network keeps the onboarding flags off."),
+    }
     println!("cargo:rerun-if-env-changed=VITE_CALL_SEAL");
     println!("cargo:rerun-if-changed=capabilities");
     println!("cargo:rerun-if-changed=mobile-capabilities");

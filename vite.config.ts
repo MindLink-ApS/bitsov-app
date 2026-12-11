@@ -98,16 +98,44 @@ function uiE2eDriver(): Plugin {
   };
 }
 
-// The parent build process is shared with Cargo. Deliberately do not load this
-// flag from Vite-only .env files, which the Rust host would not see.
-export function starterBalanceFlag(env: Record<string, string | undefined>): '1' | '0' {
-  return env.VITE_STARTER_BALANCE === '1' ? '1' : '0';
+// The six onboarding flags that bring the first paid message to five decisions
+// (N4). They are on only in a build for a test network: the parent build
+// process names it with BITSOV_BUILD_NETWORK=signet or regtest. Every other
+// build, mainnet included, has all six off, and asking for one of them there
+// stops the build instead of quietly building something else. In a
+// test-network build a single flag can still be turned off with the exact
+// value "0". src-tauri/src/build_network.rs applies the same rule to the host.
+// The parent build process is shared with Cargo. Deliberately do not load these
+// flags from Vite-only .env files, which the Rust host would not see.
+export const N4_FLAGS = [
+  'VITE_TRUST_IN_SETUP',
+  'VITE_TOUCH_SEND_FIRST',
+  'VITE_STARTER_BALANCE',
+  'VITE_STARTER_AUTO',
+  'VITE_KNOCK_IN_SEND',
+  'VITE_PASTE_ON_WELCOME',
+] as const;
+export type N4Flag = (typeof N4_FLAGS)[number];
+
+export function testNetworkBuild(env: Record<string, string | undefined>): boolean {
+  return env.BITSOV_BUILD_NETWORK === 'signet' || env.BITSOV_BUILD_NETWORK === 'regtest';
 }
 
-// Automatic starter balance request stays off unless the exact value "1" is
-// set in the parent build process. Same parent-process rule as the flag above.
+export function n4Flag(env: Record<string, string | undefined>, name: N4Flag): '1' | '0' {
+  if (testNetworkBuild(env)) return env[name] === '0' ? '0' : '1';
+  if (env[name] === '1') {
+    throw new Error(`${name}=1 needs BITSOV_BUILD_NETWORK=signet or regtest. A build for any other network keeps the onboarding flags off.`);
+  }
+  return '0';
+}
+
+export function starterBalanceFlag(env: Record<string, string | undefined>): '1' | '0' {
+  return n4Flag(env, 'VITE_STARTER_BALANCE');
+}
+
+// Automatic starter balance request: one of the six onboarding flags above.
 export function starterAutoFlag(env: Record<string, string | undefined>): '1' | '0' {
-  return env.VITE_STARTER_AUTO === '1' ? '1' : '0';
+  return n4Flag(env, 'VITE_STARTER_AUTO');
 }
 
 // M6 call media path (src/control/callFlags.ts): node-routed audio is the
@@ -129,28 +157,27 @@ export function callSealFlag(env: Record<string, string | undefined>): 'sealed' 
   return env.VITE_CALL_SEAL === 'sealed' ? 'sealed' : 'off';
 }
 
-// Owner option (src/onboarding/trustInSetup.ts): off by default; only the exact
-// value "1" in the parent build process enables showing Gate G6 inside setup.
+// Owner option (src/onboarding/trustInSetup.ts): Gate G6 shown inside setup.
+// One of the six onboarding flags above.
 export function trustInSetupFlag(env: Record<string, string | undefined>): '1' | '0' {
-  return env.VITE_TRUST_IN_SETUP === '1' ? '1' : '0';
+  return n4Flag(env, 'VITE_TRUST_IN_SETUP');
 }
 
-// First-message Touch ID send stays off unless the exact value "1" is set.
-// Same parent-process rule as the flags above.
+// First-message Touch ID send. One of the six onboarding flags above.
 export function touchSendFirstFlag(env: Record<string, string | undefined>): '1' | '0' {
-  return env.VITE_TOUCH_SEND_FIRST === '1' ? '1' : '0';
+  return n4Flag(env, 'VITE_TOUCH_SEND_FIRST');
 }
 
-// Knock folded into the first "Approve & send" stays off unless the exact
-// value "1" is set (owner decision pending).
+// Knock folded into the first "Approve & send". One of the six onboarding
+// flags above.
 export function knockInSendFlag(env: Record<string, string | undefined>): '1' | '0' {
-  return env.VITE_KNOCK_IN_SEND === '1' ? '1' : '0';
+  return n4Flag(env, 'VITE_KNOCK_IN_SEND');
 }
 
 // The contact card pasted on the start screen (no "Paste a contact's card"
-// step) stays off unless the exact value "1" is set (owner decision pending).
+// step). One of the six onboarding flags above.
 export function pasteOnWelcomeFlag(env: Record<string, string | undefined>): '1' | '0' {
-  return env.VITE_PASTE_ON_WELCOME === '1' ? '1' : '0';
+  return n4Flag(env, 'VITE_PASTE_ON_WELCOME');
 }
 
 const root = dirname(fileURLToPath(import.meta.url));

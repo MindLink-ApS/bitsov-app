@@ -40,6 +40,7 @@ import { touchSendFirstEnabled } from './touchSendFirst';
 import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
 import { knockInSendEnabled } from './knockInSend';
+import { isTestNetworkNode } from './testNetwork';
 import { pausedUntilText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
@@ -463,8 +464,14 @@ export function ControlCenter(props: Props) {
     const o = overview();
     const current = props.ownId?.toLowerCase() ?? '';
     if (!o || !current || !o.node_id || o.node_id.toLowerCase() !== current) return false;
+    // An onboarding flag: only on a node that reports a test network.
+    if (!isTestNetworkNode(o.network)) return false;
     return o.capabilities?.includes(RELATION_ENVELOPE_ID_CAPABILITY) === true;
   };
+  // The onboarding flags run only on a node whose own overview reports a test
+  // network (src/control/testNetwork.ts); the build label alone is not enough.
+  const onTestNetworkNode = () => isTestNetworkNode(starterReadFor(ownId(), overview()).network);
+  const knockFold = () => knockInSendEnabled() && onTestNetworkNode();
   const reconnect = () => {
     if (touchSendFirstEnabled()) dropOverviewCapabilities();
     return props.onReconnect?.();
@@ -2494,7 +2501,7 @@ export function ControlCenter(props: Props) {
   const welcomeHome = () => <WelcomeHome overview={overview()} moneyBlocked={moneyBlocked()} walletReady={wallet() !== null && !errors.wallet}
       onShare={() => { setTab('frontdoor'); setContextOpen(true); }}
       onAddContact={() => setTrack({ kind: 'discover' })}
-      onReadCard={pasteOnWelcomeEnabled() ? (link) => { setWelcomeLink(link); setTrack({ kind: 'discover' }); } : undefined}
+      onReadCard={pasteOnWelcomeEnabled() && onTestNetworkNode() ? (link) => { setWelcomeLink(link); setTrack({ kind: 'discover' }); } : undefined}
       onAddSats={() => openWallet('receive')} />;
 
   // Desktop: the money notice floats over the message list (StreamFrame) when there is one, and
@@ -2691,7 +2698,7 @@ export function ControlCenter(props: Props) {
                       putDoorstep(step);
                       openDoorstep(step);
                     }}
-                    onRead={knockInSendEnabled() ? (card) => {
+                    onRead={knockFold() ? (card) => {
                       // Read, not dialled: the first "Approve & send" dials, approves and sends.
                       const step: Doorstep = {
                         node_id: card.node_id,
@@ -2790,6 +2797,7 @@ export function ControlCenter(props: Props) {
                     approvalError={approvalErrorFor(t())}
                     budgetStale={grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll))}
                     relationEnvelopeIdCapable={relationEnvelopeIdCapable()}
+                    knockFold={knockFold()}
                     actions={actions}
                     now={now()}
                     error={threadError[trackKey(t())]}
@@ -3625,6 +3633,8 @@ function Conversation(props: {
   approvalError?: string;
   budgetStale: boolean;
   relationEnvelopeIdCapable: boolean;
+  /** VITE_KNOCK_IN_SEND on a node that reports a test network. */
+  knockFold: boolean;
   actions: Actions;
   now: number;
   error: string | undefined;
@@ -3866,7 +3876,7 @@ function Conversation(props: {
         // Admission is per direction: messages they sent us do not open their
         // door for ours. A first contact is our first outgoing message.
         firstContact={props.track.kind === 'peer' && !props.messages.some((m) => isOutgoing(m, props.ownId))}
-        pendingDoor={knockInSendEnabled() && props.doorstep?.pending ? props.doorstep : null}
+        pendingDoor={props.knockFold && props.doorstep?.pending ? props.doorstep : null}
         spend={props.spend}
         spendError={props.spendError}
         budget={props.budget}

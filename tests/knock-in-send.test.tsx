@@ -51,7 +51,7 @@ const frontDoor = (expiresIn = 3600, reach: FrontDoor['reach'] = 'public'): Fron
 });
 
 /** One host for the whole first run: fresh Mac → setup → shell → contact → money → send. */
-function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean; unknownFirst?: boolean; unknownFileFirst?: boolean; nodeClockBehindMs?: number; reach?: () => FrontDoor['reach']; undeliveredFirst?: boolean; dialFailsWith?: string } = {}) {
+function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialGate?: Promise<void>; dialFails?: boolean; openWindow?: boolean; written?: boolean; readGate?: Promise<void>; ops?: boolean; unknownFirst?: boolean; unknownFileFirst?: boolean; nodeClockBehindMs?: number; reach?: () => FrontDoor['reach']; undeliveredFirst?: boolean; dialFailsWith?: string; network?: string } = {}) {
   resetContactsForTests();
   const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
   // What the node holds as sent: the thread the app reads back.
@@ -114,7 +114,7 @@ function freshMacHost(opts: { required?: () => number; expiresIn?: number; dialG
     node_overview: () => ({
       node_id: OWN, status: 'ok', version: 'api v2', connected_peers: s.contact ? 1 : 0, e2ee_sessions: s.contact ? 1 : 0,
       pending_deliveries: 0, lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk',
-      chain_backend: 'esplora', network: 'signet', read_at: Date.now(),
+      chain_backend: 'esplora', network: opts.network ?? 'signet', read_at: Date.now(),
       capabilities: [RELATION_ENVELOPE_ID_CAPABILITY, 'front_door_v1', 'starter_channel_request_v1'],
     }),
     peers_list: () => (s.contact ? [{ node_id: ROBIN, addr: null, label: 'Robin', connected: true, fingerprint: null }] : []),
@@ -244,9 +244,10 @@ describe('VITE_KNOCK_IN_SEND build flag', () => {
       expect(knockInSendFlag(v === undefined ? {} : { VITE_KNOCK_IN_SEND: v })).toBe('0');
       expect(knockInSendEnabled(v === undefined ? {} : { VITE_KNOCK_IN_SEND: v })).toBe(false);
     }
-    expect(knockInSendFlag({ VITE_KNOCK_IN_SEND: '1' })).toBe('1');
+    expect(knockInSendFlag({ BITSOV_BUILD_NETWORK: 'signet', VITE_KNOCK_IN_SEND: '1' })).toBe('1');
+    expect(() => knockInSendFlag({ VITE_KNOCK_IN_SEND: '1' })).toThrow(/BITSOV_BUILD_NETWORK=signet or regtest/);
     expect(knockInSendEnabled({ VITE_KNOCK_IN_SEND: '1' })).toBe(true);
-    expect((viteConfig as { define?: Record<string, unknown> }).define?.['import.meta.env.VITE_KNOCK_IN_SEND']).toBe('"0"');
+    expect((viteConfig as { define?: Record<string, unknown> }).define?.['import.meta.env.VITE_KNOCK_IN_SEND']).toBe(JSON.stringify(knockInSendFlag(process.env)));
   });
 });
 
@@ -917,5 +918,27 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     $<HTMLButtonElement>('[data-discover-read]')!.click();
     await waitFor(() => expect($('[data-discover-knock]')).not.toBeNull());
     expect($('[data-doorstep-name]')).toBeNull();
+  });
+
+  // The flag is an onboarding flag: it runs only on a node that reports a test
+  // network. A test-network build pointed at a mainnet node keeps Read card, then Knock.
+  it.each(['bitcoin', 'mainnet'])('flag on, node on %s: Read card then Knock, as with the flag off', async (network) => {
+    const host = freshMacHost({ network });
+    await toDiscover(host, '1');
+    expect($('[data-discover-read-local]')).toBeNull();
+    type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
+    $<HTMLButtonElement>('[data-discover-read]')!.click();
+    await waitFor(() => expect($('[data-discover-knock]')).not.toBeNull());
+    expect($('[data-doorstep-name]')).toBeNull();
+  });
+
+  it.each(['bitcoin', 'mainnet'])('paste on the start screen, node on %s: the start screen keeps its button', async (network) => {
+    vi.stubEnv('VITE_PASTE_ON_WELCOME', '1');
+    const host = freshMacHost({ network });
+    await toDiscover(host, '1');
+    // toDiscover reached Discover through the "Paste a contact's card" button,
+    // so the start screen offered no paste box of its own.
+    expect($('[data-welcome-paste]')).toBeNull();
+    expect($('[data-discover-paste]')).not.toBeNull();
   });
 });

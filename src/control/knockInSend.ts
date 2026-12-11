@@ -10,6 +10,8 @@
  */
 export type KnockInSendEnv = { VITE_KNOCK_IN_SEND?: string };
 
-export function knockInSendEnabled(env: KnockInSendEnv = import.meta.env as KnockInSendEnv): boolean {
-  return env.VITE_KNOCK_IN_SEND === '1';
+export function knockInSendEnabled(env?: KnockInSendEnv): boolean {
+  // A direct member read, so the build's `define` (vite.config.ts) decides it,
+  // not a Vite .env file that lands on the whole env object.
+  return (env ? env.VITE_KNOCK_IN_SEND : import.meta.env.VITE_KNOCK_IN_SEND) === '1';
 }
