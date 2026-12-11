@@ -484,6 +484,8 @@ export type ActionError = {
     | 'approval_key_cooldown' | 'weekly_budget_unknown'
     // The window opened, but not by this call: the waiting budget approval was not added to it.
     | 'budget_not_armed'
+    // The withdrawn request's absence could not be saved: payments were locked (fail closed).
+    | 'spend_not_saved'
     // H2 call admissions: a new offer while an earlier one is still open; ending one the host never recorded;
     // a second hangup; the node refusing a call signal before payment.
     | 'call_needs_node_upgrade' | 'call_unsupported'

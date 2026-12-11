@@ -29034,6 +29034,60 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(node.state.spend.lock().unwrap().pending().is_none());
     }
 
+    /// The withdrawn request's absence is saved with it: after a restart, the
+    /// request the weekly open withdrew never comes back as a live one.
+    #[tokio::test]
+    async fn weekly_open_with_the_window_already_open_saves_the_withdrawn_request_gone() {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node(approved.clone(), true);
+        {
+            let mut gate = node.state.spend.lock().unwrap();
+            gate.arm(now_ms(), act::SpendBasis::NodeGrant);
+            gate.set_replacement_pending(act::Elevation {
+                op_id: "c501".into(), expires_at_ms: now_ms() + 300_000,
+                owner_action: "approve on the box".into(), owner_can_grant: true,
+            }, now_ms());
+        }
+        node.state.wants.lock().unwrap().budget = Some(400_000);
+        node.state.approvals_restored.store(true, Ordering::SeqCst);
+        save_spend_pending(&node.state);
+        let saved = approvals_file(&node.state).unwrap();
+        assert!(device::load_pending(&saved, now_ms()).is_some(), "the request is saved first");
+        approved.store(true, Ordering::SeqCst);
+        assert_eq!(weekly_budget::open(&node.state).await.unwrap_err().code, "budget_not_armed");
+        assert!(device::load_pending(&saved, now_ms()).is_none(), "the withdrawn request is saved gone");
+        // A restart: this run picks up what was saved.
+        node.state.approvals_restored.store(false, Ordering::SeqCst);
+        restore_spend_pending(&node.state);
+        assert!(node.state.spend.lock().unwrap().pending().is_none(), "no withdrawn request comes back");
+    }
+
+    /// If that absence cannot be saved, the weekly open fails closed: the
+    /// window is locked too, so nothing can be paid, and the owner is told.
+    #[tokio::test]
+    async fn weekly_open_that_cannot_save_the_withdrawn_request_gone_locks_the_window() {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node(approved.clone(), true);
+        {
+            let mut gate = node.state.spend.lock().unwrap();
+            gate.arm(now_ms(), act::SpendBasis::NodeGrant);
+            gate.set_replacement_pending(act::Elevation {
+                op_id: "c501".into(), expires_at_ms: now_ms() + 300_000,
+                owner_action: "approve on the box".into(), owner_can_grant: true,
+            }, now_ms());
+        }
+        node.state.wants.lock().unwrap().budget = Some(400_000);
+        node.state.approvals_restored.store(true, Ordering::SeqCst);
+        // A directory where the saved request lives: removing it fails.
+        let saved = approvals_file(&node.state).unwrap();
+        std::fs::create_dir_all(saved.join("blocked")).unwrap();
+        approved.store(true, Ordering::SeqCst);
+        let e = weekly_budget::open(&node.state).await.unwrap_err();
+        assert_eq!(e.code, "spend_not_saved", "{}", e.message);
+        assert_ne!(spend_advance(&node.state, false).await.unwrap().state, act::SpendState::Open, "nothing can be paid");
+        assert_ne!(budget_now(&node.state).autopay.state, budget::AutopayState::Open);
+    }
+
     /// A window that is open, but not by this call (no `Opened`): the budget is
     /// not armed, and the owner is not told that nothing was opened. The open
     /// this call made still arms it (`..._arms_the_waiting_budget_when_it_opens_at_once`).
