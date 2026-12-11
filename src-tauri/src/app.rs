@@ -7380,6 +7380,23 @@ fn arm_budget_opened(state: &NodeState, opened: &Opened, ceiling: u64) -> Result
     open_fenced(state, opened.at, Want::Budget(ceiling), opened.basis, opened.node.as_ref()).map(|_| ())
 }
 
+/// After a window that is open now: arm the budget on the open this call made.
+/// With none (the window was opened some other way), nothing is armed, and the
+/// owner is told just that: payments may be open, the budget is not.
+fn arm_budget_after_open(state: &NodeState, opened: Option<&Opened>, ceiling: u64) -> Result<(), ActionError> {
+    match opened {
+        Some(opened) => arm_budget_opened(state, opened, ceiling),
+        None => Err(budget_not_armed()),
+    }
+}
+
+fn budget_not_armed() -> ActionError {
+    ActionError::new(
+        "budget_not_armed",
+        "Payments are open, but your budget approval was not added to them. Approve the budget again.",
+    )
+}
+
 /// The node grant is gone: close everything that was opened under it.
 fn drop_grant(state: &NodeState) {
     state.autopay.lock().unwrap().lock();
@@ -28987,6 +29004,19 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     #[tokio::test]
     async fn weekly_budget_open_a_cancel_right_after_the_at_once_open_arms_no_budget() {
         weekly_open_stopped_before_the_arm(true).await;
+    }
+
+    /// A window that is open, but not by this call (no `Opened`): the budget is
+    /// not armed, and the owner is not told that nothing was opened. The open
+    /// this call made still arms it (`..._arms_the_waiting_budget_when_it_opens_at_once`).
+    #[tokio::test]
+    async fn a_window_opened_elsewhere_arms_no_budget_and_says_so() {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node_older(approved, true, WeeklyHold::default(), Some(2_000_000), true, &["read", "receive", "spend"]);
+        let e = arm_budget_after_open(&node.state, None, 400_000).unwrap_err();
+        assert_eq!(e.code, "budget_not_armed");
+        assert!(!e.message.contains("Nothing was opened"), "{}", e.message);
+        assert_ne!(budget_now(&node.state).autopay.state, budget::AutopayState::Open);
     }
 
     /// Lock or Cancel while `weekly_budget::open` waits on `method path`: it

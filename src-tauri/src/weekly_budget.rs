@@ -381,8 +381,7 @@ pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
         if let Some(ceiling) = budget_want {
             #[cfg(test)]
             if let Some(step) = BETWEEN_OPEN_AND_ARM.with(|h| h.borrow_mut().take()) { step(state) }
-            let opened = opened.ok_or_else(fence_broken)?;
-            arm_budget_opened(state, &opened, ceiling)?;
+            arm_budget_after_open(state, opened.as_ref(), ceiling)?;
         }
         return Ok(asked);
     }

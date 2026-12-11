@@ -34,6 +34,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['This Mac is not the box’s only owner device, so it cannot approve its own weekly budget.', 'Denne Mac er ikke boksens eneste ejerenhed og kan derfor ikke godkende sit eget ugebudget.'],
   ['Approvals from your devices are paused after a device change. Nothing was approved.', 'Godkendelser fra dine enheder er sat på pause efter en ændring af enheder. Intet blev godkendt.'],
   ['Your node has no weekly budget for this app yet. Nothing was opened.', 'Din boks har endnu intet ugebudget til denne app. Intet blev åbnet.'],
+  ['Payments are open, but your budget approval was not added to them. Approve the budget again.', 'Betalinger er åbne, men din budgetgodkendelse blev ikke føjet til dem. Godkend budgettet igen.'],
   ['You have used {} of {} for {} in the last 24 hours, and this costs {}. Raise the budget to send.', 'Du har brugt {0} af {1} til {2} de seneste 24 timer, og dette koster {3}. Hæv budgettet for at sende.'],
   ['Too many unresolved sends to track another one. Check the pending results first.', 'For mange uafklarede afsendelser til at følge en til. Kontrollér de afventende resultater først.'],
   ['Spending was paused or locked while your approval was being opened. Nothing was opened; approve it again.', 'Betalinger blev sat på pause eller låst, mens din godkendelse blev åbnet. Intet blev åbnet; godkend igen.'],
