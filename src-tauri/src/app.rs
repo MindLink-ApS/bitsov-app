@@ -115,6 +115,8 @@ mod device;
 mod add_device;
 #[path = "owner_approval.rs"]
 mod owner_approval;
+#[path = "weekly_budget.rs"]
+mod weekly_budget;
 #[path = "owner_contact.rs"]
 mod owner_contact;
 
@@ -125,13 +127,21 @@ mod owner_contact;
 const API_BASE: &str = "http://127.0.0.1:3141/api/v1";
 
 /// The shared, fixed loopback API root that the desktop app's node or home-node
-/// proxy binds. A debug `regtest-test` build never uses it: this is `None` at
-/// compile time, so that build cannot probe or connect to another app's proxy on
-/// a shared loopback (the iOS simulator shares the Mac's) and cannot be switched
-/// back at runtime. Every other build: `Some(API_BASE)`, unchanged.
+/// proxy binds. A debug `regtest-test` build and every iOS Simulator build never
+/// use it: this is `None` at compile time, so such a build cannot probe or connect
+/// to another app's proxy on a shared loopback (the Simulator shares the Mac's)
+/// and cannot be switched back at runtime. Every other build: `Some(API_BASE)`.
 const fn shared_loopback_api_base() -> Option<&'static str> {
-    if crate::network_policy::REGTEST_TEST_BUILD { None } else { Some(API_BASE) }
+    shared_loopback_api_base_for(crate::network_policy::REGTEST_TEST_BUILD, crate::network_policy::SIMULATOR_BUILD)
 }
+
+const fn shared_loopback_api_base_for(regtest_test_build: bool, simulator_build: bool) -> Option<&'static str> {
+    if regtest_test_build || simulator_build { None } else { Some(API_BASE) }
+}
+
+// Checked by the compiler on every Simulator target, whatever the features.
+#[cfg(all(target_os = "ios", target_abi = "sim"))]
+const _: () = assert!(shared_loopback_api_base().is_none() && !crate::ai::local::LOCAL_AI_ALLOWED);
 
 /// The API root of a phone's own loopback proxy, the only local address its
 /// requests go to; the proxy forwards to the node in the pairing ticket.
@@ -509,6 +519,17 @@ struct CallConsent {
     call_id: String,
     consent: control::MinutesConsent,
     confirmed_msat: Option<u64>,
+    /// `call_hold_renew_v1`: how far renewals the node applied have grown
+    /// the confirmed hold, msat, at the hold's own pinned per-minute price.
+    /// Grows only once a renewed hold is confirmed, never past the agreed
+    /// most held (`consent.max_hold_msat`). Zero until then.
+    renewed_msat: u64,
+    /// The renewal the host is asking for right now, while its request is
+    /// with the node: the confirmed hold it saw (minutes, total, pinned price
+    /// and routing fee) and the minutes it asked to add. Only a hold grown by
+    /// exactly that, at that same pinned price and fee, is confirmed without
+    /// the owner. Withdrawn once the request is answered (or not sent).
+    renewal: Option<AskedRenewal>,
     phase: ConsentPhase,
     /// The offer for this call is with the node right now.
     offering: bool,
@@ -523,10 +544,22 @@ struct CallConsent {
     stops: u64,
 }
 
+/// See `CallConsent::renewal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AskedRenewal { from_minutes: u16, from_msat: u64, block_msat: u64, fee_msat: u64, add_minutes: u16 }
+
 impl CallConsent {
     /// Pinned: never evicted, and counted against the open-call limit. Every
     /// call is pinned until its node shows it closed with no offer in flight.
     fn pinned(&self) -> bool { !self.node_closed || self.offering }
+
+    /// The most the node may hold for this call: what the owner agreed to
+    /// before Ring. Renewals never raise it: in production it is already the
+    /// 240-minute ceiling the quote showed.
+    fn hold_limit(&self) -> u64 { self.consent.max_hold_msat }
+
+    /// The node's hold is within the owner's consent, renewals included.
+    fn covers(&self, hold: &control::CallReservation) -> bool { self.consent.covers(hold) }
 }
 
 /// Where one call's consent stands. Only `Admitted` can pay a minute.
@@ -603,7 +636,7 @@ impl CallConsents {
         }
         self.entries.push(CallConsent {
             node_id, peer: peer.into(), call_id: call_id.into(), consent,
-            confirmed_msat: None, phase: ConsentPhase::Offering, offering: false, dispatched: false, node_closed: false, stops,
+            confirmed_msat: None, renewed_msat: 0, renewal: None, phase: ConsentPhase::Offering, offering: false, dispatched: false, node_closed: false, stops,
         });
         Ok(())
     }
@@ -732,6 +765,13 @@ struct ReadmissionAsk {
 struct Wants {
     window: bool,
     budget: Option<u64>,
+    /// What the pending request was asked to cover: a call's hold and signals
+    /// (its minimum) or an explicit replacement budget, whichever is more.
+    /// A request asked again in its place carries it over.
+    need: Option<u64>,
+    /// The largest call hold among those: one payment a window opened inside
+    /// a weekly budget must still let through.
+    hold: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -3022,6 +3062,21 @@ async fn call_api_on(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<(reqwest::StatusCode, String), String> {
+    call_api_gated(state, bound, method, path, body, None).await
+}
+
+/// A request that may go out only while `allowed` holds: `call_api_on`, with
+/// `allowed` asked again right before every send (a retry after a refreshed
+/// token included), with nothing awaited between that check and the send.
+async fn call_api_gated(
+    state: &NodeState,
+    bound: Option<&NodeBound>,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+    allowed: Option<&(dyn Fn() -> bool + Send + Sync)>,
+) -> Result<(reqwest::StatusCode, String), String> {
+    let refused = || format!("{path}: not sent, its authority ended");
     // This channel holds the app's delegated (or legacy loopback) credential,
     // never independent owner authority. Do not send it to an owner-only route,
     // including after a refresh or an elevation to budget-scoped spend.
@@ -3033,6 +3088,7 @@ async fn call_api_on(
     let still = || bound.is_none_or(|bound| bound.holds(state));
     let changed = || bound.map(|bound| bound.refusal(route)).unwrap_or_default();
     if !still() { return Err(changed()); }
+    if allowed.is_some_and(|ok| !ok()) { return Err(refused()); }
     ensure_fresh_token(state).await;
     let mut refreshed = false;
     loop {
@@ -3041,6 +3097,7 @@ async fn call_api_on(
             .checked_token(&method, path)?
             .ok_or_else(|| "the node is not authenticated yet".to_string())?;
         if cfg!(test) { pause_points::at(&state.api_base, "after_network_check").await; }
+        if cfg!(test) && allowed.is_some() { pause_points::at(&state.api_base, "gated_before_send").await; }
         let mut request = state
             .http
             .request(method.clone(), format!("{}{path}", state.api_base))
@@ -3052,6 +3109,7 @@ async fn call_api_on(
         // after that, with nothing awaited between this check and the send, so a read
         // that waited never reaches a node it no longer belongs to, or arrives late.
         if !still() { return Err(changed()); }
+        if allowed.is_some_and(|ok| !ok()) { return Err(refused()); }
         let response = request
             .send()
             .await
@@ -6422,7 +6480,12 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             return Err(ActionError::new("readmission_capped", act::READMISSION_CAPPED));
         }
         abandon(&journal)?;
-        return Err(ActionError::new("price_cap_exceeded", "The node refused the changed price before any payment. Refresh the quote."));
+        let mut err = ActionError::new("price_cap_exceeded", "The node refused the changed price before any payment. Refresh the quote.");
+        if let Some(required_msat) = act::message_price_due_refusal(status.as_u16(), &text) {
+            err.reason = Some(act::MESSAGE_PRICE_DUE.to_string());
+            err.required_msat = Some(required_msat);
+        }
+        return Err(err);
     }
     // The node compared this operation before paying anything in this call.
     if let Some(code) = operation_id.as_ref().and(act::operation_conflict(status.as_u16(), &text)) {
@@ -6459,15 +6522,21 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
         let op_retry = op_error.as_ref().is_some_and(|e| e.retry_allowed
             && matches!(spend_journal::outcome(e.state.as_deref().unwrap_or_default()), spend_journal::Outcome::Paid | spend_journal::Outcome::Sent));
         let retry_safe = incomplete.retry_safe || op_retry;
+        let message_due_msat = if incomplete.message_paid == Some(true) {
+            incomplete.message_due_msat
+        } else {
+            incomplete.message_due_msat.or_else(|| retry.and_then(|u| u.message_due_msat))
+        };
         pending.undelivered = Some(spend_journal::Undelivered {
             peer: body["recipient"].as_str().unwrap_or_default().to_string(),
             paid_msat: paid,
             retry: retry_safe && !pending.over_budget,
             op,
-            admission_msat: retry.map_or(incomplete.amount_msat, |u| u.admission_msat),
+            admission_msat: retry.map_or(incomplete.admission_msat.unwrap_or(incomplete.amount_msat), |u| u.admission_msat),
             in_flight: false,
             attempts: retry.map_or(0, |u| u.attempts + 1),
             payment_hash: op_error.as_ref().and_then(|e| e.payment_hash.clone()).or_else(|| retry.and_then(|u| u.payment_hash.clone())),
+            message_due_msat,
         });
         journal.save(&pending)?;
         journal.record_outcome(&pending, OpState::PaidUndelivered, Some(&serde_json::json!({
@@ -6477,7 +6546,7 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             return Err(spend_journal::unknown(format!("The node reports {} msat settled, beyond the reserved total ({reserve_msat}). Funds may already have moved; do not retry.", incomplete.amount_msat)));
         }
         if let Some(id) = &charged { close_charge(state, id, Some(accounted), pending.target.as_ref())?; }
-        return Err(ActionError::undelivered(paid, retry_safe).for_pending(&pending.id));
+        return Err(ActionError::undelivered(paid, retry_safe).with_message_due(message_due_msat).for_pending(&pending.id));
     }
     // A minute only: their node is catching up, and this node's own reply says the
     // attempt holds no payment. A later try is a new operation.
@@ -6684,7 +6753,7 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
             close_charge(state, pending.charge_id(), Some(paid), pending.target.as_ref())?;
         }
         return Err(ActionError::new("undelivered_pending", format!(
-            "Accounted: {} msat paid, and the message is still not delivered. Nothing was dispatched again. Retry delivery from its card, or stop retrying it.",
+            "Accounted: {} msat paid, and the message is still not delivered. Nothing was dispatched again. Deliver again from its card, or stop retrying it.",
             undelivered.paid_msat
         )).for_pending(&pending.id));
     }
@@ -7119,6 +7188,7 @@ async fn reconcile_operation_with_reply(state: &NodeState, journal: &Journal, mu
             in_flight: false,
             attempts: retry.as_ref().map_or(0, |u| u.attempts),
             payment_hash: reply.payment_hash.clone(),
+            message_due_msat: retry.as_ref().and_then(|u| u.message_due_msat),
         });
     }
     pending.accounting_msat = Some(paid);
@@ -7153,7 +7223,7 @@ async fn reconcile_operation_with_reply(state: &NodeState, journal: &Journal, mu
                 )).for_pending(&pending.id));
             }
             Err(ActionError::new("undelivered_pending", format!(
-                "Accounted: {paid_msat} msat paid, and the message is not delivered yet. Your node keeps resending it; nothing was dispatched again. Retry delivery from its card (it pays nothing new), or stop retrying it."
+                "Accounted: {paid_msat} msat paid, and the message is not delivered yet. Your node keeps resending it; nothing was dispatched again. Deliver again from its card (it pays nothing new), or stop retrying it."
             )).for_pending(&pending.id))
         }
     }
@@ -7277,7 +7347,8 @@ fn fence_broken() -> ActionError {
 /// Open `want` only if payments are not paused and neither approval changed
 /// since `fence` was taken, checked and opened under both locks at once. An
 /// answer that arrives after the owner paused or locked opens nothing.
-fn open_fenced(state: &NodeState, fence: (u64, u64), want: Want, basis: act::SpendBasis, node: Option<&NodeGrant>) -> Result<(), ActionError> {
+/// Returns both generations as this open left them, read under the same locks.
+fn open_fenced(state: &NodeState, fence: (u64, u64), want: Want, basis: act::SpendBasis, node: Option<&NodeGrant>) -> Result<(u64, u64), ActionError> {
     // Pause writes the book after bumping both generations, so a pause that
     // lands after this read is caught by the generation check below.
     if budget_paused(state)? {
@@ -7290,7 +7361,40 @@ fn open_fenced(state: &NodeState, fence: (u64, u64), want: Want, basis: act::Spe
     }
     arm_want(&mut spend, &mut autopay, want, basis, node);
     *state.node_grant.lock().unwrap() = node.cloned();
-    Ok(())
+    Ok((spend.generation(), autopay.generation()))
+}
+
+/// A window this call opened at once, as it left the approvals: what a budget
+/// approval armed right after it is fenced on.
+#[derive(Clone)]
+struct Opened {
+    at: (u64, u64),
+    basis: act::SpendBasis,
+    node: Option<NodeGrant>,
+}
+
+/// Arm the budget approval that goes with the window `opened` just opened,
+/// only if neither approval changed since: compared and armed under both locks
+/// at once (`open_fenced`), so a Lock, Cancel or Pause in between arms nothing.
+fn arm_budget_opened(state: &NodeState, opened: &Opened, ceiling: u64) -> Result<(), ActionError> {
+    open_fenced(state, opened.at, Want::Budget(ceiling), opened.basis, opened.node.as_ref()).map(|_| ())
+}
+
+/// After a window that is open now: arm the budget on the open this call made.
+/// With none (the window was opened some other way), nothing is armed, and the
+/// owner is told just that: payments may be open, the budget is not.
+fn arm_budget_after_open(state: &NodeState, opened: Option<&Opened>, ceiling: u64) -> Result<(), ActionError> {
+    match opened {
+        Some(opened) => arm_budget_opened(state, opened, ceiling),
+        None => Err(budget_not_armed()),
+    }
+}
+
+fn budget_not_armed() -> ActionError {
+    ActionError::new(
+        "budget_not_armed",
+        "Payments are open, but your budget approval was not added to them. Approve the budget again.",
+    )
 }
 
 /// The node grant is gone: close everything that was opened under it.
@@ -7377,13 +7481,15 @@ async fn do_spend_request(state: &NodeState, budget_msat: Option<u64>, call_peer
         .and_then(|(hold, signals)| hold.checked_add(signals))
         .filter(|total| *total <= control::MAX_SAFE_MSAT)
         .ok_or_else(|| ActionError::new("call_price_unknown", "The call price is unavailable. Read it again before requesting a call budget."))?;
-    Ok(spend_advance_with_proposal(state, Some(Want::Window), None, Some(minimum)).await?.view)
+    Ok(spend_advance_with_hold(state, Some(Want::Window), None, Some(minimum), quote.reservation_max_msat).await?.view)
 }
 
 /// Separate the current view from the window this invocation actually armed.
 struct SpendAdvance {
     view: act::SpendView,
     armed_granted_op: Option<String>,
+    /// The window this call opened at once, if it did.
+    opened: Option<Opened>,
 }
 
 /// Open what the owner asked for (`want`): the ten-minute window or the budget
@@ -7394,6 +7500,12 @@ async fn spend_advance_for(state: &NodeState, want: Option<Want>) -> Result<Spen
 }
 
 async fn spend_advance_with_proposal(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>) -> Result<SpendAdvance, ActionError> {
+    spend_advance_with_hold(state, want, budget_msat, minimum, None).await
+}
+
+/// `spend_advance_with_proposal` for a call: `hold` is its one reservation
+/// payment, which a window inside a weekly budget must be able to pay.
+async fn spend_advance_with_hold(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>) -> Result<SpendAdvance, ActionError> {
     // The shell polls spend before budget at startup. Read current authority
     // before a saved request changes the pristine approval generations. The
     // request may already have been granted, with a much longer grant expiry.
@@ -7403,7 +7515,7 @@ async fn spend_advance_with_proposal(state: &NodeState, want: Option<Want>, budg
         do_budget_status(state).await?;
     }
     restore_spend_pending(state);
-    let out = spend_advance_for_inner(state, want, budget_msat, minimum).await;
+    let out = spend_advance_for_inner(state, want, budget_msat, minimum, hold).await;
     save_spend_pending(state);
     out
 }
@@ -7446,7 +7558,7 @@ fn restore_spend_pending(state: &NodeState) {
     }
 }
 
-async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>) -> Result<SpendAdvance, ActionError> {
+async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>) -> Result<SpendAdvance, ActionError> {
     if want.is_some() && budget_paused(state)? {
         return Err(ActionError::new("budget_paused", "Payments are paused. Resume them first."));
     }
@@ -7454,6 +7566,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
     // completes it. Immediate approvals have no request identity.
     let mut request_id = None;
     let mut armed_granted_op = None;
+    let mut opened = None;
     // Taken before any await: whatever the node answers later opens nothing
     // if the owner paused or locked in the meantime.
     let fence = approval_fence(state);
@@ -7479,7 +7592,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
         let current = read_grant(state).await?;
         if approval_fence(state) != fence { return Err(fence_broken()); }
         if current.as_ref().is_some_and(|g| g.live(now_ms()) && g.remaining_msat >= amount) {
-            return Ok(SpendAdvance { view: state.spend.lock().unwrap().view(now_ms()), armed_granted_op: None });
+            return Ok(SpendAdvance { view: state.spend.lock().unwrap().view(now_ms()), armed_granted_op: None, opened: None });
         }
     }
     // A token that already claims `spend` opens only over a live G1 grant; with
@@ -7494,6 +7607,9 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
         (Mode::Paired { .. }, _) if pending => Mode::Paired { spend: false },
         (Mode::Paired { .. }, Some(_)) if budget_msat.is_some() => Mode::Paired { spend: false },
         (Mode::Paired { spend: true }, Some(_)) => match grant_for_open(state).await {
+            // A call request opens over the held grant only when what is left
+            // covers the call minimum; a smaller one is never reused.
+            Ok(Some(g)) if minimum.is_some_and(|need| g.remaining_msat < need) => Mode::Paired { spend: false },
             Ok(g) => {
                 held = g;
                 Mode::Paired { spend: true }
@@ -7505,11 +7621,15 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
     };
     match mode {
         Mode::Local => {
-            if let Some(want) = want { open_fenced(state, fence, want, act::SpendBasis::AppLock, None)?; }
+            if let Some(want) = want {
+                let at = open_fenced(state, fence, want, act::SpendBasis::AppLock, None)?;
+                opened = Some(Opened { at, basis: act::SpendBasis::AppLock, node: None });
+            }
         }
         Mode::Paired { spend: true } => {
             if let Some(want) = want {
-                open_fenced(state, fence, want, act::SpendBasis::NodeGrant, held.as_ref())?;
+                let at = open_fenced(state, fence, want, act::SpendBasis::NodeGrant, held.as_ref())?;
+                opened = Some(Opened { at, basis: act::SpendBasis::NodeGrant, node: held.clone() });
                 if matches!(want, Want::Window) {
                     armed_granted_op = held.as_ref().map(|g| g.op_id.clone()).filter(|id| !id.is_empty());
                 }
@@ -7527,8 +7647,14 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
             }
             if let Some(want) = want {
                 let mut wants = state.wants.lock().unwrap();
-                // A new request carries only this ask; a pending one gathers them.
-                if pending.is_none() { *wants = Wants::default(); }
+                // A new request carries only this ask; a pending one gathers
+                // them, the largest need and hold included, so a request asked
+                // again in its place still covers every one.
+                if pending.is_none() {
+                    *wants = Wants::default();
+                }
+                wants.need = wants.need.max(budget_msat.max(minimum));
+                wants.hold = wants.hold.max(hold);
                 match want {
                     Want::Window => wants.window = true,
                     Want::Budget(ceiling) => wants.budget = Some(ceiling),
@@ -7543,7 +7669,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
                 }
                 let reply: act::ElevationStatusReply = decode_act("/pair/elevation", &body)?;
                 if !state.spend.lock().unwrap().matches_poll(generation, &pending, now_ms()) {
-                    return Ok(SpendAdvance { view: act::SpendView { request_id, ..state.spend.lock().unwrap().view(now_ms()) }, armed_granted_op });
+                    return Ok(SpendAdvance { view: act::SpendView { request_id, ..state.spend.lock().unwrap().view(now_ms()) }, armed_granted_op, opened: None });
                 }
                 match reply.status.as_str() {
                     "granted" => {
@@ -7557,7 +7683,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
                         let node = if has_spend { Some(grant_for_open(state).await) } else { None };
                         let mut gate = state.spend.lock().unwrap();
                         if !gate.matches_poll(generation, &pending, now_ms()) {
-                            return Ok(SpendAdvance { view: act::SpendView { request_id, ..gate.view(now_ms()) }, armed_granted_op });
+                            return Ok(SpendAdvance { view: act::SpendView { request_id, ..gate.view(now_ms()) }, armed_granted_op, opened: None });
                         }
                         let wants = std::mem::take(&mut *state.wants.lock().unwrap());
                         let node = match node {
@@ -7613,20 +7739,21 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
                     },
                 }
             } else if let Some(want) = want {
-                request_id = post_elevation_request(state, want, budget_msat, minimum, generation).await?;
+                request_id = post_elevation_request(state, want, budget_msat, minimum, hold, generation).await?;
             }
         }
     }
     Ok(SpendAdvance {
         view: act::SpendView { request_id, ..state.spend.lock().unwrap().view(now_ms()) },
         armed_granted_op,
+        opened,
     })
 }
 
 /// Ask the node for spend (`POST /pair/elevation-request`) and remember the
 /// pending request when the window's generation is still `generation`.
 /// Returns the node's request id. Never obtains anything by itself.
-async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Option<u64>, minimum: Option<u64>, generation: u64) -> Result<Option<String>, ActionError> {
+async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>, generation: u64) -> Result<Option<String>, ActionError> {
     // One request at a time, shared with the automatic pairing ask; a request
     // that appeared meanwhile is followed, not repeated (a replacement still asks).
     let _create = state.elevation_create.lock().await;
@@ -7644,7 +7771,10 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
         ask["budget"] = grant::proposal(amount, grant::MAX_TTL_SECS, &Default::default());
     } else if node_has_g1(state).await.unwrap_or(false) {
         if let Some(budget) = budget_proposal(state, want, minimum) {
-            ask["budget"] = budget;
+            // Inside a live weekly budget the node opens it by itself, unless
+            // a call's hold is more than one payment there may be.
+            let amount = budget["budget_msat"].as_u64().unwrap_or(0);
+            ask["budget"] = weekly_budget::proposal(state, amount, minimum, hold).await.unwrap_or(budget);
         }
     }
     dispatch_elevation_request(state, ask, budget_msat, generation).await
@@ -8136,6 +8266,7 @@ async fn readmit_under_quote(
         max_routing_fee_msat: quote.max_routing_fee_msat,
         total_msat: quote.total_msat,
         quoted: true,
+        total_only: false,
     };
     // Approval and budget limits still win over a price confirmation. Reading
     // a new quote is not permission to reserve or pay it.
@@ -8230,12 +8361,30 @@ async fn do_message_retry(state: &NodeState, recipient: &str, plaintext: &str, a
         Err(e) if e.code == "readmission_capped" => {
             return Err(ActionError::new("readmission_capped", act::READMISSION_CAPPED_RETRY).for_operation(e.operation_id.as_deref()));
         }
+        // Admission already covers the live connection: the node gave only the all-in total still due.
+        Err(ActionError {
+            code: "price_cap_exceeded",
+            required_msat: Some(required_msat),
+            ref reason,
+            ref operation_id,
+            ..
+        }) if approved_msat.is_none() && reason.as_deref() == Some(act::MESSAGE_PRICE_DUE) => {
+            let view = act::AdmissionView {
+                admission_msat: 0,
+                message_msat: required_msat,
+                max_routing_fee_msat: 0,
+                total_msat: required_msat,
+                quoted: true,
+                total_only: true,
+            };
+            return Err(ActionError::needs_admission(Some(view)).for_operation(operation_id.as_deref()));
+        }
         // Refused before paying anything: a payment is still due.
         Err(e) if approved_msat.is_none() && matches!(e.code, "price_cap_exceeded" | "grant_first_contact" | "grant_readmission") => {
             return Err(needs_admission(state, &target, &undelivered).await.for_operation(e.operation_id.as_deref()));
         }
         Err(e) if e.code == "price_cap_exceeded" => {
-            return Err(ActionError::new("price_cap_exceeded", "Your node refused before paying: delivering it now costs more than the price you approved, or needs an admission the node pays only on a new send. Nothing was paid. Retry delivery for the current price, or stop retrying.").for_operation(e.operation_id.as_deref()));
+            return Err(ActionError::new("price_cap_exceeded", "Your node refused before paying: delivering it now costs more than the price you approved, or needs an admission the node pays only on a new send. Nothing was paid. Deliver again for the current price, or stop retrying.").for_operation(e.operation_id.as_deref()));
         }
         other => other?,
     };
@@ -8266,7 +8415,7 @@ async fn do_message_retry(state: &NodeState, recipient: &str, plaintext: &str, a
 async fn needs_admission(state: &NodeState, target: &str, undelivered: &spend_journal::Undelivered) -> ActionError {
     if let Ok(q) = read_first_contact_quote(state, target).await {
         return ActionError::needs_admission(Some(act::AdmissionView {
-            admission_msat: q.admission_msat, message_msat: q.message_msat, max_routing_fee_msat: q.max_routing_fee_msat, total_msat: q.total_msat, quoted: true,
+            admission_msat: q.admission_msat, message_msat: q.message_msat, max_routing_fee_msat: q.max_routing_fee_msat, total_msat: q.total_msat, quoted: true, total_only: false,
         }));
     }
     let message_msat = read_price_quote(state, Some(target)).await.ok()
@@ -8280,6 +8429,7 @@ async fn needs_admission(state: &NodeState, target: &str, undelivered: &spend_jo
             max_routing_fee_msat,
             total_msat: undelivered.admission_msat.checked_add(m)?.checked_add(max_routing_fee_msat)?,
             quoted: false,
+            total_only: false,
         })
     }).filter(|v| v.admission_msat > 0);
     ActionError::needs_admission(view)
@@ -8777,11 +8927,11 @@ async fn checked_call_hold(state: &NodeState, peer: &str, call_id: &str)
             return Err(ActionError::new("call_no_reservation", format!("{message} {ended}")));
         }
     };
-    if !consent.consent.covers(&hold) {
+    if !consent.covers(&hold) {
         let message = format!(
             "Your node reserved {} for this call ({} a minute plus up to {} routing), more than the {} ({} a minute plus up to {} routing) you agreed to before calling. No minute was paid.",
             bitsov_app::format::amount(hold.reserved_msat), bitsov_app::format::amount(hold.per_block_msat), bitsov_app::format::amount(hold.per_block_fee_msat),
-            bitsov_app::format::amount(consent.consent.max_hold_msat), bitsov_app::format::amount(consent.consent.block_msat),
+            bitsov_app::format::amount(consent.hold_limit()), bitsov_app::format::amount(consent.consent.block_msat),
             bitsov_app::format::amount(consent.consent.block_max_routing_fee_msat));
         // Refused before the hangup awaits: a minute raced against it finds the refusal.
         state.call_consents.lock().unwrap().refuse(&node_id, &target, call_id, "call_hold_above_consent", &message);
@@ -8912,7 +9062,7 @@ fn minute_past_journaled_hold(state: &NodeState, journal: &Journal, node_id: &st
         let kept = state.call_consents.lock().unwrap();
         let Some(c) = kept.find(node_id, &peer, &call_id) else { return Err(ActionError::new("call_no_consent", NO_CONSENT)) };
         if let Some(error) = consent_closed(&c.phase) { return Err(error); }
-        c.confirmed_msat.map(|m| m.min(c.consent.max_hold_msat))
+        c.confirmed_msat.map(|m| m.min(c.hold_limit()))
     };
     let Some(limit) = limit else { return Ok(true) };
     let records = journal.call_operations_for(node_id, Some(&peer), Some(&call_id))?;
@@ -8977,6 +9127,189 @@ async fn read_call_status_from(state: &NodeState, bound: Option<&NodeBound>, pee
     Ok(calls.into_iter().find(|c| c.id == call_id))
 }
 
+/// Node `call_hold_renew_v1`: `POST /calls/renew` renews an open outgoing
+/// call's hold by more minutes at its pinned per-minute price.
+const CALL_HOLD_RENEW_CAPABILITY: &str = "call_hold_renew_v1";
+/// The node renews a hold once at most this many of its minutes are unpaid.
+const CALL_RENEW_WITHIN_MINUTES: u32 = 2;
+
+#[cfg(all(test, desktop, not(feature = "mobile")))]
+thread_local! {
+    /// Tests only: run once in `confirm_renewed_hold` between the read of
+    /// whether spending is open and the consent lock.
+    static BEFORE_RENEW_CONFIRM_LOCK: std::cell::Cell<Option<fn(&NodeState)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The node's hold grew by a renewal this host asked for: the owner's
+/// confirmation follows it, within the consent (renewals included). Any
+/// other change of the hold keeps the confirmation as it was, so nothing is
+/// paid until the owner confirms again. Never while spending is paused or
+/// was stopped since the call began: the ask is then withdrawn, so reopening
+/// spending confirms nothing either.
+fn confirm_renewed_hold(state: &NodeState, consent: CallConsent, hold: &control::CallReservation) -> CallConsent {
+    // Read before the consent lock: spending's own locks are never taken under it.
+    let open = spending_open(state);
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
+    if let Some(hook) = BEFORE_RENEW_CONFIRM_LOCK.with(std::cell::Cell::take) { hook(state); }
+    let mut kept = state.call_consents.lock().unwrap();
+    let Some(entry) = kept.find_mut(&consent.node_id, &consent.peer, &consent.call_id) else { return consent };
+    // The stop count is read under the lock (it is atomic and takes no lock).
+    // A pause or stop bumps it before it closes anything, so one that lands
+    // after `open` was read is seen here, and the ask is withdrawn.
+    if !open || spend_stops(state) != entry.stops {
+        entry.renewal = None;
+        return entry.clone();
+    }
+    // Exactly the renewal asked: its minutes added at the pinned price and
+    // routing fee of the hold the owner confirmed. A renewed hold at another
+    // price or fee, even one within the agreed most, waits for the owner.
+    if let Some(r) = entry.renewal {
+        if entry.phase == ConsentPhase::Admitted && entry.consent == consent.consent
+            && entry.confirmed_msat == Some(r.from_msat)
+            && hold.per_block_msat == r.block_msat && hold.per_block_fee_msat == r.fee_msat
+            && r.from_minutes.checked_add(r.add_minutes) == Some(hold.max_call_minutes)
+            && renewed_total(r) == Some(hold.reserved_msat) && entry.covers(hold)
+        {
+            // Applied: only now does the record of renewals grow, by what the
+            // node added at the pinned price, within the agreed most held.
+            entry.confirmed_msat = Some(hold.reserved_msat);
+            entry.renewed_msat = entry.renewed_msat.saturating_add(hold.reserved_msat - r.from_msat).min(entry.consent.max_hold_msat);
+            entry.renewal = None;
+        }
+    }
+    entry.clone()
+}
+
+/// The hold total a renewal asks for: its minutes added at the confirmed
+/// hold's pinned per-minute price plus routing fee. None on overflow.
+fn renewed_total(r: AskedRenewal) -> Option<u64> {
+    r.block_msat.checked_add(r.fee_msat)?.checked_mul(u64::from(r.add_minutes))?.checked_add(r.from_msat)
+}
+
+/// `call_hold_renew_v1`: when the owner agreed before Ring that the call may
+/// go on (`MinutesConsent::renew_minutes`) and at most two of the hold's
+/// minutes are unpaid at minute `seq`, ask the node to renew the hold by
+/// that many minutes (at most 240 in all), at the agreed per-minute price
+/// and routing allowance at most. Only while the owner's spending is open and
+/// not stopped since the call began, and the node lists the capability. The
+/// renewal moves no money; the node checks it against every limit of the
+/// grant. Accepted by the node: its hold is read again and checked against
+/// the consent, and a refusal of it (a hold above the consent hangs up) is
+/// this minute's answer; else that hold and the consent as confirmed now,
+/// which the caller pays from only if the confirmation names that hold.
+/// `None`: no renewal accepted, the hold as it was. The ask is withdrawn
+/// whatever the outcome (`PendingAsk`) unless the node applied exactly it:
+/// a renewal not sent, refused, unanswered, or answered with any other hold
+/// is never confirmed later.
+async fn renew_call_hold_if_due(state: &NodeState, status: &serde_json::Value, target: &str, call_id: &str, seq: u32,
+    hold: &control::CallReservation, consent: &CallConsent) -> Result<Option<(control::CallReservation, CallConsent)>, ActionError> {
+    let Some(minutes) = consent.consent.renew_minutes else { return Ok(None) };
+    if !status_lists(status, CALL_HOLD_RENEW_CAPABILITY)
+        || u32::from(hold.max_call_minutes).saturating_sub(seq) > CALL_RENEW_WITHIN_MINUTES {
+        return Ok(None);
+    }
+    // At the confirmed hold's pinned price and fee, and never past the most
+    // the owner agreed to hold before Ring.
+    let Some(minute) = hold.per_block_msat.checked_add(hold.per_block_fee_msat).filter(|m| *m > 0) else { return Ok(None) };
+    let room = consent.hold_limit().saturating_sub(hold.reserved_msat) / minute;
+    let add = minutes.min((control::CALL_MAX_BLOCKS as u16).saturating_sub(hold.max_call_minutes))
+        .min(u16::try_from(room).unwrap_or(u16::MAX));
+    let stops = consent.stops;
+    let allowed = move || spending_open(state) && spend_stops(state) == stops;
+    if add == 0 || !allowed() { return Ok(None); }
+    let asked = AskedRenewal {
+        from_minutes: hold.max_call_minutes, from_msat: hold.reserved_msat,
+        block_msat: hold.per_block_msat, fee_msat: hold.per_block_fee_msat, add_minutes: add,
+    };
+    let Some(limit) = renewed_total(asked).filter(|total| *total <= consent.hold_limit()) else { return Ok(None) };
+    {
+        // Only what was asked is recorded; nothing grows until the node has
+        // applied it and the renewed hold is confirmed.
+        let mut kept = state.call_consents.lock().unwrap();
+        let Some(entry) = kept.find_mut(&consent.node_id, &consent.peer, &consent.call_id) else { return Ok(None) };
+        if entry.phase != ConsentPhase::Admitted || entry.consent != consent.consent || entry.confirmed_msat != Some(hold.reserved_msat) {
+            return Ok(None);
+        }
+        entry.renewal = Some(asked);
+    }
+    // From here every way out withdraws the ask, unless the renewed hold read
+    // below applied exactly it (then it is already cleared).
+    let pending = PendingAsk { state, consent, asked };
+    let body = serde_json::json!({
+        "peer": target, "call_id": call_id, "from_minutes": hold.max_call_minutes, "add_minutes": add, "max_hold_msat": limit,
+    });
+    let Some(bound) = NodeBound::now(state, &consent.node_id, None) else { return Ok(None) };
+    // End does not stop spending: it ends this call's consent. So the call
+    // itself is asked too: still admitted on the same terms, its confirmed
+    // hold the one this renewal grows, and this very renewal still asked.
+    let reserved = hold.reserved_msat;
+    let live = move || state.call_consents.lock().unwrap().find(&consent.node_id, &consent.peer, &consent.call_id)
+        .is_some_and(|e| e.phase == ConsentPhase::Admitted && e.consent == consent.consent
+            && e.confirmed_msat == Some(reserved) && e.renewal == Some(asked));
+    // `call_api_gated` asks once before taking the credential, then again
+    // right before each send: a second check passed is a renewal that may
+    // have reached the node. Fewer, and it was never sent.
+    let passed = std::sync::atomic::AtomicU32::new(0);
+    let sendable = || {
+        let ok = allowed() && live();
+        if ok { passed.fetch_add(1, Ordering::SeqCst); }
+        ok
+    };
+    // Spending open and not stopped since the call began, and the call still
+    // live, asked again right before every send. Not sent, refused or
+    // unanswered: the ask is withdrawn and the hold stays as confirmed, so a
+    // hold the node grows later is not confirmed without the owner.
+    let answer = call_api_gated(state, Some(&bound), reqwest::Method::POST, "/calls/renew", Some(body), Some(&sendable)).await;
+    let accepted = passed.load(Ordering::SeqCst) >= 2 && answer.is_ok_and(|(code, _)| code.is_success());
+    if !accepted { return Ok(None); }
+    let (_, renewed, again) = checked_call_hold(state, target, call_id).await?;
+    let again = confirm_renewed_hold(state, again, &renewed);
+    drop(pending);
+    Ok(Some((renewed, again)))
+}
+
+/// A renewal asked of the node (`CallConsent::renewal`), withdrawn when
+/// dropped: a hold that only matches an ask not applied when it was answered
+/// is never confirmed.
+struct PendingAsk<'a> { state: &'a NodeState, consent: &'a CallConsent, asked: AskedRenewal }
+
+impl Drop for PendingAsk<'_> {
+    fn drop(&mut self) {
+        let mut kept = self.state.call_consents.lock().unwrap();
+        if let Some(entry) = kept.find_mut(&self.consent.node_id, &self.consent.peer, &self.consent.call_id) {
+            if entry.renewal == Some(self.asked) { entry.renewal = None; }
+        }
+    }
+}
+
+/// One minute of `hold` as paid: (its price plus the routing fee the node
+/// pinned on the hold, that fee). The hold must have room for the whole
+/// minute (or the call is ended) and the minute must fit the grant's call
+/// limit, or nothing is sent.
+async fn call_minute_terms(state: &NodeState, target: &str, hold: &control::CallReservation, consent: &CallConsent) -> Result<(u64, u64), ActionError> {
+    let cap = hold.per_block_msat.checked_add(hold.per_block_fee_msat)
+        .ok_or_else(|| ActionError::invalid("the call block amount is out of range"))?;
+    let fee = hold.per_block_fee_msat;
+    // What the node has spent of this hold leaves room for this whole minute.
+    // The journal's own count is checked under the money lock, in `money_post_with`.
+    let limit = hold.reserved_msat.min(consent.hold_limit());
+    if hold.spent_msat.checked_add(cap).is_none_or(|most| most > limit) {
+        return Err(end_call_past_hold(state, consent).await);
+    }
+    // As paid, a minute is its price plus the routing fee the node pinned
+    // on the hold (none on a usable direct channel). That whole payment
+    // must fit the grant's call limit, or nothing is sent.
+    let known = state.node_grant.lock().unwrap().clone();
+    if let Some(g) = known {
+        let per_act = if g.recipients_only { g.per_act_max_by_recipient.get(target).copied().unwrap_or(0) } else { u64::MAX };
+        let limit = g.per_payment_max(grant::PaymentCap::CallCeiling).unwrap_or(u64::MAX).min(per_act);
+        if cap > limit {
+            return Err(grant::per_call(limit));
+        }
+    }
+    Ok((cap, fee))
+}
+
 /// M6: pay block `seq` (kind 404) of an outgoing node-routed call. The node
 /// draws it from the reservation it made when the offer went out. Paid only
 /// with the owner's consent for this call kept by the host, a node
@@ -8988,34 +9321,29 @@ async fn do_call_block(state: &NodeState, peer: &str, call_id: &str, seq: u32) -
     let existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = async {
         let target = control::node_id(peer).map_err(ActionError::invalid)?;
-        let (status, hold, consent) = checked_call_hold(state, &target, call_id).await?;
+        let (status, mut hold, consent) = checked_call_hold(state, &target, call_id).await?;
+        let mut consent = confirm_renewed_hold(state, consent, &hold);
         consent_payable(state, &consent, hold.reserved_msat)?;
         if status.next_block_seq != seq {
             return Err(ActionError::new("call_block_not_due", "Your node expects another minute of this call. Nothing was paid for this one."));
         }
-        let cap = hold.per_block_msat.checked_add(hold.per_block_fee_msat)
-            .ok_or_else(|| ActionError::invalid("the call block amount is out of range"))?;
-        let fee = hold.per_block_fee_msat;
-        // What the node has spent of this hold leaves room for this whole minute.
-        // The journal's own count is checked under the money lock, in `money_post_with`.
-        let limit = hold.reserved_msat.min(consent.consent.max_hold_msat);
-        if hold.spent_msat.checked_add(cap).is_none_or(|most| most > limit) {
-            return Err(end_call_past_hold(state, &consent).await);
-        }
-        // As paid, a minute is its price plus the routing fee the node pinned
-        // on the hold (none on a usable direct channel). That whole payment
-        // must fit the grant's call limit, or nothing is sent.
-        let known = state.node_grant.lock().unwrap().clone();
-        if let Some(g) = known {
-            let per_act = if g.recipients_only { g.per_act_max_by_recipient.get(&target).copied().unwrap_or(0) } else { u64::MAX };
-            let limit = g.per_payment_max(grant::PaymentCap::CallCeiling).unwrap_or(u64::MAX).min(per_act);
-            if cap > limit {
-                return Err(grant::per_call(limit));
-            }
-        }
+        let (mut cap, mut fee) = call_minute_terms(state, &target, &hold, &consent).await?;
         let mut body = act::call_block_body(&target, call_id, seq)?;
         let needs_contact = || ActionError::new("call_needs_contact", "Calls go to contacts you have already paid. Send them a message first. Nothing was paid.");
         let caps = require_price_caps(state, false).await?;
+        // Near the end of the hold, renew it so the call goes on; this minute
+        // fits the hold either way. A renewal not made leaves the hold as it is.
+        if let Some((renewed, again)) = renew_call_hold_if_due(state, &caps.status, &target, call_id, seq, &hold, &consent).await? {
+            (hold, consent) = (renewed, again);
+            // This minute is paid from the node's hold as read after the
+            // renewal, and only if the owner's confirmation names it (the
+            // renewal applied as asked, or the hold unchanged). Repriced, grown
+            // by other minutes, or not confirmed while spending was stopped:
+            // nothing is paid until the owner confirms that hold.
+            consent_payable(state, &consent, hold.reserved_msat)?;
+            // Its price, routing fee and grant limit are checked again from that hold.
+            (cap, fee) = call_minute_terms(state, &target, &hold, &consent).await?;
+        }
         let (auth, plan) = match plan_message(state, &target, false, cap, None) {
             // The approval ran out during this admitted call (by time, or the
             // grant left the node's list): a node that keeps the call draws
@@ -10674,6 +11002,32 @@ async fn owner_approval_approve(
     owner_approval::approve(state.inner(), &op_id, &approval_message).await
 }
 
+/// Approve this Mac's own weekly budget request with Touch ID, on a box with
+/// one owner device. The renderer passes the exact text it showed.
+#[tauri::command]
+async fn weekly_budget_self_approve(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    op_id: String,
+    approval_message: String,
+) -> Result<serde_json::Value, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    weekly_budget::self_approve(state.inner(), &op_id, &approval_message).await
+}
+
+/// After a weekly budget was approved: ask again inside it, so the node opens
+/// spending by itself.
+#[tauri::command(rename_all = "snake_case")]
+async fn weekly_budget_open(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+) -> Result<act::SpendView, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    weekly_budget::open(state.inner()).await
+}
+
 #[tauri::command]
 async fn owner_device_keys(
     window: WebviewWindow<impl tauri::Runtime>,
@@ -11626,8 +11980,8 @@ async fn ai_read(
         let assistant = assistant.ok_or("Choose an assistant first.")?;
         let path = ai_local_path(window.app_handle())?;
         drop(window);
-        let saved = ai::local::load_local_file(&path).ok_or(ai::local::HOWTO)?;
-        let choice = ai::local::resolve_saved(Some(&saved)).await.ok_or(ai::local::HOWTO)?;
+        let saved = ai::local::load_local_file(&path).ok_or(ai::local::hint())?;
+        let choice = ai::local::resolve_saved(Some(&saved)).await.ok_or(ai::local::hint())?;
         let turn = ai::tool_loop::run(assistant, &request.question, &request.draft_text,
             |body| ai::local::tool_completion(&choice, body),
             |topic, since| ai_read_topic(state.inner(), topic, since)).await?;
@@ -11704,10 +12058,10 @@ async fn ai_disclose(
         ai::ProviderKind::Local => {
             let path = ai_local_path(window.app_handle())?;
             let saved = ai::local::load_local_file(&path)
-                .ok_or_else(|| ai::local::HOWTO.to_string())?;
+                .ok_or_else(|| ai::local::hint().to_string())?;
             let choice = ai::local::resolve_saved(Some(&saved))
                 .await
-                .ok_or_else(|| ai::local::HOWTO.to_string())?;
+                .ok_or_else(|| ai::local::hint().to_string())?;
             choice.as_remote()
         }
         other => ai_provider_set(window.app_handle())
@@ -11782,7 +12136,7 @@ async fn ai_local_select(
     let preferred = port.or_else(|| ai::local::load_local_file(&path).map(|s| s.port));
     let probe = ai::local::probe(preferred)
         .await
-        .ok_or_else(|| ai::local::HOWTO.to_string())?;
+        .ok_or_else(|| ai::local::hint().to_string())?;
     let model = ai::short(&model, 80).ok_or("Pick a model name.")?;
     if !probe.models.iter().any(|name| name == &model) {
         return Err("That model is not on the local server right now.".into());
@@ -12746,6 +13100,8 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             owner_approval_status,
             owner_approvals_pending,
             owner_approval_approve,
+            weekly_budget_self_approve,
+            weekly_budget_open,
             owner_device_keys,
             add_device,
             join_device,
@@ -13687,8 +14043,22 @@ mod regtest_loopback_tests {
 
     fn port(base: &str) -> u16 { loopback_addr(base).expect("a loopback proxy root").port() }
 
+    /// The rule for each kind of build, whatever this test binary was built as.
+    #[test]
+    fn only_a_device_or_desktop_build_without_regtest_test_keeps_the_shared_root() {
+        use super::shared_loopback_api_base_for as root;
+        assert_eq!(root(false, false), Some(API_BASE));
+        assert_eq!(root(true, false), None);
+        assert_eq!(root(false, true), None);
+        assert_eq!(root(true, true), None);
+        assert_eq!(
+            shared_loopback_api_base(),
+            root(crate::network_policy::REGTEST_TEST_BUILD, crate::network_policy::SIMULATOR_BUILD)
+        );
+    }
+
     /// Default and release builds: the phone proxy keeps the shared API root.
-    #[cfg(not(feature = "regtest-test"))]
+    #[cfg(not(any(feature = "regtest-test", all(target_os = "ios", target_abi = "sim"))))]
     #[test]
     fn default_build_keeps_the_shared_loopback_api_base() {
         assert_eq!(shared_loopback_api_base(), Some(API_BASE));
@@ -16182,7 +16552,7 @@ mod control_act_tests {
                 prior.accounting_msat = Some(2000);
                 prior.undelivered = Some(spend_journal::Undelivered {
                     peer: A.into(), paid_msat: 2000, retry: true, op,
-                    admission_msat: 2000, in_flight: false, attempts: 0, payment_hash: None,
+                    admission_msat: 2000, in_flight: false, attempts: 0, payment_hash: None, message_due_msat: None,
                 });
                 with_book(&node.state, true, |b| {
                     b.reserve(&prior.request_hash, A, false, 15000, now_ms());
@@ -17582,7 +17952,7 @@ mod control_act_tests {
             for _ in 0..2 {
                 let error = do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
                 assert_eq!(error.code, "payment_settled_undelivered");
-                assert_eq!(error.undelivered, Some(act::UndeliveredView { paid_msat: 2000, retry: true }));
+                assert_eq!(error.undelivered, Some(act::UndeliveredView { paid_msat: 2000, retry: true, message_due_msat: None }));
                 assert_eq!(error.pending_id, initial.pending_id);
                 assert_eq!(error.operation_id, initial.operation_id);
                 let saved = pending(&node).unwrap();
@@ -18030,7 +18400,7 @@ mod control_act_tests {
         spend_advance(&node.state, true).await.unwrap();
         let err = do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
         assert_eq!(err.code, "payment_settled_undelivered");
-        assert_eq!(err.undelivered, Some(act::UndeliveredView { paid_msat: 2000, retry: true }));
+        assert_eq!(err.undelivered, Some(act::UndeliveredView { paid_msat: 2000, retry: true, message_due_msat: None }));
         assert!(err.message.contains("Do not send it again"), "{}", err.message);
         let record = pending(&node).expect("the fence stays");
         let u = record.undelivered.clone().unwrap();
@@ -18135,7 +18505,7 @@ mod control_act_tests {
         let bodies = compose_bodies(&node);
         assert_eq!(bodies[1], serde_json::json!({"recipient": A, "is_room": false, "kind": 0, "plaintext": "gm", "max_total_msat": 0}), "a zero cap: nothing can be paid");
         // Nothing paid, the record is back exactly, the fence holds.
-        assert_eq!(err.admission, Some(act::AdmissionView { admission_msat: 2000, message_msat: 50_000, max_routing_fee_msat: 10000, total_msat: 62_000, quoted: false }));
+        assert_eq!(err.admission, Some(act::AdmissionView { admission_msat: 2000, message_msat: 50_000, max_routing_fee_msat: 10000, total_msat: 62_000, quoted: false, total_only: false }));
         assert!(err.message.contains("Nothing was paid") && err.message.contains("up to 62000 msat"), "{}", err.message);
         assert_eq!(pending(&node).unwrap().undelivered, record.undelivered);
         assert_eq!(book(&node), [(record.request_hash.clone(), 14000, true)], "the book gained nothing");
@@ -18166,7 +18536,7 @@ mod control_act_tests {
         let err = do_message_retry(&node.state, &A.to_uppercase(), "gm", None).await.unwrap_err();
         assert_eq!(err.code, "retry_needs_admission", "{}", err.message);
         // No signed quote on this node: an estimate from the admission paid before.
-        assert_eq!(err.admission, Some(act::AdmissionView { admission_msat: 2000, message_msat: 2000, max_routing_fee_msat: 10000, total_msat: 14000, quoted: false }));
+        assert_eq!(err.admission, Some(act::AdmissionView { admission_msat: 2000, message_msat: 2000, max_routing_fee_msat: 10000, total_msat: 14000, quoted: false, total_only: false }));
         assert_eq!(compose_bodies(&node)[1]["max_total_msat"], 0);
         // Refused before paying: the prior record is back exactly, the book gained nothing.
         assert_eq!(pending(&node).unwrap().undelivered, record.undelivered);
@@ -18196,6 +18566,158 @@ mod control_act_tests {
         assert_eq!(compose_bodies(&node).len(), 3);
     }
 
+    fn structured_psi_502(amount: u64, admission: u64, message_due: Option<u64>) -> (u16, String) {
+        (502, serde_json::json!({
+            "error": "admission settled, session did not form",
+            "code": "payment_settled_send_incomplete",
+            "amount_msat": amount,
+            "admission_paid": true,
+            "admission_msat": admission,
+            "retry_pays_admission_on_this_connection": false,
+            "message_paid": message_due.is_none(),
+            "message_due_msat": message_due,
+        }).to_string())
+    }
+
+    fn message_price_due_409(required_msat: u64) -> (u16, String) {
+        (409, serde_json::json!({
+            "code": "price_cap_exceeded",
+            "reason": "message_price_due",
+            "required_msat": required_msat,
+            "error": format!("required {required_msat} msat exceeds the confirmed cap"),
+        }).to_string())
+    }
+
+    #[tokio::test]
+    async fn psi_structured_retry_asks_exact_message_price_and_approves_at_required_cap() {
+        let node = fake(AuthMode::Local, compose_script(vec![
+            structured_psi_502(2000, 2000, Some(2000)),
+            message_price_due_409(7000),
+            delivered("m2", 2000),
+        ]));
+        spend_advance(&node.state, true).await.unwrap();
+        let initial = do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+        assert_eq!(initial.code, "payment_settled_undelivered", "{}", initial.message);
+        assert_eq!(initial.undelivered, Some(act::UndeliveredView {
+            paid_msat: 2000, retry: true, message_due_msat: Some(2000),
+        }));
+        let record = pending(&node).expect("the fence stays");
+        assert_eq!(record.undelivered.as_ref().unwrap().message_due_msat, Some(2000));
+
+        let err = do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
+        assert_eq!(err.code, "retry_needs_admission", "{}", err.message);
+        assert_eq!(err.admission, Some(act::AdmissionView {
+            admission_msat: 0, message_msat: 7000, max_routing_fee_msat: 0, total_msat: 7000, quoted: true, total_only: true,
+        }));
+        assert_eq!(serde_json::to_value(&err).unwrap()["admission"]["total_only"], true);
+        assert!(err.message.contains("It costs at most 7000 msat in all"), "{}", err.message);
+        assert!(!err.message.contains("to be admitted again"), "{}", err.message);
+        assert!(!err.message.contains("0 msat in network fees"), "{}", err.message);
+        assert_eq!(compose_bodies(&node)[1]["max_total_msat"], 0);
+        assert_eq!(pending(&node).unwrap().undelivered, record.undelivered);
+        assert_eq!(pending(&node).unwrap().charge_id, None);
+        assert_eq!(book(&node), [(record.request_hash.clone(), 14000, true)]);
+
+        let receipt = do_message_retry(&node.state, A, "gm", Some(7000)).await.unwrap();
+        assert_eq!((receipt.message_id.as_str(), receipt.recipient.as_str(), receipt.amount_msat), ("m2", A, 2000));
+        let bodies = compose_bodies(&node);
+        assert_eq!(bodies.len(), 3);
+        assert_eq!(bodies[2]["max_total_msat"], 7000);
+        assert!(pending(&node).is_none());
+        assert_eq!(book(&node), [
+            (record.request_hash.clone(), 14000, true),
+            (format!("{}-retry-1", record.request_hash), 2000, true),
+        ]);
+        assert_eq!(do_message_retry(&node.state, A, "gm", None).await.unwrap_err().code, "retry_unavailable");
+        assert_eq!(do_message_retry(&node.state, A, "gm", Some(7000)).await.unwrap_err().code, "retry_unavailable");
+        assert_eq!(compose_bodies(&node).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn psi_message_price_due_after_price_rise_reports_total_only() {
+        let node = fake(AuthMode::Local, compose_script(vec![
+            structured_psi_502(2000, 2000, Some(2000)),
+            message_price_due_409(8000),
+            delivered("m2", 3000),
+        ]));
+        spend_advance(&node.state, true).await.unwrap();
+        let initial = do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+        assert_eq!(initial.code, "payment_settled_undelivered", "{}", initial.message);
+        assert_eq!(initial.undelivered, Some(act::UndeliveredView {
+            paid_msat: 2000, retry: true, message_due_msat: Some(2000),
+        }));
+        let record = pending(&node).expect("the fence stays");
+
+        let err = do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
+        assert_eq!(err.code, "retry_needs_admission", "{}", err.message);
+        assert_eq!(err.admission, Some(act::AdmissionView {
+            admission_msat: 0, message_msat: 8000, max_routing_fee_msat: 0, total_msat: 8000, quoted: true, total_only: true,
+        }));
+        assert_eq!(serde_json::to_value(&err).unwrap()["admission"], serde_json::json!({
+            "admission_msat": 0, "message_msat": 8000, "max_routing_fee_msat": 0, "total_msat": 8000, "quoted": true, "total_only": true,
+        }));
+        assert!(err.message.contains("It costs at most 8000 msat in all"), "{}", err.message);
+        assert!(!err.message.contains("to be admitted again"), "{}", err.message);
+        assert!(!err.message.contains("0 msat in network fees"), "{}", err.message);
+        assert_eq!(compose_bodies(&node)[1]["max_total_msat"], 0);
+        assert_eq!(book(&node), [(record.request_hash.clone(), 14000, true)]);
+
+        let receipt = do_message_retry(&node.state, A, "gm", Some(8000)).await.unwrap();
+        assert_eq!((receipt.message_id.as_str(), receipt.amount_msat), ("m2", 3000));
+        assert_eq!(compose_bodies(&node)[2]["max_total_msat"], 8000);
+        assert!(pending(&node).is_none());
+    }
+
+    #[tokio::test]
+    async fn psi_structured_502_with_plain_cap_refusal_keeps_estimate_path() {
+        let node = fake(AuthMode::Local, compose_script(vec![
+            structured_psi_502(2000, 2000, Some(2000)),
+            cap_refusal(),
+            delivered("m2", 2000),
+        ]));
+        let record = psi_first(&node).await;
+        assert_eq!(record.undelivered.as_ref().unwrap().message_due_msat, Some(2000));
+
+        let err = do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
+        assert_eq!(err.code, "retry_needs_admission", "{}", err.message);
+        assert_eq!(err.admission, Some(act::AdmissionView {
+            admission_msat: 2000, message_msat: 2000, max_routing_fee_msat: 10000, total_msat: 14000, quoted: false, total_only: false,
+        }));
+        assert!(serde_json::to_value(&err).unwrap()["admission"].get("total_only").is_none());
+        assert_eq!(compose_bodies(&node)[1]["max_total_msat"], 0);
+        assert_eq!(pending(&node).unwrap().undelivered, record.undelivered);
+        assert_eq!(book(&node), [(record.request_hash.clone(), 14000, true)]);
+
+        let receipt = do_message_retry(&node.state, A, "gm", Some(14000)).await.unwrap();
+        assert_eq!((receipt.message_id.as_str(), receipt.amount_msat), ("m2", 2000));
+        assert_eq!(compose_bodies(&node)[2]["max_total_msat"], 14000);
+        assert!(pending(&node).is_none());
+    }
+
+    #[tokio::test]
+    async fn psi_message_price_due_without_known_due_uses_required_msat_with_zero_fee() {
+        let node = fake(AuthMode::Local, compose_script(vec![
+            psi_502(2000, 0, 2000, PSI_TIMEOUT),
+            message_price_due_409(7000),
+            delivered("m2", 2000),
+        ]));
+        let record = psi_first(&node).await;
+        assert_eq!(record.undelivered.as_ref().unwrap().message_due_msat, None);
+
+        let err = do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
+        assert_eq!(err.code, "retry_needs_admission", "{}", err.message);
+        assert_eq!(err.admission, Some(act::AdmissionView {
+            admission_msat: 0, message_msat: 7000, max_routing_fee_msat: 0, total_msat: 7000, quoted: true, total_only: true,
+        }));
+        assert_eq!(compose_bodies(&node)[1]["max_total_msat"], 0);
+        assert_eq!(book(&node), [(record.request_hash.clone(), 14000, true)]);
+
+        let receipt = do_message_retry(&node.state, A, "gm", Some(7000)).await.unwrap();
+        assert_eq!(receipt.message_id, "m2");
+        assert_eq!(compose_bodies(&node)[2]["max_total_msat"], 7000);
+        assert!(pending(&node).is_none());
+    }
+
     /// Retry delivery is zero-capped even when a node budget grant covers this
     /// contact (the node could otherwise re-admit from the grant). The price
     /// shown is the contact's own signed quote.
@@ -18210,7 +18732,7 @@ mod control_act_tests {
         record.accounting_msat = Some(2000);
         record.undelivered = Some(spend_journal::Undelivered {
             peer: A.into(), paid_msat: 2000, retry: true, op: spend_journal::operation(&body),
-            admission_msat: 2000, in_flight: false, attempts: 0, payment_hash: None,
+            admission_msat: 2000, in_flight: false, attempts: 0, payment_hash: None, message_due_msat: None,
         });
         journal.save(&record).unwrap();
         drop(journal);
@@ -18226,7 +18748,7 @@ mod control_act_tests {
 
         let err = do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
         assert_eq!(err.code, "retry_needs_admission", "{}", err.message);
-        assert_eq!(err.admission, Some(act::AdmissionView { admission_msat: 1500, message_msat: 2000, max_routing_fee_msat: 0, total_msat: 3500, quoted: true }));
+        assert_eq!(err.admission, Some(act::AdmissionView { admission_msat: 1500, message_msat: 2000, max_routing_fee_msat: 0, total_msat: 3500, quoted: true, total_only: false }));
         assert!(err.message.contains("3500 msat in all"), "{}", err.message);
         let bodies = compose_bodies(&node);
         assert_eq!(bodies.len(), 1);
@@ -18240,7 +18762,7 @@ mod control_act_tests {
         let node = fake(AuthMode::Local, compose_script(vec![psi_502(2000, 0, 2000, PSI_TIMEOUT), psi_502(0, 2000, 0, PSI_TIMEOUT), cap_refusal(), delivered("m3", 2000)]));
         let record = psi_first(&node).await;
         let again = do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
-        assert_eq!(again.undelivered, Some(act::UndeliveredView { paid_msat: 2000, retry: true }));
+        assert_eq!(again.undelivered, Some(act::UndeliveredView { paid_msat: 2000, retry: true, message_due_msat: None }));
         assert_eq!(again.pending_id.as_deref(), Some(record.id.as_str()), "the same record");
         let u = pending(&node).unwrap().undelivered.unwrap();
         assert_eq!((u.in_flight, u.attempts, u.admission_msat), (false, 1, 2000), "the same record, one retry on");
@@ -18324,7 +18846,7 @@ mod control_act_tests {
         let node = fake(AuthMode::Local, compose_script(vec![paid_message]));
         spend_advance(&node.state, true).await.unwrap();
         let err = do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
-        assert_eq!(err.undelivered, Some(act::UndeliveredView { paid_msat: 4000, retry: false }));
+        assert_eq!(err.undelivered, Some(act::UndeliveredView { paid_msat: 4000, retry: false, message_due_msat: None }));
         assert!(!err.message.contains("Retry"), "{}", err.message);
         assert_eq!(do_message_retry(&node.state, A, "gm", None).await.unwrap_err().code, "retry_unavailable");
         assert_eq!(do_message_retry(&node.state, A, "gm", Some(8000)).await.unwrap_err().code, "retry_unavailable");
@@ -18718,7 +19240,7 @@ mod control_act_tests {
                 "paid" => p.paid = Some(budget::Paid { msat: 0, fee_unknown: true }),
                 "undelivered" => p.undelivered = Some(spend_journal::Undelivered {
                     peer: A.into(), paid_msat: 0, retry: false, op: p.op.clone().unwrap(),
-                    admission_msat: 0, in_flight: false, attempts: 0, payment_hash: None,
+                    admission_msat: 0, in_flight: false, attempts: 0, payment_hash: None, message_due_msat: None,
                 }),
                 "evidence" => p.evidence_reservation_msat = Some(0),
                 _ => {}
@@ -18851,7 +19373,7 @@ mod control_act_tests {
     }
 
     /// The consent the Ring confirm shows for a 10,000 msat minute plus 5,000 routing.
-    const MINUTES: control::MinutesConsent = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000 };
+    const MINUTES: control::MinutesConsent = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
 
     fn compose_kinds(node: &Fake) -> Vec<u64> {
         compose_bodies(node).iter().map(|b| b["kind"].as_u64().unwrap()).collect()
@@ -19152,6 +19674,392 @@ mod control_act_tests {
 
     /// As the node reports it once every earlier minute has settled at its whole ceiling.
     const SPENT_AT_CEILING: fn(u64, u64) -> u64 = |seq, cap| seq * cap;
+
+    /// `call_hold_renew_v1`: a node whose hold (8,000 + 2,000 a minute, 1,000
+    /// closing) starts at `minutes` and grows by what `POST /calls/renew`
+    /// asks, `grant` renewals at most (then refused as the velocity breaker
+    /// would), each by `extra` minutes more than asked. `capability`: the
+    /// node lists `call_hold_renew_v1`. `reprice`: from the first renewal on,
+    /// the hold's pinned (price, routing fee) a minute, same total a minute.
+    /// Returns the renewal bodies seen.
+    struct RenewingHold { minutes: u64, grant: usize, extra: u64, capability: bool, reprice: Option<(u64, u64)> }
+
+    impl RenewingHold {
+        fn routes(self) -> (Routes, Arc<Mutex<Vec<serde_json::Value>>>) {
+            use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+            let (inner, _) = ledger_call_routes();
+            let next = Arc::new(AtomicU64::new(0));
+            let minutes = Arc::new(AtomicU64::new(self.minutes));
+            let renewed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let seen = asked.clone();
+            let reserved = |m: u64| m * 10_000 + 1_000;
+            (Arc::new(move |m, p, b| {
+                if p == "/status" {
+                    let (code, body) = inner(m, p, b);
+                    let mut status: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    if self.capability {
+                        status["api_capabilities"].as_array_mut().unwrap().push(CALL_HOLD_RENEW_CAPABILITY.into());
+                    }
+                    return (code, status.to_string());
+                }
+                if p.starts_with("/calls?") {
+                    let (seq, held) = (next.load(SeqCst), minutes.load(SeqCst));
+                    let (price, fee) = match self.reprice { Some(p) if renewed.load(SeqCst) => p, _ => (8_000, 2_000) };
+                    let hold = serde_json::json!({"max_call_minutes": held, "reserved_msat": reserved(held), "spent_msat": seq * 10_000,
+                        "remaining_msat": reserved(held) - seq * 10_000, "per_block_msat": price, "per_block_fee_msat": fee,
+                        "released_msat": 0, "closed": false});
+                    return (200, serde_json::json!([{"id": CALL_ID, "state": "live", "direction": "outgoing", "unresolved_paid_admission": false,
+                        "created": null, "op_id": null, "paid_until_ms": 1_790_000_000_000u64, "next_block_seq": seq,
+                        "next_block_due_ms": 1_790_000_000_000u64, "reservation": hold}]).to_string());
+                }
+                if p == "/calls/renew" {
+                    let body: serde_json::Value = serde_json::from_str(b).unwrap();
+                    let mut asked = seen.lock().unwrap();
+                    asked.push(body.clone());
+                    if asked.len() > self.grant {
+                        return (409, serde_json::json!({"code": "budget_exceeded", "reason": "velocity_limit", "error": "budget exceeded"}).to_string());
+                    }
+                    let held = minutes.load(SeqCst);
+                    assert_eq!(body["from_minutes"].as_u64(), Some(held));
+                    minutes.store(held + body["add_minutes"].as_u64().unwrap() + self.extra, SeqCst);
+                    renewed.store(true, SeqCst);
+                    return (200, "{}".into());
+                }
+                if p == "/messages/compose" && serde_json::from_str::<serde_json::Value>(b).unwrap()["kind"] == 404 {
+                    next.fetch_add(1, SeqCst);
+                }
+                inner(m, p, b)
+            }), asked)
+        }
+    }
+
+    /// Two minutes held, 10,000 + 5,000 a minute agreed, at most 81,000 held
+    /// (eight minutes at the node's pinned 10,000), renewed two at a time.
+    const RENEWING: control::MinutesConsent = control::MinutesConsent {
+        block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 81_000, renew_minutes: Some(2),
+    };
+
+    async fn renewing_call(routes: Routes, consent: control::MinutesConsent) -> Fake {
+        renewing_call_of(routes, consent, 2).await
+    }
+
+    /// A confirmed call whose first hold covers `minutes` (see `RenewingHold`).
+    async fn renewing_call_of(routes: Routes, consent: control::MinutesConsent, minutes: u64) -> Fake {
+        let node = fake(AuthMode::Local, routes);
+        approve_calls(&node).await;
+        with_book(&node.state, true, |b| b.set_limit(A, false, 400_000)).unwrap();
+        do_call_signal(&node.state, A, 400, OFFER, 15000).await.unwrap();
+        remember_call_consent(&node.state, A, CALL_ID, consent).unwrap();
+        do_call_hold(&node.state, A, CALL_ID, Some(minutes * 10_000 + 1_000)).await.unwrap();
+        node
+    }
+
+    /// As the app agrees in production: the 240-minute ceiling the quote shows, a
+    /// ten-minute node limit. Renewals far below that ceiling are confirmed too,
+    /// so an unattended call goes on past each hold.
+    #[tokio::test]
+    async fn renew_under_the_production_240_minute_ceiling_confirms_each_renewed_hold() {
+        let production = control::MinutesConsent { renew_minutes: Some(10), ..MINUTES };
+        let (routes, asked) = RenewingHold { minutes: 10, grant: 2, extra: 0, capability: true, reprice: None }.routes();
+        let node = renewing_call_of(routes, production, 10).await;
+        for seq in 0..30 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {} {}", e.code, e.message));
+        }
+        assert_eq!(minutes_sent(&node), 30, "thirty minutes from a ten-minute hold renewed twice");
+        let shape: Vec<_> = asked.lock().unwrap().iter().map(|b| (b["from_minutes"].as_u64().unwrap(), b["add_minutes"].as_u64().unwrap())).collect();
+        assert_eq!(&shape[..2], [(10, 10), (20, 10)]);
+        assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().confirmed_msat, Some(301_000));
+        assert_eq!(do_call_block(&node.state, A, CALL_ID, 30).await.unwrap_err().code, "call_minutes_above_hold");
+    }
+
+    /// Spending paused while the renewal waits for its credential: the renewal
+    /// is not sent, so nothing more is reserved.
+    #[tokio::test]
+    async fn renew_is_not_sent_when_spending_is_paused_during_authentication() {
+        let (routes, asked) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let node = renewing_call(routes, RENEWING).await;
+        let (arrived, release) = pause_points::arm(&node.state.api_base, "gated_before_send");
+        let reached = Arc::new(AtomicBool::new(false));
+        let flag = reached.clone();
+        let (_, ()) = tokio::join!(do_call_block(&node.state, A, CALL_ID, 0), async {
+            if tokio::time::timeout(Duration::from_secs(5), arrived.notified()).await.is_ok() {
+                flag.store(true, Ordering::SeqCst);
+                do_budget_pause(&node.state).unwrap();
+                release.notify_one();
+            }
+        });
+        pause_points::disarm(&node.state.api_base, "gated_before_send", &release);
+        assert!(asked.lock().unwrap().is_empty(), "the renewal was sent after spending was paused");
+        assert!(reached.load(Ordering::SeqCst), "the renewal never waited for its credential");
+    }
+
+    /// The call ended while the renewal waits for its credential: End does not
+    /// stop spending, so the renewal checks the call itself and is not sent.
+    #[tokio::test]
+    async fn renew_is_not_sent_when_the_call_ends_during_authentication() {
+        let (routes, asked) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let node = renewing_call(routes, RENEWING).await;
+        let (arrived, release) = pause_points::arm(&node.state.api_base, "gated_before_send");
+        let reached = Arc::new(AtomicBool::new(false));
+        let flag = reached.clone();
+        let (_, ()) = tokio::join!(do_call_block(&node.state, A, CALL_ID, 0), async {
+            if tokio::time::timeout(Duration::from_secs(5), arrived.notified()).await.is_ok() {
+                flag.store(true, Ordering::SeqCst);
+                end_minutes(&node.state, CALL_ID);
+                release.notify_one();
+            }
+        });
+        pause_points::disarm(&node.state.api_base, "gated_before_send", &release);
+        assert!(asked.lock().unwrap().is_empty(), "the renewal was sent after the call ended");
+        assert!(reached.load(Ordering::SeqCst), "the renewal never waited for its credential");
+        assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().renewal, None, "the unsent ask is withdrawn");
+    }
+
+    /// The call goes on past its first hold: with at most two minutes unpaid the
+    /// host asks the node to renew the hold (within the agreed price, by the agreed
+    /// minutes), confirms the renewed hold and pays on. A refused renewal leaves the
+    /// hold as it was: its minutes are paid and the call stops one past it.
+    #[tokio::test]
+    async fn renew_a_hold_carries_the_call_past_it_until_a_renewal_is_refused() {
+        let (routes, asked) = RenewingHold { minutes: 2, grant: 2, extra: 0, capability: true, reprice: None }.routes();
+        let node = renewing_call(routes, RENEWING).await;
+        for seq in 0..6 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        assert_eq!(minutes_sent(&node), 6, "six minutes from a two-minute hold");
+        let asked = asked.lock().unwrap().clone();
+        // Renewals asked at minutes 0 and 2 (granted), 4 and 5 (refused); each names the
+        // hold it saw grown by two minutes at its pinned price, never past the agreed most.
+        let shape: Vec<_> = asked.iter().map(|b| (b["from_minutes"].as_u64().unwrap(), b["add_minutes"].as_u64().unwrap(), b["max_hold_msat"].as_u64().unwrap())).collect();
+        assert_eq!(shape, [(2, 2, 41_000), (4, 2, 61_000), (6, 2, 81_000), (6, 2, 81_000)]);
+        assert!(asked.iter().all(|b| b["peer"] == A && b["call_id"] == CALL_ID));
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!(kept.confirmed_msat, Some(61_000), "the host confirmed each renewed hold");
+        assert_eq!(kept.renewed_msat, 2 * 20_000, "two renewals applied; the refused ones add nothing");
+        assert_eq!(kept.hold_limit(), RENEWING.max_hold_msat, "renewals never raise the agreed most held");
+        let error = do_call_block(&node.state, A, CALL_ID, 6).await.unwrap_err();
+        assert_eq!(error.code, "call_minutes_above_hold");
+        assert_eq!(minutes_sent(&node), 6, "nothing paid past the renewed hold");
+        assert_eq!(compose_kinds(&node).last(), Some(&403), "the call is hung up");
+    }
+
+    /// No renewal without the owner's renewal consent or a node that renews; the
+    /// call then ends with its hold as before.
+    #[tokio::test]
+    async fn renew_nothing_without_consent_or_node_support() {
+        for (case, consent, capability) in [
+            ("no renewal agreed", control::MinutesConsent { renew_minutes: None, ..RENEWING }, true),
+            ("node without renewals", RENEWING, false),
+        ] {
+            let (routes, asked) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability, reprice: None }.routes();
+            let node = renewing_call(routes, consent).await;
+            do_call_block(&node.state, A, CALL_ID, 0).await.unwrap();
+            do_call_block(&node.state, A, CALL_ID, 1).await.unwrap();
+            assert_eq!(do_call_block(&node.state, A, CALL_ID, 2).await.unwrap_err().code, "call_minutes_above_hold", "{case}");
+            assert!(asked.lock().unwrap().is_empty(), "{case}: no renewal asked");
+            assert!(!node.posts().iter().any(|(p, _)| p == "/calls/renew"), "{case}");
+            assert_eq!(minutes_sent(&node), 2, "{case}");
+        }
+    }
+
+    /// A node that grows the hold beyond the renewal asked is refused like any hold
+    /// above the consent: hung up, nothing paid for it.
+    #[tokio::test]
+    async fn renew_a_hold_grown_past_the_renewal_is_refused() {
+        // Two minutes asked, seven added: 9 x 10,000 + 1,000 passes the agreed most held, 81,000.
+        let (routes, _) = RenewingHold { minutes: 2, grant: 9, extra: 5, capability: true, reprice: None }.routes();
+        let node = renewing_call(routes, RENEWING).await;
+        let error = do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_err();
+        assert_eq!(error.code, "call_hold_above_consent");
+        // Refused by the renewal's own check of the renewed hold, which hangs up and
+        // says so, not later by the minute finding the refusal it stored.
+        let ConsentPhase::Refused { message, .. } = call_consent(&node.state, A, CALL_ID).unwrap().phase else { panic!("not refused") };
+        assert!(error.message.starts_with(&message) && error.message.len() > message.len(), "{}", error.message);
+        assert_eq!(minutes_sent(&node), 0);
+        assert_eq!(compose_kinds(&node).last(), Some(&403));
+    }
+
+    /// A node that reports the renewed hold without having been asked: the hold a
+    /// renewal would make, at the pinned price, `grow` once set.
+    fn renewing_hold_reported_unasked(routes: Routes, grow: Arc<AtomicBool>) -> Routes {
+        Arc::new(move |m, p, b| {
+            let (code, body) = routes(m, p, b);
+            if !(p.starts_with("/calls?") && grow.load(Ordering::SeqCst)) { return (code, body); }
+            let mut calls: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let hold = &mut calls[0]["reservation"];
+            let spent = hold["spent_msat"].as_u64().unwrap();
+            hold["max_call_minutes"] = 4.into();
+            hold["reserved_msat"] = 41_000.into();
+            hold["remaining_msat"] = (41_000 - spent).into();
+            (code, calls.to_string())
+        })
+    }
+
+    /// Spending paused while the renewal waits to be sent: it is not sent, and the
+    /// ask is withdrawn. A node that reports the hold that renewal would have made
+    /// anyway is not confirmed, then or once spending is open again: no minute is
+    /// paid from it without the owner.
+    #[tokio::test]
+    async fn renew_not_sent_withdraws_the_ask_and_pays_nothing_after_reopening() {
+        let (routes, asked) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let grow = Arc::new(AtomicBool::new(false));
+        let node = renewing_call(renewing_hold_reported_unasked(routes, grow.clone()), RENEWING).await;
+        let (arrived, release) = pause_points::arm(&node.state.api_base, "gated_before_send");
+        let reached = Arc::new(AtomicBool::new(false));
+        let flag = reached.clone();
+        let (paid, ()) = tokio::join!(do_call_block(&node.state, A, CALL_ID, 0), async {
+            if tokio::time::timeout(Duration::from_secs(5), arrived.notified()).await.is_ok() {
+                flag.store(true, Ordering::SeqCst);
+                do_budget_pause(&node.state).unwrap();
+                grow.store(true, Ordering::SeqCst);
+                release.notify_one();
+            }
+        });
+        pause_points::disarm(&node.state.api_base, "gated_before_send", &release);
+        assert!(reached.load(Ordering::SeqCst), "the renewal never waited to be sent");
+        assert!(paid.is_err(), "a minute was paid while spending was paused");
+        assert!(asked.lock().unwrap().is_empty(), "the renewal was sent after spending was paused");
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.confirmed_msat, kept.renewed_msat), (None, Some(21_000), 0), "the unsent ask is withdrawn");
+        do_budget_resume(&node.state).await.unwrap();
+        assert!(spending_open(&node.state), "spending is open again");
+        assert_eq!(do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_err().code, "call_hold_unconfirmed");
+        assert_eq!(minutes_sent(&node), 0, "nothing paid from a renewal never sent");
+        assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().confirmed_msat, Some(21_000));
+    }
+
+    /// A renewal asked while spending was open, then spending stopped before the
+    /// node's renewed hold is seen: that hold is not confirmed while spending is
+    /// stopped, and the ask is withdrawn, so reopening confirms nothing either.
+    #[tokio::test]
+    async fn renewed_hold_is_not_confirmed_while_spending_is_stopped() {
+        let (routes, _) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let grow = Arc::new(AtomicBool::new(false));
+        let node = renewing_call(renewing_hold_reported_unasked(routes, grow.clone()), RENEWING).await;
+        let asked = AskedRenewal { from_minutes: 2, from_msat: 21_000, block_msat: 8_000, fee_msat: 2_000, add_minutes: 2 };
+        let node_id = call_consent(&node.state, A, CALL_ID).unwrap().node_id;
+        node.state.call_consents.lock().unwrap().find_mut(&node_id, A, CALL_ID).unwrap().renewal = Some(asked);
+        grow.store(true, Ordering::SeqCst);
+        do_budget_pause(&node.state).unwrap();
+        let (_, hold, consent) = checked_call_hold(&node.state, A, CALL_ID).await.unwrap();
+        assert_eq!(hold.reserved_msat, 41_000);
+        let kept = confirm_renewed_hold(&node.state, consent, &hold);
+        assert_eq!((kept.renewal, kept.confirmed_msat, kept.renewed_msat), (None, Some(21_000), 0));
+        do_budget_resume(&node.state).await.unwrap();
+        assert_eq!(do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_err().code, "call_hold_unconfirmed");
+        assert_eq!(minutes_sent(&node), 0);
+    }
+
+    /// Spending paused after the renewal check read it open but before the
+    /// consent lock: the renewed hold is not confirmed, the ask is withdrawn,
+    /// and reopening spending pays nothing from it.
+    #[tokio::test]
+    async fn a_pause_between_the_spending_read_and_the_consent_lock_withdraws_the_ask() {
+        let (routes, _) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let grow = Arc::new(AtomicBool::new(false));
+        let node = renewing_call(renewing_hold_reported_unasked(routes, grow.clone()), RENEWING).await;
+        let asked = AskedRenewal { from_minutes: 2, from_msat: 21_000, block_msat: 8_000, fee_msat: 2_000, add_minutes: 2 };
+        let node_id = call_consent(&node.state, A, CALL_ID).unwrap().node_id;
+        node.state.call_consents.lock().unwrap().find_mut(&node_id, A, CALL_ID).unwrap().renewal = Some(asked);
+        grow.store(true, Ordering::SeqCst);
+        let (_, hold, consent) = checked_call_hold(&node.state, A, CALL_ID).await.unwrap();
+        assert_eq!(hold.reserved_msat, 41_000);
+        assert!(spending_open(&node.state), "spending is open when the check starts");
+        BEFORE_RENEW_CONFIRM_LOCK.with(|h| h.set(Some(|state| { do_budget_pause(state).unwrap(); })));
+        let kept = confirm_renewed_hold(&node.state, consent, &hold);
+        assert!(BEFORE_RENEW_CONFIRM_LOCK.with(|h| h.get()).is_none(), "the pause ran in the window");
+        assert_eq!((kept.renewal, kept.confirmed_msat, kept.renewed_msat), (None, Some(21_000), 0));
+        do_budget_resume(&node.state).await.unwrap();
+        assert_eq!(do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_err().code, "call_hold_unconfirmed");
+        assert_eq!(minutes_sent(&node), 0);
+    }
+
+    /// A renewed hold at another pinned price or routing fee, even one whose total
+    /// matches the renewal and stays within the agreed most, or one grown by other
+    /// minutes than asked within it, is not confirmed without the owner. The minute
+    /// that asked for the renewal is not paid at the old price or from the old hold
+    /// either, nor any after it, and the ask is withdrawn. Once the owner confirms
+    /// that hold, the minute is paid from it.
+    #[tokio::test]
+    async fn renew_at_another_price_or_fee_is_not_confirmed_without_the_owner() {
+        for (case, reprice, extra, renewed) in [
+            ("repriced", Some((9_000, 1_000)), 0, 41_000), ("other fee", Some((7_000, 3_000)), 0, 41_000), ("other minutes", None, 1, 51_000),
+        ] {
+            let (routes, asked) = RenewingHold { minutes: 2, grant: 9, extra, capability: true, reprice }.routes();
+            let node = renewing_call(routes, RENEWING).await;
+            assert_eq!(do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_err().code, "call_hold_unconfirmed", "{case}");
+            assert_eq!(asked.lock().unwrap().len(), 1, "{case}: the renewal was asked");
+            assert_eq!(minutes_sent(&node), 0, "{case}: nothing paid on the hold as it was before the renewal");
+            let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+            assert_eq!((kept.renewal, kept.confirmed_msat, kept.renewed_msat), (None, Some(21_000), 0), "{case}");
+            assert_eq!(do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_err().code, "call_hold_unconfirmed", "{case}");
+            assert_eq!(minutes_sent(&node), 0, "{case}: nothing paid from the unconfirmed hold");
+            do_call_hold(&node.state, A, CALL_ID, Some(renewed)).await.unwrap();
+            do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_or_else(|e| panic!("{case}: {} {}", e.code, e.message));
+            assert_eq!(minutes_sent(&node), 1, "{case}: paid once the owner confirmed that hold");
+            let (price, fee) = reprice.unwrap_or((8_000, 2_000));
+            let paid = node.posts().into_iter().rev().find(|(p, b)| p == "/messages/compose" && b["kind"] == 404).unwrap().1;
+            assert_eq!((paid["max_total_msat"].as_u64(), paid["max_routing_fee_msat"].as_u64()), (Some(price + fee), Some(fee)), "{case}: at the confirmed hold's own terms");
+        }
+    }
+
+    /// A node that answers the renewal without applying it: refused (409), or
+    /// accepted (200) with the hold as it was. The ask is withdrawn and this minute
+    /// is paid from the hold the owner confirmed. A hold the node reports later
+    /// that would match that ask is not confirmed without the owner: no minute is
+    /// paid from it.
+    #[tokio::test]
+    async fn renew_answered_without_being_applied_withdraws_the_ask() {
+        for code in [409u16, 200] {
+            let (routes, _) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+            let answered: Routes = Arc::new(move |m, p, b| if p == "/calls/renew" {
+                (code, if code == 200 { "{}".into() } else { serde_json::json!({"code": "budget_exceeded", "error": "budget exceeded"}).to_string() })
+            } else { routes(m, p, b) });
+            let grow = Arc::new(AtomicBool::new(false));
+            let node = renewing_call(renewing_hold_reported_unasked(answered, grow.clone()), RENEWING).await;
+            do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_or_else(|e| panic!("{code}: {} {}", e.code, e.message));
+            assert_eq!(node.posts().iter().filter(|(p, _)| p == "/calls/renew").count(), 1, "{code}: the renewal was sent");
+            assert_eq!(minutes_sent(&node), 1, "{code}: this minute is paid from the confirmed hold");
+            let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+            assert_eq!((kept.renewal, kept.confirmed_msat, kept.renewed_msat), (None, Some(21_000), 0), "{code}: the answered ask is withdrawn");
+            grow.store(true, Ordering::SeqCst);
+            assert_eq!(do_call_block(&node.state, A, CALL_ID, 1).await.unwrap_err().code, "call_hold_unconfirmed", "{code}");
+            assert_eq!(minutes_sent(&node), 1, "{code}: nothing paid from a hold the node grew after answering");
+            let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+            assert_eq!((kept.renewal, kept.confirmed_msat, kept.renewed_msat), (None, Some(21_000), 0), "{code}");
+        }
+    }
+
+    /// A refused renewal grows nothing: the agreed most held stays as it was, and a
+    /// hold above it is still hung up.
+    #[tokio::test]
+    async fn renew_refused_grows_nothing_and_a_hold_past_the_agreed_most_is_hung_up() {
+        let (routes, asked) = RenewingHold { minutes: 2, grant: 0, extra: 0, capability: true, reprice: None }.routes();
+        let node = renewing_call(routes, RENEWING).await;
+        do_call_block(&node.state, A, CALL_ID, 0).await.unwrap();
+        assert_eq!(asked.lock().unwrap().len(), 1, "the renewal was asked and refused");
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewed_msat, kept.hold_limit(), kept.confirmed_msat), (0, RENEWING.max_hold_msat, Some(21_000)));
+        // The agreed most: a renewal that would pass it is not asked at all.
+        let tight = control::MinutesConsent { max_hold_msat: 21_000, ..RENEWING };
+        let (routes, asked) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let node = renewing_call(routes, tight).await;
+        do_call_block(&node.state, A, CALL_ID, 0).await.unwrap();
+        do_call_block(&node.state, A, CALL_ID, 1).await.unwrap();
+        assert!(asked.lock().unwrap().is_empty(), "no renewal past the agreed most held");
+        assert_eq!(do_call_block(&node.state, A, CALL_ID, 2).await.unwrap_err().code, "call_minutes_above_hold");
+    }
+
+    /// The owner stopped spending since the call began: no renewal is asked.
+    #[tokio::test]
+    async fn renew_nothing_once_spending_was_stopped() {
+        let (routes, asked) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let node = renewing_call(routes, RENEWING).await;
+        node.state.spend_stops.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _ = do_call_block(&node.state, A, CALL_ID, 0).await;
+        assert!(asked.lock().unwrap().is_empty());
+    }
 
     async fn paced_call(routes: Routes, reserved: u64) -> Fake {
         let node = fake(AuthMode::Local, routes);
@@ -21600,7 +22508,7 @@ mod control_act_tests {
     async fn a2_the_offer_binds_the_agreed_routing_allowance_and_admits_a_hold_within_it() {
         // Agreed: up to 4,000 routing a minute. The offer's routing ceiling (which the node
         // applies to every block of the hold) is never wider than that.
-        let agreed = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 4_000, max_hold_msat: 240 * 14_000 };
+        let agreed = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 4_000, max_hold_msat: 240 * 14_000, renew_minutes: None };
         let (routes, _) = offer_routes(10_000, hold_json(10_000, 4_000, 60));
         let node = fake(AuthMode::Local, routes);
         approve_calls(&node).await;
@@ -23522,29 +24430,44 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let node = rt.block_on(minute_ready(routes));
         let (read, go_on) = pause_points::arm(&node.state.api_base, "end_wait_read");
         let reads = |node: &Fake| node.targets().iter().filter(|t| t.contains("/calls?")).count();
-        let (holding, released) = (AtomicBool::new(false), AtomicBool::new(false));
+        let released = AtomicBool::new(false);
+        let (holding, held) = std::sync::mpsc::channel();
+        let (end_returned, returned) = std::sync::mpsc::channel::<()>();
         std::thread::scope(|s| {
             // A failure below releases End, so the scope's join cannot hang on it.
             let _release = release_on_drop(&node.state.api_base, "end_wait_read", &go_on);
             let end = s.spawn(|| rt.block_on(do_op_end_call_when_node_ends(&node.state, CALL_ID, None)));
+            // Wait for End to reach the pause, however long a loaded machine
+            // takes; End can only get there or return, never hang.
             rt.block_on(async {
-                tokio::time::timeout(Duration::from_secs(2), read.notified()).await.expect("End's first read completed");
+                let arrived = read.notified();
+                tokio::pin!(arrived);
+                loop {
+                    tokio::select! {
+                        _ = &mut arrived => break,
+                        _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                            assert!(!end.is_finished(), "End returned before its first read completed");
+                        }
+                    }
+                }
             });
             let before = reads(&node);
+            // The deadline was set before the paused read, so it has passed now.
             std::thread::sleep(END_WAIT_MAX);
-            s.spawn(|| {
-                let _token = node.state.token.lock().unwrap();
-                holding.store(true, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(500));
-                released.store(true, Ordering::SeqCst);
+            let (state, released) = (&node.state, &released);
+            s.spawn(move || {
+                let _token = state.token.lock().unwrap();
+                let _ = holding.send(());
+                // Held until End has returned. If End waits for it instead, it is
+                // let go after a generous bound, and that is noted as the failure.
+                if returned.recv_timeout(Duration::from_secs(30)).is_err() {
+                    released.store(true, Ordering::SeqCst);
+                }
             });
-            let limit = Instant::now() + Duration::from_secs(5);
-            while !holding.load(Ordering::SeqCst) {
-                assert!(Instant::now() < limit, "the credential was never taken");
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            held.recv_timeout(Duration::from_secs(30)).expect("the credential was taken");
             go_on.notify_one();
             let error = end.join().unwrap().unwrap_err();
+            let _ = end_returned.send(());
             assert_eq!(error.code, "not_dispatched");
             assert!(!released.load(Ordering::SeqCst), "a read began at the deadline and waited for the credential");
             assert_eq!(reads(&node), before, "a read reached the node at the deadline");
@@ -23630,13 +24553,10 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         })).await;
         let offer = offer_op(&node);
         let pays = paid.lock().unwrap().pays;
-        let before = node.targets().iter().filter(|t| t.contains("/calls?")).count();
-        let started = Instant::now();
-        // Time the operation itself: the driver below may keep sleeping after the refusal came back.
-        let ((end, took), ()) = tokio::join!(async {
-            let end = do_op_end_call_when_node_ends(&node.state, CALL_ID, None).await;
-            (end, started.elapsed())
-        }, async {
+        let reads = |node: &Fake| node.targets().iter().filter(|t| t.contains("/calls?")).count();
+        let before = reads(&node);
+        let mut reads_when_back = 0;
+        let (end, ()) = tokio::join!(do_op_end_call_when_node_ends(&node.state, CALL_ID, None), async {
             until_end_is_waiting(&node, before).await;
             *node.state.node_id.lock().unwrap() = Some(C.into());
             switched.store(true, Ordering::SeqCst);
@@ -23646,11 +24566,15 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             }
             switched.store(false, Ordering::SeqCst);
             *node.state.node_id.lock().unwrap() = Some(OWN.into());
+            reads_when_back = reads(&node);
             back.store(true, Ordering::SeqCst);
         });
         let error = end.expect_err("a switch never shows the call closed");
         assert_eq!(error.code, "not_dispatched");
-        assert!(took < END_WAIT_MAX / 2, "the switch ended the wait: {took:?}");
+        // The switch ended the wait: once the call's own node was active again, End
+        // asked it nothing more. A wait that went on would read it every poll until
+        // its deadline. (An event, not a clock: it holds however busy the machine is.)
+        assert_eq!(reads(&node), reads_when_back, "the wait went on after the switch");
         assert!(admission_is_open(&node, &offer));
         assert!(pending(&node).is_none());
         assert_eq!(hangups(&node), 1);
@@ -24542,7 +25466,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let mut grant = g1_grant(3600, 400_000, 400_000);
         grant["per_call_max_msat"] = 21_000.into();
         *g1.grant.lock().unwrap() = grant;
-        let minute = control::MinutesConsent { block_msat: 22_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 27_000 };
+        let minute = control::MinutesConsent { block_msat: 22_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 27_000, renew_minutes: None };
         let error = do_call_signal_bounded(&node.state, A, 400, OFFER, 15_000, None, Some(&minute), None).await.unwrap_err();
         assert_eq!(error.code, "grant_per_call");
         assert!(error.message.contains("22 sats per payment"), "{}", error.message);
@@ -24596,7 +25520,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             grant["call_per_payment_max_msat"] = 10_000.into();
             grant["message_per_payment_max_msat"] = grant::MESSAGING_PER_CALL_MAX_MSAT.into();
             *g1.grant.lock().unwrap() = grant;
-            let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000 };
+            let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
             let result = do_call_signal_bounded(&node.state, A, 400, OFFER, offer, None, Some(&minute), None).await;
             if sent {
                 assert_eq!(composes(&node), 1, "{secs}: {:?}", result.err());
@@ -24651,7 +25575,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 read_call_quote(&node.state, A).await.unwrap()
             });
             *g1.grant.lock().unwrap() = call_window_grant(86_400);
-            let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000 };
+            let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
             let state = &node.state;
             let (arrived, release) = pause_points::arm(&state.api_base, "after_lock");
             let result = std::thread::scope(|s| {
@@ -24704,7 +25628,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 let quote = read_call_quote(&node.state, A).await.unwrap();
                 // One minute left on the box approval.
                 *g1.grant.lock().unwrap() = call_window_grant(60);
-                let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000 };
+                let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
                 let result = if kind == act::KIND_CALL_OFFER {
                     let offer = quote.offer_msat.unwrap() + quote.offer_max_routing_fee_msat;
                     do_call_signal_bounded(&node.state, A, kind, OFFER, offer, None, Some(&minute), None).await
@@ -25351,7 +26275,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             grant["message_per_payment_max_msat"] = grant::MESSAGING_PER_CALL_MAX_MSAT.into();
             *g1.grant.lock().unwrap() = grant;
             // The routing allowance stays in the hold; only the price meets the limit.
-            let minute = control::MinutesConsent { block_msat: block, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * (block + 5_000) };
+            let minute = control::MinutesConsent { block_msat: block, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * (block + 5_000), renew_minutes: None };
             let result = do_call_signal_bounded(&node.state, A, 400, OFFER, offer, None, Some(&minute), None).await;
             if posts {
                 assert_eq!(composes(&node), 1, "{block}: {:?}", result.err());
@@ -27827,6 +28751,416 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         (node, dir, g1)
     }
 
+    /// A G1 node with a weekly budget for this pairing once `approved` is set
+    /// (node #696): its elevation request opens inside it by itself.
+    /// One request the weekly fake node holds open: it says it arrived, then
+    /// answers only once released (`method`, `path`, arrived, release).
+    type WeeklyHold = Arc<Mutex<Option<(&'static str, &'static str, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>>;
+
+    fn weekly_node(approved: Arc<AtomicBool>, offered: bool) -> (Fake, tempfile::TempDir, G1) {
+        weekly_node_held(approved, offered, WeeklyHold::default())
+    }
+
+    fn weekly_node_held(approved: Arc<AtomicBool>, offered: bool, hold: WeeklyHold) -> (Fake, tempfile::TempDir, G1) {
+        weekly_node_with(approved, offered, hold, None, &["read", "receive"])
+    }
+
+    /// `weekly_node_held`, with these token `scopes` and, until the node opens
+    /// a window inside the budget, an older live grant of `older` msat.
+    fn weekly_node_with(approved: Arc<AtomicBool>, offered: bool, hold: WeeklyHold, older: Option<u64>, scopes: &[&str]) -> (Fake, tempfile::TempDir, G1) {
+        weekly_node_older(approved, offered, hold, older, false, scopes)
+    }
+
+    /// `weekly_node_with`; when `late`, the older grant is there only once the
+    /// weekly budget was approved (a window the node already opened inside it).
+    fn weekly_node_older(approved: Arc<AtomicBool>, offered: bool, hold: WeeklyHold, older: Option<u64>, late: bool, scopes: &[&str]) -> (Fake, tempfile::TempDir, G1) {
+        let opened = Arc::new(AtomicBool::new(false));
+        let routes: Routes = Arc::new(move |m: &str, p: &str, b: &str| {
+            let held = {
+                let mut slot = hold.lock().unwrap();
+                if slot.as_ref().is_some_and(|(hm, hp, ..)| *hm == m && *hp == p) { slot.take() } else { None }
+            };
+            if let Some((_, _, arrived, release)) = held {
+                arrived.send(()).unwrap();
+                release.recv().unwrap();
+            }
+            let far = now_unix() + 900;
+            let now = now_unix() as i64;
+            let weekly = approved.load(Ordering::SeqCst);
+            let v = match (m, p) {
+                ("GET", "/status") => {
+                    let mut caps = vec!["paid_send_caps_v1", "room_terminal_outcomes_v1", "spend_budget_grant_v1", "owner_device_approval_v1"];
+                    if offered { caps.push(weekly_budget::CAPABILITY); }
+                    serde_json::json!({"lightning_backend": "mock", "api_capabilities": caps})
+                }
+                ("GET", "/pair/grant") => {
+                    let mut body = serde_json::json!({"grant": null});
+                    if let (Some(older), false, true) = (older, opened.load(Ordering::SeqCst), weekly || !late) {
+                        body["grant"] = serde_json::json!({"op_id": "0a01", "client_id": "c1", "granted_at": now - 60, "expires_at": now + 86_400,
+                            "budget_msat": older, "used_msat": 0, "remaining_msat": older, "per_call_max_msat": older,
+                            "message_per_payment_max_msat": 6_000, "per_recipient_msat": {}, "used_by_recipient": {}});
+                    }
+                    if opened.load(Ordering::SeqCst) {
+                        body["grant"] = serde_json::json!({"op_id": "e701", "client_id": "c1", "granted_at": now, "expires_at": now + 86_400,
+                            "budget_msat": 400_000, "used_msat": 0, "remaining_msat": 400_000, "per_call_max_msat": 400_000,
+                            "message_per_payment_max_msat": 6_000, "per_recipient_msat": {}, "used_by_recipient": {}});
+                    }
+                    if weekly {
+                        body["allowance"] = serde_json::json!({"daily_msat": 2_500_000, "per_call_max_msat": 700_000, "until": now + 7 * 86_400,
+                            "set_by": "device:k1", "set_at": now - 60, "remaining_msat": 2_500_000,
+                            "weekly_msat": 17_500_000, "weekly_remaining_msat": 17_500_000});
+                    }
+                    body
+                }
+                ("POST", "/pair/elevation-request") => {
+                    let ask: serde_json::Value = serde_json::from_str(b).unwrap();
+                    // The node opens it by itself only inside the budget.
+                    let fits = weekly && ask["budget"]["per_call_max_msat"].as_u64().is_some_and(|c| c <= 700_000)
+                        && ask["budget"]["budget_msat"].as_u64().is_some_and(|n| n <= 2_500_000);
+                    if fits {
+                        opened.store(true, Ordering::SeqCst);
+                        serde_json::json!({"op_id": "e701", "expires_at": far, "owner_action": "none: opened within the owner's standing allowance"})
+                    } else {
+                        serde_json::json!({"op_id": "c501", "expires_at": far, "owner_action": "konsensus grant --op c501"})
+                    }
+                }
+                ("GET", "/pair/elevation/c501") => serde_json::json!({"op_id": "c501", "status": "pending"}),
+                ("DELETE", "/pair/elevation/c501") => serde_json::json!({"status": "cancelled"}),
+                ("GET", "/pair/elevation/e701") => serde_json::json!({"op_id": "e701", "status": "granted"}),
+                _ => return (0, String::new()),
+            };
+            (200, v.to_string())
+        });
+        g1_node_with(scopes, Some(routes))
+    }
+
+    #[tokio::test]
+    async fn weekly_budget_open_withdraws_the_console_request_and_the_node_opens_inside_the_budget() {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node(approved.clone(), true);
+        // Spending is locked: the first ask waits on the box's console.
+        let waiting = spend_advance(&node.state, true).await.unwrap();
+        assert_eq!(waiting.state, act::SpendState::Pending);
+        assert_eq!(waiting.pending.as_ref().unwrap().op_id, "c501");
+        // Before a weekly budget exists, nothing is withdrawn or opened.
+        assert_eq!(weekly_budget::open(&node.state).await.unwrap_err().code, "weekly_budget_unknown");
+        assert!(!node.targets().iter().any(|t| t.starts_with("DELETE")));
+        // An owner device approved the weekly budget.
+        approved.store(true, Ordering::SeqCst);
+        node.seen.lock().unwrap().clear();
+        let view = weekly_budget::open(&node.state).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Open, "{:?}", node.targets());
+        assert_eq!(view.granted_op.as_deref(), Some("e701"));
+        assert_eq!((view.request_id.as_deref(), view.armed_by_request.as_deref()), (Some("e701"), Some("e701")), "the replacement request is named");
+        let t = node.targets();
+        let withdrawn = t.iter().position(|x| x == "DELETE /pair/elevation/c501").expect("the console request is withdrawn");
+        let asked = t.iter().position(|x| x == "POST /pair/elevation-request").unwrap();
+        assert!(withdrawn < asked);
+        let ask = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request").unwrap().1;
+        // The app's daily amount, inside today's room, at most the budget's per-payment limit, for at most a day.
+        assert_eq!(ask["budget"], serde_json::json!({"budget_msat": 500_000, "per_call_max_msat": 500_000, "ttl_secs": 86_400}), "{ask}");
+    }
+
+    /// The request withdrawn for the weekly budget was asked to cover `first`
+    /// (a call's minimum, or an explicit budget): the request that replaces it
+    /// asks for that much, and the node opens it inside the budget.
+    async fn weekly_open_carries(scopes: &[&str], older: Option<u64>, explicit: bool) {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node_with(approved.clone(), true, WeeklyHold::default(), older, scopes);
+        let amount = 1_200_000;
+        let waiting = if explicit {
+            do_spend_request(&node.state, Some(amount), None).await.unwrap()
+        } else {
+            spend_advance_with_proposal(&node.state, Some(Want::Window), None, Some(amount)).await.unwrap().view
+        };
+        assert_eq!(waiting.pending.as_ref().map(|p| p.op_id.as_str()), Some("c501"), "{:?}", node.targets());
+        approved.store(true, Ordering::SeqCst);
+        node.seen.lock().unwrap().clear();
+        let view = weekly_budget::open(&node.state).await.unwrap();
+        let t = node.targets();
+        assert!(t.iter().any(|x| x == "DELETE /pair/elevation/c501"), "{t:?}");
+        let ask = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request")
+            .unwrap_or_else(|| panic!("no request asked again, explicit {explicit}: {t:?}")).1;
+        assert_eq!(ask["budget"]["budget_msat"].as_u64(), Some(amount), "explicit {explicit}: {ask}");
+        assert_eq!(view.state, act::SpendState::Open, "{t:?}");
+        assert_eq!(view.granted_op.as_deref(), Some("e701"), "an older, smaller grant is not reused");
+    }
+
+    #[tokio::test]
+    async fn weekly_budget_open_carries_the_call_minimum_over() {
+        weekly_open_carries(&["read", "receive"], None, false).await;
+    }
+
+    #[tokio::test]
+    async fn weekly_budget_open_carries_the_explicit_budget_over() {
+        weekly_open_carries(&["read", "receive"], None, true).await;
+    }
+
+    #[tokio::test]
+    async fn weekly_budget_open_never_reuses_an_older_grant_smaller_than_asked() {
+        weekly_open_carries(&["read", "receive", "spend"], Some(100_000), true).await;
+    }
+
+    /// A later, larger need on the same pending request (a call hold, then an
+    /// explicit budget, or the reverse) is what the replacement asks for.
+    #[tokio::test]
+    async fn weekly_budget_open_carries_a_later_larger_need_on_the_same_request() {
+        for (first, later, call_later) in [(Some(300_000), 1_500_000, false), (None, 600_000, true)] {
+            let approved = Arc::new(AtomicBool::new(false));
+            let (node, _dir, _g1) = weekly_node(approved.clone(), true);
+            let waiting = spend_advance_with_proposal(&node.state, Some(Want::Window), None, first).await.unwrap().view;
+            assert_eq!(waiting.pending.as_ref().map(|p| p.op_id.as_str()), Some("c501"));
+            let again = if call_later {
+                spend_advance_with_proposal(&node.state, Some(Want::Window), None, Some(later)).await.unwrap().view
+            } else {
+                do_spend_request(&node.state, Some(later), None).await.unwrap()
+            };
+            assert_eq!(again.pending.as_ref().map(|p| p.op_id.as_str()), Some("c501"), "the same request gathers it");
+            approved.store(true, Ordering::SeqCst);
+            node.seen.lock().unwrap().clear();
+            let view = weekly_budget::open(&node.state).await.unwrap();
+            let ask = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request").unwrap().1;
+            assert_eq!(ask["budget"]["budget_msat"].as_u64(), Some(later), "{first:?} then {later}: {ask}");
+            assert_eq!(view.state, act::SpendState::Open, "{:?}", node.targets());
+        }
+    }
+
+    /// A call whose hold is above the weekly budget's per-payment limit is
+    /// never asked for inside it: the replacement takes the owner's path.
+    #[tokio::test]
+    async fn weekly_budget_open_sends_a_hold_above_the_per_payment_limit_to_the_owner() {
+        for (hold, inside) in [(800_000, false), (600_000, true)] {
+            let approved = Arc::new(AtomicBool::new(false));
+            let (node, _dir, _g1) = weekly_node(approved.clone(), true);
+            let call = hold + 200_000;
+            let waiting = spend_advance_with_proposal(&node.state, Some(Want::Window), None, Some(call)).await;
+            assert!(waiting.is_ok());
+            node.state.wants.lock().unwrap().hold = Some(hold);
+            approved.store(true, Ordering::SeqCst);
+            node.seen.lock().unwrap().clear();
+            let view = weekly_budget::open(&node.state).await.unwrap();
+            let ask = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request").unwrap().1;
+            assert_eq!(ask["budget"].get("per_call_max_msat").is_some(), inside, "hold {hold}: {ask}");
+            assert_eq!(ask["budget"]["budget_msat"].as_u64(), Some(call), "hold {hold}: {ask}");
+            assert_eq!(view.state == act::SpendState::Open, inside, "hold {hold}: {:?}", node.targets());
+        }
+        // The hold reaches the proposal straight from a call's quote too.
+        let approved = Arc::new(AtomicBool::new(true));
+        let (node, _dir, _g1) = weekly_node(approved, true);
+        let view = spend_advance_with_hold(&node.state, Some(Want::Window), None, Some(1_000_000), Some(800_000)).await.unwrap().view;
+        assert_eq!(view.pending.as_ref().map(|p| p.op_id.as_str()), Some("c501"), "{:?}", node.targets());
+        assert_eq!(node.state.wants.lock().unwrap().hold, Some(800_000));
+    }
+
+    /// A budget approval that waited on the withdrawn request is armed even
+    /// when the replacement opens at once over a live grant.
+    #[tokio::test]
+    async fn weekly_budget_open_arms_the_waiting_budget_when_it_opens_at_once() {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node_older(approved.clone(), true, WeeklyHold::default(), Some(2_000_000), true, &["read", "receive", "spend"]);
+        let waiting = spend_advance(&node.state, true).await.unwrap();
+        assert_eq!(waiting.pending.as_ref().map(|p| p.op_id.as_str()), Some("c501"), "{:?}", node.targets());
+        do_budget_approve(&node.state, 400_000, budget::PresetId::Careful).await.unwrap();
+        assert_ne!(budget_now(&node.state).autopay.state, budget::AutopayState::Open);
+        approved.store(true, Ordering::SeqCst);
+        let view = weekly_budget::open(&node.state).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Open, "{:?}", node.targets());
+        assert_eq!(budget_now(&node.state).autopay.state, budget::AutopayState::Open, "{:?}", node.targets());
+    }
+
+    /// A Lock or a Cancel in the very instant between the at-once open and the
+    /// budget arm that goes with it: no budget is armed, and nothing can be paid.
+    async fn weekly_open_stopped_before_the_arm(cancel: bool) {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node_older(approved.clone(), true, WeeklyHold::default(), Some(2_000_000), true, &["read", "receive", "spend"]);
+        assert_eq!(spend_advance(&node.state, true).await.unwrap().state, act::SpendState::Pending);
+        do_budget_approve(&node.state, 400_000, budget::PresetId::Careful).await.unwrap();
+        approved.store(true, Ordering::SeqCst);
+        weekly_budget::BETWEEN_OPEN_AND_ARM.with(|h| *h.borrow_mut() = Some(Box::new(move |state: &NodeState| {
+            if cancel {
+                // The owner's Cancel with no request left: it stops spending, as `do_spend_cancel` does.
+                stop_spending(state);
+                state.spend.lock().unwrap().lock();
+                *state.wants.lock().unwrap() = Wants::default();
+            } else {
+                do_spend_lock(state);
+            }
+        })));
+        let result = weekly_budget::open(&node.state).await;
+        assert!(weekly_budget::BETWEEN_OPEN_AND_ARM.with(|h| h.borrow().is_none()), "the step ran");
+        assert_eq!(result.unwrap_err().code, "budget_needed", "cancel {cancel}");
+        assert_ne!(budget_now(&node.state).autopay.state, budget::AutopayState::Open, "cancel {cancel}: no budget armed");
+        assert_ne!(spend_advance(&node.state, false).await.unwrap().state, act::SpendState::Open, "cancel {cancel}");
+        // Nothing can be paid: both approvals refuse a send.
+        let gen = node.state.autopay.lock().unwrap().generation();
+        assert!(node.state.autopay.lock().unwrap().check_generation(gen, now_ms()).is_err(), "cancel {cancel}");
+    }
+
+    #[tokio::test]
+    async fn weekly_budget_open_a_lock_right_after_the_at_once_open_arms_no_budget() {
+        weekly_open_stopped_before_the_arm(false).await;
+    }
+
+    #[tokio::test]
+    async fn weekly_budget_open_a_cancel_right_after_the_at_once_open_arms_no_budget() {
+        weekly_open_stopped_before_the_arm(true).await;
+    }
+
+    /// A budget waiting on a replacement request while the window is already
+    /// open, on a pairing without `spend`: the weekly open withdraws it, arms
+    /// no budget, says so, and asks the owner for nothing more.
+    #[tokio::test]
+    async fn weekly_open_with_the_window_already_open_asks_for_nothing_more() {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node(approved.clone(), true);
+        {
+            let mut gate = node.state.spend.lock().unwrap();
+            gate.arm(now_ms(), act::SpendBasis::NodeGrant);
+            gate.set_replacement_pending(act::Elevation {
+                op_id: "c501".into(), expires_at_ms: now_ms() + 300_000,
+                owner_action: "approve on the box".into(), owner_can_grant: true,
+            }, now_ms());
+        }
+        node.state.wants.lock().unwrap().budget = Some(400_000);
+        assert_eq!(spend_advance(&node.state, false).await.unwrap().state, act::SpendState::Open);
+        approved.store(true, Ordering::SeqCst);
+        node.seen.lock().unwrap().clear();
+        let e = weekly_budget::open(&node.state).await.unwrap_err();
+        assert_eq!(e.code, "budget_not_armed", "{:?}", node.targets());
+        let t = node.targets();
+        assert!(t.iter().any(|x| x == "DELETE /pair/elevation/c501"), "{t:?}");
+        assert!(!t.iter().any(|x| x == "POST /pair/elevation-request"), "no new approval prompt: {t:?}");
+        assert_ne!(budget_now(&node.state).autopay.state, budget::AutopayState::Open);
+        assert!(node.state.spend.lock().unwrap().pending().is_none());
+    }
+
+    /// The withdrawn request's absence is saved with it: after a restart, the
+    /// request the weekly open withdrew never comes back as a live one.
+    #[tokio::test]
+    async fn weekly_open_with_the_window_already_open_saves_the_withdrawn_request_gone() {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node(approved.clone(), true);
+        {
+            let mut gate = node.state.spend.lock().unwrap();
+            gate.arm(now_ms(), act::SpendBasis::NodeGrant);
+            gate.set_replacement_pending(act::Elevation {
+                op_id: "c501".into(), expires_at_ms: now_ms() + 300_000,
+                owner_action: "approve on the box".into(), owner_can_grant: true,
+            }, now_ms());
+        }
+        node.state.wants.lock().unwrap().budget = Some(400_000);
+        node.state.approvals_restored.store(true, Ordering::SeqCst);
+        save_spend_pending(&node.state);
+        let saved = approvals_file(&node.state).unwrap();
+        assert!(device::load_pending(&saved, now_ms()).is_some(), "the request is saved first");
+        approved.store(true, Ordering::SeqCst);
+        assert_eq!(weekly_budget::open(&node.state).await.unwrap_err().code, "budget_not_armed");
+        assert!(device::load_pending(&saved, now_ms()).is_none(), "the withdrawn request is saved gone");
+        // A restart: this run picks up what was saved.
+        node.state.approvals_restored.store(false, Ordering::SeqCst);
+        restore_spend_pending(&node.state);
+        assert!(node.state.spend.lock().unwrap().pending().is_none(), "no withdrawn request comes back");
+    }
+
+    /// If that absence cannot be saved, the weekly open fails closed: the
+    /// window is locked too, so nothing can be paid, and the owner is told.
+    #[tokio::test]
+    async fn weekly_open_that_cannot_save_the_withdrawn_request_gone_locks_the_window() {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node(approved.clone(), true);
+        {
+            let mut gate = node.state.spend.lock().unwrap();
+            gate.arm(now_ms(), act::SpendBasis::NodeGrant);
+            gate.set_replacement_pending(act::Elevation {
+                op_id: "c501".into(), expires_at_ms: now_ms() + 300_000,
+                owner_action: "approve on the box".into(), owner_can_grant: true,
+            }, now_ms());
+        }
+        node.state.wants.lock().unwrap().budget = Some(400_000);
+        node.state.approvals_restored.store(true, Ordering::SeqCst);
+        // A directory where the saved request lives: removing it fails.
+        let saved = approvals_file(&node.state).unwrap();
+        std::fs::create_dir_all(saved.join("blocked")).unwrap();
+        approved.store(true, Ordering::SeqCst);
+        let e = weekly_budget::open(&node.state).await.unwrap_err();
+        assert_eq!(e.code, "spend_not_saved", "{}", e.message);
+        assert_ne!(spend_advance(&node.state, false).await.unwrap().state, act::SpendState::Open, "nothing can be paid");
+        assert_ne!(budget_now(&node.state).autopay.state, budget::AutopayState::Open);
+    }
+
+    /// A window that is open, but not by this call (no `Opened`): the budget is
+    /// not armed, and the owner is not told that nothing was opened. The open
+    /// this call made still arms it (`..._arms_the_waiting_budget_when_it_opens_at_once`).
+    #[tokio::test]
+    async fn a_window_opened_elsewhere_arms_no_budget_and_says_so() {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node_older(approved, true, WeeklyHold::default(), Some(2_000_000), true, &["read", "receive", "spend"]);
+        let e = arm_budget_after_open(&node.state, None, 400_000).unwrap_err();
+        assert_eq!(e.code, "budget_not_armed");
+        assert!(!e.message.contains("Nothing was opened"), "{}", e.message);
+        assert_ne!(budget_now(&node.state).autopay.state, budget::AutopayState::Open);
+    }
+
+    /// Lock or Cancel while `weekly_budget::open` waits on `method path`: it
+    /// opens nothing and asks for nothing more.
+    async fn weekly_open_interrupted(method: &'static str, path: &'static str, cancel: bool) {
+        let approved = Arc::new(AtomicBool::new(false));
+        let hold = WeeklyHold::default();
+        let (node, _dir, _g1) = weekly_node_held(approved.clone(), true, hold.clone());
+        assert_eq!(spend_advance(&node.state, true).await.unwrap().state, act::SpendState::Pending);
+        approved.store(true, Ordering::SeqCst);
+        let (arrived_tx, arrived) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        *hold.lock().unwrap() = Some((method, path, arrived_tx, release_rx));
+        node.seen.lock().unwrap().clear();
+        let interrupt = async {
+            tokio::task::spawn_blocking(move || arrived.recv().unwrap()).await.unwrap();
+            if cancel {
+                // The owner's Cancel withdraws the same request itself.
+                do_spend_cancel(&node.state).await.unwrap();
+            } else {
+                do_spend_lock(&node.state);
+            }
+            release.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(weekly_budget::open(&node.state), interrupt);
+        assert_eq!(result.unwrap_err().code, "budget_needed", "{method} {path}, cancel {cancel}");
+        let view = spend_advance(&node.state, false).await.unwrap();
+        assert_ne!(view.state, act::SpendState::Open, "{method} {path}, cancel {cancel}: {:?}", node.targets());
+        assert!(!node.targets().iter().any(|t| t == "POST /pair/elevation-request"), "{method} {path}, cancel {cancel}: {:?}", node.targets());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn weekly_budget_open_lock_while_reading_the_budget_opens_nothing() {
+        weekly_open_interrupted("GET", "/pair/grant", false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn weekly_budget_open_cancel_while_reading_the_budget_opens_nothing() {
+        weekly_open_interrupted("GET", "/pair/grant", true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn weekly_budget_open_lock_while_withdrawing_opens_nothing() {
+        weekly_open_interrupted("DELETE", "/pair/elevation/c501", false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn weekly_budget_open_cancel_while_withdrawing_opens_nothing() {
+        weekly_open_interrupted("DELETE", "/pair/elevation/c501", true).await;
+    }
+
+    #[tokio::test]
+    async fn without_the_weekly_capability_the_ask_is_unchanged() {
+        let approved = Arc::new(AtomicBool::new(true));
+        let (node, _dir, _g1) = weekly_node(approved, false);
+        let waiting = spend_advance(&node.state, true).await.unwrap();
+        assert_eq!(waiting.pending.as_ref().unwrap().op_id, "c501");
+        let ask = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request").unwrap().1;
+        assert!(ask["budget"].get("per_call_max_msat").is_none(), "{ask}");
+        assert!(!node.targets().iter().any(|t| t == "GET /pair/grant" ), "no budget read for an older node: {:?}", node.targets());
+    }
+
     #[tokio::test]
     async fn approval_ids_commands_return_the_node_request_they_act_on() {
         for command in ["spend_request", "budget_approve", "budget_resume"] {
@@ -29512,7 +30846,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         spend_advance(&node.state, true).await.unwrap();
         let e = do_message_send(&node.state, A, false, "gm", 7000, None).await.unwrap_err();
         assert_eq!(e.code, "readmission_quoted", "{}", e.message);
-        assert_eq!(e.admission, Some(act::AdmissionView { admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 10_000, total_msat: 12_000, quoted: true }));
+        assert_eq!(e.admission, Some(act::AdmissionView { admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 10_000, total_msat: 12_000, quoted: true, total_only: false }));
         assert_eq!(readmit.lock().unwrap().pays, 0, "nothing was paid");
         let record = pending(&node).expect("kept for the same message");
         assert!(record.resumable && !record.budgeted, "resumable, reservation released");
@@ -29564,7 +30898,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(first.undelivered.is_some());
         let e = do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
         assert_eq!(e.code, "retry_needs_admission", "{}", e.message);
-        assert_eq!(e.admission, Some(act::AdmissionView { admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 10_000, total_msat: 12_000, quoted: true }));
+        assert_eq!(e.admission, Some(act::AdmissionView { admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 10_000, total_msat: 12_000, quoted: true, total_only: false }));
     }
 
     #[tokio::test]
@@ -30266,6 +31600,10 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     }
 
     fn call_budget_node(block: Option<u64>) -> (Fake, tempfile::TempDir, G1) {
+        call_budget_node_as(block, &["read", "receive"])
+    }
+
+    fn call_budget_node_as(block: Option<u64>, scopes: &[&str]) -> (Fake, tempfile::TempDir, G1) {
         let routes = call_routes(Some(10_000));
         let first: Routes = Arc::new(move |m, p, b| {
             if p == format!("/pricing/peers/{A}") {
@@ -30276,7 +31614,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             }
             (0, String::new())
         });
-        g1_node_with(&["read", "receive"], Some(first))
+        g1_node_with(scopes, Some(first))
     }
 
     #[test]
@@ -30330,6 +31668,31 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             assert_eq!(budget_now(&node.state).spent_msat, 0);
             assert!(pending(&node).is_none());
         }
+    }
+
+    /// With `spend` already on the token, a call request opens over the grant
+    /// the node holds only when its remaining amount covers the call minimum.
+    /// A smaller older grant is never reused: the request asks for a covering one.
+    #[tokio::test]
+    async fn call_request_never_opens_over_a_grant_smaller_than_the_call_minimum() {
+        let (node, _dir, g1) = call_budget_node_as(Some(10_000), &["read", "receive", "spend"]);
+        let older = g1_grant(3600, 400_000, 400_000);
+        *g1.grant.lock().unwrap() = older.clone();
+        let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Pending, "no window opened over the smaller grant");
+        assert_eq!(view.request_id.as_deref(), Some("ab12"));
+        assert_eq!(node.posts(), vec![("/pair/elevation-request".into(), serde_json::json!({
+            "scopes": ["spend"], "budget": {"budget_msat": 3_621_000, "ttl_secs": 86_400},
+        }))]);
+        assert_eq!(*g1.grant.lock().unwrap(), older);
+        assert!(node.state.node_grant.lock().unwrap().is_none(), "the smaller grant was not taken up");
+
+        // A grant that covers the minimum still opens at once, asking nothing.
+        let (node, _dir, g1) = call_budget_node_as(Some(10_000), &["read", "receive", "spend"]);
+        *g1.grant.lock().unwrap() = g1_grant(3600, 3_621_000, 3_621_000);
+        let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Open);
+        assert!(node.posts().is_empty());
     }
 
     #[tokio::test]
@@ -31830,6 +33193,8 @@ mod assistant_acl_tests {
                 "owner_approval_status",
                 "owner_approvals_pending",
                 "owner_approval_approve",
+                "weekly_budget_self_approve",
+                "weekly_budget_open",
                 "owner_device_keys",
                 "add_device",
                 "join_device",

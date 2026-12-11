@@ -1,4 +1,4 @@
-//! MCP A1.5a: serving connections (ADR H3953 A1 §1.3–§1.4).
+//! MCP phase 1: serving connections.
 //!
 //! **Not wired.** Nothing in the app starts a runner; the owner's switch comes
 //! in a later slice. Compiles only where its parent module does (`cfg(test)`
@@ -1749,20 +1749,56 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
 
-        /// Writes, noted in one log with the phases.
-        struct Noting {
-            inner: UnixStream,
+        /// Writes, noted in one log with the phases: one entry per complete
+        /// reply frame, as soon as its last byte is written.
+        struct Noting<W> {
+            inner: W,
             log: Arc<Mutex<Vec<String>>>,
+            partial: Vec<u8>,
         }
-        impl Write for Noting {
+        impl<W> Noting<W> {
+            fn new(inner: W, log: Arc<Mutex<Vec<String>>>) -> Self {
+                Self { inner, log, partial: Vec::new() }
+            }
+        }
+        /// "write secret" only for a reply frame whose top-level object has a
+        /// `secret` field; the word anywhere else (a pairing code word, say)
+        /// is a plain write.
+        fn noted(frame: &[u8]) -> &'static str {
+            match serde_json::from_slice::<Value>(frame) {
+                Ok(Value::Object(reply)) if reply.contains_key("secret") => "write secret",
+                _ => "write",
+            }
+        }
+        impl<W: Write> Write for Noting<W> {
             fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                let what = if bytes.windows(8).any(|w| w == b"\"secret\"") { "write secret" } else { "write" };
-                self.log.lock().unwrap().push(what.to_owned());
-                self.inner.write(bytes)
+                let written = self.inner.write(bytes)?;
+                self.partial.extend_from_slice(&bytes[..written]);
+                while let Some(end) = self.partial.iter().position(|&b| b == b'\n') {
+                    let frame: Vec<u8> = self.partial.drain(..=end).collect();
+                    self.log.lock().unwrap().push(noted(&frame).to_owned());
+                }
+                Ok(written)
             }
             fn flush(&mut self) -> io::Result<()> {
                 self.inner.flush()
             }
+        }
+
+        #[test]
+        fn only_a_top_level_secret_field_is_noted_as_a_secret_handoff() {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let mut writer = Noting::new(Vec::new(), log.clone());
+            // A pairing reply whose code holds the word, split across writes.
+            let asked = json!({"pair": {"id": "a", "host_nonce": "00", "code": ["able", "secret", "zoo", "secret", "act", "cup"]}});
+            let asked = format!("{asked}\n");
+            let (head, tail) = asked.as_bytes().split_at(asked.find("secret").unwrap() + 3);
+            writer.write_all(head).unwrap();
+            assert!(log.lock().unwrap().is_empty(), "nothing is noted before the frame is complete");
+            writer.write_all(tail).unwrap();
+            writer.write_all(format!("{}\n", json!({"pair": "waiting", "note": "\"secret\""})).as_bytes()).unwrap();
+            writer.write_all(format!("{}\n", json!({"pair": "approved", "id": "a", "secret": "00"})).as_bytes()).unwrap();
+            assert_eq!(*log.lock().unwrap(), ["write", "write", "write secret"]);
         }
 
         #[test]
@@ -1776,7 +1812,7 @@ mod tests {
                 let (host, log) = (host.clone(), log.clone());
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(served.try_clone().unwrap());
-                    let mut writer = Noting { inner: served, log: log.clone() };
+                    let mut writer = Noting::new(served, log.clone());
                     let report = move |phase: Phase, _client: Option<&str>| log.lock().unwrap().push(format!("{phase:?}"));
                     serve_timed(&host, &Instant, &mut reader, &mut writer, &now_ms, Deadlines::default(), Clock::now(), &report)
                 })

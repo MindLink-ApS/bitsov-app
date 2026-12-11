@@ -1,4 +1,4 @@
-//! MCP A1.5b: the runtime behind the owner's "AI apps" switch (ADR H3953 A1 §1.2).
+//! MCP phase 1: the runtime behind the owner's "AI apps" switch.
 //!
 //! **Behind the off-by-default `mcp-grant` feature.** The Tauri commands in
 //! the app call this; the Settings screen comes in a later slice.

@@ -8,8 +8,8 @@
 //! - the read's freshness (state, age, whether the node itself said stale);
 //! - nothing else: no route lines, no node error, no token.
 //!
-//! **Channels are a phone book** when the client has [`Handles`] (owner GO,
-//! 26 Nov): one entry per peer, a masked handle and `active` or `inactive`.
+//! **Channels are a phone book** when the client has [`Handles`]:
+//! one entry per peer, a masked handle and `active` or `inactive`.
 //! No size, amount, channel id or peer key, and no count beyond the list's
 //! length. Without handles, channels are counts only, as every other topic.
 //!
@@ -92,7 +92,7 @@ where
     F: Fn(Topic, Option<u64>) -> TopicRead,
 {
     fn read(&self, topic: Topic, since_ms: Option<u64>) -> Result<Value, ReadFailed> {
-        // Never read for an MCP client, whatever asked (owner GO, 26 Nov).
+        // Never read for an MCP client, whatever asked.
         if !mcp_topic_allowed(topic) {
             return Err(ReadFailed);
         }

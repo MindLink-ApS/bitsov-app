@@ -1,4 +1,4 @@
-//! The wire format of the BitSov MCP endpoint (ADR H3953 A1 §1.4), in one
+//! The wire format of the BitSov MCP endpoint, in one
 //! place for both sides: the host in the app and the `bitsov-mcp` shim. If
 //! these bytes differed between the two, a session or a pairing code would
 //! silently fail to match.

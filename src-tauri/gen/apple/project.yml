@@ -48,6 +48,7 @@ targets:
       path: bitsov-app_iOS/Info.plist
       properties:
         NSFaceIDUsageDescription: BitSov uses Face ID to approve actions with your device key.
+        ITSAppUsesNonExemptEncryption: false
         CFBundleLocalizations: [en, da]
         LSRequiresIPhoneOS: true
         UILaunchStoryboardName: LaunchScreen

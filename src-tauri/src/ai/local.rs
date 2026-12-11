@@ -16,6 +16,25 @@ use super::{
     MAX_REMOTE_BYTES, Preset, ProviderKind, DEFAULT_PRESET,
 };
 
+/// Whether this build may talk to a model server on this machine's loopback at
+/// all, as the Own tier or as a configured remote.
+///
+/// Not on a phone, not in any iOS Simulator build, and not in a debug
+/// `regtest-test` build: the Simulator shares the Mac's loopback, so a probe
+/// there reaches whatever the Mac runs on 11434/8080. Decided at compile time;
+/// nothing at runtime can turn it on.
+pub const LOCAL_AI_ALLOWED: bool = local_ai_allowed(
+    cfg!(any(mobile, feature = "mobile")) || crate::network_policy::SIMULATOR_BUILD,
+    crate::network_policy::REGTEST_TEST_BUILD,
+);
+
+const fn local_ai_allowed(mobile: bool, regtest_test_build: bool) -> bool {
+    !mobile && !regtest_test_build
+}
+
+/// Said instead of a probe result where local models are off.
+pub const NOT_ON_THIS_DEVICE: &str = "Local models run on a computer, not on this device.";
+
 /// Ollama's default listen port.
 pub const OLLAMA_PORT: u16 = 11434;
 /// llama.cpp server's common default.
@@ -128,6 +147,7 @@ fn http_client(timeout: Duration) -> Result<reqwest::Client, String> {
 /// A3 accepts only a host-resolved loopback choice, never a model/window URL.
 /// No process is launched here; host-launched models still belong to model_launch.
 pub async fn tool_completion(choice: &LocalChoice, mut body: serde_json::Value) -> Result<serde_json::Value, String> {
+    if !LOCAL_AI_ALLOWED { return Err(NOT_ON_THIS_DEVICE.into()); }
     body["model"] = serde_json::json!(choice.model);
     let client = http_client(super::REMOTE_TIMEOUT)?;
     let mut response = client.post(choice.endpoint()).json(&body).send().await
@@ -207,7 +227,12 @@ async fn get_ok(client: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
 
 /// Probe one loopback port: Ollama tags first, then OpenAI `/v1/models`.
 pub async fn probe_port(port: u16) -> Option<LocalProbe> {
-    if port == 0 {
+    probe_port_if(LOCAL_AI_ALLOWED, port).await
+}
+
+/// The one place a probe connects: nothing is opened unless `allowed`.
+async fn probe_port_if(allowed: bool, port: u16) -> Option<LocalProbe> {
+    if !allowed || port == 0 {
         return None;
     }
     let client = http_client(PROBE_TIMEOUT).ok()?;
@@ -312,9 +337,21 @@ pub fn status_from(probe: Option<LocalProbe>, saved: Option<&LocalFile>) -> Loca
             models: Vec::new(),
             selected: saved.map(|s| s.model.clone()),
             selected_port: saved.map(|s| s.port),
-            howto: HOWTO.into(),
+            howto: howto_for(LOCAL_AI_ALLOWED).into(),
         },
     }
+}
+
+/// The hint for this build: how to start a local model, or that they run on a
+/// computer where local models are off.
+pub fn hint() -> &'static str {
+    howto_for(LOCAL_AI_ALLOWED)
+}
+
+/// The hint shown when no local model answers: how to start one, or, where
+/// local models are off, that they run on a computer.
+fn howto_for(allowed: bool) -> &'static str {
+    if allowed { HOWTO } else { NOT_ON_THIS_DEVICE }
 }
 
 /// Resolve a saved pick against a live probe. `None` when the server is down
@@ -345,6 +382,7 @@ pub async fn ask(
     read: &TopicRead,
     preset: Preset,
 ) -> Result<RemoteAnswer, String> {
+    if !LOCAL_AI_ALLOWED { return Err(NOT_ON_THIS_DEVICE.into()); }
     let question = clean_question(question).ok_or("Ask a question first.")?;
     let remote = choice.as_remote();
     let body = request_body(&remote, &question, read, preset)
@@ -360,6 +398,45 @@ pub fn own_preset() -> Preset {
 
 #[cfg(test)]
 mod tests {
+    use super::{howto_for, local_ai_allowed, probe_port_if, LOCAL_AI_ALLOWED, NOT_ON_THIS_DEVICE};
+
+    #[test]
+    fn local_models_are_off_on_a_phone_and_in_a_regtest_test_build() {
+        assert!(local_ai_allowed(false, false));
+        assert!(!local_ai_allowed(true, false));
+        assert!(!local_ai_allowed(false, true));
+        assert!(!local_ai_allowed(true, true));
+        assert_eq!(
+            LOCAL_AI_ALLOWED,
+            !cfg!(any(mobile, feature = "mobile"))
+                && !crate::network_policy::SIMULATOR_BUILD
+                && !crate::network_policy::REGTEST_TEST_BUILD
+        );
+        assert_eq!(howto_for(false), NOT_ON_THIS_DEVICE);
+        assert_ne!(howto_for(true), NOT_ON_THIS_DEVICE);
+    }
+
+    /// Compiled only into a debug `regtest-test` build: decided at compile time.
+    #[cfg(all(debug_assertions, feature = "regtest-test"))]
+    #[test]
+    fn a_regtest_test_build_never_probes_local_models() {
+        const { assert!(!LOCAL_AI_ALLOWED) };
+    }
+
+    #[tokio::test]
+    async fn a_disallowed_probe_opens_no_connection() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(probe_port_if(false, port).await.is_none());
+        let none = tokio::time::timeout(std::time::Duration::from_millis(300), listener.accept()).await;
+        assert!(none.is_err(), "a disallowed probe connected");
+        // Control: the same probe, allowed, does connect to that listener.
+        let probe = tokio::spawn(probe_port_if(true, port));
+        let some = tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept()).await;
+        probe.abort();
+        assert!(some.is_ok(), "an allowed probe never connected: the check above proves nothing");
+    }
+
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -418,6 +495,7 @@ mod tests {
             .block_on(future)
     }
 
+    #[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
     #[test]
     fn tool_transport_keeps_loopback_and_rejects_bad_envelopes() {
         for kind in [LocalKind::Ollama, LocalKind::OpenAiCompat] {
@@ -439,6 +517,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
     #[test]
     fn tool_transport_refuses_redirects() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -455,6 +534,7 @@ mod tests {
         server.join().unwrap();
     }
 
+    #[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
     #[test]
     fn probe_finds_ollama_tags_on_loopback() {
         let tags = json!({"models": [{"name": "llama3.2:latest"}, {"name": "qwen2.5"}]}).to_string();
@@ -466,6 +546,7 @@ mod tests {
         assert_eq!(seen.recv_timeout(Duration::from_secs(2)).unwrap(), "/api/tags");
     }
 
+    #[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
     #[test]
     fn probe_finds_openai_compatible_models() {
         let models = json!({"data": [{"id": "Qwen2.5-3B"}, {"id": "tiny"}]}).to_string();
@@ -484,6 +565,7 @@ mod tests {
         );
     }
 
+    #[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
     #[test]
     fn probe_skips_dead_ports_and_prefers_saved() {
         let tags = json!({"models": [{"name": "only-here"}]}).to_string();
@@ -532,6 +614,7 @@ mod tests {
         assert!(resolve_choice(&missing, &probe).is_none());
     }
 
+    #[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
     #[test]
     fn status_howto_when_nothing_runs() {
         let status = status_from(None, None);
@@ -557,6 +640,7 @@ mod tests {
         assert!(load_local_file(&path).is_none());
     }
 
+    #[cfg_attr(any(mobile, feature = "mobile", all(target_os = "ios", target_abi = "sim"), all(debug_assertions, feature = "regtest-test")), ignore = "local models are off in this build")]
     #[test]
     fn ask_posts_chat_completions_on_loopback_only() {
         use crate::ai::{Freshness, Topic, TopicRead};
