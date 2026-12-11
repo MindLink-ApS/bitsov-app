@@ -1,4 +1,5 @@
 import { defineConfig } from '@playwright/test';
+import { onlyN4Flag } from './playwright.n4-env';
 
 // One server/browser install for every WebKit suite on main. Keyboard coverage
 // (including legacy fallback) lives in dynamic-type.spec.ts. The phone-shell
@@ -52,7 +53,7 @@ export default defineConfig({
       command: 'npm run dev -- --host 127.0.0.1',
       url: `http://127.0.0.1:${phonePort}`,
       reuseExistingServer: false,
-      env: { BITSOV_VITE_PORT: String(phonePort), VITE_STARTER_BALANCE: '1' },
+      env: { BITSOV_VITE_PORT: String(phonePort), ...onlyN4Flag('VITE_STARTER_BALANCE') },
     },
   ],
 });
