@@ -7393,7 +7393,7 @@ fn arm_budget_after_open(state: &NodeState, opened: Option<&Opened>, ceiling: u6
 fn budget_not_armed() -> ActionError {
     ActionError::new(
         "budget_not_armed",
-        "Payments are open, but your budget approval was not added to them. Approve the budget again.",
+        "Payments are open under your ten-minute approval, but your budget approval was not added to it. Approve the budget again when the ten-minute approval ends.",
     )
 }
 
@@ -29077,6 +29077,9 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             }, now_ms());
         }
         node.state.wants.lock().unwrap().budget = Some(400_000);
+        // A budget approval already armed before this call: it stops too.
+        node.state.autopay.lock().unwrap().arm_until(now_ms(), u64::MAX, 400_000, act::SpendBasis::NodeGrant);
+        assert_eq!(budget_now(&node.state).autopay.state, budget::AutopayState::Open);
         node.state.approvals_restored.store(true, Ordering::SeqCst);
         // A directory where the saved request lives: removing it fails.
         let saved = approvals_file(&node.state).unwrap();
@@ -29084,6 +29087,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         approved.store(true, Ordering::SeqCst);
         let e = weekly_budget::open(&node.state).await.unwrap_err();
         assert_eq!(e.code, "spend_not_saved", "{}", e.message);
+        assert!(e.message.contains("Free up space"), "{}", e.message);
         assert_ne!(spend_advance(&node.state, false).await.unwrap().state, act::SpendState::Open, "nothing can be paid");
         assert_ne!(budget_now(&node.state).autopay.state, budget::AutopayState::Open);
     }
@@ -29098,6 +29102,9 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let e = arm_budget_after_open(&node.state, None, 400_000).unwrap_err();
         assert_eq!(e.code, "budget_not_armed");
         assert!(!e.message.contains("Nothing was opened"), "{}", e.message);
+        // On a pairing without `spend` a budget can be approved again only
+        // once the open window ends: the words say when, not "now".
+        assert!(e.message.ends_with("budget again when the ten-minute approval ends."), "{}", e.message);
         assert_ne!(budget_now(&node.state).autopay.state, budget::AutopayState::Open);
     }
 

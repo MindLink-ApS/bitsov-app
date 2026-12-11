@@ -372,6 +372,11 @@ pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
             // the withdrawn request back. If that cannot be saved, fail
             // closed: the window is locked too, and nothing can be paid.
             if let Err(e) = save_withdrawn_gone(state) {
+                // Both approvals: a budget armed before this call stops too,
+                // so "nothing can be paid" holds. Spend lock, then autopay,
+                // as everywhere else.
+                stop_spending(state);
+                state.autopay.lock().unwrap().lock();
                 gate.lock();
                 return Err(e);
             }
@@ -427,7 +432,7 @@ fn save_withdrawn_gone(state: &NodeState) -> Result<(), ActionError> {
         eprintln!("[spend] could not save the withdrawn approval: {e}");
         ActionError::new(
             "spend_not_saved",
-            "Payments were locked: this app could not save that the request was withdrawn. Nothing was paid. Approve again.",
+            "Payments were locked: this app could not save that the request was withdrawn. Nothing was paid. Free up space on this device, then approve again.",
         )
     })
 }
