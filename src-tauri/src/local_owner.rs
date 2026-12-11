@@ -699,7 +699,7 @@ pub async fn finalize(
     if !touch_id_available(state) {
         // Nothing is submitted yet, so the same confirm press works again once
         // the sensor can be used (lid open, lockout cleared).
-        return Err("Touch ID cannot be used on this Mac right now (for example, the lid is closed, or Touch ID is locked after failed tries). Nothing was set up. Open the lid, or unlock the Mac with its login password if Touch ID is locked, then confirm again. Or cancel setup.".into());
+        return Err("Touch ID cannot be used on this Mac right now (for example, the lid is closed, no fingerprint is added, or Touch ID is locked after failed tries). Nothing was set up. Open the lid, add a fingerprint in System Settings → Touch ID & Password, or unlock the Mac with its login password if Touch ID is locked. Then confirm again, or cancel setup.".into());
     }
     let (blob, mut record) = match local_key(state, &store).map_err(|e| e.message)? {
         Some(key) => key,
