@@ -59,6 +59,8 @@ jobs:
     timeout-minutes: 30
     # Keep the build token at contents: read; only the cheap gate reads Actions.
     env:
+      # The onboarding flags need a test-network build; see docs/STARTER-BALANCE.md.
+      BITSOV_BUILD_NETWORK: "signet"
       VITE_STARTER_BALANCE: "1"
       TAURI_CONFIG: '{"bundle":{"externalBin":[]}}'
       CARGO_PROFILE_DEV_DEBUG: "0"

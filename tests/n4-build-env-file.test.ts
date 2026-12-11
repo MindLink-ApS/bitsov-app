@@ -12,10 +12,13 @@ import { N4_FLAGS } from '../vite.config';
 describe('a .env file cannot turn the onboarding flags on', () => {
   let work = '';
   let js = '';
-  const saved = process.env.BITSOV_BUILD_NETWORK;
+  // The build reads the six flags and the network label from the parent
+  // process too; clear them all so only the .env file could turn a flag on.
+  const NAMES = ['BITSOV_BUILD_NETWORK', ...N4_FLAGS];
+  const saved = Object.fromEntries(NAMES.map((name) => [name, process.env[name]]));
 
   beforeAll(async () => {
-    delete process.env.BITSOV_BUILD_NETWORK;
+    for (const name of NAMES) delete process.env[name];
     work = mkdtempSync(join(tmpdir(), 'n4-env-'));
     writeFileSync(join(work, '.env.production'), N4_FLAGS.map((name) => `${name}=1`).join('\n') + '\n');
     const outDir = join(work, 'out');
@@ -32,8 +35,10 @@ describe('a .env file cannot turn the onboarding flags on', () => {
   }, 240_000);
 
   afterAll(() => {
-    if (saved === undefined) delete process.env.BITSOV_BUILD_NETWORK;
-    else process.env.BITSOV_BUILD_NETWORK = saved;
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     if (work) rmSync(work, { recursive: true, force: true });
   });
 

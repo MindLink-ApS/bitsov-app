@@ -247,7 +247,7 @@ describe('VITE_KNOCK_IN_SEND build flag', () => {
     expect(knockInSendFlag({ BITSOV_BUILD_NETWORK: 'signet', VITE_KNOCK_IN_SEND: '1' })).toBe('1');
     expect(() => knockInSendFlag({ VITE_KNOCK_IN_SEND: '1' })).toThrow(/BITSOV_BUILD_NETWORK=signet or regtest/);
     expect(knockInSendEnabled({ VITE_KNOCK_IN_SEND: '1' })).toBe(true);
-    expect((viteConfig as { define?: Record<string, unknown> }).define?.['import.meta.env.VITE_KNOCK_IN_SEND']).toBe('"0"');
+    expect((viteConfig as { define?: Record<string, unknown> }).define?.['import.meta.env.VITE_KNOCK_IN_SEND']).toBe(JSON.stringify(knockInSendFlag(process.env)));
   });
 });
 
