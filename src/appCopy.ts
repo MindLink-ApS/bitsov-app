@@ -15,10 +15,10 @@ export const appEn = {
   obClaimMismatch: "The comparison could not be verified. Check the claim code with your node’s owner. Cancel the pending setup before trying again.",
   obDeviceSetupHelp: "Device setup could not finish. Ask your node’s owner for help, then try again.",
 
-  obTicketWhere: "On the new device, open BitSov and choose “A box at home (Pi/Umbrel)” on a computer, then scan or paste this ticket. It works once and expires in five minutes.",
-  obMacOnlyHint: isMacOS() ? "Only this Mac can use this box. A phone can join a box at home, or a Mac set up separately that stays on." : "Only this computer can use this box. A phone can join a box at home, or a Mac set up separately that stays on.",
-  obComputerAtHome: "A box at home (Pi/Umbrel)",
-  obHomeComputerHint: isMacOS() ? "Already have a box at home, such as a Pi, an Umbrel or a Mac that stays on? Connect to it here. It must stay on for your Mac and phone to use it. Its keys stay on that computer." : "Already have a box at home, such as a Pi, an Umbrel or a Mac that stays on? Connect to it here. It must stay on for your computer and phone to use it. Its keys stay on that computer.",
+  obTicketWhere: "On the new device, open BitSov and scan or paste this ticket. On a computer, choose “A box at home” first. It works once and expires in five minutes.",
+  obMacOnlyHint: isMacOS() ? "Only this Mac can use it. A phone needs a box that stays on." : "Only this computer can use it. A phone needs a box that stays on.",
+  obComputerAtHome: "A box at home",
+  obHomeComputerHint: "Already have one, like a Pi, an Umbrel or a Mac that stays on? Connect to it here. Its keys stay there.",
 
   "notificationGranted": isMacOS() ? "Allowed in BitSov. macOS controls delivery and sound; if alerts are missing, check System Settings → Notifications → BitSov." : "Allowed in BitSov. Your system controls delivery and sound; if alerts are missing, check its notification settings for BitSov.",
   "notificationApp": "BitSov",
@@ -1012,10 +1012,10 @@ export const appDa: Record<keyof typeof appEn, string> = {
   obClaimMismatch: "Sammenligningen kunne ikke bekræftes. Kontrollér ejerskabskoden med nodens ejer. Annullér den igangværende opsætning, før du prøver igen.",
   obDeviceSetupHelp: "Enheden kunne ikke sættes op. Bed nodens ejer om hjælp, og prøv igen.",
 
-  obTicketWhere: "Åbn BitSov på den nye enhed. På en computer vælger du “En boks derhjemme (Pi/Umbrel)”. Scan eller indsæt så dette parringslink. Det kan bruges én gang og udløber efter fem minutter.",
-  obMacOnlyHint: isMacOS() ? "Kun denne Mac kan bruge denne boks. En telefon kan tilsluttes en boks derhjemme eller en Mac, der er sat op særskilt og bliver ved med at være tændt." : "Kun denne computer kan bruge denne boks. En telefon kan tilsluttes en boks derhjemme eller en Mac, der er sat op særskilt og bliver ved med at være tændt.",
-  obComputerAtHome: "En boks derhjemme (Pi/Umbrel)",
-  obHomeComputerHint: isMacOS() ? "Har du allerede en boks derhjemme, fx en Pi, en Umbrel eller en Mac, der altid er tændt? Tilslut den her. Den skal være tændt, så din Mac og telefon kan bruge den. Nøglerne bliver på den computer." : "Har du allerede en boks derhjemme, fx en Pi, en Umbrel eller en Mac, der altid er tændt? Tilslut den her. Den skal være tændt, så din computer og telefon kan bruge den. Nøglerne bliver på den computer.",
+  obTicketWhere: "Åbn BitSov på den nye enhed, og scan eller indsæt dette parringslink. På en computer vælger du først “En boks derhjemme”. Det kan bruges én gang og udløber efter fem minutter.",
+  obMacOnlyHint: isMacOS() ? "Kun denne Mac kan bruge den. En telefon skal bruge en boks, der altid er tændt." : "Kun denne computer kan bruge den. En telefon skal bruge en boks, der altid er tændt.",
+  obComputerAtHome: "En boks derhjemme",
+  obHomeComputerHint: "Har du allerede en, fx en Pi, en Umbrel eller en Mac, der altid er tændt? Tilslut den her. Nøglerne bliver der.",
 
   "approvalSetupReason": isMacOS() ? "Touch ID-godkendelser er ikke indstillet på denne enhed. Indstil dem her for at godkende i appen. Indtil da skal din nodes ejer godkende på noden." : "Enhedsgodkendelser er ikke indstillet på denne enhed. Indstil dem her for at godkende i appen. Indtil da skal din nodes ejer godkende på noden.",
   "approvalSettingsDevices": "Indstillinger → Enheder",
