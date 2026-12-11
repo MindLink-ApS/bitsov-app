@@ -697,7 +697,9 @@ pub async fn finalize(
         return restart_and_verify(app, state, &pending.node_id).await;
     }
     if !touch_id_available(state) {
-        return Err("Touch ID is unavailable. Cancel setup or enable Touch ID on this Mac; no identity was committed.".into());
+        // Nothing is submitted yet, so the same confirm press works again once
+        // the sensor can be used (lid open, lockout cleared).
+        return Err("Touch ID cannot be used on this Mac right now (for example, the lid is closed, or Touch ID is locked after failed tries). Nothing was set up. Open the lid, or unlock the Mac with its login password if Touch ID is locked, then confirm again. Or cancel setup.".into());
     }
     let (blob, mut record) = match local_key(state, &store).map_err(|e| e.message)? {
         Some(key) => key,
