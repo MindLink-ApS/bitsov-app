@@ -27084,6 +27084,43 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(pending(&node).is_some_and(|p| p.over_budget), "held for the owner to check");
     }
 
+    /// A file send whose payment the node cannot resolve leaves a record that fences
+    /// the next paid action. A file runs with `operation: false`: its record is never
+    /// resumable, so a second send of the same file is refused before anything
+    /// moves: no upload, no send, the record unchanged, here and after a restart.
+    #[tokio::test]
+    async fn an_unresolved_file_payment_fences_a_second_send_of_that_file() {
+        let inner = happy();
+        let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+            if p == format!("/files/{FILE_ID}/send") {
+                return (502, r#"{"error":"payment unresolved; do not retry automatically","code":502}"#.into());
+            }
+            inner(m, p, b)
+        }));
+        all_in_node(&node);
+        spend_advance(&node.state, true).await.unwrap();
+        let first = do_file_send(&node.state, A, "hi.txt", "text/plain", "aGk=", 8_000, None).await.unwrap_err();
+        assert!(["spend_unknown", "payment_unknown"].contains(&first.code), "{} {}", first.code, first.message);
+        let record = pending(&node).expect("the unresolved file payment is held");
+        assert!(!record.resumable, "a held file payment must never be resumable");
+        let file_posts = |node: &Fake| {
+            let posts = node.posts();
+            (posts.iter().filter(|(p, _)| p == "/files").count(), posts.iter().filter(|(p, _)| p == &format!("/files/{FILE_ID}/send")).count())
+        };
+        assert_eq!(file_posts(&node), (1, 1));
+        let held = serde_json::to_value(&record).unwrap();
+        // After a restart the owner's window is memory only: open it again, so the
+        // refusal below is the held record's, not a locked window's.
+        let reopened = reopen(&node);
+        spend_advance(&reopened, true).await.unwrap();
+        for state in [&node.state, &reopened] {
+            let again = do_file_send(state, A, "hi.txt", "text/plain", "aGk=", 8_000, None).await.unwrap_err();
+            assert_eq!(again.code, "spend_unknown", "{}", again.message);
+            assert_eq!(file_posts(&node), (1, 1), "no new upload and no new send");
+            assert_eq!(serde_json::to_value(pending(&node).unwrap()).unwrap(), held, "the record is unchanged");
+        }
+    }
+
     /// A node that shows its all-in contract in its first-contact quote passes, and
     /// the probe needs running only once.
     #[tokio::test]

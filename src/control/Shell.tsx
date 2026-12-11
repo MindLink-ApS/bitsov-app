@@ -2396,6 +2396,12 @@ export function ControlCenter(props: Props) {
       void loadWallet();
       if (!r.ok && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) void attempt('quote', () => source.filePrice(), setFilePrice);
       noteUnknownTo(t, r);
+      // A file's unknown result holds the queue as a message's does: nothing paid
+      // goes from this app, the same file included, until a pending check answers.
+      // The host's spend record refuses another paid send meanwhile; this keeps the
+      // app from offering one. After a restart that record answers with an unknown
+      // code, which sets this hold again.
+      if (!r.ok && !provenUnpaid(r.error.code) && !paidUndelivered(r) && r.error.code !== 'failed_paid') setCheckFirst(true);
       if (r.ok) {
         confirmOperation(t, r.value.operation_id, r.value.message_id);
         if (isVoiceNote(200, file.name)) voiceUrls.set(r.value.message_id, Promise.resolve(URL.createObjectURL(file)));
@@ -7281,7 +7287,7 @@ function Composer(props: {
     if (props.moneyBlocked || (spends() && props.budgetStale) || busy() || contactWaiting()) return;
     if (mode() === 'message' && priceProblem()) { setNote(priceProblem()); return; }
     // An unknown payment result: the text stays in the box until it is checked.
-    const wait = mode() === 'message' ? queue.blocked() : null;
+    const wait = mode() === 'message' || mode() === 'file' ? queue.blocked() : null;
     if (wait) { setNote(wait); return; }
     setNote(null);
     if (shownMsat !== undefined && (mode() !== 'message' || shown().msat !== shownMsat)) {
@@ -7402,7 +7408,9 @@ function Composer(props: {
         setReadmitFor(submittedPeer);
       }
       // An optimistic message cleared the box at the press; whatever is there now is newer.
-      if ((r.ok || paidUndelivered(r)) && composerRevision === submittedRevision && !bubble) {
+      // A file paid for and then refused leaves the box too: one press never pays for it twice.
+      const paidFile = submittedMode === 'file' && !r.ok && r.error.code === 'failed_paid';
+      if ((r.ok || paidUndelivered(r) || paidFile) && composerRevision === submittedRevision && !bubble) {
         if (submittedMode === 'file') {
           fileGone();
         } else {
@@ -7630,7 +7638,9 @@ function Composer(props: {
           if (untrack(door)?.peer === peer) setDoor(null);
           props.actions.doorOpened(peer);
         }
-        if (r.ok && unchanged()) fileGone();
+        // Delivered, or paid for and not delivered or refused after payment: the file
+        // leaves the box, so one press never pays for it twice.
+        if ((r.ok || paidUndelivered(r) || r.error.code === 'failed_paid') && unchanged()) fileGone();
         else if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
         // Its card could not be dialled: nothing was sent, and no card says so. The file stays chosen.
         else if (!r.ok && unchanged() && r.error.code === 'not_dispatched') setNote(r.error.message);
@@ -7692,6 +7702,8 @@ function Composer(props: {
     (mode() === 'message' && !draft().trim()) || (mode() === 'file' && !file()) || props.moneyBlocked || (spends() && !!props.budgetStale) || busy() || contactWaiting() || (mode() === 'message' && priceProblem() !== null) ||
     // A file to a read card dials that card first, as a message does: an expired one stops it too.
     (mode() === 'file' && cardExpired()) ||
+    // A payment result is not known yet: a file never goes until it is checked.
+    (mode() === 'file' && queue.blocked() !== null) ||
     (needsTouch() ? false : viaBudget()
       ? ['waiting', 'contact_used', 'total_used', 'grant_limited', 'unknown'].includes(stand().kind) || ((stand().kind === 'first' || stand().kind === 'ok' || stand().kind === 'off') && !ready())
       : spends() && !line().open
@@ -7703,6 +7715,7 @@ function Composer(props: {
     if (mode() === 'message' && !draft().trim()) return tr('uiTypeAMessageFirst');
     if (mode() === 'file' && !file()) return tr('uiChooseAFileFor', props.name);
     if (mode() === 'file' && cardExpired()) return tr('uiTheirCardHasExpired');
+    if (mode() === 'file' && queue.blocked()) return queue.blocked();
     if (props.moneyBlocked) return tr('firstSpendOffline');
     if (spends() && props.budgetStale) return tr('firstSpendChecking');
     if (busy()) return tr('firstSpendBusy');
