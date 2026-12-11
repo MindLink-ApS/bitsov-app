@@ -58,6 +58,37 @@ unknown and cannot fall back to configuration; only an absent report from an
 older LDK node may use the configured network. The BOLT11 checks refuse both
 unknown networks and invoice/network mismatches before offering chat payment.
 
+## The build's starter hub
+
+A box asks only the starter hub its own config names, and the node reports
+`hub_configured: true` only when that hub is the box's `[starter]` hub, a
+whitelisted peer, and its selected Lightning liquidity provider. A build with
+the starter balance on therefore names the hub every box it creates is given:
+
+| Build input | Value |
+|---|---|
+| `BITSOV_STARTER_HUB_NODE_ID` | the hub's mesh node id (64 lowercase hex) |
+| `BITSOV_STARTER_HUB_ADDR` | the hub's mesh address, `ip:port` |
+| `BITSOV_STARTER_HUB_LN_PUBKEY` | the hub's Lightning key (a compressed secp256k1 point, 66 lowercase hex) |
+| `BITSOV_STARTER_HUB_LN_ADDR` | the hub's Lightning address, `host:port` |
+
+The build stops if the starter balance is on and the hub is missing,
+incomplete or malformed. It also stops if a hub is named in a build that is not
+for a test network, or with `VITE_STARTER_BALANCE=0`. No hub identity is
+committed. CI names a random, unreachable hub, because those builds are never
+run against a real hub.
+
+The owner ceremony writes the hub into a new signet box's first config:
+`[starter] enabled`, one `[[peers]]` entry, and `[lightning.liquidity]` with
+`trust_no_reserve = true`. That setting means the box keeps no anchor reserve
+for channels from the hub. The starter channel is usable before it confirms
+because the hub opens it as an LSPS2 channel. A mainnet box never gets one.
+Existing boxes are not changed.
+
+The hub still serves only newcomers it has invited (`not_invited` otherwise;
+see `docs/ops/starter-newcomer.md` in BitSov-bitsov). Admission without a
+per-newcomer invite is a separate decision.
+
 ## Automatic request (`VITE_STARTER_AUTO`)
 
 Automatic starter requests are on only in a build for a test network, with

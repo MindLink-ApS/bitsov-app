@@ -1085,7 +1085,39 @@ fn write_bootstrap_config(config: &Path) -> Result<(), Box<dyn std::error::Error
     write_bootstrap_config_for_network(config, "signet")
 }
 
+/// The starter hub this build gives a new box: mesh node id, mesh address,
+/// Lightning key, Lightning address. build.rs checked them and stops a build whose
+/// starter balance is on without one; empty values mean this build has no hub.
+pub(crate) struct BuildStarterHub {
+    pub node_id: &'static str,
+    pub addr: &'static str,
+    pub ln_pubkey: &'static str,
+    pub ln_addr: &'static str,
+}
+
+pub(crate) fn build_starter_hub() -> Option<BuildStarterHub> {
+    let hub = BuildStarterHub {
+        node_id: option_env!("BITSOV_STARTER_HUB_NODE_ID").unwrap_or(""),
+        addr: option_env!("BITSOV_STARTER_HUB_ADDR").unwrap_or(""),
+        ln_pubkey: option_env!("BITSOV_STARTER_HUB_LN_PUBKEY").unwrap_or(""),
+        ln_addr: option_env!("BITSOV_STARTER_HUB_LN_ADDR").unwrap_or(""),
+    };
+    let named = [hub.node_id, hub.addr, hub.ln_pubkey, hub.ln_addr].iter().all(|v| !v.is_empty());
+    (named && option_env!("VITE_STARTER_BALANCE") == Some("1")).then_some(hub)
+}
+
 pub(super) fn write_bootstrap_config_for_network(config: &Path, network: &str) -> Result<(), Box<dyn std::error::Error>> {
+    write_bootstrap_config_with_hub(config, network, build_starter_hub().as_ref())
+}
+
+/// The box's first config. On signet, a build's starter hub is the box's only
+/// whitelisted peer to start with and its Lightning liquidity provider, so the
+/// box can ask it for a starter channel; mainnet never gets one.
+pub(super) fn write_bootstrap_config_with_hub(
+    config: &Path,
+    network: &str,
+    hub: Option<&BuildStarterHub>,
+) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Write;
     let (esplora, fallback, chain, chain_fallback) = match network {
         "bitcoin" => ("https://blockstream.info/api", "https://mempool.space/api", "https://blockstream.info", "https://mempool.space"),
@@ -1127,6 +1159,21 @@ pub(super) fn write_bootstrap_config_for_network(config: &Path, network: &str) -
             "funding_priority": "economy"
         }
     });
+    let mut value = value;
+    if let (Some(hub), "signet") = (hub, network) {
+        value["starter"] = serde_json::json!({"enabled": true, "allow_mainnet": false, "hub_node_id": hub.node_id});
+        value["peers"] = serde_json::json!([{
+            "node_id": hub.node_id, "addr": hub.addr, "label": "Starter hub", "auto_connect": true
+        }]);
+        // `trust_no_reserve`: the box keeps no anchor reserve for channels from
+        // this hub. The starter channel is usable before it confirms because the
+        // hub opens it as an LSPS2 channel, not because of this setting.
+        value["lightning"]["liquidity"] = serde_json::json!({
+            "enabled": true,
+            "selected_provider": hub.ln_pubkey,
+            "providers": [{"node_id": hub.ln_pubkey, "address": hub.ln_addr, "trust_no_reserve": true}]
+        });
+    }
     let text = toml::to_string_pretty(&value)?;
     let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
     tmp.write_all(text.as_bytes())?;

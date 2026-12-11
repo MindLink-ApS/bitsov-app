@@ -8,9 +8,28 @@ fn main() {
     println!("cargo:rerun-if-env-changed=BITSOV_BUILD_NETWORK");
     let network = std::env::var("BITSOV_BUILD_NETWORK").ok();
     let starter = std::env::var("VITE_STARTER_BALANCE").ok();
-    match starter_balance_build(network.as_deref(), starter.as_deref()) {
-        Some(on) => println!("cargo:rustc-env=VITE_STARTER_BALANCE={}", if on { "1" } else { "0" }),
+    let starter_on = match starter_balance_build(network.as_deref(), starter.as_deref()) {
+        Some(on) => {
+            println!("cargo:rustc-env=VITE_STARTER_BALANCE={}", if on { "1" } else { "0" });
+            on
+        }
         None => panic!("VITE_STARTER_BALANCE=1 needs BITSOV_BUILD_NETWORK=signet or regtest. A build for any other network keeps the onboarding flags off."),
+    };
+    // The starter hub every box of this build is given (see build_network.rs). A
+    // build with the starter balance on must name a valid one; the host reads the
+    // checked values with option_env!.
+    for name in STARTER_HUB_ENV {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    let hub_values = STARTER_HUB_ENV.map(|name| std::env::var(name).ok());
+    let hub = starter_hub_build(network.as_deref(), starter_on, hub_values.each_ref().map(|v| v.as_deref()))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let emitted = match &hub {
+        Some(hub) => [hub.node_id.as_str(), hub.addr.as_str(), hub.ln_pubkey.as_str(), hub.ln_addr.as_str()],
+        None => [""; 4],
+    };
+    for (name, value) in STARTER_HUB_ENV.iter().zip(emitted) {
+        println!("cargo:rustc-env={name}={value}");
     }
     println!("cargo:rerun-if-env-changed=VITE_CALL_SEAL");
     println!("cargo:rerun-if-changed=capabilities");

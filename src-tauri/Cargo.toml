@@ -12,6 +12,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# build.rs checks the starter hub's Lightning key is a curve point (src/build_network.rs).
+secp256k1 = "0.29"
 
 [dependencies]
 ring = "0.17"
@@ -126,6 +128,8 @@ path = "crates/mock-node"
 optional = true
 
 [dev-dependencies]
+# src/build_network.rs is also compiled into the library's tests.
+secp256k1 = "0.29"
 # The shim, driven against the real endpoint host in tests.
 bitsov-mcp = { path = "crates/mcp-shim" }
 tokio = { version = "1", features = ["test-util"] }

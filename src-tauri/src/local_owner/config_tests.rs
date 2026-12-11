@@ -282,7 +282,9 @@ fn assert_bootstrap_matches_node_init(binary: &Path, network: &str) {
     assert!(status.success(), "node init --network {network} failed: {status}");
 
     let app_config = app_dir.join("konsensus.toml");
-    write_bootstrap_config_for_network(&app_config, network).unwrap();
+    // The node's defaults are what this guards; a build's starter hub is a deliberate addition
+    // with its own tests (beta_network_tests), so the config is compared without it.
+    write_bootstrap_config_with_hub(&app_config, network, None).unwrap();
     assert_eq!(std::fs::read_dir(&app_dir).unwrap().count(), 1);
     let read = |path: &Path| -> toml::Value {
         toml::from_str(&std::fs::read_to_string(path).unwrap())
