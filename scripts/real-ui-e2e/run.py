@@ -17,6 +17,16 @@ r = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = r
 spec.loader.exec_module(r)
 root = Path(sys.argv[3]).parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import phone  # noqa: E402
+# REAL_UI_PHONE=1: node A for a phone app instead of the Mac window (off by default).
+PHONE = phone.enabled()
+# REAL_UI_PHONE_LISTEN + REAL_UI_PHONE_PEER (phone mode only, off by default):
+# A's remote-access listener on one LAN address (LISTEN = address/prefix, e.g.
+# 10.0.0.20/24), for a real phone at PEER on that same network.
+LAN = None
+if PHONE:
+    LAN = phone.lan_access(phone=True)
 sequence = 0
 started = time.monotonic()
 bundle_id = 'tech.mindlink.bitsov.real-ui-e2e-' + root.name.rsplit('.',1)[-1].lower()
@@ -143,6 +153,7 @@ def setup_channels(infra):
 
 def main():
     code = 1
+    phone_link = None
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, r.interrupted)
     try:
@@ -153,6 +164,12 @@ def main():
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1', port))
         r.ports = {'a': [r.A_API, r.free_port(), r.free_port()], 'b': [r.free_port(), r.free_port(), r.free_port()]}
+        if PHONE:
+            # Node A's own remote-access port: the only node address a phone is given.
+            r.ports['phone'] = [r.free_port()]
+            # Every port this run picks or was handed (UIE2E_A_API is in ports['a']),
+            # the Vite port included.
+            phone.check_ports([p for ports in r.ports.values() for p in ports] + [r.UI_PORT])
         r.in_pty('fixture', ['sandbox-exec', '-f', str(r.SANDBOX), str(root/'fixture'),
                  'regtest_e2e::real_ui_fixture', '--ignored', '--nocapture', '--test-threads=1'], root, os.environ.copy())
         need(r.wait_until((root/'fixture-ready.json').exists, 120), 'chain/router startup')
@@ -166,32 +183,75 @@ def main():
             r.secrets[n] = os.urandom(32).hex()
         for n in ('a', 'b'):
             configure(n, infra)
+        if PHONE:
+            config_a = r.ROOTS['a'] / 'konsensus.toml'
+            config_a.write_text(phone.with_remote_access(config_a.read_text(), r.ports['phone'][0],
+                                                         **({'host': LAN[0]} if LAN else {})))
+            r.evidence.write('config-a.toml', config_a.read_text())
         r.evidence.write('runtime.json', {'ports':r.ports,'vite_port':r.UI_PORT,'ids':r.ids,'network':'regtest'})
         proc = r.in_pty('node-b', ['sandbox-exec', '-f', str(r.SANDBOX), r.BIN, 'start', '--config', str(r.ROOTS['b']/'konsensus.toml')], r.ROOTS['b'], {**os.environ, 'RUST_LOG':'info'})
         r.network_guard.add('b', proc)
         need(r.wait_until(lambda: r.api('b', 'GET', '/health')[0] == 200, 90), 'node B startup')
-        wrapper = r.ROOTS['a']/'konsensus-dev-sidecar'
-        wrapper.write_text(f'#!/bin/sh\nif [ "$1" = start ]; then echo $$ > "{r.ROOTS["a"]}/node.pid"; fi\nexec sandbox-exec -f "{r.SANDBOX}" "{r.BIN}" "$@"\n')
-        wrapper.chmod(0o700)
-        r.SAVE_DIR.mkdir(mode=0o700, exist_ok=True)
-        env = r.app_env({'BITSOV_DEV_SIDECAR':str(wrapper), 'BITSOV_DEV_DATA_DIR':str(r.ROOTS['a'])})
-        local_config = r.tauri_config(root/'tauri.local.json', bundle_id)
-        r.in_pty('app', ['scripts/dev-node-from-main.sh', '--no-watch', '--config',str(local_config)], app, env)
-        need(r.wait_until(r.register_a, 600, .5), 'app starts node A')
-        need(r.wait_until(lambda: r.ui('ping'), 120, 1), 'real window driver')
-        r.evidence.write('window.json', r.ui('ping'))
-        from evidence import install
-        install(r)
-        r.snapshot('window-started')
-        r.run(r.BIN,'pair-window','--config',str(r.ROOTS['a']/'konsensus.toml'),'--seconds','60')
-        for n in ('a', 'b'): r.pair_reader(n)
-        setup_channels(infra)
-        # Step 10 restarts node A the way the app does: the same app command,
-        # which starts its sidecar node again on the same data directory.
-        r.relaunch_app = lambda: r.in_pty('app', ['scripts/dev-node-from-main.sh', '--no-watch', '--config',str(local_config)], app, env)
-        from scenario import run
-        run(r, fixture, capacities)
-        code = 0 if r.results and all(x['status'] == 'PASS' for x in r.results) else 2
+        if PHONE:
+            # Node A on its own, exactly as B: no Mac app, no window driver.
+            # As the Mac app's dev path starts it: the owner grants from A's terminal.
+            if LAN:
+                # Exactly A's remote-access listener and the phone's connections to it.
+                r.network_guard.allow_lan('a', LAN[0], r.ports['phone'][0], LAN[1])
+                r.log('phone: remote access on this Mac\'s LAN address, port', r.ports['phone'][0])
+            proc = r.in_pty('node-a', ['sandbox-exec', '-f', str(r.SANDBOX), r.BIN, 'start', '--config', str(r.ROOTS['a']/'konsensus.toml'), '--owner-control'], r.ROOTS['a'], {**os.environ, 'RUST_LOG':'info'})
+            r.network_guard.add('a', proc)
+            need(r.wait_until(lambda: r.api('a', 'GET', '/health')[0] == 200, 90), 'node A startup')
+            for n in ('a', 'b'): r.pair_reader(n)
+            setup_channels(infra)
+            phone_link = phone.cut_ticket(r.BIN, r.ROOTS['a']/'konsensus.toml')
+            ticket = phone.write_ticket(phone.ticket_path(root, r.E), phone_link)
+            r.log('phone: pairing ticket (one use, 30 min) written to', ticket, '- never copy it into evidence')
+            r.log('phone: run the phone steps, then create', root/'phone-done')
+            # A's spend grant needs the phrase A printed on its terminal, which is
+            # this runner's pty: the runner issues it, once, on a run-dir request.
+            # That bypasses a human at the console (regtest only; see the README).
+            grants = phone.GrantDesk(
+                root,
+                issue=lambda op, sats, duration: r.owner_grant(op, '--budget', str(sats), '--for', duration),
+                log=r.log)
+            r.log('phone: for the spend grant, write "<op> <sats> <for>" to', root/phone.GRANT_FILE,
+                  f'(mode 0600, at most {phone.GRANT_MAX_SATS} sats, one per run)')
+            # The operator creates phone-done when the phone steps end.
+            finished = phone.hold(root / 'phone-done', phone.hold_minutes(),
+                                  require_clean=r.network_guard.require_clean,
+                                  alive=lambda: phone.all_alive(r.procs),
+                                  keepalive=lambda: fixture('snapshot'),
+                                  now=time.monotonic, sleep=time.sleep,
+                                  grants=grants)
+            r.evidence.write('phone-after.json', {'phone_done': finished, 'capacities': capacities(),
+                                                  'payments_a': r.get('a', '/payments'),
+                                                  # None, or {'grant_source': 'runner-file', op, sats, for}.
+                                                  'spend_grant': grants.grant})
+            code = 0 if finished else 2
+        else:
+            wrapper = r.ROOTS['a']/'konsensus-dev-sidecar'
+            wrapper.write_text(f'#!/bin/sh\nif [ "$1" = start ]; then echo $$ > "{r.ROOTS["a"]}/node.pid"; fi\nexec sandbox-exec -f "{r.SANDBOX}" "{r.BIN}" "$@"\n')
+            wrapper.chmod(0o700)
+            r.SAVE_DIR.mkdir(mode=0o700, exist_ok=True)
+            env = r.app_env({'BITSOV_DEV_SIDECAR':str(wrapper), 'BITSOV_DEV_DATA_DIR':str(r.ROOTS['a'])})
+            local_config = r.tauri_config(root/'tauri.local.json', bundle_id)
+            r.in_pty('app', ['scripts/dev-node-from-main.sh', '--no-watch', '--config',str(local_config)], app, env)
+            need(r.wait_until(r.register_a, 600, .5), 'app starts node A')
+            need(r.wait_until(lambda: r.ui('ping'), 120, 1), 'real window driver')
+            r.evidence.write('window.json', r.ui('ping'))
+            from evidence import install
+            install(r)
+            r.snapshot('window-started')
+            r.run(r.BIN,'pair-window','--config',str(r.ROOTS['a']/'konsensus.toml'),'--seconds','60')
+            for n in ('a', 'b'): r.pair_reader(n)
+            setup_channels(infra)
+            # Step 10 restarts node A the way the app does: the same app command,
+            # which starts its sidecar node again on the same data directory.
+            r.relaunch_app = lambda: r.in_pty('app', ['scripts/dev-node-from-main.sh', '--no-watch', '--config',str(local_config)], app, env)
+            from scenario import run
+            run(r, fixture, capacities)
+            code = 0 if r.results and all(x['status'] == 'PASS' for x in r.results) else 2
     except BaseException:
         r.evidence.write('fatal.txt', traceback.format_exc())
         r.log(traceback.format_exc())
@@ -211,13 +271,22 @@ def main():
         for category in ('Caches','WebKit','Application Support','Saved Application State'):
             cache = Path.home()/'Library'/category/(bundle_id+'.savedState' if category=='Saved Application State' else bundle_id)
             if cache.exists(): shutil.rmtree(cache)
+        if PHONE:
+            # Node A's own output (teed to evidence) could carry the ticket: look in
+            # every evidence file, delete any that holds it, and fail the run.
+            leaked = phone.scrub_evidence(r.E, phone_link)
+            phone_link = None
+            if leaked:
+                code = 1
+                r.evidence.write('phone-ticket-leak.json', {'deleted_files': leaked})
         scan = r.evidence.scan()
         if not scan or r.network_guard.failures or r.capture_errors: code=1
         captures = list((r.E/'screenshots').glob('*.png'))
         requested = {p.stem for p in r.SHOTS.glob('*.html')}
         captured = {p.stem for p in captures}
         missing_captures = sorted(requested-captured)
-        if not captures or missing_captures: code=1
+        # Phone mode drives no Mac window, so it has no window captures to require.
+        if not PHONE and (not captures or missing_captures): code=1
         r.evidence.write('summary.json', {'exit_code':code,'steps':r.results,'elapsed_seconds':time.monotonic()-started,
             'network_guard':r.network_guard.report(),'evidence_scan_passed':scan,
             'native_screenshot_count':len(captures),

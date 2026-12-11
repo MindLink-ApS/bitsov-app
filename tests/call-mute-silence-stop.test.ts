@@ -32,6 +32,8 @@ const QUOTE: CallQuote = {
 /** One captured frame every 20 ms, as the capture worklet posts them. */
 const FRAME_MS = 20;
 const DETECT_MS = SILENT_FRAMES * FRAME_MS;
+/** A quiet room's noise floor: one 20 ms frame, built once. */
+const NOISE_FLOOR = new Float32Array(960).map((_, i) => (i % 7 - 3) * 1e-5);
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
 const ok = <T,>(value: T): Outcome<T> => ({ ok: true, value });
@@ -65,8 +67,9 @@ class FakeNode {
   port = { postMessage: vi.fn(), onmessage: null as ((event: { data: unknown }) => void) | null };
   gain = { value: 1 };
   onprocessorerror: (() => void) | null = null;
+  disconnected = false;
   connect<T>(next: T) { return next; }
-  disconnect() {}
+  disconnect() { this.disconnected = true; }
 }
 class FakeWorkletNode extends FakeNode {
   static made: { name: string; node: FakeWorkletNode }[] = [];
@@ -142,10 +145,14 @@ function phone() {
   calls = createCallEngine(deps);
   const engine = calls;
   // The capture worklet posts a frame every 20 ms: a quiet room's noise floor, or exact zeros.
+  // A disconnected capture worklet hears nothing and posts nothing; a capture node made later
+  // (a new call's audio graph) gets frames again, so the pump only skips, never stops.
   setInterval(() => {
     const capture = [...FakeWorkletNode.made].reverse().find((m) => m.name === 'bitsov-call-capture')?.node;
+    if (capture?.disconnected) return;
     const zero = osSilenced || !mic.enabled;
-    capture?.port.onmessage?.({ data: { type: 'frame', pcm: new Float32Array(960).map((_, i) => (zero ? 0 : (i % 7 - 3) * 1e-5)) } });
+    // A fresh buffer each frame, as the worklet transfers a new one every time.
+    capture?.port.onmessage?.({ data: { type: 'frame', pcm: zero ? new Float32Array(960) : NOISE_FLOOR.slice() } });
   }, FRAME_MS);
   const live = async () => {
     await engine.place(A, 'audio', QUOTE);
@@ -170,7 +177,9 @@ function phone() {
 }
 
 describe('a phone call muted, then unmuted into a silenced microphone', () => {
-  it('ends after a fresh detection and the grace; no minute is paid after that', async () => {
+  // About 40 s of call time with a 20 ms frame through the real capture path, under fake timers:
+  // under a second alone, past the 5 s default on a loaded machine. Nothing in it waits on the wall clock.
+  it('ends after a fresh detection and the grace; no minute is paid after that', { timeout: 20_000 }, async () => {
     const h = phone();
     await h.live();
     await vi.advanceTimersByTimeAsync(5_000);

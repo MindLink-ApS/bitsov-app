@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import type { JSX } from 'solid-js';
 import { DiscoverPanel, FrontDoorEditor, frontDoorOwnerAsk } from '../src/control/Discover';
@@ -23,6 +23,54 @@ describe('front door Discover and editor', () => {
     document.body.appendChild(root);
     return render(node, root);
   }
+
+  // VITE_KNOCK_IN_SEND: a read public card opens its chat. A read that answers
+  // late, after the link changed or Discover closed, must open nothing.
+  describe('a card read that answers late', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    function gatedRead() {
+      vi.stubEnv('VITE_KNOCK_IN_SEND', '1');
+      const source = sampleSource();
+      const read = source.frontDoorRead.bind(source);
+      let release!: () => void;
+      source.frontDoorRead = (link) => new Promise((resolve, reject) => { release = () => void read(link).then(resolve, reject); });
+      const opened: string[] = [];
+      const dispose = mount(() => (
+        <DiscoverPanel source={source} now={Date.now()} onKnocked={() => {}} onRead={(c) => opened.push(c.node_id)} />
+      ));
+      const paste = root.querySelector<HTMLTextAreaElement>('[data-discover-paste]')!;
+      const type = (v: string) => { paste.value = v; paste.dispatchEvent(new Event('input', { bubbles: true })); };
+      type(SAMPLE_PUBLIC_FRONT_DOOR_LINK);
+      root.querySelector<HTMLButtonElement>('[data-discover-read]')!.click();
+      return { opened, dispose, type, release: () => release() };
+    }
+
+    it('opens the card when nothing changed meanwhile (control)', async () => {
+      const g = gatedRead();
+      g.release();
+      await viWait();
+      expect(g.opened).toHaveLength(1);
+    });
+
+    it('opens nothing when the link was changed while it was out', async () => {
+      const g = gatedRead();
+      g.type('bitsov://front-door#another');
+      expect(root.querySelector('[data-discover-reading]')).toBeNull();
+      g.release();
+      await viWait();
+      expect(g.opened).toEqual([]);
+      expect(root.querySelector('[data-fd-name]')).toBeNull();
+    });
+
+    it('opens nothing when Discover was closed while it was out', async () => {
+      const g = gatedRead();
+      g.dispose();
+      g.release();
+      await viWait();
+      expect(g.opened).toEqual([]);
+    });
+  });
 
   it('reads a pasted sample card and shows Knock', async () => {
     const source = sampleSource();
@@ -182,7 +230,73 @@ describe('front door Discover and editor', () => {
     await viWait();
     root.querySelector<HTMLButtonElement>('[data-discover-knock]')!.click();
     await viWait();
-    expect(root.querySelector('[data-discover-error]')?.textContent).toMatch(/does not allow/i);
+    const shown = root.querySelector('[data-discover-error]')?.textContent ?? '';
+    expect(shown).toContain('This card did not lead to their box. Nothing was sent and nothing was paid. Ask them for a fresh card.');
+    expect(shown).not.toMatch(/front_door_invalid|dialed an address/);
+  });
+
+  // The node's own reason never reaches the owner: a failed Knock says, in plain
+  // words, that nothing was sent and nothing was paid. The app's own sentences stay.
+  describe('a failed Knock says it plainly', () => {
+    async function knockFails(reason: string) {
+      const source = sampleSource();
+      source.frontDoorOpen = () => Promise.reject(reason);
+      mount(() => <DiscoverPanel source={source} now={Date.now()} onKnocked={() => {}} />);
+      const paste = root.querySelector<HTMLTextAreaElement>('[data-discover-paste]')!;
+      paste.value = SAMPLE_PUBLIC_FRONT_DOOR_LINK;
+      paste.dispatchEvent(new Event('input', { bubbles: true }));
+      root.querySelector<HTMLButtonElement>('[data-discover-read]')!.click();
+      await viWait();
+      root.querySelector<HTMLButtonElement>('[data-discover-knock]')!.click();
+      await viWait();
+      return root.querySelector('[data-discover-error]')?.textContent ?? '';
+    }
+    const UNREACHED = 'We could not reach their box just now. Nothing was sent and nothing was paid. Try again in a little while.';
+    const ELSEWHERE = 'This card did not lead to their box. Nothing was sent and nothing was paid. Ask them for a fresh card.';
+
+    for (const [what, reason] of [
+      ['the node refused the dial', '/front-door/open failed (502): Recipient is offline.'],
+      ['the node gave no reason', '/front-door/open failed (503)'],
+      ['the answer could not be read', '/front-door/open decode failed: expected value at line 1 column 1'],
+    ] as const) {
+      it(`${what}: plain words, never the node's own`, async () => {
+        const shown = await knockFails(reason);
+        expect(shown).toContain(UNREACHED);
+        expect(shown).not.toContain('/front-door/open');
+        expect(shown).not.toContain('Recipient is offline.');
+      });
+    }
+
+    it('your own box did not answer: it says so, not that their box did not', async () => {
+      const shown = await knockFails('/front-door/open request failed: error sending request for url');
+      expect(shown).toContain('Your box did not answer just now. Nothing was sent and nothing was paid. Try again in a little while.');
+      expect(shown).not.toContain('/front-door/open');
+    });
+
+    it('a refusal code from their card says what to do, never the code', async () => {
+      const shown = await knockFails('/front-door/open failed (400): front_door_invalid: this is your own front door');
+      expect(shown).toContain('This is your own card. Nothing was sent and nothing was paid.');
+      expect(shown).not.toContain('front_door_invalid');
+    });
+
+    it('a text the app does not know is not shown as is', async () => {
+      const shown = await knockFails('peer_not_ready:not_synced');
+      expect(shown).toContain(UNREACHED);
+      expect(shown).not.toContain('peer_not_ready');
+    });
+
+    it('the node reached someone else: the card did not lead to their box', async () => {
+      const shown = await knockFails('/front-door/open: the node connected to someone else');
+      expect(shown).toContain(ELSEWHERE);
+      expect(shown).not.toContain('/front-door/open');
+    });
+
+    it("the app's own plain sentence is kept as it is", async () => {
+      const own = 'Your node only connects to peers you added yourself, and a front door does not add one. Nothing was sent.';
+      const shown = await knockFails(own);
+      expect(shown).toContain(own);
+      expect(shown).not.toContain(UNREACHED);
+    });
   });
 
   it('publishes My front door from the editor with preview', async () => {

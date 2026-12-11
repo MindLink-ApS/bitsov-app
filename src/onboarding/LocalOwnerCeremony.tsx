@@ -1,8 +1,11 @@
 import { t } from '../i18n';
 import { hostText } from '../control/hostCopy';
-import { createSignal, For, onCleanup, Show } from 'solid-js';
+import { createSignal, For, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { usePairingActivity } from '../pairingActivity';
 import { invoke } from '@tauri-apps/api/core';
+import { LocalTrustDisclosure } from './LocalTrustDisclosure';
+import { trustInSetup } from './trustInSetup';
+import { BACKUP_TOUCH_ID_REASON } from './backupSheet';
 export interface PendingOwner {
   ceremony_id: string; node_id: string; mnemonic: string;
   backup_check: number[]; expires_at: number;
@@ -29,11 +32,33 @@ export function LocalOwnerCeremony(props: {
   api?: OwnerApi; onComplete: () => void;
   /** False on a Mac without usable Touch ID: set up, but no spending approvals. */
   touchId?: boolean;
+  /** Initial action chosen when setting up this Mac; read once on mount. */
+  start?: 'create' | 'restore' | null;
+  /** Called once on mount when a non-null `start` intent has been consumed. */
+  onStartUsed?: () => void;
+  /** Called with the created node id before finalize is awaited when the local trust disclosure was shown for that press. */
+  onTrustPending?: (nodeId: string) => void;
+  /** Called if finalize rejects after `onTrustPending` ran, whether or not the ceremony is still mounted. */
+  onTrustPendingCancelled?: () => void;
+  /** Called with the created node id after finalize resolves when the local trust disclosure was shown for that press. */
+  onTrustReadInSetup?: (nodeId: string) => void;
+  /**
+   * Called just before a finalize, restore or reconcile call is awaited, and
+   * whether or not this ceremony is still mounted when it returns: a status
+   * poll can remove the ceremony while the host is finishing.
+   */
+  onFinishing?: () => void;
+  /** Called when that call rejects, mounted or not. */
+  onFinishFailed?: () => void;
 }) {
   usePairingActivity(() => true);
   const api = props.api ?? ownerApi;
   const touchId = () => props.touchId !== false;
-  const [step, setStep] = createSignal<'start' | 'phrase' | 'backup' | 'restore' | 'uncertain' | 'done'>('start');
+  const showTrustDisclosure = () => trustInSetup() && touchId();
+  const initialStart = untrack(() => props.start);
+  const [step, setStep] = createSignal<'start' | 'phrase' | 'backup' | 'restore' | 'uncertain' | 'done'>(
+    initialStart === 'restore' ? 'restore' : 'start',
+  );
   const [restoreWords, setRestoreWords] = createSignal('');
   const [phrase, setPhrase] = createSignal('');
   const [indices, setIndices] = createSignal<number[]>([]);
@@ -41,13 +66,19 @@ export function LocalOwnerCeremony(props: {
   const [error, setError] = createSignal('');
   let words = ['', '', ''];
   let ceremonyId: string | undefined;
+  let pendingNodeId: string | undefined;
   let root: HTMLElement | undefined;
   let alive = true;
+  let expired = false;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   const disarmExpiry = () => { clearTimeout(expiryTimer); };
-  const clear = () => {
+  const clearSecrets = () => {
     setPhrase(''); setRestoreWords(''); words.fill('');
     root?.querySelectorAll('input').forEach(input => { input.value = ''; });
+  };
+  const clear = () => {
+    clearSecrets();
+    pendingNodeId = undefined;
   };
   onCleanup(() => { alive = false; disarmExpiry(); clear(); });
   const run = async (action: () => Promise<void>) => {
@@ -58,18 +89,28 @@ export function LocalOwnerCeremony(props: {
   };
   const create = () => run(async () => {
     clear();
+    expired = false;
     const reply = await api.create();
     if (alive) {
       ceremonyId = reply.ceremony_id;
+      pendingNodeId = reply.node_id?.trim() ? reply.node_id : undefined;
       setIndices(reply.backup_check); setPhrase(reply.mnemonic); setStep('phrase');
       disarmExpiry();
       expiryTimer = setTimeout(() => {
-        clear(); setStep('uncertain'); setError(t('obLocalSetupExpired'));
+        expired = true; clear(); setStep('uncertain'); setError(t('obLocalSetupExpired'));
       }, Math.max(0, Math.min(30 * 60 * 1000, reply.expires_at * 1000 - Date.now())));
     }
     reply.mnemonic = '';
     // An unmounted screen must not retain a pending phrase it never showed.
     if (!alive) await api.cancel(reply.ceremony_id);
+  });
+  // The automatic create relies on the host storing no_touch_id before it
+  // starts the node (run_local_node in src-tauri/src/app.rs), so the ceremony
+  // cannot mount before Touch ID is known; a change to that start order must
+  // be checked against this.
+  onMount(() => {
+    if (initialStart === 'create' || initialStart === 'restore') props.onStartUsed?.();
+    if (initialStart === 'create' && untrack(touchId)) void create();
   });
   const cancel = () => run(async () => {
     clear(); setStep('uncertain');
@@ -78,11 +119,30 @@ export function LocalOwnerCeremony(props: {
     if (alive) { disarmExpiry(); setStep('start'); setError(t('obLocalSetupCancelled')); }
   });
   const finalize = () => run(async () => {
+    const disclosureShown = step() === 'backup' && showTrustDisclosure();
+    const nodeId = pendingNodeId;
+    const trustNodeId = disclosureShown && !expired ? nodeId : undefined;
     const submitted = words.map(w => w.trim().toLowerCase());
     clear(); setStep('uncertain');
     try {
+      if (trustNodeId) props.onTrustPending?.(trustNodeId);
+      props.onFinishing?.();
       await api.finalize(submitted);
-      if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
+      if (alive) {
+        disarmExpiry();
+        setStep('done');
+        if (disclosureShown && !expired && nodeId) props.onTrustReadInSetup?.(nodeId);
+      }
+      // The host finished it: report it even if a status poll has already
+      // taken this screen away, or the setup this Mac did is never counted.
+      props.onComplete();
+    } catch (e) {
+      props.onFinishFailed?.();
+      // Mounted or not, like onFinishFailed: a status poll can remove this
+      // screen while the call is out, and the pending trust read must not
+      // outlive a finalize that failed.
+      if (trustNodeId) props.onTrustPendingCancelled?.();
+      throw e;
     } finally { submitted.fill(''); }
   });
   // The phrase is read once, cleared from the field at once, and handed to the
@@ -93,8 +153,10 @@ export function LocalOwnerCeremony(props: {
     clear();
     if (!value) { setError(t('obEnterRecovery')); return; }
     void run(async () => {
-      await api.restore(value);
-      if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
+      props.onFinishing?.();
+      try { await api.restore(value); } catch (e) { props.onFinishFailed?.(); throw e; }
+      if (alive) { disarmExpiry(); setStep('done'); }
+      props.onComplete();
     });
   };
   return <section ref={root} class="panel" aria-label={t('obSetupMacOwner')} data-local-owner>
@@ -125,7 +187,7 @@ export function LocalOwnerCeremony(props: {
       <h3>{t('obWriteRecovery')}</h3>
       <p>{t('obRecoveryShownOnce')}</p>
       <p class="recovery-phrase" style={{ 'user-select': 'none', 'overflow-wrap': 'anywhere', 'line-height': '2' }}>{phrase()}</p>
-      <button disabled={busy()} onClick={() => { clear(); setStep('backup'); }}>{t('obWroteItDown')}</button>
+      <button disabled={busy()} onClick={() => { clearSecrets(); setStep('backup'); }}>{t('obWroteItDown')}</button>
     </Show>
     <Show when={step() === 'backup'}>
       <p>{t('obEnterThreeOrdered')}</p>
@@ -134,12 +196,21 @@ export function LocalOwnerCeremony(props: {
         <input id={`backup-${i()}`} type="password" autocomplete="off" autocapitalize="none" spellcheck={false}
           onInput={e => { words[i()] = e.currentTarget.value; }} disabled={busy()} />
       </div>}</For>
+      <Show when={showTrustDisclosure()}>
+        <LocalTrustDisclosure data-gate="g6-local-trust-in-setup">
+          <p>{t('obLocalTrustInSetup')}</p>
+        </LocalTrustDisclosure>
+      </Show>
+      {/* The Touch ID sheet's own words, shown before the press, so the sheet shows nothing new. */}
+      <Show when={touchId()}><p data-backup-sheet-text>{t('obBackupTouchIdAsks', BACKUP_TOUCH_ID_REASON)}</p></Show>
       <button disabled={busy()} onClick={finalize}>{touchId() ? t('obConfirmBackupTouchId') : t('obConfirmBackup')}</button>
     </Show>
     <Show when={step() === 'uncertain'}>
       <p>{t('obLocalSetupUncertain')}</p>
       <button disabled={busy()} onClick={() => run(async () => {
-        await api.reconcile(); if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
+        props.onFinishing?.();
+        try { await api.reconcile(); } catch (e) { props.onFinishFailed?.(); throw e; }
+        if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
       })}>{t('obCheckNodeContinue')}</button>
     </Show>
     <Show when={step() !== 'start' && step() !== 'restore' && step() !== 'done'}>

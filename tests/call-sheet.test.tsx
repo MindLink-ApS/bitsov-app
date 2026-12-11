@@ -50,7 +50,7 @@ const endedMinutes = (over: {
   };
   return {
     agreedBlockMsat: 10_000, reservationMaxMsat: 15_000, reservation, confirmed: true, confirming: over.confirming === true, holdError: null,
-    paidUntilMs: null, blocks: 0, receiptsMsat: 0, paying: over.paying,
+    paidUntilMs: null, paidUntilBlocks: 0, blocks: 0, receiptsMsat: 0, paying: over.paying,
     lostMinute: over.lostMinute === true, undeliveredMinute: over.undeliveredMinute === true,
     undeliveredPendingId: null, stop: null, settled: false, final: false,
   };

@@ -61,3 +61,43 @@ Native screenshot failure is reported, not silently treated as success.
 Evidence is scanned with the run's exact known credentials and the existing
 media-aware scanner. Native image pixels are not OCR-scanned; only the test
 app window is captured, using disposable identities.
+
+## Phone mode (`REAL_UI_PHONE=1`, off by default)
+
+For a phone app (a debug `regtest-test` build in the iOS Simulator) instead of
+the Mac window. With the exact value `1`, node A starts on its own, exactly as
+B does: no Mac app, no window driver, no window captures. A gets one extra
+listener, `[remote_access]` on its own ephemeral `127.0.0.1` port with
+`mdns = false`. A loopback listener advertises only itself, so the ticket names
+exactly that port. The run refuses 3141, 3242 and 1420 for every port it picks.
+
+After the channels are set up, `konsensus pair-ticket --ttl 30m` cuts one
+enrollment ticket. It is written at `0600` to `phone-pair-ticket` in the
+private run directory, never to evidence, and never through the command log
+(which records output). The runner logs the path, then keeps the network up
+until `phone-done` appears in the run directory, or `REAL_UI_PHONE_MINUTES`
+(default 30, at most 120) pass. While it holds, it checks the node socket
+guard on every pass and stops on a violation, and sends the fixture a read-only
+`snapshot` every 10 minutes so the fixture never reaches its own idle limit. Node A runs with `--owner-control`, so a spend grant needs the phrase A prints
+on its own terminal, which is this runner's. During the hold, the operator asks
+for it by writing one line `<op> <sats> <for>` (for example `op123 20 10m`) to
+`phone-grant` in the run directory, as a `0600` file of the same user. The
+runner then issues the grant itself through `konsensus grant`, once per run, at
+most 50 sats and 24 h, deletes the file, and logs "grant issued by the test
+runner on A's console, on a run-dir request (same uid)" with the op (never the phrase).
+`phone-after.json` records it as `spend_grant` with `grant_source:
+"runner-file"`.
+
+**This bypasses the human-at-console step, and it is for regtest only.** Any
+process of the same user can write that file, so such a grant is the runner's,
+not an owner's approval, and a run that uses it must never be reported as
+owner-approved. A malformed, second, linked or
+non-`0600` request is refused, logged and deleted; a file of another user or a
+run directory that is not `0700` stops the run. It records A's payments and the channel
+capacities in `phone-after.json`; deciding whether the phone's message counts is
+the run plan's job, not this script's. Exit 0 means `phone-done` was created; 2
+means it timed out.
+
+The phone steps and the simulator's socket watch are not part of this script.
+The iOS Simulator shares this Mac's loopback, so a phone run also needs the
+socket watch and stop rule from its run plan.

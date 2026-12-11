@@ -418,7 +418,8 @@ job; an iOS bundle would use these same triggers. The separate
 pull requests and manual runs, with three-day artifacts. They remain
 unsupported previews. These packaging jobs are not required checks.
 
-- Runner: `macos-14` (arm64). Toolchain: Node 22 and stable Rust. Permissions:
+- Runner: `macos-15` (arm64). GitHub stopped accepting `macos-14` jobs in
+  November 2026. Toolchain: Node 22 and stable Rust. Permissions:
   `contents: read` only. It uses `github.token` read-only for `gh release download`.
 - Fetches the pinned sidecar and explicitly re-verifies all sidecars before
   `scripts/package-mac.sh --dmg --use-existing-sidecar`. The offline checker

@@ -1077,6 +1077,8 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     approvalsPending: () => ok([]),
     approvalApprove: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
     deviceKeys: () => ok({ device_approvals: 'unavailable', owner_device_count: 0, device_keys: [] }),
+    weeklySelfApprove: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
+    weeklyOpen: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
     joinDevice: () => ok({state:'idle'} as const),
     deviceKeyStatus: () => {
       if (device.state === 'pending' && ++devicePolls >= GRANT_AFTER_POLLS) {

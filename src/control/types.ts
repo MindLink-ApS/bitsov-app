@@ -213,7 +213,7 @@ export type NodeOverview = {
   uptime_secs: number;
   lightning_backend: string | null;
   chain_backend: string | null;
-  /** Known node capabilities (`energy_v1`, `membrane_v1`, `call_meeting_v1`, `room_binding_v1`, `porch_read_v1`, `porch_quote_v1`, `front_door_v1`, `owner_device_approval_v1`, `owner_device_approval_breaker_reset_v1`, `starter_channel_request_v1`, `call_continuity_v1`, `call_reply_free_v1`, `standing_allowance_v1`); absent or empty on rc7. */
+  /** Known node capabilities (`energy_v1`, `membrane_v1`, `call_meeting_v1`, `room_binding_v1`, `porch_read_v1`, `porch_quote_v1`, `front_door_v1`, `owner_device_approval_v1`, `owner_device_approval_breaker_reset_v1`, `starter_channel_request_v1`, `call_continuity_v1`, `call_reply_free_v1`, `standing_allowance_v1`, `call_hold_renew_v1`, `owner_device_approval_weekly_budget_v1`, `owner_device_approval_weekly_budget_self_v1`, `relation_envelope_id_v1`); absent or empty on rc7. */
   capabilities?: string[];
   /** UDP port of the node's own STUN responder (`[calls] stun_listen`); absent when off. */
   stun_port?: number | null;
@@ -403,6 +403,12 @@ export type Doorstep = {
   expires_at: number;
   /** `bitsov://front-door#…` */
   link: string;
+  /** VITE_KNOCK_IN_SEND: read, not dialled yet; "Approve & send" dials first. */
+  pending?: boolean;
+  /** The operation of a first send to this card whose result was unknown: once the node reports it paid, the door is open. */
+  unknown_op?: string;
+  /** The name on their card: their own claim, display only. */
+  display_name?: string;
 };
 
 /** First-run funding shapes (unchanged from CS-2). */
@@ -474,6 +480,12 @@ export type ActionError = {
     // Owner approval from an enrolled owner device (src/control/ownerApproval.ts has the HTTP mapping).
     | 'approval_off' | 'approval_forbidden' | 'approval_budget_exceeded' | 'approval_expired' | 'approval_unknown'
     | 'approval_rate_limited' | 'approval_invalid' | 'approval_unsaved' | 'approval_changed' | 'approval_self'
+    // Node #696: device approvals pause after an owner device change; no weekly budget to open from yet.
+    | 'approval_key_cooldown' | 'weekly_budget_unknown'
+    // The window opened, but not by this call: the waiting budget approval was not added to it.
+    | 'budget_not_armed'
+    // The withdrawn request's absence could not be saved: payments were locked (fail closed).
+    | 'spend_not_saved'
     // H2 call admissions: a new offer while an earlier one is still open; ending one the host never recorded;
     // a second hangup; the node refusing a call signal before payment.
     | 'call_needs_node_upgrade' | 'call_unsupported'
@@ -501,6 +513,8 @@ export type ActionError = {
   reason?: string;
   /** `approval_budget_exceeded`: what the node says is left. */
   remaining_msat?: number;
+  /** `price_cap_exceeded` (`message_price_due`): exact all-in cap the retry needs. */
+  required_msat?: number;
   /** `payment_settled_undelivered` only. */
   undelivered?: Undelivered;
   /** `retry_needs_admission` / `readmission_quoted`: the price to approve, when the node could tell. */
@@ -532,18 +546,20 @@ export type UnresolvedCall = { index_id: string; acknowledged: boolean; hangup_c
 export type OpList = { operations: OpView[]; skipped: number; has_more: boolean; unresolved_calls?: UnresolvedCall[] };
 
 /**
- * Retry delivery paid nothing new, and delivering a paid, undelivered message
+ * Deliver again paid nothing new, and delivering a paid, undelivered message
  * still needs a payment: the message's price, and admission again if the
  * contact reconnected. `total_msat` is the cap the owner approves. `quoted`:
  * the contact's own signed quote; otherwise an estimate from the admission paid before.
+ * `total_only`: the node gave only the all-in total; the parts are unknown.
  */
-export type AdmissionPrice = { admission_msat: number; message_msat: number; max_routing_fee_msat?: number; total_msat: number; quoted: boolean };
+export type AdmissionPrice = { admission_msat: number; message_msat: number; max_routing_fee_msat?: number; total_msat: number; quoted: boolean; total_only?: boolean };
 
 /**
  * The node settled payment but the message did not go. `retry`: the node said a
- * retry re-sends its paid proof rather than paying again.
+ * retry re-sends its paid proof rather than paying again. `message_due_msat`:
+ * the recipient's message price still due on a retry (principal only), when reported.
  */
-export type Undelivered = { paid_msat: number; retry: boolean };
+export type Undelivered = { paid_msat: number; retry: boolean; message_due_msat?: number };
 
 /** Public owner handoff only; no owner credential is exposed to the app. */
 export type OwnerContactApproval = {
@@ -783,6 +799,11 @@ export type MinutesConsent = {
   block_msat: number;
   block_max_routing_fee_msat: number;
   max_hold_msat: number;
+  /**
+   * The call goes on past this hold: near its end the host asks the node to renew it this many
+   * minutes at a time, at the same per-minute price and allowance (node `call_hold_renew_v1`).
+   */
+  renew_minutes?: number;
 };
 /** M6 N3: the caller node's call-sized hold, as `GET /calls?peer=` reports it (msat). */
 export type CallReservation = {
@@ -845,7 +866,7 @@ export type Artifact =
       confirmedBy?: string }
   /**
    * Paid, not delivered. `text` is the owner's own draft, kept in memory for
-   * Retry delivery only. `admission`: Retry delivery paid nothing new and a
+   * Retry delivery only. `admission`: Deliver again paid nothing new and a
    * payment is still due; this is the price to approve. `pendingId`: the host
    * record this card is about.
    */

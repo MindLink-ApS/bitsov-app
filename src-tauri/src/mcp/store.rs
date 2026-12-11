@@ -1,4 +1,4 @@
-//! MCP phase 1, slice A1.1: the sealed approved-clients file (ADR H3953 A1 §1.5–§1.7).
+//! MCP phase 1: the sealed approved-clients file.
 //!
 //! **Not wired.** The file's whole content is sealed with the platform
 //! at-rest sealer under [`CLIENTS_PURPOSE`] (authenticated encryption), so any
@@ -10,7 +10,7 @@
 //! feature).
 //!
 //! R2 clients (known to this app, not to the node) are treated as cloud
-//! clients (ADR AI boundary, owner GO 26 Nov): they may see **counts only**
+//! clients (the app's AI boundary): they may see **counts only**
 //! ([`r2_preset_allowed`]), and never `balance` or `payments`
 //! ([`mcp_topic_allowed`]). A file written before that loads narrowed, never
 //! wider: those topics are dropped and `rounded` becomes `counts`. A file
@@ -51,7 +51,7 @@ pub const MAX_FILE_BYTES: usize = 64 * 1024;
 /// under the sealer's 4,096 bytes; eight would not fit.
 pub const MAX_CLIENTS: usize = 6;
 
-/// Whether new R2 pairings may still be made. The ADR's sunset: once the node
+/// Whether new R2 pairings may still be made. The planned sunset: once the node
 /// ships owner-set device approvals on file and flag boxes (N-5), this becomes
 /// `false` and new clients must pair with the node itself (R1).
 pub const R2_PAIRING_OPEN: bool = true;
@@ -169,7 +169,7 @@ pub fn r2_preset_allowed(preset: Preset) -> bool {
 
 /// Whether an MCP client may be given `topic`. `balance` and `payments` are
 /// never in a cloud client's scope, at any detail, with no setting to bring
-/// them back (owner GO, 26 Nov). `channels` stays, as counts only: no ids
+/// them back. `channels` stays, as counts only: no ids
 /// and no amounts (the counts preset). Exhaustive on purpose: a new topic is decided here.
 pub fn mcp_topic_allowed(topic: Topic) -> bool {
     match topic {
@@ -249,7 +249,7 @@ fn check(clients: &[StoredClient]) -> Result<(), StoreError> {
     }
 }
 
-/// A record written before the cloud scope (owner GO, 26 Nov), read narrowed
+/// A record written before the cloud scope, read narrowed
 /// and never wider: `balance` and `payments` are dropped, `rounded` becomes
 /// `counts`. A client that had only those two topics has nothing left to
 /// read and is dropped (`None`): it pairs again for what it may read.
