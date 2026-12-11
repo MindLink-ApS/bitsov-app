@@ -419,3 +419,39 @@ All four items are decided.
    the normal review gate, and a node-repository requirement (section 6). Until
    that setting ships, these flows do not work on such a box. Both real test
    boxes run this way today: they log `seed_password_not_typed`.
+
+## 11. First-message Touch ID send (`VITE_TOUCH_SEND_FIRST`)
+
+- **Build flag, off by default.** `VITE_TOUCH_SEND_FIRST=1` opts a build into
+  sending the first paid message to a contact right after that contact's Touch
+  ID approval, without a second Send press. When unset or set to any value
+  other than `"1"`, the app stays byte-for-byte on the two-press plain flow
+  (approve, then press Send).
+- **Owner decision (money).** Turning this flag on for a shipped build is an
+  owner decision because the first-message Touch ID tap moves money in one
+  step instead of requiring a separate Send press after approval.
+- **What the tap now also does.** When the flag is `"1"`, the budget read is
+  confirmed (`!budgetStale`) with no node grant yet, and a confirmed overview
+  read for the current node advertises `relation_envelope_id_v1`, the Send
+  button is labelled **Approve & send** (**Godkend & send** in Danish). One tap
+  freezes the message (recipient, text, quoted ceiling including any
+  first-contact door quote, and 10-minute wait limit), runs the per-contact
+  Touch ID approval, and dispatches that frozen message once only after a fresh
+  post-approval grant read confirms the exact `envelope_id` returned by that
+  approval is live and covers the approved ceiling.
+- **Fail-closed cases** (either falls back to the plain two-press flow or
+  leaves the message unsent — nothing is sent):
+  - `VITE_TOUCH_SEND_FIRST` unset or anything other than `"1"`.
+  - Confirmed node overview does not list `relation_envelope_id_v1`, fails to
+    load, names a different node id, or predates a node switch or reconnect.
+  - `relation_approve` returns no `envelope_id` (restores the draft to the
+    composer if free, else keeps an Unsent card, plain flow).
+  - `relation_approve` answers `device_remote_unsupported` (restores the draft
+    to the composer when free, else keeps an Unsent card explaining the box
+    does not take remote device approvals; never shows "not approved").
+  - Approval is cancelled or refused, or the fresh post-approval grant read is
+    stale/failed, expired, short of the approved ceiling, or names a missing or
+    different `envelope_id`.
+  - The message price changes before dispatch, the user switches chats while
+    waiting or queued, device approvals stop on this device, the node goes
+    offline, or the 10-minute wait expires.

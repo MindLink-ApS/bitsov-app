@@ -1,0 +1,46 @@
+{
+  "read_at": 1790000000000,
+  "status": {
+    "status": "ok",
+    "node_id": "1111111111111111111111111111111111111111111111111111111111111111",
+    "version": 2,
+    "connected_peers": 1,
+    "e2ee_sessions": 1,
+    "pending_deliveries": 0,
+    "lightning_available": true,
+    "block_height": 1,
+    "uptime_secs": 1,
+    "lightning_backend": "ldk",
+    "chain_backend": "esplora",
+    "max_call_minutes": 10,
+    "api_capabilities": [
+      "call_hold_renew_v1",
+      "owner_device_approval_v1",
+      "owner_device_approval_weekly_budget_v1",
+      "owner_device_approval_weekly_budget_self_v1",
+      "call_hold_renew_v2",
+      "unknown_future_v1"
+    ]
+  },
+  "overview": {
+    "node_id": "1111111111111111111111111111111111111111111111111111111111111111",
+    "status": "ok",
+    "version": "api v2",
+    "connected_peers": 1,
+    "e2ee_sessions": 1,
+    "pending_deliveries": 0,
+    "lightning_available": true,
+    "block_height": 1,
+    "uptime_secs": 1,
+    "lightning_backend": "ldk",
+    "chain_backend": "esplora",
+    "capabilities": [
+      "owner_device_approval_v1",
+      "call_hold_renew_v1",
+      "owner_device_approval_weekly_budget_v1",
+      "owner_device_approval_weekly_budget_self_v1"
+    ],
+    "max_call_minutes": 10,
+    "read_at": 1790000000000
+  }
+}

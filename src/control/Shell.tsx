@@ -5,7 +5,7 @@ import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { MicAccessNote } from './MicAccessNote';
 import { currentCallLimit, directChannelTo, knownCallLimit, RingBudgetNote } from './ringBudget';
-import { callContinuity, callReadiness, freeReplies } from './callCapabilities';
+import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
 import { OwnerApprovalSheets } from './OwnerApprovalSheet';
@@ -35,13 +35,19 @@ import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQr
 import { appPlatform, deviceWord, isMobilePlatform } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
-import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, refusalText, type ApprovalRequest, type ApprovalView, type DeviceKeysView } from './ownerApproval';
+import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, WEEKLY_BUDGET_TERMS, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
+import { touchSendFirstEnabled } from './touchSendFirst';
+import { sendPromptReason } from './sendPrompt';
+import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
+import { knockInSendEnabled } from './knockInSend';
+import { pausedUntilText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
 import { pollingSource } from './polling';
 import { deliveryPoller } from './deliveryPoll';
 import { readSpendPreset, saveSpendPreset } from './prefs';
 import { WelcomeHome } from './WelcomeHome';
+import { pasteOnWelcomeEnabled } from './pasteOnWelcome';
 import { ChainNotice } from './ChainNotice';
 import { DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
@@ -63,6 +69,8 @@ import { ContactPanel } from './ContactPanel';
 import { onEscape } from './escapeStack';
 import { custodyBadge, CustodyBadgeView } from './custody';
 import { CopyButton, NO_CHANNELS, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
+import { StarterAutoRequest, starterReadFor } from './StarterBalance';
+import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, type LoggedActivity } from './wallet';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
@@ -71,8 +79,8 @@ import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANT
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
 import { AUDIO_PLAYOUT_DELAY_MS, createCallVideo, trackVideoSource, type VideoStatus } from './callVideo';
 import { createNodeRoutedConnection, sealLabelScope, type SealState } from './nodeRoutedConnection';
-import { waitUntilPaid, type MinutesDeps, type MinutesView } from './callMinutes';
-import { callEndLine } from './callEnd';
+import { lastPaidMinute, renewalMinutes, waitUntilPaid, type MinutesDeps, type MinutesView } from './callMinutes';
+import { callEndLine, callTotalMsat } from './callEnd';
 import { callLines, isCallControlMessage } from './callHistory';
 import { hostCallSeal, hostMediaBridge, unavailableMediaBridge } from './mediaBridge';
 import { createCallAudio } from './callAudio';
@@ -183,6 +191,7 @@ import type {
   SpendView,
   DeviceView,
   TrackRef,
+  Undelivered,
   WalletOverview,
 } from './types';
 
@@ -311,6 +320,8 @@ export type Actions = {
   send: (t: TrackRef, text: string, maxMsat: number, firstContactMsat?: number, sendingId?: string) => Promise<Outcome<unknown>>;
   /** Puts a message in the stream as "Sending · up to N" before its send runs; `send` replaces it. */
   beginSending: (t: TrackRef, text: string, capMsat: number, waiting?: boolean | 'allowed') => string;
+  /** Takes a "Sending" bubble away when its send never ran (nothing was dispatched); `send` does this itself otherwise. */
+  dropSending: (t: TrackRef, id: string) => void;
   /**
    * A waiting bubble: `null` hands it to the send path (it becomes "Sending");
    * a reason ends it before anything was dispatched, kept whole as Unsent;
@@ -333,6 +344,20 @@ export type Actions = {
   stopRetrying: (t: TrackRef | null, pendingId: string | null) => Promise<Outcome<string>>;
   /** The door card: a stranger's signed quote, or null when the node cannot give one. */
   doorQuote: (peer: string) => Promise<FirstContactQuote | null>;
+  /** VITE_KNOCK_IN_SEND: dial a read card's node (pays nothing). An error message, or null when dialled. */
+  dialDoor: (step: Doorstep) => Promise<string | null>;
+  /** VITE_KNOCK_IN_SEND: the first send to this read card finished; price it live from now on. */
+  doorOpened: (peer: string) => void;
+  /** Opens Discover, where a contact's card link is read. */
+  openDiscover: () => void;
+  /** Whether this contact's read card still waits for its first send (not opened by any send yet). */
+  doorPending: (peer: string) => boolean;
+  /** A door total this contact's node refused before paying (msat), or null. Kept per contact for the app's life, not per open chat. */
+  doorRefusedFor: (peer: string) => number | null;
+  /** The refusal itself, with the sequence number a Try-again pass binds to. */
+  doorRefusal: (peer: string) => DoorRefusal | null;
+  /** Records (msat) or lifts (null) the refused door total for one contact. */
+  setDoorRefused: (peer: string, msat: number | null) => void;
   ownerRequest: (peer: string, cap: number, budget: number) => Promise<Outcome<OwnerContactApproval | null>>;
   ownerStatus: (id: string, recipient?: string, maxMsat?: number) => Promise<Outcome<OwnerContactApproval>>;
   /** Our node already holds an E2EE session with this contact: it admitted them, so a new client needs no first-contact approval. */
@@ -340,6 +365,17 @@ export type Actions = {
   /** Owner approval v1 (requester side): ask for an approval on the owner's other device, and read it back. */
   approvalRequest: (request: ApprovalRequest) => Promise<Outcome<ApprovalView>>;
   approvalStatus: (opId: string) => Promise<Outcome<ApprovalView>>;
+  /**
+   * Node #696: where spending waits on the box, ask for a weekly budget an
+   * owner device approves once (this Mac itself when it is the box's only
+   * owner device). Null keeps today's card.
+   */
+  weeklyOffer?: () => WeeklyOffer | null;
+  weeklyAsk?: WeeklyActions['weeklyAsk'];
+  weeklySelfApprove?: WeeklyActions['weeklySelfApprove'];
+  weeklyOpen?: WeeklyActions['weeklyOpen'];
+  /** After weeklyOpen: the console request it withdrew (`from`) and the request it made inside the budget (`to`). */
+  weeklyHandoff?: () => { from: string; to: string } | null;
   /** The node offers device-approved breaker resets (sub-flag) on this remote pairing. */
   breakerResetOffered?: () => boolean;
   /** Re-read the budget and its grant (after a reset). */
@@ -396,6 +432,7 @@ export function ControlCenter(props: Props) {
   let callPanel: HTMLElement | undefined;
   const [now, setNow] = createSignal(Date.now());
   const [overview, setOverview] = createSignal<NodeOverview | null>(null);
+  const [overviewConfirmed, setOverviewConfirmed] = createSignal(false);
   const [readinessRefused, setReadinessRefused] = createSignal(false);
   const moneyBlocked = () => !live() || readinessRefused() || overview()?.money_ready === false;
   // The node's own STUN responder, if `/status` reports one (offered in Settings).
@@ -405,15 +442,33 @@ export function ControlCenter(props: Props) {
       ? { port: o.stun_port, url: o.stun_url ?? null } : null;
   }, null, { equals: (a, b) => a?.port === b?.port && a?.url === b?.url });
   let overviewRevision = 0;
+  const dropOverviewCapabilities = () => {
+    if (!touchSendFirstEnabled()) return;
+    overviewRevision += 1;
+    setOverviewConfirmed(false);
+  };
   const live = () => props.active && (props.live ?? (props.ready && !props.retryAfterSecs));
   const polling = pollingSource(() => props.source, live, () => props.remote === true);
   createEffect(() => { if (live()) polling.resume(); });
   onCleanup(polling.close);
   const source = readinessSource(() => polling.source, moneyBlocked, () => {
     overviewRevision += 1;
+    if (touchSendFirstEnabled()) setOverviewConfirmed(false);
     setReadinessRefused(true);
     setOverview((old) => old ? { ...old, money_ready: false, readiness: null } : old);
   });
+  const relationEnvelopeIdCapable = () => {
+    if (!touchSendFirstEnabled()) return false;
+    if (!overviewConfirmed() || !!errors.overview || !live()) return false;
+    const o = overview();
+    const current = props.ownId?.toLowerCase() ?? '';
+    if (!o || !current || !o.node_id || o.node_id.toLowerCase() !== current) return false;
+    return o.capabilities?.includes(RELATION_ENVELOPE_ID_CAPABILITY) === true;
+  };
+  const reconnect = () => {
+    if (touchSendFirstEnabled()) dropOverviewCapabilities();
+    return props.onReconnect?.();
+  };
   // Only owner-authenticated /status supplies the node's STUN URL and source.
   createEffect(() => {
     const o = overview();
@@ -655,6 +710,44 @@ export function ControlCenter(props: Props) {
   const [introduced, setIntroduced] = createStore<Record<string, Introduction>>({});
   /** Front-door Knocks: distinct from introductions so we never re-dial as introduce. */
   const [doorstep, setDoorstep] = createStore<Record<string, Doorstep>>({});
+  /**
+   * A newly read or knocked card replaces what was kept for that contact, it
+   * is never merged in: a store merge would keep fields of the old card (a
+   * read card's `pending`, its unknown first send) on a door the Knock opened.
+   */
+  const putDoorstep = (step: Doorstep) => {
+    setDoorstep(step.node_id.toLowerCase(), reconcile(step));
+  };
+  // Refused door totals by contact (lower-cased id). Outside the composer, so
+  // leaving the chat, or writing to someone else, never forgets a refusal.
+  const [doorRefusals, setDoorRefusals] = createStore<Record<string, DoorRefusal | undefined>>({});
+  /** Every stored refusal is a new one, even at the same total. */
+  let doorRefusalSeq = 0;
+  /**
+   * Sends to a contact whose result was unknown, by operation id. If the node
+   * later confirms one paid (a receipt, or its record after a check), the
+   * contact was admitted: a refusal of an earlier first-message total no
+   * longer says anything about their price.
+   */
+  const admittingOps = new Map<string, string>();
+  /**
+   * A message or file to a contact whose result is not known. Its operation
+   * is remembered for that contact (and, for a read card's first send, on the
+   * card). An uncertain error's id may name another contact's pending payment,
+   * so it counts only when the record that later confirms it names this contact.
+   */
+  const noteUnknownTo = (t: TrackRef, r: Outcome<unknown>) => {
+    if (r.ok || t.kind !== 'peer' || !r.error.operation_id || provenUnpaid(r.error.code)) return;
+    const peer = t.id.toLowerCase();
+    admittingOps.set(r.error.operation_id, peer);
+    if (doorstep[peer]?.pending) setDoorstep(peer, 'unknown_op', r.error.operation_id);
+  };
+  /** The node confirmed `opId` paid, in a record that names `peer`. */
+  const admittedBy = (opId: string, peer: string) => {
+    if (admittingOps.get(opId) !== peer.toLowerCase()) return;
+    admittingOps.delete(opId);
+    setDoorRefusals(peer.toLowerCase(), undefined);
+  };
   /** An introduction that finished while the owner was elsewhere: shown, never navigated to. */
   const [introNotice, setIntroNotice] = createSignal<Introduction | null>(null);
   const openIntroduced = (card: Introduction) => {
@@ -778,16 +871,18 @@ export function ControlCenter(props: Props) {
     }).finally(() => setRoomPages(id, 'loading', false));
   };
 
-  const attempt = async <T,>(area: string, run: () => Promise<T>, apply: (v: T) => void) => {
+  const attempt = async <T,>(area: string, run: () => Promise<T>, apply: (v: T) => void, onError?: () => void) => {
     try {
       apply(await run());
       setErrors(area, undefined);
     } catch (e) {
+      onError?.();
       setErrors(area, asActionError(e).code === 'not_ready' ? undefined : typeof e === 'string' ? e : asActionError(e).message);
     }
   };
   const loadOverview = () => {
     const revision = ++overviewRevision;
+    const expectedNode = touchSendFirstEnabled() ? (props.ownId?.toLowerCase() ?? '') : '';
     return attempt('overview', () => source.nodeOverview(), (value) => {
       if (revision !== overviewRevision) return;
       const recovering = (readinessRefused() || overview()?.money_ready === false) && value.money_ready !== false;
@@ -801,6 +896,12 @@ export function ControlCenter(props: Props) {
         if (t?.kind === 'peer') void loadPrice(t);
         if (t?.kind === 'room') void attempt('quote', () => source.roomQuote(t.id), (q) => { if (track() && trackKey(track()!) === trackKey(t)) setRoomQuote(q); });
       }
+      if (touchSendFirstEnabled()) {
+        const currentNode = props.ownId?.toLowerCase() ?? '';
+        setOverviewConfirmed(!!value.node_id && !!currentNode && value.node_id.toLowerCase() === expectedNode && value.node_id.toLowerCase() === currentNode);
+      }
+    }, () => {
+      if (touchSendFirstEnabled() && revision === overviewRevision) setOverviewConfirmed(false);
     });
   };
   const loadPeers = () => attempt('peers', () => source.peers(), (value) => {
@@ -830,11 +931,23 @@ export function ControlCenter(props: Props) {
   }, { defer: true }));
   const loadRooms = () => attempt('rooms', () => source.rooms(), setRooms);
   const loadWallet = () => attempt('wallet', () => source.wallet(), value => { watchWalletAt = Date.now(); setWallet(value); });
-  const loadSpend = () => attempt('spendPoll', () => source.spendStatus(), (value) => {
+  // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
+  // replacement before the handoff names it, and a waiting message would take that for another request.
+  let weeklyOpening = 0;
+  let spendEpoch = 0;
+  const loadSpend = () => {
+    const epoch = spendEpoch;
+    return attempt('spendPoll', () => source.spendStatus(), (value) => {
+      // Started before or during a weekly open: dropped; the open's own answer (or the next read) is applied.
+      if (weeklyOpening > 0 || epoch !== spendEpoch) return;
+      applySpendRead(value);
+    });
+  };
+  const applySpendRead = (value: SpendView) => {
     const resolved = spend()?.state !== 'open' && value.state === 'open';
     setSpend(value);
     if (resolved) { setErrors('spend', undefined); clearContactApprovalError(); }
-  });
+  };
   // Never an error line of its own: without a device key the console path stays.
   const loadDevice = () => source.deviceKeyStatus().then(setDevice, () => setDevice(null));
   // Owner approval (owner_device_approval_v1): this pairing may approve other
@@ -868,10 +981,19 @@ export function ControlCenter(props: Props) {
     return pending.value.some((v) => v.op_id === opId && v.status === 'pending') ? 'pending' : 'gone';
   };
   createEffect(on(approvalsCapable, (on) => { if (on) void loadApprovals(); else { setDeviceKeys(null); setApprovals([]); setApprovalsError(null); } }));
+  // Spending now waits on the box: read the owner devices and any pause again,
+  // so the weekly budget card (node #696) offers what is true now.
+  createEffect(on(() => spend()?.pending?.op_id, (op) => { if (op && approvalsCapable()) void loadApprovals(); }, { defer: true }));
   const approveOwner = async (opId: string, message: string) => {
     const r = await act(() => source.approvalApprove(opId, message));
     void loadApprovals();
     return r;
+  };
+  const [weeklyHandoff, setWeeklyHandoff] = createSignal<{ from: string; to: string } | null>(null);
+  /** Node #696: device approvals pause until then (unix ms) after an owner device change; null without a pause. */
+  const approvalsPausedUntil = () => {
+    const until = deviceKeys()?.owner_key_cooldown_until;
+    return typeof until === 'number' && until * 1000 > now() ? until * 1000 : null;
   };
   const approvalsWaiting = () => (canApprove() ? approvals().filter((v) => v.expires_at * 1000 > now()).length : 0);
   const loadBudget = () => {
@@ -995,6 +1117,7 @@ export function ControlCenter(props: Props) {
     deliveryChecks.stop();
     generation += 1;
     polling.stop();
+    if (touchSendFirstEnabled()) dropOverviewCapabilities();
     budgetRevision += 1;
     setBudgetConfirmed(false);
     timers.forEach(clearTimeout);
@@ -1002,6 +1125,24 @@ export function ControlCenter(props: Props) {
     unlisten?.();
     unlisten = undefined;
   };
+
+  // Drop confirmed overview capabilities on any connection or node change so a
+  // pre-switch or pre-reconnect read can never bind a later approval.
+  const liveMemo = createMemo(live);
+  const overviewScope = createMemo(() => `${props.ownId?.toLowerCase() ?? ''}|${props.remote === true ? '1' : '0'}`);
+  const sourceMemo = createMemo(() => props.source);
+  createEffect(on(liveMemo, (isLive) => {
+    if (touchSendFirstEnabled() && !isLive) dropOverviewCapabilities();
+  }, { defer: true }));
+  createEffect(on(
+    [overviewScope, sourceMemo],
+    () => {
+      if (!touchSendFirstEnabled()) return;
+      dropOverviewCapabilities();
+      if (live()) void loadOverview();
+    },
+    { defer: true },
+  ));
 
   // Memoised: the host poll hands App a fresh status object every 1.5 s, and
   // the subscription must restart only when `active` actually flips.
@@ -1044,11 +1185,18 @@ export function ControlCenter(props: Props) {
           .onLive((event) => {
             if (event.type === 'link') {
               if (mine !== generation) return;
-              if (event.state === 'open' && link() !== null && link() !== 'open') reconcileCallHistory();
-              if (event.state === 'open' && link() !== 'open') deliveryChecks.catchUp();
+              const prevLink = link();
+              if (event.state === 'open' && prevLink !== null && prevLink !== 'open') reconcileCallHistory();
+              if (event.state === 'open' && prevLink !== 'open') deliveryChecks.catchUp();
               setLink(event.state);
-              if (event.state !== 'open') { budgetRevision += 1; setBudgetConfirmed(false); }
-              else if (live()) void loadSpend().then(() => { if (mine === generation && live()) return loadBudget(); });
+              if (event.state !== 'open') {
+                if (touchSendFirstEnabled()) dropOverviewCapabilities();
+                budgetRevision += 1;
+                setBudgetConfirmed(false);
+              } else if (live()) {
+                if (touchSendFirstEnabled() && prevLink !== null && prevLink !== 'open') void loadOverview();
+                void loadSpend().then(() => { if (mine === generation && live()) return loadBudget(); });
+              }
               // Back after a gap: re-read the open track so nothing is missed.
               if (event.state === 'open' && live() && track()) loadThread(track()!);
               if (event.state === 'open' && live() && caps().membrane) void loadMembrane();
@@ -1217,6 +1365,12 @@ export function ControlCenter(props: Props) {
    * names the operation an error is about, which may be another one (its
    * pending fence), so it never identifies, deletes or relabels that card as sent.
    */
+  /** A pending read card ends when the operation it waits on is the one confirmed. */
+  const endCard = (peer: string, opId: string) => {
+    const key = peer.toLowerCase();
+    const step = doorstep[key];
+    if (step?.pending && step.unknown_op === opId) setDoorstep(key, { ...step, pending: false, unknown_op: undefined });
+  };
   const opOf = (a: Artifact): string | undefined =>
     a.type === 'failed' ? a.error.operation_id : a.type === 'undelivered' ? a.operationId : a.type === 'restored' ? a.op.op_id : undefined;
   /** Operations a receipt confirmed: an op list snapshot never brings them back as open. */
@@ -1229,6 +1383,9 @@ export function ControlCenter(props: Props) {
   const confirmOperation = (t: TrackRef, opId: string | undefined, messageId: string) => {
     if (!opId) return;
     confirmedOps.add(opId);
+    if (t.kind === 'peer') admittedBy(opId, t.id);
+    // A receipt for the send whose result was unknown: its card's door is open.
+    if (t.kind === 'peer') endCard(t.id, opId);
     setArtifacts(trackKey(t), (old) => (old ?? [])
       .filter((a) => a.type !== 'restored' || a.op.op_id !== opId)
       // A failed card linked to it keeps its words; its cached money claim (e.g. "not paid") is superseded by the receipt.
@@ -1242,6 +1399,14 @@ export function ControlCenter(props: Props) {
   const foldOps = (t: TrackRef, list: OpList) => {
     if (t.kind !== 'peer') return;
     const key = trackKey(t);
+    // A read card whose first send's result was unknown: the node's record of
+    // that very operation (by id, never by clock) says whether it went through.
+    const step = doorstep[t.id.toLowerCase()];
+    const own = (o: OpView) => o.peer.toLowerCase() === t.id.toLowerCase();
+    if (step?.pending && step.unknown_op && list.operations.some((o) => own(o) && o.op_id === step.unknown_op && DOOR_OPEN_OP.has(o.state))) {
+      endCard(t.id, step.unknown_op);
+    }
+    for (const o of list.operations) if (DOOR_OPEN_OP.has(o.state)) admittedBy(o.op_id, o.peer);
     // A snapshot may predate a receipt: a confirmed operation is never shown as open again.
     const byId = new Map(list.operations.filter((o) => o.peer.toLowerCase() === t.id.toLowerCase() && !confirmedOps.has(o.op_id)).map((o) => [o.op_id, o]));
     const known = new Set((threads.t[key] ?? []).map((m) => m.id));
@@ -1379,6 +1544,9 @@ export function ControlCenter(props: Props) {
   /** A message the node took: show it in the thread with what it paid. */
   const sentOne = (t: TrackRef, receipt: SendReceipt, text: string, entrance = true) => {
     confirmOperation(t, receipt.operation_id, receipt.message_id);
+    // A message reached them (a send, a Retry delivery, a room leg): their door
+    // is open, so a read card for them no longer waits for its first send.
+    if (t.kind === 'peer' && doorstep[t.id.toLowerCase()]?.pending) setDoorstep(t.id.toLowerCase(), 'pending', false);
     setPaid(receipt.message_id, receipt.amount_msat);
     setAllowances(receipt.message_id, {
       total_msat: receipt.total_msat ?? receipt.amount_msat + (receipt.readmission_msat ?? 0) + (receipt.max_routing_fee_msat ?? 0),
@@ -1621,6 +1789,7 @@ export function ControlCenter(props: Props) {
     directChannel: (peer, q) => directChannelTo(peerById().get(peer.toLowerCase()), wallet()?.channels ?? null, q),
     // Only by the exact names our node and the caller's node advertise; an older node lists neither.
     callContinuity: () => callContinuity(overview()?.capabilities),
+    holdRenew: () => holdRenewal(overview()?.capabilities),
     freeReply: (peer) => freeReplies(overview()?.capabilities, peerById().get(peer.toLowerCase())),
     sendFree: (peer, kind, plaintext) => act(() => source.callFreeReply(peer, kind, plaintext)),
     quote: (peer) => act(() => source.callQuote(peer)),
@@ -1879,7 +2048,12 @@ export function ControlCenter(props: Props) {
       // The read started next is the first one after this approval returned.
       const readsFrom = budgetReadSeq + 1;
       void loadBudget();
-      return { ok: r.ok, envelopeId: r.ok ? r.value.envelope_id ?? null : null, readsFrom };
+      return {
+        ok: r.ok,
+        envelopeId: r.ok ? r.value.envelope_id ?? null : null,
+        readsFrom,
+        remoteUnsupported: !r.ok && r.error.code === 'device_remote_unsupported',
+      };
     },
     budgetReadApplied,
     followUpRead: () => (budgetReadApplied() === 0 && budgetInFlight && budgetInFlight.stamp > budgetResetAt ? budgetInFlight.done : null),
@@ -1900,9 +2074,11 @@ export function ControlCenter(props: Props) {
         void loadBudget();
         void loadWallet();
       }
-      // The check may have settled an open operation: re-read the host's record for this chat.
+      // The check may have settled an open operation: re-read the host's record
+      // for this chat (which also ends a read card whose first send it was), and
+      // its thread, where a settled send now shows.
       const here = track();
-      if (here) loadOps(here);
+      if (here) { loadOps(here); loadThread(here); }
       return r;
     },
     approveBudget: async (ceilingMsat, preset) => {
@@ -1952,11 +2128,53 @@ export function ControlCenter(props: Props) {
       return { ...approvalResult(r), readsFrom };
     },
     doorQuote: (peer) => source.firstContactQuote(peer),
+    dialDoor: async (step) => {
+      try {
+        await source.frontDoorOpen(step.link, false);
+        return null;
+      } catch (e) {
+        // Said plainly, for message and file alike: see plainDialFailure.
+        return plainDialFailure(e);
+      }
+    },
+    openDiscover: () => setTrack({ kind: 'discover' }),
+    doorPending: (peer) => doorstep[peer.toLowerCase()]?.pending === true,
+    doorOpened: (peer) => { if (doorstep[peer.toLowerCase()]?.pending) setDoorstep(peer.toLowerCase(), 'pending', false); },
+    doorRefusedFor: (peer) => doorRefusals[peer.toLowerCase()]?.msat ?? null,
+    doorRefusal: (peer) => doorRefusals[peer.toLowerCase()] ?? null,
+    setDoorRefused: (peer, msat) => setDoorRefusals(peer.toLowerCase(), msat === null ? undefined : { msat, seq: ++doorRefusalSeq }),
     ownerRequest: (peer, cap, budget) => act(() => source.firstContactRequest(peer, cap, budget)),
     ownerStatus: (id, recipient, maxMsat) => act(() => maxMsat === undefined ? source.firstContactStatus(id, recipient) : source.firstContactStatus(id, recipient, maxMsat)),
     knownAtNode: (peer) => peerById().get(peer.toLowerCase())?.session === true,
     approvalRequest: (request) => act(() => source.approvalRequest(request)),
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
+    weeklyOffer: () => weeklyOffer(overview()?.capabilities, approvalsCapable() ? deviceKeys() : null, device()?.state === 'registered', now()),
+    weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS } })),
+    weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
+    weeklyHandoff,
+    weeklyOpen: async () => {
+      setErrors('spend', undefined);
+      const from = spend()?.pending?.op_id ?? null;
+      weeklyOpening += 1;
+      spendEpoch += 1;
+      let r: Outcome<SpendView>;
+      try {
+        r = await act(() => source.weeklyOpen());
+      } finally {
+        weeklyOpening -= 1;
+        spendEpoch += 1;
+      }
+      // One update: a message waiting on the withdrawn request moves to its replacement before it sees the new view.
+      if (r.ok) batch(() => {
+        const to = r.value.request_id ?? null;
+        setWeeklyHandoff(from && to && from !== to ? { from, to } : null);
+        setSpend(r.value);
+      });
+      else void loadSpend();
+      void loadBudget();
+      void loadApprovals();
+      return r;
+    },
     breakerResetOffered: () => props.remote === true && overview()?.capabilities?.includes(OWNER_DEVICE_BREAKER_RESET) === true,
     refreshBudget: () => void loadBudget(),
     ownerCancel: (id) => source.firstContactCancel(id).catch(() => {}),
@@ -1964,6 +2182,9 @@ export function ControlCenter(props: Props) {
       type: 'sending', text, capMsat, ...(waiting ? { waiting: true as const } : {}), ...(waiting === 'allowed' ? { waitWord: 'allowed' as const } : {}),
       ...(t.kind === 'room' ? { memberCaps: Object.fromEntries((roomQuote()?.members ?? []).map((m) => [m.node_id, m.msat])) } : {}),
     }),
+    dropSending: (t, id) => {
+      if ((artifacts[trackKey(t)] ?? []).find((x) => x.id === id)?.type === 'sending') dropArtifact(t, id);
+    },
     keepUnsent: (t, text, reason) => { addArtifact(t, { type: 'unsent', text, why: 'refused', reason }); },
     settleWaiting: (t, id, reason) => {
       const a = (artifacts[trackKey(t)] ?? []).find((x) => x.id === id);
@@ -1998,6 +2219,7 @@ export function ControlCenter(props: Props) {
         : Object.fromEntries((roomQuote()?.members ?? []).map((m) => [m.node_id, m.msat]));
       const settled = await act(() => source.send(t.id, t.kind === 'room', text, maxMsat, t.kind === 'room' ? memberCaps : undefined, firstContactMsat));
       const r = settled;
+      noteUnknownTo(t, r);
       // Classified by error code only. An error's operation_id is a link: the
       // host reuses an id for a resend over a resumable record, and names its
       // pending fence's op, so an id never proves that nothing was dispatched.
@@ -2082,6 +2304,7 @@ export function ControlCenter(props: Props) {
       update({ ownerApproval: null });
       const r = await act(() => source.retry(t.id, text, approvedMsat));
       void loadBudget();
+      const withoutDue = ({ message_due_msat: _, ...rest }: Undelivered) => rest;
       if (r.ok) {
         setPendingRevision((v) => v + 1);
         update(null);
@@ -2094,14 +2317,14 @@ export function ControlCenter(props: Props) {
         update({ ownerApproval: null, note: isChainUnavailable(r.error) ? tr('chainUnavailableRetry') : null });
       } else if (r.error.code === 'retry_needs_admission') {
         // Stopped before paying: the price to approve, when the node could tell.
-        update({ admission: r.error.admission ?? null, note: r.error.message });
+        update({ paid: withoutDue(a.paid), admission: r.error.admission ?? null, note: r.error.message });
       } else {
         // A refusal before dispatch (approval, price) keeps the retry; anything else ends it.
         // A refused approved price is spent: Retry delivery asks for the current one.
         // Only a code proven unpaid keeps Retry delivery: any other (e.g. budget_unreadable after a paid
         // retry, app.rs refine_retry_fee) may have paid, so retrying from here could pay again.
         const ends = r.error.code === 'retry_unavailable' || !provenUnpaid(r.error.code);
-        update({ paid: { ...a.paid, retry: !ends }, note: r.error.message, admission: r.error.code === 'price_cap_exceeded' ? null : a.admission });
+        update({ paid: { ...withoutDue(a.paid), retry: !ends }, note: r.error.message, admission: r.error.code === 'price_cap_exceeded' ? null : a.admission });
       }
       return r;
     },
@@ -2165,6 +2388,7 @@ export function ControlCenter(props: Props) {
       void loadBudget();
       void loadWallet();
       if (!r.ok && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) void attempt('quote', () => source.filePrice(), setFilePrice);
+      noteUnknownTo(t, r);
       if (r.ok) {
         confirmOperation(t, r.value.operation_id, r.value.message_id);
         if (isVoiceNote(200, file.name)) voiceUrls.set(r.value.message_id, Promise.resolve(URL.createObjectURL(file)));
@@ -2265,9 +2489,12 @@ export function ControlCenter(props: Props) {
   };
   const closeWallet = () => { setWalletTab(null); if (phoneShell()) setPhoneTab('chats'); };
 
+  // VITE_PASTE_ON_WELCOME: a link read on the start screen, handed to Browse once.
+  const [welcomeLink, setWelcomeLink] = createSignal<string | null>(null);
   const welcomeHome = () => <WelcomeHome overview={overview()} moneyBlocked={moneyBlocked()} walletReady={wallet() !== null && !errors.wallet}
       onShare={() => { setTab('frontdoor'); setContextOpen(true); }}
       onAddContact={() => setTrack({ kind: 'discover' })}
+      onReadCard={pasteOnWelcomeEnabled() ? (link) => { setWelcomeLink(link); setTrack({ kind: 'discover' }); } : undefined}
       onAddSats={() => openWallet('receive')} />;
 
   // Desktop: the money notice floats over the message list (StreamFrame) when there is one, and
@@ -2327,7 +2554,7 @@ export function ControlCenter(props: Props) {
         peersPending={!peersLoaded()}
         peersError={errors.peers}
         peersErrorInMain={!phoneShell() && !track() && !peersLoaded() && walletTab() === null}
-        onReconnect={async () => { await props.onReconnect?.(); await loadPeers(); }}
+        onReconnect={async () => { await reconnect(); await loadPeers(); }}
         rooms={rooms()}
         nodeRooms={nodeRooms()}
         nodeKnown={overview() !== null}
@@ -2387,7 +2614,7 @@ export function ControlCenter(props: Props) {
             <Show when={peersLoaded()} fallback={
               <div class="empty-track">
                 <Show when={errors.peers} fallback={<DelayedSpinner />}>
-                  <SoftError message={errors.peers!} summary={tr('caCouldNotLoadContacts')} onReconnect={async () => { await props.onReconnect?.(); await loadPeers(); }} />
+                  <SoftError message={errors.peers!} summary={tr('caCouldNotLoadContacts')} onReconnect={async () => { await reconnect(); await loadPeers(); }} />
                 </Show>
               </div>
             }>{welcomeHome()}</Show>
@@ -2445,6 +2672,8 @@ export function ControlCenter(props: Props) {
                   <DiscoverPanel
                     source={source}
                     now={now()}
+                    initialLink={welcomeLink() ?? undefined}
+                    onInitialLinkTaken={() => setWelcomeLink(null)}
                     onKnocked={(card) => {
                       const step: Doorstep = {
                         node_id: card.node_id,
@@ -2456,10 +2685,30 @@ export function ControlCenter(props: Props) {
                         issued_at: card.issued_at,
                         expires_at: card.expires_at,
                         link: card.link,
+                        // Knocked: their door is open, nothing waits on a first send.
+                        pending: false,
                       };
-                      setDoorstep(card.node_id.toLowerCase(), step);
+                      putDoorstep(step);
                       openDoorstep(step);
                     }}
+                    onRead={knockInSendEnabled() ? (card) => {
+                      // Read, not dialled: the first "Approve & send" dials, approves and sends.
+                      const step: Doorstep = {
+                        node_id: card.node_id,
+                        network: card.network,
+                        endpoint: card.endpoint,
+                        reach: card.reach,
+                        admission_msat: card.prices.admission_msat,
+                        message_msat: card.prices.message_msat,
+                        issued_at: card.issued_at,
+                        expires_at: card.expires_at,
+                        link: card.link,
+                        pending: true,
+                        display_name: card.profile.display_name,
+                      };
+                      putDoorstep(step);
+                      openDoorstep(step);
+                    } : undefined}
                   />
                 </Match>
                 <Match when={t().kind === 'bound' ? localRoom((t() as { id: string }).id) : undefined}>
@@ -2540,11 +2789,12 @@ export function ControlCenter(props: Props) {
                     budgetError={errors.budget ?? errors.budgetPoll}
                     approvalError={approvalErrorFor(t())}
                     budgetStale={grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll))}
+                    relationEnvelopeIdCapable={relationEnvelopeIdCapable()}
                     actions={actions}
                     now={now()}
                     error={threadError[trackKey(t())]}
                     read={threadRead[trackKey(t())] ?? 'pending'}
-                    onReconnect={async () => { await props.onReconnect?.(); await loadThread(t()); }}
+                    onReconnect={async () => { await reconnect(); await loadThread(t()); }}
                     prefill={prefill()}
                     onPrefillUsed={() => setPrefill(null)}
                     onContext={() => setContextOpen(true)}
@@ -2648,6 +2898,10 @@ export function ControlCenter(props: Props) {
           <Match when={tab() === 'node'}>
             <NodePanel connection={<ConnectionCard remote={props.remote === true} link={link()} live={live()} locked={props.nodeLocked} answer={props.nodeAnswer ?? null}
               stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={<>
+              {/* Node #696: after an owner device was added or removed, approvals pause; said once, plainly. */}
+              <Show when={approvalsCapable() && approvalsPausedUntil()}>
+                {(until) => <p class="spend-line" data-approvals-paused><span class="dot warn" /> <span class="line-text">{tr('weeklyPaused', pausedUntilText(until()))}</span></p>}
+              </Show>
               {/* A discovery error shows on its own, even when the very first read failed. */}
               <Show when={canApprove() || (approvalsCapable() && approvalsError() !== null)}>
                 <OwnerApprovals
@@ -2679,7 +2933,7 @@ export function ControlCenter(props: Props) {
               onScan={mobileQrScannerAvailable() ? scanPairingLink : cameraQrScannerAvailable() ? scanPairingLinkWithCamera : undefined}
               mobile={isMobilePlatform()}
               phone={isMobilePlatform()}
-            /> : undefined} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} onReconnect={async () => { await props.onReconnect?.(); await loadOverview(); await loadPeers(); }} />
+            /> : undefined} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
           </Match>
           <Match when={tab() === 'devices'}>
             {/* The host offers Add a device only to a remote node (add_device::supported checks remote mode). */}
@@ -2691,7 +2945,7 @@ export function ControlCenter(props: Props) {
           </Match>
           <Match when={tab() === 'wallet'}>
             <button type="button" class="primary soft" data-open-wallet-page onClick={() => openWallet()}>{tr('caOpenWallet')}</button>
-            <WalletPanel moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} onReconnect={async () => { await props.onReconnect?.(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked)} />
+            <WalletPanel moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} onReconnect={async () => { await reconnect(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked)} />
           </Match>
           <Match when={tab() === 'budget'}>
             <BudgetPanel
@@ -2812,6 +3066,14 @@ export function ControlCenter(props: Props) {
       <Show when={roomPlan() && props.active}>
         <NewRoomPanel contacts={roomContacts()} contactsPending={!peersLoaded()} contactsError={!!errors.peers} nodeRooms={nodeRooms()} onCreate={(picks) => void createRoom(picks)} onCancel={() => setRoomPlan(false)} />
       </Show>
+      <Show when={props.active}>
+        <StarterAutoRequest
+          nodeId={ownId()}
+          network={starterReadFor(ownId(), overview()).network}
+          capabilities={starterReadFor(ownId(), overview()).capabilities}
+          api={{ current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) }}
+        />
+      </Show>
       <Show when={props.active && walletTab()}>
         {(tab) => (
           <PairingActivityProvider onActivity={active => { walletBusy = active; }}>
@@ -2821,7 +3083,7 @@ export function ControlCenter(props: Props) {
             onClose={closeWallet}
             embedded={phoneShell()}
             wallet={wallet()}
-            starter={{ nodeId: ownId(), network: overview()?.network, capabilities: overview()?.capabilities,
+            starter={{ nodeId: ownId(), ...starterReadFor(ownId(), overview()),
               api: { current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) } }}
             pendingResult={<Reconcile actions={actions} hasPending={(budget()?.unsettled_msat ?? 0) > 0} />}
             walletError={errors.wallet}
@@ -2838,7 +3100,7 @@ export function ControlCenter(props: Props) {
             actions={walletActions}
             reads={{ fundingAddress: () => source.fundingAddress(), invoiceStatus: (b) => source.invoiceStatus(b), messages: (id) => source.messages(id) }}
             onRefresh={() => void loadWallet()}
-            onReconnect={async () => { await props.onReconnect?.(); await loadWallet(); }}
+            onReconnect={async () => { await reconnect(); await loadWallet(); }}
             custody={overview()?.custody_mode}
           />
           </PairingActivityProvider>
@@ -3362,6 +3624,7 @@ function Conversation(props: {
   budgetError: string | undefined;
   approvalError?: string;
   budgetStale: boolean;
+  relationEnvelopeIdCapable: boolean;
   actions: Actions;
   now: number;
   error: string | undefined;
@@ -3499,6 +3762,10 @@ function Conversation(props: {
         <Show when={props.doorstep}>
           {(c) => (
             <p class="day" data-doorstep={c().node_id}>
+              <Show when={c().pending && c().display_name}>
+                <strong class="doorstep-name" data-doorstep-name>{tr('doorstepNameOnCard', c().display_name!)}</strong>{' '}
+                <code>{shortId(c().node_id)}</code>{' '}
+              </Show>
               {tr('chatDoorstep', props.name, fmtAmount(allIn(c().admission_msat), 'up'), fmtAmount(allIn(c().message_msat), 'up'))}
             </p>
           )}
@@ -3599,12 +3866,14 @@ function Conversation(props: {
         // Admission is per direction: messages they sent us do not open their
         // door for ours. A first contact is our first outgoing message.
         firstContact={props.track.kind === 'peer' && !props.messages.some((m) => isOutgoing(m, props.ownId))}
+        pendingDoor={knockInSendEnabled() && props.doorstep?.pending ? props.doorstep : null}
         spend={props.spend}
         spendError={props.spendError}
         budget={props.budget}
         budgetError={props.budgetError}
         approvalError={props.approvalError}
         budgetStale={props.budgetStale}
+        relationEnvelopeIdCapable={props.relationEnvelopeIdCapable}
         actions={props.actions}
         nameOf={props.nameOf}
         now={props.now}
@@ -4056,7 +4325,7 @@ function MinutesConsent(props: { quote: CallQuote }) {
  * it ended. Every amount is the node's (its reservation on the call status);
  * a node without a reservation is described by its block receipts, "up to".
  */
-function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?: () => void }) {
+function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?: () => void; inTotal?: boolean }) {
   const m = () => props.minutes;
   const hold = () => m().reservation;
   return (
@@ -4066,6 +4335,10 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
         {(h) => (
           <div data-call-minutes="confirm">
             <p class="hint" data-call-hold>{tr('uiMinutesHold', fmtAmount(h().reserved_msat, 'up'), String(h().max_call_minutes), fmtAmount(h().per_block_msat, 'up'), fmtAmount(h().per_block_fee_msat, 'up'))}</p>
+            {/* What the host's renewal of this hold adds: the agreed minutes at its pinned price, within the most agreed before Ring. */}
+            <Show when={m().renews && renewalMinutes(h(), m().renewMinutes ?? null, m().reservationMaxMsat)}>
+              {(adds) => <p class="hint" data-call-hold-renews>{tr('uiMinutesRenews', String(h().max_call_minutes), String(adds()))}</p>}
+            </Show>
             <Show when={props.confirm}>
               {/* The call only connects once the hold is confirmed: say so next to the button, in plain words. */}
               <p class="hint" aria-live="polite" data-call-hold-needed>{tr('uiMinutesConfirmNeeded')}</p>
@@ -4077,23 +4350,31 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
       </Match>
       <Match when={props.ended && hold()}>
         {(h) => (
-          <Show when={h().closed} fallback={<p class="hint" data-call-minutes="held">{tr('uiMinutesSummaryHeld', fmtAmount(h().spent_msat, 'up'), fmtAmount(h().remaining_msat, 'up'))}</p>}>
-            <p class="hint" data-call-minutes="released">{tr('uiMinutesSummaryReleased', fmtAmount(h().spent_msat, 'up'), fmtAmount(h().released_msat, 'down'))}</p>
+          // In the call's one total, the minutes' cost is not said again here: only what the node holds or released.
+          <Show when={h().closed} fallback={<p class="hint" data-call-minutes="held">{props.inTotal ? tr('uiMinutesSummaryHeldOnly', fmtAmount(h().remaining_msat, 'up')) : tr('uiMinutesSummaryHeld', fmtAmount(h().spent_msat, 'up'), fmtAmount(h().remaining_msat, 'up'))}</p>}>
+            <p class="hint" data-call-minutes="released">{props.inTotal ? tr('uiMinutesSummaryReleasedOnly', fmtAmount(h().released_msat, 'down')) : tr('uiMinutesSummaryReleased', fmtAmount(h().spent_msat, 'up'), fmtAmount(h().released_msat, 'down'))}</p>
           </Show>
         )}
       </Match>
+      <Match when={props.ended && m().receiptsMsat > 0 && props.inTotal}>{null}</Match>
       <Match when={props.ended && m().receiptsMsat > 0}>
         <p class="hint" data-call-minutes="receipts">{tr('uiMinutesSummaryNoReservation', fmtAmount(m().receiptsMsat, 'up'))}</p>
       </Match>
       <Match when={props.ended}>{null}</Match>
       <Match when={hold()}>
         {(h) => (
-          <p class="hint" data-call-minutes="running">
-            {m().blocks > 0 || h().spent_msat > 0
-              ? tr('uiMinutesRunning', fmtAmount(h().per_block_msat, 'up'), fmtAmount(h().per_block_fee_msat, 'up'), fmtAmount(h().spent_msat, 'up'), fmtAmount(h().remaining_msat, 'up'))
-              : tr('uiMinutesReserved', fmtAmount(h().reserved_msat, 'up'))}
-            <Show when={m().paying}>{' '}{tr('uiMinutesPaying')}</Show>
-          </p>
+          <>
+            <p class="hint" data-call-minutes="running">
+              {m().blocks > 0 || h().spent_msat > 0
+                ? tr('uiMinutesRunning', fmtAmount(h().per_block_msat, 'up'), fmtAmount(h().per_block_fee_msat, 'up'), fmtAmount(h().spent_msat, 'up'), fmtAmount(h().remaining_msat, 'up'))
+                : tr('uiMinutesReserved', fmtAmount(h().reserved_msat, 'up'))}
+              <Show when={m().paying}>{' '}{tr('uiMinutesPaying')}</Show>
+            </p>
+            {/* The last paid minute is running (the node's call limit, or the hold's end): said before the call ends. */}
+            <Show when={!m().stop && lastPaidMinute(m())}>
+              <p class="hint" role="status" data-call-time-warning>{tr('uiCallTimeLastMinute', String(m().blocks))}</p>
+            </Show>
+          </>
         )}
       </Match>
       <Match when={m().receiptsMsat > 0}>
@@ -4261,6 +4542,15 @@ function CallPanel(props: {
     return minutesShown() && !!m && (m.reservation !== null || m.receiptsMsat > 0);
   };
   /**
+   * After the call, with nothing of unknown outcome: the signals and the minutes are said as one "up to" total.
+   * A minute still being paid, or whose payment is unknown or undelivered, is in no figure of it: no total then.
+   */
+  const minuteUnresolved = () => {
+    const m = v().minutes;
+    return !!m && (m.paying || m.lostMinute || m.undeliveredMinute || m.stop?.code === 'payment_unknown');
+  };
+  const totalShown = () => v().phase === 'ended' && minutesLineEnded() && v().unknownCount === 0 && !minuteUnresolved() && callTotalMsat(v()) > 0;
+  /**
    * The ended call can cost nothing more, on positive evidence only: no signal payment in flight or unknown,
    * the host confirmed it ended every admission (`closed`; not yet started, closing, refused or unknown never count),
    * and any minutes hold is closed at the node with nothing left in it (unresolved minute payments stay in `remaining_msat`).
@@ -4344,6 +4634,12 @@ function CallPanel(props: {
         }>
           <Switch>
             {/* Something is still in flight: never "paid nothing" (or a final total) until it settles. */}
+            <Match when={totalShown() && v().pendingCount > 0}>
+              <p class="hint" data-call-paid="pending">{tr('uiCallTotalSettling', fmtAmount(callTotalMsat(v()), 'up'))}</p>
+            </Match>
+            <Match when={totalShown()}>
+              <p class="hint" data-call-paid="settled">{tr('uiCallTotalSettled', fmtAmount(callTotalMsat(v()), 'up'))}</p>
+            </Match>
             <Match when={v().pendingCount > 0}>
               <p class="hint" data-call-paid="pending">
                 {v().paidMsat > 0 ? tr('uiThisCallPaidUpToSoFar', fmtAmount(v().paidMsat, 'up')) : ''}
@@ -4421,7 +4717,7 @@ function CallPanel(props: {
         {/* M6: the call's paid minutes, from the node's own figures; after the call, what was paid and released.
             Before it is answered the running figures wait under Details, unless the node's hold needs the owner's confirm now. */}
         <Show when={props.routed && v().outgoing && v().minutes && (!preLive() || holdNeedsConfirm()) ? v().minutes : null}>
-          {(m) => <CallMinutesLine minutes={m()} ended={v().phase === 'ended'} confirm={props.confirmMinutes} />}
+          {(m) => <CallMinutesLine minutes={m()} ended={v().phase === 'ended'} confirm={props.confirmMinutes} inTotal={totalShown()} />}
         </Show>
         {/* Said only once nothing about this call can still be paid: every payment settled, the host closed it, and any minutes hold is settled. */}
         <Show when={nothingMore()}>
@@ -5211,6 +5507,7 @@ function UndeliveredView(props: {
   const [busy, setBusy] = createSignal(false);
   usePairingActivity(() => busy() || !!props.a.ownerApproval);
   const copy = () => undeliveredCopy(props.a.paid);
+  const showingAsk = () => Boolean(props.a.paid.retry && props.onRetry && props.a.admission);
   const run = async (f: () => Promise<unknown>) => {
     if (busy()) return;
     setBusy(true);
@@ -5221,6 +5518,9 @@ function UndeliveredView(props: {
     <div class="artifact out failed" data-artifact="undelivered" data-paid-msat={props.a.paid.paid_msat}>
       <span class="kind">{copy().title}</span>
       <span data-undelivered-line>{copy().body}</span>
+      <Show when={!showingAsk() ? copy().messageDue : undefined}>
+        {(line) => <span class="hint" data-undelivered-message-due>{line()}</span>}
+      </Show>
       <details class="quiet-detail" data-undelivered-detail>
         <summary>{tr('uiDetails')}</summary>
         <p>{copy().detail}</p>
@@ -5275,7 +5575,7 @@ export type ApprovalResult = { ok: boolean; requestId: string | null; grantedOp:
  * only budget reads stamped at or after this started after the approval
  * returned, so only they can confirm or replace that envelope.
  */
-export type TouchApproval = { ok: boolean; envelopeId: string | null; readsFrom: number };
+export type TouchApproval = { ok: boolean; envelopeId: string | null; readsFrom: number; remoteUnsupported?: boolean };
 const approvalResult = (r: Outcome<SpendView | BudgetView>): ApprovalResult => r.ok
   ? {
       ok: true, requestId: r.value.request_id ?? null, grantedOp: r.value.granted_op ?? null, bindable: 'granted_op' in r.value,
@@ -5296,6 +5596,8 @@ const ECHO_SKEW_MS = 120_000;
 /** Op states whose result the host has not established. */
 const OPEN_OP = new Set<OperationState>(['dispatching', 'unknown']);
 /** Op states the host still treats as unfinished: restored after a restart, each said as it is. */
+/** Operation states in which the first-contact payment went through: their door is open. */
+const DOOR_OPEN_OP = new Set<OperationState>(['paid', 'paid_undelivered', 'settled']);
 const RESTORE_OP = new Set<OperationState>(['dispatching', 'unknown', 'paid', 'paid_undelivered', 'admission_resumable']);
 /**
  * The host's record of an operation, in accounting terms only (`paid_msat`
@@ -5617,12 +5919,15 @@ function Composer(props: {
   roomQuote: RoomQuote | null;
   filePrice: PaymentQuote | null;
   firstContact: boolean;
+  /** VITE_KNOCK_IN_SEND: a read card not dialled yet. */
+  pendingDoor?: Doorstep | null;
   spend: SpendView | null;
   spendError: string | undefined;
   budget?: BudgetView | null;
   budgetError?: string;
   approvalError?: string;
   budgetStale?: boolean;
+  relationEnvelopeIdCapable?: boolean;
   actions: Actions;
   nameOf: (id: string) => string;
   now: number;
@@ -6055,10 +6360,14 @@ function Composer(props: {
     }
     return remaining >= cost ? remaining : null;
   };
+  // A door total the node refused before paying: never sent again as the cap.
+  // Held by the Shell per contact, so it outlives this composer and other chats.
+  const refusedFor = (peer: string) => props.actions.doorRefusedFor(peer);
   /** The next tap here needs a new contact approval, not an already live grant. */
   const needsTouch = () =>
     touchable() && !budget()?.paused && props.spend?.state !== 'pending' && liveGrantRemaining() === null &&
-    (!(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
+    // A higher door total after a refusal is never sent on the old approval: a fresh Touch ID.
+    (refusedFor(target()) !== null || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
       props.actions.noEnvelopeFor()?.toLowerCase() === target().toLowerCase() ||
       !!budget()?.node_grant?.envelopes && (budget()!.node_grant!.envelopes![target().toLowerCase()] ?? 0) <= Math.max(props.now, Date.now()));
   /**
@@ -6097,13 +6406,35 @@ function Composer(props: {
     if (kind === 'ok' || kind === 'contact_used' || kind === 'total_used') return false;
     return props.firstContact;
   };
+  // Build flag VITE_TOUCH_SEND_FIRST (default off): first-message Touch ID on
+  // a node whose confirmed overview names relation_envelope_id_v1, before any
+  // grant exists yet.
+  const touchFirstBindable = () => {
+    if (!touchSendFirstEnabled()) return false;
+    const b = budget();
+    return !props.budgetStale && !!b && b.node_grant == null && props.relationEnvelopeIdCapable === true;
+  };
   // A resume replaces a held charge. Only the host knows its fee allowance,
   // so let it check the replacement against the book rather than counting
   // the full cap twice here. Approval, pause and grant gates still apply.
   const stand = () => budgetStand(budget(), target(), room(), mode() === 'message' && props.admissionResume ? 0 : shown().msat, readmit());
   createEffect(() => {
     if (props.moneyBlocked) { setDoor(null); return; }
-    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && firstSpendOpen()))) return;
+    // A card read but not dialled (VITE_KNOCK_IN_SEND): its signed prices are
+    // the quote the owner approves; "Approve & send" dials first, and the node
+    // refuses before paying if their live price is over this total.
+    const card = cardPriced();
+    if (card) {
+      if (untrack(door)?.peer === target() && untrack(door)?.quote) return;
+      setDoor({ peer: target(), quote: cardQuote(card) });
+      return;
+    }
+    // A contact not yet admitted is priced by their door quote (admission +
+    // message + fee ceiling) whenever the next press approves or sends: a
+    // Touch ID approval, the open spend window, or the first-spend sheet.
+    // Otherwise the approval and the cap would be the bare message price,
+    // which the admission does not fit, and the node refuses every send.
+    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null)))) return;
     const peer = target();
     if (untrack(door)?.peer === peer) return;
     const request = { peer, quote: null, loading: true };
@@ -6114,6 +6445,44 @@ function Composer(props: {
       if (untrack(door) === request) setDoor({ peer, quote: null, error });
     });
   });
+  // A door quote read after the refusal that asks for less than the refused
+  // total is new terms from their node: the refusal no longer applies. The
+  // same or a higher total keeps it (blocked, or a fresh Touch ID).
+  createEffect(() => {
+    const d = door();
+    const refused = d ? refusedFor(d.peer) : null;
+    if (d && refused !== null && d.quote && Number.isSafeInteger(d.quote.total_msat) && d.quote.total_msat < refused) props.actions.setDoorRefused(d.peer, null);
+  });
+  // "Try again at this total": a one-shot pass for one contact, one exact total
+  // and one Send press. It never clears the stored refusal, so the queue and
+  // every retry still see it; only this composer's own pre-check is lifted, for
+  // the press that takes it. The press still goes the normal way.
+  const [doorPass, setDoorPass] = createSignal<DoorPass | null>(null);
+  const passFitsHere = (peer: string, total: number) => passFits(doorPass(), peer, total, props.actions.doorRefusal(peer));
+  /** Used up by the press that asks for it, whatever happens to that press. */
+  /** The refusal this press's pass lifts (its sequence number), or null. */
+  const takePass = (peer: string, cap: number): number | null => {
+    const pass = untrack(doorPass);
+    const fits = untrack(() => passFitsHere(peer, cap));
+    setDoorPass(null);
+    return fits && pass ? pass.seq : null;
+  };
+  // Another contact, or a quote at any other total: the pass is void.
+  createEffect(() => {
+    const p = doorPass();
+    if (!p) return;
+    const d = door();
+    const refusal = props.actions.doorRefusal(p.peer);
+    if (target().toLowerCase() !== p.peer || (d?.quote && d.quote.total_msat !== p.total) || refusal?.seq !== p.seq) setDoorPass(null);
+  });
+  /** The fresh door quote this contact refused before, when no pass is live for it. */
+  const refusedHere = () => {
+    const d = doorWanted() ? door() : null;
+    const q = d && !d.loading ? d.quote : null;
+    if (!q || !Number.isSafeInteger(q.total_msat) || q.total_msat <= 0 || q.expires_at * 1000 <= props.now) return null;
+    const refused = refusedFor(target());
+    return refused !== null && q.total_msat <= refused && !passFitsHere(target(), q.total_msat) ? { peer: target(), total: q.total_msat } : null;
+  };
   const needsFirstSpend = () => viaBudget() && stand().kind === 'off' && !needsTouch();
   createEffect(() => { if (!needsFirstSpend()) setFirstSpendOpen(false); });
   createEffect(on(() => trackKey(props.track), () => setFirstSpendOpen(false), { defer: true }));
@@ -6158,6 +6527,43 @@ function Composer(props: {
   // cap the owner confirms; the node pays that very invoice. A missing or
   // expired first-contact quote disables Send and offers a read-only retry.
   const [door, setDoor] = createSignal<{ peer: string; quote: FirstContactQuote | null; loading?: boolean; error?: unknown } | null>(null);
+  const pendingDoor = (): Doorstep | null => {
+    const d = props.pendingDoor;
+    return d && !room() && props.track.kind === 'peer' && d.node_id.toLowerCase() === target().toLowerCase() ? d : null;
+  };
+  /**
+   * A read card prices the message by its signed quote only for a contact who
+   * still pays the door. Someone already written to keeps the live price; the
+   * press still dials the card first.
+   */
+  const cardPriced = (): Doorstep | null => (doorWanted() ? pendingDoor() : null);
+  /**
+   * A read card not dialled yet (VITE_KNOCK_IN_SEND): every send path dials it
+   * here, right before the send, after recipient, text and cap are frozen, so
+   * an edit during the dial can never ride on this press. A failed dial is a
+   * send that never left: nothing is paid and the message comes back.
+   */
+  const dialFirst = async (t: TrackRef, card: Doorstep | null | undefined, dial: Actions['dialDoor']): Promise<ActionError | null> => {
+    if (!card || t.kind !== 'peer' || card.node_id.toLowerCase() !== t.id.toLowerCase()) return null;
+    // A send queued behind the first one: that send opened their door while
+    // this one waited, so dialling the card again is needless (and may fail,
+    // or hit an expired card). Asked of the app, not this chat, at send time.
+    if (!props.actions.doorPending(card.node_id)) return null;
+    const failed = await dial(card);
+    return failed === null ? null : { code: 'not_dispatched', message: failed };
+  };
+  /**
+   * Checked again right before a message is dispatched, not only at the press:
+   * a message queued behind a send that was refused must not go out at a cap
+   * their node already refused. Never dispatched, never dialled: it comes back
+   * unsent. (A file's cap includes the file price, so a refusal never blocks it.)
+   */
+  /** `lifted`: the refusal this very press took a "Try again" pass for (its sequence number). */
+  const refusedAtSend = (peer: string, cap: number, lifted: number | null = null): ActionError | null => {
+    return refusalBlocks(props.actions.doorRefusal(peer), cap, lifted) ? { code: 'not_dispatched', message: tr('uiFirstContactRefusedAtThisTotal') } : null;
+  };
+  /** The card and dial action as they are at the press: the send may run after this chat is gone. */
+  const dialAtPress = () => untrack(() => ({ card: props.pendingDoor, dial: props.actions.dialDoor }));
   const doorQuote = (): FirstContactQuote | null => {
     const d = door();
     return d && !room() && d.peer === target() ? d.quote : null;
@@ -6166,7 +6572,9 @@ function Composer(props: {
   const priceProblem = (): string | null => {
     if (props.admissionResume && mode() === 'message') return null;
     if (ownerExpired()) return tr('uiContactApprovalExpiredGetAFreshQuote');
-    if (!room()) {
+    if (!room() && !cardPriced()) {
+      // Priced live, but the send would dial this expired card first.
+      if (cardExpired()) return tr('uiTheirCardHasExpired');
       if (props.quoteError) return props.quoteError;
       if (!props.quote) return tr('uiPriceLoading');
       if (props.quote.send_unavailable) return isChainUnavailable(props.quote.send_unavailable) ? tr('chainUnavailable') : peerNotReadyMessage(props.quote.send_unavailable, props.name) ?? tr('uiPriceUnavailable', props.quote.send_unavailable);
@@ -6179,8 +6587,12 @@ function Composer(props: {
       if (!d.quote) return isChainUnavailable(d.error) ? tr('chainUnavailable') : peerNotReadyMessage(d.error, props.name) ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
       if (!Number.isSafeInteger(d.quote.total_msat) || d.quote.total_msat <= 0) return tr('uiPriceUnavailableInvalidPrice');
       if (d.quote.expires_at * 1000 <= props.now) return tr('uiPriceUnavailableFirstContactQuoteExpired');
+      const refused = refusedFor(target());
+      if (refused !== null && d.quote.total_msat <= refused && !passFitsHere(target(), d.quote.total_msat)) return tr('uiFirstContactRefusedAtThisTotal');
       return null;
     }
+    // A read card is priced only by its own signed quote, never by a live price read.
+    if (cardPriced()) return tr('uiPriceLoading');
     const q = props.quote!;
     if (q.peer_msat === null) return tr('uiPriceUnavailablePeerHasNotSharedAPrice');
     if (!Number.isSafeInteger(q.peer_msat) || q.peer_msat < 0) return tr('uiPriceUnavailableInvalidPeerPrice');
@@ -6223,6 +6635,16 @@ function Composer(props: {
       fmtAmount(q.max_routing_fee_msat ?? 0, 'up'), shownTotal(q.total_msat, [q.admission_msat, q.message_msat, q.max_routing_fee_msat ?? 0]));
   };
 
+  /**
+   * A read card past its expiry: its signed prices are gone, and only a new
+   * card from them brings fresh ones. Any card still waiting for its first
+   * send, however the message is priced: someone already written to keeps the
+   * live price, but the send would still dial this card, and fail.
+   */
+  const cardExpired = () => {
+    const card = pendingDoor();
+    return !!card && card.expires_at * 1000 <= props.now;
+  };
   const retryPrice = () => {
     if (doorWanted() && door()) setDoor(null);
     props.refreshPrice();
@@ -6304,12 +6726,16 @@ function Composer(props: {
     return ` · ${mode() === 'file' ? tr('uiFileUpTo', figure) : figure}`;
   };
 
+  const touchLabel = () => touchSendFirstEnabled() && canContinue('touch')
+    ? (isMobilePlatform() ? tr('uiApproveSendBiometrics') : tr('uiApproveSendTouchId'))
+    : (isMobilePlatform() ? tr('uiApproveWithBiometrics') : tr('uiApproveWithTouchID'));
+
   const label = () => {
     if (paying()) return tr('uiPaying');
     if (deviceWait()) return tr('uiWaitingForYourOtherDevice');
     if (ownerWait()) return tr('uiWaitingForContactApproval');
     if (needsTouch()) {
-      return isMobilePlatform() ? tr('uiApproveWithBiometrics') : tr('uiApproveWithTouchID');
+      return touchLabel();
     }
     if (viaBudget()) {
       const price = labelPrice();
@@ -6341,7 +6767,7 @@ function Composer(props: {
     if (!needsTouch() && !viaBudget() && spends() && !line().open && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable' && canContinue('grant')) {
       return tr('uiApproveSend');
     }
-    if (needsTouch()) return isMobilePlatform() ? tr('uiApproveWithBiometrics') : tr('uiApproveWithTouchID');
+    if (needsTouch()) return touchLabel();
     // A budget press only approves or resumes; it sends nothing.
     if (viaBudget() && (mode() === 'message' || mode() === 'file')) {
       const k = stand().kind;
@@ -6412,7 +6838,7 @@ function Composer(props: {
    * (hand-off when a fresh grant read names E for this contact); `readsFrom`
    * the first budget read that started after it; `keySeen`: E was seen live.
    */
-  type Pressed = { bubble: string; track: TrackRef; text: string; msat: number; until: number; taken: boolean; kind: ApprovalKind; approved: boolean; key: string | null; requestId: string | null; keySeen: boolean; requestSeen: boolean; envelope: string | null; readsFrom: number; cancelled: boolean; cancelReason: string | null };
+  type Pressed = { bubble: string; track: TrackRef; text: string; msat: number; until: number; taken: boolean; kind: ApprovalKind; approved: boolean; key: string | null; requestId: string | null; keySeen: boolean; requestSeen: boolean; envelope: string | null; readsFrom: number; cancelled: boolean; cancelReason: string | null; doorPass: number | null };
   const [consent, setConsent] = createSignal<Pressed | null>(null);
   /** The host names the grant of an open window (#227): only then can grant, preset and resume continue. */
   const bindable = () => props.spend != null && 'granted_op' in props.spend;
@@ -6420,7 +6846,7 @@ function Composer(props: {
    * Touch ID binds only where the host names each contact's node envelope
    * (relation_envelope_id_v1): decided before the tap, on a confirmed read.
    */
-  const touchBindable = () => !props.budgetStale && !!budget()?.node_grant?.envelope_id_by_recipient;
+  const touchBindable = () => !props.budgetStale && (!!budget()?.node_grant?.envelope_id_by_recipient || touchFirstBindable());
   /** A budget press binds only where the host names the request that armed autopay (armed_by_request): decided before the tap. */
   const budgetBindable = () => { const b = budget(); return !props.budgetStale && !!b && 'armed_by_request' in b; };
   /**
@@ -6459,7 +6885,9 @@ function Composer(props: {
     const bubble = props.actions.beginSending(props.track, text, msat, kind === 'budget' ? 'allowed' : true);
     setDraft('');
     setDrafted(false);
-    setConsent({ bubble, track: props.track, text, msat, until: Date.now() + CONTINUE_MS, taken: false, kind, approved: false, key: null, requestId: null, keySeen: false, requestSeen: false, envelope: null, readsFrom: 0, cancelled: false, cancelReason: null });
+    // The press that waits for its approval takes the pass now; it goes with that message only.
+    const doorPass = takePass(untrack(target), msat);
+    setConsent({ bubble, track: props.track, text, msat, until: Date.now() + CONTINUE_MS, taken: false, kind, approved: false, key: null, requestId: null, keySeen: false, requestSeen: false, envelope: null, readsFrom: 0, cancelled: false, cancelReason: null, doorPass });
   };
   const dropConsent = (reason: string) => {
     const c = untrack(consent);
@@ -6472,7 +6900,7 @@ function Composer(props: {
    * plain flow, at once. The words go back to the box when it is free in their
    * chat, else they stay as an Unsent card. Nothing is sent.
    */
-  const backToPlain = () => {
+  const backToPlain = (reason = tr('uiApprovedPressSendToSendIt238'), noteText: string | null = tr('uiApprovedPressSendToSendIt')) => {
     const c = untrack(consent);
     if (!c) return;
     setConsent(null);
@@ -6480,8 +6908,8 @@ function Composer(props: {
       props.actions.settleWaiting(c.track, c.bubble, '');
       setDraft(c.text);
       setDrafted(true);
-      setNote(tr('uiApprovedPressSendToSendIt'));
-    } else props.actions.settleWaiting(c.track, c.bubble, tr('uiApprovedPressSendToSendIt238'));
+      if (noteText !== null) setNote(noteText);
+    } else props.actions.settleWaiting(c.track, c.bubble, reason);
   };
   const approvalCleared = () => !needsTouch() && (viaBudget() ? stand().kind === 'ok' || stand().kind === 'first' : !spends() || line().open);
   /**
@@ -6594,6 +7022,17 @@ function Composer(props: {
     !props.budgetStale && props.actions.budgetReadApplied() >= p.readsFrom && !!b && !b.paused &&
     b.autopay.state === 'open' && b.armed_by_request === p.requestId && b.autopay.open_until_ms != null && b.autopay.open_until_ms > now;
   /**
+   * The owner approved a weekly budget on the card of R (node #696): the host
+   * withdrew R and asked once more inside the budget. That one replacement
+   * request, named by the host, continues R; nothing else does.
+   */
+  const weeklyContinues = (c: Pressed) => {
+    const handoff = props.actions.weeklyHandoff?.();
+    if (c.key !== null || !handoff || handoff.from !== c.requestId) return false;
+    setConsent({ ...c, requestId: handoff.to });
+    return true;
+  };
+  /**
    * Budget consent, on fresh reads only: autopay armed by R → seen. Open but
    * armed some other way (another request, an immediate or local arm, none),
    * paused, or a pending request other than R → lapsed. R pending (or the
@@ -6603,6 +7042,7 @@ function Composer(props: {
   createEffect(() => {
     const c = consent();
     if (!c || c.kind !== 'budget' || !c.approved) return;
+    if (weeklyContinues(c)) return;
     if (props.budgetStale || props.actions.budgetReadApplied() < c.readsFrom) return;
     const b = budget();
     if (!b) return;
@@ -6627,6 +7067,7 @@ function Composer(props: {
   createEffect(() => {
     const c = consent();
     if (!c || !c.approved || c.kind !== 'grant') return;
+    if (weeklyContinues(c)) return;
     const sp = props.spend;
     const open = sp?.state === 'open';
     const granted = open ? sp!.granted_op ?? null : null;
@@ -6854,7 +7295,11 @@ function Composer(props: {
       const started = continuing ? untrack(consent) : null;
       setBusy(true);
       const approved = await props.actions.approveContact(target(), msat);
-      if (continuing) afterTouch(approved, started);
+      if (continuing) {
+        if (touchSendFirstEnabled() && !approved.ok && approved.remoteUnsupported) {
+          if (untrack(consent) === started) backToPlain(tr('relationApprovalRemoteUnsupported'), null);
+        } else afterTouch(approved, started);
+      }
       setBusy(false);
       if (!continuing) approvedPlain(approved.ok);
       return;
@@ -6894,17 +7339,32 @@ function Composer(props: {
       const submittedText = pressed ? pressed.text : draft();
       const submittedFile = file();
       const submittedMode = mode();
+      const submittedDoor = doorWanted();
       const cap = shown().msat!;
+      // This press's pass (taken at the press, or by the press that waited for its approval).
+      let passed: number | null = submittedMode === 'message' ? (pressed ? pressed.doorPass : takePass(submittedPeer, cap)) : null;
       if (submittedMode === 'message') { setPaidLine(null); setRaisedFrom(null); }
       const first = st.kind === 'first' ? firstPick() ?? st.suggest : undefined;
+      const atPress = dialAtPress();
       const dispatch = async (bubble?: string) => {
       // A message is in the stream as "Sending…" (its bubble) by now; the box
       // was freed when it became a send and is never touched from here.
-      if (submittedMode === 'message' && bubble && queue.held()) { queue.holdBack(submittedTrack, bubble, submittedText); return; }
+      if (submittedMode === 'message' && bubble && queue.held()) { passed = null; queue.holdBack(submittedTrack, bubble, submittedText); return; }
       if (submittedMode === 'message' && bubble && pressed) await followUp(pressed);
+      // Dial a read card first (pays nothing). The approval stays watched while
+      // it runs, and is checked again after it: leaving the chat or a replaced
+      // approval meanwhile stops it here, before anything is sent or paid.
+      // Checked again after the dial: a refusal another press stored meanwhile counts too.
+      const unreachable = (submittedMode === 'message' ? refusedAtSend(submittedPeer, cap, passed) : null)
+        ?? await dialFirst(submittedTrack, atPress.card, atPress.dial)
+        ?? (submittedMode === 'message' ? refusedAtSend(submittedPeer, cap, passed) : null);
       const unbound = submittedMode === 'message' && bubble && pressed ? stillBound(pressed) : null;
       if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound); return; }
-      const r = submittedMode === 'file'
+      // The dial failed, so send never runs and never replaces the bubble: take it away
+      // here, or "Sending" stays forever and holds back restoring the host's open ops.
+      if (unreachable && bubble) props.actions.dropSending(submittedTrack, bubble);
+      const r = unreachable ? { ok: false as const, error: unreachable }
+        : submittedMode === 'file'
         ? await props.actions.file(submittedTrack, submittedFile!, cap, first)
         : await props.actions.send(submittedTrack, submittedText, cap, first, bubble);
       const unchanged = composerRevision === submittedRevision;
@@ -6915,10 +7375,18 @@ function Composer(props: {
       }
       if (r.ok && readmitQuote()?.peer === submittedPeer) setReadmitQuote(null);
       if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer: submittedPeer, price: r.error.admission });
+      if (r.ok) props.actions.doorOpened(submittedPeer);
+      if (r.ok) props.actions.setDoorRefused(submittedPeer, null);
       if (r.ok && readmitFor() === submittedPeer) setReadmitFor(null);
-      else if (!r.ok && unchanged && ['price_changed', 'price_cap_exceeded'].includes(r.error.code) && doorWanted()) {
-        // The stranger's price moved: ask for their signed quote again.
-        setDoor(null);
+      // Keyed by the peer submitted at the press, not the open track: a switch
+      // while the send is out still records the refusal for that contact.
+      else if (!r.ok && submittedDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
+        // The stranger's price moved: ask for their signed quote again, and
+        // never send a message at the refused cap a second time. A file's cap
+        // includes the file price, so its refusal says nothing about a message.
+        if (submittedMode === 'message') props.actions.setDoorRefused(submittedPeer, cap);
+        if (untrack(door)?.peer === submittedPeer) setDoor(null);
+        props.actions.doorOpened(submittedPeer);
       } else if (!r.ok && r.error.code === 'grant_readmission') {
         if (target() === submittedPeer) setDoor(null);
         setReadmitFor(submittedPeer);
@@ -6935,6 +7403,9 @@ function Composer(props: {
         setOwnerExpired(true);
         setNote(r.error.message);
       } else if (!r.ok && unchanged && (isBudgetStop(r.error) || ['owner_only', 'owner_contact_unavailable'].includes(r.error.code))) setNote(r.error.message);
+      // A file whose card could not be dialled never reached the file send, so no
+      // card says why: say it here. The file stays chosen for another try.
+      else if (!r.ok && unchanged && submittedMode === 'file' && unreachable) setNote(r.error.message);
       if (submittedMode === 'message') queue.settled(r, submittedTrack, submittedText, pressedAt(submittedRevision));
       };
       // The owner approved (at the node or on another device): the press becomes
@@ -7064,14 +7535,19 @@ function Composer(props: {
     const t = props.track;
     const submittedRevision = composerRevision;
     const unchanged = () => composerRevision === submittedRevision;
+    // As in the budget path: whether this send pays a door, and to whom, is
+    // fixed at the press, whatever track is open when the answer comes.
+    const peer = target();
+    const pressDoor = doorWanted();
     let r: Awaited<ReturnType<Actions['send']>>;
     switch (mode()) {
       case 'message': {
-        const peer = target();
         setPaidLine(null);
         setRaisedFrom(null);
         const cap = shown().msat!;
         const text = pressed ? pressed.text : draft();
+        // As in the budget path: this press's pass, never a held message's.
+        let passed: number | null = pressed ? pressed.doorPass : takePass(peer, cap);
         // Optimistic, as in the budget path: the bubble now, the send in turn.
         const bubble = bubbleFor(t, text, cap, pressed);
         if (!pressed) {
@@ -7079,19 +7555,34 @@ function Composer(props: {
           setDrafted(false);
         }
         setBusy(false);
+        const atPress = dialAtPress();
         const go = async () => {
-          if (queue.held()) { queue.holdBack(t, bubble, text); return; }
+          if (queue.held()) { passed = null; queue.holdBack(t, bubble, text); return; }
           if (pressed) await followUp(pressed);
+          // As in the budget path: dial, then check the approval again, then send.
+          // Checked again after the dial: a refusal another press stored meanwhile counts too.
+          const unreachable = refusedAtSend(peer, cap, passed) ?? await dialFirst(t, atPress.card, atPress.dial) ?? refusedAtSend(peer, cap, passed);
           const unbound = pressed ? stillBound(pressed) : null;
           if (unbound) { queue.withdraw(t, bubble, text, unbound); return; }
-          const r = await props.actions.send(t, text, cap, undefined, bubble);
+          // As in the budget path: a failed dial never reaches send, which would take the bubble away.
+          if (unreachable) props.actions.dropSending(t, bubble);
+          const r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.send(t, text, cap, undefined, bubble);
           noteBreaker(r);
           if (unchanged()) {
             paymentResult(r);
             if (!r.ok && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) { setRaisedFrom(cap); setReadmitQuote(null); }
           }
           if (r.ok && readmitQuote()?.peer === peer) setReadmitQuote(null);
+          if (r.ok) props.actions.doorOpened(peer);
+          if (r.ok) props.actions.setDoorRefused(peer, null);
           if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer, price: r.error.admission });
+          else if (!r.ok && pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
+            // A contact not yet admitted refused this total before paying: read
+            // their quote again; this cap is never sent again.
+            props.actions.setDoorRefused(peer, cap);
+            if (untrack(door)?.peer === peer) setDoor(null);
+            props.actions.doorOpened(peer);
+          }
           if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
           queue.settled(r, t, text, pressedAt(submittedRevision));
         };
@@ -7109,9 +7600,30 @@ function Composer(props: {
         } else if (!r.ok && unchanged()) setNote(r.error.message);
         break;
       case 'file':
-        r = await props.actions.file(t, file()!, shown().msat!);
+        {
+          const frozenFile = file()!;
+          const frozenCap = shown().msat!;
+          const atPress = dialAtPress();
+          const unreachable = await dialFirst(t, atPress.card, atPress.dial);
+          r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.file(t, frozenFile, frozenCap);
+          // The file reached them: their card is dialled for good, as after a message.
+          if (r.ok && atPress.card && t.kind === 'peer') props.actions.doorOpened(t.id);
+        }
+        if (r.ok) {
+          props.actions.doorOpened(peer);
+          // The file reached them, so they are admitted: a message refusal from
+          // before says nothing about their price now (as on the budget path).
+          props.actions.setDoorRefused(peer, null);
+        } else if (pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
+          // Their door price moved: read their quote again. A file's cap
+          // includes the file price, so its refusal never blocks a message.
+          if (untrack(door)?.peer === peer) setDoor(null);
+          props.actions.doorOpened(peer);
+        }
         if (r.ok && unchanged()) fileGone();
         else if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
+        // Its card could not be dialled: nothing was sent, and no card says so. The file stays chosen.
+        else if (!r.ok && unchanged() && r.error.code === 'not_dispatched') setNote(r.error.message);
         break;
     }
     setBusy(false);
@@ -7168,6 +7680,8 @@ function Composer(props: {
 
   const disabled = () =>
     (mode() === 'message' && !draft().trim()) || (mode() === 'file' && !file()) || props.moneyBlocked || (spends() && !!props.budgetStale) || busy() || contactWaiting() || (mode() === 'message' && priceProblem() !== null) ||
+    // A file to a read card dials that card first, as a message does: an expired one stops it too.
+    (mode() === 'file' && cardExpired()) ||
     (needsTouch() ? false : viaBudget()
       ? ['waiting', 'contact_used', 'total_used', 'grant_limited', 'unknown'].includes(stand().kind) || ((stand().kind === 'first' || stand().kind === 'ok' || stand().kind === 'off') && !ready())
       : spends() && !line().open
@@ -7178,6 +7692,7 @@ function Composer(props: {
     if (!disabled()) return null;
     if (mode() === 'message' && !draft().trim()) return tr('uiTypeAMessageFirst');
     if (mode() === 'file' && !file()) return tr('uiChooseAFileFor', props.name);
+    if (mode() === 'file' && cardExpired()) return tr('uiTheirCardHasExpired');
     if (props.moneyBlocked) return tr('firstSpendOffline');
     if (spends() && props.budgetStale) return tr('firstSpendChecking');
     if (busy()) return tr('firstSpendBusy');
@@ -7272,6 +7787,11 @@ function Composer(props: {
                 <span class="hint" data-file-price={mode() === 'file' && shown().msat !== null ? shown().msat! : undefined}>
                   {shown().msat !== null ? tr('uiUpToIncludesMaxRoutingFee', fmtAmount(shown().msat!, 'up')) : shown().basis} {tr('uiFilesUpTo14MB')}
                 </span>
+                {/* As under the message bar: an expired card is replaced by a new one from them, never retried. */}
+                <Show when={cardExpired()}>
+                  <span class="hint" data-file-card-expired>{tr('uiTheirCardHasExpired')}</span>
+                  <button type="button" class="link" data-read-new-card disabled={busy()} onClick={() => props.actions.openDiscover()}>{tr('uiReadANewCard')}</button>
+                </Show>
               </div>
               <button type="submit" class="primary soft money" disabled={disabled()} data-send title={label()} aria-label={label()}>
                 {label()}
@@ -7399,7 +7919,7 @@ function Composer(props: {
 
       {/* Above the capsule: the terms read before Send, which is the Touch ID tap. */}
       <Show when={needsTouch() && !props.budgetStale}>
-        <TouchApproval peer={target()} name={props.name} priceMsat={shown().msat} actions={props.actions} />
+        <TouchApproval peer={target()} name={props.name} priceMsat={shown().msat} actions={props.actions} door={doorWanted() ? doorQuote() : null} />
       </Show>
       <div class="composer-main signal-bar" data-composer-bar>
         <div class="composer-emoji-wrap">
@@ -7456,7 +7976,8 @@ function Composer(props: {
             // Signal-like: Enter sends, Shift+Enter is a new line.
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
               e.preventDefault();
-              if (!e.repeat) void submit();
+              // A first message to a card just read pays their entry fee: only the button sends it.
+              if (!e.repeat && !pendingDoor()) void submit();
             }
           }}
           aria-label={tr('uiMessage', props.name)}
@@ -7553,8 +8074,20 @@ function Composer(props: {
         <div class="send-price" classList={{ priced: !priceProblem() && (paidLine() !== null || messageShown().msat !== null) }}>
           <span data-send-price aria-live="polite">{priceLine()}</span>
           <Show when={firstContactCostLine()}><span class="first-contact-cost" data-first-contact-cost>{firstContactCostLine()}</span></Show>
+          <Show when={refusedHere()}>
+            {(r) => (
+              <span class="door-try-again" data-door-try-again>
+                {' '}{tr('doorRefusedTryAgainAsk')}{' '}
+                <button type="button" class="link" data-door-try-again-button disabled={busy()}
+                  onClick={() => setDoorPass(passFor(r().peer, r().total, props.actions.doorRefusal(r().peer)))}>{tr('doorTryAgainAtThisTotal')}</button>
+              </span>
+            )}
+          </Show>
           <Show when={priceProblem() && priceProblem() !== tr('uiPriceLoading')}>
-            {' '}<button type="button" class="link" data-price-retry disabled={busy()} onClick={retryPrice}>{tr('uiRetry')}</button>
+            {' '}<Show when={cardExpired()} fallback={<button type="button" class="link" data-price-retry disabled={busy()} onClick={retryPrice}>{tr('uiRetry')}</button>}>
+              {/* Reading the same link again gives the same expired card: the way on is a new card from them. */}
+              <button type="button" class="link" data-read-new-card disabled={busy()} onClick={() => props.actions.openDiscover()}>{tr('uiReadANewCard')}</button>
+            </Show>
           </Show>
         </div>
       </Show>
@@ -7751,6 +8284,15 @@ const touchIdOffer = (actions: Actions) => {
 // pointer stays quiet while one is, so it is never said twice.
 const [touchIdOffersShown, setTouchIdOffersShown] = createSignal(0);
 
+/** The weekly budget card's offer and its actions, when the node takes one here (node #696); null keeps today's card. */
+const weeklyCard = (actions: Actions): { offer: WeeklyOffer; actions: WeeklyActions } | null => {
+  const offer = actions.weeklyOffer?.();
+  const { weeklyAsk, weeklySelfApprove, weeklyOpen } = actions;
+  return offer && weeklyAsk && weeklySelfApprove && weeklyOpen
+    ? { offer, actions: { weeklyAsk, weeklySelfApprove, weeklyOpen, approvalStatus: actions.approvalStatus } }
+    : null;
+};
+
 /**
  * Where a send or first contact stalls on a command at the node, the in-app
  * path comes first when this Mac could approve with Touch ID but is not set
@@ -7862,6 +8404,7 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
       <Switch>
         <Match when={(props.spend?.state === 'pending' || (props.spend?.state === 'open' && props.spend.pending?.owner_can_grant)) && props.spend.pending}>
           {(p) => (
+            <Show when={weeklyCard(props.actions)} fallback={
             <TouchIdFirst actions={props.actions} stays={<p class="hint" data-touch-id-stays-text="spend">
               {stays()}{' '}
               <button type="button" class="link" data-spend-cancel-visible onClick={() => void props.actions.cancelSpend()}>{tr('uiCancelRequest')}</button>
@@ -7879,7 +8422,14 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
                 </button>
               </p>
             </div>
-            </TouchIdFirst>
+            </TouchIdFirst>}>
+              {(w) => <WeeklyBudgetCard offer={w().offer} actions={w().actions} now={props.now}
+                stays={<p class="hint" data-weekly-stays="spend">
+                  {stays()}{' '}
+                  <button type="button" class="link" data-spend-cancel-visible onClick={() => void props.actions.cancelSpend()}>{tr('uiCancelRequest')}</button>
+                </p>}
+                other={<NodeApprovalSteps command={p().owner_action} />} />}
+            </Show>
           )}
         </Match>
         <Match when={(props.spend?.state === 'unavailable' || (props.spend?.state === 'open' && props.spend.pending?.owner_can_grant === false)) && props.spend.pending}>
@@ -7931,6 +8481,19 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
 
 /** What one Touch ID tap allows a contact by default (the host uses the same). */
 export const ENVELOPE_BUDGET_MSAT = 200_000;
+/** A read card's signed prices as a first-contact quote: entry fee + message + fee ceiling. */
+export const cardQuote = (card: Doorstep): FirstContactQuote => {
+  const fee = routingFee(card.admission_msat) + routingFee(card.message_msat);
+  return {
+    recipient: card.node_id,
+    admission_msat: card.admission_msat,
+    message_msat: card.message_msat,
+    max_routing_fee_msat: fee,
+    total_msat: card.admission_msat + card.message_msat + fee,
+    expires_at: card.expires_at,
+  };
+};
+
 export const envelopePerAct = (priceMsat: number | null) =>
   Math.min(Math.max(priceMsat ?? 10_000, 1_000), ENVELOPE_BUDGET_MSAT);
 
@@ -7968,7 +8531,7 @@ function DeviceSetup(props: { device: DeviceView | null; now: number; actions: A
  * composer. The terms and the contact's id show here before the tap, and the
  * system dialog repeats them. Send in the composer is the tap.
  */
-export function TouchApproval(props: { peer: string; name: string; priceMsat: number | null; actions: Actions }) {
+export function TouchApproval(props: { peer: string; name: string; priceMsat: number | null; actions: Actions; door?: FirstContactQuote | null }) {
   const [expanded, setExpanded] = createSignal(false);
   const detailId = createUniqueId();
   const perAct = () => envelopePerAct(props.priceMsat);
@@ -7985,6 +8548,22 @@ export function TouchApproval(props: { peer: string; name: string; priceMsat: nu
           <span data-touch-per-act>{fmtAmount(perAct(), 'up')}</span> {tr('extraPerMessage')}
         </span>
       </p>
+      {/* A contact not yet admitted: the per-message amount signed is their whole door
+          total, itemised here, and it stays that amount for later messages too. */}
+      <Show when={props.door && props.door.total_msat === perAct() ? props.door : null}>
+        {(q) => (
+          <p class="hint" data-touch-door>
+            {tr('touchDoorItemised', fmtAmount(q().admission_msat, 'up'), fmtAmount(q().message_msat, 'up'),
+              fmtAmount(q().max_routing_fee_msat ?? 0, 'up'), fmtAmount(q().total_msat, 'up'))}{' '}
+            {tr('touchDoorAfterwards', fmtAmount(q().total_msat, 'up'), props.name)}
+          </p>
+        )}
+      </Show>
+      {/* The dialog's own words, before the press: Touch ID then shows nothing new. */}
+      {/* macOS only: the host words the Touch ID dialog; a phone's biometric prompt is its own. */}
+      <Show when={!mobile}>
+        <p class="hint" data-touch-sheet-text>{tr('touchSheetAsks', sendPromptReason(props.peer, ENVELOPE_BUDGET_MSAT, perAct()))}</p>
+      </Show>
       <div class="quiet-detail" data-touch-detail>
         <button type="button" class="touch-detail-toggle" aria-expanded={expanded()} aria-controls={detailId}
           onClick={() => setExpanded(value => !value)}>
@@ -8101,6 +8680,7 @@ function BudgetBar(props: {
           </p>
         </Match>
         <Match when={props.stand.kind === 'waiting'}>
+          <Show when={weeklyCard(props.actions)} fallback={
           <TouchIdFirst actions={props.actions} stays={<p class="hint" data-touch-id-stays-text="budget">
             {props.waitingSend
               ? tr('uiYourMessageWaitsInItsBubbleAndSends')
@@ -8113,7 +8693,13 @@ function BudgetBar(props: {
             <NodeApprovalSteps command={props.spend?.pending?.owner_action} />
             <p class="hint">{tr('uiThisAppCannotApproveItForYouYour')}</p>
           </div>
-          </TouchIdFirst>
+          </TouchIdFirst>}>
+            {(w) => <WeeklyBudgetCard offer={w().offer} actions={w().actions} now={props.now}
+              stays={<p class="hint" data-weekly-stays="budget">
+                {props.waitingSend ? tr('uiYourMessageWaitsInItsBubbleAndSends') : tr('uiYourDraftIsKeptNothingIsSentUntil')}
+              </p>}
+              other={<NodeApprovalSteps command={props.spend?.pending?.owner_action} />} />}
+          </Show>
         </Match>
         <Match when={props.stand.kind === 'first' && (props.stand as Extract<BudgetStandT, { kind: 'first' }>)}>
           {(st) => (

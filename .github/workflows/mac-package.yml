@@ -15,7 +15,7 @@ name: Mac Package
 # new commit. Adding any other label (e.g. merge-ready) does not rebuild.
 # There is no iOS simulator / `tauri ios build` workflow on this repo. The
 # Linux Build job still runs `cargo check --features mobile` on every code PR.
-# Do not add an xcodebuild on macos-14 to the per-PR path; an iOS bundle
+# Do not add an xcodebuild on a macOS runner to the per-PR path; an iOS bundle
 # belongs on these same triggers.
 on:
   schedule:
@@ -45,7 +45,7 @@ concurrency:
 jobs:
   mac-package:
     name: Mac package (ad-hoc signed .app artifact) — not a merge gate
-    runs-on: macos-14
+    runs-on: macos-15
     if: >-
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||

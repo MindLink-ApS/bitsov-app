@@ -141,7 +141,10 @@ const stallEvery = (every: number, ms: number) => (t: number) => {
   return t >= start && t < start + ms ? start + ms : t;
 };
 
-describe('call audio loopback under bursty delivery', () => {
+// Every case pushes one to ten minutes of 48 kHz audio through both worklets sample by sample: synchronous
+// CPU work of 0.1–0.7 s alone that a loaded machine stretches past the 5 s default. The simulation itself
+// has no clock; only the budget changes.
+describe('call audio loopback under bursty delivery', { timeout: 30_000 }, () => {
   it('plays a steady tone without clicks or dropouts when nothing is in the way', () => {
     const result = run({ seconds: 60 });
     expect(result.clicksPerMin).toBe(0);

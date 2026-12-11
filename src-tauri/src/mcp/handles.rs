@@ -3,7 +3,7 @@
 //! **Not wired** beyond the read path. An MCP client that reads `channels`
 //! sees who the node has a channel with as a handle such as
 //! `contact-k7m2q9xd`, and that channel's state, never the peer's key, a
-//! channel id or any amount (owner GO, 26 Nov).
+//! channel id or any amount.
 //!
 //! A handle is a keyed BLAKE3 hash of the peer key, cut to 40 bits:
 //! - **keyed** with 32 random bytes that never leave this computer, sealed in

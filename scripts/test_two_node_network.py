@@ -47,6 +47,54 @@ class SocketParsingTests(unittest.TestCase):
                 line = row(name, family)
                 self.assertEqual(offending_socket_lines(line), [line])
 
+    # Placeholder LAN addresses (never a real network's).
+    ALLOW = ('10.0.0.5', 50123, '10.0.0.9')
+
+    def test_phone_allowance_admits_exactly_the_listener_and_the_phone(self):
+        allowed = [
+            row('10.0.0.5:50123 (LISTEN)'),
+            row('10.0.0.5:50123->10.0.0.9:61234 (ESTABLISHED)'),
+            row('127.0.0.1:1234 (LISTEN)'),
+        ]
+        refused = [
+            row('10.0.0.5:50124 (LISTEN)'),                              # another port
+            row('10.0.0.5:50123->10.0.0.8:61234 (ESTABLISHED)'),         # another peer
+            row('10.0.0.5:61234->10.0.0.9:50123 (ESTABLISHED)'),         # dialing out
+            row('10.0.0.6:50123 (LISTEN)'),                              # another address
+            row('10.0.0.5:50123', protocol='UDP'),                       # not TCP
+            row('*:50123 (LISTEN)'),                                     # wildcard
+            row('127.0.0.1:1234->10.0.0.9:443 (ESTABLISHED)'),           # loopback to the phone
+            row('10.0.0.5:50123->10.0.0.9:x (ESTABLISHED)'),             # unparseable port
+        ]
+        output = '\n'.join(allowed + refused)
+        self.assertEqual(offending_socket_lines(output, self.ALLOW), refused)
+
+    def test_without_the_allowance_nothing_changes(self):
+        lines = [row('10.0.0.5:50123 (LISTEN)'),
+                 row('10.0.0.5:50123->10.0.0.9:61234 (ESTABLISHED)')]
+        output = '\n'.join(lines)
+        self.assertEqual(offending_socket_lines(output), lines)
+        self.assertEqual(offending_socket_lines(output, None), lines)
+
+    def test_the_allowance_is_per_node_and_reported_without_addresses(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
+            guard = NodeSocketGuard(Evidence(tmp))
+            self.assertNotIn('allowed_lan', guard.report())
+            guard.allow_lan('a', *self.ALLOW)
+            line = row('10.0.0.5:50123 (LISTEN)')
+            output = 'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n' + line
+            for node in ('a', 'b'):
+                process = Mock(pid=123)
+                process.poll.return_value = None
+                guard.processes = {node: process}
+                with patch('two_node_network.subprocess.run',
+                           return_value=subprocess.CompletedProcess([], 0, output, '')):
+                    guard.sample('before-stop')
+            report = guard.report()
+            self.assertEqual([f['node'] for f in report['failures']], ['b'])
+            self.assertEqual(report['allowed_lan'], {'a': {'port': 50123}})
+            self.assertNotIn('10.0.0.', json.dumps(report['allowed_lan']))
+
     def test_inspection_failure_is_latched(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
             guard = NodeSocketGuard(Evidence(tmp))

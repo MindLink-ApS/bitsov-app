@@ -1,4 +1,4 @@
-//! MCP phase 1, slice A1.5a: the sealed, append-only audit log (ADR H3953 A1 §1.9).
+//! MCP phase 1: the sealed, append-only audit log.
 //!
 //! **Not wired.** Nothing registers this log with a session or the endpoint
 //! yet. It compiles only where its parent module does (`cfg(test)` or the

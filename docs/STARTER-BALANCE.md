@@ -51,3 +51,19 @@ accepted (`bitcoin` normalizes to `mainnet`). An unrecognized report becomes
 unknown and cannot fall back to configuration; only an absent report from an
 older LDK node may use the configured network. The BOLT11 checks refuse both
 unknown networks and invoice/network mismatches before offering chat payment.
+
+## Automatic request (`VITE_STARTER_AUTO`)
+
+Automatic starter requests are disabled by default and require both
+`VITE_STARTER_BALANCE=1` and `VITE_STARTER_AUTO=1` in the build process
+environment. When on, the app asks once per node identity, only right after a
+local box finishes setup on this Mac in the same app session (tracked in memory
+only, never persisted across launches), and never after the owner chooses
+“Not now” in the wallet step (`bitsov.starter-declined.<nodeId>`). The owner
+can still ask by hand from the wallet step later.
+
+The request uses the same path and payload as a manual request, so the hub
+learns only the node ID and the starter amount. Turning `VITE_STARTER_AUTO=1`
+on in a shipped build requires the owner's decision and a matching update to
+the node repository's documentation, which currently states that every starter
+balance request is an explicit owner request.

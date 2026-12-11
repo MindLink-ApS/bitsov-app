@@ -8,7 +8,7 @@ import { feeCeiling } from './format';
 // and live traffic merge, what a send would cost and on what basis, and how
 // fresh the node's figures are.
 
-import { ago, exactAmount, sats, satUnit, shortId } from './format';
+import { ago, estimatedSats, exactAmount, sats, satUnit, shortId } from './format';
 import { contactRevision, petnameOf } from './petnames';
 import type {
   ActionError,
@@ -199,7 +199,7 @@ export function asActionError(e: unknown): ActionError {
   if (e === 'not_ready:chain_unavailable') return { code: 'not_ready', reason: 'chain_unavailable', message: tr('chainUnavailable') };
   if (e === MONEY_NOT_READY) return { code: 'not_ready', message: MONEY_NOT_READY };
   if (e && typeof e === 'object' && 'code' in e && 'message' in e) {
-    const { code, message, undelivered, admission, pending_id, reason, remaining_msat, operation_id } = e as ActionError;
+    const { code, message, undelivered, admission, pending_id, reason, remaining_msat, required_msat, operation_id } = e as ActionError;
     // Host refusals with their own plain words, in the app's language.
     const out: ActionError = { code, message: isChainUnavailable(e) ? tr('chainUnavailable') : code === 'not_ready' ? MONEY_NOT_READY
       : code === 'grant_messaging' ? tr('caGrantMessagingPayment')
@@ -212,11 +212,25 @@ export function asActionError(e: unknown): ActionError {
     // Owner approval refusals: only the node's known reasons, and an amount that is one.
     if (isChainUnavailable(e) || (typeof reason === 'string' && APPROVAL_OFF_REASONS.has(reason))) out.reason = reason;
     if (msat(remaining_msat)) out.remaining_msat = remaining_msat;
-    if (undelivered && msat(undelivered.paid_msat)) out.undelivered = { paid_msat: undelivered.paid_msat, retry: undelivered.retry === true };
+    if (msat(required_msat)) out.required_msat = required_msat;
+    if (undelivered && msat(undelivered.paid_msat)) {
+      out.undelivered = {
+        paid_msat: undelivered.paid_msat,
+        retry: undelivered.retry === true,
+        ...(msat(undelivered.message_due_msat) ? { message_due_msat: undelivered.message_due_msat } : {}),
+      };
+    }
     if (admission && msat(admission.admission_msat) && msat(admission.message_msat) && msat(admission.total_msat)
       && msat(admission.max_routing_fee_msat ?? 0)
       && admission.total_msat === admission.admission_msat + admission.message_msat + (admission.max_routing_fee_msat ?? 0)) {
-      out.admission = { admission_msat: admission.admission_msat, message_msat: admission.message_msat, max_routing_fee_msat: admission.max_routing_fee_msat ?? 0, total_msat: admission.total_msat, quoted: admission.quoted === true };
+      out.admission = {
+        admission_msat: admission.admission_msat,
+        message_msat: admission.message_msat,
+        max_routing_fee_msat: admission.max_routing_fee_msat ?? 0,
+        total_msat: admission.total_msat,
+        quoted: admission.quoted === true,
+        ...(admission.total_only === true ? { total_only: true } : {}),
+      };
     }
     return out;
   }
@@ -230,25 +244,49 @@ const APPROVAL_OFF_REASONS = new Set(['seed_not_encrypted', 'seed_password_not_t
  * Paid, not delivered (node 502 `payment_settled_send_incomplete`). Never "not
  * sent", never "send again": a second send could pay twice.
  */
-export function undeliveredCopy(u: Undelivered): { title: string; body: string; detail: string } {
+export function undeliveredCopy(u: Undelivered): { title: string; body: string; detail: string; messageDue?: string } {
   const paid = `${sats(u.paid_msat, 'up')} ${satUnit(u.paid_msat, 'up')}`;
+  const due = u.message_due_msat;
   return {
     title: t('undeliveredTitle', paid),
     body: t(u.retry ? 'undeliveredRetryBody' : 'undeliveredStopBody'),
     detail: t(u.retry ? 'undeliveredRetryDetail' : 'undeliveredStopDetail'),
+    ...(u.retry && due !== undefined && due > 0
+      ? { messageDue: t('undeliveredMessageDue', `${sats(due, 'up')} ${satUnit(due, 'up')}`) }
+      : {}),
   };
 }
 
-/** The approval a paid, undelivered message needs once Retry delivery paid nothing new. Nothing is paid until the owner approves. */
+/** The approval a paid, undelivered message needs once Deliver again paid nothing new. Nothing is paid until the owner approves. */
 export function admissionCopy(a: AdmissionPrice): { body: string; detail: string; action: string } {
   const s = (m: number) => `${sats(m, 'up')} ${satUnit(m, 'up')}`;
+  // Estimated copy already puts "about" / "cirka" before the figure, so avoid repeating it on rounded amounts.
+  const est = (m: number) => `${estimatedSats(m, true, 'up').replace(/^≈ /, '')} ${satUnit(m, 'up')}`;
   // Details keep exact amounts so the parts visibly add up to the total.
   const x = (m: number) => exactAmount(m);
+  if (a.total_only) {
+    return {
+      body: t('messageDueTotalBody', s(a.total_msat)),
+      detail: t('messageDueTotalDetail', x(a.total_msat)),
+      action: t('messageDueAction', s(a.total_msat)),
+    };
+  }
+  const fee = a.max_routing_fee_msat ?? 0;
+  if (a.admission_msat === 0) {
+    return {
+      body: fee > 0 ? t('messageDueBody', s(a.message_msat), s(fee)) : t('messageDueBodyNoFee', s(a.message_msat)),
+      detail: t('messageDueDetail', x(a.message_msat), x(fee), x(a.total_msat)),
+      action: t('messageDueAction', s(a.total_msat)),
+    };
+  }
+  const principal = a.admission_msat + a.message_msat;
   return {
-    body: t(a.quoted ? 'admissionQuotedBody' : 'admissionEstimatedBody', s(a.total_msat)),
+    body: a.quoted
+      ? (fee > 0 ? t('admissionQuotedBody', s(principal), s(fee)) : t('admissionQuotedBodyNoFee', s(principal)))
+      : (fee > 0 ? t('admissionEstimatedBody', est(principal), s(fee)) : t('admissionEstimatedBodyNoFee', est(principal))),
     detail: a.quoted
-      ? t('admissionQuotedDetail', x(a.admission_msat), x(a.message_msat), x(a.max_routing_fee_msat ?? 0), x(a.total_msat))
-      : t('admissionEstimatedDetail', x(a.message_msat), x(a.admission_msat), x(a.max_routing_fee_msat ?? 0), x(a.total_msat)),
+      ? t('admissionQuotedDetail', x(a.admission_msat), x(a.message_msat), x(fee), x(a.total_msat))
+      : t('admissionEstimatedDetail', x(a.message_msat), x(a.admission_msat), x(fee), x(a.total_msat)),
     action: t('admissionAction', s(a.total_msat)),
   };
 }

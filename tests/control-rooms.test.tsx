@@ -270,7 +270,9 @@ function stubHost(overrides: Record<string, Reply> = {}) {
   };
 }
 
-describe('rooms in the shell', () => {
+// Each test mounts the whole app shell and walks it through trust, contacts and a room: 0.1–0.8 s alone,
+// but past the 5 s default on a loaded machine running the full suite. The waits inside stay event-driven.
+describe('rooms in the shell', { timeout: 20_000 }, () => {
   let AB: RoomBinding;
   let ABD: RoomBinding;
   beforeAll(async () => {
@@ -806,7 +808,7 @@ describe('rooms in the shell', () => {
   });
 
   it.each([
-    [true, 'Do not send it again. Retry delivery pays nothing new: your node re-sends the proof it already paid for. If anything is still due (this message\'s price, or admission again after a reconnect), it stops before paying and asks you first, with the price.', 'Send den ikke igen. At prøve levering igen koster ikke noget nyt'],
+    [true, 'Do not send it again. Deliver again pays nothing new: your node re-sends the proof it already paid for. If anything is still due (this message\'s price, or admission again after a reconnect), it stops before paying and asks you first, with the price.', 'Send den ikke igen. At levere igen koster ikke noget nyt'],
     [false, 'Do not send it again: that could pay twice. Check the pending result first.', 'Send den ikke igen: det kan betyde, at der betales to gange. Kontrollér det afventende resultat først.'],
   ])('a paid, undelivered leg reads the host sentence in Danish, warning kept (retry %s)', async (retry, suffix, danish) => {
     setLanguagePref('da');

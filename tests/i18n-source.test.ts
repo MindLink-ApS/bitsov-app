@@ -27,6 +27,14 @@ const protocol: Record<string, Record<string, string[]>> = {
   'control/callReport.ts': {
     callReportLines: ['BitSov call report', 'app record; compare with the node journal', 'clock: this device', 'block_receipts: count and sum only; seq, amount and time of each are in the node journal'],
   },
+  // The host's own front-door sentences, compared to decide what is kept (shown only through hostText), and one node refusal code.
+  'control/dialFailure.ts': {
+    DIAL_HOST_SENTENCES: ['This front door has expired. Ask for a fresh one.', 'This front door points to a local network address ({}). Allow it on the card first. Nothing was sent.',
+      'Your node cannot open front doors yet.', 'Your node only connects to peers you added yourself, and a front door does not add one. Nothing was sent.'],
+    plainDialFailure: ['front_door_invalid: this is your own front door'],
+  },
+  // The host's Touch ID sentence for a contact (device.rs intent_reason), quoted word for word because macOS shows it in English.
+  'control/sendPrompt.ts': { sendPromptReason: ['approve paying up to {0} in total for up to 24 hours, at most {1} per message, to {2}'] },
   'control/readiness.ts': { readinessSource: ['not_ready'], MONEY_NOT_READY: ['Money is not ready yet. Your box will retry automatically.'] },
   'control/polling.ts': { pollingSource: ['Shell closed', 'Shell stopped'] },
   'control/wallet.ts': { artifactActivity: ['Paid an invoice', 'Paid a node directly', 'Invoice · {0}'], activityLabel: ['Invoice · '] },

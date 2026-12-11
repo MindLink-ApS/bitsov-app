@@ -1,4 +1,4 @@
-//! The MCP endpoint's named pipe on Windows (ADR H3953 A1 §1.3): this user
+//! The MCP endpoint's named pipe on Windows: this user
 //! only, this computer only, at most [`MAX_CONNECTIONS`] clients at once.
 //!
 //! - The DACL is the private-file descriptor: the current user SID only.
@@ -25,7 +25,7 @@
 //! Residual: the client is found by process id (`GetNamedPipeClientProcessId`).
 //! A client that exits right after connecting could have its id reused by a
 //! new process; that process passes only if it is this user, unelevated.
-//! Programs running as the same user are not kept apart (ADR A1 §2).
+//! Programs running as the same user are not kept apart.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
