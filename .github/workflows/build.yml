@@ -431,7 +431,10 @@ jobs:
           {
             echo "BITSOV_STARTER_HUB_NODE_ID=$(openssl rand -hex 32)"
             echo "BITSOV_STARTER_HUB_ADDR=192.0.2.1:9736"
-            echo "BITSOV_STARTER_HUB_LN_PUBKEY=02$(openssl rand -hex 32)"
+            # A real compressed secp256k1 key: build.rs refuses an off-curve one.
+            ln_key="$(openssl ecparam -name secp256k1 -genkey -noout | openssl ec -pubout -conv_form compressed -outform DER | tail -c 33 | od -An -tx1 | tr -d ' \n')"
+            [[ ${#ln_key} == 66 ]]
+            echo "BITSOV_STARTER_HUB_LN_PUBKEY=$ln_key"
             echo "BITSOV_STARTER_HUB_LN_ADDR=starter-hub.invalid:9735"
           } >> "$GITHUB_ENV"
       - name: Rust — build and test with starter balance enabled

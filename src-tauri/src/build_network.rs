@@ -48,6 +48,20 @@ fn hex_of_len(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// A compressed secp256k1 public key: 66 lowercase hex characters that decode to a point on
+/// the curve. Shape alone is not enough: an off-curve key would give the box a liquidity
+/// provider it can never connect to.
+fn lightning_key(value: &str) -> bool {
+    if !(hex_of_len(value, 66) && (value.starts_with("02") || value.starts_with("03"))) {
+        return false;
+    }
+    let bytes: Vec<u8> = (0..value.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap_or_default())
+        .collect();
+    secp256k1::PublicKey::from_slice(&bytes).is_ok()
+}
+
 /// `host:port` with a non-empty host and a port from 1 to 65535.
 fn host_port(value: &str) -> bool {
     match value.rsplit_once(':') {
@@ -102,8 +116,8 @@ pub fn starter_hub_build(
     if addr.parse::<std::net::SocketAddr>().is_err() {
         return Err("BITSOV_STARTER_HUB_ADDR must be the hub's mesh address as ip:port.".into());
     }
-    if !(hex_of_len(&ln_pubkey, 66) && (ln_pubkey.starts_with("02") || ln_pubkey.starts_with("03"))) {
-        return Err("BITSOV_STARTER_HUB_LN_PUBKEY must be the hub's Lightning key: 66 lowercase hex characters starting with 02 or 03.".into());
+    if !lightning_key(&ln_pubkey) {
+        return Err("BITSOV_STARTER_HUB_LN_PUBKEY must be the hub's Lightning key: a compressed secp256k1 point as 66 lowercase hex characters.".into());
     }
     if !host_port(&ln_addr) {
         return Err("BITSOV_STARTER_HUB_LN_ADDR must be the hub's Lightning address as host:port.".into());
@@ -118,7 +132,8 @@ mod tests {
     const HUB: [Option<&str>; 4] = [
         Some("1111111111111111111111111111111111111111111111111111111111111111"),
         Some("192.0.2.10:9736"),
-        Some("021111111111111111111111111111111111111111111111111111111111111111"),
+        // The curve's generator: a valid compressed key.
+        Some("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
         Some("hub.example:9735"),
     ];
 
@@ -177,7 +192,7 @@ mod tests {
 
     #[test]
     fn a_malformed_hub_value_stops_the_build() {
-        let bad: [(usize, &str); 12] = [
+        let bad: [(usize, &str); 13] = [
             (0, "11"),
             (0, "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB"),
             (0, "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg"),
@@ -185,6 +200,8 @@ mod tests {
             (1, "192.0.2.10"),
             (2, "041111111111111111111111111111111111111111111111111111111111111111"),
             (2, "0211"),
+            // Correctly shaped, but x = 5 is not on the curve.
+            (2, "020000000000000000000000000000000000000000000000000000000000000005"),
             (2, "1111111111111111111111111111111111111111111111111111111111111111"),
             (3, "hub.example"),
             (3, ":9735"),

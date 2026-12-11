@@ -502,7 +502,7 @@ fn product_bootstrap_config_byte_identical() {
 const TEST_HUB: local_owner::BuildStarterHub = local_owner::BuildStarterHub {
     node_id: "1111111111111111111111111111111111111111111111111111111111111111",
     addr: "192.0.2.10:9736",
-    ln_pubkey: "021111111111111111111111111111111111111111111111111111111111111111",
+    ln_pubkey: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
     ln_addr: "hub.example:9735",
 };
 

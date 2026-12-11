@@ -69,7 +69,7 @@ the starter balance on therefore names the hub every box it creates is given:
 |---|---|
 | `BITSOV_STARTER_HUB_NODE_ID` | the hub's mesh node id (64 lowercase hex) |
 | `BITSOV_STARTER_HUB_ADDR` | the hub's mesh address, `ip:port` |
-| `BITSOV_STARTER_HUB_LN_PUBKEY` | the hub's Lightning key (66 lowercase hex, `02`/`03`) |
+| `BITSOV_STARTER_HUB_LN_PUBKEY` | the hub's Lightning key (a compressed secp256k1 point, 66 lowercase hex) |
 | `BITSOV_STARTER_HUB_LN_ADDR` | the hub's Lightning address, `host:port` |
 
 The build stops if the starter balance is on and the hub is missing,
@@ -80,8 +80,10 @@ run against a real hub.
 
 The owner ceremony writes the hub into a new signet box's first config:
 `[starter] enabled`, one `[[peers]]` entry, and `[lightning.liquidity]` with
-`trust_no_reserve = true`, so the starter channel can be used before it
-confirms. A mainnet box never gets one. Existing boxes are not changed.
+`trust_no_reserve = true`. That setting means the box keeps no anchor reserve
+for channels from the hub. The starter channel is usable before it confirms
+because the hub opens it as an LSPS2 channel. A mainnet box never gets one.
+Existing boxes are not changed.
 
 The hub still serves only newcomers it has invited (`not_invited` otherwise;
 see `docs/ops/starter-newcomer.md` in BitSov-bitsov). Admission without a

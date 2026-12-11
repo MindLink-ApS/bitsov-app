@@ -1165,8 +1165,9 @@ pub(super) fn write_bootstrap_config_with_hub(
         value["peers"] = serde_json::json!([{
             "node_id": hub.node_id, "addr": hub.addr, "label": "Starter hub", "auto_connect": true
         }]);
-        // `trust_no_reserve`: the hub's starter channel is usable before it
-        // confirms, so the starter balance arrives with no wait for a block.
+        // `trust_no_reserve`: the box keeps no anchor reserve for channels from
+        // this hub. The starter channel is usable before it confirms because the
+        // hub opens it as an LSPS2 channel, not because of this setting.
         value["lightning"]["liquidity"] = serde_json::json!({
             "enabled": true,
             "selected_provider": hub.ln_pubkey,
