@@ -9,7 +9,7 @@ import type { LiveEvent, SpendView } from '../src/control/types';
 // APP-PSI-MSG: the node settled payment but the message did not go (502
 // `payment_settled_send_incomplete`, genome #100). Paid, not delivered: show the
 // amount, never invite a second send, and offer Retry delivery only when the
-// node said a retry re-sends its paid proof. Retry delivery pays nothing new
+// node said a retry re-sends its paid proof. Deliver again pays nothing new
 // (the host caps the node at zero); whatever is still due (the message, and
 // admission again after a reconnect) the owner approves at the shown price, or
 // stops retrying. Stop retrying names the host record the card is about.
@@ -270,7 +270,7 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
     const host = stubHost({
       message_send: () => { throw UNDELIVERED(2000, true); },
       message_retry: (args) => {
-        if (args!.approved_msat === null) throw { code: 'retry_needs_admission', message: 'Retry delivery paid nothing new. Delivering the message needs a new payment. Nothing was paid.', admission };
+        if (args!.approved_msat === null) throw { code: 'retry_needs_admission', message: 'Deliver again paid nothing new. Delivering the message needs a new payment. Nothing was paid.', admission };
         return { message_id: 'sent-3', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 4000, max_routing_fee_msat: 10000, total_msat: 14000, sent_at_ms: Date.now() };
       },
     });
@@ -300,7 +300,7 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
     const host = stubHost({
       message_send: () => { throw UNDELIVERED(2000, true); },
       message_retry: (args) => {
-        if (args!.approved_msat === null) throw { code: 'retry_needs_admission', message: 'Retry delivery paid nothing new. Delivering the message needs a new payment. Nothing was paid.', admission };
+        if (args!.approved_msat === null) throw { code: 'retry_needs_admission', message: 'Deliver again paid nothing new. Delivering the message needs a new payment. Nothing was paid.', admission };
         return { message_id: 'sent-4', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, max_routing_fee_msat: 10000, total_msat: 14000, sent_at_ms: Date.now() };
       },
     });
@@ -321,7 +321,7 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
     await vi.waitFor(() => expect(mount.textContent).toContain('hello Robin'));
   });
 
-  const TOTAL_ONLY_HOST_MESSAGE = 'Retry delivery paid nothing new. Delivering the message needs a new payment: its price, and admission again if the contact reconnected. Nothing was paid. It costs at most 8000 msat in all: the message price plus network fees. Approve it to continue, or stop retrying.';
+  const TOTAL_ONLY_HOST_MESSAGE = 'Deliver again paid nothing new. Delivering the message needs a new payment: its price, and admission again if the contact reconnected. Nothing was paid. It costs at most 8000 msat in all: the message price plus network fees. Approve it to continue, or stop retrying.';
 
   it('shows the remaining message price, hides it while asking for the all-in total, and approves at the required cap', async () => {
     const admission = { admission_msat: 0, message_msat: 8000, max_routing_fee_msat: 0, total_msat: 8000, quoted: true, total_only: true };

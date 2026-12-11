@@ -257,7 +257,7 @@ export function undeliveredCopy(u: Undelivered): { title: string; body: string; 
   };
 }
 
-/** The approval a paid, undelivered message needs once Retry delivery paid nothing new. Nothing is paid until the owner approves. */
+/** The approval a paid, undelivered message needs once Deliver again paid nothing new. Nothing is paid until the owner approves. */
 export function admissionCopy(a: AdmissionPrice): { body: string; detail: string; action: string } {
   const s = (m: number) => `${sats(m, 'up')} ${satUnit(m, 'up')}`;
   // Estimated copy already puts "about" / "cirka" before the figure, so avoid repeating it on rounded amounts.

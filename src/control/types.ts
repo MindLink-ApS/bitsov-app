@@ -542,7 +542,7 @@ export type UnresolvedCall = { index_id: string; acknowledged: boolean; hangup_c
 export type OpList = { operations: OpView[]; skipped: number; has_more: boolean; unresolved_calls?: UnresolvedCall[] };
 
 /**
- * Retry delivery paid nothing new, and delivering a paid, undelivered message
+ * Deliver again paid nothing new, and delivering a paid, undelivered message
  * still needs a payment: the message's price, and admission again if the
  * contact reconnected. `total_msat` is the cap the owner approves. `quoted`:
  * the contact's own signed quote; otherwise an estimate from the admission paid before.
@@ -862,7 +862,7 @@ export type Artifact =
       confirmedBy?: string }
   /**
    * Paid, not delivered. `text` is the owner's own draft, kept in memory for
-   * Retry delivery only. `admission`: Retry delivery paid nothing new and a
+   * Retry delivery only. `admission`: Deliver again paid nothing new and a
    * payment is still due; this is the price to approve. `pendingId`: the host
    * record this card is about.
    */

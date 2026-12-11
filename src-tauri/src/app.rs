@@ -6753,7 +6753,7 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
             close_charge(state, pending.charge_id(), Some(paid), pending.target.as_ref())?;
         }
         return Err(ActionError::new("undelivered_pending", format!(
-            "Accounted: {} msat paid, and the message is still not delivered. Nothing was dispatched again. Retry delivery from its card, or stop retrying it.",
+            "Accounted: {} msat paid, and the message is still not delivered. Nothing was dispatched again. Deliver again from its card, or stop retrying it.",
             undelivered.paid_msat
         )).for_pending(&pending.id));
     }
@@ -7223,7 +7223,7 @@ async fn reconcile_operation_with_reply(state: &NodeState, journal: &Journal, mu
                 )).for_pending(&pending.id));
             }
             Err(ActionError::new("undelivered_pending", format!(
-                "Accounted: {paid_msat} msat paid, and the message is not delivered yet. Your node keeps resending it; nothing was dispatched again. Retry delivery from its card (it pays nothing new), or stop retrying it."
+                "Accounted: {paid_msat} msat paid, and the message is not delivered yet. Your node keeps resending it; nothing was dispatched again. Deliver again from its card (it pays nothing new), or stop retrying it."
             )).for_pending(&pending.id))
         }
     }
@@ -8367,7 +8367,7 @@ async fn do_message_retry(state: &NodeState, recipient: &str, plaintext: &str, a
             return Err(needs_admission(state, &target, &undelivered).await.for_operation(e.operation_id.as_deref()));
         }
         Err(e) if e.code == "price_cap_exceeded" => {
-            return Err(ActionError::new("price_cap_exceeded", "Your node refused before paying: delivering it now costs more than the price you approved, or needs an admission the node pays only on a new send. Nothing was paid. Retry delivery for the current price, or stop retrying.").for_operation(e.operation_id.as_deref()));
+            return Err(ActionError::new("price_cap_exceeded", "Your node refused before paying: delivering it now costs more than the price you approved, or needs an admission the node pays only on a new send. Nothing was paid. Deliver again for the current price, or stop retrying.").for_operation(e.operation_id.as_deref()));
         }
         other => other?,
     };
