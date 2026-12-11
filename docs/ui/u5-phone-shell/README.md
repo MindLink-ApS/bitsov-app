@@ -83,7 +83,7 @@ legacy wallet/settings content are unchanged.
 npm ci
 sh docs/ui/u5-phone-shell/harness/prepare.sh
 # In a separate process, while the dedicated simulator is booted:
-BITSOV_VITE_PORT=1445 VITE_STARTER_BALANCE=1 npm run dev -- --host 127.0.0.1
+BITSOV_VITE_PORT=1445 BITSOV_BUILD_NETWORK=signet VITE_TRUST_IN_SETUP=0 VITE_TOUCH_SEND_FIRST=0 VITE_STARTER_AUTO=0 VITE_KNOCK_IN_SEND=0 VITE_PASTE_ON_WELCOME=0 npm run dev -- --host 127.0.0.1
 python3 docs/ui/u5-phone-shell/harness/capture.py
 python3 docs/ui/u5-phone-shell/harness/keyboard.py
 npx playwright test -c playwright.phone-shell.config.ts

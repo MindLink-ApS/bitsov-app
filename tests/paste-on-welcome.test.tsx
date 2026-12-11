@@ -11,7 +11,8 @@ describe('VITE_PASTE_ON_WELCOME build flag', () => {
       expect(pasteOnWelcomeFlag(v === undefined ? {} : { VITE_PASTE_ON_WELCOME: v })).toBe('0');
       expect(pasteOnWelcomeEnabled(v === undefined ? {} : { VITE_PASTE_ON_WELCOME: v })).toBe(false);
     }
-    expect(pasteOnWelcomeFlag({ VITE_PASTE_ON_WELCOME: '1' })).toBe('1');
+    expect(pasteOnWelcomeFlag({ BITSOV_BUILD_NETWORK: 'signet', VITE_PASTE_ON_WELCOME: '1' })).toBe('1');
+    expect(() => pasteOnWelcomeFlag({ VITE_PASTE_ON_WELCOME: '1' })).toThrow(/BITSOV_BUILD_NETWORK=signet or regtest/);
     expect(pasteOnWelcomeEnabled({ VITE_PASTE_ON_WELCOME: '1' })).toBe(true);
     expect((viteConfig as { define?: Record<string, unknown> }).define?.['import.meta.env.VITE_PASTE_ON_WELCOME']).toBe('"0"');
   });

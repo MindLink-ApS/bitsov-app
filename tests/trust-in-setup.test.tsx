@@ -227,7 +227,9 @@ const fillBackupWords = (root: ParentNode) => {
 
 describe('VITE_TRUST_IN_SETUP flag helper and Vite build define', () => {
   it.each([undefined, '', '0', 'true', 'yes', '1'])('enables only for exact value "1" (%s)', value => {
-    expect(trustInSetupFlag({ VITE_TRUST_IN_SETUP: value })).toBe(value === '1' ? '1' : '0');
+    // Without a test network the flag is off, and asking for it stops the build.
+    if (value === '1') expect(() => trustInSetupFlag({ VITE_TRUST_IN_SETUP: value })).toThrow(/BITSOV_BUILD_NETWORK/);
+    else expect(trustInSetupFlag({ VITE_TRUST_IN_SETUP: value })).toBe('0');
     if (value === undefined) vi.unstubAllEnvs();
     else vi.stubEnv('VITE_TRUST_IN_SETUP', value);
     expect(trustInSetup()).toBe(value === '1');

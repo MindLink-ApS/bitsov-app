@@ -422,11 +422,13 @@ All four items are decided.
 
 ## 11. First-message Touch ID send (`VITE_TOUCH_SEND_FIRST`)
 
-- **Build flag, off by default.** `VITE_TOUCH_SEND_FIRST=1` opts a build into
+- **Build flag, on only in test-network builds** (`BITSOV_BUILD_NETWORK=signet`
+  or `regtest`; see docs/STARTER-BALANCE.md, "Onboarding flags and the build
+  network"). When on, it opts a build into
   sending the first paid message to a contact right after that contact's Touch
-  ID approval, without a second Send press. When unset or set to any value
-  other than `"1"`, the app stays byte-for-byte on the two-press plain flow
-  (approve, then press Send).
+  ID approval, without a second Send press. When off (every other build, or
+  `VITE_TOUCH_SEND_FIRST=0` in a test-network build), the app stays
+  byte-for-byte on the two-press plain flow (approve, then press Send).
 - **Owner decision (money).** Turning this flag on for a shipped build is an
   owner decision because the first-message Touch ID tap moves money in one
   step instead of requiring a separate Send press after approval.

@@ -225,7 +225,8 @@ describe('VITE_TOUCH_SEND_FIRST build flag helpers', () => {
     expect(touchSendFirstFlag({ VITE_TOUCH_SEND_FIRST: '0' })).toBe('0');
     expect(touchSendFirstFlag({ VITE_TOUCH_SEND_FIRST: 'true' })).toBe('0');
     expect(touchSendFirstFlag({ VITE_TOUCH_SEND_FIRST: 'yes' })).toBe('0');
-    expect(touchSendFirstFlag({ VITE_TOUCH_SEND_FIRST: '1' })).toBe('1');
+    expect(touchSendFirstFlag({ BITSOV_BUILD_NETWORK: 'signet', VITE_TOUCH_SEND_FIRST: '1' })).toBe('1');
+    expect(() => touchSendFirstFlag({ VITE_TOUCH_SEND_FIRST: '1' })).toThrow(/BITSOV_BUILD_NETWORK=signet or regtest/);
     expect((viteConfig as { define?: Record<string, unknown> }).define?.['import.meta.env.VITE_TOUCH_SEND_FIRST']).toBe('"0"');
 
     expect(touchSendFirstEnabled({})).toBe(false);
