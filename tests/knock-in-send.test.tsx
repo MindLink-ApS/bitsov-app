@@ -407,7 +407,7 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     }
     await waitFor(() => expect(host.used('message_send')).toHaveLength(2), { timeout: 5_000 });
     expect(host.used('front_door_open')).toHaveLength(1);
-    // Money: the first message was paid once; Retry delivery paid nothing more.
+    // Money: the first message was paid once; Deliver again paid nothing more.
     expect(host.s.paid.slice(0, 2)).toEqual([3000, 2000]);
   });
 

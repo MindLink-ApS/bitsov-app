@@ -454,7 +454,7 @@ impl ActionError {
     /// The node settled payment but the message did not go. Never "not sent".
     pub fn undelivered(paid_msat: u64, retry: bool) -> Self {
         let next = if retry {
-            "Do not send it again. Retry delivery pays nothing new: your node re-sends the proof it already paid for. If anything is still due (this message's price, or admission again after a reconnect), it stops before paying and asks you first, with the price."
+            "Do not send it again. Deliver again pays nothing new: your node re-sends the proof it already paid for. If anything is still due (this message's price, or admission again after a reconnect), it stops before paying and asks you first, with the price."
         } else {
             "Do not send it again: that could pay twice. Check the pending result first."
         };
@@ -470,7 +470,7 @@ impl ActionError {
         }
         self
     }
-    /// Retry delivery paid nothing new; a payment is still due (the message,
+    /// Deliver again paid nothing new; a payment is still due (the message,
     /// and admission again if the contact reconnected). The owner approves it.
     pub fn needs_admission(view: Option<AdmissionView>) -> Self {
         let price = match view {
@@ -481,7 +481,7 @@ impl ActionError {
         };
         Self {
             admission: view,
-            ..Self::new("retry_needs_admission", format!("Retry delivery paid nothing new. Delivering the message needs a new payment: its price, and admission again if the contact reconnected. Nothing was paid.{price} Approve it to continue, or stop retrying."))
+            ..Self::new("retry_needs_admission", format!("Deliver again paid nothing new. Delivering the message needs a new payment: its price, and admission again if the contact reconnected. Nothing was paid.{price} Approve it to continue, or stop retrying."))
         }
     }
     /// The contact asks for admission again after a reconnect or restart and
@@ -2718,7 +2718,7 @@ mod tests {
         assert_eq!(retry.code, "payment_settled_undelivered");
         assert_eq!(retry.undelivered, Some(UndeliveredView { paid_msat: 2000, retry: true, message_due_msat: None }));
         assert!(retry.message.starts_with("Payment settled (2000 msat paid), message not yet delivered. Do not send it again."), "{}", retry.message);
-        assert!(retry.message.contains("Retry delivery pays nothing new") && retry.message.contains("asks you first"), "{}", retry.message);
+        assert!(retry.message.contains("Deliver again pays nothing new") && retry.message.contains("asks you first"), "{}", retry.message);
         assert!(!retry.message.contains("no second admission"), "never promise what the node does not enforce");
         let stop = ActionError::undelivered(3000, false);
         assert!(stop.message.contains("Do not send it again") && !stop.message.contains("Retry"), "{}", stop.message);
@@ -2755,7 +2755,7 @@ mod tests {
         assert_eq!((e.code, e.admission), ("retry_needs_admission", Some(total)));
         assert_eq!(
             e.message,
-            "Retry delivery paid nothing new. Delivering the message needs a new payment: its price, and admission again if the contact reconnected. Nothing was paid. It costs at most 8000 msat in all: the message price plus network fees. Approve it to continue, or stop retrying."
+            "Deliver again paid nothing new. Delivering the message needs a new payment: its price, and admission again if the contact reconnected. Nothing was paid. It costs at most 8000 msat in all: the message price plus network fees. Approve it to continue, or stop retrying."
         );
         assert!(!e.message.contains("to be admitted again"), "{}", e.message);
         assert!(!e.message.contains("0 msat in network fees"), "{}", e.message);
