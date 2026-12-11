@@ -560,6 +560,28 @@ fn a_mainnet_box_is_never_given_a_starter_hub() {
     assert!(value["lightning"].get("liquidity").is_none());
 }
 
+/// The config the node-default drift guard compares (no hub) is what a box of this build gets,
+/// apart from the hub's own sections. Holds in a build with a hub and in one without.
+#[test]
+fn the_drift_checked_config_is_the_shipped_one_without_the_hub() {
+    for network in ["signet", "bitcoin"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (shipped, checked) = (dir.path().join("shipped.toml"), dir.path().join("checked.toml"));
+        local_owner::write_bootstrap_config_for_network(&shipped, network).unwrap();
+        local_owner::write_bootstrap_config_with_hub(&checked, network, None).unwrap();
+        let read = |p: &std::path::Path| -> toml::Value { toml::from_str(&std::fs::read_to_string(p).unwrap()).unwrap() };
+        let (mut shipped, checked) = (read(&shipped), read(&checked));
+        let has_hub = local_owner::build_starter_hub().is_some() && network == "signet";
+        assert_eq!(shipped.get("peers").is_some(), has_hub, "{network}");
+        assert_eq!(shipped["lightning"].get("liquidity").is_some(), has_hub, "{network}");
+        let table = shipped.as_table_mut().unwrap();
+        table.remove("peers");
+        table["lightning"].as_table_mut().unwrap().remove("liquidity");
+        table.insert("starter".into(), checked["starter"].clone());
+        assert_eq!(shipped, checked, "{network}");
+    }
+}
+
 #[test]
 fn the_box_config_uses_this_builds_starter_hub() {
     let dir = tempfile::tempdir().unwrap();
