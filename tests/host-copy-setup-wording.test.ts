@@ -11,6 +11,12 @@ describe('setup and pairing sentences keep their meaning in Danish', () => {
     ['The setup receipt changed the pairing epoch.', 'Kvitteringen for opsætningen ændrede parringens epoke.'],
     ['Remote first-run setup is currently available on Mac.', 'Opsætning af en fjernboks første gang kan indtil videre gøres på en Mac.'],
     ['The reported principal overflows.', 'Det oplyste hovedbeløb er for stort til at kunne regnes.'],
+    // Setup's confirm press when Touch ID cannot be used: nothing was
+    // submitted, so the sentence says the same press can be tried again.
+    [
+      'Touch ID cannot be used on this Mac right now (for example, the lid is closed, no fingerprint is added, or Touch ID is locked after failed tries). Nothing was set up. Open the lid, add a fingerprint in System Settings → Touch ID & Password, or unlock the Mac with its login password if Touch ID is locked. Then confirm again, or cancel setup.',
+      "Touch ID kan ikke bruges på denne Mac lige nu (for eksempel fordi låget er lukket, der ikke er tilføjet et fingeraftryk, eller Touch ID er låst efter mislykkede forsøg). Intet blev sat op. Åbn låget, tilføj et fingeraftryk i Systemindstillinger → Touch ID og adgangskode, eller lås Mac'en op med dens login-adgangskode, hvis Touch ID er låst. Bekræft så igen, eller annuller opsætningen.",
+    ],
   ])('%s', (en, da) => {
     expect(hostText(en, 'da')).toBe(da);
   });
