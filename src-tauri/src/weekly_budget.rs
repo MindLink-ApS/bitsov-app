@@ -362,6 +362,21 @@ pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
         let wants = *state.wants.lock().unwrap();
         (budget_want, need, hold) = (wants.budget, wants.need, wants.hold);
         gate.clear_pending();
+        // A window already open while the budget waited: a pairing without
+        // `spend` cannot open one itself, so asking again would only put a new
+        // approval prompt next to the answer that the budget was not added.
+        let spend = matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(s) if s.scopes.iter().any(|x| x == "spend"));
+        if budget_want.is_some() && !spend && gate.view(now_ms()).state == act::SpendState::Open {
+            *state.wants.lock().unwrap() = Wants::default();
+            // Saved under the same lock as the clear: a restart never brings
+            // the withdrawn request back. If that cannot be saved, fail
+            // closed: the window is locked too, and nothing can be paid.
+            if let Err(e) = save_withdrawn_gone(state) {
+                gate.lock();
+                return Err(e);
+            }
+            return Err(budget_not_armed());
+        }
     }
     // The new request carries the window, and the call minimum or explicit
     // budget the withdrawn one asked for; a budget approval it was waiting
@@ -405,6 +420,18 @@ pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
 /// to cover. A live grant this pairing already holds serves only when it
 /// covers that; a smaller one is never reused. Otherwise a new request carries
 /// the amount, inside the weekly budget when it fits there.
+/// Save that no request is pending any more (the caller holds the spend lock).
+fn save_withdrawn_gone(state: &NodeState) -> Result<(), ActionError> {
+    let Some(path) = approvals_file(state) else { return Ok(()) };
+    device::save_pending(&path, None).map_err(|e| {
+        eprintln!("[spend] could not save the withdrawn approval: {e}");
+        ActionError::new(
+            "spend_not_saved",
+            "Payments were locked: this app could not save that the request was withdrawn. Nothing was paid. Approve again.",
+        )
+    })
+}
+
 /// Also the window it opened at once, if it did.
 async fn ask_covering(state: &NodeState, need: u64, hold: Option<u64>) -> Result<(act::SpendView, Option<Opened>), ActionError> {
     refuse_if_paused(state)?;
