@@ -29006,6 +29006,34 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         weekly_open_stopped_before_the_arm(true).await;
     }
 
+    /// A budget waiting on a replacement request while the window is already
+    /// open, on a pairing without `spend`: the weekly open withdraws it, arms
+    /// no budget, says so, and asks the owner for nothing more.
+    #[tokio::test]
+    async fn weekly_open_with_the_window_already_open_asks_for_nothing_more() {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node(approved.clone(), true);
+        {
+            let mut gate = node.state.spend.lock().unwrap();
+            gate.arm(now_ms(), act::SpendBasis::NodeGrant);
+            gate.set_replacement_pending(act::Elevation {
+                op_id: "c501".into(), expires_at_ms: now_ms() + 300_000,
+                owner_action: "approve on the box".into(), owner_can_grant: true,
+            }, now_ms());
+        }
+        node.state.wants.lock().unwrap().budget = Some(400_000);
+        assert_eq!(spend_advance(&node.state, false).await.unwrap().state, act::SpendState::Open);
+        approved.store(true, Ordering::SeqCst);
+        node.seen.lock().unwrap().clear();
+        let e = weekly_budget::open(&node.state).await.unwrap_err();
+        assert_eq!(e.code, "budget_not_armed", "{:?}", node.targets());
+        let t = node.targets();
+        assert!(t.iter().any(|x| x == "DELETE /pair/elevation/c501"), "{t:?}");
+        assert!(!t.iter().any(|x| x == "POST /pair/elevation-request"), "no new approval prompt: {t:?}");
+        assert_ne!(budget_now(&node.state).autopay.state, budget::AutopayState::Open);
+        assert!(node.state.spend.lock().unwrap().pending().is_none());
+    }
+
     /// A window that is open, but not by this call (no `Opened`): the budget is
     /// not armed, and the owner is not told that nothing was opened. The open
     /// this call made still arms it (`..._arms_the_waiting_budget_when_it_opens_at_once`).

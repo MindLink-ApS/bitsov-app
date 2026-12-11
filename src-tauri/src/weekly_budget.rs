@@ -362,6 +362,14 @@ pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
         let wants = *state.wants.lock().unwrap();
         (budget_want, need, hold) = (wants.budget, wants.need, wants.hold);
         gate.clear_pending();
+        // A window already open while the budget waited: a pairing without
+        // `spend` cannot open one itself, so asking again would only put a new
+        // approval prompt next to the answer that the budget was not added.
+        let spend = matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(s) if s.scopes.iter().any(|x| x == "spend"));
+        if budget_want.is_some() && !spend && gate.view(now_ms()).state == act::SpendState::Open {
+            *state.wants.lock().unwrap() = Wants::default();
+            return Err(budget_not_armed());
+        }
     }
     // The new request carries the window, and the call minimum or explicit
     // budget the withdrawn one asked for; a budget approval it was waiting
