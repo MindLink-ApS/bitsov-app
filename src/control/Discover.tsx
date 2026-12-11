@@ -202,7 +202,7 @@ export function DiscoverPanel(props: Props) {
       <Show when={card()} keyed>
         {(c) => <FrontDoorCardView card={c} now={props.now} shareQr />}
       </Show>
-      <Show when={knockInSendEnabled()}>
+      <Show when={knockInSendEnabled() && props.onRead}>
         <p class="hint" data-discover-read-local>{tr('discoverReadIsLocal')}</p>
       </Show>
       <Show when={live() && !(knockInSendEnabled() && props.onRead && live()!.reach === 'public') ? live() : null}>

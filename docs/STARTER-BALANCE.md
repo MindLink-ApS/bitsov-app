@@ -94,5 +94,19 @@ The rule lives in `vite.config.ts` (`n4Flag`) and, for the host, in
 - Every other build, mainnet included, has all six off. Setting one of them to
   `1` there stops the build with an error instead of building something else.
 
-The starter balance still appears only when the node itself reports
-`network: "signet"`.
+The build label is not enough on its own: a test-network build pointed at a
+mainnet node must not run them. So at run time each flag also needs the node
+to report a test network (`src/control/testNetwork.ts`):
+
+- The knock fold, the paste box on the start screen and the first-message
+  Touch ID send need the app's own node overview to report `signet` or
+  `regtest`. An unknown network, or a reading from another node, counts as no.
+- The starter balance and its automatic request need the node to report
+  `signet`.
+- The trust disclosure in setup shows only while this Mac creates its local
+  box, which the host always creates on signet (pinned by a test).
+
+Each flag reads its own constant (`import.meta.env.VITE_…`) rather than the
+whole env object, so a Vite `.env` file cannot turn one on. A test runs a real
+build with a `.env.production` that sets all six to `1` and checks that every
+one stays off.

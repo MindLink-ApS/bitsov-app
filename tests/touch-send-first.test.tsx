@@ -68,8 +68,9 @@ const baseBudget = (extra: Partial<BudgetView> = {}): BudgetView => ({
   ...extra,
 });
 
-const baseOverview = (nodeId: string, capabilities: string[]): NodeOverview => ({
+const baseOverview = (nodeId: string, capabilities: string[], network = 'signet'): NodeOverview => ({
   node_id: nodeId,
+  network,
   status: 'ok',
   version: 'api v2',
   connected_peers: 1,
@@ -86,6 +87,8 @@ const baseOverview = (nodeId: string, capabilities: string[]): NodeOverview => (
 
 type HostOptions = {
   capabilities?: string[];
+  /** The network the node reports (default signet). */
+  network?: string;
   overview?: () => NodeOverview | Promise<NodeOverview>;
   peers?: Peer[];
   rows?: BudgetView['rows'];
@@ -117,7 +120,7 @@ function stubHost(opts: HostOptions = {}) {
     node_status: () => ({ ready: true, node_id: OWN, error: null }),
     trust_acknowledge: () => true,
     pairing_status: () => paired,
-    node_overview: () => (opts.overview ? opts.overview() : baseOverview(OWN, capabilities)),
+    node_overview: () => (opts.overview ? opts.overview() : baseOverview(OWN, capabilities, opts.network)),
     peers_list: () => peers,
     rooms_list: () => [],
     messages_list: () => (opts.messagesList ? opts.messagesList() : (opts.messages ?? [])),
@@ -807,6 +810,20 @@ describe('first-message Touch ID send (VITE_TOUCH_SEND_FIRST)', () => {
     typeDraft('hello');
     await waitFor(() => expect($('[data-send]')!.textContent).toBe(boundText));
     if (lang === 'da') expect($('[data-send]')!.textContent).not.toBe('Godkend og send');
+
+    // Flag on + capability present, but the node reports mainnet (or no network):
+    // the onboarding flag does not run, so a typed draft stays unbound.
+    for (const network of ['bitcoin', 'mainnet', '']) {
+      closeApp();
+      stubHost({ capabilities: [RELATION_ENVELOPE_ID_CAPABILITY], network });
+      await openApp();
+      typeDraft('hello');
+      await waitFor(() => {
+        const btn = $<HTMLButtonElement>('[data-send]')!;
+        expect(btn.disabled).toBe(false);
+        expect(btn.textContent).toBe(unboundText);
+      });
+    }
 
     // Clean up and check unbound (capability absent) keeps Approve with Touch ID / Godkend med Touch ID.
     closeApp();
