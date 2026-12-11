@@ -493,10 +493,82 @@ fn beta_identifier_exact_match() {
 fn product_bootstrap_config_byte_identical() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("konsensus.toml");
-    local_owner::write_bootstrap_config_for_network(&config, "signet").unwrap();
+    local_owner::write_bootstrap_config_with_hub(&config, "signet", None).unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let expected = include_str!("bootstrap-product.toml").replace("NODE_DIRECTORY", root.to_str().unwrap());
     assert_eq!(std::fs::read_to_string(config).unwrap(), expected);
+}
+
+const TEST_HUB: local_owner::BuildStarterHub = local_owner::BuildStarterHub {
+    node_id: "1111111111111111111111111111111111111111111111111111111111111111",
+    addr: "192.0.2.10:9736",
+    ln_pubkey: "021111111111111111111111111111111111111111111111111111111111111111",
+    ln_addr: "hub.example:9735",
+};
+
+fn bootstrap_value(network: &str, hub: Option<&local_owner::BuildStarterHub>) -> toml::Value {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("konsensus.toml");
+    local_owner::write_bootstrap_config_with_hub(&config, network, hub).unwrap();
+    toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap()
+}
+
+#[test]
+fn a_signet_box_of_a_hub_build_is_given_that_starter_hub() {
+    let value = bootstrap_value("signet", Some(&TEST_HUB));
+    let starter = &value["starter"];
+    assert_eq!(starter["enabled"].as_bool(), Some(true));
+    assert_eq!(starter["allow_mainnet"].as_bool(), Some(false));
+    assert_eq!(starter["hub_node_id"].as_str(), Some(TEST_HUB.node_id));
+    // The node counts the hub as configured only if it is a whitelisted peer...
+    let peers = value["peers"].as_array().unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0]["node_id"].as_str(), Some(TEST_HUB.node_id));
+    assert_eq!(peers[0]["addr"].as_str(), Some(TEST_HUB.addr));
+    assert_eq!(peers[0]["auto_connect"].as_bool(), Some(true));
+    // ...and the selected Lightning liquidity provider.
+    let liquidity = &value["lightning"]["liquidity"];
+    assert_eq!(liquidity["enabled"].as_bool(), Some(true));
+    assert_eq!(liquidity["selected_provider"].as_str(), Some(TEST_HUB.ln_pubkey));
+    let providers = liquidity["providers"].as_array().unwrap();
+    assert_eq!(providers.len(), 1);
+    assert_eq!(providers[0]["node_id"].as_str(), Some(TEST_HUB.ln_pubkey));
+    assert_eq!(providers[0]["address"].as_str(), Some(TEST_HUB.ln_addr));
+    assert_eq!(providers[0]["trust_no_reserve"].as_bool(), Some(true));
+    // Everything else is the product template.
+    let mut plain = bootstrap_value("signet", None);
+    let mut given = value.clone();
+    for v in [&mut plain, &mut given] {
+        let table = v.as_table_mut().unwrap();
+        table.remove("starter");
+        table.remove("peers");
+        table["lightning"].as_table_mut().unwrap().remove("liquidity");
+        table["identity"].as_table_mut().unwrap().remove("mnemonic_file");
+        for (section, key) in [("storage", "path"), ("backup", "scb_dir"), ("api", "audit_log_path")] {
+            table[section].as_table_mut().unwrap().remove(key);
+        }
+    }
+    assert_eq!(given, plain);
+}
+
+#[test]
+fn a_mainnet_box_is_never_given_a_starter_hub() {
+    let value = bootstrap_value("bitcoin", Some(&TEST_HUB));
+    assert_eq!(value["starter"]["enabled"].as_bool(), Some(false));
+    assert_eq!(value["starter"]["hub_node_id"].as_str(), Some(""));
+    assert!(value.get("peers").is_none());
+    assert!(value["lightning"].get("liquidity").is_none());
+}
+
+#[test]
+fn the_box_config_uses_this_builds_starter_hub() {
+    let dir = tempfile::tempdir().unwrap();
+    let (built, checked) = (dir.path().join("built.toml"), dir.path().join("checked.toml"));
+    local_owner::write_bootstrap_config_for_network(&built, "signet").unwrap();
+    local_owner::write_bootstrap_config_with_hub(&checked, "signet", local_owner::build_starter_hub().as_ref()).unwrap();
+    assert_eq!(std::fs::read_to_string(built).unwrap(), std::fs::read_to_string(checked).unwrap());
+    // A build with the starter balance on always has a hub (build.rs stops one without).
+    assert_eq!(local_owner::build_starter_hub().is_some(), option_env!("VITE_STARTER_BALANCE") == Some("1"));
 }
 
 #[test]

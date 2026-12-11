@@ -422,6 +422,18 @@ jobs:
           shared-key: tauri-starter-enabled
           cache-all-crates: "true"
           cache-workspace-crates: "true"
+      - name: Name a placeholder starter hub
+        # A build with the starter balance on must name a starter hub
+        # (src-tauri/src/build_network.rs). CI builds name a random, unreachable
+        # one: fresh keys each run, a documentation-range mesh address and a
+        # reserved .invalid Lightning host. No box from this build is ever run.
+        run: |
+          {
+            echo "BITSOV_STARTER_HUB_NODE_ID=$(openssl rand -hex 32)"
+            echo "BITSOV_STARTER_HUB_ADDR=192.0.2.1:9736"
+            echo "BITSOV_STARTER_HUB_LN_PUBKEY=02$(openssl rand -hex 32)"
+            echo "BITSOV_STARTER_HUB_LN_ADDR=starter-hub.invalid:9735"
+          } >> "$GITHUB_ENV"
       - name: Rust — build and test with starter balance enabled
         working-directory: src-tauri
         run: |
