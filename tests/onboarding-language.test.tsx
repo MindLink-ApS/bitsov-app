@@ -54,9 +54,9 @@ it.each(['en', 'da'] as const)('shows honest, equal node choices in %s', lang =>
     pairing={() => INITIAL_PAIRING} trustAck={() => false} onRetry={() => {}} />);
   const local = root.querySelector('[data-target="local"]')!;
   const home = root.querySelector<HTMLButtonElement>('[data-target="network"]')!;
-  expect(local.textContent).toContain(lang === 'en' ? 'Only this Mac can use this box' : 'Kun denne Mac kan bruge denne boks');
-  expect(local.textContent).toContain(lang === 'en' ? 'A phone can join a box at home' : 'En telefon kan tilsluttes en boks derhjemme');
-  expect(home.textContent).toContain(lang === 'en' ? 'A box at home (Pi/Umbrel)' : 'En boks derhjemme (Pi/Umbrel)');
+  expect(local.textContent).toContain(lang === 'en' ? 'Only this Mac can use it' : 'Kun denne Mac kan bruge den');
+  expect(local.textContent).toContain(lang === 'en' ? 'A phone needs a box that stays on' : 'En telefon skal bruge en boks, der altid er tændt');
+  expect(home.textContent).toContain(lang === 'en' ? 'A box at home' : 'En boks derhjemme');
   expect(home.closest('details')).toBeNull();
   home.click();
   expect(home.getAttribute('aria-checked')).toBe('true');

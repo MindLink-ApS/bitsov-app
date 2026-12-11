@@ -494,7 +494,7 @@ describe('pairing panel', () => {
     expect(mount.querySelector('.node-target-advanced summary')).toBeNull();
     expect(mount.querySelector('[data-target="network"]')).not.toBeNull();
     expect(mount.querySelector('[data-remote-access]')).not.toBeNull();
-    expect(mount.textContent).not.toMatch(/Use this Mac instead|separate wallet|Keys on this Mac|this Mac must stay awake/);
+    expect(mount.textContent).not.toMatch(/Use this Mac instead|separate wallet|Keys on this Mac|stay on this Mac|Keep it awake/);
   });
 
   it('on an iPhone (phone set, no Android scanner) there is no This Mac either', () => {
@@ -526,7 +526,7 @@ describe('pairing panel', () => {
     const el = show(starting, booting);
     expect(el.querySelector('[data-target="local"]')).not.toBeNull();
     expect(el.querySelector('h1')!.textContent).toBe('Where should your box run?');
-    expect(el.querySelector('[data-target="network"] strong')!.textContent).toBe('A box at home (Pi/Umbrel)');
+    expect(el.querySelector('[data-target="network"] strong')!.textContent).toBe('A box at home');
     expect(el.querySelector('[data-target="network"]')!.closest('details')).toBeNull();
   });
 
@@ -545,9 +545,9 @@ describe('pairing panel', () => {
     const el = show(starting, booting);
     const local = el.querySelector<HTMLButtonElement>('[data-target="local"]')!;
     expect(local.getAttribute('aria-checked')).toBe('true');
-    expect(local.textContent).toContain('awake and BitSov must stay open');
+    expect(local.textContent).toContain('Keep it awake and BitSov open');
     // Said at the fork: a node on this Mac is for this Mac only (no box or sticker assumed).
-    expect(local.querySelector('[data-local-only]')!.textContent).toBe('Only this Mac can use this box. A phone can join a box at home, or a Mac set up separately that stays on.');
+    expect(local.querySelector('[data-local-only]')!.textContent).toBe('Only this Mac can use it. A phone needs a box that stays on.');
     const home = el.querySelector<HTMLButtonElement>('[data-target="network"]')!;
     expect(home.parentElement).toBe(local.parentElement);
     expect(home.closest('details')).toBeNull();
