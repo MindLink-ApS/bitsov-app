@@ -366,15 +366,23 @@ pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
     // The new request carries the window, and the call minimum or explicit
     // budget the withdrawn one asked for; a budget approval it was waiting
     // for goes with it, but only on that very request.
-    let asked = match need {
+    let (asked, opened) = match need {
         Some(need) => ask_covering(state, need, hold).await?,
-        None => spend_advance(state, true).await?,
+        None => {
+            let advance = spend_advance_for(state, Some(Want::Window)).await?;
+            (advance.view, advance.opened)
+        }
     };
     if asked.state == act::SpendState::Open {
         // Opened at once over a live grant: no request is left to carry the
-        // budget approval, so it is armed now, under that grant's terms.
+        // budget approval, so it is armed now, under that grant's terms, and
+        // only if nothing changed since this very open: a Lock or Cancel in
+        // between (the owner's stop) arms nothing.
         if let Some(ceiling) = budget_want {
-            spend_advance_for(state, Some(Want::Budget(ceiling))).await?;
+            #[cfg(test)]
+            if let Some(step) = BETWEEN_OPEN_AND_ARM.with(|h| h.borrow_mut().take()) { step(state) }
+            let opened = opened.ok_or_else(fence_broken)?;
+            arm_budget_opened(state, &opened, ceiling)?;
         }
         return Ok(asked);
     }
@@ -398,7 +406,8 @@ pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
 /// to cover. A live grant this pairing already holds serves only when it
 /// covers that; a smaller one is never reused. Otherwise a new request carries
 /// the amount, inside the weekly budget when it fits there.
-async fn ask_covering(state: &NodeState, need: u64, hold: Option<u64>) -> Result<act::SpendView, ActionError> {
+/// Also the window it opened at once, if it did.
+async fn ask_covering(state: &NodeState, need: u64, hold: Option<u64>) -> Result<(act::SpendView, Option<Opened>), ActionError> {
     refuse_if_paused(state)?;
     let fence = approval_fence(state);
     let spend = matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(s) if s.scopes.iter().any(|x| x == "spend"));
@@ -408,13 +417,21 @@ async fn ask_covering(state: &NodeState, need: u64, hold: Option<u64>) -> Result
             return Err(fence_broken());
         }
         if current.is_some_and(|g| g.live(now_ms()) && g.remaining_msat >= need && hold.is_none_or(|h| g.per_call_max_msat >= h)) {
-            return spend_advance(state, true).await;
+            let advance = spend_advance_for(state, Some(Want::Window)).await?;
+            return Ok((advance.view, advance.opened));
         }
     }
     *state.wants.lock().unwrap() = Wants { window: true, budget: None, need: Some(need), hold };
     let request_id = post_elevation_request(state, Want::Window, None, Some(need), hold, fence.0).await?;
     save_spend_pending(state);
-    Ok(act::SpendView { request_id, ..state.spend.lock().unwrap().view(now_ms()) })
+    Ok((act::SpendView { request_id, ..state.spend.lock().unwrap().view(now_ms()) }, None))
+}
+
+// What the owner does in the instant between an at-once open and the budget
+// arm that goes with it, in a test on this thread.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BETWEEN_OPEN_AND_ARM: std::cell::RefCell<Option<Box<dyn FnOnce(&NodeState)>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]

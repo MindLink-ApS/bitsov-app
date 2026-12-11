@@ -7347,7 +7347,8 @@ fn fence_broken() -> ActionError {
 /// Open `want` only if payments are not paused and neither approval changed
 /// since `fence` was taken, checked and opened under both locks at once. An
 /// answer that arrives after the owner paused or locked opens nothing.
-fn open_fenced(state: &NodeState, fence: (u64, u64), want: Want, basis: act::SpendBasis, node: Option<&NodeGrant>) -> Result<(), ActionError> {
+/// Returns both generations as this open left them, read under the same locks.
+fn open_fenced(state: &NodeState, fence: (u64, u64), want: Want, basis: act::SpendBasis, node: Option<&NodeGrant>) -> Result<(u64, u64), ActionError> {
     // Pause writes the book after bumping both generations, so a pause that
     // lands after this read is caught by the generation check below.
     if budget_paused(state)? {
@@ -7360,7 +7361,23 @@ fn open_fenced(state: &NodeState, fence: (u64, u64), want: Want, basis: act::Spe
     }
     arm_want(&mut spend, &mut autopay, want, basis, node);
     *state.node_grant.lock().unwrap() = node.cloned();
-    Ok(())
+    Ok((spend.generation(), autopay.generation()))
+}
+
+/// A window this call opened at once, as it left the approvals: what a budget
+/// approval armed right after it is fenced on.
+#[derive(Clone)]
+struct Opened {
+    at: (u64, u64),
+    basis: act::SpendBasis,
+    node: Option<NodeGrant>,
+}
+
+/// Arm the budget approval that goes with the window `opened` just opened,
+/// only if neither approval changed since: compared and armed under both locks
+/// at once (`open_fenced`), so a Lock, Cancel or Pause in between arms nothing.
+fn arm_budget_opened(state: &NodeState, opened: &Opened, ceiling: u64) -> Result<(), ActionError> {
+    open_fenced(state, opened.at, Want::Budget(ceiling), opened.basis, opened.node.as_ref()).map(|_| ())
 }
 
 /// The node grant is gone: close everything that was opened under it.
@@ -7454,6 +7471,8 @@ async fn do_spend_request(state: &NodeState, budget_msat: Option<u64>, call_peer
 struct SpendAdvance {
     view: act::SpendView,
     armed_granted_op: Option<String>,
+    /// The window this call opened at once, if it did.
+    opened: Option<Opened>,
 }
 
 /// Open what the owner asked for (`want`): the ten-minute window or the budget
@@ -7530,6 +7549,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
     // completes it. Immediate approvals have no request identity.
     let mut request_id = None;
     let mut armed_granted_op = None;
+    let mut opened = None;
     // Taken before any await: whatever the node answers later opens nothing
     // if the owner paused or locked in the meantime.
     let fence = approval_fence(state);
@@ -7555,7 +7575,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
         let current = read_grant(state).await?;
         if approval_fence(state) != fence { return Err(fence_broken()); }
         if current.as_ref().is_some_and(|g| g.live(now_ms()) && g.remaining_msat >= amount) {
-            return Ok(SpendAdvance { view: state.spend.lock().unwrap().view(now_ms()), armed_granted_op: None });
+            return Ok(SpendAdvance { view: state.spend.lock().unwrap().view(now_ms()), armed_granted_op: None, opened: None });
         }
     }
     // A token that already claims `spend` opens only over a live G1 grant; with
@@ -7584,11 +7604,15 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
     };
     match mode {
         Mode::Local => {
-            if let Some(want) = want { open_fenced(state, fence, want, act::SpendBasis::AppLock, None)?; }
+            if let Some(want) = want {
+                let at = open_fenced(state, fence, want, act::SpendBasis::AppLock, None)?;
+                opened = Some(Opened { at, basis: act::SpendBasis::AppLock, node: None });
+            }
         }
         Mode::Paired { spend: true } => {
             if let Some(want) = want {
-                open_fenced(state, fence, want, act::SpendBasis::NodeGrant, held.as_ref())?;
+                let at = open_fenced(state, fence, want, act::SpendBasis::NodeGrant, held.as_ref())?;
+                opened = Some(Opened { at, basis: act::SpendBasis::NodeGrant, node: held.clone() });
                 if matches!(want, Want::Window) {
                     armed_granted_op = held.as_ref().map(|g| g.op_id.clone()).filter(|id| !id.is_empty());
                 }
@@ -7628,7 +7652,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
                 }
                 let reply: act::ElevationStatusReply = decode_act("/pair/elevation", &body)?;
                 if !state.spend.lock().unwrap().matches_poll(generation, &pending, now_ms()) {
-                    return Ok(SpendAdvance { view: act::SpendView { request_id, ..state.spend.lock().unwrap().view(now_ms()) }, armed_granted_op });
+                    return Ok(SpendAdvance { view: act::SpendView { request_id, ..state.spend.lock().unwrap().view(now_ms()) }, armed_granted_op, opened: None });
                 }
                 match reply.status.as_str() {
                     "granted" => {
@@ -7642,7 +7666,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
                         let node = if has_spend { Some(grant_for_open(state).await) } else { None };
                         let mut gate = state.spend.lock().unwrap();
                         if !gate.matches_poll(generation, &pending, now_ms()) {
-                            return Ok(SpendAdvance { view: act::SpendView { request_id, ..gate.view(now_ms()) }, armed_granted_op });
+                            return Ok(SpendAdvance { view: act::SpendView { request_id, ..gate.view(now_ms()) }, armed_granted_op, opened: None });
                         }
                         let wants = std::mem::take(&mut *state.wants.lock().unwrap());
                         let node = match node {
@@ -7705,6 +7729,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
     Ok(SpendAdvance {
         view: act::SpendView { request_id, ..state.spend.lock().unwrap().view(now_ms()) },
         armed_granted_op,
+        opened,
     })
 }
 
@@ -28924,6 +28949,44 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let view = weekly_budget::open(&node.state).await.unwrap();
         assert_eq!(view.state, act::SpendState::Open, "{:?}", node.targets());
         assert_eq!(budget_now(&node.state).autopay.state, budget::AutopayState::Open, "{:?}", node.targets());
+    }
+
+    /// A Lock or a Cancel in the very instant between the at-once open and the
+    /// budget arm that goes with it: no budget is armed, and nothing can be paid.
+    async fn weekly_open_stopped_before_the_arm(cancel: bool) {
+        let approved = Arc::new(AtomicBool::new(false));
+        let (node, _dir, _g1) = weekly_node_older(approved.clone(), true, WeeklyHold::default(), Some(2_000_000), true, &["read", "receive", "spend"]);
+        assert_eq!(spend_advance(&node.state, true).await.unwrap().state, act::SpendState::Pending);
+        do_budget_approve(&node.state, 400_000, budget::PresetId::Careful).await.unwrap();
+        approved.store(true, Ordering::SeqCst);
+        weekly_budget::BETWEEN_OPEN_AND_ARM.with(|h| *h.borrow_mut() = Some(Box::new(move |state: &NodeState| {
+            if cancel {
+                // The owner's Cancel with no request left: it stops spending, as `do_spend_cancel` does.
+                stop_spending(state);
+                state.spend.lock().unwrap().lock();
+                *state.wants.lock().unwrap() = Wants::default();
+            } else {
+                do_spend_lock(state);
+            }
+        })));
+        let result = weekly_budget::open(&node.state).await;
+        assert!(weekly_budget::BETWEEN_OPEN_AND_ARM.with(|h| h.borrow().is_none()), "the step ran");
+        assert_eq!(result.unwrap_err().code, "budget_needed", "cancel {cancel}");
+        assert_ne!(budget_now(&node.state).autopay.state, budget::AutopayState::Open, "cancel {cancel}: no budget armed");
+        assert_ne!(spend_advance(&node.state, false).await.unwrap().state, act::SpendState::Open, "cancel {cancel}");
+        // Nothing can be paid: both approvals refuse a send.
+        let gen = node.state.autopay.lock().unwrap().generation();
+        assert!(node.state.autopay.lock().unwrap().check_generation(gen, now_ms()).is_err(), "cancel {cancel}");
+    }
+
+    #[tokio::test]
+    async fn weekly_budget_open_a_lock_right_after_the_at_once_open_arms_no_budget() {
+        weekly_open_stopped_before_the_arm(false).await;
+    }
+
+    #[tokio::test]
+    async fn weekly_budget_open_a_cancel_right_after_the_at_once_open_arms_no_budget() {
+        weekly_open_stopped_before_the_arm(true).await;
     }
 
     /// Lock or Cancel while `weekly_budget::open` waits on `method path`: it
