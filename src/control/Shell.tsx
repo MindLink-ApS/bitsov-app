@@ -132,6 +132,7 @@ import {
   peerNotReadyMessage,
   admissionCopy,
   undeliveredCopy,
+  appRoomLeft,
   budgetStand,
   costToSend,
   deliveryFromReceipt,
@@ -8930,6 +8931,13 @@ function BudgetPanel(props: {
       <Show when={props.budget} fallback={<Show when={!props.error} fallback={<p class="err-note">{props.error}</p>}><DelayedSpinner /></Show>}>
         {(b) => (
           <>
+            <Show when={appRoomLeft(b())}>
+              {(r) => (
+                <p class="left-today" data-left-today={r().kind === 'left' ? (r() as { leftMsat: number }).leftMsat : 'paused'}>
+                  {(() => { const v = r(); return v.kind === 'paused' ? tr('appPaysNothingNow') : tr('appCanStillPay', fmtAmount(v.leftMsat, 'down'), fmtAmount(v.ceilingMsat, 'down')); })()}
+                </p>
+              )}
+            </Show>
             <div class="tally" data-tally>
               <span class="label">{tr('caKnownPaidInTheLast24Hours')}</span>
               <span class="sats big" data-tally-total>

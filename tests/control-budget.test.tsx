@@ -7,7 +7,7 @@ import type { PairingView } from '../src/onboarding/pairing';
 import { sampleSource, SAMPLE_PEERS, SAMPLE_PRESETS } from '../src/control/sample';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { setShowLegacyIntroductionUi, setShowLegacyRoomsUi } from '../src/control/Shell';
-import { budgetStand, messagesWorth } from '../src/control/state';
+import { appRoomLeft, budgetStand, messagesWorth } from '../src/control/state';
 import type { BudgetRow, BudgetView, SpendView } from '../src/control/types';
 
 // B2, invisible payments: inside the owner's budget a message just goes. The
@@ -1720,6 +1720,40 @@ describe('invisible payments in the composer and the context panel', () => {
     await waitFor(() => expect(text('[data-send]')).toBe('Send'));
     expect($('[data-budget]')).toBeNull();
   });
+  describe('the app can still pay X of Y today', () => {
+    it('counts what the host counts: the ceiling minus accounted, reservations and unknown fees included', () => {
+      // 1 sat proven, 6 sats reserved: the host counts 7 (spent_total), so 493 are left, not 499.
+      expect(appRoomLeft(open([], { spent_msat: 1000, unsettled_msat: 6000, accounted_msat: 7000 }))).toEqual({ kind: 'left', leftMsat: 493_000, ceilingMsat: 500_000 });
+      // An open window with a lower ceiling narrows it, as the host's plan does.
+      const narrow = open([], { accounted_msat: 7000, autopay: { state: 'open', open_until_ms: Date.now() + DAY, ceiling_msat: 100_000, basis: 'node_grant' } });
+      expect(appRoomLeft(narrow)).toEqual({ kind: 'left', leftMsat: 93_000, ceilingMsat: 100_000 });
+      // A node grant with less left caps it again.
+      const grant = { ...open([]).node_grant, remaining_msat: 20_000, budget_msat: 50_000 } as unknown as BudgetView['node_grant'];
+      expect(appRoomLeft(open([], { accounted_msat: 0, node_grant: grant }))!).toMatchObject({ leftMsat: 20_000 });
+      // Used up, or over after a fee: 0, never negative.
+      expect(appRoomLeft(open([], { accounted_msat: 600_000 }))).toMatchObject({ leftMsat: 0 });
+      expect(appRoomLeft(budgetView({ paused: true }))).toEqual({ kind: 'paused' });
+      expect(appRoomLeft(null)).toBeNull();
+    });
+
+    it('is the first line of the budget panel, rounded down; paused says the app pays nothing', async () => {
+      stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 1000, unsettled_msat: 6500, accounted_msat: 7500, fee_unknown: false }],
+        { spent_msat: 1000, unsettled_msat: 6500, accounted_msat: 7500 }));
+      await openShell();
+      $<HTMLButtonElement>('[data-tab="budget"]')!.click();
+      // 492.5 sats left shows as about 492, rounded down: never more room than the host allows.
+      await waitFor(() => expect(text('[data-left-today]')).toBe('The app can still pay about 492 sats of 500 sats today (rolling 24 hours).'));
+      expect($('[data-left-today]')!.getAttribute('data-left-today')).toBe('492500');
+    });
+
+    it('when paused, says so instead of a figure', async () => {
+      stubHost(budgetView({ paused: true }));
+      await openShell();
+      $<HTMLButtonElement>('[data-tab="budget"]')!.click();
+      await waitFor(() => expect(text('[data-left-today]')).toBe('The app pays nothing now: payments are paused.'));
+    });
+  });
+
   it('shows paid amounts and reservations separately without freeing reserved budget', async () => {
     const row = { target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 1000,
       unsettled_msat: 6000, accounted_msat: 7000, fee_unknown: false };

@@ -327,6 +327,25 @@ export type BudgetStand =
 export const messagePerPaymentMax = (grant: NodeGrantSummary): number =>
   grant.message_per_payment_max_msat ?? grant.per_call_max_msat;
 
+/**
+ * What the app may still pay in the rolling 24 hours, as the host counts it: the book's
+ * ceiling (narrowed by an open window's ceiling) minus accounted_msat, which is the same
+ * spent_total the host checks (reservations and unknown fees included), and never more
+ * than a live node grant has left. Never more room than the host allows.
+ */
+export type AppRoom = { kind: 'paused' } | { kind: 'left'; leftMsat: number; ceilingMsat: number };
+export function appRoomLeft(view: BudgetView | null): AppRoom | null {
+  if (!view) return null;
+  if (view.paused) return { kind: 'paused' };
+  const ceiling = view.autopay.state === 'open' && view.autopay.ceiling_msat != null
+    ? Math.min(view.ceiling_msat, view.autopay.ceiling_msat)
+    : view.ceiling_msat;
+  const used = view.accounted_msat ?? view.spent_msat + view.unsettled_msat;
+  let left = Math.max(0, ceiling - used);
+  if (view.node_grant) left = Math.min(left, Math.max(0, view.node_grant.remaining_msat));
+  return { kind: 'left', leftMsat: left, ceilingMsat: ceiling };
+}
+
 export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false): BudgetStand {
   if (!view) return { kind: 'unknown' };
   if (view.paused) return { kind: 'paused' };
