@@ -655,6 +655,15 @@ describe('control center shell', () => {
     expect(row.querySelector('[data-track-last-time]')?.textContent).toMatch(/^\d\d:\d\d$/);
     expect(row.querySelector('[data-track-avatar]')?.getAttribute('aria-hidden')).toBe('true');
     expect(row.querySelector('[data-track-avatar]')?.textContent).not.toBe('');
+    // A tap on the ✓ says it in words; a second tap hides the word again.
+    const tick = mount.querySelector<HTMLElement>('[data-message="sent-1"] [data-delivery="delivered"]')!;
+    expect(tick.getAttribute('role')).toBe('button');
+    expect(tick.querySelector('[data-delivery-word]')).toBeNull();
+    tick.click();
+    expect(tick.querySelector('[data-delivery-word]')?.textContent).toBe(lang === 'en' ? 'Delivered' : 'Leveret');
+    expect(tick.getAttribute('aria-expanded')).toBe('true');
+    tick.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(tick.querySelector('[data-delivery-word]')).toBeNull();
     expect(mount.querySelectorAll('[data-message="sent-1"]')).toHaveLength(1);
   });
 

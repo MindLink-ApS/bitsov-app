@@ -5251,15 +5251,24 @@ const DELIVERY_TEXT: Record<Delivery['status'], string> = {
   get rejected() { return tr('chatRejected'); },
 };
 
-/** Single ✓ when acked/delivered; other states keep one short word (details in title). */
+/**
+ * Single ✓ when acked/delivered; other states keep one short word (details in title).
+ * Tapping the ✓ says it in words ("Delivered"), as a sighted user cannot read the label.
+ */
 function DeliveryMark(props: { d: Delivery }) {
   const tick = () => props.d.status === 'accepted' || props.d.status === 'delivered';
+  const [said, setSaid] = createSignal(false);
   const label = () => {
     const base = DELIVERY_TEXT[props.d.status];
     return props.d.reason ? `${base}: ${props.d.reason}` : base;
   };
+  const toggle = (e: Event) => { if (!tick()) return; e.stopPropagation(); setSaid((v) => !v); };
   return (
-    <span class="delivery" data-delivery={props.d.status} title={label()} aria-label={label()}>
+    <span class="delivery" data-delivery={props.d.status} title={label()} aria-label={label()}
+      role={tick() ? 'button' : undefined} tabIndex={tick() ? 0 : undefined} aria-expanded={tick() ? said() : undefined}
+      onClick={toggle}
+      onKeyDown={(e) => { if (tick() && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(e); } }}>
+      <Show when={tick() && said()}><span class="delivery-word" data-delivery-word>{label()}</span></Show>
       <Show when={!tick()}>
         {DELIVERY_TEXT[props.d.status]}
         <Show when={props.d.reason}>: {props.d.reason}</Show>
