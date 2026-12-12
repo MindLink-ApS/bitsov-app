@@ -465,7 +465,8 @@ export function freshness(readAt: number | null, nowMs: number): { label: string
   return { label: tr('extraRead', ago(readAt, nowMs)), stale: nowMs - readAt > STALE_AFTER_MS };
 }
 
-export type Pill = { tone: 'ok' | 'warn' | 'err' | 'idle'; text: string; live: boolean };
+/** `stuck`: the box cannot be reached or stopped; Box settings then opens on what to do. */
+export type Pill = { tone: 'ok' | 'warn' | 'err' | 'idle'; text: string; live: boolean; stuck?: true };
 
 /**
  * Pill hysteresis (display only). One status read that comes back unreachable
@@ -542,16 +543,16 @@ export function nodePill(input: {
   statusChecked?: boolean;
 }): Pill {
   if (input.phone && !input.remote) return { tone: 'idle', text: t('uiConnectToYourNode'), live: false };
-  if (input.retryAfterSecs) return { tone: 'warn', text: t('uiRemoteConnectionWaitingS', input.retryAfterSecs), live: false };
-  if (input.quiet) return { tone: 'warn', text: t('uiNodeNotAnswering'), live: false };
-  if (input.remote && input.error) return { tone: 'warn', text: t('uiRemoteConnectionUnavailable'), live: false };
+  if (input.retryAfterSecs) return { tone: 'warn', text: t('uiRemoteConnectionWaitingS', input.retryAfterSecs), live: false, stuck: true };
+  if (input.quiet) return { tone: 'warn', text: t('uiNodeNotAnswering'), live: false, stuck: true };
+  if (input.remote && input.error) return { tone: 'warn', text: t('uiRemoteConnectionUnavailable'), live: false, stuck: true };
   if (input.remote && !input.ready) return { tone: 'idle', text: t('uiConnectingToRemoteNode'), live: false };
-  if (input.error) return { tone: 'err', text: t('uiNodeStopped'), live: false };
+  if (input.error) return { tone: 'err', text: t('uiNodeStopped'), live: false, stuck: true };
   if (!input.ready) return { tone: 'idle', text: t('uiStartingNode'), live: false };
   if (!input.overview) return { tone: 'ok', text: t('uiNodeRunning'), live: false };
   const overviewAge = input.nowMs - input.overview.read_at;
   if (input.statusChecked ? overviewAge > STALE_OVERVIEW_NOT_ANSWERING_MS : freshness(input.overview.read_at, input.nowMs).stale) {
-    return { tone: 'warn', text: t('uiNodeNotAnswering'), live: false };
+    return { tone: 'warn', text: t('uiNodeNotAnswering'), live: false, stuck: true };
   }
   if (input.overview.money_ready === false) return { tone: 'warn', text: readinessLine(input.overview, input.nowMs)!, live: input.link === 'open' };
   if (input.overview.money_ready === true && input.link === 'open') return { tone: 'ok', text: t('uiLocalOKMoneyReady'), live: true };

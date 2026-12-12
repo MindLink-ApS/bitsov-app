@@ -481,6 +481,9 @@ select { font: inherit; font-size: max(var(--input-font-min, 0px), var(--t-sm));
 .approval[data-approval='unavailable'] strong { color: var(--warn); }
 
 /* delivery of a sent message: the recipient's node decides */
+/* Box settings, when the box can't be reached: what to do, first. */
+.node-todo { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); padding: var(--s-2) var(--s-3); margin-bottom: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-control); background: var(--sunk); }
+.node-todo p { margin: 0; flex: 1 1 14em; }
 .delivery { color: var(--faint); }
 .delivery[data-delivery='delivered'],
 .delivery[data-delivery='accepted'] { color: var(--ok); font-size: 0; letter-spacing: 0; }
