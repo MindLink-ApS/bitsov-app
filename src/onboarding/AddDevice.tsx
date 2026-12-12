@@ -61,6 +61,18 @@ export function AddDevice(props: { api:(input:AddInput)=>Promise<AddView>; mobil
     onCleanup(() => clearInterval(timer));
   });
   onCleanup(() => { alive = false; });
+  /** Time left on the ticket as m:ss, from the host's own expiry. */
+  const timeLeft = () => {
+    const v = ticket();
+    const left = v ? Math.max(0, Math.floor(v.expires_at - now())) : 0;
+    return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  };
+  /** An expired, unused ticket: close it and make a fresh one, the same two steps as Close ticket then Add a device. */
+  const newTicket = async () => {
+    await run({action:'cancel'});
+    const v = view();
+    if (alive && !error() && v?.state === 'ready' && v.owner) await run({action:'mint'});
+  };
   return <section class="panel add-device" data-add-device>
     <h2>{t('obDevices')}</h2>
     <Switch>
@@ -81,14 +93,18 @@ export function AddDevice(props: { api:(input:AddInput)=>Promise<AddView>; mobil
         {/* An expired or used ticket with nobody comparing: no step is current (the panel below says why). */}
         <PairSteps secondDevice={ticket()!.second_device} current={ticket()!.pending.length > 0 ? 2 : ticket()!.uri && ticket()!.expires_at > now() ? 0 : null} />
         <Show when={ticket()!.pending.length === 0}>
-          <Show when={ticket()!.uri && ticket()!.expires_at > now()} fallback={<p role="status">{ticket()!.expires_at <= now()
-            ? t('obTicketExpired')
-            : t('obTicketUsed')}</p>}>
+          <Show when={ticket()!.uri && ticket()!.expires_at > now()} fallback={<>
+            <p role="status">{ticket()!.expires_at <= now() ? t('obTicketExpired') : t('obTicketUsed')}</p>
+            <Show when={ticket()!.expires_at <= now()}>
+              <button class="primary" data-new-ticket disabled={busy()} onClick={() => void newTicket()}>{t('obNewTicket')}</button>
+            </Show>
+          </>}>
             <p data-ticket-where>{t('obTicketWhere')}</p>
             <Show when={!ticket()!.second_device}><p class="hint" data-ticket-claim-warning>{t('obClaimWarning')}</p></Show>
             <Show when={qr()} fallback={<p class="hint">{t('obTicketTooLarge')}</p>}>{q => <svg class="qr" viewBox={`0 0 ${q().extent} ${q().extent}`} shape-rendering="crispEdges" role="img" aria-label={t('obTicketQr')}>
               <rect width={q().extent} height={q().extent} fill="#fff" /><path d={q().path} fill="#000" />
             </svg>}</Show>
+            <p class="hint" role="timer" aria-live="off" data-ticket-time-left>{t('obTicketTimeLeft', timeLeft())}</p>
             <label class="ticket-label">{t('obPairingTicket')}<textarea readOnly value={ticket()!.uri} aria-label={t('obPairingTicket')} spellcheck={false} /></label>
             <p role="status">{t('obWaitingDevice')}</p>
           </Show>
