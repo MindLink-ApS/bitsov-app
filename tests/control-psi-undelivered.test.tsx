@@ -320,6 +320,35 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       expect(host.used('message_send')[1].args!.plaintext).toBe('and one more');
     });
 
+    it('a first contact whose message is still due never says "pays nothing": it asks before paying', async () => {
+      let pendingRecord = false;
+      const host = stubHost({
+        message_send: () => {
+          if (pendingRecord) throw REFUSED;
+          pendingRecord = true;
+          throw { ...UNDELIVERED(2000, true), undelivered: { paid_msat: 2000, retry: true, message_due_msat: 2000 } };
+        },
+        message_retry: () => { throw { code: 'retry_needs_admission', message: 'Deliver again paid nothing new. Delivering the message needs a new payment. Nothing was paid.', admission: { admission_msat: 0, message_msat: 2000, max_routing_fee_msat: 5000, total_msat: 7000, quoted: true } }; },
+      });
+      await sendUndelivered(host);
+      await retype();
+      expect(text('[data-paid-waiting-line]')).toContain('Deliver it again first; it pays only the part still due.');
+      expect(text('[data-paid-waiting-deliver]')).toBe('Deliver again (asks before paying the 2 sats still due)');
+      expect(text('[data-paid-waiting]').toLowerCase()).not.toContain('pays nothing');
+      // Pressing it pays nothing: the host stops before paying and the card shows the price to approve.
+      $<HTMLButtonElement>('[data-paid-waiting-deliver]')!.click();
+      await vi.waitFor(() => expect($('[data-retry-approve]')).not.toBeNull());
+      expect(host.used('message_retry').map((c) => c.args!.approved_msat)).toEqual([null]);
+      expect(host.used('payment_pay')).toHaveLength(0);
+      // Asked again now: the button names the shown price and approves exactly it.
+      await retype();
+      expect(text('[data-paid-waiting-deliver]')).toBe('Deliver again: pays up to 7 sats, the part still due');
+      $<HTMLButtonElement>('[data-paid-waiting-deliver]')!.click();
+      await vi.waitFor(() => expect(host.used('message_retry')).toHaveLength(2));
+      expect(host.used('message_retry')[1].args!.approved_msat).toBe(7000);
+      expect(host.used('message_send')).toHaveLength(1);
+    });
+
     it('when the node said a retry is unsafe, the words say to check it; there is no button', async () => {
       const host = hostLike(false);
       await sendUndelivered(host);

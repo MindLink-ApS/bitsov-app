@@ -5938,45 +5938,64 @@ export function keepCallCardOverComposer(): () => void {
 }
 
 /** A paid message that has not arrived. While it waits, the host sends nothing new (spend_unknown). */
-export type PaidWaiting = { peer: string; cardId: string; retry: boolean };
+export type PaidWaiting = {
+  peer: string; cardId: string; retry: boolean;
+  /** The approval price the card shows (the part still due, fees included); Deliver again approves exactly this. */
+  approveMsat: number | null;
+  /** The message itself is still due (first contact): Deliver again pays nothing and then shows the full price. */
+  messageDueMsat: number | null;
+  /** More than one card could be the host's one record: no name, no button. */
+  ambiguous: boolean;
+};
 /**
  * The first paid, undelivered message in any 1:1 chat, from a card this app got from the host's own
  * answer (the same record that refuses new sends). A card restored from the operation history after a
  * restart does not hold here: the host still refuses there, and its words are a follow-up.
  */
 export function paidWaitingOf(all: Record<string, Artifact[] | undefined>): PaidWaiting | null {
+  const found: PaidWaiting[] = [];
   for (const [key, list] of Object.entries(all)) {
     if (!key.startsWith('peer:')) continue;
     const peer = key.slice('peer:'.length);
     for (const a of list ?? []) {
-      if (a.type === 'undelivered') return { peer, cardId: a.id, retry: a.paid.retry };
-      if (a.type === 'failed' && !a.confirmedBy && a.error.code === 'payment_settled_undelivered' && (!a.op || a.op.state === 'paid_undelivered')) {
-        return { peer, cardId: a.id, retry: false };
+      if (a.type === 'undelivered') {
+        const due = a.paid.message_due_msat;
+        found.push({ peer, cardId: a.id, retry: a.paid.retry && !a.ownerApproval, approveMsat: a.admission?.total_msat ?? null,
+          messageDueMsat: due !== undefined && due > 0 ? due : null, ambiguous: false });
+      } else if (a.type === 'failed' && !a.confirmedBy && a.error.code === 'payment_settled_undelivered' && (!a.op || a.op.state === 'paid_undelivered')) {
+        found.push({ peer, cardId: a.id, retry: false, approveMsat: null, messageDueMsat: null, ambiguous: false });
       }
     }
   }
-  return null;
+  if (found.length === 0) return null;
+  return found.length === 1 ? found[0] : { ...found[0], retry: false, ambiguous: true };
 }
 /**
  * Why Send did not go: a paid message has not arrived. Words follow the node's retry flag;
  * Deliver again is the only button. There is no "send as new": the host would refuse it.
  */
 function PaidWaitingNote(props: { waiting: PaidWaiting; waitingName: string; here: boolean; hereName: string; blocked: boolean; onDeliver: () => void }) {
+  const w = () => props.waiting;
+  // "Pays nothing" only when nothing is due; otherwise the part still due, or an ask before paying.
+  const free = () => w().retry && w().approveMsat === null && w().messageDueMsat === null;
+  const deliverLabel = () => free() ? tr('paidWaitingDeliver')
+    : w().approveMsat !== null ? tr('paidWaitingDeliverDue', satsText(w().approveMsat!))
+    : tr('paidWaitingDeliverAsk', satsText(w().messageDueMsat!));
+  const line = () => w().ambiguous ? tr('paidWaitingSeveral')
+    : `${props.here ? tr('paidWaitingHere', props.waitingName) : tr('paidWaitingOther', props.waitingName, props.hereName)} ${
+      !w().retry ? tr('paidWaitingCheck', props.waitingName) : free() ? tr('paidWaitingRetry') : tr('paidWaitingRetryDue')}`;
   return (
-    <div class="err-note" role="status" data-paid-waiting={props.here ? 'here' : 'other'}>
-      <p data-paid-waiting-line>
-        {props.here ? tr('paidWaitingHere', props.waitingName) : tr('paidWaitingOther', props.waitingName, props.hereName)}
-        {' '}
-        {props.waiting.retry ? tr('paidWaitingRetry') : tr('paidWaitingCheck', props.waitingName)}
-      </p>
-      <Show when={props.waiting.retry}>
+    <div class="err-note" role="status" data-paid-waiting={w().ambiguous ? 'several' : props.here ? 'here' : 'other'}>
+      <p data-paid-waiting-line>{line()}</p>
+      <Show when={w().retry && !w().ambiguous}>
         <div class="form-actions">
-          <button type="button" class="primary soft" data-paid-waiting-deliver disabled={props.blocked} onClick={() => props.onDeliver()}>{tr('paidWaitingDeliver')}</button>
+          <button type="button" class="primary soft" data-paid-waiting-deliver disabled={props.blocked} onClick={() => props.onDeliver()}>{deliverLabel()}</button>
         </div>
       </Show>
     </div>
   );
 }
+const satsText = (msat: number) => `${sats(msat, 'up')} ${satUnit(msat, 'up')}`;
 
 function Composer(props: {
   admissionResume?: OpView;
@@ -8256,7 +8275,7 @@ function Composer(props: {
             here={props.track.kind === 'peer' && w().peer.toLowerCase() === target().toLowerCase()}
             hereName={props.track.kind === 'peer' ? props.nameOf(target()) : props.name}
             blocked={props.moneyBlocked || busy()}
-            onDeliver={() => { const { peer, cardId } = w(); setWaitShown(false); void props.actions.retryDelivery({ kind: 'peer', id: peer }, cardId); }}
+            onDeliver={() => { const { peer, cardId, approveMsat } = w(); setWaitShown(false); void props.actions.retryDelivery({ kind: 'peer', id: peer }, cardId, approveMsat ?? undefined); }}
           />
         )}
       </Show>
