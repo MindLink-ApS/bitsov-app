@@ -17,6 +17,7 @@ export const appEn = {
 
   obTicketWhere: "On the new device, open BitSov and scan or paste this ticket. On a computer, choose “A box at home” first. It works once and expires in five minutes.",
   obMacOnlyHint: isMacOS() ? "Only this Mac can use it. A phone needs a box that stays on." : "Only this computer can use it. A phone needs a box that stays on.",
+  obMacAwakeShort: isMacOS() ? "Keep this Mac awake to receive." : "Keep this computer awake to receive.",
   obComputerAtHome: "A box at home",
   obHomeComputerHint: isMacOS() ? "Already have one, like a Pi, an Umbrel or a Mac that stays on? Connect to it here. It must stay on for your Mac and phone to use it. Its keys stay there." : "Already have one, like a Pi, an Umbrel or a Mac that stays on? Connect to it here. It must stay on for your computer and phone to use it. Its keys stay there.",
 
@@ -1014,6 +1015,7 @@ export const appDa: Record<keyof typeof appEn, string> = {
 
   obTicketWhere: "Åbn BitSov på den nye enhed, og scan eller indsæt dette parringslink. På en computer vælger du først “En boks derhjemme”. Det kan bruges én gang og udløber efter fem minutter.",
   obMacOnlyHint: isMacOS() ? "Kun denne Mac kan bruge den. En telefon skal bruge en boks, der altid er tændt." : "Kun denne computer kan bruge den. En telefon skal bruge en boks, der altid er tændt.",
+  obMacAwakeShort: isMacOS() ? "Hold denne Mac vågen for at modtage." : "Hold denne computer vågen for at modtage.",
   obComputerAtHome: "En boks derhjemme",
   obHomeComputerHint: isMacOS() ? "Har du allerede en, fx en Pi, en Umbrel eller en Mac, der altid er tændt? Tilslut den her. Den skal være tændt, så din Mac og telefon kan bruge den. Nøglerne bliver der." : "Har du allerede en, fx en Pi, en Umbrel eller en Mac, der altid er tændt? Tilslut den her. Den skal være tændt, så din computer og telefon kan bruge den. Nøglerne bliver der.",
 

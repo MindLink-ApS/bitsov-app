@@ -298,6 +298,7 @@ export function Onboarding(props: {
                   <span class="target-radio-indicator" aria-hidden="true">✓</span>
                 </div>
               </div>
+              <p data-local-awake>{t('obMacAwakeShort')}</p>
               <p class="hint" data-local-only>{t('obMacOnlyHint')}</p>
             </div>
           </button>
