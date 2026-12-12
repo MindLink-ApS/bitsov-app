@@ -9203,7 +9203,9 @@ fn renewed_total(r: AskedRenewal) -> Option<u64> {
 /// is never confirmed later.
 async fn renew_call_hold_if_due(state: &NodeState, status: &serde_json::Value, target: &str, call_id: &str, seq: u32,
     hold: &control::CallReservation, consent: &CallConsent) -> Result<Option<(control::CallReservation, CallConsent)>, ActionError> {
-    let Some(minutes) = consent.consent.renew_minutes else { return Ok(None) };
+    // A call that asked for fewer minutes ends at them: the node never renews
+    // its hold (`call_minutes_asked`), so it is never asked to.
+    let (None, Some(minutes)) = (consent.consent.max_call_minutes, consent.consent.renew_minutes) else { return Ok(None) };
     if !status_lists(status, CALL_HOLD_RENEW_CAPABILITY)
         || u32::from(hold.max_call_minutes).saturating_sub(seq) > CALL_RENEW_WITHIN_MINUTES {
         return Ok(None);
@@ -9591,7 +9593,7 @@ async fn do_call_signal_bounded(
         // A node-routed call must fit inside the grant the node holds now,
         // unless the node keeps an admitted call past that grant's end.
         if minutes.is_some() && !continuity {
-            if let Some(g) = &checked { call_window_fits(state, g.expires_at_ms())?; }
+            if let Some(g) = &checked { call_window_fits_for(state, g.expires_at_ms(), minutes.and_then(|m| m.max_call_minutes))?; }
         }
         // A hangup is bounded like a message (the 6-sat cap). A call that
         // could not be ended is never started.
@@ -9622,6 +9624,16 @@ async fn do_call_signal_bounded(
         // per-minute price or a computed hold above what the owner agreed to.
         body["max_block_msat"] = serde_json::json!(minutes.block_msat);
         body["max_hold_msat"] = serde_json::json!(minutes.max_hold_msat);
+        // Fewer minutes than the node's limit, as shown before Ring: the node
+        // holds only these and ends the call at them. A node that cannot is
+        // never asked to hold its full limit in their place.
+        if let Some(asked) = minutes.max_call_minutes {
+            if !status_lists(&caps.status, CALL_MINUTES_CAPABILITY) {
+                return Err(ActionError::new("call_minutes_needs_node_update",
+                    "Your node cannot end a call after fewer minutes than its own limit yet, so this shorter call was not placed. Update your node. Nothing was sent or paid."));
+            }
+            body["max_call_minutes"] = serde_json::json!(asked);
+        }
     }
     let charge = Charge {
         target: target.clone(),
@@ -11616,6 +11628,9 @@ const FREE_REPLY_CAPABILITY: &str = "call_reply_free_v1";
 /// drawn on the hold pinned at admission, after its grant expires or is
 /// renewed. A revoke still ends it.
 const CALL_CONTINUITY_CAPABILITY: &str = "call_continuity_v1";
+/// `/status` capability: an offer may ask for fewer paid minutes than the
+/// node's call limit (`max_call_minutes`); the node holds and ends at them.
+const CALL_MINUTES_CAPABILITY: &str = "call_minutes_request_v1";
 
 fn status_lists(status: &serde_json::Value, capability: &str) -> bool {
     status["api_capabilities"].as_array().is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some(capability)))
@@ -11717,6 +11732,13 @@ fn remember_reported_call_limit(state: &NodeState, overview: &control::NodeOverv
 /// ends before this node's call limit could (the most any node allows while
 /// that limit is not known yet).
 fn call_window_fits(state: &NodeState, grant_expires_at_ms: u64) -> Result<(), ActionError> {
+    call_window_fits_for(state, grant_expires_at_ms, None)
+}
+
+/// [`call_window_fits`] for a call that asked its node for fewer minutes
+/// (`max_call_minutes`): the node ends it there, so the approval need only
+/// outlast those minutes. Never longer than the node's own limit.
+fn call_window_fits_for(state: &NodeState, grant_expires_at_ms: u64, asked: Option<u16>) -> Result<(), ActionError> {
     let node = state.node_id.lock().unwrap().clone();
     let own = |pair: &Option<(String, u16)>| pair.as_ref()
         .filter(|(id, minutes)| node.as_deref() == Some(id.as_str()) && (1..=CALL_LIMIT_MAX_MINUTES).contains(&u64::from(*minutes)))
@@ -11724,6 +11746,7 @@ fn call_window_fits(state: &NodeState, grant_expires_at_ms: u64) -> Result<(), A
     // The same order as the app: the node's latest report, else a limit seen on a hold, else the most any node allows.
     let reported = own(&state.call_limit_reported.lock().unwrap());
     let limit = reported.or_else(|| own(&state.call_limit_seen.lock().unwrap())).unwrap_or(CALL_LIMIT_MAX_MINUTES);
+    let limit = asked.map_or(limit, |asked| limit.min(u64::from(asked)));
     let needed = now_ms().saturating_add(limit * 60_000 + CALL_WINDOW_MARGIN_MS);
     if grant_expires_at_ms < needed {
         return Err(ActionError::new("call_window_short", CALL_WINDOW_SHORT));
@@ -19373,7 +19396,7 @@ mod control_act_tests {
     }
 
     /// The consent the Ring confirm shows for a 10,000 msat minute plus 5,000 routing.
-    const MINUTES: control::MinutesConsent = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
+    const MINUTES: control::MinutesConsent = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, max_call_minutes: None, renew_minutes: None };
 
     fn compose_kinds(node: &Fake) -> Vec<u64> {
         compose_bodies(node).iter().map(|b| b["kind"].as_u64().unwrap()).collect()
@@ -19737,7 +19760,7 @@ mod control_act_tests {
     /// Two minutes held, 10,000 + 5,000 a minute agreed, at most 81,000 held
     /// (eight minutes at the node's pinned 10,000), renewed two at a time.
     const RENEWING: control::MinutesConsent = control::MinutesConsent {
-        block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 81_000, renew_minutes: Some(2),
+        block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 81_000, max_call_minutes: None, renew_minutes: Some(2),
     };
 
     async fn renewing_call(routes: Routes, consent: control::MinutesConsent) -> Fake {
@@ -19771,6 +19794,21 @@ mod control_act_tests {
         assert_eq!(&shape[..2], [(10, 10), (20, 10)]);
         assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().confirmed_msat, Some(301_000));
         assert_eq!(do_call_block(&node.state, A, CALL_ID, 30).await.unwrap_err().code, "call_minutes_above_hold");
+    }
+
+    /// A call that asked for fewer minutes than the node's limit ends at them:
+    /// even with a renewal in the consent, no renewal is ever asked for it.
+    #[tokio::test]
+    async fn renew_is_never_asked_for_a_call_with_asked_minutes() {
+        let (routes, asked) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let consent = control::MinutesConsent { max_call_minutes: Some(2), ..RENEWING };
+        let node = renewing_call(routes, consent).await;
+        for seq in 0..2 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        assert!(asked.lock().unwrap().is_empty(), "a renewal was asked for a call with asked minutes");
+        assert_eq!(minutes_sent(&node), 2);
+        assert!(do_call_block(&node.state, A, CALL_ID, 2).await.is_err(), "the call ends at its asked minutes");
     }
 
     /// Spending paused while the renewal waits for its credential: the renewal
@@ -22508,7 +22546,7 @@ mod control_act_tests {
     async fn a2_the_offer_binds_the_agreed_routing_allowance_and_admits_a_hold_within_it() {
         // Agreed: up to 4,000 routing a minute. The offer's routing ceiling (which the node
         // applies to every block of the hold) is never wider than that.
-        let agreed = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 4_000, max_hold_msat: 240 * 14_000, renew_minutes: None };
+        let agreed = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 4_000, max_hold_msat: 240 * 14_000, max_call_minutes: None, renew_minutes: None };
         let (routes, _) = offer_routes(10_000, hold_json(10_000, 4_000, 60));
         let node = fake(AuthMode::Local, routes);
         approve_calls(&node).await;
@@ -25466,7 +25504,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let mut grant = g1_grant(3600, 400_000, 400_000);
         grant["per_call_max_msat"] = 21_000.into();
         *g1.grant.lock().unwrap() = grant;
-        let minute = control::MinutesConsent { block_msat: 22_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 27_000, renew_minutes: None };
+        let minute = control::MinutesConsent { block_msat: 22_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 27_000, max_call_minutes: None, renew_minutes: None };
         let error = do_call_signal_bounded(&node.state, A, 400, OFFER, 15_000, None, Some(&minute), None).await.unwrap_err();
         assert_eq!(error.code, "grant_per_call");
         assert!(error.message.contains("22 sats per payment"), "{}", error.message);
@@ -25520,7 +25558,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             grant["call_per_payment_max_msat"] = 10_000.into();
             grant["message_per_payment_max_msat"] = grant::MESSAGING_PER_CALL_MAX_MSAT.into();
             *g1.grant.lock().unwrap() = grant;
-            let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
+            let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, max_call_minutes: None, renew_minutes: None };
             let result = do_call_signal_bounded(&node.state, A, 400, OFFER, offer, None, Some(&minute), None).await;
             if sent {
                 assert_eq!(composes(&node), 1, "{secs}: {:?}", result.err());
@@ -25575,7 +25613,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 read_call_quote(&node.state, A).await.unwrap()
             });
             *g1.grant.lock().unwrap() = call_window_grant(86_400);
-            let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
+            let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, max_call_minutes: None, renew_minutes: None };
             let state = &node.state;
             let (arrived, release) = pause_points::arm(&state.api_base, "after_lock");
             let result = std::thread::scope(|s| {
@@ -25628,7 +25666,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 let quote = read_call_quote(&node.state, A).await.unwrap();
                 // One minute left on the box approval.
                 *g1.grant.lock().unwrap() = call_window_grant(60);
-                let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
+                let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, max_call_minutes: None, renew_minutes: None };
                 let result = if kind == act::KIND_CALL_OFFER {
                     let offer = quote.offer_msat.unwrap() + quote.offer_max_routing_fee_msat;
                     do_call_signal_bounded(&node.state, A, kind, OFFER, offer, None, Some(&minute), None).await
@@ -25647,6 +25685,41 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 }
             }
         }
+    }
+
+    /// Fewer minutes than the node's limit, agreed before Ring, go to the node
+    /// with the offer only when it lists `call_minutes_request_v1`. An older
+    /// node is never sent the offer in their place: it would hold its full limit.
+    #[tokio::test]
+    async fn asked_call_minutes_go_with_the_offer_only_to_a_node_that_takes_them() {
+        // `call_continuity_v1` keeps the approval window out of this check (it is tested on its own).
+        for (extra, sent) in [(&["call_continuity_v1", "call_minutes_request_v1"][..], true), (&["call_continuity_v1"][..], false), (&["call_continuity_v1", "call_minutes_request_v2"][..], false)] {
+            let (node, _dir, _g1) = call_grant_node_with(1_000, extra);
+            g1_approved(&node, 500_000).await;
+            with_book(&node.state, true, |b| b.set_limit(A, false, 50_000)).unwrap();
+            let quote = read_call_quote(&node.state, A).await.unwrap();
+            let offer = quote.offer_msat.unwrap() + quote.offer_max_routing_fee_msat;
+            let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 5 * 15_000 + 6_000, max_call_minutes: Some(5), renew_minutes: None };
+            let result = do_call_signal_bounded(&node.state, A, act::KIND_CALL_OFFER, OFFER, offer, None, Some(&minute), None).await;
+            if sent {
+                assert_eq!(composes(&node), 1, "{extra:?}: {:?}", result.err());
+                let body = &compose_bodies(&node)[0];
+                assert_eq!((body["max_call_minutes"].as_u64(), body["max_hold_msat"].as_u64()), (Some(5), Some(81_000)));
+            } else {
+                assert_eq!(result.unwrap_err().code, "call_minutes_needs_node_update", "{extra:?}");
+                assert_eq!(composes(&node), 0, "{extra:?}: nothing sent or paid");
+            }
+        }
+        // Without asked minutes the offer is as before, on any node.
+        let (node, _dir, _g1) = call_grant_node_with(1_000, &["call_continuity_v1"]);
+        g1_approved(&node, 500_000).await;
+        with_book(&node.state, true, |b| b.set_limit(A, false, 50_000)).unwrap();
+        let quote = read_call_quote(&node.state, A).await.unwrap();
+        let offer = quote.offer_msat.unwrap() + quote.offer_max_routing_fee_msat;
+        // Only the request body matters here; the fake's reply is not a paid outcome.
+        let _ = do_call_signal_bounded(&node.state, A, act::KIND_CALL_OFFER, OFFER, offer, None, Some(&MINUTES), None).await;
+        assert_eq!(composes(&node), 1);
+        assert!(compose_bodies(&node)[0].get("max_call_minutes").is_none());
     }
 
     /// The legacy guard is kept exactly: without `call_continuity_v1`, an
@@ -26275,7 +26348,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             grant["message_per_payment_max_msat"] = grant::MESSAGING_PER_CALL_MAX_MSAT.into();
             *g1.grant.lock().unwrap() = grant;
             // The routing allowance stays in the hold; only the price meets the limit.
-            let minute = control::MinutesConsent { block_msat: block, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * (block + 5_000), renew_minutes: None };
+            let minute = control::MinutesConsent { block_msat: block, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * (block + 5_000), max_call_minutes: None, renew_minutes: None };
             let result = do_call_signal_bounded(&node.state, A, 400, OFFER, offer, None, Some(&minute), None).await;
             if posts {
                 assert_eq!(composes(&node), 1, "{block}: {:?}", result.err());
@@ -31529,6 +31602,13 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(call_window_fits(&node.state, minutes(60)).unwrap_err().code, "call_window_short");
         *node.state.call_limit_seen.lock().unwrap() = Some(("another-node".into(), 60));
         assert_eq!(call_window_fits(&node.state, minutes(62)).unwrap_err().code, "call_window_short");
+        // Asked minutes: the node ends the call there, so the approval need only outlast them,
+        // never more than the node's own limit.
+        assert!(call_window_fits_for(&node.state, minutes(11), Some(9)).is_ok());
+        assert_eq!(call_window_fits_for(&node.state, minutes(9), Some(9)).unwrap_err().code, "call_window_short");
+        *node.state.call_limit_seen.lock().unwrap() = Some((own.clone(), 60));
+        assert!(call_window_fits_for(&node.state, minutes(62), Some(240)).is_ok());
+        assert_eq!(call_window_fits_for(&node.state, minutes(60), Some(240)).unwrap_err().code, "call_window_short");
     }
 
     /// The host checks a call against the same limit the app does: the one the

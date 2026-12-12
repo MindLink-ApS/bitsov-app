@@ -889,6 +889,12 @@ pub struct MinutesConsent {
     pub block_max_routing_fee_msat: u64,
     /// The most the node may hold for the minutes, as shown (`reservation_max_msat`).
     pub max_hold_msat: u64,
+    /// The most minutes this call may last, as shown before Ring, when the
+    /// box can hold fewer than its node's call limit (`call_minutes_request_v1`).
+    /// The node sizes its hold to it and ends the call there. Absent: the
+    /// node's own limit, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_call_minutes: Option<u16>,
     /// `call_hold_renew_v1`: the owner agreed before Ring that the call goes on
     /// past this hold, renewed this many minutes at a time at the same
     /// per-minute price and routing allowance, while the node's limits allow.
@@ -908,8 +914,18 @@ impl MinutesConsent {
             || self.max_hold_msat > most || self.max_hold_msat > MAX_SAFE_MSAT {
             return Err("the agreed per-minute price or hold is out of range".into());
         }
+        // Asked minutes: 1 to 240. The node's hold is then checked against
+        // them too (`covers`), so it can never last longer than shown.
+        if self.max_call_minutes.is_some_and(|minutes| minutes == 0 || u64::from(minutes) > CALL_MAX_BLOCKS) {
+            return Err("the agreed call minutes are out of range".into());
+        }
         if self.renew_minutes.is_some_and(|m| m == 0 || u64::from(m) > CALL_MAX_BLOCKS) {
             return Err("the agreed renewal is out of range".into());
+        }
+        // A call that asked for fewer minutes ends at them: the node never
+        // renews its hold, so a renewal is never agreed with them.
+        if self.max_call_minutes.is_some() && self.renew_minutes.is_some() {
+            return Err("a call with asked minutes is not renewed".into());
         }
         Ok(self)
     }
@@ -921,6 +937,7 @@ impl MinutesConsent {
         hold.per_block_msat <= self.block_msat
             && hold.per_block_fee_msat <= self.block_max_routing_fee_msat
             && hold.reserved_msat <= self.max_hold_msat
+            && self.max_call_minutes.is_none_or(|asked| hold.max_call_minutes <= asked)
     }
 }
 
@@ -1455,7 +1472,7 @@ mod tests {
 
     #[test]
     fn a_consent_holds_only_what_the_quote_showed_and_covers_only_holds_within_it() {
-        let shown = MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
+        let shown = MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, max_call_minutes: None, renew_minutes: None };
         assert_eq!(shown.validated(), Ok(shown));
         for renew in [1, 10, 240] {
             let renews = MinutesConsent { renew_minutes: Some(renew), ..shown };
@@ -1466,10 +1483,11 @@ mod tests {
             MinutesConsent { max_hold_msat: 14_999, ..shown },
             MinutesConsent { block_msat: 999, ..shown },
             MinutesConsent { block_msat: u64::MAX, ..shown },
-            MinutesConsent { block_msat: MAX_SAFE_MSAT, block_max_routing_fee_msat: 0, max_hold_msat: MAX_SAFE_MSAT + 1, renew_minutes: None },
+            MinutesConsent { block_msat: MAX_SAFE_MSAT, block_max_routing_fee_msat: 0, max_hold_msat: MAX_SAFE_MSAT + 1, max_call_minutes: None, renew_minutes: None },
             MinutesConsent { renew_minutes: Some(0), ..shown },
             MinutesConsent { renew_minutes: Some(241), ..shown },
             MinutesConsent { renew_minutes: Some(u16::MAX), ..shown },
+            MinutesConsent { max_call_minutes: Some(9), renew_minutes: Some(60), ..shown },
         ] {
             assert!(bad.validated().is_err(), "{bad:?}");
         }
@@ -1484,6 +1502,32 @@ mod tests {
         let smaller = MinutesConsent { max_hold_msat: 60 * 15_000, ..shown };
         assert!(smaller.covers(&hold(10_000, 5_000, 60)));
         assert!(!smaller.covers(&hold(10_000, 5_000, 61)), "more held in total than agreed");
+    }
+
+    #[test]
+    fn asked_minutes_bound_the_consent_and_the_hold_it_covers() {
+        let asked = MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 5 * 15_000 + 6_000, max_call_minutes: Some(5), renew_minutes: None };
+        assert_eq!(asked.validated(), Ok(asked));
+        for minutes in [0, 241, u16::MAX] {
+            assert!(MinutesConsent { max_call_minutes: Some(minutes), ..asked }.validated().is_err(), "{minutes}");
+        }
+        assert!(MinutesConsent { max_call_minutes: Some(240), max_hold_msat: 240 * 15_000, ..asked }.validated().is_ok());
+        let hold = |minutes: u16, closing: u64| CallReservation {
+            reserved_msat: 15_000 * u64::from(minutes) + closing, spent_msat: 0, remaining_msat: 15_000 * u64::from(minutes) + closing,
+            per_block_msat: 10_000, per_block_fee_msat: 5_000, max_call_minutes: minutes, released_msat: 0, closed: false,
+        };
+        assert!(asked.covers(&hold(5, 6_000)), "the asked minutes and their closing");
+        assert!(asked.covers(&hold(4, 6_000)));
+        assert!(!asked.covers(&hold(6, 0)), "a hold that lasts longer than shown, even within the amount");
+        assert!(!asked.covers(&hold(5, 6_001)), "more held than agreed");
+        // Absent: the node's own limit, as before (only the amount binds).
+        let before = MinutesConsent { max_call_minutes: None, max_hold_msat: 240 * 15_000, ..asked };
+        assert!(before.covers(&hold(60, 6_000)));
+        // The field is optional on the wire both ways.
+        let wire: MinutesConsent = serde_json::from_value(serde_json::json!({"block_msat": 10_000, "block_max_routing_fee_msat": 5_000, "max_hold_msat": 81_000})).unwrap();
+        assert_eq!(wire.max_call_minutes, None);
+        assert!(serde_json::to_value(before).unwrap().get("max_call_minutes").is_none());
+        assert_eq!(serde_json::to_value(asked).unwrap()["max_call_minutes"], 5);
     }
 
     #[test]

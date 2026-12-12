@@ -18,7 +18,7 @@ import { provenUnpaid } from './paymentOutcome';
 import { asActionError, messagePerPaymentMax } from './state';
 import { amount } from './format';
 import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
-import { callHoldMsat, callMinHoldMsat } from './ringBudget';
+import { callHoldMsat, callMinHoldMsat, callMinutesFit } from './ringBudget';
 import { SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
 import type { AudioCodecName, CallAudioDiagnostics } from './callAudio';
 import type { ActionError, CallQuote, CallReceipt, CallStatus, Message, MinutesConsent, NodeGrantSummary, OpView } from './types';
@@ -429,6 +429,12 @@ export type CallDeps = {
   grant?: () => NodeGrantSummary | null;
   /** This box's call limit in minutes, once seen on one of its holds; null while unknown. */
   callLimitMinutes?: () => number | null;
+  /**
+   * Our node takes the minutes a call may last on its offer (`call_minutes_request_v1`): a call
+   * the box's budget cannot hold for the full call limit is placed for the minutes it can hold.
+   * Absent or false: the node's own limit, as before.
+   */
+  callMinutesRequest?: () => boolean;
   /** Whether the callee is a direct channel peer (the node then pins no routing fee); null when the app cannot tell. */
   directChannel?: (peer: string, q: CallQuote) => boolean | null;
   /**
@@ -566,7 +572,7 @@ export function createCallEngine(deps: CallDeps) {
   const cutByExpiry = (callId: string | null) =>
     deps.callContinuity?.() !== true && callId !== null && grantEnds?.callId === callId && deps.now() >= grantEnds.at;
   /** The minutes left on the box approval when it would end before a call could; never on a node that keeps the call. */
-  const windowShort = () => deps.callContinuity?.() === true ? null : windowEndsBeforeCall(deps.grant?.(), deps.now(), deps.callLimitMinutes?.());
+  const windowShort = (minutes?: number | null) => deps.callContinuity?.() === true ? null : windowEndsBeforeCall(deps.grant?.(), deps.now(), minutes ?? deps.callLimitMinutes?.());
   /** One free reply, bounded in time like a paid signal; a host call that never returns is unknown. */
   const sendFree = async (peer: string, kind: number, body: Omit<Signal, 'v' | 'call_id'>, targetId: string): Promise<Outcome<CallReceipt>> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1618,10 +1624,19 @@ export function createCallEngine(deps: CallDeps) {
       // route. An unknown limit leaves the node the authority for the minutes, and the offer and
       // hangup are checked, as before.
       const limit = deps.minutes ? deps.callLimitMinutes?.() ?? null : null;
-      const hold = deps.minutes ? callHoldMsat(q, limit) : null;
-      const least = deps.minutes && deps.directChannel?.(peer, q) === true ? callMinHoldMsat(q, limit) : null;
-      const needed = Math.max(q.call_total_msat, hold ?? 0);
       const grant = deps.grant?.();
+      // A node that takes asked minutes holds only the minutes the approval, this contact's budget
+      // and the spending breaker have room for, said before Ring. None at all: refused, nothing sent.
+      const fit = deps.minutes && deps.callMinutesRequest?.() === true ? callMinutesFit(grant ?? null, peer, q, limit, deps.now()) : null;
+      const asked = fit !== null && fit.minutes < fit.limit ? fit.minutes : null;
+      if (asked === 0) {
+        set({ ...IDLE, phase: 'ended', peer, error: tr('caCallMinutesNone'), endWords: () => tr('caCallMinutesNone') });
+        return;
+      }
+      const held = asked ?? limit;
+      const hold = deps.minutes ? callHoldMsat(q, held) : null;
+      const least = deps.minutes && deps.directChannel?.(peer, q) === true ? callMinHoldMsat(q, held) : null;
+      const needed = Math.max(q.call_total_msat, hold ?? 0);
       if (grant && Math.max(q.call_total_msat, least ?? hold ?? 0) > grant.remaining_msat) {
         const left = grant.remaining_msat;
         set({ ...IDLE, phase: 'ended', peer, error: tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(needed, 'up'), amount(left, 'down')), endWords: () => tr('caThisCallNeedsUpToYourNodeGrantAllows', amount(needed, 'up'), amount(left, 'down')) });
@@ -1654,19 +1669,26 @@ export function createCallEngine(deps: CallDeps) {
       // Nor inside a box approval that would end before the call could: the call would die there.
       // A node that keeps an admitted call past its approval's end has no such window.
       if (deps.minutes) {
-        const left = windowShort();
+        const left = windowShort(asked);
         if (left !== null) {
           set({ ...IDLE, phase: 'ended', peer, error: tr('caCallWindowShortRing', left), endWords: () => tr('caCallWindowShortRing', left) });
           return;
         }
       }
-      // With the node's call limit known and a node that renews holds, the call goes on past its
-      // first hold in renewals of that size, never past the most held shown before Ring. Only a
-      // limit the node can hold (whole minutes, 1-240) is agreed; any other agrees no renewal.
+      // Asked minutes: the agreed hold is those minutes plus the closing allowance the node keeps in it
+      // (`callHoldMsat` less the offer), never more than the 240-minute ceiling shown. Such a call
+      // ends at them: the node never renews its hold, so no renewal is agreed.
+      const askedHold = asked !== null && hold !== null && q.offer_msat !== null ? hold - q.offer_msat - q.offer_max_routing_fee_msat : null;
+      // Otherwise, with the node's call limit known and a node that renews holds, the call goes on
+      // past its first hold in renewals of that size, never past the most held shown before Ring.
+      // Only a limit the node can hold (whole minutes, 1-240) is agreed; any other agrees no renewal.
       const renews = limit !== null && Number.isSafeInteger(limit) && limit >= 1 && limit <= ASSUMED_CALL_LIMIT_MINUTES
         && deps.holdRenew?.() === true;
       const consent: MinutesConsent | undefined = deps.minutes && block !== null && most !== null
-        ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most, ...(renews ? { renew_minutes: limit } : {}) } : undefined;
+        ? asked !== null && askedHold !== null
+          ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: Math.min(most, askedHold), max_call_minutes: asked }
+          : { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most, ...(renews ? { renew_minutes: limit } : {}) }
+        : undefined;
       if (deps.authorize && !await deps.authorize(peer)) return;
       if (generation !== mediaGeneration || active() || deps.busy?.()) return;
       quote = q;
@@ -1696,7 +1718,7 @@ export function createCallEngine(deps: CallDeps) {
       if (cancelled === callId || view.callId !== callId || !active()) return;
       // Checked again at the paid step: preparing media takes time, and the approval may have changed meanwhile.
       if (deps.minutes) {
-        const late = windowShort();
+        const late = windowShort(asked);
         if (late !== null) { endSaying(() => tr('caCallWindowShortRing', late)); return; }
       }
       noteGrantEnd(callId);
