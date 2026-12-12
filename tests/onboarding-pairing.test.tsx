@@ -446,6 +446,10 @@ describe('pairing panel', () => {
     expect(panel.textContent).toContain('/auth/local');
     expect(panel.textContent).not.toContain('read and receive');
     expect(el.querySelector('[data-short-code]')).toBeNull();
+    // The plain line says what to do; the technical reason stays under Details.
+    expect(panel.querySelector('[data-older-box]')!.textContent).toBe('This box is older, so BitSov connects the old way. Update the box to pair.');
+    expect(panel.querySelector('[data-older-box]')!.textContent).not.toContain('/auth/local');
+    expect(panel.querySelector('details')!.textContent).toContain('/auth/local');
   });
 
   it('identity-free node describes local restore', () => {
@@ -639,9 +643,12 @@ describe('pairing panel', () => {
   it('pending pairing stays distinct from device registration', () => {
     const unenrolled = show(pending, booting, () => {}, null);
     const unenrolledPanel = unenrolled.querySelector('[data-pairing="pending"]')!;
-    expect(unenrolledPanel.textContent).toContain(
-      'Establishing an authenticated pairing between this app and your box.',
-    );
+    expect(unenrolledPanel.textContent).toContain('This takes a few seconds.');
+    // How a local pairing proves itself is a technical detail: under Details, not in the plain lines.
+    const how = unenrolledPanel.querySelector('[data-pairing-how]')!;
+    expect(how.tagName).toBe('DETAILS');
+    expect(how.textContent).toContain('signing a one-time challenge');
+    for (const p of unenrolledPanel.querySelectorAll('p')) if (!p.closest('details')) expect(p.textContent).not.toContain('challenge');
     expect(unenrolledPanel.textContent).not.toContain('Secure Enclave');
     expect(unenrolledPanel.textContent).not.toContain('Registering');
 
@@ -654,9 +661,7 @@ describe('pairing panel', () => {
     };
     const enrolled = show(pending, booting, () => {}, enrolledDevice);
     const enrolledPanel = enrolled.querySelector('[data-pairing="pending"]')!;
-    expect(enrolledPanel.textContent).toContain(
-      'Establishing an authenticated pairing between this app and your box.',
-    );
+    expect(enrolledPanel.textContent).toContain('This takes a few seconds.');
     expect(enrolledPanel.textContent).toContain(
       'Touch ID approvals are already set up on this Mac; pairing does not create that key.',
     );

@@ -425,8 +425,10 @@ export function Onboarding(props: {
               </div>
             </div>
             <Show when={!props.pairing().remote} fallback={<p class="hint">{t('obWaitingEncrypted')}</p>}>
-              <p class="hint">
-                {t('obFileChallenge')}</p>
+              <details class="pairing-details" data-pairing-how>
+                <summary>{t('obPairingDetails')}</summary>
+                <p class="hint">{t('obFileChallenge')}</p>
+              </details>
             </Show>
           </div>
         </Match>
@@ -554,8 +556,11 @@ export function Onboarding(props: {
         <Match when={props.pairing().state === 'fallback'}>
           <div class="panel pairing" data-pairing="fallback">
             <h2>{t('obPairingUnavailable')}</h2>
-            <p class="hint">
-              {t('obOlderNode')}</p>
+            <p data-older-box>{t('obOlderBoxShort')}</p>
+            <details class="pairing-details">
+              <summary>{t('obPairingDetails')}</summary>
+              <p class="hint">{t('obOlderNode')}</p>
+            </details>
           </div>
         </Match>
       </Switch>
