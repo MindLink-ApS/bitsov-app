@@ -6074,10 +6074,11 @@ const CALL_RECOVERY_USED: &str = "call_recovery_used";
 /// A reconnect offer never carries a minutes consent of its own.
 const CALL_RECOVERY_MINUTES: &str = "call_recovery_minutes";
 
-/// The offer restarts an earlier call: its SDP names it on an `a=x-bitsov-restart-of:` line.
+/// The offer restarts an earlier call: any restart line (`spend_journal::restart_line`), even one
+/// whose call id the journal would not take, so no such offer ever carries minutes.
 fn restarts_a_call(plaintext: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(plaintext).ok()
-        .and_then(|v| v["sdp"].as_str().map(|sdp| sdp.lines().any(|l| l.starts_with("a=x-bitsov-restart-of:"))))
+        .and_then(|v| v["sdp"].as_str().map(|sdp| spend_journal::restart_line(sdp).is_some()))
         .unwrap_or(false)
 }
 
@@ -6143,7 +6144,7 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             // nothing (`Unpaid`), or it is this same operation dispatched again.
             if kind == 400 {
                 let restarts = payload.as_ref().and_then(|v| v["sdp"].as_str())
-                    .and_then(|sdp| sdp.lines().find_map(|l| l.strip_prefix("a=x-bitsov-restart-of:")));
+                    .and_then(spend_journal::restart_of);
                 if let Some(of) = restarts {
                     let original = calls.iter().filter(|r| r.call_id.as_deref() == Some(of)
                         && matches!(r.kind.as_str(), "call_offer" | "call_recovery"))
@@ -6163,7 +6164,7 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             let blocked = if kind == 400 {
                 calls.iter().find(|r| spend_journal::admission_open(r, &calls))
                     .map(|r| (r, "call_admission_open", if payload.as_ref().and_then(|v| v["sdp"].as_str())
-                        .is_some_and(|sdp| sdp.lines().any(|line| line.starts_with("a=x-bitsov-restart-of:"))) {
+                        .is_some_and(|sdp| spend_journal::restart_line(sdp).is_some())) {
                             "Your last call is still closing. End it, then call again."
                         } else { "End the existing call before starting another admission. Nothing was paid." }))
             } else {
