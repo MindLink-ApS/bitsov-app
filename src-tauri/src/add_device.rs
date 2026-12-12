@@ -34,6 +34,9 @@ pub enum View {
         second_device: bool,
         expires_at: i64,
         pending: Vec<Comparison>,
+        /// A device has scanned this ticket (a comparison was seen). `uri` is
+        /// blank for every expired ticket, so it cannot tell used from unused.
+        used: bool,
     },
     Done,
     Rejected,
@@ -53,6 +56,8 @@ struct Ticket {
     client: String,
     key_id: String,
     pending: Vec<PendingDevice>,
+    /// Set once any comparison arrived; never cleared for this ticket.
+    used: bool,
 }
 #[derive(Default)]
 pub struct Setup {
@@ -240,6 +245,7 @@ fn ticket_view(t: &Ticket) -> View {
                 expires_at: expiry_deadline(p.expires_at),
             })
             .collect(),
+        used: t.used || !t.pending.is_empty(),
     }
 }
 pub async fn run(state: &NodeState, input: Input) -> Result<View, ActionError> {
@@ -325,6 +331,7 @@ pub async fn run(state: &NodeState, input: Input) -> Result<View, ActionError> {
                 client: owner.binding.client_id,
                 key_id: owner.key_id,
                 pending: Vec::new(),
+                used: false,
             };
             let view = ticket_view(&t);
             setup.ticket = Some(t);
@@ -336,6 +343,9 @@ pub async fn run(state: &NodeState, input: Input) -> Result<View, ActionError> {
                 .as_mut()
                 .ok_or_else(|| invalid("Create a ticket first."))?;
             t.pending = pending(state, &owner).await?;
+            if !t.pending.is_empty() {
+                t.used = true;
+            }
             if !t.pending.is_empty() || expiry_deadline(t.expires_at) <= now_unix() {
                 t.uri.clear();
             }
@@ -825,6 +835,7 @@ mod tests {
             client: String::new(),
             key_id: String::new(),
             pending: vec![],
+            used: false,
         };
         let view = serde_json::to_value(ticket_view(&ticket)).unwrap();
         assert_eq!(view["uri"], "node-issued-ticket");
@@ -835,10 +846,17 @@ mod tests {
         ticket.pending.push(pending);
         let view = serde_json::to_value(ticket_view(&ticket)).unwrap();
         assert_eq!(view["pending"][0]["expires_at"], now + 10);
+        assert_eq!(view["used"], true);
         ticket.expires_at = now - 30;
         ticket.pending.clear();
         let view = serde_json::to_value(ticket_view(&ticket)).unwrap();
         assert_eq!(view["uri"], "");
+        // An expired ticket is blank either way; `used` is what tells them apart.
+        assert_eq!(view["used"], false);
+        ticket.used = true;
+        let view = serde_json::to_value(ticket_view(&ticket)).unwrap();
+        assert_eq!(view["uri"], "");
+        assert_eq!(view["used"], true);
     }
 
     #[test]

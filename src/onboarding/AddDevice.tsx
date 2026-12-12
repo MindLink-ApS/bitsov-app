@@ -10,7 +10,7 @@ import { usePairingActivity } from '../pairingActivity';
 
 export type AddInput = {action:'status'|'mint'|'poll'|'cancel'} | {action:'approve'|'reject'; op_id:string};
 export type PendingDevice = {op_id:string; name:string; words:string[]; expires_at:number; can_approve?:boolean};
-export type AddView = {state:'unsupported'} | {state:'ready'; owner:boolean; second_device?:boolean} | {state:'ticket'; second_device?:boolean; uri:string; expires_at:number; pending:PendingDevice[]} | {state:'done'|'rejected'};
+export type AddView = {state:'unsupported'} | {state:'ready'; owner:boolean; second_device?:boolean} | {state:'ticket'; second_device?:boolean; uri:string; expires_at:number; pending:PendingDevice[]; used?:boolean} | {state:'done'|'rejected'};
 export type JoinInput = {action:'status'|'poll'|'cancel'} | {action:'start'; claim_code:string} | {action:'start_second'};
 export type JoinView = {state:'idle'|'done'; second_device?:boolean} | {state:'waiting'; second_device?:boolean; words:string[]; expires_at:number};
 function errorText(error: unknown): string {
@@ -95,8 +95,9 @@ export function AddDevice(props: { api:(input:AddInput)=>Promise<AddView>; mobil
         <Show when={ticket()!.pending.length === 0}>
           <Show when={ticket()!.uri && ticket()!.expires_at > now()} fallback={<>
             <p role="status">{ticket()!.expires_at <= now() ? t('obTicketExpired') : t('obTicketUsed')}</p>
-            {/* Only a ticket nobody used: a used one may still have a device finishing on the other side. */}
-            <Show when={ticket()!.uri && ticket()!.expires_at <= now()}>
+            {/* Only a ticket nobody used: a used one may still have a device finishing on the other side.
+                The host blanks the link of every expired ticket, so `used` (not the link) tells them apart. */}
+            <Show when={ticket()!.expires_at <= now() && !ticket()!.used}>
               <button class="primary" data-new-ticket disabled={busy()} onClick={() => void newTicket()}>{t('obNewTicket')}</button>
             </Show>
           </>}>

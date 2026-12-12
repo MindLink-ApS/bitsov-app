@@ -9,6 +9,8 @@ pub(super) struct Session {
     ticket_id: Option<String>,
     expires_at: i64,
     pending: Vec<Pending>,
+    /// Set once any comparison arrived for the current ticket.
+    used: bool,
 }
 impl Session {
     pub(super) fn is_active(&self) -> bool { self.uri.is_some() || !self.pending.is_empty() }
@@ -35,6 +37,7 @@ fn view(session: &Session) -> View {
             op_id: p.op_id.clone(), name: p.name.clone(), words: p.sas_words.clone(),
             expires_at: expiry_deadline(p.expires_at), can_approve: p.can_approve(session.ticket_id.as_deref()),
         }).collect(),
+        used: session.used || !session.pending.is_empty(),
     }
 }
 pub(super) async fn run(state: &NodeState, setup: &mut Setup, input: Input) -> Result<View, ActionError> {
@@ -71,6 +74,7 @@ pub(super) async fn run(state: &NodeState, setup: &mut Setup, input: Input) -> R
                 }
             }
             if !pending.is_empty() {
+                session.used = true;
                 if let Some(uri) = &mut session.uri { uri.clear(); }
             }
             session.pending = pending;
@@ -99,6 +103,7 @@ pub(super) async fn run(state: &NodeState, setup: &mut Setup, input: Input) -> R
                 return Err(invalid("The ticket is expired or belongs to another node."));
             }
             session.ticket_id = descriptor.ticket_id();
+            session.used = false;
             session.uri = Some(Zeroizing::new(issued.uri));
             session.expires_at = issued.expires_at;
             Ok(view(session))
