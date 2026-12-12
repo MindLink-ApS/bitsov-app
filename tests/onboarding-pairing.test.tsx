@@ -551,6 +551,7 @@ describe('pairing panel', () => {
     expect(local.getAttribute('aria-checked')).toBe('true');
     // The card says the short version; the full line is one tap away under the choices' Details.
     expect(local.textContent).not.toContain('Keep it awake and BitSov open');
+    expect(local.querySelector('[data-local-awake]')!.textContent).toBe('Keep this Mac awake to receive.');
     expect(el.querySelector('[data-choice-details]')!.textContent).toContain('Keep it awake and BitSov open');
     // Said at the fork: a node on this Mac is for this Mac only (no box or sticker assumed).
     expect(local.querySelector('[data-local-only]')!.textContent).toBe('Only this Mac can use it. A phone needs a box that stays on.');
@@ -725,7 +726,7 @@ describe('pairing panel', () => {
     await submitReview(mount.querySelector<HTMLFormElement>('[data-remote-access]')!);
 
     await vi.waitFor(() => {
-      expect(mount!.textContent).toContain('Box fingerprint: 01234567…89abcdef');
+      expect(mount!.textContent).toContain('Fingerprint: 01234567…89abcdef');
     });
     expect(onImportRemote).toHaveBeenCalledWith(link);
     expect(input.value).toBe('');
@@ -853,7 +854,7 @@ describe('pairing panel', () => {
     const el = await importWith(async () => ({ endpoint: 'home:4242', node_id_fingerprint: 'ab…cd', restart_required: true }));
     await vi.waitFor(() => expect(el.querySelector('[data-import-result]')).not.toBeNull());
     expect(el.querySelector('[data-import-result]')!.textContent).toBe(
-      'Your box home:4242 saved. Box fingerprint: ab…cd. Restart BitSov to connect.',
+      'Your box home:4242 saved. Fingerprint: ab…cd. Restart BitSov to connect.',
     );
     expect(el.querySelector('[data-hosted-by]')).toBeNull();
     expect(badge().textContent).toBe('Pairing link');
@@ -863,7 +864,7 @@ describe('pairing panel', () => {
     const el = await importWith(async () => ({ endpoint: 'home:4242', node_id_fingerprint: 'ab…cd', hosted_by: "Alex's Pi", restart_required: true }));
     await vi.waitFor(() => expect(el.querySelector('[data-import-result]')).not.toBeNull());
     expect(el.querySelector('[data-import-result]')!.textContent).toBe(
-      "Your box home:4242 (hosted by Alex's Pi) saved. Box fingerprint: ab…cd. Restart BitSov to connect.",
+      "Your box home:4242 (hosted by Alex's Pi) saved. Fingerprint: ab…cd. Restart BitSov to connect.",
     );
     expect(badge().textContent).toBe("Hosted by Alex's Pi");
     expect(badge().getAttribute('title')).toBe("Hosted by Alex's Pi");
