@@ -35,7 +35,7 @@ import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQr
 import { appPlatform, deviceWord, isMobilePlatform } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
-import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, WEEKLY_BUDGET_TERMS, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
+import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
 import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
@@ -372,6 +372,8 @@ export type Actions = {
    * owner device). Null keeps today's card.
    */
   weeklyOffer?: () => WeeklyOffer | null;
+  /** Where this device's approval request can be approved (owner devices by name). */
+  approveWhere?: () => ApproveWhere | null;
   weeklyAsk?: WeeklyActions['weeklyAsk'];
   weeklySelfApprove?: WeeklyActions['weeklySelfApprove'];
   weeklyOpen?: WeeklyActions['weeklyOpen'];
@@ -2156,6 +2158,7 @@ export function ControlCenter(props: Props) {
     approvalRequest: (request) => act(() => source.approvalRequest(request)),
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
     weeklyOffer: () => weeklyOffer(overview()?.capabilities, approvalsCapable() ? deviceKeys() : null, device()?.state === 'registered', now()),
+    approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
     weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS } })),
     weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
     weeklyHandoff,
@@ -8279,6 +8282,10 @@ function Composer(props: {
           />
         )}
       </Show>
+      {/* A draft of only 1-3 emoji shows large like a reaction, but it is a paid message: say so, with the Send price. */}
+      <Show when={mode() === 'message' && bigEmojiCount(draft()) > 0 && (shown().msat ?? 0) > 0}>
+        <p class="muted" data-emoji-price>{tr('emojiOnlyPrice', `${estimatedSats(shown().msat!, shown().estimate, 'up')} ${satUnit(shown().msat!, 'up')}`)}</p>
+      </Show>
       <Show when={ownerExpired()}>
         <button type="button" class="link" data-contact-requote onClick={() => {
           setDoor(null);
@@ -8304,6 +8311,7 @@ function Composer(props: {
           now={props.now}
           status={props.actions.approvalStatus}
           fallback={w().view.owner_action}
+          where={props.actions.approveWhere?.() ?? null}
           after={tr('caSendsWhenApproved')}
           onStop={() => setDeviceWait(null)}
           onApproved={(v) => deviceApproved(w(), v)}
