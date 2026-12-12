@@ -256,6 +256,31 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
     await vi.waitFor(() => expect(mount.textContent).toContain('hello Robin'));
   });
 
+  // PINS TODAY'S BEHAVIOUR (a known gap, not the goal): while a paid, undelivered card is
+  // shown, Send to the same contact is not held. Retyping the message and pressing Send makes
+  // a second paid send; only the card's words warn against it. When Send is held for that
+  // contact, this test flips: the second press must ask first and call message_send once.
+  it('today: retyping and pressing Send with a paid, undelivered card sends (and pays) again', async () => {
+    let sends = 0;
+    const host = stubHost({
+      message_send: (args) => {
+        sends += 1;
+        if (sends === 1) throw UNDELIVERED(2000, true);
+        return { message_id: 'sent-again', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+      },
+    });
+    await sendUndelivered(host);
+    expect($('[data-retry-delivery]')).not.toBeNull();
+    type('[data-composer] textarea', 'hello Robin');
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+    submit();
+    await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(2));
+    expect(host.used('message_send').map((c) => c.args!.recipient)).toEqual([A, A]);
+    // Nothing asked in between, and the paid card is still there beside the new send.
+    expect(host.used('message_retry')).toHaveLength(0);
+    expect($('[data-artifact="undelivered"]')).not.toBeNull();
+  });
+
   it('offers no retry when the node did not say it will not pay again', async () => {
     const host = stubHost({ message_send: () => { throw UNDELIVERED(4000, false); } });
     await sendUndelivered(host);
