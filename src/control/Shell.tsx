@@ -8036,6 +8036,9 @@ function Composer(props: {
         </div>
         <textarea
           ref={(el) => { draftInput = el; }}
+          // Back from the picker by keyboard, the caret goes after the last pick. A mouse or touch
+          // press chooses its own place: it comes before focus, so it drops the pending caret first.
+          onPointerDown={() => { pendingCaret = null; }}
           onFocus={(e) => placePendingCaret(e.currentTarget)}
           rows={1}
           placeholder={tr('uiMessage', props.name)}

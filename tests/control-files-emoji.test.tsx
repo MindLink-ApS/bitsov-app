@@ -368,4 +368,23 @@ describe('received files and emoji in the thread', () => {
     expect(select).toHaveBeenCalledTimes(1);
     expect(ta.selectionStart).toBe(ta.value.length);
   });
+
+  it('a mouse or touch press into the draft keeps the place it pressed; only a keyboard return moves the caret', async () => {
+    stubHost();
+    await openShell();
+    const ta = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+    ta.focus();
+    ta.value = 'hello';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    ta.setSelectionRange(5, 5);
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-picker]')!.contains(document.activeElement)).toBe(true));
+    $<HTMLButtonElement>('[data-emoji-pick="👍"]')!.click();
+    await vi.waitFor(() => expect(ta.value).toBe('hello👍'));
+    const select = vi.spyOn(ta, 'setSelectionRange');
+    // A press into the text: pointerdown comes first, then focus. The press picks its own place.
+    ta.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    ta.focus();
+    expect(select).not.toHaveBeenCalled();
+  });
 });
