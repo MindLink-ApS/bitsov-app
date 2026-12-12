@@ -369,6 +369,45 @@ describe('received files and emoji in the thread', () => {
     expect(ta.selectionStart).toBe(ta.value.length);
   });
 
+  it('arrow keys move between emoji, Up and Down by a row, Home and End to the ends; Enter picks', async () => {
+    stubHost();
+    await openShell();
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-picker]')!.contains(document.activeElement)).toBe(true));
+    const key = (k: string) => (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    const at = () => (document.activeElement as HTMLElement).getAttribute('data-emoji-pick');
+    expect(at()).toBe(EMOJIS[0]);
+    key('ArrowRight'); expect(at()).toBe(EMOJIS[1]);
+    key('ArrowDown'); expect(at()).toBe(EMOJIS[9]);
+    key('ArrowLeft'); expect(at()).toBe(EMOJIS[8]);
+    key('ArrowUp'); expect(at()).toBe(EMOJIS[0]);
+    // The ends stop there: no wrap, no focus lost.
+    key('ArrowLeft'); expect(at()).toBe(EMOJIS[0]);
+    key('ArrowUp'); expect(at()).toBe(EMOJIS[0]);
+    key('End'); expect(at()).toBe(EMOJIS[EMOJIS.length - 1]);
+    key('ArrowDown'); expect(at()).toBe(EMOJIS[EMOJIS.length - 1]);
+    key('Home'); expect(at()).toBe(EMOJIS[0]);
+    // The key was handled: the page does not scroll.
+    const ev = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    // Enter on a button picks it (native button behaviour, shown here as its click).
+    (document.activeElement as HTMLButtonElement).click();
+    await vi.waitFor(() => expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe(EMOJIS[8]));
+  });
+
+  it('with recent emoji, the arrows go from the recent row into the grid', async () => {
+    stubHost();
+    await openShell();
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-picker]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-emoji-pick="🔥"]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-recent="🔥"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-emoji-recent="🔥"]')!.focus();
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    expect((document.activeElement as HTMLElement).getAttribute('data-emoji-pick')).toBe(EMOJIS[0]);
+  });
+
   it('a mouse or touch press into the draft keeps the place it pressed; only a keyboard return moves the caret', async () => {
     stubHost();
     await openShell();

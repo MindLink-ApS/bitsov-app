@@ -5933,6 +5933,9 @@ export function keepCallCardOverComposer(): () => void {
   };
 }
 
+/** Emoji per row in the 240px picker. */
+const EMOJI_COLUMNS = 8;
+
 function Composer(props: {
   admissionResume?: OpView;
   ownId: string;
@@ -6051,6 +6054,22 @@ function Composer(props: {
       if (!emojiPicker || emojiPicker.contains(document.activeElement)) return;
       emojiPicker.querySelector<HTMLElement>(`[${attr}="${e}"]`)?.focus({ preventScroll: true });
     });
+  };
+  /**
+   * Arrow keys move between emoji (recent first, then the grid), Up and Down by one row,
+   * Home and End to the first and last. Enter or Space picks, as on any button.
+   */
+  const movePickerFocus = (e: KeyboardEvent) => {
+    if (!emojiPicker || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
+    const all = [...emojiPicker.querySelectorAll<HTMLButtonElement>('[data-emoji-recent], [data-emoji-pick]')];
+    const at = all.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    // A row is as wide as the picker holds; without layout (or before it), the picker's 8.
+    const width = all[at].offsetWidth;
+    const cols = width > 0 ? Math.max(1, Math.floor(emojiPicker.clientWidth / width)) : EMOJI_COLUMNS;
+    const step: Record<string, number> = { ArrowLeft: at - 1, ArrowRight: at + 1, ArrowUp: at - cols, ArrowDown: at + cols, Home: 0, End: all.length - 1 };
+    e.preventDefault();
+    all[Math.max(0, Math.min(all.length - 1, step[e.key]))].focus();
   };
   const placePendingCaret = (el: HTMLTextAreaElement) => {
     if (pendingCaret === null) return;
@@ -8011,7 +8030,7 @@ function Composer(props: {
           <svg class="composer-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M8.5 14.5c.9 1.3 2.1 2 3.5 2s2.6-.7 3.5-2" /><path d="M9 9.5v.01M15 9.5v.01" /></svg>
         </button>
       <Show when={emojiOpen()}>
-        <div ref={(el) => { emojiPicker = el; }} class="emoji-picker" data-emoji-picker role="group" aria-label={tr('uiEmoji')}>
+        <div ref={(el) => { emojiPicker = el; }} class="emoji-picker" data-emoji-picker role="group" aria-label={tr('uiEmoji')} onKeyDown={movePickerFocus}>
           <Show when={recentEmoji().length > 0}>
             <div class="emoji-recent" data-emoji-recent-row role="group" aria-label={tr('uiEmojiRecent')}>
               <For each={recentEmoji()}>
