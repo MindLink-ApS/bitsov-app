@@ -1721,36 +1721,65 @@ describe('invisible payments in the composer and the context panel', () => {
     expect($('[data-budget]')).toBeNull();
   });
   describe('the app can still pay X of Y today', () => {
-    it('counts what the host counts: the ceiling minus accounted, reservations and unknown fees included', () => {
-      // 1 sat proven, 6 sats reserved: the host counts 7 (spent_total), so 493 are left, not 499.
-      expect(appRoomLeft(open([], { spent_msat: 1000, unsettled_msat: 6000, accounted_msat: 7000 }))).toEqual({ kind: 'left', leftMsat: 493_000, ceilingMsat: 500_000 });
-      // An open window with a lower ceiling narrows it, as the host's plan does.
-      const narrow = open([], { accounted_msat: 7000, autopay: { state: 'open', open_until_ms: Date.now() + DAY, ceiling_msat: 100_000, basis: 'node_grant' } });
-      expect(appRoomLeft(narrow)).toEqual({ kind: 'left', leftMsat: 93_000, ceilingMsat: 100_000 });
-      // A node grant with less left caps it again.
-      const grant = { ...open([]).node_grant, remaining_msat: 20_000, budget_msat: 50_000 } as unknown as BudgetView['node_grant'];
-      expect(appRoomLeft(open([], { accounted_msat: 0, node_grant: grant }))!).toMatchObject({ leftMsat: 20_000 });
-      // Used up, or over after a fee: 0, never negative.
-      expect(appRoomLeft(open([], { accounted_msat: 600_000 }))).toMatchObject({ leftMsat: 0 });
-      expect(appRoomLeft(budgetView({ paused: true }))).toEqual({ kind: 'paused' });
-      expect(appRoomLeft(null)).toBeNull();
+    const NOW = Date.now();
+    const grant = (extra: Partial<NonNullable<BudgetView['node_grant']>> = {}): BudgetView['node_grant'] =>
+      ({ budget_msat: 50_000, remaining_msat: 20_000, per_call_max_msat: 50_000, expires_at_ms: NOW + DAY, envelopes: null, ...extra });
+    const breakers = (extra: Record<string, unknown> = {}) => ({
+      limits: { max_payments_per_minute: 10, max_payments_per_hour: 100, max_consecutive_failures: 3, max_msat_per_10_minutes: 100_000 },
+      payments_last_minute: 0, payments_last_hour: 0, reserved_msat_last_10_minutes: 0, consecutive_failures: 0, unresolved_payments: 0, paused: false, ...extra,
     });
 
-    it('is the first line of the budget panel, rounded down; paused says the app pays nothing', async () => {
+    it('counts what the host counts: the ceiling minus accounted, reservations and unknown fees included', () => {
+      // 1 sat proven, 6 sats reserved: the host counts 7 (spent_total), so 493 are left, not 499.
+      expect(appRoomLeft(open([], { spent_msat: 1000, unsettled_msat: 6000, accounted_msat: 7000 }), NOW)).toEqual({ kind: 'left', leftMsat: 493_000, ceilingMsat: 500_000, asks: false });
+      // An open window with a lower ceiling narrows it, as the host's plan does.
+      const narrow = open([], { accounted_msat: 7000, autopay: { state: 'open', open_until_ms: NOW + DAY, ceiling_msat: 100_000, basis: 'node_grant' } });
+      expect(appRoomLeft(narrow, NOW)).toMatchObject({ leftMsat: 93_000, ceilingMsat: 100_000 });
+      // A live node grant with less left caps it again.
+      expect(appRoomLeft(open([], { accounted_msat: 0, node_grant: grant() }), NOW)).toMatchObject({ kind: 'left', leftMsat: 20_000 });
+      // Used up, or over after a fee: 0, never negative.
+      expect(appRoomLeft(open([], { accounted_msat: 600_000 }), NOW)).toMatchObject({ leftMsat: 0 });
+      expect(appRoomLeft(null, NOW)).toBeNull();
+    });
+
+    it('gives no figure when every send would be refused, and says why', () => {
+      expect(appRoomLeft(budgetView({ paused: true }), NOW)).toEqual({ kind: 'blocked', why: 'paused' });
+      // The host's plan refuses with budget_ledger_full.
+      expect(appRoomLeft(open([], { ledger_full: true }), NOW)).toEqual({ kind: 'blocked', why: 'ledger_full' });
+      // The grant's 20 sats left do not count once it has ended: expiry is absolute.
+      expect(appRoomLeft(open([], { node_grant: grant({ expires_at_ms: NOW }) }), NOW)).toEqual({ kind: 'blocked', why: 'grant_ended' });
+      // Each tripped breaker the node refuses on.
+      for (const tripped of [{ paused: true }, { consecutive_failures: 3 }, { payments_last_minute: 10 }, { payments_last_hour: 100 }, { reserved_msat_last_10_minutes: 100_000 }]) {
+        expect(appRoomLeft(open([], { node_grant: grant({ breakers: breakers(tripped) } as never) }), NOW), JSON.stringify(tripped)).toEqual({ kind: 'blocked', why: 'breaker' });
+      }
+      // Breakers below their limits leave the figure.
+      expect(appRoomLeft(open([], { node_grant: grant({ breakers: breakers({ payments_last_minute: 9, consecutive_failures: 2 }) } as never) }), NOW)).toMatchObject({ kind: 'left', leftMsat: 20_000 });
+    });
+
+    it('without an open approval, the figure says each payment asks for your OK', () => {
+      expect(appRoomLeft(budgetView(), NOW)).toEqual({ kind: 'left', leftMsat: 500_000, ceilingMsat: 500_000, asks: true });
+    });
+
+    it('is the first line of the budget panel, a total, rounded down', async () => {
       stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 1000, unsettled_msat: 6500, accounted_msat: 7500, fee_unknown: false }],
         { spent_msat: 1000, unsettled_msat: 6500, accounted_msat: 7500 }));
       await openShell();
       $<HTMLButtonElement>('[data-tab="budget"]')!.click();
       // 492.5 sats left shows as about 492, rounded down: never more room than the host allows.
-      await waitFor(() => expect(text('[data-left-today]')).toBe('The app can still pay about 492 sats of 500 sats today (rolling 24 hours).'));
+      await waitFor(() => expect(text('[data-left-today]')).toBe('The app can still pay up to about 492 sats in total today, of its 500 sats limit (rolling 24 hours).'));
       expect($('[data-left-today]')!.getAttribute('data-left-today')).toBe('492500');
     });
 
-    it('when paused, says so instead of a figure', async () => {
-      stubHost(budgetView({ paused: true }));
+    it.each([
+      ['paused', budgetView({ paused: true }), 'The app pays nothing now: payments are paused.'],
+      ['ledger_full', open([], { ledger_full: true }), 'The app pays nothing now: too many sends have no result yet. Check the pending results first.'],
+    ] as const)('%s: words, no figure', async (why, view, words) => {
+      stubHost(view as BudgetView);
       await openShell();
       $<HTMLButtonElement>('[data-tab="budget"]')!.click();
-      await waitFor(() => expect(text('[data-left-today]')).toBe('The app pays nothing now: payments are paused.'));
+      await waitFor(() => expect(text('[data-left-today]')).toBe(words));
+      expect($('[data-left-today]')!.getAttribute('data-left-today')).toBe(why);
+      expect(text('[data-left-today]')).not.toMatch(/\d/);
     });
   });
 

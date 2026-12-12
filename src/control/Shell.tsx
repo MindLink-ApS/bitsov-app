@@ -8931,10 +8931,14 @@ function BudgetPanel(props: {
       <Show when={props.budget} fallback={<Show when={!props.error} fallback={<p class="err-note">{props.error}</p>}><DelayedSpinner /></Show>}>
         {(b) => (
           <>
-            <Show when={appRoomLeft(b())}>
+            <Show when={appRoomLeft(b(), Date.now())}>
               {(r) => (
-                <p class="left-today" data-left-today={r().kind === 'left' ? (r() as { leftMsat: number }).leftMsat : 'paused'}>
-                  {(() => { const v = r(); return v.kind === 'paused' ? tr('appPaysNothingNow') : tr('appCanStillPay', fmtAmount(v.leftMsat, 'down'), fmtAmount(v.ceilingMsat, 'down')); })()}
+                <p class="left-today" data-left-today={(() => { const v = r(); return v.kind === 'left' ? String(v.leftMsat) : v.why; })()}>
+                  {(() => {
+                    const v = r();
+                    if (v.kind === 'blocked') return tr(({ paused: 'appPaysNothingNow', ledger_full: 'appPaysNothingLedger', grant_ended: 'appPaysNothingGrant', breaker: 'appPaysNothingBreaker' } as const)[v.why]);
+                    return tr(v.asks ? 'appCanStillPayAsks' : 'appCanStillPay', fmtAmount(v.leftMsat, 'down'), fmtAmount(v.ceilingMsat, 'down'));
+                  })()}
                 </p>
               )}
             </Show>

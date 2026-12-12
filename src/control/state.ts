@@ -328,22 +328,43 @@ export const messagePerPaymentMax = (grant: NodeGrantSummary): number =>
   grant.message_per_payment_max_msat ?? grant.per_call_max_msat;
 
 /**
- * What the app may still pay in the rolling 24 hours, as the host counts it: the book's
- * ceiling (narrowed by an open window's ceiling) minus accounted_msat, which is the same
- * spent_total the host checks (reservations and unknown fees included), and never more
- * than a live node grant has left. Never more room than the host allows.
+ * What the app may still pay, in total, in the rolling 24 hours, as the host counts it:
+ * the book's ceiling (narrowed by an open window's ceiling) minus accounted_msat, which is
+ * the same spent_total the host checks (reservations and unknown fees included), and never
+ * more than a live node grant has left. Never more room than the host allows: when the host
+ * or the node would refuse every send (paused, ledger full, grant ended, a tripped breaker)
+ * there is no figure, only why.
+ *
+ * Without a node grant (null) the figure is the app's own book only; the node may bound it
+ * further, which the app cannot see, so the words say "up to".
  */
-export type AppRoom = { kind: 'paused' } | { kind: 'left'; leftMsat: number; ceilingMsat: number };
-export function appRoomLeft(view: BudgetView | null): AppRoom | null {
+export type AppRoomBlocked = 'paused' | 'ledger_full' | 'grant_ended' | 'breaker';
+export type AppRoom = { kind: 'blocked'; why: AppRoomBlocked } | { kind: 'left'; leftMsat: number; ceilingMsat: number; asks: boolean };
+export function appRoomLeft(view: BudgetView | null, nowMs: number): AppRoom | null {
   if (!view) return null;
-  if (view.paused) return { kind: 'paused' };
+  if (view.paused) return { kind: 'blocked', why: 'paused' };
+  if (view.ledger_full) return { kind: 'blocked', why: 'ledger_full' };
+  const grant = view.node_grant;
+  if (grant && grant.expires_at_ms <= nowMs) return { kind: 'blocked', why: 'grant_ended' };
+  if (grant?.breakers && breakerTripped(grant.breakers)) return { kind: 'blocked', why: 'breaker' };
   const ceiling = view.autopay.state === 'open' && view.autopay.ceiling_msat != null
     ? Math.min(view.ceiling_msat, view.autopay.ceiling_msat)
     : view.ceiling_msat;
   const used = view.accounted_msat ?? view.spent_msat + view.unsettled_msat;
   let left = Math.max(0, ceiling - used);
-  if (view.node_grant) left = Math.min(left, Math.max(0, view.node_grant.remaining_msat));
-  return { kind: 'left', leftMsat: left, ceilingMsat: ceiling };
+  if (grant) left = Math.min(left, Math.max(0, grant.remaining_msat));
+  // Without an open budget approval each payment needs the owner's OK.
+  return { kind: 'left', leftMsat: left, ceilingMsat: ceiling, asks: view.autopay.state !== 'open' };
+}
+
+/** The node refuses spending now: paused after failures, or a rate or velocity limit reached. */
+function breakerTripped(b: NonNullable<NonNullable<BudgetView['node_grant']>['breakers']>): boolean {
+  const l = b.limits;
+  return b.paused
+    || (l.max_consecutive_failures > 0 && b.consecutive_failures >= l.max_consecutive_failures)
+    || (l.max_payments_per_minute > 0 && b.payments_last_minute >= l.max_payments_per_minute)
+    || (l.max_payments_per_hour > 0 && b.payments_last_hour >= l.max_payments_per_hour)
+    || (l.max_msat_per_10_minutes > 0 && b.reserved_msat_last_10_minutes >= l.max_msat_per_10_minutes);
 }
 
 export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false): BudgetStand {

@@ -778,6 +778,9 @@ pub struct BudgetView {
     pub max_daily_msat: u64,
     /// The live G1 node grant this run's approvals are bounded by, if any.
     pub node_grant: Option<GrantSummary>,
+    /// Too many unresolved sends to track another: `plan` refuses every paid send
+    /// (`budget_ledger_full`) until some resolve.
+    pub ledger_full: bool,
 }
 
 pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: u64) -> BudgetView {
@@ -815,6 +818,7 @@ pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: 
         fee_unknown: rows.iter().any(|r| r.fee_unknown),
         rows, presets: PRESETS.to_vec(), window_ms: BUDGET_WINDOW_MS,
         max_daily_msat: MAX_DAILY_MSAT, node_grant: None,
+        ledger_full: book.full(),
     }
 }
 
@@ -863,6 +867,18 @@ mod tests {
         assert_eq!(shown.accounted_msat, 120_006_000);
         assert_eq!(shown.unsettled_msat, 0);
         assert!(shown.fee_unknown);
+    }
+
+    #[test]
+    fn the_view_says_when_the_ledger_is_full_as_plan_refuses() {
+        let mut book = Book::new(ME);
+        assert!(!view(&book, Autopay::default().view(T), false, T).ledger_full);
+        for i in 0..LEDGER_MAX {
+            book.reserve(&format!("open-{i}"), ROBIN, false, 1, T);
+        }
+        assert!(book.full());
+        assert!(view(&book, Autopay::default().view(T), false, T).ledger_full);
+        assert_eq!(plan(&book, ask(ROBIN, 1, Some(1_000_000))).unwrap_err().code, "budget_ledger_full");
     }
 
     const ME: &str = "1111111111111111111111111111111111111111111111111111111111111111";
