@@ -654,6 +654,9 @@ export function ControlCenter(props: Props) {
   // A check or dismissal, from any card, that settled what a payment is. `pendingId`:
   // the record the host still holds for it, which only stopping retries or End releases.
   const [lastReconciliation, setLastReconciliation] = createSignal<Reconciliation | null>(null);
+  // The host's one current paid-undelivered record, as its own last answer named it. Only a card for
+  // this record holds new sends in the app; anything else lets Send reach the host, which decides.
+  const [hostPending, setHostPending] = createSignal<string | null>(null);
   const [artifacts, setArtifacts] = createStore<Record<string, Artifact[]>>({});
   // Rooms (room.ts): what each room send did this session, by room id; the New room picker.
   const [roomSends, setRoomSends] = createStore<Record<string, RoomSend[]>>({});
@@ -1586,6 +1589,7 @@ export function ControlCenter(props: Props) {
       if (r.ok) sentOne(t, r.value, body);
       else if (r.error.code === 'payment_settled_undelivered' && r.error.undelivered) {
         addArtifact(t, { type: 'undelivered', text: body, paid: r.error.undelivered, note: null, admission: null, pendingId: r.error.pending_id ?? null });
+        if (r.error.pending_id) setHostPending(r.error.pending_id);
       }
       return r;
     });
@@ -1622,6 +1626,8 @@ export function ControlCenter(props: Props) {
   };
   /** A failed action that is not an approval or budget question stays in the track as a record. */
   const recordFailure = <T,>(t: TrackRef, action: string, outcome: Outcome<T>, text?: string): Outcome<T> => {
+    // The host named its current record (a paid send it now waits on, or the one that refused this send).
+    if (!outcome.ok && ['payment_settled_undelivered', 'undelivered_pending'].includes(outcome.error.code) && outcome.error.pending_id) setHostPending(outcome.error.pending_id);
     // A send that did not cross (price, setpoint) is also a membrane reading. A
     // price refusal stands at their door in the track instead of a failure row.
     if (!outcome.ok) foldMembrane((log) => membraneRefused(log, outcome.error, trackKey(t), Date.now()));
@@ -2080,6 +2086,9 @@ export function ControlCenter(props: Props) {
       if (facts.paymentKnown) {
         if (facts.fenceCleared) setReconciled((v) => v + 1);
         setLastReconciliation({ ...facts, text: r.ok ? r.value : r.error.message, pendingId: r.ok ? null : r.error.pending_id ?? null });
+        // The check cleared the host's record (e.g. a lost Deliver again that did arrive): the app hold ends too.
+        if (facts.fenceCleared) setHostPending(null);
+        else if (!r.ok && r.error.pending_id) setHostPending(r.error.pending_id);
         void loadBudget();
         void loadWallet();
       }
@@ -2248,6 +2257,7 @@ export function ControlCenter(props: Props) {
           dropArtifact(t, sendingId);
           addArtifact(t, { type: 'undelivered', text, paid: undelivered, note: null, admission: null, pendingId: r.error.pending_id ?? null, ...(r.error.operation_id ? { operationId: r.error.operation_id } : {}) });
         });
+        if (r.error.pending_id) setHostPending(r.error.pending_id);
         return r;
       }
       if (!r.ok && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
@@ -2317,10 +2327,12 @@ export function ControlCenter(props: Props) {
       const withoutDue = ({ message_due_msat: _, ...rest }: Undelivered) => rest;
       if (r.ok) {
         setPendingRevision((v) => v + 1);
+        if (a.pendingId && a.pendingId === hostPending()) setHostPending(null);
         update(null);
         sentOne(t, r.value, text);
       } else if (r.error.code === 'payment_settled_undelivered' && r.error.undelivered) {
         const paid = r.error.undelivered;
+        setHostPending(r.error.pending_id ?? a.pendingId ?? hostPending());
         update({ paid, admission: null, pendingId: r.error.pending_id ?? a.pendingId, note: tr('caStillNotDeliveredPaidForThisMessageSoFar', sats(paid.paid_msat, 'up'), satUnit(paid.paid_msat, 'up')) });
       } else if (r.error.code === 'not_ready') {
         // The paid card stays retryable; a chain refusal names only this attempt.
@@ -2347,6 +2359,7 @@ export function ControlCenter(props: Props) {
         setPendingRevision((v) => v + 1);
         setReconciled((v) => v + 1);
         setLastReconciliation({ paymentKnown: true, fenceCleared: true, text: r.value, pendingId: null });
+        setHostPending(null);
         // Every card for that record ends, wherever it was stopped from.
         for (const key of Object.keys(artifacts)) {
           for (const a of artifacts[key] ?? []) {
@@ -2786,6 +2799,7 @@ export function ControlCenter(props: Props) {
                     members={t().kind === 'room' ? members[(t() as { id: string }).id] ?? null : null}
                     messages={threads.t[trackKey(t())] ?? []}
                     artifacts={[...(artifacts[trackKey(t())] ?? []), ...missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t()))]}
+                    paidWaiting={paidWaitingOf(artifacts, hostPending())}
                     fresh={threads.fresh}
                     seenEntrances={seenEntrances}
                     deliveries={deliveries}
@@ -3621,6 +3635,8 @@ function Conversation(props: {
   members: string[] | null;
   messages: Message[];
   artifacts: Artifact[];
+  /** A paid message (to any contact) that has not arrived: the host sends nothing new until it does or is stopped. */
+  paidWaiting?: PaidWaiting | null;
   fresh: Record<string, true>;
   seenEntrances: Set<string>;
   deliveries: Deliveries;
@@ -3899,6 +3915,7 @@ function Conversation(props: {
         prefill={props.prefill}
         onPrefillUsed={props.onPrefillUsed}
         payRequest={payRequest()}
+        paidWaiting={props.paidWaiting ?? null}
         hasPending={
           props.artifacts.some(
             (a) =>
@@ -5936,6 +5953,69 @@ export function keepCallCardOverComposer(): () => void {
   };
 }
 
+/** A paid message that has not arrived. While it waits, the host sends nothing new (spend_unknown). */
+export type PaidWaiting = {
+  peer: string; cardId: string; retry: boolean;
+  /** The approval price the card shows (the part still due, fees included); Deliver again approves exactly this. */
+  approveMsat: number | null;
+  /** The message itself is still due (first contact): Deliver again pays nothing and then shows the full price. */
+  messageDueMsat: number | null;
+  /** More than one card could be the host's one record: no name, no button. */
+  ambiguous: boolean;
+};
+/**
+ * The first paid, undelivered message in any 1:1 chat, from a card this app got from the host's own
+ * answer (the same record that refuses new sends). A card restored from the operation history after a
+ * restart does not hold here: the host still refuses there, and its words are a follow-up.
+ */
+export function paidWaitingOf(all: Record<string, Artifact[] | undefined>, current: string | null): PaidWaiting | null {
+  // Only the host's current record holds: a stale card (another id, or none once the host cleared it)
+  // never blocks Send, so the host's own answer decides and Deliver again / Stop never name a dead id.
+  if (!current) return null;
+  const found: PaidWaiting[] = [];
+  for (const [key, list] of Object.entries(all)) {
+    if (!key.startsWith('peer:')) continue;
+    const peer = key.slice('peer:'.length);
+    for (const a of list ?? []) {
+      if (a.type === 'undelivered' && a.pendingId === current) {
+        const due = a.paid.message_due_msat;
+        found.push({ peer, cardId: a.id, retry: a.paid.retry && !a.ownerApproval, approveMsat: a.admission?.total_msat ?? null,
+          messageDueMsat: due !== undefined && due > 0 ? due : null, ambiguous: false });
+      } else if (a.type === 'failed' && !a.confirmedBy && a.error.code === 'payment_settled_undelivered' && a.error.pending_id === current && (!a.op || a.op.state === 'paid_undelivered')) {
+        found.push({ peer, cardId: a.id, retry: false, approveMsat: null, messageDueMsat: null, ambiguous: false });
+      }
+    }
+  }
+  if (found.length === 0) return null;
+  return found.length === 1 ? found[0] : { ...found[0], retry: false, ambiguous: true };
+}
+/**
+ * Why Send did not go: a paid message has not arrived. Words follow the node's retry flag;
+ * Deliver again is the only button. There is no "send as new": the host would refuse it.
+ */
+function PaidWaitingNote(props: { waiting: PaidWaiting; waitingName: string; here: boolean; hereName: string; blocked: boolean; onDeliver: () => void }) {
+  const w = () => props.waiting;
+  // "Pays nothing" only when nothing is due; otherwise the part still due, or an ask before paying.
+  const free = () => w().retry && w().approveMsat === null && w().messageDueMsat === null;
+  const deliverLabel = () => free() ? tr('paidWaitingDeliver')
+    : w().approveMsat !== null ? tr('paidWaitingDeliverDue', satsText(w().approveMsat!))
+    : tr('paidWaitingDeliverAsk', satsText(w().messageDueMsat!));
+  const line = () => w().ambiguous ? tr('paidWaitingSeveral')
+    : `${props.here ? tr('paidWaitingHere', props.waitingName) : tr('paidWaitingOther', props.waitingName, props.hereName)} ${
+      !w().retry ? tr('paidWaitingCheck', props.waitingName) : free() ? tr('paidWaitingRetry') : tr('paidWaitingRetryDue')}`;
+  return (
+    <div class="err-note" role="status" data-paid-waiting={w().ambiguous ? 'several' : props.here ? 'here' : 'other'}>
+      <p data-paid-waiting-line>{line()}</p>
+      <Show when={w().retry && !w().ambiguous}>
+        <div class="form-actions">
+          <button type="button" class="primary soft" data-paid-waiting-deliver disabled={props.blocked} onClick={() => props.onDeliver()}>{deliverLabel()}</button>
+        </div>
+      </Show>
+    </div>
+  );
+}
+const satsText = (msat: number) => `${sats(msat, 'up')} ${satUnit(msat, 'up')}`;
+
 function Composer(props: {
   admissionResume?: OpView;
   ownId: string;
@@ -5966,8 +6046,12 @@ function Composer(props: {
   /** A request card's Pay: prefill this invoice and show its review. Never pays. */
   payRequest?: { seq: number; bolt11: string } | null;
   hasPending?: boolean;
+  paidWaiting?: PaidWaiting | null;
 }) {
   const [mode, setMode] = createSignal<Mode>('message');
+  // UX-RT 27 item 1: the host refuses a new paid send while a paid message has not arrived.
+  // Say that in words, with Deliver again as the way out; never offer to send as new.
+  const [waitShown, setWaitShown] = createSignal(false);
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [firstSpendOpen, setFirstSpendOpen] = createSignal(false);
   const sendReasonId = createUniqueId();
@@ -6274,6 +6358,8 @@ function Composer(props: {
         composerRevision++;
         setMode('message');
         setNote(null);
+        // The paid-waiting words answered a Send in the chat that was left.
+        setWaitShown(false);
         setDraft('');
         setPaidLine(null);
         setRaisedFrom(null);
@@ -7303,6 +7389,12 @@ function Composer(props: {
     // An unknown payment result: the text stays in the box until it is checked.
     const wait = mode() === 'message' || mode() === 'file' ? queue.blocked() : null;
     if (wait) { setNote(wait); return; }
+    if (!pressed && (mode() === 'message' || mode() === 'file') && props.paidWaiting) {
+      setNote(null);
+      setWaitShown(true);
+      return;
+    }
+    setWaitShown(false);
     setNote(null);
     if (shownMsat !== undefined && (mode() !== 'message' || shown().msat !== shownMsat)) {
       setNote(tr('uiTheMessagePriceChangedSinceYouPressedNothing'));
@@ -7759,7 +7851,7 @@ function Composer(props: {
       data-composer
       data-swipe-approval={!!consent() || !!contactWaiting()}
       data-mode={mode()}
-      onInput={() => { cancelOwner(); composerRevision++; setPaidLine(null); }}
+      onInput={() => { cancelOwner(); composerRevision++; setPaidLine(null); setWaitShown(false); }}
       onKeyDown={(e) => {
         if (e.key === 'Enter' && e.repeat && !e.shiftKey && !e.isComposing) e.preventDefault();
       }}
@@ -8195,6 +8287,18 @@ function Composer(props: {
       </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{note()}</p>
+      </Show>
+      <Show when={waitShown() && props.paidWaiting}>
+        {(w) => (
+          <PaidWaitingNote
+            waiting={w()}
+            waitingName={props.nameOf(w().peer)}
+            here={props.track.kind === 'peer' && w().peer.toLowerCase() === target().toLowerCase()}
+            hereName={props.track.kind === 'peer' ? props.nameOf(target()) : props.name}
+            blocked={props.moneyBlocked || busy()}
+            onDeliver={() => { const { peer, cardId, approveMsat } = w(); setWaitShown(false); void props.actions.retryDelivery({ kind: 'peer', id: peer }, cardId, approveMsat ?? undefined); }}
+          />
+        )}
       </Show>
       {/* A draft of only 1-3 emoji shows large like a reaction, but it is a paid message: say so, with the Send price. */}
       <Show when={mode() === 'message' && bigEmojiCount(draft()) > 0 && (shown().msat ?? 0) > 0}>
