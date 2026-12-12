@@ -325,6 +325,105 @@ describe('received files and emoji in the thread', () => {
     expect($('[data-emoji-picker]')!.querySelectorAll('[data-emoji-pick]').length).toBe(EMOJIS.length);
     $<HTMLButtonElement>('[data-emoji-pick="👍"]')!.click();
     await vi.waitFor(() => expect(ta.value).toBe('hi👍'));
+    // The picker stays open for the next pick, which lands after the first.
+    expect($('[data-emoji-picker]')).not.toBeNull();
+    $<HTMLButtonElement>('[data-emoji-pick="🎉"]')!.click();
+    await vi.waitFor(() => expect(ta.value).toBe('hi👍🎉'));
+    // Recent: newest first, kept only in this device's storage.
+    expect([...document.querySelectorAll('[data-emoji-recent]')].map((b) => b.textContent)).toEqual(['🎉', '👍']);
+    expect(JSON.parse(localStorage.getItem('bitsov.emoji.recent')!)).toEqual(['🎉', '👍']);
+    expect($('[data-emoji-picker]')!.querySelectorAll('[data-emoji-pick]').length).toBe(EMOJIS.length);
+    // A tap outside (the draft) closes it.
+    ta.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
     expect($('[data-emoji-picker]')).toBeNull();
+  });
+  it('keeps focus in the picker when a recent pick reorders the row, and leaves the draft caret until it has focus', async () => {
+    stubHost();
+    await openShell();
+    const ta = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+    ta.focus();
+    ta.value = 'hi';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    ta.setSelectionRange(2, 2);
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-picker]')!.contains(document.activeElement)).toBe(true));
+    // WebKit moves focus into a textarea on setSelectionRange: no call may reach the draft while picking.
+    const select = vi.spyOn(ta, 'setSelectionRange');
+    $<HTMLButtonElement>('[data-emoji-pick="👍"]')!.click();
+    $<HTMLButtonElement>('[data-emoji-pick="🎉"]')!.click();
+    await vi.waitFor(() => expect([...document.querySelectorAll('[data-emoji-recent]')].map((b) => b.textContent)).toEqual(['🎉', '👍']));
+    // Pressing the older recent one moves it to the front; focus follows it there.
+    const older = $<HTMLButtonElement>('[data-emoji-recent="👍"]')!;
+    older.focus();
+    // As WebKit does when a focused node is moved: the pressed button loses focus.
+    older.addEventListener('click', () => older.blur(), { once: true });
+    older.click();
+    await vi.waitFor(() => expect([...document.querySelectorAll('[data-emoji-recent]')].map((b) => b.textContent)).toEqual(['👍', '🎉']));
+    await Promise.resolve();
+    expect(document.activeElement).toBe($('[data-emoji-recent="👍"]'));
+    expect(ta.value).toBe('hi👍🎉👍');
+    expect(select).not.toHaveBeenCalled();
+    // Back in the draft, the caret is after the last pick.
+    ta.focus();
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(ta.selectionStart).toBe(ta.value.length);
+  });
+
+  it('arrow keys move between emoji, Up and Down by a row, Home and End to the ends; Enter picks', async () => {
+    stubHost();
+    await openShell();
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-picker]')!.contains(document.activeElement)).toBe(true));
+    const key = (k: string) => (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    const at = () => (document.activeElement as HTMLElement).getAttribute('data-emoji-pick');
+    expect(at()).toBe(EMOJIS[0]);
+    key('ArrowRight'); expect(at()).toBe(EMOJIS[1]);
+    key('ArrowDown'); expect(at()).toBe(EMOJIS[9]);
+    key('ArrowLeft'); expect(at()).toBe(EMOJIS[8]);
+    key('ArrowUp'); expect(at()).toBe(EMOJIS[0]);
+    // The ends stop there: no wrap, no focus lost.
+    key('ArrowLeft'); expect(at()).toBe(EMOJIS[0]);
+    key('ArrowUp'); expect(at()).toBe(EMOJIS[0]);
+    key('End'); expect(at()).toBe(EMOJIS[EMOJIS.length - 1]);
+    key('ArrowDown'); expect(at()).toBe(EMOJIS[EMOJIS.length - 1]);
+    key('Home'); expect(at()).toBe(EMOJIS[0]);
+    // The key was handled: the page does not scroll.
+    const ev = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    // Enter on a button picks it (native button behaviour, shown here as its click).
+    (document.activeElement as HTMLButtonElement).click();
+    await vi.waitFor(() => expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe(EMOJIS[8]));
+  });
+
+  it('with recent emoji, the arrows go from the recent row into the grid', async () => {
+    stubHost();
+    await openShell();
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-picker]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-emoji-pick="🔥"]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-recent="🔥"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-emoji-recent="🔥"]')!.focus();
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    expect((document.activeElement as HTMLElement).getAttribute('data-emoji-pick')).toBe(EMOJIS[0]);
+  });
+
+  it('a mouse or touch press into the draft keeps the place it pressed; only a keyboard return moves the caret', async () => {
+    stubHost();
+    await openShell();
+    const ta = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+    ta.focus();
+    ta.value = 'hello';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    ta.setSelectionRange(5, 5);
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-picker]')!.contains(document.activeElement)).toBe(true));
+    $<HTMLButtonElement>('[data-emoji-pick="👍"]')!.click();
+    await vi.waitFor(() => expect(ta.value).toBe('hello👍'));
+    const select = vi.spyOn(ta, 'setSelectionRange');
+    // A press into the text: pointerdown comes first, then focus. The press picks its own place.
+    ta.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    ta.focus();
+    expect(select).not.toHaveBeenCalled();
   });
 });
