@@ -320,6 +320,47 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       expect(host.used('message_send')[1].args!.plaintext).toBe('and one more');
     });
 
+    it('a Deliver again whose answer was lost, later confirmed by the pending check, no longer holds Send', async () => {
+      let sends = 0;
+      const host = hostLike(true, {
+        message_send: (args) => {
+          sends += 1;
+          if (sends === 1) throw UNDELIVERED(2000, true);
+          return { message_id: `sent-${sends}`, recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+        },
+        // Deliver again reaches the node, but its answer is lost.
+        message_retry: () => { throw { code: 'spend_unknown', message: 'Outcome unknown; check the pending result.' }; },
+        // The check then finds it delivered, and the host clears its record.
+        spend_reconcile: () => 'Accounted: the message was delivered.',
+      });
+      await sendUndelivered(host);
+      await retype('and one more');
+      $<HTMLButtonElement>('[data-paid-waiting-deliver]')!.click();
+      await vi.waitFor(() => expect(host.used('message_retry')).toHaveLength(1));
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-spend-reconcile]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-spend-reconcile]')!.click();
+      await vi.waitFor(() => expect(mount.textContent).toContain('Accounted: the message was delivered.'));
+      // The host allows spending again, so the app does too: Send reaches the host.
+      type('[data-composer] textarea', 'and one more');
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      submit();
+      submit();
+      submit();
+      await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(2), { timeout: 5_000 });
+      expect(host.used('message_send')[1].args!.plaintext).toBe('and one more');
+      expect($('[data-paid-waiting]')).toBeNull();
+    });
+
+    it('the paid-waiting words do not follow you to another chat', async () => {
+      const host = hostLike(true);
+      await sendUndelivered(host);
+      await retype();
+      $<HTMLButtonElement>(`[data-track="peer:${B}"]`)!.click();
+      await vi.waitFor(() => expect($(`[data-track="peer:${B}"]`)?.getAttribute('aria-current')).toBe('true'));
+      expect($('[data-paid-waiting]')).toBeNull();
+      expect(host.used('message_send')).toHaveLength(1);
+    });
+
     it('a first contact whose message is still due never says "pays nothing": it asks before paying', async () => {
       let pendingRecord = false;
       const host = stubHost({
