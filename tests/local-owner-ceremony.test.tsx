@@ -145,3 +145,38 @@ it('calls onStartUsed once for create (with or without Touch ID) and restore, an
     document.body.innerHTML = '';
   }
 });
+it('shows the time left on the phrase and word-check steps, capped at 30 minutes, and hides it once the step is over', async () => {
+  const timeLeft = () => document.querySelector('[data-setup-time-left]')?.textContent ?? null;
+  mount();
+  expect(timeLeft()).toBeNull();
+  await click('Create identity');
+  expect(timeLeft()).toBe('You have 30 minutes to finish this step.');
+  expect(document.querySelector('[data-setup-time-left]')!.getAttribute('role')).toBe('timer');
+  await click('I wrote it down');
+  expect(timeLeft()).toBe('You have 30 minutes to finish this step.');
+  await click('Confirm backup with Touch ID');
+  expect(timeLeft()).toBeNull();
+});
+it('counts down from the host deadline and says when less than a minute is left', async () => {
+  mount({ create: vi.fn(async () => ({ ...pending(), expires_at: Date.now() / 1000 + 90 })) });
+  await click('Create identity');
+  expect(document.querySelector('[data-setup-time-left]')?.textContent).toBe('You have 2 minutes to finish this step.');
+  dispose?.(); document.body.innerHTML = '';
+  mount({ create: vi.fn(async () => ({ ...pending(), expires_at: Date.now() / 1000 + 30 })) });
+  await click('Create identity');
+  expect(document.querySelector('[data-setup-time-left]')?.textContent).toBe('Less than a minute left to finish this step.');
+});
+it('cancelling removes the time left', async () => {
+  mount();
+  await click('Create identity'); await click('Cancel setup');
+  expect(document.querySelector('[data-setup-time-left]')).toBeNull();
+});
+it('never shows more than the 30-minute limit, even when the clock moves between samples', async () => {
+  let t0 = 1_000_000_000_000;
+  const now = vi.spyOn(Date, 'now').mockImplementation(() => (t0 += 7));
+  try {
+    mount({ create: vi.fn(async () => ({ ...pending(), expires_at: Date.now() / 1000 + 3600 })) });
+    await click('Create identity');
+    expect(document.querySelector('[data-setup-time-left]')?.textContent).toBe('You have 30 minutes to finish this step.');
+  } finally { now.mockRestore(); }
+});
