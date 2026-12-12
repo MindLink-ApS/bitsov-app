@@ -78,21 +78,32 @@ def fixture(op, **args):
     return value
 
 
+def lightning_section(infra, listen_port):
+    """The node's [lightning] and [chain] tables. The router is named as the
+    node's hub: a lockable node (owner control, remote unlock) only opens
+    channels to configured hubs (HUB_ONLY_WHILE_LOCKABLE). Liquidity stays
+    disabled; the provider entry only puts the router on that allowlist."""
+    return f'''[lightning]
+backend = "ldk"
+network = "regtest"
+esplora_url = "{infra['esplora']}"
+listening_address = "127.0.0.1:{listen_port}"
+[lightning.liquidity]
+enabled = false
+providers = [{{ node_id = "{infra['router_id']}", address = "{infra['router_addr']}" }}]
+[chain]
+backend = "esplora"
+api_url = "{infra['chain_api']}"
+'''
+
+
 def configure(n, infra):
     # Preserve the production UI runner's pairing/storage/owner-control setup.
     r.config(n, 2001)
     path = r.ROOTS[n] / 'konsensus.toml'
     config = path.read_text()
     begin, end = config.index('[lightning]'), config.index('[pricing]')
-    config = config[:begin] + f'''[lightning]
-backend = "ldk"
-network = "regtest"
-esplora_url = "{infra['esplora']}"
-listening_address = "127.0.0.1:{r.ports[n][2]}"
-[chain]
-backend = "esplora"
-api_url = "{infra['chain_api']}"
-''' + config[end:]
+    config = config[:begin] + lightning_section(infra, r.ports[n][2]) + config[end:]
     path.write_text(config)
     r.evidence.write(f'config-{n}.toml', config)
 

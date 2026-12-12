@@ -889,4 +889,28 @@ class SandboxSkipTests(unittest.TestCase):
     def test_the_probe_answers_here(self):
         self.assertIsInstance(process_inspection_denied(), bool)
 
+
+class RealRegtestConfigTests(unittest.TestCase):
+    def lightning_section(self):
+        path = SCRIPTS / 'real-ui-e2e/run.py'
+        tree = ast.parse(path.read_text())
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'lightning_section')
+        scope = {}
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), str(path), 'exec'), scope)
+        return scope['lightning_section']
+
+    def test_the_router_is_the_nodes_only_hub_and_liquidity_stays_off(self):
+        import tomllib
+        router = '02' + 'ab' * 32
+        infra = {'esplora': 'http://127.0.0.1:40100', 'chain_api': 'http://127.0.0.1:40101',
+                 'router_id': router, 'router_addr': '127.0.0.1:40102'}
+        config = tomllib.loads(self.lightning_section()(infra, 40103))
+        lightning = config['lightning']
+        self.assertEqual((lightning['backend'], lightning['network']), ('ldk', 'regtest'))
+        self.assertEqual(lightning['listening_address'], '127.0.0.1:40103')
+        self.assertIs(lightning['liquidity']['enabled'], False)
+        self.assertEqual(lightning['liquidity']['providers'], [{'node_id': router, 'address': '127.0.0.1:40102'}])
+        self.assertEqual(config['chain'], {'backend': 'esplora', 'api_url': 'http://127.0.0.1:40101'})
+
+
 if __name__ == '__main__': unittest.main()
