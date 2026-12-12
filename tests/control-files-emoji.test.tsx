@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import App from '../src/App';
-import { EMOJIS, insertEmoji } from '../src/control/emoji';
+import { BIG_EMOJI_MAX, EMOJIS, bigEmojiCount, insertEmoji } from '../src/control/emoji';
 import { safeImageMime } from '../src/control/frontDoorMedia';
 import type { SpendView } from '../src/control/types';
 
@@ -88,6 +88,27 @@ describe('emoji helpers', () => {
     expect(insertEmoji('hi', '👍', 2, 2)).toEqual({ next: 'hi👍', caret: 2 + '👍'.length });
     expect(insertEmoji('hello', '🔥', 1, 4)).toEqual({ next: 'h🔥o', caret: 1 + '🔥'.length });
     expect(EMOJIS.length).toBeGreaterThan(8);
+  });
+});
+
+describe('big emoji', () => {
+  it.each([
+    ['👍', 1], ['❤️', 1], ['😂😂', 2], ['🎉 🎉 🎉', 3], ['👍🏽', 1], ['👨‍👩‍👧', 1], ['🇩🇰', 1], ['1️⃣', 1], ['\n🙏\n', 1],
+  ] as const)('%s is shown large as %i', (text, n) => {
+    expect(bigEmojiCount(text)).toBe(n);
+  });
+
+  it.each([
+    ['', 'empty'], ['   ', 'blank'], ['hi 👍', 'words and emoji'], ['👍.', 'punctuation'], ['😀😀😀😀', 'four emoji'],
+    ['1', 'a plain digit'], ['#', 'a plain hash'], ['→', 'an arrow that is not a pictograph'], ['[file: a.png]', 'a file line'],
+  ])('%j stays normal (%s)', (text) => {
+    expect(bigEmojiCount(text)).toBe(0);
+  });
+
+  it('allows at most three', () => {
+    expect(BIG_EMOJI_MAX).toBe(3);
+    expect(bigEmojiCount(null)).toBe(0);
+    expect(bigEmojiCount(undefined)).toBe(0);
   });
 });
 
@@ -253,6 +274,32 @@ describe('received files and emoji in the thread', () => {
     input.dispatchEvent(new Event('change', { bubbles: true }));
     await vi.waitFor(() => expect(text('[data-file-chip] .file-name')).toBe('brief.txt'));
     expect($('[data-composer-note]')).toBeNull();
+  });
+
+  it('shows a message of only emoji large and leaves text, mixed text and files as bubbles', async () => {
+    const E1 = '11'.repeat(32), E2 = '12'.repeat(32), T1 = '13'.repeat(32), M1 = '14'.repeat(32);
+    stubHost({
+      messages_list: () => [
+        { id: E1, kind: 0, sender: A, recipient: OWN, timestamp: Date.now() - 4000, plaintext: '👍', payment_amount_msat: 3000 },
+        { id: E2, kind: 0, sender: A, recipient: OWN, timestamp: Date.now() - 3000, plaintext: '🎉🎉', payment_amount_msat: 3000 },
+        { id: T1, kind: 0, sender: A, recipient: OWN, timestamp: Date.now() - 2000, plaintext: 'hello', payment_amount_msat: 3000 },
+        { id: M1, kind: 0, sender: A, recipient: OWN, timestamp: Date.now() - 1000, plaintext: 'ok 👍', payment_amount_msat: 3000 },
+        { id: IN_ID, kind: 200, sender: A, recipient: OWN, timestamp: Date.now() - 500, plaintext: '[file: brief.txt]', payment_amount_msat: 3000 },
+      ],
+    });
+    await openShell();
+    const bubble = (id: string) => $(`[data-message="${id}"] .bubble`);
+    await vi.waitFor(() => expect(bubble(E1)).not.toBeNull());
+    expect(bubble(E1)!.classList.contains('big-emoji')).toBe(true);
+    expect(bubble(E1)!.getAttribute('data-big-emoji')).toBe('1');
+    expect(bubble(E1)!.textContent).toBe('👍');
+    expect(bubble(E2)!.getAttribute('data-big-emoji')).toBe('2');
+    for (const id of [T1, M1]) {
+      expect(bubble(id)!.classList.contains('big-emoji')).toBe(false);
+      expect(bubble(id)!.hasAttribute('data-big-emoji')).toBe(false);
+    }
+    expect(bubble(M1)!.textContent).toBe('ok 👍');
+    expect(bubble(IN_ID)!.classList.contains('big-emoji')).toBe(false);
   });
 
   it('opens the emoji picker inside the message bar, beside its button', async () => {
