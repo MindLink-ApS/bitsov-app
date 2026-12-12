@@ -65,7 +65,7 @@ describe.each(['en', 'da'] as const)('grant amount, window and restart copy (%s)
     expect(table[key]).not.toMatch(DAILY);
   });
   it('says the approval survives a restart', () => {
-    const hint = table.caABudgetCanGoUpToTheAppAll;
+    const hint = table.caBudgetHowItWorksBody;
     expect(hint).toContain(RESTART[lang]);
     expect(hint).not.toMatch(RE_APPROVE);
   });

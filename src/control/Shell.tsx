@@ -8953,11 +8953,14 @@ function BudgetPanel(props: {
   return (
     <div class="panel" data-panel="budget">
       <h2>{tr('caAppPaymentBudget')}</h2>
-      <details class="quiet-detail hint" data-budget-scope>
-        <summary><strong>{tr('caAppAllInRolling24H')}</strong>{' '}{tr('caWhatItCovers')}</summary>
-        <p>
-          {tr('caCoversAutomaticAndManualWindowMessagesRoomSendsFiles')}</p>
-      </details>
+      {/* What the limit covers stays in view; only how the tally is counted folds (UX-RT 82). */}
+      <div class="hint" data-budget-scope>
+        <p data-budget-covers><strong>{tr('caAppAllInRolling24H')}</strong>{' '}{tr('caBudgetCovers')}</p>
+        <details class="quiet-detail" data-budget-tally-how>
+          <summary>{tr('caBudgetTallyHow')}</summary>
+          <p>{tr('caBudgetTallyHowBody')}</p>
+        </details>
+      </div>
       <Show when={props.budget} fallback={<Show when={!props.error} fallback={<p class="err-note">{props.error}</p>}><DelayedSpinner /></Show>}>
         {(b) => (
           <>
@@ -9035,6 +9038,7 @@ function BudgetPanel(props: {
                           <input inputmode="decimal" value={value()} onInput={(e) => setValue(e.currentTarget.value)} aria-label={tr('budgetDailySats', props.nameOf(row.target, row.room))} data-budget-input />
                           <button type="submit" class="small" data-budget-save disabled={props.actions.moneyBlocked()}>{tr('budgetSave')}</button>
                           <button type="button" class="link" onClick={() => setEditing(null)}>{tr('uiCancel')}</button>
+                          <span class="hint" data-budget-zero-hint>{tr('caBudgetZeroHint')}</span>
                         </form>
                       </Show>
                     </Show>
@@ -9045,8 +9049,20 @@ function BudgetPanel(props: {
             <Show when={editing() && amountCleared()}><p class="hint" role="status" data-amount-cleared>{tr('amountDraftCleared')}</p></Show>
             <Show when={note() && note() !== MONEY_NOT_READY}><p class="err-note" role="alert">{note()}</p></Show>
             <Show when={props.error}><p class="err-note" role="alert">{props.error}</p></Show>
-            <p class="hint">
-              {tr('caABudgetCanGoUpToTheAppAll')}</p>
+            {/* Must-see before deciding: never folded (UX-RT 82, D7). */}
+            <div class="hint" data-budget-lead>
+              <p data-budget-lead-line>{tr('caBudgetLeadLimit')}</p>
+              <p data-budget-lead-line>{tr('caBudgetLeadReadmit')}</p>
+              <p data-budget-lead-line>{tr('caBudgetLead24h')}</p>
+              <p data-budget-lead-line>{tr('caBudgetLeadFiles')}</p>
+              <Show when={b().autopay.basis === 'app_lock'}>
+                <p data-budget-older-node>{tr('caBudgetOlderNode')}</p>
+              </Show>
+            </div>
+            <details class="quiet-detail hint" data-budget-how>
+              <summary>{tr('caBudgetHowItWorks')}</summary>
+              <p>{tr('caBudgetHowItWorksBody')}</p>
+            </details>
           </>
         )}
       </Show>
