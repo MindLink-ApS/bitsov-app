@@ -2570,6 +2570,49 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_signal')).toHaveLength(1);
   });
 
+  it('before Ring, one line says the minute price first, then the whole call\'s ceiling as the host binds it', async () => {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    const host = stubHost({ quote: () => QUOTE });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-cost-line]')).not.toBeNull());
+    // Ringing: the offer and hangup with recovery (2 x call_total_msat), as the header said before.
+    const ring = 2 * QUOTE.call_total_msat!;
+    // At most: the ring plus the consent's most held for the minutes, which renewals never raise.
+    const whole = ring + QUOTE.reservation_max_msat!;
+    expect($('[data-call-cost-line]')!.getAttribute('data-call-cost-line')).toBe(String(whole));
+    // Each minute's network fee allowance is on the visible line, not only under Details.
+    expect($('[data-call-cost-line]')!.textContent).toBe('10 sats a minute + up to 5 sats network fee · you pay at most 3\u202f642 sats for the whole call (up to 4 hours) · 42 sats of that to ring. Nothing is paid until you press Ring.');
+    // The figure is first, and only one "up to" is left on the sheet.
+    expect($('[data-call-confirm-box]')!.textContent).not.toMatch(/Up to \d/);
+    // The full rules are one tap away, word for word.
+    expect($('[data-call-cost-detail] [data-call-minute-price]')).not.toBeNull();
+    expect($('[data-call-cost-detail] [data-call-reservation-max]')).not.toBeNull();
+    // The consent the node gets is the hold in that ceiling: max_hold_msat = whole - ring.
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+    expect(host.used('call_signal')[0].args).toMatchObject({ minutes: { max_hold_msat: whole - ring } });
+  });
+
+  it('a minute with no routing allowance says the minute price alone', async () => {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    stubHost({ quote: () => ({ ...QUOTE, block_max_routing_fee_msat: 0, reservation_max_msat: 240 * BLOCK }) });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-cost-line]')).not.toBeNull());
+    expect($('[data-call-cost-line]')!.textContent).toMatch(/^10 sats a minute · you pay at most /);
+    expect($('[data-call-cost-line]')!.textContent).not.toContain('network fee');
+  });
+
+  it.each([[90, '90 minutes'], [60, '1 hour'], [120, '2 hours']] as const)('the length in the cost line is read from the hold (%i minutes), not assumed', async (minutes, words) => {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    stubHost({ quote: () => ({ ...QUOTE, reservation_max_msat: minutes * (BLOCK + FEE) }) });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-cost-line]')).not.toBeNull());
+    expect($('[data-call-cost-line]')!.textContent).toContain(`for the whole call (up to ${words})`);
+  });
+
   it.each(['audio', 'video'] as const)('refreshes the minute price before enabling %s Ring and submits the displayed limits', async (media) => {
     vi.stubEnv('VITE_CALL_VIDEO', 'node');
     let reply: Reply = () => QUOTE;

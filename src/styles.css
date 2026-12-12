@@ -1066,6 +1066,7 @@ header > .money-notice { position: fixed; top: max(var(--s-2), env(safe-area-ins
 .call-confirm { position: absolute; top: calc(100% - 4px); right: var(--s-4); z-index: 4; width: max-content; max-width: min(320px, calc(100vw - 2 * var(--s-4))); display: grid; gap: var(--s-2); padding: var(--s-3); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-panel); box-shadow: 0 8px 24px rgb(0 0 0 / 0.18); }
 /* One column that may shrink: a 64-character petname wraps instead of pushing Cancel and Ring off screen. */
 .call-confirm { grid-template-columns: minmax(0, 1fr); }
+.call-cost-line { margin: var(--s-1) 0 0; font-weight: 600; }
 .call-confirm-text { margin: 0; font-size: var(--t-sm); min-width: 0; overflow-wrap: anywhere; }
 .call-confirm-actions { min-width: 0; flex-wrap: wrap; }
 .call-confirm-text .hint { display: block; margin-top: 2px; }
