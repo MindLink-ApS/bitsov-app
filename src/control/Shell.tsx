@@ -88,7 +88,7 @@ import { createCallAudio } from './callAudio';
 import { admitRoom, leaveRoom, localRoom, localRooms, newRoom, rememberRoom, ROOM_CAPABILITY, ROOM_PAGE, roomOf, sameRoom, sendRoom, type LegPlan, type LocalRoom } from './room';
 import { NewRoomPanel, RoomThread, type RoomSend, type ThreadRead } from './RoomPanel';
 import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileNameOf, isVoiceNote, type Recording, startRecording, VOICE_MAX_MS } from './voice';
-import { EMOJIS, bigEmojiCount, insertEmoji } from './emoji';
+import { EMOJIS, bigEmojiCount, insertEmoji, loadRecent, nextRecent, saveRecent } from './emoji';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import type { PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
@@ -6006,6 +6006,8 @@ function Composer(props: {
   let fileInput: HTMLInputElement | undefined;
   let draftInput: HTMLTextAreaElement | undefined;
   const [emojiOpen, setEmojiOpen] = createSignal(false);
+  // Recently picked emoji, kept only on this device.
+  const [recentEmoji, setRecentEmoji] = createSignal<string[]>(loadRecent());
   let plusBtn: HTMLButtonElement | undefined;
   let plusMenu: HTMLDivElement | undefined;
   let emojiBtn: HTMLButtonElement | undefined;
@@ -6017,7 +6019,28 @@ function Composer(props: {
     // it without scrolling, since the picker is already placed where it can be seen.
     queueMicrotask(() => emojiPicker?.querySelector<HTMLElement>('[data-emoji-pick]')?.focus({ preventScroll: true }));
     onCleanup(onEscape(() => { setEmojiOpen(false); emojiBtn?.focus(); }));
+    // The picker stays open for several picks; a tap anywhere else (the draft, Send) closes it.
+    const outside = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && (emojiPicker?.contains(target) || emojiBtn?.contains(target))) return;
+      setEmojiOpen(false);
+    };
+    document.addEventListener('pointerdown', outside, true);
+    onCleanup(() => document.removeEventListener('pointerdown', outside, true));
   });
+  const pickEmoji = (e: string) => {
+    const el = draftInput;
+    const start = el?.selectionStart ?? draft().length;
+    const end = el?.selectionEnd ?? start;
+    const { next, caret } = insertEmoji(draft(), e, start, end);
+    composerRevision++;
+    setDraft(next);
+    const recent = nextRecent(recentEmoji(), e);
+    setRecentEmoji(recent);
+    saveRecent(recent);
+    // Focus stays in the picker for the next pick; the caret moves past the emoji.
+    queueMicrotask(() => el?.setSelectionRange(caret, caret));
+  };
   // voice note: recorded here, then sent exactly like a chosen file
   const [recording, setRecording] = createSignal<{ rec: Recording; startedAt: number } | null>(null);
   const [recordedMs, setRecordedMs] = createSignal(0);
@@ -7972,25 +7995,20 @@ function Composer(props: {
         </button>
       <Show when={emojiOpen()}>
         <div ref={(el) => { emojiPicker = el; }} class="emoji-picker" data-emoji-picker role="group" aria-label={tr('uiEmoji')}>
+          <Show when={recentEmoji().length > 0}>
+            <div class="emoji-recent" data-emoji-recent-row role="group" aria-label={tr('uiEmojiRecent')}>
+              <For each={recentEmoji()}>
+                {(e) => <button type="button" class="emoji-pick" data-emoji-recent={e} onClick={() => pickEmoji(e)}>{e}</button>}
+              </For>
+            </div>
+          </Show>
           <For each={[...EMOJIS]}>
             {(e) => (
               <button
                 type="button"
                 class="emoji-pick"
                 data-emoji-pick={e}
-                onClick={() => {
-                  const el = draftInput;
-                  const start = el?.selectionStart ?? draft().length;
-                  const end = el?.selectionEnd ?? start;
-                  const { next, caret } = insertEmoji(draft(), e, start, end);
-                  composerRevision++;
-                  setDraft(next);
-                  setEmojiOpen(false);
-                  queueMicrotask(() => {
-                    el?.focus();
-                    el?.setSelectionRange(caret, caret);
-                  });
-                }}
+                onClick={() => pickEmoji(e)}
               >
                 {e}
               </button>

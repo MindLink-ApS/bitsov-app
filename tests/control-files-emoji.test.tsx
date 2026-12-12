@@ -325,6 +325,16 @@ describe('received files and emoji in the thread', () => {
     expect($('[data-emoji-picker]')!.querySelectorAll('[data-emoji-pick]').length).toBe(EMOJIS.length);
     $<HTMLButtonElement>('[data-emoji-pick="👍"]')!.click();
     await vi.waitFor(() => expect(ta.value).toBe('hi👍'));
+    // The picker stays open for the next pick, which lands after the first.
+    expect($('[data-emoji-picker]')).not.toBeNull();
+    $<HTMLButtonElement>('[data-emoji-pick="🎉"]')!.click();
+    await vi.waitFor(() => expect(ta.value).toBe('hi👍🎉'));
+    // Recent: newest first, kept only in this device's storage.
+    expect([...document.querySelectorAll('[data-emoji-recent]')].map((b) => b.textContent)).toEqual(['🎉', '👍']);
+    expect(JSON.parse(localStorage.getItem('bitsov.emoji.recent')!)).toEqual(['🎉', '👍']);
+    expect($('[data-emoji-picker]')!.querySelectorAll('[data-emoji-pick]').length).toBe(EMOJIS.length);
+    // A tap outside (the draft) closes it.
+    ta.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
     expect($('[data-emoji-picker]')).toBeNull();
   });
 });

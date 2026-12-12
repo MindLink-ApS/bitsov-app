@@ -510,6 +510,8 @@ select { font: inherit; font-size: max(var(--input-font-min, 0px), var(--t-sm));
 .emoji-picker { display: flex; flex-wrap: wrap; gap: 2px; padding: var(--s-2); margin: var(--s-1) 0 0; background: var(--sunk); border: 1px solid var(--line); border-radius: var(--r-control); max-width: 240px; }
 .emoji-pick { border: none; background: transparent; font-size: var(--t-lg); line-height: 1.2; padding: 4px; cursor: pointer; border-radius: var(--r-chip); }
 .emoji-pick:hover { background: var(--line); }
+/* Recently picked, first and on their own line, set off from the full set. */
+.emoji-recent { display: flex; flex-wrap: wrap; gap: 2px; width: 100%; padding-bottom: var(--s-1); margin-bottom: var(--s-1); border-bottom: 1px solid var(--line); }
 .voice-note { display: inline-flex; align-items: center; }
 .voice-note audio, .file-chip audio { height: 32px; max-width: min(280px, 100%); }
 .voice-play { border: none; background: none; color: inherit; font: inherit; font-weight: 500; padding: 0; cursor: pointer; }
