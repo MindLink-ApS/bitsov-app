@@ -157,6 +157,28 @@ export type DeviceKeysView = {
   owner_key_cooldown_until?: number | null;
 };
 
+/**
+ * Where a request from this device can be approved, said before it waits:
+ * on named owner devices (this one left out), nowhere until a key-change
+ * pause ends, or by no device at all. Null when the keys were not read.
+ */
+export type ApproveWhere =
+  | { kind: 'devices'; names: string[] }
+  | { kind: 'paused'; untilMs: number }
+  | { kind: 'none' };
+
+export function approveWhere(keys: DeviceKeysView | null, ownFingerprint: string | null, nowMs: number): ApproveWhere | null {
+  if (!keys) return null;
+  if (keys.device_approvals !== 'enabled') return { kind: 'none' };
+  const until = keys.owner_key_cooldown_until;
+  if (typeof until === 'number' && until * 1000 > nowMs) return { kind: 'paused', untilMs: until * 1000 };
+  const own = ownFingerprint?.toLowerCase() ?? null;
+  const others = keys.device_keys.filter((k) => !own || k.fingerprint.toLowerCase() !== own);
+  if (!others.length || !(keys.owner_device_count >= 1)) return { kind: 'none' };
+  // A device with no name is still a place to approve; it is called "your other device".
+  return { kind: 'devices', names: others.map((k) => k.name?.trim() ?? '').filter(Boolean) };
+}
+
 /** The weekly budget card's route for this pairing: null keeps today's card. */
 export type WeeklyOffer = {
   /** This Mac is the box's only owner device and approves its own request. */
