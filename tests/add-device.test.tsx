@@ -334,3 +334,10 @@ it('a used ticket (not expired) offers no New ticket', async () => {
   expect(root.textContent).toContain('This ticket was used.');
   expect(root.querySelector('[data-new-ticket]')).toBeNull();
 });
+it('a used ticket that has since expired offers no New ticket either', async () => {
+  const root = mount(() => <AddDevice api={async input => input.action === 'status' ? {state:'ready', owner:true} : {state:'ticket', uri:'', expires_at:Date.now()/1000 - 1, pending:[]}} />);
+  await flush(); await click(root, 'Add a device');
+  expect(root.textContent).toContain('This ticket expired.');
+  expect(root.querySelector('[data-new-ticket]')).toBeNull();
+  expect(root.textContent).toContain('Close ticket');
+});

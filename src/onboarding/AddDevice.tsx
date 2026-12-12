@@ -95,7 +95,8 @@ export function AddDevice(props: { api:(input:AddInput)=>Promise<AddView>; mobil
         <Show when={ticket()!.pending.length === 0}>
           <Show when={ticket()!.uri && ticket()!.expires_at > now()} fallback={<>
             <p role="status">{ticket()!.expires_at <= now() ? t('obTicketExpired') : t('obTicketUsed')}</p>
-            <Show when={ticket()!.expires_at <= now()}>
+            {/* Only a ticket nobody used: a used one may still have a device finishing on the other side. */}
+            <Show when={ticket()!.uri && ticket()!.expires_at <= now()}>
               <button class="primary" data-new-ticket disabled={busy()} onClick={() => void newTicket()}>{t('obNewTicket')}</button>
             </Show>
           </>}>
