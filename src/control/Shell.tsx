@@ -2783,6 +2783,7 @@ export function ControlCenter(props: Props) {
                     members={t().kind === 'room' ? members[(t() as { id: string }).id] ?? null : null}
                     messages={threads.t[trackKey(t())] ?? []}
                     artifacts={[...(artifacts[trackKey(t())] ?? []), ...missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t()))]}
+                    paidWaiting={paidWaitingOf(artifacts)}
                     fresh={threads.fresh}
                     seenEntrances={seenEntrances}
                     deliveries={deliveries}
@@ -3618,6 +3619,8 @@ function Conversation(props: {
   members: string[] | null;
   messages: Message[];
   artifacts: Artifact[];
+  /** A paid message (to any contact) that has not arrived: the host sends nothing new until it does or is stopped. */
+  paidWaiting?: PaidWaiting | null;
   fresh: Record<string, true>;
   seenEntrances: Set<string>;
   deliveries: Deliveries;
@@ -3896,6 +3899,7 @@ function Conversation(props: {
         prefill={props.prefill}
         onPrefillUsed={props.onPrefillUsed}
         payRequest={payRequest()}
+        paidWaiting={props.paidWaiting ?? null}
         hasPending={
           props.artifacts.some(
             (a) =>
@@ -5933,6 +5937,47 @@ export function keepCallCardOverComposer(): () => void {
   };
 }
 
+/** A paid message that has not arrived. While it waits, the host sends nothing new (spend_unknown). */
+export type PaidWaiting = { peer: string; cardId: string; retry: boolean };
+/**
+ * The first paid, undelivered message in any 1:1 chat, from a card this app got from the host's own
+ * answer (the same record that refuses new sends). A card restored from the operation history after a
+ * restart does not hold here: the host still refuses there, and its words are a follow-up.
+ */
+export function paidWaitingOf(all: Record<string, Artifact[] | undefined>): PaidWaiting | null {
+  for (const [key, list] of Object.entries(all)) {
+    if (!key.startsWith('peer:')) continue;
+    const peer = key.slice('peer:'.length);
+    for (const a of list ?? []) {
+      if (a.type === 'undelivered') return { peer, cardId: a.id, retry: a.paid.retry };
+      if (a.type === 'failed' && !a.confirmedBy && a.error.code === 'payment_settled_undelivered' && (!a.op || a.op.state === 'paid_undelivered')) {
+        return { peer, cardId: a.id, retry: false };
+      }
+    }
+  }
+  return null;
+}
+/**
+ * Why Send did not go: a paid message has not arrived. Words follow the node's retry flag;
+ * Deliver again is the only button. There is no "send as new": the host would refuse it.
+ */
+function PaidWaitingNote(props: { waiting: PaidWaiting; waitingName: string; here: boolean; hereName: string; blocked: boolean; onDeliver: () => void }) {
+  return (
+    <div class="err-note" role="status" data-paid-waiting={props.here ? 'here' : 'other'}>
+      <p data-paid-waiting-line>
+        {props.here ? tr('paidWaitingHere', props.waitingName) : tr('paidWaitingOther', props.waitingName, props.hereName)}
+        {' '}
+        {props.waiting.retry ? tr('paidWaitingRetry') : tr('paidWaitingCheck', props.waitingName)}
+      </p>
+      <Show when={props.waiting.retry}>
+        <div class="form-actions">
+          <button type="button" class="primary soft" data-paid-waiting-deliver disabled={props.blocked} onClick={() => props.onDeliver()}>{tr('paidWaitingDeliver')}</button>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
 function Composer(props: {
   admissionResume?: OpView;
   ownId: string;
@@ -5963,8 +6008,12 @@ function Composer(props: {
   /** A request card's Pay: prefill this invoice and show its review. Never pays. */
   payRequest?: { seq: number; bolt11: string } | null;
   hasPending?: boolean;
+  paidWaiting?: PaidWaiting | null;
 }) {
   const [mode, setMode] = createSignal<Mode>('message');
+  // UX-RT 27 item 1: the host refuses a new paid send while a paid message has not arrived.
+  // Say that in words, with Deliver again as the way out; never offer to send as new.
+  const [waitShown, setWaitShown] = createSignal(false);
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [firstSpendOpen, setFirstSpendOpen] = createSignal(false);
   const sendReasonId = createUniqueId();
@@ -7300,6 +7349,12 @@ function Composer(props: {
     // An unknown payment result: the text stays in the box until it is checked.
     const wait = mode() === 'message' || mode() === 'file' ? queue.blocked() : null;
     if (wait) { setNote(wait); return; }
+    if (!pressed && (mode() === 'message' || mode() === 'file') && props.paidWaiting) {
+      setNote(null);
+      setWaitShown(true);
+      return;
+    }
+    setWaitShown(false);
     setNote(null);
     if (shownMsat !== undefined && (mode() !== 'message' || shown().msat !== shownMsat)) {
       setNote(tr('uiTheMessagePriceChangedSinceYouPressedNothing'));
@@ -7756,7 +7811,7 @@ function Composer(props: {
       data-composer
       data-swipe-approval={!!consent() || !!contactWaiting()}
       data-mode={mode()}
-      onInput={() => { cancelOwner(); composerRevision++; setPaidLine(null); }}
+      onInput={() => { cancelOwner(); composerRevision++; setPaidLine(null); setWaitShown(false); }}
       onKeyDown={(e) => {
         if (e.key === 'Enter' && e.repeat && !e.shiftKey && !e.isComposing) e.preventDefault();
       }}
@@ -8192,6 +8247,18 @@ function Composer(props: {
       </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{note()}</p>
+      </Show>
+      <Show when={waitShown() && props.paidWaiting}>
+        {(w) => (
+          <PaidWaitingNote
+            waiting={w()}
+            waitingName={props.nameOf(w().peer)}
+            here={props.track.kind === 'peer' && w().peer.toLowerCase() === target().toLowerCase()}
+            hereName={props.track.kind === 'peer' ? props.nameOf(target()) : props.name}
+            blocked={props.moneyBlocked || busy()}
+            onDeliver={() => { const { peer, cardId } = w(); setWaitShown(false); void props.actions.retryDelivery({ kind: 'peer', id: peer }, cardId); }}
+          />
+        )}
       </Show>
       <Show when={ownerExpired()}>
         <button type="button" class="link" data-contact-requote onClick={() => {
