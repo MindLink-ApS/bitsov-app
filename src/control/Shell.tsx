@@ -4357,7 +4357,10 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null }) {
       {(w) => (
         <>
           <p class="call-cost-line" data-call-cost-line={w()}>
-            {tr('callCostLine', fmtAmount(props.quote.block_msat!, 'up'), fmtAmount(w(), 'up'), fmtAmount(props.ringMsat!, 'up'), holdLength(props.quote))}
+            {/* Each minute's quoted routing allowance stays on the visible line: the minute price alone would understate a minute. */}
+            {tr('callCostLine', (props.quote.block_max_routing_fee_msat ?? 0) > 0
+              ? tr('callCostMinuteFee', fmtAmount(props.quote.block_msat!, 'up'), fmtAmount(props.quote.block_max_routing_fee_msat!, 'up'))
+              : tr('callCostMinute', fmtAmount(props.quote.block_msat!, 'up')), fmtAmount(w(), 'up'), fmtAmount(props.ringMsat!, 'up'), holdLength(props.quote))}
           </p>
           <details class="quiet-detail" data-call-cost-detail>
             <summary>{tr('uiDetails')}</summary>
