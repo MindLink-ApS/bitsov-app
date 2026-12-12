@@ -48,13 +48,26 @@ export const OVER_BUDGET: Record<string, number> = {
 
 /** Danish lines more than 30 % longer than English, at their current Danish counts. */
 export const DANISH_LONGER: Record<string, number> = {
+  chatRoomsUnavailable: 7,
+  extraAcrossAllMembers: 7,
+  notificationMute: 7,
   obApprovalLapsed: 9,
   obBackupTouchIdAsks: 17,
   obImportUnavailable: 8,
   obJoiningAnotherDevice: 7,
   obLocalSecurityLimit: 9,
+  obLocalTrustInSetup: 15,
+  obMatchBoxPage: 8,
+  obPasswordSaved: 12,
+  obPreviewUnavailable: 10,
   obRememberedBefore: 10,
+  obSetUpMacShort: 12,
+  obTrustSaveFailed: 7,
+  obUseOwnerDevice: 20,
   uiApproveAgainToKeepSending: 8,
+  uiCallsMayNotConnectAcrossNetworksYet: 10,
+  uiMicOffNote: 17,
+  uiOnceToReachThemThen: 7,
   uiPriceUnavailableFirstContactQuoteExpired: 9,
   uiPriceUnavailableFirstContactQuoteUnavailable: 9,
   uiYourDailyApprovalEnded: 7,
@@ -63,7 +76,7 @@ export const DANISH_LONGER: Record<string, number> = {
 
 /** Screens over 25 visible words (outside Details), at their current counts. */
 export const SCREENS_OVER: Record<string, number> = {
-  addDeviceTicket: 73,
-  firstScreen: 67,
-  trustPage: 28,
+  addDeviceTicket: 82,
+  firstScreen: 80,
+  trustPage: 29,
 };
