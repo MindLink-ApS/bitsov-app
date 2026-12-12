@@ -1,4 +1,5 @@
-import { createSignal, For, onCleanup, onMount } from 'solid-js';
+import { createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { badgeCount } from './format';
 import { navigationBlocked } from '../ios/edgeBack';
 import { isIpad, isMobilePlatform } from '../platform';
 import { t, type CopyKey } from '../i18n';
@@ -24,11 +25,16 @@ export function createPhoneLayout() {
 }
 
 const labels: Record<PhoneTab, CopyKey> = { chats: 'phoneChats', calls: 'phoneCalls', wallet: 'uiWallet', you: 'uiYou' };
-export function PhoneTabs(props: { selected: PhoneTab; calls: boolean; onSelect: (tab: PhoneTab) => void; behind: boolean }) {
+/** `chatsUnread`: new messages and missed calls across all chats, shown on the Chats tab
+ * so they are seen from Wallet or You too (capped at "99+"; the label says the full count). */
+export function PhoneTabs(props: { selected: PhoneTab; calls: boolean; onSelect: (tab: PhoneTab) => void; behind: boolean; chatsUnread?: number }) {
   const tabs = (): PhoneTab[] => props.calls ? ['chats', 'calls', 'wallet', 'you'] : ['chats', 'wallet', 'you'];
+  const unread = () => Math.max(0, props.chatsUnread ?? 0);
+  const badged = (tab: PhoneTab) => tab === 'chats' && unread() > 0;
   return <nav class="phone-tabs" data-phone-tabs aria-label={t('phoneNavigation')} inert={props.behind}>
     <For each={tabs()}>{tab => <button type="button" data-phone-tab={tab} aria-current={props.selected === tab ? 'page' : undefined}
-      onClick={() => props.onSelect(tab)}>{t(labels[tab])}</button>}</For>
+      aria-label={badged(tab) ? t('phoneChatsWithNew', unread()) : undefined}
+      onClick={() => props.onSelect(tab)}>{t(labels[tab])}<Show when={badged(tab)}><span class="tab-badge" data-tab-badge aria-hidden="true">{badgeCount(unread())}</span></Show></button>}</For>
   </nav>;
 }
 

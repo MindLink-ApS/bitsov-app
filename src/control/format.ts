@@ -153,6 +153,25 @@ export function day(ms: number): string {
   return new Date(ms).toLocaleDateString(language(), { weekday: 'short', month: 'short', day: 'numeric' });
 }
 
+/** Start of the local calendar day that holds `ms`. */
+const startOfDay = (ms: number) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
+
+/**
+ * A date line in a chat: "Today" and "Yesterday" in words, older days as `day()`.
+ * Calendar days, not 24-hour spans, so a message from 23:50 last night says Yesterday.
+ */
+export function dayLabel(ms: number, nowMs = Date.now()): string {
+  const days = Math.round((startOfDay(nowMs) - startOfDay(ms)) / 86_400_000);
+  if (days === 0) return t('chatToday');
+  if (days === 1) return t('chatYesterday');
+  return day(ms);
+}
+
+/** An unread count for a small badge: past 99 it reads "99+" (the full number stays in its label). */
+export function badgeCount(n: number): string {
+  return n > 99 ? '99+' : String(n);
+}
+
 /** Ordinary caller limit; the host passes it to the node, which can only narrow it. */
 export function routingFee(msat: number): number {
   return msat === 0 ? 0 : Math.min(Math.max(5000, Math.floor(msat / 100)), 10000);
