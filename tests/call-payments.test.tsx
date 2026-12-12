@@ -2593,6 +2593,15 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_signal')[0].args).toMatchObject({ minutes: { max_hold_msat: whole - ring } });
   });
 
+  it.each([[90, '90 minutes'], [60, '1 hour'], [120, '2 hours']] as const)('the length in the cost line is read from the hold (%i minutes), not assumed', async (minutes, words) => {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    stubHost({ quote: () => ({ ...QUOTE, reservation_max_msat: minutes * (BLOCK + FEE) }) });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-cost-line]')).not.toBeNull());
+    expect($('[data-call-cost-line]')!.textContent).toContain(`for the whole call (up to ${words})`);
+  });
+
   it.each(['audio', 'video'] as const)('refreshes the minute price before enabling %s Ring and submits the displayed limits', async (media) => {
     vi.stubEnv('VITE_CALL_VIDEO', 'node');
     let reply: Reply = () => QUOTE;

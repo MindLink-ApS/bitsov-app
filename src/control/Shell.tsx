@@ -4326,6 +4326,14 @@ function videoStatusLine(status: VideoStatus | null | undefined): string | null 
  * may hold (240 minutes). The caller's node's own limit (`max_call_minutes`)
  * shows on its reservation once it rings, for the owner to confirm.
  */
+/** How long the hold lasts, read from the hold itself: the most held divided by one minute's ceiling (price and routing). */
+function holdLength(q: CallQuote): string {
+  const minute = (q.block_msat ?? 0) + (q.block_max_routing_fee_msat ?? 0);
+  const minutes = minute > 0 ? Math.floor((q.reservation_max_msat ?? 0) / minute) : 0;
+  if (minutes > 0 && minutes % 60 === 0) return minutes === 60 ? tr('callLimitHour') : tr('callLimitHours', String(minutes / 60));
+  return tr('callLimitMinutes', String(minutes));
+}
+
 function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null }) {
   // One line, per minute first. "At most" is the whole call's ceiling as the host binds it:
   // the ring (offer and hangup, with recovery: `ringMsat`) plus the consent's most held for the
@@ -4349,7 +4357,7 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null }) {
       {(w) => (
         <>
           <p class="call-cost-line" data-call-cost-line={w()}>
-            {tr('callCostLine', fmtAmount(props.quote.block_msat!, 'up'), fmtAmount(w(), 'up'), fmtAmount(props.ringMsat!, 'up'))}
+            {tr('callCostLine', fmtAmount(props.quote.block_msat!, 'up'), fmtAmount(w(), 'up'), fmtAmount(props.ringMsat!, 'up'), holdLength(props.quote))}
           </p>
           <details class="quiet-detail" data-call-cost-detail>
             <summary>{tr('uiDetails')}</summary>

@@ -6069,6 +6069,9 @@ impl MoneyReply {
 
 /// No automatic HTTP retry on a money path. Journal before dispatch, and retain
 /// ambiguity on every transport/5xx/decode failure, even across app restarts.
+/// A call restarts at most once: a further recovery offer is refused before it pays.
+const CALL_RECOVERY_USED: &str = "call_recovery_used";
+
 async fn money_post(state: &NodeState, auth: Auth, path: &str, body: serde_json::Value, max_msat: u64, charge: Option<Charge>) -> Result<MoneyReply, ActionError> {
     money_post_with(state, auth, path, body, max_msat, charge, None).await
 }
@@ -6124,6 +6127,30 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             let calls = journal.call_operations(&node_id, Some(peer))?;
             let payload = body["plaintext"].as_str().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
             let call_id = payload.as_ref().and_then(|v| v["call_id"].as_str());
+            // One recovery per call, refused here before anything is paid: the Ring ceiling
+            // promises the admission plus one recovery, never more. A recovery names the call
+            // it restarts (`a=x-bitsov-restart-of:`) and is journaled as `call_recovery` under
+            // that call's admission. It counts as used unless the journal proves it paid
+            // nothing (`Unpaid`), or it is this same operation dispatched again.
+            if kind == 400 {
+                let restarts = payload.as_ref().and_then(|v| v["sdp"].as_str())
+                    .and_then(|sdp| sdp.lines().find_map(|l| l.strip_prefix("a=x-bitsov-restart-of:")));
+                if let Some(of) = restarts {
+                    let original = calls.iter().filter(|r| r.call_id.as_deref() == Some(of)
+                        && matches!(r.kind.as_str(), "call_offer" | "call_recovery"))
+                        .max_by_key(|r| (r.created_ms, &r.op_id));
+                    let parent = body["host_admission_op"].as_str().map(str::to_string)
+                        .or_else(|| original.map(|r| r.op_id.clone()));
+                    let used = original.filter(|r| r.kind == "call_recovery").or_else(|| calls.iter().find(|r|
+                        r.kind == "call_recovery" && r.parent_op.is_some() && r.parent_op == parent
+                            && r.state != spend_journal::OperationState::Unpaid
+                            && existing_operation.as_deref() != Some(r.op_id.as_str())));
+                    if let Some(record) = used {
+                        return act::with_op(Active(Some(&record.op_id)), Err(ActionError::new(CALL_RECOVERY_USED,
+                            "This call has already used its one reconnect. Call again to talk. Nothing was paid.")));
+                    }
+                }
+            }
             let blocked = if kind == 400 {
                 calls.iter().find(|r| spend_journal::admission_open(r, &calls))
                     .map(|r| (r, "call_admission_open", if payload.as_ref().and_then(|v| v["sdp"].as_str())
@@ -23463,6 +23490,39 @@ mod control_act_tests {
             assert_eq!(paid.lock().unwrap().pays, 1);
             assert_eq!(node.posts().iter().filter(|(_, b)| b["kind"] == 400).count(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn a_call_restarts_at_most_once_and_a_second_recovery_pays_nothing() {
+        let (routes, paid) = ledger_call_routes();
+        let node = fake(AuthMode::Local, routes);
+        approve_calls(&node).await;
+        let recovery = |call: &str, of: &str| format!(r#"{{"v":1,"call_id":"{call}","sdp":"v=0\na=x-bitsov-restart-of:{of}"}}"#);
+        const FIRST: &str = "1123456789abcdef0123456789abcdef";
+        do_call_signal(&node.state, A, 400, OFFER, 15000).await.unwrap();
+        do_op_end_call(&node.state, CALL_ID).await.unwrap();
+        // The one recovery the Ring ceiling allows goes through.
+        do_call_signal(&node.state, A, 400, &recovery(FIRST, CALL_ID), 15000).await.unwrap();
+        // A paired node keys its hold by call id and does not read the restart line, so it
+        // may reserve one for the recovery id. Nothing is ever paid from it: the recovery
+        // carries no minutes consent, and a minute without one is refused before any post.
+        let composed = node.posts().len();
+        assert_eq!(do_call_block(&node.state, A, FIRST, 0).await.unwrap_err().code, "call_no_consent");
+        assert_eq!(node.posts().len(), composed);
+        do_op_end_call(&node.state, FIRST).await.unwrap();
+        let offers = || node.posts().iter().filter(|(_, b)| b["kind"] == 400).count();
+        let (posted, pays) = (offers(), paid.lock().unwrap().pays);
+        assert_eq!(posted, 2);
+        // A second recovery of the same call, and a recovery of the recovery: refused before
+        // any compose, with nothing paid.
+        for (call, of) in [("2123456789abcdef0123456789abcdef", CALL_ID), ("3123456789abcdef0123456789abcdef", FIRST)] {
+            let error = do_call_signal(&node.state, A, 400, &recovery(call, of), 15000).await.unwrap_err();
+            assert_eq!(error.code, CALL_RECOVERY_USED, "{call} restarting {of}");
+            assert_eq!((offers(), paid.lock().unwrap().pays), (posted, pays));
+        }
+        // A new call (no restart line) is not a recovery and still goes out.
+        do_call_signal(&node.state, A, 400, r#"{"v":1,"call_id":"4123456789abcdef0123456789abcdef","sdp":"v=0"}"#, 15000).await.unwrap();
+        assert_eq!(offers(), posted + 1);
     }
 
     const CALL_ID: &str = "0123456789abcdef0123456789abcdef";
