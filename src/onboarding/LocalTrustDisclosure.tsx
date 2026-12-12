@@ -6,13 +6,15 @@ export function LocalTrustDisclosure(props: ParentProps<{ 'data-gate': string; a
   return (
     <section class="panel disclosure" data-gate={props['data-gate']}>
       <h2>{t('obLocalTrustTitle')}</h2>
-      <p>{t('obLocalTrustAwake')}</p>
-      <p>{t('obLocalTrustPrograms')}</p>
+      <p data-local-trust-short>{t('obLocalTrustShort')}</p>
+      {/* The full disclosure, unchanged, one tap away. */}
       <details class="node-details" data-local-trust-address>
         <summary>{t('obLocalTrustDetails')}</summary>
+        <p>{t('obLocalTrustAwake')}</p>
+        <p>{t('obLocalTrustPrograms')}</p>
         <p>{t('obLocalTrustAddress')} <code>{props.address ?? '127.0.0.1'}</code></p>
+        <p>{t('obTrustKeysStay')}</p>
       </details>
-      <p>{t('obTrustKeysStay')}</p>
       {props.children}
     </section>
   );

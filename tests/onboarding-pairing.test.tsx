@@ -545,7 +545,9 @@ describe('pairing panel', () => {
     const el = show(starting, booting);
     const local = el.querySelector<HTMLButtonElement>('[data-target="local"]')!;
     expect(local.getAttribute('aria-checked')).toBe('true');
-    expect(local.textContent).toContain('Keep it awake and BitSov open');
+    // The card says the short version; the full line is one tap away under the choices' Details.
+    expect(local.textContent).not.toContain('Keep it awake and BitSov open');
+    expect(el.querySelector('[data-choice-details]')!.textContent).toContain('Keep it awake and BitSov open');
     // Said at the fork: a node on this Mac is for this Mac only (no box or sticker assumed).
     expect(local.querySelector('[data-local-only]')!.textContent).toBe('Only this Mac can use it. A phone needs a box that stays on.');
     const home = el.querySelector<HTMLButtonElement>('[data-target="network"]')!;

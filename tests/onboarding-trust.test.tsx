@@ -184,7 +184,7 @@ it.each([true, false])('renders the G6 disclosure and its button in Danish (remo
     expect(disclosure.querySelector('h2')!.textContent).toBe('Tillid til fjernnoden — læs dette, før du indsætter penge');
     expect(text).toContain('Denne nodes nøgler ligger på fjernmaskinen. Alle med adgang — alle, der kan logge ind på den computer — kan bruge det, du indsætter. Indsæt kun penge på en node, hvis vært du stoler på.');
   } else {
-    expect(disclosure.querySelector('h2')!.textContent).toBe('Lokal tillid — læs dette, før du indsætter penge');
+    expect(disclosure.querySelector('h2')!.textContent).toBe('Før du sætter penge ind');
     expect(text).toContain('Din boks kan kun nås, mens denne Mac er vågen, og BitSov er åben.');
     expect(text).toContain('Din boks stoler på alle programmer på denne computer. Alt, der kører under din brugerkonto, kan bede den om fuld adgang: nok til at bruge de penge, du sætter ind, og læse din historik. Sæt kun penge ind i en boks på en computer, du selv styrer.');
     // The address is a technical detail: only under Detaljer, never in the plain sentence.
