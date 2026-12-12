@@ -88,7 +88,7 @@ import { createCallAudio } from './callAudio';
 import { admitRoom, leaveRoom, localRoom, localRooms, newRoom, rememberRoom, ROOM_CAPABILITY, ROOM_PAGE, roomOf, sameRoom, sendRoom, type LegPlan, type LocalRoom } from './room';
 import { NewRoomPanel, RoomThread, type RoomSend, type ThreadRead } from './RoomPanel';
 import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileNameOf, isVoiceNote, type Recording, startRecording, VOICE_MAX_MS } from './voice';
-import { EMOJIS, insertEmoji } from './emoji';
+import { EMOJIS, bigEmojiCount, insertEmoji } from './emoji';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import type { PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
@@ -4037,6 +4037,8 @@ function MessageView(props: {
     const v = hostVerdict();
     return v && !v.ok ? v.reason : null;
   };
+  // A message of only 1-3 emoji shows them large, without a bubble.
+  const bigEmoji = () => (props.m.kind === 200 || attachmentOf(props.m.plaintext) ? 0 : bigEmojiCount(props.m.plaintext));
   return (
     <article class={`msg ${props.out ? 'out' : 'in'}`} classList={{ fresh: entrance.fresh() }} onAnimationEnd={entrance.finish} data-message={props.m.id}>
       <Show when={!props.out && props.room}>
@@ -4045,7 +4047,7 @@ function MessageView(props: {
       <Show
         when={payable()}
         fallback={
-          <div class="bubble" classList={{ file: props.m.kind === 200 }} data-kind={props.m.kind}>
+          <div class="bubble" classList={{ file: props.m.kind === 200, 'big-emoji': bigEmoji() > 0 }} data-kind={props.m.kind} data-big-emoji={bigEmoji() || undefined}>
             <Show when={props.m.kind === 200} fallback={
               <Show when={attachmentOf(props.m.plaintext)} fallback={props.m.plaintext ?? tr('extraEncryptedContentNotAvailableOnThisDevice')}>
                 {(a) => <AttachmentCard attachment={a()} />}

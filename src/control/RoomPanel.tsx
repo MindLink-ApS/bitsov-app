@@ -16,6 +16,7 @@ import {
   type LegOutcome, type LegPlan, type LocalRoom, type MemberInfo, type RoomEntry,
 } from './room';
 import { createMessageEntrance } from './messageEntrance';
+import { bigEmojiCount } from './emoji';
 import { DelayedSpinner } from './DelayedSpinner';
 import { SoftError } from './SoftError';
 import { StreamFrame } from './StreamFrame';
@@ -266,7 +267,8 @@ export function RoomThread(props: {
                           <article class={`msg ${out() ? 'out' : 'in'}`} classList={{ fresh: entrance.fresh() }} onAnimationEnd={entrance.finish}
                             data-message={e().ids[0]} data-room-msg={e().msg} data-room-copies={out() ? e().copies.length : undefined}>
                             <Show when={!out()}><span class="who">{props.nameOf(e().sender)}</span></Show>
-                            <div class="bubble" data-kind={0}>{e().text}</div>
+                            {/* Same rule as a peer thread: 1-3 emoji only show large, without a bubble. */}
+                            <div class="bubble" data-kind={0} classList={{ 'big-emoji': bigEmojiCount(e().text) > 0 }} data-big-emoji={bigEmojiCount(e().text) || undefined}>{e().text}</div>
                             <div class="stamp">
                               <span>{clock(e().timestamp)}</span>
                               <Show when={out() && e().copies.length > 0}>
