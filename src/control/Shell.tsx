@@ -414,8 +414,9 @@ export type Actions = {
   invoice: (t: TrackRef, msat: number, note: string) => Promise<Outcome<unknown>>;
   /** The host's read-only decode of an invoice: the only payee and amount shown. */
   readInvoice: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
-  pay: (t: TrackRef, bolt11: string, msat: number) => Promise<Outcome<PaymentReceipt>>;
-  keysend: (t: TrackRef, pubkey: string, msat: number, memo: string) => Promise<Outcome<PaymentReceipt>>;
+  /** `maxMsat`: the cap a review already showed, sent as is; without one, the all-in cap. */
+  pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
+  keysend: (t: TrackRef, pubkey: string, msat: number, memo: string, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
   file: (t: TrackRef, file: File, maxMsat: number, firstContactMsat?: number) => Promise<Outcome<unknown>>;
   /** Read-only: a playable URL for a voice note in the thread. Never pays. */
   voiceUrl: (messageId: string) => Promise<string>;
@@ -2656,9 +2657,9 @@ export function ControlCenter(props: Props) {
       return r;
     },
     readInvoice: (bolt11) => act(() => source.invoiceAmount(bolt11)),
-    pay: async (t, bolt11, msat) => {
+    pay: async (t, bolt11, msat, maxMsat) => {
       paymentGeneration++;
-      const r = await act(() => source.pay(bolt11, msat, allIn(msat)));
+      const r = await act(() => source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
       void loadBudget();
       if (r.ok) {
         addArtifact(t, { type: 'payment', receipt: r.value, invoice: bolt11, at: r.value.paid_at_ms });
@@ -2668,9 +2669,9 @@ export function ControlCenter(props: Props) {
       holdIfOpen(r);
       return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, true);
     },
-    keysend: async (t, pubkey, msat, memo) => {
+    keysend: async (t, pubkey, msat, memo, maxMsat) => {
       paymentGeneration++;
-      const r = await act(() => source.keysend(pubkey, msat, memo.trim() || null, allIn(msat)));
+      const r = await act(() => source.keysend(pubkey, msat, memo.trim() || null, maxMsat ?? allIn(msat)));
       void loadBudget();
       if (r.ok) {
         addArtifact(t, { type: 'payment', receipt: r.value, at: r.value.paid_at_ms });
@@ -2771,8 +2772,8 @@ export function ControlCenter(props: Props) {
   const WALLET: TrackRef = { kind: 'wallet' };
   const walletActions: WalletActions = {
     readInvoice: (bolt11) => actions.readInvoice(bolt11),
-    pay: (bolt11, msat) => actions.pay(WALLET, bolt11, msat),
-    keysend: (pubkey, msat, memo) => actions.keysend(WALLET, pubkey, msat, memo),
+    pay: (bolt11, msat, maxMsat) => actions.pay(WALLET, bolt11, msat, maxMsat),
+    keysend: (pubkey, msat, memo, maxMsat) => actions.keysend(WALLET, pubkey, msat, memo, maxMsat),
     invoice: (msat, note) => actions.invoice(WALLET, msat, note),
     approve: async () => { await actions.approve(); },
   };
