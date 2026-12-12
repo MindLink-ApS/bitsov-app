@@ -4273,14 +4273,15 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             }}>
             <p class="call-confirm-text">
               <strong>{callWord(media())} {props.name}?</strong>
-              <Show when={priceReady() && cost() !== null}>{' '}<span class="hint">{tr('uiUpTo105')} {fmtAmount(cost()!, 'up')}{tr('uiNothingIsPaidUntilYouPressRing')}</span></Show>
+              {/* A node-routed call with a minute price says it all in its one cost line below. */}
+              <Show when={priceReady() && cost() !== null && !(nodeRoutedAudio() && quote()?.block_msat != null && quote()?.reservation_max_msat != null)}>{' '}<span class="hint">{tr('uiUpTo105')} {fmtAmount(cost()!, 'up')}{tr('uiNothingIsPaidUntilYouPressRing')}</span></Show>
             </p>
             <Show when={!priceReady() || fetching()}><p class="hint" role="status" data-call-fetching={fetching() ? '' : undefined}>{why() ?? tr('callFetchingPrice')}</p></Show>
             <Show when={nodeRoutedAudio()}>
               <CallReadyLine grant={props.actions.callGrant?.() ?? null} continuity={props.actions.callContinuity?.() === true} limitMinutes={props.actions.callLimitMinutes?.() ?? null} />
             </Show>
             <Show when={priceReady() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
-              <MinutesConsent quote={q()} />
+              <MinutesConsent quote={q()} ringMsat={cost()} />
               <RingBudgetNote grant={props.actions.callGrant?.() ?? null} peer={props.peer} name={props.name} quote={q()} callLimitMinutes={props.actions.callLimitMinutes?.() ?? null} />
             </>}</Show>
             {/* The route finder's address is technical: only under Details. */}
@@ -4326,8 +4327,20 @@ function videoStatusLine(status: VideoStatus | null | undefined): string | null 
  * may hold (240 minutes). The caller's node's own limit (`max_call_minutes`)
  * shows on its reservation once it rings, for the owner to confirm.
  */
-function MinutesConsent(props: { quote: CallQuote }) {
-  return (
+/** How long the hold lasts, read from the hold itself: the most held divided by one minute's ceiling (price and routing). */
+function holdLength(q: CallQuote): string {
+  const minute = (q.block_msat ?? 0) + (q.block_max_routing_fee_msat ?? 0);
+  const minutes = minute > 0 ? Math.floor((q.reservation_max_msat ?? 0) / minute) : 0;
+  if (minutes > 0 && minutes % 60 === 0) return minutes === 60 ? tr('callLimitHour') : tr('callLimitHours', String(minutes / 60));
+  return tr('callLimitMinutes', String(minutes));
+}
+
+function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null }) {
+  // One line, per minute first. "At most" is the whole call's ceiling as the host binds it:
+  // the ring (offer and hangup, with recovery: `ringMsat`) plus the consent's most held for the
+  // minutes (`max_hold_msat` = `reservation_max_msat`), which renewals never raise.
+  const whole = () => props.ringMsat != null && props.quote.reservation_max_msat != null ? props.ringMsat + props.quote.reservation_max_msat : null;
+  const rules = () => (
     <>
       <p class="hint" data-call-minute-price>{tr('uiCallMinutePrice', fmtAmount(props.quote.block_msat!, 'up'), fmtAmount(props.quote.block_max_routing_fee_msat ?? 0, 'up'))}</p>
       <Show when={props.quote.reservation_max_msat != null}>
@@ -4339,6 +4352,24 @@ function MinutesConsent(props: { quote: CallQuote }) {
         </details>
       </Show>
     </>
+  );
+  return (
+    <Show when={whole()} fallback={rules()}>
+      {(w) => (
+        <>
+          <p class="call-cost-line" data-call-cost-line={w()}>
+            {/* Each minute's quoted routing allowance stays on the visible line: the minute price alone would understate a minute. */}
+            {tr('callCostLine', (props.quote.block_max_routing_fee_msat ?? 0) > 0
+              ? tr('callCostMinuteFee', fmtAmount(props.quote.block_msat!, 'up'), fmtAmount(props.quote.block_max_routing_fee_msat!, 'up'))
+              : tr('callCostMinute', fmtAmount(props.quote.block_msat!, 'up')), fmtAmount(w(), 'up'), fmtAmount(props.ringMsat!, 'up'), holdLength(props.quote))}
+          </p>
+          <details class="quiet-detail" data-call-cost-detail>
+            <summary>{tr('uiDetails')}</summary>
+            {rules()}
+          </details>
+        </>
+      )}
+    </Show>
   );
 }
 

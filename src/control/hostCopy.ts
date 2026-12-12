@@ -612,6 +612,8 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Unlock this device and return to BitSov to finish secure setup.', 'Lås enheden op, og vend tilbage til BitSov for at gøre den sikre opsætning færdig.'],
   ['Unlock this device and return to BitSov to finish secure setup. If it still fails, restart BitSov.', 'Lås enheden op, og vend tilbage til BitSov for at gøre den sikre opsætning færdig. Genstart BitSov, hvis det stadig mislykkes.'],
   ['Your last call is still closing. End it, then call again.', 'Dit sidste opkald er stadig ved at lukke. Afslut det, og ring så igen.'],
+  ['This call has already used its one reconnect. Call again to talk. Nothing was paid.', 'Dette opkald har allerede brugt sin ene genforbindelse. Ring igen for at tale. Intet blev betalt.'],
+  ['A reconnect pays its minutes from the call it restarts, so it carries no minutes of its own. Nothing was sent or paid.', 'En genforbindelse betaler sine minutter fra det opkald, den genstarter, så den har ingen minutter for sig selv. Intet blev sendt eller betalt.'],
   ['Your node could not be asked about this send ({}). Nothing was dispatched again.', 'Din boks kunne ikke spørges om denne afsendelse ({0}). Intet blev sendt af sted igen.'],
   ['Your node did not answer about this payment. It is never paid twice under its request ID.', 'Din boks svarede ikke om denne betaling. Den betales aldrig to gange under samme anmodnings-id.'],
   ['Your node has closed the call and its hold.', 'Din boks har lukket opkaldet og reservationen.'],
