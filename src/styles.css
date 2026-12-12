@@ -491,6 +491,8 @@ select { font: inherit; font-size: max(var(--input-font-min, 0px), var(--t-sm));
   display: inline-block;
   animation: delivered-pop 260ms cubic-bezier(0.175, 0.885, 0.32, 1.35);
 }
+.delivery[role='button'] { cursor: pointer; }
+.delivery-word { font-size: var(--t-sm); margin-inline-start: var(--s-1); }
 @keyframes delivered-pop {
   0% { opacity: 0; transform: scale(0.4) rotate(-16deg); }
   70% { transform: scale(1.22) rotate(2deg); }
