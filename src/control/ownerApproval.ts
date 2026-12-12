@@ -172,9 +172,12 @@ export function approveWhere(keys: DeviceKeysView | null, ownFingerprint: string
   if (keys.device_approvals !== 'enabled') return { kind: 'none' };
   const until = keys.owner_key_cooldown_until;
   if (typeof until === 'number' && until * 1000 > nowMs) return { kind: 'paused', untilMs: until * 1000 };
-  const own = ownFingerprint?.toLowerCase() ?? null;
-  const others = keys.device_keys.filter((k) => !own || k.fingerprint.toLowerCase() !== own);
-  if (!others.length || !(keys.owner_device_count >= 1)) return { kind: 'none' };
+  if (!keys.device_keys.length || !(keys.owner_device_count >= 1)) return { kind: 'none' };
+  const own = ownFingerprint?.toLowerCase() || null;
+  // Without this device's own fingerprint, any listed device could be this one: name none (the general line).
+  if (!own) return { kind: 'devices', names: [] };
+  const others = keys.device_keys.filter((k) => k.fingerprint.toLowerCase() !== own);
+  if (!others.length) return { kind: 'none' };
   // A device with no name is still a place to approve; it is called "your other device".
   return { kind: 'devices', names: others.map((k) => k.name?.trim() ?? '').filter(Boolean) };
 }

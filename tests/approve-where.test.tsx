@@ -36,6 +36,12 @@ describe('approveWhere', () => {
     expect(approveWhere(keys({ owner_key_cooldown_until: now / 1000 - 1 }), 'bbbb2222', now)).toEqual({ kind: 'devices', names: ['Kitchen Mac'] });
   });
   it('unknown keys say nothing new', () => expect(approveWhere(null, null, now)).toBeNull());
+  it('without this device’s fingerprint, no device is named: it could be this one', () => {
+    for (const own of [null, '']) expect(approveWhere(keys(), own, now)).toEqual({ kind: 'devices', names: [] });
+    // What is known without it still holds: no devices at all, or a pause.
+    expect(approveWhere(keys({ owner_device_count: 0, device_keys: [] }), null, now)).toEqual({ kind: 'none' });
+    expect(approveWhere(keys({ owner_key_cooldown_until: now / 1000 + 60 }), null, now)).toEqual({ kind: 'paused', untilMs: now + 60_000 });
+  });
 });
 
 let dispose: (() => void) | undefined;
