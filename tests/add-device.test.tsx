@@ -306,8 +306,11 @@ it('an expired, unused ticket offers New ticket: it closes the old one and makes
   let mints = 0;
   const root = mount(() => <AddDevice api={async input => { calls.push(input);
     if (input.action === 'status' || input.action === 'cancel') return {state:'ready', owner:true};
-    if (input.action === 'mint') { mints += 1; return {state:'ticket', uri:`bitsov://pair/t${mints}`, expires_at: mints === 1 ? Date.now()/1000 - 1 : Date.now()/1000 + 300, pending:[]}; }
-    return {state:'ticket', uri:'bitsov://pair/t1', expires_at:Date.now()/1000 - 1, pending:[]};
+    // The host's real shape: an expired ticket's link is blank; `used` says whether a device scanned it.
+    if (input.action === 'mint') { mints += 1; return mints === 1
+      ? {state:'ticket', uri:'', expires_at:Date.now()/1000 - 1, pending:[], used:false}
+      : {state:'ticket', uri:'bitsov://pair/t2', expires_at:Date.now()/1000 + 300, pending:[], used:false}; }
+    return {state:'ticket', uri:'', expires_at:Date.now()/1000 - 1, pending:[], used:false};
   }} />);
   await flush(); await click(root, 'Add a device');
   expect(root.querySelector('[data-ticket-time-left]')).toBeNull();
@@ -322,7 +325,7 @@ it('New ticket makes no fresh ticket once the close says this device is not an o
   const root = mount(() => <AddDevice api={async input => { calls.push(input);
     if (input.action === 'status') return {state:'ready', owner:true};
     if (input.action === 'cancel') return {state:'ready', owner:false};
-    return {state:'ticket', uri:'bitsov://pair/old', expires_at:Date.now()/1000 - 1, pending:[]};
+    return {state:'ticket', uri:'', expires_at:Date.now()/1000 - 1, pending:[], used:false};
   }} />);
   await flush(); await click(root, 'Add a device');
   root.querySelector<HTMLButtonElement>('[data-new-ticket]')!.click(); await flush();
@@ -333,4 +336,11 @@ it('a used ticket (not expired) offers no New ticket', async () => {
   await flush(); await click(root, 'Add a device');
   expect(root.textContent).toContain('This ticket was used.');
   expect(root.querySelector('[data-new-ticket]')).toBeNull();
+});
+it('a used ticket that has since expired offers no New ticket either (host: blank link, used true)', async () => {
+  const root = mount(() => <AddDevice api={async input => input.action === 'status' ? {state:'ready', owner:true} : {state:'ticket', uri:'', expires_at:Date.now()/1000 - 1, pending:[], used:true}} />);
+  await flush(); await click(root, 'Add a device');
+  expect(root.textContent).toContain('This ticket expired.');
+  expect(root.querySelector('[data-new-ticket]')).toBeNull();
+  expect(root.textContent).toContain('Close ticket');
 });

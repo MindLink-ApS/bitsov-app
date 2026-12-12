@@ -447,7 +447,7 @@ describe('pairing panel', () => {
     expect(panel.textContent).not.toContain('read and receive');
     expect(el.querySelector('[data-short-code]')).toBeNull();
     // The plain line says what to do; the technical reason stays under Details.
-    expect(panel.querySelector('[data-older-box]')!.textContent).toBe('This box is older, so BitSov connects the old way. Update the box to pair.');
+    expect(panel.querySelector('[data-older-box]')!.textContent).toBe('This box is older, so BitSov connects the old way, without pairing. Update the box to pair.');
     expect(panel.querySelector('[data-older-box]')!.textContent).not.toContain('/auth/local');
     expect(panel.querySelector('details')!.textContent).toContain('/auth/local');
   });
