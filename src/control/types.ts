@@ -364,8 +364,8 @@ export type PorchRead = {
   node_id: string;
   path: string;
   status: 'ok' | 'not_found' | 'unavailable';
-  /** `markdown` and `text` bodies are text only; nothing renders HTML. */
-  kind: 'card' | 'markdown' | 'text' | 'none';
+  /** `markdown` and `text` bodies are text only; nothing renders HTML. `surf` is a host-checked page bundle as JSON. */
+  kind: 'card' | 'markdown' | 'text' | 'surf' | 'none';
   body: string;
   card: PorchCard | null;
   amount_msat: number;
@@ -472,6 +472,8 @@ export type ActionError = {
     | 'porch_knock_first' | 'porch_unreachable' | 'porch_busy' | 'porch_own_node' | 'porch_path_invalid'
     | 'porch_not_found' | 'porch_quote_unavailable' | 'porch_quote_invalid' | 'porch_room'
     | 'porch_unsupported' | 'porch_unavailable' | 'porch_needs_contact' | 'porch_readmission'
+    // Mesh surf v0 (`/surf.json`), refused before paying:
+    | 'surf_contacts_only' | 'surf_too_large'
     // Paid, with no usable answer; never retried:
     | 'porch_timeout' | 'porch_reply_invalid' | 'porch_card_mismatch'
     | 'not_ready' | 'app_not_ready'
