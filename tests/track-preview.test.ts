@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { initials, lastLine } from '../src/control/trackPreview';
+import { initials, lastLine, type PreviewMessage } from '../src/control/trackPreview';
+import { roomChatText, roomIdOf } from '../src/control/room';
 
-const isFile = (t: string) => t.startsWith('{"file"');
+const isFile = (m: PreviewMessage) => !!m.plaintext?.startsWith('{"file"');
 
 describe('chat list preview', () => {
   it('is the newest text message, on one line', () => {
@@ -33,5 +34,16 @@ describe('chat list preview', () => {
     expect(initials('robin')).toBe('RO');
     expect(initials('  ')).toBe('');
     expect(initials('Ølstue Åse')).toBe('ØÅ');
+  });
+  it('by default skips what the conversation view hides: room envelopes and call receipts', async () => {
+    const own = '1'.repeat(64), a = '2'.repeat(64), salt = '07'.repeat(16);
+    const roster = [own, a].sort();
+    const room = { id: await roomIdOf(roster, salt), roster, salt };
+    const envelope = roomChatText(room, '00112233445566778899aabbccddeeff', 'in the room');
+    expect(lastLine([
+      { kind: 0, plaintext: 'just us', timestamp: 1 },
+      { kind: 0, plaintext: envelope, timestamp: 2 },
+      { kind: 0, plaintext: '{"call_id":"c1"}', timestamp: 3 },
+    ])).toEqual({ text: 'just us', at: 1 });
   });
 });

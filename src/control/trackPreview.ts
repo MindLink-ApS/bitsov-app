@@ -3,18 +3,31 @@
  * other messengers show it. Text only: files, calls and payments are not
  * summarized here, and no amount is ever shown in the list.
  */
+import { isCallControlMessage } from './callHistory';
+import { parseRoomChat } from './room';
+import { attachmentOf } from './voice';
+
 export type PreviewMessage = { kind: number; plaintext: string | null; timestamp: number };
+
+/**
+ * What the conversation view does not show as a text bubble never becomes the
+ * preview either: a room's envelope (shown in its room), a call's receipt or
+ * control message (one call line instead), or a file.
+ */
+export function hiddenFromPreview(m: PreviewMessage): boolean {
+  return isCallControlMessage(m) || parseRoomChat(m.kind, m.plaintext) !== null || attachmentOf(m.plaintext) !== null;
+}
 
 /** Longest preview kept; the row ellipsizes what does not fit anyway. */
 const PREVIEW_MAX = 80;
 
 export function lastLine(
   messages: readonly PreviewMessage[] | undefined,
-  isFile: (plaintext: string) => boolean,
+  hidden: (m: PreviewMessage) => boolean = hiddenFromPreview,
 ): { text: string; at: number } | null {
   let best: PreviewMessage | null = null;
   for (const m of messages ?? []) {
-    if (m.kind !== 0 || !m.plaintext?.trim() || isFile(m.plaintext)) continue;
+    if (m.kind !== 0 || !m.plaintext?.trim() || hidden(m)) continue;
     if (!best || m.timestamp >= best.timestamp) best = m;
   }
   if (!best) return null;

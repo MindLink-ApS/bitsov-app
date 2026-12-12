@@ -417,6 +417,9 @@ let artifactSeq = 0;
 /** An artifact before it has an id; `at` defaults to now. Distributes over the union. */
 type NewArtifact = Artifact extends infer A ? (A extends Artifact ? Omit<A, 'id' | 'at'> & { at?: number } : never) : never;
 
+/** Chat list previews start this long after the contacts load (startup reads go first). */
+const PREVIEW_DELAY_MS = 1500;
+
 export function ControlCenter(props: Props) {
   const notifications = isTauri() ? createMessageNotifications({ mobile: isMobilePlatform(), ios: appPlatform() === 'ios' }) : null;
   onMount(() => { void notifications?.checkPermission(); });
@@ -1085,6 +1088,28 @@ export function ControlCenter(props: Props) {
       setMembraneReadAt(read.read_at);
     }) : Promise.resolve();
 
+  // Chat list previews for contacts not opened yet (after a restart, say): one history read each,
+  // kept apart from the threads so nothing is claimed, merged or counted as unread. They are the
+  // lowest priority: they wait until startup is done, go one at a time, and stay out of the two
+  // shared read slots, so they never delay a price, budget or thread read.
+  const [previews, setPreviews] = createStore<Record<string, { text: string; at: number } | null>>({});
+  const previewAsked = new Set<string>();
+  let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  const readPreviews = async () => {
+    for (const p of untrack(peers)) {
+      const id = p.node_id.toLowerCase();
+      const key = trackKey({ kind: 'peer', id });
+      if (previewAsked.has(key) || untrack(() => threads.t[key]) || !untrack(live)) continue;
+      previewAsked.add(key);
+      try { setPreviews(key, lastLine(await props.source.messages(id))); }
+      catch { previewAsked.delete(key); }
+    }
+  };
+  createEffect(on(peers, () => {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => void readPreviews(), PREVIEW_DELAY_MS);
+  }));
+  onCleanup(() => clearTimeout(previewTimer));
   const loadThread = (t: TrackRef) => {
     if (t.kind === 'bound') {
       // The node's room thread: both directions, our copies of one message as one entry.
@@ -2577,7 +2602,7 @@ export function ControlCenter(props: Props) {
         onNewRoom={() => setRoomPlan(true)}
         knocks={knocks()}
         nameOf={nameOf}
-        lastOf={(key) => lastLine(threads.t[key], (text) => !!attachmentOf(text))}
+        lastOf={(key) => (threads.t[key] ? lastLine(threads.t[key]) : previews[key] ?? null)}
         unread={Object.entries(missedCalls.unread()).reduce((all, [key, count]) => ({ ...all, [key]: (all[key] ?? 0) + count }), { ...threads.unread })}
         openKey={openKey()}
         ownId={ownId()}
