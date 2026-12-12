@@ -1094,12 +1094,21 @@ export function ControlCenter(props: Props) {
   // shared read slots, so they never delay a price, budget or thread read.
   const [previews, setPreviews] = createStore<Record<string, { text: string; at: number } | null>>({});
   const previewAsked = new Set<string>();
+  // Threads whose history has been read. A thread made only by live traffic (a file, a call
+  // receipt, a room envelope) on a chat never opened is partial, so its preview is still read.
+  const historyRead = new Set<string>();
+  /** The newest text line of what is known: the thread here, or the preview read for a chat not opened yet. */
+  const newestLine = (key: string) => {
+    const thread = threads.t[key] ? lastLine(threads.t[key]) : null;
+    const preview = previews[key] ?? null;
+    return !thread ? preview : !preview ? thread : preview.at > thread.at ? preview : thread;
+  };
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
   const readPreviews = async () => {
     for (const p of untrack(peers)) {
       const id = p.node_id.toLowerCase();
       const key = trackKey({ kind: 'peer', id });
-      if (previewAsked.has(key) || untrack(() => threads.t[key]) || !untrack(live)) continue;
+      if (previewAsked.has(key) || historyRead.has(key) || !untrack(live)) continue;
       previewAsked.add(key);
       try { setPreviews(key, lastLine(await props.source.messages(id))); }
       catch { previewAsked.delete(key); }
@@ -1120,6 +1129,7 @@ export function ControlCenter(props: Props) {
     const key = trackKey(t);
     void readThread(key, () => source.messages(t.id), (page) => {
       // History can already hold a message still sending here: its bubble claims it, as for the live echo.
+      historyRead.add(key);
       for (const m of page) claimEcho(m, t.kind === 'room' ? t.id : null);
       setThreads('t', key, (old) => mergeMessages(old ?? [], page));
       if (t.kind === 'peer') {
@@ -2602,7 +2612,7 @@ export function ControlCenter(props: Props) {
         onNewRoom={() => setRoomPlan(true)}
         knocks={knocks()}
         nameOf={nameOf}
-        lastOf={(key) => (threads.t[key] ? lastLine(threads.t[key]) : previews[key] ?? null)}
+        lastOf={newestLine}
         unread={Object.entries(missedCalls.unread()).reduce((all, [key, count]) => ({ ...all, [key]: (all[key] ?? 0) + count }), { ...threads.unread })}
         openKey={openKey()}
         ownId={ownId()}

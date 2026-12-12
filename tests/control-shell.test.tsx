@@ -166,6 +166,21 @@ describe('control center shell', () => {
     expect(mount.querySelector('[data-message="new"]')!.classList.contains('fresh')).toBe(false);
   });
 
+  it('a live file on a chat never opened does not hide that chat\'s last text line', async () => {
+    const said = { id: 'b1', kind: 0, sender: B, recipient: OWN, timestamp: 1_725_000_000_000, plaintext: 'see you at noon', payment_amount_msat: 2000 };
+    const { emitLive } = stubHost({ messages_list: (args) => args?.peer === B ? [said]
+      : args?.peer === A ? [{ id: 'm1', kind: 0, sender: A, recipient: OWN, timestamp: 1_725_000_000_000, plaintext: 'hello from Robin', payment_amount_msat: 2000 }] : [] });
+    await openChat();
+    // Live traffic first: a file from B makes a one-message thread before any history read.
+    emitLive({ type: 'message', room_id: null, message: { id: 'b-file', kind: 200, sender: B, recipient: OWN, timestamp: Date.now(), plaintext: 'photo.png', payment_amount_msat: 2000 } });
+    await vi.advanceTimersByTimeAsync(2000);
+    const last = () => mount.querySelector(`[data-track="peer:${B}"] [data-track-last] .track-last-text`)?.textContent;
+    await waitFor(() => expect(last()).toBe('see you at noon'));
+    // A newer live text line still wins over the older preview.
+    emitLive({ type: 'message', room_id: null, message: { ...said, id: 'b2', timestamp: Date.now() + 1, plaintext: 'running late' } });
+    await waitFor(() => expect(last()).toBe('running late'));
+  });
+
   it('keeps Porch request, response and manifest history and live events out of chat and unread counts', async () => {
     const chat = { id: 'm1', kind: 0, sender: A, recipient: OWN, timestamp: 1, plaintext: '{"kind":500,"text":"ordinary chat"}', payment_amount_msat: 2000 };
     const porch = [500, 501, 510].flatMap((kind) => [
