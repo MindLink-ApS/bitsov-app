@@ -147,6 +147,7 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['The pending call has no accounting target.', 'Det afventende opkald har ingen modtager i regnskabet.'],
   ['Your last call is still closing. End it, then call again.', 'Dit sidste opkald er stadig ved at lukke. Afslut det, og ring så igen.'],
   ['This call has already used its one reconnect. Call again to talk. Nothing was paid.', 'Dette opkald har allerede brugt sin ene genforbindelse. Ring igen for at tale. Intet blev betalt.'],
+  ['A reconnect pays its minutes from the call it restarts, so it carries no minutes of its own. Nothing was sent or paid.', 'En genforbindelse betaler sine minutter fra det opkald, den genstarter, så den har ingen minutter for sig selv. Intet blev sendt eller betalt.'],
   ['The app hung up the call; your node releases what it held when it closes the call.', 'Appen lagde på; din boks frigiver det reserverede, når den lukker opkaldet.'],
   ['This call id names more than one peer.', 'Dette opkalds id peger på mere end én kontakt.'],
   ['Missing call offer.', 'Opkaldets tilbud mangler.'],

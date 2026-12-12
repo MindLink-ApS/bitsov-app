@@ -6071,6 +6071,15 @@ impl MoneyReply {
 /// ambiguity on every transport/5xx/decode failure, even across app restarts.
 /// A call restarts at most once: a further recovery offer is refused before it pays.
 const CALL_RECOVERY_USED: &str = "call_recovery_used";
+/// A reconnect offer never carries a minutes consent of its own.
+const CALL_RECOVERY_MINUTES: &str = "call_recovery_minutes";
+
+/// The offer restarts an earlier call: its SDP names it on an `a=x-bitsov-restart-of:` line.
+fn restarts_a_call(plaintext: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(plaintext).ok()
+        .and_then(|v| v["sdp"].as_str().map(|sdp| sdp.lines().any(|l| l.starts_with("a=x-bitsov-restart-of:"))))
+        .unwrap_or(false)
+}
 
 async fn money_post(state: &NodeState, auth: Auth, path: &str, body: serde_json::Value, max_msat: u64, charge: Option<Charge>) -> Result<MoneyReply, ActionError> {
     money_post_with(state, auth, path, body, max_msat, charge, None).await
@@ -8819,6 +8828,14 @@ async fn do_call_offer_with_minutes(
 async fn offer_within_consent(
     state: &NodeState, peer: &str, plaintext: &str, max_msat: u64, consent: control::MinutesConsent, shown_hangup: Option<u64>,
 ) -> Result<act::CallReceipt, ActionError> {
+    // A reconnect pays its minutes from the call it restarts, never from a hold of its own:
+    // an offer that restarts a call (`a=x-bitsov-restart-of:`) carries no minutes consent,
+    // refused here before any consent is registered or anything is posted. Without a consent
+    // no minute of the reconnect's call id can ever be paid (`block_consent_refusal`).
+    if restarts_a_call(plaintext) {
+        return Err(ActionError::new(CALL_RECOVERY_MINUTES,
+            "A reconnect pays its minutes from the call it restarts, so it carries no minutes of its own. Nothing was sent or paid."));
+    }
     let consent = consent.validated().map_err(ActionError::invalid)?;
     let target = control::node_id(peer).map_err(ActionError::invalid)?;
     let call_id = serde_json::from_str::<serde_json::Value>(plaintext).ok()
@@ -23490,6 +23507,24 @@ mod control_act_tests {
             assert_eq!(paid.lock().unwrap().pays, 1);
             assert_eq!(node.posts().iter().filter(|(_, b)| b["kind"] == 400).count(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_offer_with_minutes_is_refused_before_any_consent_or_post() {
+        // Routes and grant under which an ordinary offer with minutes goes out and keeps its consent.
+        let (routes, _paid) = offer_routes(10_000, hold_json(10_000, 5_000, 60));
+        let node = fake(AuthMode::Local, routes);
+        approve_calls(&node).await;
+        const RECOVERY_ID: &str = "1123456789abcdef0123456789abcdef";
+        let recovery = format!(r#"{{"v":1,"call_id":"{RECOVERY_ID}","media":"audio","sdp":"v=0\na=x-bitsov-restart-of:{CALL_ID}"}}"#);
+        let error = offer_within_consent(&node.state, A, &recovery, 15000, MINUTES, Some(SHOWN_HANGUP)).await.unwrap_err();
+        assert_eq!(error.code, CALL_RECOVERY_MINUTES);
+        assert!(node.posts().is_empty(), "refused before anything was posted");
+        assert!(call_consent(&node.state, A, RECOVERY_ID).is_none(), "no consent registered for the reconnect");
+        assert!(call_consent(&node.state, A, CALL_ID).is_none());
+        // The same offer without the restart line goes out and keeps its consent: the guard is the difference.
+        offer_within_consent(&node.state, A, OFFER, 15000, MINUTES, Some(SHOWN_HANGUP)).await.unwrap();
+        assert!(call_consent(&node.state, A, CALL_ID).is_some());
     }
 
     #[tokio::test]
