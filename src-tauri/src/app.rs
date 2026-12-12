@@ -16180,6 +16180,28 @@ mod control_act_tests {
         pending(node).expect("the fence stays")
     }
 
+    /// While a paid message is not delivered, no new paid send goes out: not the same
+    /// words to the same contact, not new words, not another contact. Only its retry
+    /// (Deliver again), or a new send after Stop retrying. Refused sends post nothing
+    /// and reserve nothing, so retyping a message can never pay for it twice.
+    #[tokio::test]
+    async fn a_paid_undelivered_message_refuses_every_new_send_until_retried_or_stopped() {
+        let node = fake(AuthMode::Local, compose_script(vec![psi_502(2000, 0, 2000, PSI_TIMEOUT), delivered("after-stop", 0)]));
+        let record = psi_first(&node).await;
+        let accounted = book(&node);
+        for (to, text) in [(A, "gm"), (A, "something else"), (C, "hi")] {
+            let err = do_message_send(&node.state, to, false, text, 14000, None).await.unwrap_err();
+            assert_eq!(err.code, "spend_unknown", "{to} {text}: {}", err.message);
+        }
+        assert_eq!(compose_bodies(&node).len(), 1, "no refused send reached the node");
+        assert_eq!(book(&node), accounted, "nothing more was reserved or paid");
+        assert_eq!(serde_json::to_value(pending(&node).expect("the record stays")).unwrap(), serde_json::to_value(&record).unwrap());
+        // Stop retrying is the deliberate way to send something new; that send pays as a new message.
+        do_spend_dismiss_undelivered(&node.state, &record.id).unwrap();
+        do_message_send(&node.state, A, false, "something else", 14000, None).await.unwrap();
+        assert_eq!(compose_bodies(&node).len(), 2);
+    }
+
     // ---- exactly-once slice 3: operation_id journal and reconcile ----------------
 
     /// Genome `message_operations_v1`, reduced to what the app relies on: one

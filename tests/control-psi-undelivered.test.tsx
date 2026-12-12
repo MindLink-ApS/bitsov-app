@@ -256,29 +256,35 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
     await vi.waitFor(() => expect(mount.textContent).toContain('hello Robin'));
   });
 
-  // PINS TODAY'S BEHAVIOUR (a known gap, not the goal): while a paid, undelivered card is
-  // shown, Send to the same contact is not held. Retyping the message and pressing Send makes
-  // a second paid send; only the card's words warn against it. When Send is held for that
-  // contact, this test flips: the second press must ask first and call message_send once.
-  it('today: retyping and pressing Send with a paid, undelivered card sends (and pays) again', async () => {
-    let sends = 0;
+  // The host keeps one pending money record: while a paid message is not delivered, it
+  // refuses every new send that is not its retry, before paying (spend_unknown; host test
+  // a_paid_undelivered_message_refuses_every_new_send_until_retried_or_stopped). This stub
+  // answers as the host does. It pins what the app does with that refusal today: the paid
+  // card stays, nothing new is paid, and Deliver again still delivers the paid message.
+  it('a retyped message while one is paid and undelivered is refused by the host; nothing new is paid', async () => {
+    let pendingRecord = false;
     const host = stubHost({
-      message_send: (args) => {
-        sends += 1;
-        if (sends === 1) throw UNDELIVERED(2000, true);
-        return { message_id: 'sent-again', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+      message_send: () => {
+        if (pendingRecord) throw { code: 'spend_unknown', message: 'Outcome unknown; another spend is blocked until reconciled. Check the pending result before sending again.' };
+        pendingRecord = true;
+        throw UNDELIVERED(2000, true);
       },
+      message_retry: (args) => { pendingRecord = false; return { message_id: 'sent-r', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() }; },
     });
     await sendUndelivered(host);
-    expect($('[data-retry-delivery]')).not.toBeNull();
     type('[data-composer] textarea', 'hello Robin');
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
     submit();
     await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(2));
-    expect(host.used('message_send').map((c) => c.args!.recipient)).toEqual([A, A]);
-    // Nothing asked in between, and the paid card is still there beside the new send.
-    expect(host.used('message_retry')).toHaveLength(0);
+    await vi.waitFor(() => expect(mount.textContent).toContain('Outcome unknown'));
+    // The paid card is still the way out, and nothing else was paid.
     expect($('[data-artifact="undelivered"]')).not.toBeNull();
+    expect($('[data-retry-delivery]')).not.toBeNull();
+    expect(host.used('payment_pay')).toHaveLength(0);
+    expect(host.used('message_retry')).toHaveLength(0);
+    $<HTMLButtonElement>('[data-retry-delivery]')!.click();
+    await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
+    expect(host.used('message_retry').map((c) => c.args)).toEqual([{ recipient: A, plaintext: 'hello Robin', approved_msat: null }]);
   });
 
   it('offers no retry when the node did not say it will not pay again', async () => {
