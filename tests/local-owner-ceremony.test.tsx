@@ -171,3 +171,12 @@ it('cancelling removes the time left', async () => {
   await click('Create identity'); await click('Cancel setup');
   expect(document.querySelector('[data-setup-time-left]')).toBeNull();
 });
+it('never shows more than the 30-minute limit, even when the clock moves between samples', async () => {
+  let t0 = 1_000_000_000_000;
+  const now = vi.spyOn(Date, 'now').mockImplementation(() => (t0 += 7));
+  try {
+    mount({ create: vi.fn(async () => ({ ...pending(), expires_at: Date.now() / 1000 + 3600 })) });
+    await click('Create identity');
+    expect(document.querySelector('[data-setup-time-left]')?.textContent).toBe('You have 30 minutes to finish this step.');
+  } finally { now.mockRestore(); }
+});

@@ -26,6 +26,9 @@ export const ownerApi: OwnerApi = {
   restore: async (mnemonic) => { await invoke('identity_restore', { mnemonic }); },
 };
 
+/** The longest a pending phrase may wait before it is discarded. */
+const SETUP_LIMIT_MS = 30 * 60 * 1000;
+
 /** The only renderer surface allowed to receive a newly generated phrase.
  * No persistence, logging or clipboard. JS/IPC copies cannot be physically zeroized. */
 export function LocalOwnerCeremony(props: {
@@ -79,7 +82,8 @@ export function LocalOwnerCeremony(props: {
   const disarmExpiry = () => { clearTimeout(expiryTimer); clearInterval(tick); setDeadline(null); };
   const minutesLeft = () => {
     const at = deadline();
-    return at === null ? null : Math.max(0, Math.ceil((at - nowMs()) / 60_000));
+    // Never more than the 30-minute limit, whatever the clock did between samples.
+    return at === null ? null : Math.min(SETUP_LIMIT_MS / 60_000, Math.max(0, Math.ceil((at - nowMs()) / 60_000)));
   };
   const clearSecrets = () => {
     setPhrase(''); setRestoreWords(''); words.fill('');
@@ -105,8 +109,10 @@ export function LocalOwnerCeremony(props: {
       pendingNodeId = reply.node_id?.trim() ? reply.node_id : undefined;
       setIndices(reply.backup_check); setPhrase(reply.mnemonic); setStep('phrase');
       disarmExpiry();
-      const left = Math.max(0, Math.min(30 * 60 * 1000, reply.expires_at * 1000 - Date.now()));
-      setNowMs(Date.now()); setDeadline(Date.now() + left);
+      // One clock sample for the limit, the deadline and the first display.
+      const at = Date.now();
+      const left = Math.max(0, Math.min(SETUP_LIMIT_MS, reply.expires_at * 1000 - at));
+      setNowMs(at); setDeadline(at + left);
       tick = setInterval(() => setNowMs(Date.now()), 15_000);
       expiryTimer = setTimeout(() => {
         expired = true; disarmExpiry(); clear(); setStep('uncertain'); setError(t('obLocalSetupExpired'));
