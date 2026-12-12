@@ -10,14 +10,14 @@ import re
 import threading
 
 REDACTED = '<redacted>'
-SECRET_KEY = re.compile(r'(?:authorization|cookie|token|secret|password|passphrase|mnemonic|seed|preimage|macaroon|private[_.-]?key|grant_phrase)', re.I)
+SECRET_KEY = re.compile(r'(?:authorization|cookie|token|secret|password|passphrase|mnemonic|seed|preimage|macaroon|private[_.-]?key|grant_phrase|signature)', re.I)
 JWT = re.compile(r'\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b')
 BEARER = re.compile(r'(?i)\bBearer\s+(?!<redacted>)[A-Za-z0-9._~+/=-]+')
 # Owner console codes for a spend grant or a front-door grant (genome front_door scope).
 GRANT = re.compile(r'GRANT (?:spend|front_door) TO ([\w-]+) CODE ([0-9a-f]{64})')
 PEM = re.compile(r'-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----.*?(?:-----END (?:[A-Z]+ )?PRIVATE KEY-----|$)', re.S)
 # Handles TOML, JSON and common log key=value/key: value representations.
-FIELD = re.compile(r'''(?ix)(["']?\b[\w-]*(?:authorization|cookie|token|secret|password|passphrase|mnemonic|seed|preimage|macaroon|private[_.-]?key)[\w-]*["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'[^']*'|[^\r\n]+)''')
+FIELD = re.compile(r'''(?ix)(["']?\b[\w-]*(?:authorization|cookie|token|secret|password|passphrase|mnemonic|seed|preimage|macaroon|private[_.-]?key|signature)[\w-]*["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'[^']*'|[^\r\n]+)''')
 PAIR_CODE = re.compile(r'bitsov pairing code for [^\r\n]*?:\s*[A-Z0-9]{4}-[A-Z0-9]{4}', re.I)
 PATTERNS = (JWT, BEARER, GRANT, PEM, PAIR_CODE)
 

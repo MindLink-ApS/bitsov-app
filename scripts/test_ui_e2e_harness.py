@@ -144,6 +144,18 @@ class UiHarnessTests(unittest.TestCase):
         key.public_key().verify(bytes.fromhex(signature), f'bitsov-pair-challenge-v1:client-1:{stamp}'.encode())
         self.assertNotIn(signature, (self.root / 'node-http.jsonl').read_text())
 
+    def test_pairing_signatures_in_request_bodies_are_never_persisted(self):
+        signature = 'ab' * 64
+        class Connection:
+            def __init__(self, *a, **kw): pass
+            def request(self, *a): pass
+            def getresponse(self): return types.SimpleNamespace(status=200, read=lambda: json.dumps({'client_id': 'c'}).encode())
+            def close(self): pass
+        self.r.ports['a'] = [40001]
+        with patch.object(http.client, 'HTTPConnection', Connection):
+            self.r.api('a', 'POST', '/pair/confirm', {'pair_id': 'p', 'signature': signature}, anonymous=True)
+        self.assertNotIn(signature, (self.root / 'node-http.jsonl').read_text())
+
     def test_split_console_grant_stays_in_memory_and_pair_code_is_redacted(self):
         code = 'ab' * 32
         phrase = 'GRANT spend TO op-test CODE ' + code
