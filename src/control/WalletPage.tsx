@@ -168,6 +168,8 @@ export function WalletPage(props: {
   reportedCustody?: CustodyMode | null;
 }) {
   const split = () => (props.wallet ? splitBalance(props.wallet) : null);
+  // A failed reload leaves an old snapshot in props.wallet: what can be spent is then not known.
+  const notReady = () => props.moneyBlocked || !!props.walletError;
   const [starterOpen, setStarterOpen] = createSignal(false);
 
   // Invoices we issued: read whether they were paid while this page is open.
@@ -227,12 +229,15 @@ export function WalletPage(props: {
               <>
                 {/* What the person can spend now, and what comes back: never folded (fold rule 2). */}
                 {/* 0 is a known figure, so the test is null, not falsy. */}
-                <Show when={spendNow(props.wallet, props.moneyBlocked) !== null} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-unknown>{tr('walletSpendUnknown')}</p>}>
-                  {(() => { const n = () => spendNow(props.wallet, props.moneyBlocked)!; return <p class="wallet-spend-now" data-wallet-spend-now={n()}>{n() === 1 ? tr('walletSpendNowOne') : tr('walletSpendNow', groupDigits(String(n())))}</p>; })()}
+                <Show when={spendNow(props.wallet, notReady()) !== null} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-unknown>{tr('walletSpendUnknown')}</p>}>
+                  {(() => { const n = () => spendNow(props.wallet, notReady())!; return <p class="wallet-spend-now" data-wallet-spend-now={n()}>{n() === 1 ? tr('walletSpendNowOne') : tr('walletSpendNow', groupDigits(String(n())))}</p>; })()}
                 </Show>
-                <Show when={(props.wallet?.channels.length ?? 0) > 0}><p class="hint" data-wallet-channel-comes-back>{tr('walletChannelComesBack')}</p></Show>
-                <Show when={onchainMore(props.wallet, props.moneyBlocked) !== null}>
-                  {(() => { const m = onchainMore(props.wallet, props.moneyBlocked)!; return <>
+                <Show when={(props.wallet?.channels.length ?? 0) > 0}>
+                  <p class="hint" data-wallet-channel-words-alone>{tr('walletChannelWordsAlone')}</p>
+                  <p class="hint" data-wallet-channel-comes-back>{tr('walletChannelComesBack')}</p>
+                </Show>
+                <Show when={onchainMore(props.wallet, notReady()) !== null}>
+                  {(() => { const m = onchainMore(props.wallet, notReady())!; return <>
                     <p class="hint" data-wallet-onchain-more={m}>{m === 1 ? tr('walletOnchainMoreOne') : tr('walletOnchainMore', groupDigits(String(m)))}</p>
                     <p class="hint" data-wallet-coins-come-back>{tr('walletCoinsComeBack')}</p>
                   </>; })()}

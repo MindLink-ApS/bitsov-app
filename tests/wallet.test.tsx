@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setLanguagePref } from '../src/i18n';
+import { onboardingDa, onboardingEn } from '../src/onboarding/onboardingCopy';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import App from '../src/App';
@@ -1239,5 +1240,49 @@ describe('the Wallet page', () => {
     // The figure shown is ceil(the cap sent / 1000), and that cap is the one the review held.
     expect(sent).toBe(shownMax);
     expect(Math.ceil(sent / 1000)).toBe(607);
+  });
+
+  // The fifth backup sentence, word for word: the wallet repeats it next to the channel figure.
+  // obBackupWhat lands with the restore-says branch; until then the literal pins below hold the same words.
+  const sentence5 = (copy: Record<string, string>, fallback: string) =>
+    copy.obBackupWhat === undefined ? fallback : copy.obBackupWhat.split(/(?<=\.)\s+/)[4];
+
+  it('next to the channel figure: channel money does not come back with the words alone, word for word from the backup screen', async () => {
+    stubHost({ payments_overview: () => BREAKDOWN });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-channel-words-alone]')).not.toBeNull());
+    expect(text('[data-wallet-channel-words-alone]')).toBe(sentence5(onboardingEn as Record<string, string>, 'Channel money does not come back with the words alone.'));
+    expect(text('[data-wallet-channel-words-alone]')).toBe('Channel money does not come back with the words alone.');
+    expect(folded($('[data-wallet-channel-words-alone]'))).toBe(false);
+    expect(folded($('[data-wallet-channel-comes-back]'))).toBe(false);
+    closeWallet();
+    setLanguagePref('da');
+    stubHost({ payments_overview: () => BREAKDOWN });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-channel-words-alone]')).not.toBeNull());
+    expect(text('[data-wallet-channel-words-alone]')).toBe(sentence5(onboardingDa as Record<string, string>, 'Penge i kanaler kommer ikke tilbage med ordene alene.'));
+    expect(text('[data-wallet-channel-words-alone]')).toBe('Penge i kanaler kommer ikke tilbage med ordene alene.');
+    closeWallet();
+    stubHost({ payments_overview: () => ({ ...BREAKDOWN, channels: [] }) });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
+    expect($('[data-wallet-channel-words-alone]')).toBeNull();
+  });
+
+  it('a wallet reload that fails says unknown, not the last snapshot', async () => {
+    let fail = false;
+    stubHost({ payments_overview: () => { if (fail) throw { code: 'node_unreachable', message: 'Could not reach your box.' }; return BREAKDOWN; } });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
+    expect($('[data-wallet-onchain-more]')).not.toBeNull();
+    fail = true;
+    click('[data-wallet-refresh]');
+    await vi.waitFor(() => expect($('[data-wallet-spend-unknown]')).not.toBeNull());
+    expect($('[data-wallet-spend-now]')).toBeNull();
+    expect($('[data-wallet-onchain-more]')).toBeNull();
+    expect(text('[data-wallet-balance]')).not.toContain('4 210');
+    fail = false;
+    click('[data-wallet-refresh]');
+    await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
   });
 });
