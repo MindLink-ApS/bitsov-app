@@ -383,7 +383,7 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     host.media({ link: 'sealed', detail: null });
     host.media({ link: 'sealed_words', detail: null, words: ['zebra', 'acoustic', 'velvet', 'anchor'] });
     await vi.waitFor(() => expect(comparisonWords()).toEqual(['zebra', 'acoustic', 'velvet', 'anchor']));
-    expect($('[data-call-words] ol')?.getAttribute('aria-label')).toBe('Comparison words');
+    expect($('[data-call-words] ol')?.getAttribute('aria-label')).toBe('Check words');
     expect($('[data-call-words]')?.closest('details')).toBeNull();
     expect($('[data-call-words] p')?.textContent).toMatch(/compare all four words in order.*separate trusted channel.*before speaking privately/i);
     expect($('[data-call="video"]')).toBeNull();

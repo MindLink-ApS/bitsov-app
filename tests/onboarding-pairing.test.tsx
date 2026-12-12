@@ -248,8 +248,8 @@ describe('pairing panel', () => {
   });
 
   it.each([
-    ['en', 'Use a bitsov://pair/ pairing ticket from your node.'],
-    ['da', 'Brug et bitsov://pair/-parringslink fra din node.'],
+    ['en', 'Use a bitsov://pair/ pairing ticket from your box.'],
+    ['da', 'Brug et bitsov://pair/-parringslink fra din boks.'],
   ] as const)('a wrong-format link shows the %s format message itself, with no Error: prefix', async (locale, message) => {
     setLanguagePref(locale);
     const preview = vi.fn();
@@ -277,8 +277,8 @@ describe('pairing panel', () => {
       onPreviewRemote={vi.fn()} onImportRemote={vi.fn()} initialPairingLink="bitsov://invite/abc" />, mount);
     await vi.waitFor(() => expect(mount!.querySelector('[data-soft-summary]')).not.toBeNull());
     expect(mount.querySelector('[data-soft-summary]')!.textContent).toBe(locale === 'da'
-      ? 'Brug et bitsov://pair/-parringslink fra din node.'
-      : 'Use a bitsov://pair/ pairing ticket from your node.');
+      ? 'Brug et bitsov://pair/-parringslink fra din boks.'
+      : 'Use a bitsov://pair/ pairing ticket from your box.');
     expect(mount.textContent).not.toContain('Error:');
   });
 
@@ -718,7 +718,7 @@ describe('pairing panel', () => {
     await submitReview(mount.querySelector<HTMLFormElement>('[data-remote-access]')!);
 
     await vi.waitFor(() => {
-      expect(mount!.textContent).toContain('Node ID fingerprint: 01234567…89abcdef');
+      expect(mount!.textContent).toContain('Box fingerprint: 01234567…89abcdef');
     });
     expect(onImportRemote).toHaveBeenCalledWith(link);
     expect(input.value).toBe('');
@@ -779,7 +779,7 @@ describe('pairing panel', () => {
     } else if (path === 'scan') {
       mount.querySelector<HTMLButtonElement>('[data-scan-pairing-qr]')!.click();
     }
-    await vi.waitFor(() => expect(mount!.textContent).toContain('Use a bitsov://pair/ pairing ticket from your node.'));
+    await vi.waitFor(() => expect(mount!.textContent).toContain('Use a bitsov://pair/ pairing ticket from your box.'));
     expect(onImportRemote).not.toHaveBeenCalled();
     expect(mount.textContent).not.toContain(link);
     expect(mount.querySelector<HTMLInputElement>('#remote-pairing-link')!.value).toBe('');
@@ -846,7 +846,7 @@ describe('pairing panel', () => {
     const el = await importWith(async () => ({ endpoint: 'home:4242', node_id_fingerprint: 'ab…cd', restart_required: true }));
     await vi.waitFor(() => expect(el.querySelector('[data-import-result]')).not.toBeNull());
     expect(el.querySelector('[data-import-result]')!.textContent).toBe(
-      'Your box home:4242 saved. Node ID fingerprint: ab…cd. Restart BitSov to connect.',
+      'Your box home:4242 saved. Box fingerprint: ab…cd. Restart BitSov to connect.',
     );
     expect(el.querySelector('[data-hosted-by]')).toBeNull();
     expect(badge().textContent).toBe('Pairing link');
@@ -856,7 +856,7 @@ describe('pairing panel', () => {
     const el = await importWith(async () => ({ endpoint: 'home:4242', node_id_fingerprint: 'ab…cd', hosted_by: "Alex's Pi", restart_required: true }));
     await vi.waitFor(() => expect(el.querySelector('[data-import-result]')).not.toBeNull());
     expect(el.querySelector('[data-import-result]')!.textContent).toBe(
-      "Your box home:4242 (hosted by Alex's Pi) saved. Node ID fingerprint: ab…cd. Restart BitSov to connect.",
+      "Your box home:4242 (hosted by Alex's Pi) saved. Box fingerprint: ab…cd. Restart BitSov to connect.",
     );
     expect(badge().textContent).toBe("Hosted by Alex's Pi");
     expect(badge().getAttribute('title')).toBe("Hosted by Alex's Pi");

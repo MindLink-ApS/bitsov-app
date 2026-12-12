@@ -29,7 +29,7 @@ it('a fresh Mac shows the choice and creates a node only after the explicit conf
   expect(mount.querySelector('[data-target="local"]')).not.toBeNull();
   expect(mount.querySelector('[data-target="network"]')).not.toBeNull();
   expect(mount.textContent).toContain('Nothing has been created yet.');
-  expect(mount.textContent).toContain('shows new recovery words once, to write on paper.');
+  expect(mount.textContent).toContain('shows new recovery words once, to write on paper, unless you restore your own.');
   expect(mount.textContent).not.toContain('Starting your node');
   // Waiting, polling and choosing a route are not consent.
   await new Promise(resolve => setTimeout(resolve, 1700));

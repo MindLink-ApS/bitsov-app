@@ -72,7 +72,7 @@ it('joining clears the claim code, shows SAS while waiting and polls enrollment'
   expect(root.textContent).not.toMatch(/setup printed/);
   expect(root.textContent).not.toMatch(/Box claim code|trusted console/);
   expect(input.closest('label')!.textContent).toBe('Claim code');
-  input.value = 'physical sticker'; await click(root, 'Show comparison words');
+  input.value = 'physical sticker'; await click(root, 'Show check words');
   expect(submitted).toBe('physical sticker'); expect(input.value).toBe('');
   expect(root.textContent).toContain('gallery'); expect(root.textContent).toContain('owner device');
   await vi.advanceTimersByTimeAsync(2000); await flush();
@@ -181,7 +181,7 @@ it('second-device start never renders or sends a claim code', async () => {
   await flush();
   expect(root.querySelector('input')).toBeNull();
   expect(root.textContent).not.toMatch(/claim code|sticker|claim-code/);
-  await click(root, 'Show comparison words');
+  await click(root, 'Show check words');
   expect(calls[calls.length - 1]).toEqual({action:'start_second'});
   expect(root.querySelectorAll('[data-pair-word]').length).toBe(4);
   expect(root.textContent).toContain('Approve on your other device');
@@ -232,7 +232,7 @@ it.each(['waiting','done'] as const)('reopening a second-device join at %s never
     : {state,second_device:true}} />);
   await flush();
   expect(root.textContent).not.toMatch(/claim code|claim-code|sticker/);
-  expect(root.textContent).toContain('Prepare comparison words');
+  expect(root.textContent).toContain('Prepare check words');
 });
 
 it.each(['en', 'da'] as const)('keeps claim entry and validation free of shell commands in %s', async lang => {
