@@ -2581,7 +2581,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     // At most: the ring plus the consent's most held for the minutes, which renewals never raise.
     const whole = ring + QUOTE.reservation_max_msat!;
     expect($('[data-call-cost-line]')!.getAttribute('data-call-cost-line')).toBe(String(whole));
-    expect($('[data-call-cost-line]')!.textContent).toBe('10 sats a minute · at most 3\u202f642 sats for the whole call (up to 4 hours) · 42 sats of that to ring. Nothing is paid until you press Ring.');
+    expect($('[data-call-cost-line]')!.textContent).toBe('10 sats a minute · you pay at most 3\u202f642 sats for the whole call (up to 4 hours) · 42 sats of that to ring. Nothing is paid until you press Ring.');
     // The figure is first, and only one "up to" is left on the sheet.
     expect($('[data-call-confirm-box]')!.textContent).not.toMatch(/Up to \d/);
     // The full rules are one tap away, word for word.
