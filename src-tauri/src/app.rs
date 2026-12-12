@@ -6164,7 +6164,7 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             let blocked = if kind == 400 {
                 calls.iter().find(|r| spend_journal::admission_open(r, &calls))
                     .map(|r| (r, "call_admission_open", if payload.as_ref().and_then(|v| v["sdp"].as_str())
-                        .is_some_and(|sdp| spend_journal::restart_line(sdp).is_some())) {
+                        .is_some_and(|sdp| spend_journal::restart_line(sdp).is_some()) {
                             "Your last call is still closing. End it, then call again."
                         } else { "End the existing call before starting another admission. Nothing was paid." }))
             } else {
