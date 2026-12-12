@@ -8196,6 +8196,10 @@ function Composer(props: {
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{note()}</p>
       </Show>
+      {/* A draft of only 1-3 emoji shows large like a reaction, but it is a paid message: say so, with the Send price. */}
+      <Show when={mode() === 'message' && bigEmojiCount(draft()) > 0 && (shown().msat ?? 0) > 0}>
+        <p class="muted" data-emoji-price>{tr('emojiOnlyPrice', `${estimatedSats(shown().msat!, shown().estimate, 'up')} ${satUnit(shown().msat!, 'up')}`)}</p>
+      </Show>
       <Show when={ownerExpired()}>
         <button type="button" class="link" data-contact-requote onClick={() => {
           setDoor(null);
