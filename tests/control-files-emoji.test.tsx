@@ -337,4 +337,35 @@ describe('received files and emoji in the thread', () => {
     ta.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
     expect($('[data-emoji-picker]')).toBeNull();
   });
+  it('keeps focus in the picker when a recent pick reorders the row, and leaves the draft caret until it has focus', async () => {
+    stubHost();
+    await openShell();
+    const ta = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+    ta.focus();
+    ta.value = 'hi';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    ta.setSelectionRange(2, 2);
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-picker]')!.contains(document.activeElement)).toBe(true));
+    // WebKit moves focus into a textarea on setSelectionRange: no call may reach the draft while picking.
+    const select = vi.spyOn(ta, 'setSelectionRange');
+    $<HTMLButtonElement>('[data-emoji-pick="👍"]')!.click();
+    $<HTMLButtonElement>('[data-emoji-pick="🎉"]')!.click();
+    await vi.waitFor(() => expect([...document.querySelectorAll('[data-emoji-recent]')].map((b) => b.textContent)).toEqual(['🎉', '👍']));
+    // Pressing the older recent one moves it to the front; focus follows it there.
+    const older = $<HTMLButtonElement>('[data-emoji-recent="👍"]')!;
+    older.focus();
+    // As WebKit does when a focused node is moved: the pressed button loses focus.
+    older.addEventListener('click', () => older.blur(), { once: true });
+    older.click();
+    await vi.waitFor(() => expect([...document.querySelectorAll('[data-emoji-recent]')].map((b) => b.textContent)).toEqual(['👍', '🎉']));
+    await Promise.resolve();
+    expect(document.activeElement).toBe($('[data-emoji-recent="👍"]'));
+    expect(ta.value).toBe('hi👍🎉👍');
+    expect(select).not.toHaveBeenCalled();
+    // Back in the draft, the caret is after the last pick.
+    ta.focus();
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(ta.selectionStart).toBe(ta.value.length);
+  });
 });

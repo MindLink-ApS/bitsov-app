@@ -6028,18 +6028,35 @@ function Composer(props: {
     document.addEventListener('pointerdown', outside, true);
     onCleanup(() => document.removeEventListener('pointerdown', outside, true));
   });
-  const pickEmoji = (e: string) => {
+  // Where the next pick goes while focus is in the picker. Set on the draft only once it has
+  // focus again: WebKit moves focus into a textarea on setSelectionRange, which would pull
+  // focus out of the picker after every pick.
+  let pendingCaret: number | null = null;
+  const pickEmoji = (e: string, from: 'recent' | 'grid') => {
     const el = draftInput;
-    const start = el?.selectionStart ?? draft().length;
-    const end = el?.selectionEnd ?? start;
+    const start = pendingCaret ?? el?.selectionStart ?? draft().length;
+    const end = pendingCaret ?? el?.selectionEnd ?? start;
     const { next, caret } = insertEmoji(draft(), e, start, end);
     composerRevision++;
     setDraft(next);
+    pendingCaret = caret;
     const recent = nextRecent(recentEmoji(), e);
     setRecentEmoji(recent);
     saveRecent(recent);
-    // Focus stays in the picker for the next pick; the caret moves past the emoji.
-    queueMicrotask(() => el?.setSelectionRange(caret, caret));
+    // Focus stays in the picker for the next pick. Reordering the recent row can move the
+    // pressed button out of the document and blur it, so focus goes back to that emoji's
+    // button where it now is.
+    const attr = from === 'recent' ? 'data-emoji-recent' : 'data-emoji-pick';
+    queueMicrotask(() => {
+      if (!emojiPicker || emojiPicker.contains(document.activeElement)) return;
+      emojiPicker.querySelector<HTMLElement>(`[${attr}="${e}"]`)?.focus({ preventScroll: true });
+    });
+  };
+  const placePendingCaret = (el: HTMLTextAreaElement) => {
+    if (pendingCaret === null) return;
+    const at = Math.min(pendingCaret, el.value.length);
+    pendingCaret = null;
+    el.setSelectionRange(at, at);
   };
   // voice note: recorded here, then sent exactly like a chosen file
   const [recording, setRecording] = createSignal<{ rec: Recording; startedAt: number } | null>(null);
@@ -7998,7 +8015,7 @@ function Composer(props: {
           <Show when={recentEmoji().length > 0}>
             <div class="emoji-recent" data-emoji-recent-row role="group" aria-label={tr('uiEmojiRecent')}>
               <For each={recentEmoji()}>
-                {(e) => <button type="button" class="emoji-pick" data-emoji-recent={e} onClick={() => pickEmoji(e)}>{e}</button>}
+                {(e) => <button type="button" class="emoji-pick" data-emoji-recent={e} onClick={() => pickEmoji(e, 'recent')}>{e}</button>}
               </For>
             </div>
           </Show>
@@ -8008,7 +8025,7 @@ function Composer(props: {
                 type="button"
                 class="emoji-pick"
                 data-emoji-pick={e}
-                onClick={() => pickEmoji(e)}
+                onClick={() => pickEmoji(e, 'grid')}
               >
                 {e}
               </button>
@@ -8019,6 +8036,7 @@ function Composer(props: {
         </div>
         <textarea
           ref={(el) => { draftInput = el; }}
+          onFocus={(e) => placePendingCaret(e.currentTarget)}
           rows={1}
           placeholder={tr('uiMessage', props.name)}
           value={draft()}
