@@ -71,7 +71,16 @@ export function LocalOwnerCeremony(props: {
   let alive = true;
   let expired = false;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
-  const disarmExpiry = () => { clearTimeout(expiryTimer); };
+  // The same deadline the expiry timer uses, shown as minutes left so the
+  // limit is never a surprise. Ticks every 15 s while a phrase is pending.
+  const [deadline, setDeadline] = createSignal<number | null>(null);
+  const [nowMs, setNowMs] = createSignal(Date.now());
+  let tick: ReturnType<typeof setInterval> | undefined;
+  const disarmExpiry = () => { clearTimeout(expiryTimer); clearInterval(tick); setDeadline(null); };
+  const minutesLeft = () => {
+    const at = deadline();
+    return at === null ? null : Math.max(0, Math.ceil((at - nowMs()) / 60_000));
+  };
   const clearSecrets = () => {
     setPhrase(''); setRestoreWords(''); words.fill('');
     root?.querySelectorAll('input').forEach(input => { input.value = ''; });
@@ -96,9 +105,12 @@ export function LocalOwnerCeremony(props: {
       pendingNodeId = reply.node_id?.trim() ? reply.node_id : undefined;
       setIndices(reply.backup_check); setPhrase(reply.mnemonic); setStep('phrase');
       disarmExpiry();
+      const left = Math.max(0, Math.min(30 * 60 * 1000, reply.expires_at * 1000 - Date.now()));
+      setNowMs(Date.now()); setDeadline(Date.now() + left);
+      tick = setInterval(() => setNowMs(Date.now()), 15_000);
       expiryTimer = setTimeout(() => {
-        expired = true; clear(); setStep('uncertain'); setError(t('obLocalSetupExpired'));
-      }, Math.max(0, Math.min(30 * 60 * 1000, reply.expires_at * 1000 - Date.now())));
+        expired = true; disarmExpiry(); clear(); setStep('uncertain'); setError(t('obLocalSetupExpired'));
+      }, left);
     }
     reply.mnemonic = '';
     // An unmounted screen must not retain a pending phrase it never showed.
@@ -186,11 +198,17 @@ export function LocalOwnerCeremony(props: {
     <Show when={step() === 'phrase'}>
       <h3>{t('obWriteRecovery')}</h3>
       <p>{t('obRecoveryShownOnce')}</p>
+      <Show when={minutesLeft() !== null}>
+        <p class="hint" role="timer" aria-live="off" data-setup-time-left>{minutesLeft()! > 1 ? t('obTimeLeftMinutes', minutesLeft()!) : t('obTimeLeftLastMinute')}</p>
+      </Show>
       <p class="recovery-phrase" style={{ 'user-select': 'none', 'overflow-wrap': 'anywhere', 'line-height': '2' }}>{phrase()}</p>
       <button disabled={busy()} onClick={() => { clearSecrets(); setStep('backup'); }}>{t('obWroteItDown')}</button>
     </Show>
     <Show when={step() === 'backup'}>
       <p>{t('obEnterThreeOrdered')}</p>
+      <Show when={minutesLeft() !== null}>
+        <p class="hint" role="timer" aria-live="off" data-setup-time-left>{minutesLeft()! > 1 ? t('obTimeLeftMinutes', minutesLeft()!) : t('obTimeLeftLastMinute')}</p>
+      </Show>
       <For each={indices()}>{(index, i) => <div>
         <label for={`backup-${i()}`}>{t('obBackupWord', index + 1)}</label>
         <input id={`backup-${i()}`} type="password" autocomplete="off" autocapitalize="none" spellcheck={false}
