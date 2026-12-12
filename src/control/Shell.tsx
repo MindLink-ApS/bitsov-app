@@ -89,6 +89,7 @@ import { admitRoom, leaveRoom, localRoom, localRooms, newRoom, rememberRoom, ROO
 import { NewRoomPanel, RoomThread, type RoomSend, type ThreadRead } from './RoomPanel';
 import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileNameOf, isVoiceNote, type Recording, startRecording, VOICE_MAX_MS } from './voice';
 import { EMOJIS, bigEmojiCount, insertEmoji } from './emoji';
+import { initials, lastLine } from './trackPreview';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import type { PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
@@ -2576,6 +2577,7 @@ export function ControlCenter(props: Props) {
         onNewRoom={() => setRoomPlan(true)}
         knocks={knocks()}
         nameOf={nameOf}
+        lastOf={(key) => lastLine(threads.t[key], (text) => !!attachmentOf(text))}
         unread={Object.entries(missedCalls.unread()).reduce((all, [key, count]) => ({ ...all, [key]: (all[key] ?? 0) + count }), { ...threads.unread })}
         openKey={openKey()}
         ownId={ownId()}
@@ -3301,6 +3303,8 @@ function Rail(props: {
   onProfile: () => void;
   onWallet: () => void;
   balanceMsat: number | null;
+  /** A contact row's newest text line and its time (text only, never an amount). */
+  lastOf?: (key: string) => { text: string; at: number } | null;
   /** Owner approvals this device may give, waiting now (0 hides the badge and the menu entry). */
   approvalsWaiting?: number;
   onApprovals?: () => void;
@@ -3328,17 +3332,29 @@ function Rail(props: {
     const key = props.openKey ?? '';
     if (advanced && (key === 'ai' || key === 'discover' || key === 'porch' || key.startsWith('assistant:'))) advanced.open = true;
   });
-  const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null) => {
+  // Today: the time; earlier: the day, as other messengers' chat lists do.
+  const when = (at: number) => (new Date(at).toDateString() === new Date().toDateString() ? clock(at) : day(at));
+  const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null, row?: boolean) => {
     const key = trackKey(t);
+    const shown = () => (typeof name === 'function' ? name() : name);
+    const last = () => (row ? props.lastOf?.(key) ?? null : null);
     return (
       <button
         class="track-link"
+        classList={{ 'track-row': !!row }}
         data-track={key}
         aria-current={props.openKey === key}
         disabled={!props.active}
         onClick={() => props.onOpen(t)}
       >
-        <span class="name">{typeof name === 'function' ? name() : name}<Show when={sub?.()}>{(s) => <span class="track-claimed" data-track-claimed>{s()}</span>}</Show></span>
+        <Show when={row}><span class="track-avatar" aria-hidden="true" data-track-avatar>{initials(shown())}</span></Show>
+        <span class="track-text">
+          <span class="name">{shown()}<Show when={sub?.()}>{(s) => <span class="track-claimed" data-track-claimed>{s()}</span>}</Show></span>
+          <Show when={last()}>{(l) => <span class="track-last" data-track-last>
+            <span class="track-last-text">{l().text}</span>
+            <time class="track-last-time" data-track-last-time>{when(l().at)}</time>
+          </span>}</Show>
+        </span>
         <Show when={(props.unread[key] ?? 0) > 0} fallback={meta}>
           <span class="badge" aria-label={tr('uiNew', props.unread[key])}>{props.unread[key]}</span>
         </Show>
@@ -3378,7 +3394,7 @@ function Rail(props: {
           }>
             {(p) =>
               item({ kind: 'peer', id: p.node_id.toLowerCase() }, () => peerName(p, p.node_id), <span class={`dot ${p.connected ? 'ok' : ''}`} title={p.connected ? tr('uiConnected') : tr('uiOffline')} />,
-                () => !petnameOf(p.node_id) && claimedName(p) ? tr('contactCallsThemselves', claimedName(p)!) : null)
+                () => !petnameOf(p.node_id) && claimedName(p) ? tr('contactCallsThemselves', claimedName(p)!) : null, true)
             }
           </For>
         </Show>

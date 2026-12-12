@@ -649,6 +649,12 @@ describe('control center shell', () => {
     await vi.advanceTimersByTimeAsync(3500);
     expect(mount.querySelector('[data-sending]')).toBeNull();
     expect(mount.querySelector('[data-message="sent-1"] [data-delivery="delivered"]')?.getAttribute('aria-label')).toBe(lang === 'en' ? 'Delivered' : 'Leveret');
+    // The chat list row: initials, the newest line in text, and its time.
+    const row = mount.querySelector(`[data-track="peer:${A}"]`)!;
+    expect(row.querySelector('[data-track-last] .track-last-text')?.textContent).toBe('hello Robin');
+    expect(row.querySelector('[data-track-last-time]')?.textContent).toMatch(/^\d\d:\d\d$/);
+    expect(row.querySelector('[data-track-avatar]')?.getAttribute('aria-hidden')).toBe('true');
+    expect(row.querySelector('[data-track-avatar]')?.textContent).not.toBe('');
     expect(mount.querySelectorAll('[data-message="sent-1"]')).toHaveLength(1);
   });
 
