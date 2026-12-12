@@ -357,14 +357,21 @@ export function appRoomLeft(view: BudgetView | null, nowMs: number): AppRoom | n
   return { kind: 'left', leftMsat: left, ceilingMsat: ceiling, asks: view.autopay.state !== 'open' };
 }
 
-/** The node refuses spending now: paused after failures, or a rate or velocity limit reached. */
+/**
+ * The node's own refusal (konsensus-api spend_budget.rs, the breaker checks before a charge),
+ * for one payment of at least MIN_PAYMENT_MSAT. Copied, not interpreted: every limit must be
+ * above 0 (BreakerLimits::valid), the grant must not be paused, and each limit minus what is
+ * used (saturating at 0) must leave room. Unknown outcomes count as possible failures.
+ */
 function breakerTripped(b: NonNullable<NonNullable<BudgetView['node_grant']>['breakers']>): boolean {
   const l = b.limits;
-  return b.paused
-    || (l.max_consecutive_failures > 0 && b.consecutive_failures >= l.max_consecutive_failures)
-    || (l.max_payments_per_minute > 0 && b.payments_last_minute >= l.max_payments_per_minute)
-    || (l.max_payments_per_hour > 0 && b.payments_last_hour >= l.max_payments_per_hour)
-    || (l.max_msat_per_10_minutes > 0 && b.reserved_msat_last_10_minutes >= l.max_msat_per_10_minutes);
+  const room = (max: number, used: number) => Math.max(0, max - used);
+  if (!(l.max_payments_per_minute > 0 && l.max_payments_per_hour > 0 && l.max_consecutive_failures > 0 && l.max_msat_per_10_minutes > 0)) return true;
+  if (b.paused) return true;
+  return room(l.max_consecutive_failures, b.consecutive_failures + b.unresolved_payments) < 1
+    || room(l.max_payments_per_minute, b.payments_last_minute) < 1
+    || room(l.max_payments_per_hour, b.payments_last_hour) < 1
+    || room(l.max_msat_per_10_minutes, b.reserved_msat_last_10_minutes) < MIN_PAYMENT_MSAT;
 }
 
 export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false): BudgetStand {

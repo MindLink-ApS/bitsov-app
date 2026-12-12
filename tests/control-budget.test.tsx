@@ -1752,8 +1752,18 @@ describe('invisible payments in the composer and the context panel', () => {
       for (const tripped of [{ paused: true }, { consecutive_failures: 3 }, { payments_last_minute: 10 }, { payments_last_hour: 100 }, { reserved_msat_last_10_minutes: 100_000 }]) {
         expect(appRoomLeft(open([], { node_grant: grant({ breakers: breakers(tripped) } as never) }), NOW), JSON.stringify(tripped)).toEqual({ kind: 'blocked', why: 'breaker' });
       }
+      // As the node counts it: unknown outcomes use a failure slot (3 failures + 2 unresolved of 5).
+      expect(appRoomLeft(open([], { node_grant: grant({ breakers: { ...breakers({ consecutive_failures: 2, unresolved_payments: 1 }), limits: { ...breakers().limits, max_consecutive_failures: 3 } } } as never) }), NOW)).toEqual({ kind: 'blocked', why: 'breaker' });
+      expect(appRoomLeft(open([], { node_grant: grant({ breakers: { ...breakers({ consecutive_failures: 3, unresolved_payments: 2 }), limits: { ...breakers().limits, max_consecutive_failures: 5 } } } as never) }), NOW)).toEqual({ kind: 'blocked', why: 'breaker' });
+      // The node rejects any limit of 0 (BreakerLimits::valid): never unlimited.
+      for (const zero of ['max_payments_per_minute', 'max_payments_per_hour', 'max_consecutive_failures', 'max_msat_per_10_minutes']) {
+        expect(appRoomLeft(open([], { node_grant: grant({ breakers: { ...breakers(), limits: { ...breakers().limits, [zero]: 0 } } } as never) }), NOW), zero).toEqual({ kind: 'blocked', why: 'breaker' });
+      }
+      // Ten-minute room below the smallest payment (1 sat): no payment fits.
+      expect(appRoomLeft(open([], { node_grant: grant({ breakers: breakers({ reserved_msat_last_10_minutes: 99_001 }) } as never) }), NOW)).toEqual({ kind: 'blocked', why: 'breaker' });
+      expect(appRoomLeft(open([], { node_grant: grant({ breakers: breakers({ reserved_msat_last_10_minutes: 99_000 }) } as never) }), NOW)).toMatchObject({ kind: 'left' });
       // Breakers below their limits leave the figure.
-      expect(appRoomLeft(open([], { node_grant: grant({ breakers: breakers({ payments_last_minute: 9, consecutive_failures: 2 }) } as never) }), NOW)).toMatchObject({ kind: 'left', leftMsat: 20_000 });
+      expect(appRoomLeft(open([], { node_grant: grant({ breakers: breakers({ payments_last_minute: 9, consecutive_failures: 1, unresolved_payments: 1 }) } as never) }), NOW)).toMatchObject({ kind: 'left', leftMsat: 20_000 });
     });
 
     it('without an open approval, the figure says each payment asks for your OK', () => {
