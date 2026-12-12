@@ -1780,6 +1780,21 @@ describe('invisible payments in the composer and the context panel', () => {
       expect($('[data-left-today]')!.getAttribute('data-left-today')).toBe('492500');
     });
 
+    it('a node grant that ends while the panel is open drops the figure on the panel clock, with no new budget read', async () => {
+      const ends = Date.now() + 30_000;
+      const view = open([], { accounted_msat: 0, node_grant: { budget_msat: 50_000, remaining_msat: 20_000, per_call_max_msat: 50_000, expires_at_ms: ends, envelopes: null } });
+      let frozen = false;
+      // Once the figure shows, the host never answers another budget read: only the clock can change it.
+      stubHost(view, { budget_status: () => (frozen ? new Promise(() => {}) : view) });
+      await openShell();
+      $<HTMLButtonElement>('[data-tab="budget"]')!.click();
+      await waitFor(() => expect($('[data-left-today]')!.getAttribute('data-left-today')).toBe('20000'));
+      frozen = true;
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect($('[data-left-today]')!.getAttribute('data-left-today')).toBe('grant_ended');
+      expect(text('[data-left-today]')).not.toMatch(/\d/);
+    });
+
     it.each([
       ['paused', budgetView({ paused: true }), 'The app pays nothing now: payments are paused.'],
       ['ledger_full', open([], { ledger_full: true }), 'The app pays nothing now: too many sends have no result yet. Check the pending results first.'],

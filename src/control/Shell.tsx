@@ -8931,7 +8931,7 @@ function BudgetPanel(props: {
       <Show when={props.budget} fallback={<Show when={!props.error} fallback={<p class="err-note">{props.error}</p>}><DelayedSpinner /></Show>}>
         {(b) => (
           <>
-            <Show when={appRoomLeft(b(), Date.now())}>
+            <Show when={appRoomLeft(b(), props.now)}>
               {(r) => (
                 <p class="left-today" data-left-today={(() => { const v = r(); return v.kind === 'left' ? String(v.leftMsat) : v.why; })()}>
                   {(() => {
