@@ -327,6 +327,53 @@ export type BudgetStand =
 export const messagePerPaymentMax = (grant: NodeGrantSummary): number =>
   grant.message_per_payment_max_msat ?? grant.per_call_max_msat;
 
+/**
+ * What the app may still pay, in total, in the rolling 24 hours, as the host counts it:
+ * the book's ceiling (narrowed by an open window's ceiling) minus accounted_msat, which is
+ * the same spent_total the host checks (reservations and unknown fees included), and never
+ * more than a live node grant has left. Never more room than the host allows: when the host
+ * or the node would refuse every send (paused, ledger full, grant ended, a tripped breaker)
+ * there is no figure, only why.
+ *
+ * Without a node grant (null) the figure is the app's own book only; the node may bound it
+ * further, which the app cannot see, so the words say "up to".
+ */
+export type AppRoomBlocked = 'paused' | 'ledger_full' | 'grant_ended' | 'breaker';
+export type AppRoom = { kind: 'blocked'; why: AppRoomBlocked } | { kind: 'left'; leftMsat: number; ceilingMsat: number; asks: boolean };
+export function appRoomLeft(view: BudgetView | null, nowMs: number): AppRoom | null {
+  if (!view) return null;
+  if (view.paused) return { kind: 'blocked', why: 'paused' };
+  if (view.ledger_full) return { kind: 'blocked', why: 'ledger_full' };
+  const grant = view.node_grant;
+  if (grant && grant.expires_at_ms <= nowMs) return { kind: 'blocked', why: 'grant_ended' };
+  if (grant?.breakers && breakerTripped(grant.breakers)) return { kind: 'blocked', why: 'breaker' };
+  const ceiling = view.autopay.state === 'open' && view.autopay.ceiling_msat != null
+    ? Math.min(view.ceiling_msat, view.autopay.ceiling_msat)
+    : view.ceiling_msat;
+  const used = view.accounted_msat ?? view.spent_msat + view.unsettled_msat;
+  let left = Math.max(0, ceiling - used);
+  if (grant) left = Math.min(left, Math.max(0, grant.remaining_msat));
+  // Without an open budget approval each payment needs the owner's OK.
+  return { kind: 'left', leftMsat: left, ceilingMsat: ceiling, asks: view.autopay.state !== 'open' };
+}
+
+/**
+ * The node's own refusal (konsensus-api spend_budget.rs, the breaker checks before a charge),
+ * for one payment of at least MIN_PAYMENT_MSAT. Copied, not interpreted: every limit must be
+ * above 0 (BreakerLimits::valid), the grant must not be paused, and each limit minus what is
+ * used (saturating at 0) must leave room. Unknown outcomes count as possible failures.
+ */
+function breakerTripped(b: NonNullable<NonNullable<BudgetView['node_grant']>['breakers']>): boolean {
+  const l = b.limits;
+  const room = (max: number, used: number) => Math.max(0, max - used);
+  if (!(l.max_payments_per_minute > 0 && l.max_payments_per_hour > 0 && l.max_consecutive_failures > 0 && l.max_msat_per_10_minutes > 0)) return true;
+  if (b.paused) return true;
+  return room(l.max_consecutive_failures, b.consecutive_failures + b.unresolved_payments) < 1
+    || room(l.max_payments_per_minute, b.payments_last_minute) < 1
+    || room(l.max_payments_per_hour, b.payments_last_hour) < 1
+    || room(l.max_msat_per_10_minutes, b.reserved_msat_last_10_minutes) < MIN_PAYMENT_MSAT;
+}
+
 export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false): BudgetStand {
   if (!view) return { kind: 'unknown' };
   if (view.paused) return { kind: 'paused' };
