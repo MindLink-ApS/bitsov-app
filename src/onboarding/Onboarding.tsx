@@ -264,7 +264,7 @@ export function Onboarding(props: {
           <h1>{phone() ? t('obConnectDevice', device()) : t('obWhereNode')}</h1>
           <p class="lede">{phone()
             ? t('obDevicePayments', device())
-            : t('obPaymentsNeedHome')}</p>
+            : t('obPaymentsShort')}</p>
         </header>
       </Show>
 
@@ -298,7 +298,6 @@ export function Onboarding(props: {
                   <span class="target-radio-indicator" aria-hidden="true">✓</span>
                 </div>
               </div>
-              <p>{t('obMacNodeHint')}</p>
               <p class="hint" data-local-only>{t('obMacOnlyHint')}</p>
             </div>
           </button>
@@ -338,7 +337,7 @@ export function Onboarding(props: {
               </div>
               <p>{phone()
                 ? t('obHomeNodeConnect', props.onScanRemote ? t('obScanOrPaste') : t('obPaste'), device())
-                : t('obHomeComputerHint')}</p>
+                : t('obHomeComputerShort')}</p>
             </div>
           </button>
 
@@ -371,6 +370,17 @@ export function Onboarding(props: {
           </button>
           </Show>
         </div>
+        {/* The full card texts, unchanged, one tap away: the cards above say the short version. */}
+        <Show when={!phone() && stage() === 'node'}>
+          <details class="node-details" data-choice-details>
+            <summary>{t('obChoiceDetails')}</summary>
+            <p>{t('obPaymentsNeedHome')}</p>
+            <Show when={!localUnavailable()}>
+              <p>{t('obMacNodeHint')}</p>
+            </Show>
+            <p>{t('obHomeComputerHint')}</p>
+          </details>
+        </Show>
         {/* Joining from another owner device is a first-run path of its own: directly accessible. */}
         <Show when={!phone() && stage() === 'node' && target() === 'local'}>
           <p class="hint" data-join-from-device>
