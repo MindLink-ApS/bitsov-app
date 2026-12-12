@@ -50,7 +50,7 @@ import { readSpendPreset, saveSpendPreset } from './prefs';
 import { WelcomeHome } from './WelcomeHome';
 import { pasteOnWelcomeEnabled } from './pasteOnWelcome';
 import { ChainNotice } from './ChainNotice';
-import { DelayedSpinner } from './DelayedSpinner';
+import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
 import { batch, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
@@ -3373,7 +3373,7 @@ function Rail(props: {
           </Show>
           <For each={props.peers} fallback={
             <Show when={!props.peersPending && !props.peersError} fallback={
-              <Show when={props.peersPending && !props.peersError}><DelayedSpinner /></Show>
+              <Show when={props.peersPending && !props.peersError}><DelayedSkeletonRows /></Show>
             }><p class="track-empty">{tr('uiNoContactsYet')}</p></Show>
           }>
             {(p) =>
