@@ -50,7 +50,7 @@ import { readSpendPreset, saveSpendPreset } from './prefs';
 import { WelcomeHome } from './WelcomeHome';
 import { pasteOnWelcomeEnabled } from './pasteOnWelcome';
 import { ChainNotice } from './ChainNotice';
-import { DelayedSpinner } from './DelayedSpinner';
+import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
 import { batch, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
@@ -2974,7 +2974,7 @@ export function ControlCenter(props: Props) {
               onScan={mobileQrScannerAvailable() ? scanPairingLink : cameraQrScannerAvailable() ? scanPairingLinkWithCamera : undefined}
               mobile={isMobilePlatform()}
               phone={isMobilePlatform()}
-            /> : undefined} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
+            /> : undefined} stuck={pill().stuck ? (props.remote ? 'remote' : 'local') : null} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
           </Match>
           <Match when={tab() === 'devices'}>
             {/* The host offers Add a device only to a remote node (add_device::supported checks remote mode). */}
@@ -3414,7 +3414,7 @@ function Rail(props: {
           </Show>
           <For each={props.peers} fallback={
             <Show when={!props.peersPending && !props.peersError} fallback={
-              <Show when={props.peersPending && !props.peersError}><DelayedSpinner /></Show>
+              <Show when={props.peersPending && !props.peersError}><DelayedSkeletonRows /></Show>
             }><p class="track-empty">{tr('uiNoContactsYet')}</p></Show>
           }>
             {(p) =>
@@ -9799,13 +9799,28 @@ function NewTrack(props: {
 
 // ---- context panels ---------------------------------------------------------
 
-function NodePanel(props: { peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; onReconnect: () => Promise<void> }) {
+function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; onReconnect: () => Promise<void> }) {
   const fresh = () => freshness(props.overview?.read_at ?? null, props.now);
   const linkText = () =>
     props.link === 'open' ? tr('callLive') : props.link === 'connecting' ? tr('callConnecting') : props.link === 'closed' ? tr('caReconnecting') : tr('caWaiting');
   return (
     <div class="panel" data-panel="node">
       <h2>{tr('caYourNode832')}</h2>
+      {/* The pill said the box can't be reached or stopped: the one thing to do comes first. */}
+      <Show when={props.stuck}>
+        {(where) => {
+          const [trying, setTrying] = createSignal(false);
+          return (
+            <div class="node-todo" data-node-todo={where()} role="status">
+              <p>{where() === 'remote' ? tr('uiBoxTodoRemote') : tr('uiBoxTodoLocal')}</p>
+              <button type="button" class="primary" data-node-try-now disabled={trying()}
+                onClick={async () => { setTrying(true); try { await props.onReconnect(); } finally { setTrying(false); } }}>
+                {trying() ? <DelayedSpinner /> : tr('uiBoxTryNow')}
+              </button>
+            </div>
+          );
+        }}
+      </Show>
       {props.deviceApprovals}
       <Show when={props.onForgetRemote}><LocalNodeSwitch onForget={() => props.onForgetRemote!()} /></Show>
       {props.pairAnother}

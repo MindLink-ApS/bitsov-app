@@ -157,6 +157,7 @@ html[data-theme='light'] {
   .msg.fresh .stamp :is(.sats, .money-text),
   .dot.live,
   .spinner,
+  .skeleton-row :is(.sk-avatar, .sk-line),
   .touchid-badge-pulse,
   .call-panel[data-call-panel="incoming"],
   .call-panel[data-meeting-panel="invited"],
@@ -220,6 +221,15 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 
 /* the one ambient motion: a live node breathes */
 .dot.live { animation: breathe 3.2s var(--ease) infinite; }
 @keyframes breathe { 50% { box-shadow: 0 0 0 6px transparent; } }
+/* Chat list placeholder while contacts load: the row's shape, a soft sweep. */
+.skeleton-rows { display: flex; flex-direction: column; gap: var(--s-1); padding: 2px 0; }
+.skeleton-row { display: flex; align-items: center; gap: var(--s-2); padding: 7px var(--s-2); }
+.sk-avatar { flex: none; width: 32px; height: 32px; border-radius: 50%; }
+.sk-lines { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sk-line { height: 10px; border-radius: var(--r-chip); width: 70%; }
+.sk-line.short { width: 45%; }
+.skeleton-row :is(.sk-avatar, .sk-line) { background: linear-gradient(90deg, var(--raised) 0%, var(--line) 50%, var(--raised) 100%); background-size: 200% 100%; animation: sk-sweep 1.4s ease-in-out infinite; }
+@keyframes sk-sweep { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 .spinner { width: 20px; height: 20px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -487,6 +497,9 @@ select { font: inherit; font-size: max(var(--input-font-min, 0px), var(--t-sm));
 .approval[data-approval='unavailable'] strong { color: var(--warn); }
 
 /* delivery of a sent message: the recipient's node decides */
+/* Box settings, when the box can't be reached: what to do, first. */
+.node-todo { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); padding: var(--s-2) var(--s-3); margin-bottom: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-control); background: var(--sunk); }
+.node-todo p { margin: 0; flex: 1 1 14em; }
 .delivery { color: var(--faint); }
 .delivery[data-delivery='delivered'],
 .delivery[data-delivery='accepted'] { color: var(--ok); font-size: 0; letter-spacing: 0; }
@@ -959,6 +972,8 @@ button.small:not(.primary) { font-size: var(--t-xs); padding: 4px 10px; backgrou
   .rail .track-group { flex-direction: row; flex: none; }
   .rail .track-link { width: max-content; }
   .rail .track-link .name { flex: none; overflow: visible; text-overflow: clip; }
+  .rail .skeleton-rows { flex-direction: row; }
+  .rail .sk-lines { display: none; }
   .rail .track-group h2, .rail .track-link .meta, .rail .track-last, .rail .track-avatar, .rail-foot .mode-tag, .avatar-label { display: none; }
   .rail-foot { margin: 0; flex-direction: row; align-items: center; }
   .profile-avatar { width: auto; padding: 4px; }

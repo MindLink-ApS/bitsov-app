@@ -105,7 +105,7 @@ describe('status pill hysteresis', () => {
     poll(timeout); // t + 4.5 s
     expect(pillFor(held).tone).toBe('ok');
     poll(timeout); // t + 6 s, fifth miss
-    expect(pillFor(held)).toEqual({ tone: 'warn', text: 'Box not answering', live: false });
+    expect(pillFor(held)).toEqual({ tone: 'warn', text: 'Box not answering', live: false, stuck: true });
     // Local seats use the same words for a confirmed silence.
     expect(pillFor(held, { remote: false }).text).toBe('Box not answering');
   });
@@ -139,7 +139,7 @@ describe('status pill hysteresis', () => {
 
     held = pillStatusAfter(INITIAL_PILL_STATUS, good, false, Date.now());
     held = pillStatusAfter(held, { ready: false, error: 'sidecar exited' }, false, Date.now());
-    expect(pillFor(held, { remote: false })).toEqual({ tone: 'err', text: 'Box stopped', live: false });
+    expect(pillFor(held, { remote: false })).toEqual({ tone: 'err', text: 'Box stopped', live: false, stuck: true });
     // No time passed for any of these.
     expect(Date.now() - before).toBe(POLL_MS);
   });
@@ -161,7 +161,7 @@ describe('status pill hysteresis', () => {
     vi.advanceTimersByTime(120_000 - POLL_MS);
     poll(good);
     expect(Date.now() - readAt).toBe(181_000);
-    expect(pillFor(held, { overviewAt: readAt })).toEqual({ tone: 'warn', text: 'Box not answering', live: false });
+    expect(pillFor(held, { overviewAt: readAt })).toEqual({ tone: 'warn', text: 'Box not answering', live: false, stuck: true });
     // A fresh overview read clears it.
     expect(pillFor(held, { overviewAt: Date.now() })).toEqual({ tone: 'ok', text: 'Box online', live: true });
   });

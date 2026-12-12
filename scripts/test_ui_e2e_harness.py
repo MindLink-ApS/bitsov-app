@@ -118,6 +118,44 @@ class UiHarnessTests(unittest.TestCase):
             self.assertEqual(self.r.api('a', 'POST', '/pair/token', anonymous=True)[1]['token'], token)
         self.assertNotIn(token, (self.root / 'node-http.jsonl').read_text())
 
+    def test_token_challenge_is_asked_with_a_fresh_proof_that_is_never_persisted(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        key = Ed25519PrivateKey.generate()
+        sent = []
+        class Connection:
+            def __init__(self, *a, **kw): pass
+            def request(self, method, path, body, headers): sent.append((method, path, dict(headers)))
+            def getresponse(self):
+                method, path, _ = sent[-1]
+                body = {'challenge': 'bitsov-pair-token-v1:c'} if method == 'GET' else {'token': 't'}
+                return types.SimpleNamespace(status=200, read=lambda: json.dumps(body).encode())
+            def close(self): pass
+        self.r.ports['a'] = [40001]
+        self.r.readers['a'] = (key, 'client-1', None)
+        before = int(time.time())
+        with patch.object(http.client, 'HTTPConnection', Connection):
+            self.assertEqual(self.r.refresh_reader('a'), 't')
+        method, path, headers = sent[0]
+        self.assertEqual((method, path), ('GET', '/api/v1/pair/challenge?client_id=client-1'))
+        scheme, _, value = headers['Authorization'].partition(' ')
+        self.assertEqual(scheme, 'PairChallenge')
+        stamp, signature = value.split(':')
+        self.assertLessEqual(abs(int(stamp) - before), 5)
+        key.public_key().verify(bytes.fromhex(signature), f'bitsov-pair-challenge-v1:client-1:{stamp}'.encode())
+        self.assertNotIn(signature, (self.root / 'node-http.jsonl').read_text())
+
+    def test_pairing_signatures_in_request_bodies_are_never_persisted(self):
+        signature = 'ab' * 64
+        class Connection:
+            def __init__(self, *a, **kw): pass
+            def request(self, *a): pass
+            def getresponse(self): return types.SimpleNamespace(status=200, read=lambda: json.dumps({'client_id': 'c'}).encode())
+            def close(self): pass
+        self.r.ports['a'] = [40001]
+        with patch.object(http.client, 'HTTPConnection', Connection):
+            self.r.api('a', 'POST', '/pair/confirm', {'pair_id': 'p', 'signature': signature}, anonymous=True)
+        self.assertNotIn(signature, (self.root / 'node-http.jsonl').read_text())
+
     def test_split_console_grant_stays_in_memory_and_pair_code_is_redacted(self):
         code = 'ab' * 32
         phrase = 'GRANT spend TO op-test CODE ' + code
@@ -850,5 +888,29 @@ class SandboxSkipTests(unittest.TestCase):
 
     def test_the_probe_answers_here(self):
         self.assertIsInstance(process_inspection_denied(), bool)
+
+
+class RealRegtestConfigTests(unittest.TestCase):
+    def lightning_section(self):
+        path = SCRIPTS / 'real-ui-e2e/run.py'
+        tree = ast.parse(path.read_text())
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'lightning_section')
+        scope = {}
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), str(path), 'exec'), scope)
+        return scope['lightning_section']
+
+    def test_the_router_is_the_nodes_only_hub_and_liquidity_stays_off(self):
+        import tomllib
+        router = '02' + 'ab' * 32
+        infra = {'esplora': 'http://127.0.0.1:40100', 'chain_api': 'http://127.0.0.1:40101',
+                 'router_id': router, 'router_addr': '127.0.0.1:40102'}
+        config = tomllib.loads(self.lightning_section()(infra, 40103))
+        lightning = config['lightning']
+        self.assertEqual((lightning['backend'], lightning['network']), ('ldk', 'regtest'))
+        self.assertEqual(lightning['listening_address'], '127.0.0.1:40103')
+        self.assertIs(lightning['liquidity']['enabled'], False)
+        self.assertEqual(lightning['liquidity']['providers'], [{'node_id': router, 'address': '127.0.0.1:40102'}])
+        self.assertEqual(config['chain'], {'backend': 'esplora', 'api_url': 'http://127.0.0.1:40101'})
+
 
 if __name__ == '__main__': unittest.main()
