@@ -3388,10 +3388,11 @@ export function ControlCenter(props: Props) {
             wallet={wallet()}
             starter={{ nodeId: ownId(), ...starterReadFor(ownId(), overview()),
               api: { current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) } }}
-            pendingResult={<Reconcile actions={actions} hasPending={(budget()?.unsettled_msat ?? 0) > 0} />}
+            pendingResult={<Reconcile actions={actions} hasPending={!!queue.blocked() || (budget()?.unsettled_msat ?? 0) > 0} />}
             walletError={errors.wallet}
             moneyBlocked={moneyBlocked()}
             paymentHold={queue.blocked() ? tr('payHoldUnknown') : null}
+            paymentOpen={!!queue.blocked() || (budget()?.unsettled_msat ?? 0) > 0}
             spend={spend()}
             spendGate={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}
             now={now()}

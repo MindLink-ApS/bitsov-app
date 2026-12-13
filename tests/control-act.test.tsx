@@ -859,6 +859,29 @@ describe('acting from the track', () => {
     expect($('[data-artifact="failed"] [data-failed-check]')!.textContent).toBe('Tjek det ventende resultat, før du sender den igen.');
   });
 
+  it('an unknown send holds the wallet’s spend line until a check knows the result', async () => {
+    const host = stubHost({
+      message_send: () => { throw { code: 'spend_unknown', message: 'Outcome unknown; do not retry.' }; },
+      spend_reconcile: () => 'Previous action settled. Nothing was dispatched again.',
+      payments_overview: () => ({ balance_msat: 1_000_000, lightning_outbound_msat: 500_000, channels: [], lightning_spendable_sats: 4210 }),
+    });
+    host.spend.v = openView();
+    await openShell();
+    type('[data-composer] textarea', 'hi');
+    submit();
+    await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-profile]')!.click();
+    await waitFor(() => expect($('[data-open-wallet]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-open-wallet]')!.click();
+    await waitFor(() => expect($('[data-wallet-spend-held]')).not.toBeNull());
+    expect(text('[data-wallet-spend-held]')).toBe('Nothing can be spent until the last payment’s result is known.');
+    expect($('[data-wallet-spend-now]')).toBeNull();
+    $<HTMLButtonElement>('[data-wallet-page] [data-spend-reconcile]')!.click();
+    await waitFor(() => expect($('[data-wallet-spend-now]')?.getAttribute('data-wallet-spend-now')).toBe('4210'));
+    expect($('[data-wallet-spend-held]')).toBeNull();
+    expect(host.used('message_send')).toHaveLength(1);
+  });
+
   it('says plainly when the check finds no payment waiting', async () => {
     const host = stubHost({
       message_send: () => { throw { code: 'spend_unknown', message: 'Outcome unknown; do not retry.' }; },
