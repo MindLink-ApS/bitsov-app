@@ -1062,6 +1062,26 @@ describe('acting from the track', () => {
     await waitFor(() => expect($('[data-artifact="payment"]')?.getAttribute('data-status')).toBe('settled'));
   });
 
+  it.each([
+    ['node', 'en', 'Not sure this payment was sent'],
+    ['zz_brand_new', 'en', 'Not sure this payment was sent'],
+    ['node', 'da', 'Ikke sikkert, at betalingen blev sendt'],
+  ] as const)('a payment that fails with %s (%s) is not headed "not sent", and is paid once', async (code, locale, heading) => {
+    setLanguagePref(locale);
+    const host = stubHost({ payment_pay: () => { throw { code, message: 'x' }; } });
+    host.spend.v = openView();
+    await openShell();
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    type('[data-pay-invoice]', 'lntb10n1abc');
+    await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+    submit();
+    await waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    await confirmPay();
+    await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    expect($('[data-artifact="failed"] .kind')!.textContent).toBe(heading);
+    expect(host.used('payment_pay')).toHaveLength(1);
+  });
+
   it('creates an invoice to receive without any spending approval', async () => {
     const host = stubHost();
     await openShell();
@@ -1396,6 +1416,27 @@ describe('acting from the track', () => {
     expect($('[data-artifact="failed"]')).toBeNull();
     expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false);
     expect(input.files?.[0].name).toBe('hi.txt');
+    expect(host.used('file_send')).toHaveLength(1);
+  });
+
+  it.each([
+    ['node', 'en', 'Not sure this file was sent'],
+    ['zz_brand_new', 'en', 'Not sure this file was sent'],
+    ['node', 'da', 'Ikke sikkert, at filen blev sendt'],
+  ] as const)('a file that fails with %s (%s) is not headed "not sent", and is sent once', async (code, locale, heading) => {
+    vi.useRealTimers();
+    setLanguagePref(locale);
+    const host = stubHost({ file_send: () => Promise.reject({ code, message: 'x' }) });
+    host.spend.v = openView();
+    await openShell();
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = $<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(input, 'files', { value: [new File(['hi'], 'hi.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    submit();
+    await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    expect($('[data-artifact="failed"] .kind')!.textContent).toBe(heading);
+    expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
     expect(host.used('file_send')).toHaveLength(1);
   });
 

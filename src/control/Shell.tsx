@@ -1840,7 +1840,7 @@ export function ControlCenter(props: Props) {
     if (room) setTrack({ kind: 'bound', id: room.id });
   };
   /** A failed action that is not an approval or budget question stays in the track as a record. */
-  const recordFailure = <T,>(t: TrackRef, action: string, outcome: Outcome<T>, text?: string, unsure?: string): Outcome<T> => {
+  const recordFailure = <T,>(t: TrackRef, action: string, unsure: string, outcome: Outcome<T>, text?: string): Outcome<T> => {
     // The host named its current record (a paid send it now waits on, or the one that refused this send).
     if (!outcome.ok && ['payment_settled_undelivered', 'undelivered_pending'].includes(outcome.error.code) && outcome.error.pending_id) setHostPending(outcome.error.pending_id);
     // A send that did not cross (price, setpoint) is also a membrane reading. A
@@ -2513,7 +2513,7 @@ export function ControlCenter(props: Props) {
         if (r.ok) sentOne(t, r.value, text, false);
         for (const m of released) reclaimEcho(t, m);
         // Unknown or partly paid: the failure card keeps the whole text, with no resend.
-        return recordFailure(t, !r.ok && r.error.code === 'room_partial' ? tr('caRoomSendIncomplete') : tr('caMessageNotSent535'), r, !r.ok && !provenUnpaid(r.error.code) ? text : undefined, tr('failedNotSureSent'));
+        return recordFailure(t, !r.ok && r.error.code === 'room_partial' ? tr('caRoomSendIncomplete') : tr('caMessageNotSent535'), tr('failedNotSureSent'), r, !r.ok && !provenUnpaid(r.error.code) ? text : undefined);
       });
     },
     retryDelivery: async (t, artifactId, approvedMsat) => {
@@ -2629,7 +2629,7 @@ export function ControlCenter(props: Props) {
         void loadWallet();
       }
       if (r.ok && r.value.status === 'failed') paymentFailures++;
-      return recordFailure(t, tr('caPaymentNotSent'), r);
+      return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r);
     },
     keysend: async (t, pubkey, msat, memo) => {
       paymentGeneration++;
@@ -2640,7 +2640,7 @@ export function ControlCenter(props: Props) {
         void loadWallet();
       }
       if (r.ok && r.value.status === 'failed') paymentFailures++;
-      return recordFailure(t, tr('caPaymentNotSent'), r);
+      return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r);
     },
     file: async (t, file, maxMsat, firstContactMsat) => {
       if (t.kind !== 'peer') return { ok: false, error: { code: 'invalid', message: tr('caFilesGoToOnePeerAtATime') } };
@@ -2667,7 +2667,7 @@ export function ControlCenter(props: Props) {
         setThreads('fresh', r.value.message_id, true);
         setThreads('t', trackKey(t), (old) => mergeMessages(old ?? [], [sentFileMessage(r.value, ownId())]));
       }
-      return recordFailure(t, tr('caFileNotSent'), r);
+      return recordFailure(t, tr('caFileNotSent'), tr('failedNotSureFileSent'), r);
     },
   };
 
@@ -5680,9 +5680,7 @@ function VoiceNote(props: { id: string; name: string; load: (messageId: string) 
  * "not sent" only when the code proves nothing was dispatched. A room's partial
  * send keeps its own heading; it names what happened to each part.
  */
-export function failureHeading(code: ActionError['code'], notSent: string, unsure?: string): string {
-  // Payments and files keep their labels until they have words of their own.
-  if (unsure === undefined) return FAILURE_LABEL[code] ?? notSent;
+export function failureHeading(code: ActionError['code'], notSent: string, unsure: string): string {
   if (code === 'room_partial' || provenUnpaid(code)) return notSent;
   if (code === 'failed_paid') return FAILURE_LABEL.failed_paid!;
   if (sendFacts(code).paymentKnown) return tr('caPaidNotDelivered');
@@ -5691,8 +5689,6 @@ export function failureHeading(code: ActionError['code'], notSent: string, unsur
 }
 
 const FAILURE_LABEL: Partial<Record<ActionError['code'], string>> = {
-  get spend_unknown() { return tr('caOutcomeUnknownPending'); },
-  get payment_unknown() { return tr('caPaymentUnknownNotResent'); },
   get failed_paid() { return tr('caPaidRefusedByTheirNode649'); },
 };
 
