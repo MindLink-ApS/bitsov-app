@@ -453,7 +453,7 @@ struct NodeState {
     /// The last device registration lapsed (expired or cancelled at the node).
     device_lapsed: AtomicBool,
     /// Tests only: how many contact approvals reached the Touch ID prompt.
-    #[cfg(test)]
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
     relation_sign_calls: std::sync::atomic::AtomicUsize,
     /// Serializes every write of the device record (status, register, cancel).
     /// Held only around a load-compare-save, never across an await.
@@ -1049,7 +1049,7 @@ impl NodeState {
             #[cfg(all(desktop, not(feature = "mobile")))]
             owner: local_owner::OwnerState::default(),
             device_lapsed: AtomicBool::new(false),
-            #[cfg(test)]
+            #[cfg(all(test, desktop, not(feature = "mobile")))]
             relation_sign_calls: std::sync::atomic::AtomicUsize::new(0),
             device_lifecycle: Mutex::new(()),
             trust_write: Mutex::new(()),
@@ -10997,20 +10997,21 @@ fn status_lists_send_contract(status: &serde_json::Value) -> bool {
 
 /// A contact approval opens spending that only a box listing the send
 /// contract can cap. Checked from this action's own status read, before the
-/// Touch ID prompt and before anything is sent. A read that fails refuses
-/// too, under its own code: an unreachable box is not an out-of-date one.
-async fn require_relation_send_contract(state: &NodeState) -> Result<(), ActionError> {
-    let status: serde_json::Value = get_json(state, "/status").await.map_err(|reason| ActionError::new(
-        "price_quote_unavailable",
-        format!("Your box's capabilities could not be read: {reason}. Nothing was approved. Try again."),
-    ))?;
-    if !status_lists_send_contract(&status) {
-        return Err(ActionError::new(
-            "price_cap_unavailable",
-            "Your box can't cap what this contact costs yet. Nothing was approved. Update your box, then try again.",
-        ));
-    }
-    Ok(())
+/// Touch ID prompt and before anything is sent; `Some` is the refusal. A
+/// read that fails refuses too, under its own code: an unreachable box is
+/// not an out-of-date one.
+async fn relation_send_contract_refusal(state: &NodeState) -> Option<ActionError> {
+    let status: serde_json::Value = match get_json(state, "/status").await {
+        Ok(status) => status,
+        Err(reason) => return Some(ActionError::new(
+            "price_quote_unavailable",
+            format!("Your box's capabilities could not be read: {reason}. Nothing was approved. Try again."),
+        )),
+    };
+    (!status_lists_send_contract(&status)).then(|| ActionError::new(
+        "price_cap_unavailable",
+        "Your box can't cap what this contact costs yet. Nothing was approved. Update your box, then try again.",
+    ))
 }
 
 /// Open (or renew) one contact's spend envelope: the owner signs the exact
@@ -11031,7 +11032,9 @@ async fn do_relation_approve(
     }
     // Before the device key, the binding read or any prompt: a box that
     // cannot cap the contact approves nothing.
-    require_relation_send_contract(state).await?;
+    if let Some(refusal) = relation_send_contract_refusal(state).await {
+        return Err(refusal);
+    }
     // Taken before the Touch ID prompt: a Lock or Pause while the owner is
     // at the dialog, or while the node answers, opens nothing.
     let fence = approval_fence(state);
@@ -11062,7 +11065,7 @@ async fn do_relation_approve(
     // node's /peers label may be the peer's own claim (PR #92 keeps those
     // apart from local petnames), and petnames never leave this Mac.
     let reason = device::contact_intent_reason(&intent);
-    #[cfg(test)]
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
     state.relation_sign_calls.fetch_add(1, Ordering::SeqCst);
     let signature = match device_sign(blob, message, reason).await {
         Ok(signature) => signature,
@@ -30587,7 +30590,16 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     #[cfg(all(target_os = "macos", feature = "native-test-keys"))]
     #[tokio::test]
     async fn register_once_then_a_touch_id_envelope_opens_sending_to_that_contact_only() {
-        let (dn, first) = device_node();
+        let (dn, device_routes) = device_node();
+        // The approval needs a box listing the send contract. The sends below
+        // keep the box this test always had (no first_contact_grant_v1), so
+        // their no-request assertion is checked exactly as before.
+        let approving = Arc::new(AtomicBool::new(true));
+        let still_approving = approving.clone();
+        let first: Routes = Arc::new(move |m, path, body| {
+            if path == "/status" && !still_approving.load(Ordering::SeqCst) { return (0, String::new()); }
+            device_routes(m, path, body)
+        });
         let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(first));
         // Test keys sign without a prompt; production keys always need Touch ID.
         *node.state.device_policy.lock().unwrap() = device_key::Policy::NoPromptForTests;
@@ -30621,6 +30633,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!((intents[0]["peer"].as_str(), intents[0]["budget_msat"].as_u64(), intents[0]["per_act_max_msat"].as_u64(), intents[0]["level"].as_u64()),
             (Some(A), Some(200_000), Some(7000), Some(1)));
 
+        approving.store(false, Ordering::SeqCst);
         do_message_send(s, A, false, "gm", 7000, None).await.unwrap();
         // Another contact has no envelope: refused before any request to the node.
         let before = node.posts().len();
