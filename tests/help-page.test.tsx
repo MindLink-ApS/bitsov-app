@@ -30,8 +30,8 @@ const WORDS: Record<string, [string, string]> = {
   ],
   helpCostTitle: ['What things cost', 'Hvad ting koster'],
   helpCost: [
-    'Messages and calls can cost a little. When BitSov knows the price, it shows the most a message or call can cost before you send. A pause stops new payments from this device only.',
-    'Beskeder og opkald kan koste lidt. Når BitSov kender prisen, viser den, hvad en besked eller et opkald højst kan koste, før du sender. En pause stopper kun nye betalinger fra dette apparat.',
+    'Messages and calls can cost a little. When BitSov knows the price, it shows the most a message or call can cost before you send. A pause stops new payments from the app on this device. It does not stop other devices, or payments already under way.',
+    'Beskeder og opkald kan koste lidt. Når BitSov kender prisen, viser den, hvad en besked eller et opkald højst kan koste, før du sender. En pause stopper nye betalinger fra appen på dette apparat. Den stopper ikke andre apparater eller betalinger, der allerede er i gang.',
   ],
 };
 
@@ -65,10 +65,17 @@ describe('the words', () => {
       expect(`a ${w} b`, w).toMatch(BANNED_DA);
   });
 
+  it('the cost answer names no box-wide stop, in either language', () => {
+    expect(EN.helpCost).not.toMatch(/app payments|\b(all|every) (payments?|devices?)\b|whole box|your box stops|nothing (more )?(can be )?paid|no device can pay/i);
+    expect(DA.helpCost).not.toMatch(/appbetalinger|\balle (betalinger|apparater)\b|hele boksen|intet kan betales|intet apparat kan betale/i);
+  });
+
   it('the lost-phone answer names both ends and that a pause elsewhere does not stop it', () => {
     expect(EN.helpLost).toContain('removed at your box or its approval ends');
     expect(EN.helpLost).toContain('does not stop it');
-    expect(EN.helpCost).toContain('from this device only');
+    expect(EN.helpCost).toContain('from the app on this device');
+    expect(EN.helpCost).toContain('It does not stop other devices, or payments already under way.');
+    expect(DA.helpCost).toContain('Den stopper ikke andre apparater eller betalinger, der allerede er i gang.');
     expect(EN.helpCost).toMatch(/^.*When BitSov knows the price/);
     expect(EN.helpNewPhone).not.toMatch(/chat/i);
   });
