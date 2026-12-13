@@ -1839,8 +1839,19 @@ export function ControlCenter(props: Props) {
     setRoomPlan(false);
     if (room) setTrack({ kind: 'bound', id: room.id });
   };
+  /**
+   * A direct payment whose result is not proven either way holds every paid send,
+   * as a message's or a file's does: nothing more goes from this app until a
+   * pending check answers, so a second press never meets the host's refusal.
+   */
+  const holdIfOpen = (r: Outcome<PaymentReceipt>) => {
+    const open = r.ok
+      ? r.value.status !== 'settled' && r.value.status !== 'failed'
+      : !provenUnpaid(r.error.code) && !paidUndelivered(r) && r.error.code !== 'failed_paid';
+    if (open) setCheckFirst(true);
+  };
   /** A failed action that is not an approval or budget question stays in the track as a record. */
-  const recordFailure = <T,>(t: TrackRef, action: string, unsure: string, outcome: Outcome<T>, text?: string): Outcome<T> => {
+  const recordFailure = <T,>(t: TrackRef, action: string, unsure: string, outcome: Outcome<T>, text?: string, payment?: true): Outcome<T> => {
     // The host named its current record (a paid send it now waits on, or the one that refused this send).
     if (!outcome.ok && ['payment_settled_undelivered', 'undelivered_pending'].includes(outcome.error.code) && outcome.error.pending_id) setHostPending(outcome.error.pending_id);
     // A send that did not cross (price, setpoint) is also a membrane reading. A
@@ -1849,7 +1860,7 @@ export function ControlCenter(props: Props) {
     // A message whose outcome is not proven unpaid always keeps a card with its words (`text`), whatever its code.
     const keeps = text !== undefined;
     if (!outcome.ok && (keeps || isChainUnavailable(outcome.error) || (outcome.error.code !== 'not_ready' && !needsApproval(outcome.error) && !isBudgetStop(outcome.error) && outboundKind(outcome.error) !== 'price' && outcome.error.code !== 'readmission_capped' && outcome.error.code !== 'readmission_quoted'))) {
-      addArtifact(t, { type: 'failed', action: failureHeading(outcome.error.code, action, unsure), error: outcome.error, ...(text !== undefined ? { text } : {}) });
+      addArtifact(t, { type: 'failed', action: failureHeading(outcome.error.code, action, unsure), error: outcome.error, ...(text !== undefined ? { text } : {}), ...(payment ? { payment } : {}) });
     }
     return outcome;
   };
@@ -2629,7 +2640,8 @@ export function ControlCenter(props: Props) {
         void loadWallet();
       }
       if (r.ok && r.value.status === 'failed') paymentFailures++;
-      return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r);
+      holdIfOpen(r);
+      return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, true);
     },
     keysend: async (t, pubkey, msat, memo) => {
       paymentGeneration++;
@@ -2640,7 +2652,8 @@ export function ControlCenter(props: Props) {
         void loadWallet();
       }
       if (r.ok && r.value.status === 'failed') paymentFailures++;
-      return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r);
+      holdIfOpen(r);
+      return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, true);
     },
     file: async (t, file, maxMsat, firstContactMsat) => {
       if (t.kind !== 'peer') return { ok: false, error: { code: 'invalid', message: tr('caFilesGoToOnePeerAtATime') } };
@@ -3377,6 +3390,7 @@ export function ControlCenter(props: Props) {
             pendingResult={<Reconcile actions={actions} hasPending={(budget()?.unsettled_msat ?? 0) > 0} />}
             walletError={errors.wallet}
             moneyBlocked={moneyBlocked()}
+            paymentHold={queue.blocked() ? tr('payHoldUnknown') : null}
             spend={spend()}
             spendGate={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}
             now={now()}
@@ -5966,11 +5980,15 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
         {(a) => {
           const f = () => a() as Extract<Artifact, { type: 'failed' }>;
           const unknown = () => !provenUnpaid(f().error.code) && f().error.code !== 'payment_settled_undelivered' && f().error.code !== 'failed_paid' && !f().confirmedBy && (!f().op || OPEN_OP.has(f().op!.state));
-          const needsCheck = () => (f().text !== undefined && unknown()) || (!f().confirmedBy && !!f().op && ['paid', 'paid_undelivered'].includes(f().op!.state));
+          const needsCheck = () => ((f().text !== undefined || f().payment === true) && unknown()) || (!f().confirmedBy && !!f().op && ['paid', 'paid_undelivered'].includes(f().op!.state));
           return (
             <div class="artifact out failed" data-artifact="failed" data-code={f().error.code}>
               <span class="kind">{f().action}</span>
               <FailedReason message={f().error.message} />
+              {/* A payment whose result is not proven either way: do not pay again. */}
+              <Show when={f().payment && unknown()}>
+                <span class="hint" data-pay-unknown>{tr('chatPaymentUnknownDontPayAgain')}</span>
+              </Show>
               <Show when={f().text !== undefined}>
                 {/* The whole message stays readable here; no resend while the payment result is open. */}
                 <blockquote class="failed-text" data-failed-text>{f().text}</blockquote>
@@ -8018,7 +8036,7 @@ function Composer(props: {
     if (props.moneyBlocked || (spends() && props.budgetStale) || busy() || contactWaiting()) return;
     if (mode() === 'message' && priceProblem()) { setNote(priceProblem()); return; }
     // An unknown payment result: the text stays in the box until it is checked.
-    const wait = mode() === 'message' || mode() === 'file' ? queue.blocked() : null;
+    const wait = mode() === 'message' || mode() === 'file' ? queue.blocked() : mode() === 'pay' && queue.blocked() ? tr('payHoldUnknown') : null;
     if (wait) { setNote(wait); return; }
     if (!pressed && (mode() === 'message' || mode() === 'file') && props.paidWaiting) {
       setNote(null);
@@ -8389,7 +8407,7 @@ function Composer(props: {
   /** The confirm tap: pays exactly the reviewed amount through the same host command. */
   const confirmPay = async () => {
     const rv = review();
-    if (!rv || props.moneyBlocked || props.budgetStale || busy() || !line().open) return;
+    if (!rv || props.moneyBlocked || props.budgetStale || busy() || !line().open || queue.blocked()) return;
     // Consumed at dispatch: a review pays at most once, whatever happens to
     // the draft while the host answers. Paying again needs a new review.
     setReview(null);
@@ -8432,15 +8450,15 @@ function Composer(props: {
     return c.msat === null ? '' : ` · ${estimatedSats(c.msat, c.estimate, 'up')} ${satUnit(c.msat, 'up')}`;
   };
 
-  // A closed spending window or money going offline withdraws the review.
-  createEffect(() => { if (props.moneyBlocked || props.budgetStale || !line().open) setReview(null); });
+  // A closed spending window, money going offline or an open payment result withdraws the review.
+  createEffect(() => { if (props.moneyBlocked || props.budgetStale || !line().open || queue.blocked()) setReview(null); });
 
   const disabled = () =>
     phoneGate() !== null || (mode() === 'message' && !draft().trim()) || (mode() === 'file' && !file()) || props.moneyBlocked || (spends() && !!props.budgetStale) || busy() || contactWaiting() || (mode() === 'message' && priceProblem() !== null) ||
     // A file to a read card dials that card first, as a message does: an expired one stops it too.
     (mode() === 'file' && cardExpired()) ||
     // A payment result is not known yet: a file never goes until it is checked.
-    (mode() === 'file' && queue.blocked() !== null) ||
+    ((mode() === 'file' || mode() === 'pay') && queue.blocked() !== null) ||
     (needsTouch() ? false : viaBudget()
       ? ['waiting', 'contact_used', 'total_used', 'grant_limited', 'unknown'].includes(stand().kind) || ((stand().kind === 'first' || stand().kind === 'ok' || stand().kind === 'off') && !ready())
       : spends() && !line().open
@@ -8454,6 +8472,7 @@ function Composer(props: {
     if (mode() === 'file' && cardExpired()) return tr('uiTheirCardHasExpired');
     if (mode() === 'file' && queue.blocked()) return queue.blocked();
     if (phoneGate()) return gatedFirstTotal() ? `${phoneGate()} ${tr('phoneSendFirstMessagePrice', moneyWho(), gatedFirstTotal()!)}` : phoneGate();
+    if (mode() === 'pay' && queue.blocked()) return tr('payHoldUnknown');
     if (props.moneyBlocked) return tr('firstSpendOffline');
     if (spends() && props.budgetStale) return tr('firstSpendChecking');
     if (busy()) return tr('firstSpendBusy');

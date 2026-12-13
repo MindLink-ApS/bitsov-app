@@ -870,6 +870,8 @@ export type Artifact =
   | { id: string; at: number; type: 'file'; receipt: FileReceipt }
   /** `op`: the host's record of `error.operation_id`, once read (H1 op_list). */
   | { id: string; at: number; type: 'failed'; action: string; error: ActionError; text?: string; op?: OpView;
+      /** A Pay or direct payment from the chat: its result may be unknown, and says not to pay again. */
+      payment?: true;
       /** A receipt later confirmed the operation this card names: its message id. Supersedes any `op` money claim. */
       confirmedBy?: string }
   /**
