@@ -143,18 +143,74 @@ it('a phone that cannot spend: Call waits even while the price is still being re
   expect($<HTMLButtonElement>('[data-call-buttons] [data-call="meeting"]')!.disabled).toBe(true);
 });
 
-it('answering an incoming call on a phone that cannot spend asks as it did before: the call gate does not hold Answer', async () => {
-  const s = source(null);
+const ANSWER_EN = 'To answer calls on this phone, approve spending on the computer next to your box first.';
+const ANSWER_DA = 'For at besvare opkald på denne telefon skal du først godkende forbrug på computeren ved siden af din boks.';
+
+/** Mount, then ring this device from the first contact. `free` makes it a call their node lets us answer free. */
+async function ringMe(s: Source, shape: Shape, free = false) {
   let emit: ((e: LiveEvent) => void) | null = null;
   s.onLive = async (handler) => { emit = handler; return () => {}; };
-  await openChat(s, PHONE);
+  if (free) {
+    const overview = s.nodeOverview.bind(s);
+    s.nodeOverview = async () => { const o = await overview(); return { ...o, capabilities: [...(o.capabilities ?? []), 'call_reply_free_v1'] }; };
+    const peers = s.peers.bind(s);
+    s.peers = async () => (await peers()).map((p) => ({ ...p, connected: true, free_replies: true }));
+  }
+  await openChat(s, shape);
   await vi.waitFor(() => expect(emit).not.toBeNull());
   const peer = $('[data-track^="peer:"]')!.getAttribute('data-track')!.slice(5);
-  // Read after mount: Answer's own ask reads the pairing first. Never resolves, so nothing further runs.
-  const asked = vi.spyOn(s, 'pairingStatus').mockReturnValue(new Promise(() => {}));
   emit!({ type: 'message', room_id: null, message: { id: 'live-offer', kind: 400, sender: peer, recipient: SAMPLE_OWN_ID, timestamp: Date.now(),
     plaintext: JSON.stringify({ v: 1, call_id: '0123456789abcdef0123456789abcdef', media: 'audio', sdp: 'v=0 offer' }), payment_amount_msat: 10_000 } } as LiveEvent);
-  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-accept]')?.disabled).toBe(false));
-  $<HTMLButtonElement>('[data-call-accept]')!.click();
-  await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+  await vi.waitFor(() => expect($('[data-call-accept]')).not.toBeNull());
+}
+const accept = () => $<HTMLButtonElement>('[data-call-accept]')!;
+const decline = () => $<HTMLButtonElement>('[data-call-decline]')!;
+const answerLine = () => $('[data-call-answer-gate]');
+
+it.each([false, true])('a phone that cannot spend still rings, but Answer waits with the words; Dismiss stops it here and sends nothing (free reply: %s)', async (free) => {
+  const s = source(null);
+  const sent = [vi.spyOn(s, 'callSignal'), vi.spyOn(s, 'callFreeReply'), vi.spyOn(s, 'pairingStatus')];
+  const priced = vi.spyOn(s, 'callQuote');
+  await ringMe(s, PHONE, free);
+  await vi.waitFor(() => expect(answerLine()?.textContent).toBe(ANSWER_EN));
+  // Only once the answer price is in: with no price a paid Answer is off anyway.
+  await vi.waitFor(() => expect(priced).toHaveBeenCalled());
+  await Promise.all(priced.mock.results.map((r) => r.value));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(accept().disabled).toBe(true);
+  expect(accept().getAttribute('aria-describedby')).toBe(answerLine()!.id);
+  expect(answerLine()!.getAttribute('role')).toBe('status');
+  // The Answer and Dismiss calls that run before the press read nothing they could act on.
+  for (const spy of sent) spy.mockClear();
+  accept().click();
+  expect(decline().textContent).toBe('Dismiss');
+  expect(decline().hasAttribute('data-call-dismiss-local')).toBe(true);
+  decline().click();
+  await vi.waitFor(() => expect($('[data-call-accept]')).toBeNull());
+  await new Promise((r) => setTimeout(r, 30));
+  expect(sheet()).toBeNull();
+  for (const spy of sent) expect(spy).not.toHaveBeenCalled();
+});
+
+it('says it in Danish too: the answer words and Luk', async () => {
+  setLanguagePref('da');
+  await ringMe(source(null), PHONE);
+  await vi.waitFor(() => expect(answerLine()?.textContent).toBe(ANSWER_DA));
+  expect(decline().textContent).toBe('Luk');
+});
+
+it('the owner Mac and a granted phone answer and decline as before', async () => {
+  for (const [s, shape] of [[source(null), OWNER_MAC], [source(GRANT()), PHONE], [source(null), { ...PHONE, spendScoped: true }]] as const) {
+    await ringMe(s, shape);
+    // Answer's own ask reads the pairing first; never resolves, so nothing further runs.
+    const asked = vi.spyOn(s, 'pairingStatus').mockReturnValue(new Promise(() => {}));
+    await vi.waitFor(() => expect(accept().disabled).toBe(false));
+    expect(answerLine()).toBeNull();
+    expect(accept().hasAttribute('aria-describedby')).toBe(false);
+    expect(decline().textContent).toBe('Decline');
+    expect(decline().hasAttribute('data-call-dismiss-local')).toBe(false);
+    accept().click();
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+    unmount();
+  }
 });

@@ -1632,6 +1632,9 @@ export function ControlCenter(props: Props) {
     const noGrant = nodeRoutedAudio() && !readiness.ready && readiness.reason === 'no_grant';
     return sendGate() !== null || noGrant ? tr('phoneCallNeedsSpendApproval') : null;
   };
+  // The phone still rings (receive), but every answer, a free one too, is refused by the box
+  // (node pin fresh_paired_phone_cannot_send_even_a_free_message): Answer waits, and Decline only stops it here.
+  const answerGate = (): string | null => (phonePairing() && sendGate() !== null ? tr('phoneAnswerNeedsSpendApproval') : null);
   /** A budget open for autopay, or the owner's ten-minute window: the app may pay now. */
   const roomCanSpend = () => {
     const b = budget();
@@ -3039,7 +3042,8 @@ export function ControlCenter(props: Props) {
             spendingReady={roomCanSpend()} spendBlock={roomSpendBlock()} approveSpending={() => openCallApproval(key)}
             panelRef={el => { waitingPanels.set(key, el); }}
             blocked={moneyBlocked()} streams={{ local: null, remote: null }} nameOf={nameOf} quote={actions.callQuote}
-            accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused') return; void calls.acceptWaiting(key, shown); }} decline={(shown) => void calls.declineWaiting(key, shown)} ignore={() => calls.ignoreWaiting(key)} dismiss={() => calls.dismissWaiting(key)}
+            answerGate={answerGate()}
+            accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused' || answerGate()) return; void calls.acceptWaiting(key, shown); }} decline={(shown) => void calls.declineWaiting(key, shown)} ignore={() => calls.ignoreWaiting(key)} dismiss={() => calls.dismissWaiting(key)}
             hangup={() => {}} mute={() => {}} camera={() => {}} closeAgain={() => {}} endStuck={() => {}} callAgain={() => {}} />;
         }}</For>
       </div>
@@ -3090,7 +3094,8 @@ export function ControlCenter(props: Props) {
         videoStatus={routedVideo ? callVideoStatus() : null}
         nameOf={nameOf}
         quote={actions.callQuote}
-        accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused') return; void calls.accept(shown); }}
+        answerGate={answerGate()}
+        accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused' || answerGate()) return; void calls.accept(shown); }}
         decline={(shown) => void calls.decline(shown)}
         ignore={() => calls.ignore()}
         refuse={() => void calls.refuse()}
@@ -4512,6 +4517,8 @@ function sealLabel(state: SealState | null) {
 function CallPanel(props: {
   waiting?: boolean;
   answerBlocked?: boolean;
+  /** A phone that cannot spend: Answer waits with these words, and Decline only stops the ring here. */
+  answerGate?: string | null;
   payment: JSX.Element;
   panelRef: (el: HTMLElement) => void;
   approvalOpen: boolean;
@@ -4561,6 +4568,7 @@ function CallPanel(props: {
 }) {
   const [tick, setTick] = createSignal(Date.now());
   const nameId = createUniqueId();
+  const answerGateId = createUniqueId();
   const statusId = createUniqueId();
   /** The price on Accept and Decline: a press pays at most this, and neither works without it. */
   const [shown, setShown] = createSignal<CallQuote | null>(null);
@@ -4846,8 +4854,14 @@ function CallPanel(props: {
           <Switch>
             <Match when={v().phase === 'incoming'}>
               {/* No price on either button: a paid Accept stays bounded by the quote read for it (`shown`); a free one needs none. Decline is free. */}
-              <button type="button" class="primary soft money call-answer" data-call-accept disabled={props.blocked || props.answerBlocked || props.spendBlock === 'paused' || props.view.silenced || (!props.freeReply && !shown())} onClick={() => { const q = shown(); if (q || props.freeReply) props.accept(q); }}>{tr('uiAccept')}</button>
-              <button type="button" class="danger soft call-decline" data-call-decline data-call-ignore disabled={props.view.silenced} onClick={() => (props.refuse ?? props.ignore)()}>{tr('uiDecline')}</button>
+              <button type="button" class="primary soft money call-answer" data-call-accept aria-describedby={props.answerGate ? answerGateId : undefined} disabled={!!props.answerGate || props.blocked || props.answerBlocked || props.spendBlock === 'paused' || props.view.silenced || (!props.freeReply && !shown())} onClick={() => { const q = shown(); if (q || props.freeReply) props.accept(q); }}>{tr('uiAccept')}</button>
+              {/* A phone that cannot spend could send no decline either: Dismiss stops the ring here, sends nothing,
+                  and the caller's ring runs out to No answer. */}
+              <Show when={props.answerGate} fallback={
+                <button type="button" class="danger soft call-decline" data-call-decline data-call-ignore disabled={props.view.silenced} onClick={() => (props.refuse ?? props.ignore)()}>{tr('uiDecline')}</button>
+              }>
+                <button type="button" class="soft call-decline" data-call-decline data-call-ignore data-call-dismiss-local disabled={props.view.silenced} onClick={() => props.ignore()}>{tr('phoneCallDismiss')}</button>
+              </Show>
             </Match>
             <Match when={v().phase === 'ended'}>
               <Show when={v().stuck}>
@@ -4881,6 +4895,9 @@ function CallPanel(props: {
             </Match>
           </Switch>
         </div>
+        <Show when={v().phase === 'incoming' ? props.answerGate : null}>
+          {(words) => <p class="hint" role="status" id={answerGateId} data-call-answer-gate>{words()}</p>}
+        </Show>
         {/* M6: the honest label for a node-routed call, from ringing until it ends. It stays visible until the apps encrypt end to end. */}
         <Show when={props.routed && v().phase !== 'idle' && v().phase !== 'ended'}>
           {/* A video call says the boxes can see it too; a build with sealing on has no video, so its label is unchanged. */}
