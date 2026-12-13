@@ -1160,6 +1160,33 @@ describe('the Wallet page', () => {
   const closeWallet = () => { const d = dispose; dispose = undefined; d?.(); mount.remove(); vi.unstubAllGlobals(); };
   const BREAKDOWN: WalletOverview = { ...WALLET, lightning_spendable_sats: 4210, onchain_spendable_sats: 12_500, onchain_total_sats: 13_000 };
 
+  it.each(['en', 'da'] as const)('%s: while a payment is unsettled the spend line yields and the Lightning figure says it may change; a known check brings it back', async (locale) => {
+    setLanguagePref(locale);
+    const HELD = { en: 'Nothing can be spent until the last payment’s result is known.', da: 'Der kan ikke bruges noget, før resultatet af den sidste betaling kendes.' }[locale];
+    const MAY = { en: 'A payment’s result is not known yet: this may still change.', da: 'Resultatet af en betaling kendes ikke endnu: tallet kan stadig ændre sig.' }[locale];
+    let unsettled = 2000;
+    const host = stubHost({
+      payments_overview: () => BREAKDOWN,
+      budget_status: () => ({ ...budget(), unsettled_msat: unsettled }),
+      spend_reconcile: () => 'Previous action settled.',
+    });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-spend-held]')).not.toBeNull());
+    expect(text('[data-wallet-spend-held]')).toBe(HELD);
+    expect(folded($('[data-wallet-spend-held]'))).toBe(false);
+    expect($('[data-wallet-spend-now]')).toBeNull();
+    expect($('[data-wallet-spend-unknown]')).toBeNull();
+    expect(text('[data-balance-lightning] [data-balance-lightning-open]')).toBe(MAY);
+    // The node settles it; the wallet's own check reads that, and the figure returns.
+    unsettled = 0;
+    click('[data-wallet-page] [data-spend-reconcile]');
+    await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
+    expect($('[data-wallet-spend-now]')!.getAttribute('data-wallet-spend-now')).toBe('4210');
+    expect($('[data-wallet-spend-held]')).toBeNull();
+    expect($('[data-balance-lightning-open]')).toBeNull();
+    expect(host.used('spend_reconcile')).toHaveLength(1);
+  });
+
   it('spend now: the host field as is, on screen; the categories fold under "What’s in your wallet"', async () => {
     stubHost({ payments_overview: () => BREAKDOWN });
     await openWallet();
