@@ -417,6 +417,9 @@ function ActivityView(props: {
       <p class="wallet-totals" data-activity-totals>
         <span>{t('extraReceived')} <strong data-activity-in={totals().in}><AmountWithExact msat={totals().in} round="down" /></strong></span>
         <span>{t('extraSent')} <strong data-activity-out={totals().out}><AmountWithExact msat={totals().out} round="up" /></strong></span>
+        <Show when={totals().unknown > 0}>
+          <span class="hint" data-activity-unknown={totals().unknown}>{t('walletAmountNotKnownYet', fmtAmount(totals().unknown, 'up'))}</span>
+        </Show>
       </p>
       <Show when={!loading() || shown().length > 0} fallback={<DelayedSpinner />}>
         <ul class="wallet-list" data-activity-list>

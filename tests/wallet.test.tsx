@@ -104,15 +104,22 @@ describe('wallet: activity', () => {
     expect(filterActivity(items, 'all', 'in').map((a) => a.id)).toEqual([invoice.id, 'm:m1']);
     expect(filterActivity(items, 'payments', 'all').map((a) => a.id)).toEqual([invoice.id]);
     // An invoice not paid yet moved nothing.
-    expect(activityTotals(items)).toEqual({ in: 2000, out: 10_000 });
-    expect(activityTotals([{ ...invoice, status: 'paid' }])).toEqual({ in: 9000, out: 0 });
+    expect(activityTotals(items)).toEqual({ in: 2000, out: 10_000, unknown: 0 });
+    expect(activityTotals([{ ...invoice, status: 'paid' }])).toEqual({ in: 9000, out: 0, unknown: 0 });
   });
   it('a failed payment is not in "out"; a settled one is', () => {
     const pay = (id: string, status: string, msat: number) =>
       ({ id, at: 1, kind: 'payment' as const, direction: 'out' as const, msat, who: null, label: 'Paid a node directly', status });
-    expect(activityTotals([pay('s', 'settled', 3000)])).toEqual({ in: 0, out: 3000 });
-    expect(activityTotals([pay('f', 'failed', 5000)])).toEqual({ in: 0, out: 0 });
-    expect(activityTotals([pay('s', 'settled', 3000), pay('f', 'failed', 5000), { ...pay('i', 'failed', 7000), label: 'Paid an invoice' }])).toEqual({ in: 0, out: 3000 });
+    expect(activityTotals([pay('s', 'settled', 3000)])).toEqual({ in: 0, out: 3000, unknown: 0 });
+    expect(activityTotals([pay('f', 'failed', 5000)])).toEqual({ in: 0, out: 0, unknown: 0 });
+    expect(activityTotals([pay('s', 'settled', 3000), pay('f', 'failed', 5000), { ...pay('i', 'failed', 7000), label: 'Paid an invoice' }])).toEqual({ in: 0, out: 3000, unknown: 0 });
+  });
+  it('an open payment is not in "Sent" but kept apart; it moves to Sent once settled and vanishes once failed', () => {
+    const pay = (status: string | undefined) =>
+      ({ id: 'p', at: 1, kind: 'payment' as const, direction: 'out' as const, msat: 4000, who: null, label: 'Paid a node directly', ...(status ? { status } : {}) });
+    for (const open of ['pending', 'inflight', undefined]) expect(activityTotals([pay(open)]), String(open)).toEqual({ in: 0, out: 0, unknown: 4000 });
+    expect(activityTotals([pay('settled')])).toEqual({ in: 0, out: 4000, unknown: 0 });
+    expect(activityTotals([pay('failed')])).toEqual({ in: 0, out: 0, unknown: 0 });
   });
   it('logs a payment or invoice once, keeps it across reads, and reads an invoice as received when the node says paid', () => {
     const inv: Artifact = { id: 'local-1', at: 100, type: 'invoice', invoice: { bolt11: INVOICE, amount_msat: 2000, note: 'lunch', expires_at_ms: Date.now() + 60_000 } };
@@ -313,6 +320,32 @@ describe('the Wallet page', () => {
       await vi.waitFor(() => expect(document.querySelectorAll('[data-activity="payment"]')).toHaveLength(2));
       // The stub's own paid message adds 3 000 msat; the failed 5 000 000 is not there.
       expect($('[data-activity-out]')!.getAttribute('data-activity-out')).toBe(String(3_000_000 + 3000));
+      expect($('[data-activity-unknown]')).toBeNull();
+    });
+
+    it.each(['en', 'da'] as const)('%s: an open payment shows apart from Sent as "N sats not known yet", rounded up', async (locale) => {
+      setLanguagePref(locale);
+      stubHost();
+      logActivity([
+        { id: 'keysend:pending', at: Date.now() - 2000, kind: 'payment', direction: 'out', msat: 1_250_500, who: null, label: 'Paid a node directly', status: 'pending' },
+        { id: 'invoice:inflight', at: Date.now() - 1000, kind: 'payment', direction: 'out', msat: 1_000_000, who: null, label: 'Paid an invoice', status: 'inflight' },
+      ]);
+      await openWallet('activity');
+      await vi.waitFor(() => expect(document.querySelectorAll('[data-activity="payment"]')).toHaveLength(2));
+      // Only the stub's own paid message is sent.
+      expect($('[data-activity-out]')!.getAttribute('data-activity-out')).toBe('3000');
+      expect($('[data-activity-unknown]')!.getAttribute('data-activity-unknown')).toBe('2250500');
+      // Rounded up; a fraction of a sat says "about", as every rounded amount does.
+      expect(text('[data-activity-unknown]').replace(/\s/g, ' ')).toBe(locale === 'en' ? 'about 2 251 sats not known yet' : 'ca. 2 251 sats kendes ikke endnu');
+    });
+
+    it.each(['en', 'da'] as const)('%s: whole sats read exactly "N sats not known yet"', async (locale) => {
+      setLanguagePref(locale);
+      stubHost();
+      logActivity([{ id: 'keysend:pending', at: Date.now() - 1000, kind: 'payment', direction: 'out', msat: 1_250_000, who: null, label: 'Paid a node directly', status: 'pending' }]);
+      await openWallet('activity');
+      await vi.waitFor(() => expect($('[data-activity-unknown]')).not.toBeNull());
+      expect(text('[data-activity-unknown]').replace(/\s/g, ' ')).toBe(locale === 'en' ? '1 250 sats not known yet' : '1 250 sats kendes ikke endnu');
     });
   });
 

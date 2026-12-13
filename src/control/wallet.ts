@@ -163,18 +163,23 @@ export function filterActivity(items: Activity[], kind: KindFilter, direction: D
     && (direction === 'all' || a.direction === direction));
 }
 
-/** Money that moved in the listed items. An invoice counts once it is paid. */
-export function activityTotals(items: Activity[]): { in: number; out: number } {
+/**
+ * Money that moved in the listed items. An invoice counts once it is paid; a
+ * payment counts as sent once it settled. A payment whose result is not known
+ * yet is kept apart (`unknown`), and a failed one is final at 0 paid.
+ */
+export function activityTotals(items: Activity[]): { in: number; out: number; unknown: number } {
   let inMsat = 0;
   let outMsat = 0;
+  let unknownMsat = 0;
   for (const a of items) {
     if (a.msat === null || (a.kind === 'invoice' && a.status !== 'paid')) continue;
-    // A failed payment is final and booked as 0 paid: nothing left the wallet.
     if (a.kind === 'payment' && a.status === 'failed') continue;
+    if (a.kind === 'payment' && a.status !== 'settled') { unknownMsat += a.msat; continue; }
     if (a.direction === 'in') inMsat += a.msat;
     else outMsat += a.msat;
   }
-  return { in: inMsat, out: outMsat };
+  return { in: inMsat, out: outMsat, unknown: unknownMsat };
 }
 
 // ---- payments and invoices made on this device ------------------------------
