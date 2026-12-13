@@ -57,11 +57,14 @@ async function openChat(s: Source, shape: Shape) {
 const call = () => $<HTMLButtonElement>('[data-call-buttons] [data-call="audio"]')!;
 const ring = () => $<HTMLButtonElement>('[data-call-confirm="audio"]');
 const sheet = () => $('[data-call-approve]');
+const gateLines = () => [...document.querySelectorAll('[data-call-phone-gate]')];
 
 /** Call opens the confirm and Ring is ready to press. */
 async function ringable() {
   await vi.waitFor(() => expect(call().disabled).toBe(false));
   expect(call().title).not.toBe(EN);
+  expect(gateLines()).toHaveLength(0);
+  expect(call().hasAttribute('aria-describedby')).toBe(false);
   call().click();
   await vi.waitFor(() => expect(ring()?.disabled).toBe(false));
 }
@@ -71,6 +74,16 @@ it('a phone that cannot spend: Call waits with the words, Ring never shows, and 
   const placed = vi.spyOn(s, 'callSignal');
   await openChat(s, PHONE);
   await vi.waitFor(() => { expect(call().disabled).toBe(true); expect(call().title).toBe(EN); });
+  // One visible line under the row, not one per button; every held call button points to it.
+  expect(gateLines()).toHaveLength(1);
+  const line = gateLines()[0];
+  expect(line.textContent).toBe(EN);
+  expect(line.getAttribute('role')).toBe('status');
+  expect(line.classList.contains('hint')).toBe(true);
+  expect(line.closest('[data-call-buttons]')).toBeNull();
+  const held = [...document.querySelectorAll<HTMLButtonElement>('[data-call-buttons] [data-call]')];
+  expect(held.length).toBeGreaterThan(1);
+  for (const b of held) { expect(b.disabled).toBe(true); expect(b.getAttribute('aria-describedby')).toBe(line.id); }
   call().click();
   await new Promise((r) => setTimeout(r, 50));
   expect(ring()).toBeNull();
@@ -83,6 +96,7 @@ it('says it in Danish too', async () => {
   setLanguagePref('da');
   await openChat(source(null), PHONE);
   await vi.waitFor(() => { expect(call().disabled).toBe(true); expect(call().title).toBe(DA); });
+  expect(gateLines().map((l) => l.textContent)).toEqual([DA]);
 });
 
 it('the owner Mac, with no grant of its own, can still call and ring', async () => {
