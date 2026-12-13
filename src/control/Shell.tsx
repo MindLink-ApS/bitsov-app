@@ -1329,8 +1329,10 @@ export function ControlCenter(props: Props) {
     setArtifacts(key, (old) => [...(old ?? []), full]);
     return full.id;
   };
-  const dropArtifact = (t: TrackRef, id: string) =>
+  const dropArtifact = (t: TrackRef, id: string) => {
+    sendingSince.delete(id);
     setArtifacts(trackKey(t), (old) => (old ?? []).filter((x) => x.id !== id));
+  };
   /**
    * An outgoing live message that matches a bubble still sending (same track,
    * same text, the earliest pressed without a leg to that recipient yet) is that
@@ -5271,8 +5273,10 @@ const DELIVERY_TEXT: Record<Delivery['status'], string> = {
 
 /** A paid message still sending after this long says so (and not to send it again). A UI cue, not a result. */
 export const STILL_SENDING_MS = 10_000;
-/** When each bubble was first seen sending, by its id. */
+/** When each bubble was first seen sending, by its id; an entry goes when its bubble does. */
 const sendingSince = new Map<string, number>();
+/** How many bubbles' send times are kept (for the pin that a finished bubble leaves none behind). */
+export const sendingSinceSize = () => sendingSince.size;
 
 /**
  * Single ✓ when acked/delivered; other states keep one short word (details in title).

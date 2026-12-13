@@ -2,7 +2,7 @@
 // room caps, each ordering pinned. Nothing here talks to a node.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
-import { ControlCenter, setShowLegacyRoomsUi, STILL_SENDING_MS } from '../src/control/Shell';
+import { ControlCenter, sendingSinceSize, setShowLegacyRoomsUi, STILL_SENDING_MS } from '../src/control/Shell';
 import { setLanguagePref } from '../src/i18n';
 import { sampleSource, SAMPLE_OWN_ID, SAMPLE_PRESETS, SAMPLE_ROOM_ID } from '../src/control/sample';
 import type { BudgetView, LiveEvent, OwnerContactApproval, RoomQuote } from '../src/control/types';
@@ -222,9 +222,12 @@ describe('a send still going after 10 s says so, and never after its result', ()
     expect(still()!.closest('[data-sending]')).not.toBeNull();
     expect(still()!.textContent).not.toMatch(/\bpaid\b|\bsent\b|delivered|betalt|sendt|leveret/i);
     expect(mount.querySelectorAll('[data-still-sending]')).toHaveLength(1);
+    const kept = sendingSinceSize();
+    expect(kept).toBeGreaterThan(0);
     pending[0].settle(receipt('m-slow', A));
     await vi.waitFor(() => expect(sending()).toHaveLength(0));
     expect(still()).toBeNull();
+    expect(sendingSinceSize()).toBe(kept - 1);
     await until(Date.now() + STILL_SENDING_MS * 2);
     expect(still()).toBeNull();
   });
@@ -239,6 +242,45 @@ describe('a send still going after 10 s says so, and never after its result', ()
     await vi.waitFor(() => expect(sending()).toHaveLength(0));
     await until(Date.now() + STILL_SENDING_MS * 2);
     expect(still()).toBeNull();
+  });
+
+  // D7: a send queued behind one whose result becomes unknown is held. The hold drops its bubble
+  // and adds the held card in one batch, so the line never sits beside the held card.
+  const twoQueued = async () => {
+    const ctx = await begin();
+    const at = await pressed('first slow');
+    type('second queued');
+    await vi.waitFor(() => expect($('[data-send-price]')?.textContent ?? '').toMatch(/\d/));
+    $<HTMLButtonElement>('[data-send]')!.click();
+    await vi.waitFor(() => expect(sending()).toHaveLength(2));
+    let together = false;
+    const watch = new MutationObserver(() => { if ($('[data-unsent="held"]') && still()) together = true; });
+    watch.observe(mount, { childList: true, subtree: true });
+    return { ...ctx, at, seenTogether: () => { watch.disconnect(); return together; } };
+  };
+
+  it('a queued send held after 10 s loses the line in the same render as its held card', async () => {
+    const { pending, at, seenTogether } = await twoQueued();
+    await until(at + STILL_SENDING_MS + 300);
+    expect(mount.querySelectorAll('[data-still-sending]')).toHaveLength(2);
+    pending[0].fail({ code: 'payment_unknown', message: 'Outcome unknown.' });
+    await vi.waitFor(() => expect(unsent().map((u) => u.getAttribute('data-unsent'))).toContain('held'));
+    expect(sending()).toHaveLength(0);
+    expect(still()).toBeNull();
+    expect(seenTogether()).toBe(false);
+    await until(Date.now() + STILL_SENDING_MS * 2);
+    expect(still()).toBeNull();
+  });
+
+  it('a queued send held before 10 s never shows the line', async () => {
+    const { pending, at, seenTogether } = await twoQueued();
+    await until(at + STILL_SENDING_MS / 2);
+    expect(still()).toBeNull();
+    pending[0].fail({ code: 'payment_unknown', message: 'Outcome unknown.' });
+    await vi.waitFor(() => expect(unsent().map((u) => u.getAttribute('data-unsent'))).toContain('held'));
+    await until(at + STILL_SENDING_MS * 3);
+    expect(still()).toBeNull();
+    expect(seenTogether()).toBe(false);
   });
 
   it('an unknown result replaces the bubble and the line with its own card', async () => {
