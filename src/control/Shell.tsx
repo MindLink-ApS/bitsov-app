@@ -8792,7 +8792,7 @@ function BudgetBar(props: {
                     <strong>{fmtAmount(q().message_msat, 'up')}</strong> {tr('uiAMessageThisFirstMessageCosts')}{' '}
                     <strong>{shownTotal(q().total_msat, [q().admission_msat, q().message_msat, q().max_routing_fee_msat ?? 0])}</strong> {tr('uiInAllIncluding')} {feeCeiling(q().max_routing_fee_msat ?? 0)}{tr('uiNothingIsPaidUntilYouSend')}
                   </p>
-                  <p class="hint" data-door-explained="theirs">{tr('doorTheirsExplained', who())}</p>
+                  <p class="hint" data-door-explained="theirs">{petnameOf(props.target) ? tr('doorTheirsExplained', who()) : tr('doorTheirsExplainedNoName')}</p>
                 </>)}
               </Show>
               <Show

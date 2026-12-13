@@ -7,6 +7,8 @@ describe('the door, said in plain words', () => {
     expect(appEn.doorTheirsExplained).toBe('Their door: what {0} charges a new contact to reach them the first time.');
     expect(appDa.doorTheirsExplained).toBe('Deres dør: det, {0} tager for, at en ny kontakt kan nå dem første gang.');
     expect(appEn.doorYoursExplained).toBe('Your door: what strangers pay to reach you the first time. You set it.');
+    expect(appEn.doorTheirsExplainedNoName).toBe('Their door: what they charge a new contact to reach them the first time.');
+    expect(appDa.doorTheirsExplainedNoName).toBe('Deres dør: det, de tager for, at en ny kontakt kan nå dem første gang.');
     expect(appDa.doorYoursExplained).toBe('Din dør: det, fremmede betaler for at nå dig første gang. Du bestemmer beløbet.');
   });
 
