@@ -6420,6 +6420,8 @@ function Composer(props: {
   const touchable = () => spends() && !room() && props.actions.device()?.state === 'registered';
   /** A phone that cannot spend: every send from it is refused, so Send waits with the reason. */
   const phoneGate = () => (spends() && !room() ? props.actions.sendGate?.(target()) ?? null : null);
+  /** The first message to someone new, from a phone that cannot spend: its price is said once, inside the reason. */
+  const gatedFirst = () => phoneGate() !== null && doorWanted();
   const budget = () => props.budget ?? null;
   /** The book's rolling limits apply even when a separate spending window supplies authority. */
   const appBudgetRemaining = () => {
@@ -6706,7 +6708,7 @@ function Composer(props: {
       ? null
       : priceBreakdown(props.quote, messageShown().msat);
   const priceLine = () => {
-    if (!draft().trim()) return null;
+    if (!draft().trim() || gatedFirst()) return null;
     if (paidLine()) return paidLine();
     if (priceProblem()) return priceProblem();
     const cap = messageShown().msat;
@@ -6715,7 +6717,16 @@ function Composer(props: {
     return tr('uiUpToIncludesMaxRoutingFee', fmtAmount(cap, 'up'));
   };
 
+  /** The first message's ceiling while gated, only from a fresh, valid quote: stale or unknown says nothing. */
+  const gatedFirstTotal = (): string | null => {
+    if (!gatedFirst() || readmitPrice() || priceProblem() || props.budgetStale) return null;
+    const q = doorQuote();
+    return q ? shownTotal(q.total_msat, [q.admission_msat, q.message_msat, q.max_routing_fee_msat ?? 0]) : null;
+  };
+
   const firstContactCostLine = (): string | null => {
+    // Gated: no itemised line and no price problem; the reason carries the one price.
+    if (gatedFirst()) return null;
     if (!doorWanted() || (!door() && !readmitPrice())) return null;
     const q = readmitPrice() ?? doorQuote();
     if (priceProblem()) return priceProblem();
@@ -7790,7 +7801,7 @@ function Composer(props: {
     if (mode() === 'file' && !file()) return tr('uiChooseAFileFor', props.name);
     if (mode() === 'file' && cardExpired()) return tr('uiTheirCardHasExpired');
     if (mode() === 'file' && queue.blocked()) return queue.blocked();
-    if (phoneGate()) return phoneGate();
+    if (phoneGate()) return gatedFirstTotal() ? `${phoneGate()} ${tr('phoneSendFirstMessagePrice', props.name, gatedFirstTotal()!)}` : phoneGate();
     if (props.moneyBlocked) return tr('firstSpendOffline');
     if (spends() && props.budgetStale) return tr('firstSpendChecking');
     if (busy()) return tr('firstSpendBusy');
@@ -8331,7 +8342,7 @@ function Composer(props: {
               room={room()}
               target={target()}
               priceMsat={shown().msat}
-              door={doorQuote()}
+              door={gatedFirst() ? null : doorQuote()}
               firstPick={firstPick()}
               onFirstPick={setFirstPick}
               error={props.budgetError ?? props.approvalError}
@@ -8355,7 +8366,7 @@ function Composer(props: {
           lapse={props.spend?.state === 'expired' ? props.spend.lapse : null}
           dailyExpired={budget()?.autopay.state === 'expired'}
           onRetry={priceProblem() && priceProblem() !== tr('uiPriceLoading') && !busy() ? retryPrice : undefined}
-          costLine={mode() === 'file' && props.filePrice
+          costLine={gatedFirst() ? null : mode() === 'file' && props.filePrice
             ? tr('firstSpendFileCost', fmtAmount(props.filePrice.principal_msat, 'up'), fmtAmount(props.filePrice.max_routing_fee_msat, 'up'), shownTotal(props.filePrice.total_msat, [props.filePrice.principal_msat, props.filePrice.max_routing_fee_msat]))
             : firstContactCostLine() ?? priceLine() ?? tr('uiPriceLoading')}
           blockedReason={disabledReason()}

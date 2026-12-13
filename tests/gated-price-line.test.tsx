@@ -1,0 +1,145 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { render } from 'solid-js/web';
+import { createSignal } from 'solid-js';
+import { ControlCenter } from '../src/control/Shell';
+import { sampleSource, SAMPLE_OWN_ID, SAMPLE_PEERS, SAMPLE_PRESETS } from '../src/control/sample';
+import type { Source } from '../src/control/source';
+import type { FirstContactQuote } from '../src/control/types';
+import { setLanguagePref } from '../src/i18n';
+
+// A phone that cannot spend shows a price only where it helps a decision. For
+// the first message to someone new, that is one line: why Send waits, then
+// what that message costs right now. The itemised door lines and the daily
+// choice's cost line stay hidden while the gate holds. A quote that is stale
+// or unknown adds nothing: the reason stands alone.
+
+const GATE = {
+  en: 'Approve spending on the computer next to your box to send from this phone.',
+  da: 'Godkend forbrug på computeren ved siden af din boks for at sende fra denne telefon.',
+} as const;
+const peer = SAMPLE_PEERS[0];
+const NAME = peer.label;
+const quote = (over: Partial<FirstContactQuote> = {}): FirstContactQuote => ({
+  recipient: peer.node_id, admission_msat: 3000, message_msat: 2000, max_routing_fee_msat: 0, total_msat: 5000,
+  expires_at: Math.floor(Date.now() / 1000) + 600, ...over,
+});
+
+let dispose: (() => void) | undefined;
+afterEach(() => { dispose?.(); document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); setLanguagePref('en'); });
+
+function newContact(source: Source, q: (() => Promise<FirstContactQuote>) | null) {
+  source.peers = async () => [peer];
+  source.messages = async () => [];
+  source.budgetStatus = async () => ({
+    paused: false, waiting_for_owner: false, preset: 'careful',
+    autopay: { state: 'open', open_until_ms: Date.now() + 86_400_000, ceiling_msat: 500_000, basis: 'node_grant' },
+    ceiling_msat: 500_000, spent_msat: 0, unsettled_msat: 0, rows: [],
+    presets: SAMPLE_PRESETS, window_ms: 86_400_000, max_daily_msat: 100_000_000, node_grant: null,
+  });
+  source.priceQuote = async () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 0, max_routing_fee_msat: 0, peer_stale: false });
+  if (q) source.firstContactQuote = q;
+}
+async function mount(source: Source, phone: boolean, scoped: () => boolean = () => false) {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(phone ? 'iPhone' : 'Macintosh');
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+  dispose = render(() => (
+    <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={null}
+      phone={phone} remote={phone} localApproval={!phone} spendScoped={scoped()} />
+  ), document.body);
+  await vi.waitFor(() => expect(document.querySelector('[data-track^="peer:"]')).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('[data-track^="peer:"]')!.click();
+  await vi.waitFor(() => expect(document.querySelector('[data-composer]')).not.toBeNull());
+  const box = document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;
+  box.value = 'hello'; box.dispatchEvent(new Event('input', { bubbles: true }));
+}
+const $ = (s: string) => document.querySelector<HTMLElement>(s);
+const reason = () => $('[data-composer] [data-send-disabled-reason]')?.textContent ?? null;
+const prices = () => ({
+  itemised: $('[data-first-contact-cost]'),
+  sendPrice: $('[data-send-price]')?.textContent ?? '',
+  doorQuote: $('[data-door-quote]'),
+});
+
+it.each(['en', 'da'] as const)('%s: gated with a fresh quote: one line, the reason then the price, and nothing itemised', async (lang) => {
+  setLanguagePref(lang);
+  const source = sampleSource(); newContact(source, async () => quote());
+  await mount(source, true);
+  const line = lang === 'en'
+    ? `${GATE.en} Right now, the first message to ${NAME} costs up to 5 sats.`
+    : `${GATE.da} Lige nu koster den første besked til ${NAME} højst 5 sats.`;
+  await vi.waitFor(() => expect(reason()).toBe(line));
+  expect(($('[data-composer] [data-send]') as HTMLButtonElement).disabled).toBe(true);
+  const p = prices();
+  expect(p.itemised).toBeNull();
+  expect(p.doorQuote).toBeNull();
+  expect(p.sendPrice).toBe('');
+  // The total is said once on screen.
+  expect((document.body.textContent!.match(/5 sats/g) ?? []).length).toBe(1);
+});
+
+it('gated: the total is the rounded-up ceiling, figured exactly as the itemised line figures it', async () => {
+  const parts = { admission_msat: 3000, message_msat: 2000, max_routing_fee_msat: 1, total_msat: 5001 };
+  // Ungated, the itemised line's own total for this quote.
+  const mac = sampleSource(); newContact(mac, async () => quote(parts));
+  await mount(mac, false);
+  await vi.waitFor(() => expect($('[data-first-contact-cost]')).not.toBeNull());
+  expect($('[data-first-contact-cost]')!.textContent).toContain('about 6 sats');
+  dispose?.(); document.body.innerHTML = '';
+  const phone = sampleSource(); newContact(phone, async () => quote(parts));
+  await mount(phone, true);
+  await vi.waitFor(() => expect(reason()).toBe(`${GATE.en} Right now, the first message to ${NAME} costs up to about 6 sats.`));
+});
+
+it.each([
+  ['expired', () => async () => quote({ expires_at: Math.floor(Date.now() / 1000) - 5 })],
+  ['unavailable', () => async () => { throw { code: 'node', message: 'no quote' }; }],
+  ['still loading', () => () => new Promise<FirstContactQuote>(() => {})],
+  ['invalid', () => async () => quote({ total_msat: 0 })],
+] as const)('gated with a quote that is %s: the reason only, and no price anywhere', async (_what, q) => {
+  const source = sampleSource(); newContact(source, q());
+  await mount(source, true);
+  await vi.waitFor(() => expect(reason()).toBe(GATE.en));
+  await new Promise(r => setTimeout(r, 50));
+  expect(reason()).toBe(GATE.en);
+  const p = prices();
+  expect(p.itemised).toBeNull();
+  expect(p.doorQuote).toBeNull();
+  expect(p.sendPrice).toBe('');
+});
+
+it('not gated (the owner computer): the itemised line is unchanged and no gate words show', async () => {
+  const source = sampleSource(); newContact(source, async () => quote());
+  await mount(source, false);
+  await vi.waitFor(() => expect($('[data-first-contact-cost]')).not.toBeNull());
+  expect($('[data-first-contact-cost]')!.textContent).toContain('5 sats');
+  expect(document.body.textContent).not.toContain(GATE.en);
+  expect(document.body.textContent).not.toContain('Right now, the first message');
+});
+
+it('a daily-choice sheet already open when the gate starts drops its cost line: the reason carries the price', async () => {
+  const source = sampleSource(); newContact(source, async () => quote());
+  const open = source.budgetStatus;
+  // No daily approval yet: Send opens the daily choice.
+  source.budgetStatus = async () => ({ ...await open(), autopay: { state: 'off' as const, open_until_ms: null, ceiling_msat: 0, basis: 'node_grant' as const } } as Awaited<ReturnType<Source['budgetStatus']>>);
+  const [scoped, setScoped] = createSignal(true);
+  await mount(source, true, scoped);
+  await vi.waitFor(() => expect(($('[data-composer] [data-send]') as HTMLButtonElement).disabled).toBe(false));
+  ($('[data-composer] [data-send]') as HTMLButtonElement).click();
+  await vi.waitFor(() => expect($('[data-first-spend-cost]')).not.toBeNull());
+  setScoped(false);
+  await vi.waitFor(() => expect(reason()).toBe(`${GATE.en} Right now, the first message to ${NAME} costs up to 5 sats.`));
+  expect($('[data-first-spend-cost]')).toBeNull();
+  expect($('[data-first-spend-keyboard-cost]')).toBeNull();
+});
+
+it('gated, to someone already written to (no door): the reason stays as it is and the message price line is kept', async () => {
+  const source = sampleSource();
+  const budget = source.budgetStatus;
+  source.budgetStatus = async () => ({ ...await budget(), node_grant: null });
+  await mount(source, true);
+  await vi.waitFor(() => expect(reason()).toBe(GATE.en));
+  await vi.waitFor(() => expect($('[data-send-price]')?.textContent ?? '').toMatch(/sat/));
+  expect($('[data-first-contact-cost]')).toBeNull();
+  expect(document.body.textContent).not.toContain('Right now, the first message');
+});
