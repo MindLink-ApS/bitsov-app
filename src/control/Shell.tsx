@@ -1553,13 +1553,14 @@ export function ControlCenter(props: Props) {
   const [sendRefusedAt, setSendRefusedAt] = createSignal<string | null>(null);
   // A new token or grant ends the hold: the next press asks the box again.
   createEffect(() => { const key = sendAuthorityKey(); if (untrack(sendRefusedAt) !== null && untrack(sendRefusedAt) !== key) setSendRefusedAt(null); });
-  const sendGate = (peer: string): string | null => {
+  // With no peer (a room, a call to come) only a token `spend` or a grant can let it go.
+  const sendGate = (peer?: string): string | null => {
     if (!phonePairing()) return null;
     if (sendRefusedAt() !== null && sendRefusedAt() === sendAuthorityKey()) return tr('phoneSendNeedsSpendApproval');
     if (props.spendScoped === true) return null;
     const grant = budget()?.node_grant ?? null;
     // A contact envelope is carried by a grant, so a grant alone already lets the send go.
-    const envelopeLive = (grant?.envelopes?.[peer.toLowerCase()] ?? 0) > Date.now();
+    const envelopeLive = peer !== undefined && (grant?.envelopes?.[peer.toLowerCase()] ?? 0) > Date.now();
     if (grant !== null || envelopeLive) return null;
     return tr('phoneSendNeedsSpendApproval');
   };
@@ -2774,8 +2775,12 @@ export function ControlCenter(props: Props) {
                       quote={(peer) => source.priceQuote(peer).catch(() => null)}
                       budgetSkip={roomBudgetSkip}
                       moneyBlocked={moneyBlocked()}
-                      canSpend={roomCanSpend()}
-                      spendGate={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}
+                      // A phone that cannot spend is refused on every leg: Send waits with the phone gate's words,
+                      // not an approval this phone cannot give.
+                      canSpend={roomCanSpend() && sendGate() === null}
+                      spendGate={<Show when={sendGate()} fallback={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}>
+                        {(words) => <p class="hint" role="status" data-room-phone-gate>{words()}</p>}
+                      </Show>}
                       now={now()}
                       send={(legs, plaintext, text) => roomSend(room(), legs, plaintext, text)}
                       onLeave={() => {
