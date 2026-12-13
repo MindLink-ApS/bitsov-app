@@ -1856,7 +1856,7 @@ export function ControlCenter(props: Props) {
     },
     onMissed: call => {
       missedCalls.add(call, openKey() === `peer:${call.peer}` && document.hasFocus() && !contextOpen() && walletTab() === null);
-      notifications?.missedCall(`${call.peer}:${call.callId}`);
+      notifications?.missedCall(`${call.peer}:${call.callId}`, callNameOf(call.peer));
     },
     onWaiting: views => {
       setWaitingCalls(views);
