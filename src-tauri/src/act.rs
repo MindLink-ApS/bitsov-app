@@ -1711,7 +1711,37 @@ pub fn blob_within_cap(blob: &FileBlob) -> Result<(), String> {
 /// Cap on the save-dialog name suggestion (peer input can be arbitrarily long).
 pub const SAVE_NAME_MAX: usize = 180;
 
-/// A single path segment for the save dialog: no directories, no empty name.
+/// Unicode format characters (general category Cf): invisible, and the bidi
+/// ones reorder how a name reads. "report<U+202E>fdp.exe" shows as
+/// "reportexe.pdf". A peer's file name must never carry one into a save dialog
+/// or a saved file.
+fn is_format_char(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891 | 0x08E2 | 0x180E
+        | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F
+        | 0xFEFF | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
+        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
+}
+
+/// Windows device names: as a file name (any extension, any case) they open
+/// the device, not a file. CON, PRN, AUX, NUL, CONIN$, CONOUT$, and COM or LPT
+/// followed by 1-9 or a superscript ¹ ² ³.
+fn is_reserved_stem(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches([' ', '.']).to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") { return true; }
+    let Some(port) = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")) else { return false };
+    let mut rest = port.chars();
+    matches!((rest.next(), rest.next()), (Some('1'..='9' | '\u{B9}' | '\u{B2}' | '\u{B3}'), None))
+}
+
+/// Keep at most `SAVE_NAME_MAX` characters, then drop trailing spaces and dots (Windows reserved tails).
+fn cap_save_name(name: &str) -> String {
+    let truncated: String = name.chars().take(SAVE_NAME_MAX).collect();
+    truncated.trim_end_matches([' ', '.']).to_string()
+}
+
+/// A single path segment for the save dialog: no directories, no empty name,
+/// no control or format characters, never a Windows device name, capped after all of that.
 pub fn safe_save_name(filename: &str) -> String {
     let base = filename
         .rsplit(['/', '\\'])
@@ -1721,12 +1751,13 @@ pub fn safe_save_name(filename: &str) -> String {
         .trim_start_matches('.');
     let cleaned: String = base
         .chars()
-        .map(|c| if c.is_control() || c == ':' { '_' } else { c })
+        .map(|c| if c.is_control() || is_format_char(c) || c == ':' { '_' } else { c })
         .collect();
-    // Truncate then drop trailing spaces/dots (Windows reserved tails).
-    let truncated: String = cleaned.chars().take(SAVE_NAME_MAX).collect();
-    let trimmed = truncated.trim_end_matches([' ', '.']).to_string();
-    if trimmed.is_empty() { "file".into() } else { trimmed }
+    let mut name = cap_save_name(&cleaned);
+    if is_reserved_stem(&name) {
+        name = cap_save_name(&format!("_{name}"));
+    }
+    if name.is_empty() { "file".into() } else { name }
 }
 
 /// Decode base64 and write exactly to `path` (caller chose it via the save dialog).
@@ -2511,6 +2542,32 @@ mod tests {
         assert_eq!(safe_save_name("a\\b:c.png"), "b_c.png");
         assert_eq!(safe_save_name("..."), "file");
         assert_eq!(safe_save_name("note.txt   "), "note.txt");
+        // A peer's name never reorders or hides itself: bidi and other format characters become '_'.
+        assert_eq!(safe_save_name("report\u{202E}fdp.exe"), "report_fdp.exe");
+        for c in ['\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+                  '\u{200E}', '\u{200F}', '\u{061C}', '\u{200B}', '\u{FEFF}', '\u{00AD}', '\u{E0041}'] {
+            let saved = safe_save_name(&format!("a{c}b.txt"));
+            assert_eq!(saved, "a_b.txt", "U+{:04X}", c as u32);
+            assert!(!saved.chars().any(is_format_char), "U+{:04X}", c as u32);
+        }
+        // Windows device names, in any case and with any extension, are renamed; a longer word is not one.
+        for (raw, want) in [("CON", "_CON"), ("nul.txt", "_nul.txt"), ("Com1.log", "_Com1.log"), ("LPT9", "_LPT9"),
+                            ("aux.tar.gz", "_aux.tar.gz"), ("CON .txt", "_CON .txt"), ("PRN.", "_PRN"),
+                            ("com\u{B2}.txt", "_com\u{B2}.txt"), ("LPT\u{B9}", "_LPT\u{B9}"), ("COM\u{B3}.log", "_COM\u{B3}.log"),
+                            ("conin$.txt", "_conin$.txt"), ("CONOUT$", "_CONOUT$")] {
+            assert_eq!(safe_save_name(raw), want, "{raw}");
+        }
+        for name in ["CONSOLE.txt", "COM0", "COM10", "LPTX", "COM\u{B2}\u{B3}", "LPT\u{2074}", "CONIN", "nullable.md", "icon.png"] {
+            assert_eq!(safe_save_name(name), name, "{name}");
+        }
+        // Ordinary names are unchanged, Danish letters and spaces included.
+        for name in ["Kvittering for maj.pdf", "photo 2.jpg", "æøå.txt", "日本語.txt"] {
+            assert_eq!(safe_save_name(name), name);
+        }
+        // The cap holds after every rule, a device rename included.
+        let long_reserved = format!("CON.{}", "x".repeat(400));
+        let saved = safe_save_name(&long_reserved);
+        assert!(saved.starts_with("_CON.") && saved.chars().count() <= SAVE_NAME_MAX, "{saved}");
         let long = format!("{}.png", "a".repeat(SAVE_NAME_MAX + 40));
         let capped = safe_save_name(&long);
         assert!(capped.len() <= SAVE_NAME_MAX);
