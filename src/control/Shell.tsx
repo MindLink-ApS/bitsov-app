@@ -157,6 +157,7 @@ import {
   type Unread,
   priceBreakdown,
   messagePerPaymentMax,
+  strangerName,
 } from './state';
 import type {
   CallQuote,
@@ -1231,7 +1232,7 @@ export function ControlCenter(props: Props) {
               void meetings.receive(event.message, ownId());
               const invited = meetingView();
               if (invited.phase === 'invited' && invited.id && (beforeMeeting.phase !== 'invited' || beforeMeeting.id !== invited.id)) {
-                notifications?.call(invited.id, nameOf(event.message.sender), () => meetingView().phase === 'invited' && meetingView().id === invited.id);
+                notifications?.call(invited.id, callNotifyName(event.message.sender), () => meetingView().phase === 'invited' && meetingView().id === invited.id);
               }
               return;
             }
@@ -1852,7 +1853,7 @@ export function ControlCenter(props: Props) {
       }
       if (view.phase === 'incoming') clearCallApprovalPeer();
       setCallView(view);
-      if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNameOf(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!));
+      if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!));
     },
     onMissed: call => {
       missedCalls.add(call, openKey() === `peer:${call.peer}` && document.hasFocus() && !contextOpen() && walletTab() === null);
@@ -1861,7 +1862,7 @@ export function ControlCenter(props: Props) {
     onWaiting: views => {
       setWaitingCalls(views);
       for (const view of views) if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) {
-        notifications?.call(`${view.peer}:${view.callId}`, callNameOf(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!));
+        notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!));
       }
     },
     onStreams: (local, remote) => setCallStreams({ local, remote }),
@@ -2618,7 +2619,7 @@ export function ControlCenter(props: Props) {
           <Show when={introNotice()}>
             {(n) => (
               <p class="ok-note intro-notice" data-intro-notice={n().node_id} role="status">
-                {tr('caConnectedTo')}{' '}{shortId(n().node_id)}{' '}{tr('caFromTheirIntroductionNothingWasPaid')}{' '}
+                {tr('caConnectedTo')}{' '}<span class="name" title={n().node_id} data-intro-notice-name>{strangerName(n().node_id)}</span>{' '}{tr('caFromTheirIntroductionNothingWasPaid')}{' '}
                 <button type="button" class="link" data-intro-notice-open onClick={() => openIntroduced(n())}>
                   {tr('caOpenConversation')}</button>{' '}
                 <button type="button" class="link" onClick={() => setIntroNotice(null)}>
@@ -3423,7 +3424,7 @@ function Rail(props: {
                 title={tr('uiPaidYourDoorPriceNotAContact')}
                 onClick={() => props.onOpen({ kind: 'peer', id })}
               >
-                <span class="name id">{shortId(id)}</span>
+                <span class="name" title={id} data-door-track-name>{strangerName(id)}</span>
                 <Show when={(props.unread[`peer:${id}`] ?? 0) > 0} fallback={<span class="meta">{tr('uiPaid')}</span>}>
                   <span class="badge">{props.unread[`peer:${id}`]}</span>
                 </Show>
@@ -5300,6 +5301,9 @@ function DeliveryMark(props: { d: Delivery }) {
  * refused at your door, or your send refused at theirs. Stated as facts; no
  * button that would admit, add or pay.
  */
+/** The name a call notification shows: the owner's own name for them, else none, so it reads "Someone". */
+export const callNotifyName = (id: string) => { const p = callPersonName(id); return p.known ? p.name : ''; };
+
 function DoorView(props: { card: DoorCard; at: number; nameOf: (id: string) => string }) {
   const c = props.card;
   // A price someone must pay rounds up; money that reached you rounds down,
@@ -5317,9 +5321,14 @@ function DoorView(props: { card: DoorCard; at: number; nameOf: (id: string) => s
           {(x) => (
             <>
               <p class="door-head">
-                <span class="id" title={x().sender}>{shortId(x().sender)}</span>{' '}{tr('uiPaid')}{' '}<Show when={x().paid_msat !== null} fallback={tr('caYourPriceLower')}>{amt(x().paid_msat!, 'down')}</Show>{' '}{tr('caToReachYou')}</p>
+                <span class="name" data-door-sender>{strangerName(x().sender)}</span>{' '}{tr('uiPaid')}{' '}<Show when={x().paid_msat !== null} fallback={tr('caYourPriceLower')}>{amt(x().paid_msat!, 'down')}</Show>{' '}{tr('caToReachYou')}</p>
               <p class="door-proof">{tr('caSettledRecipientBoundSingleUse')}</p>
               <p class="door-note">{tr('caNotAContactAndNotAddedNothingIsKept')}</p>
+              {/* Their key is technical: only under Details. */}
+              <details class="quiet-detail" data-door-sender-detail>
+                <summary>{tr('uiDetails')}</summary>
+                <code class="id">{x().sender}</code>
+              </details>
             </>
           )}
         </Match>

@@ -884,6 +884,10 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(host.used('message_send')).toHaveLength(0);
     // It finished in the background: a notice, and the peer one tap away.
     await waitFor(() => expect($(`[data-intro-notice="${STRANGER}"]`)).not.toBeNull());
+    // Never their raw key on the notice: "Connected to Someone new from their introduction."
+    expect($('[data-intro-notice-name]')!.textContent).toBe('Someone new');
+    expect($('[data-intro-notice]')!.textContent).not.toContain(STRANGER.slice(0, 8));
+    expect($('[data-intro-notice]')!.textContent).not.toContain(STRANGER.slice(-8));
     $<HTMLButtonElement>('[data-intro-notice] [data-intro-notice-open]')!.click();
     await waitFor(() => expect($(`[data-introduced="${STRANGER}"]`)).not.toBeNull());
     expect($('[data-intro-notice]')).toBeNull();
