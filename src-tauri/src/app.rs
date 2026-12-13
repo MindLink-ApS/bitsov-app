@@ -16299,7 +16299,7 @@ mod control_act_tests {
 
     /// One room send against a node that answers `reply`: its error code, and the budget
     /// ledger's entries before and after.
-    async fn room_send_against(reply: serde_json::Value) -> (Fake, String, usize, usize) {
+    async fn room_send_against(reply: serde_json::Value) -> (Fake, &'static str, usize, usize) {
         let routes: Routes = Arc::new(move |m, p, b| {
             if p == "/messages/compose" { return (200, reply.to_string()); }
             happy()(m, p, b)
@@ -16323,7 +16323,8 @@ mod control_act_tests {
         // Send again is open: the same room send goes to the node a second time.
         let again = do_message_send(&node.state, ROOM, true, "hi", 13000,
             Some(std::collections::HashMap::from([(A.into(), 7000), (C.into(), 6000)]))).await.unwrap_err();
-        assert_eq!((again.code.as_str(), again.message.as_str()), ("room_none_reached", act::ROOM_NONE_REACHED));
+        assert_eq!(again.code, "room_none_reached");
+        assert_eq!(again.message, act::ROOM_NONE_REACHED);
         assert_eq!(node.posts().iter().filter(|(p, _)| p == "/messages/compose").count(), 2);
     }
 
