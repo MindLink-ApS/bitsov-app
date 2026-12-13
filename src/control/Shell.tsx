@@ -3419,6 +3419,7 @@ export function ControlCenter(props: Props) {
             moneyBlocked={moneyBlocked()}
             paymentHold={queue.blocked() ? tr('payHoldUnknown') : null}
             paymentOpen={!!queue.blocked() || (budget()?.unsettled_msat ?? 0) > 0}
+            spendHeld={!!queue.blocked()}
             spend={spend()}
             spendGate={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}
             now={now()}

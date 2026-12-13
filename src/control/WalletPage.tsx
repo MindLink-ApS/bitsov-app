@@ -145,8 +145,10 @@ export function WalletPage(props: {
   moneyBlocked: boolean;
   /** A payment result is not known yet: no new payment until it is checked (the reason), else null. */
   paymentHold?: string | null;
-  /** A payment's result is not known yet (check first, or unsettled in the budget): nothing can be spent. */
+  /** A payment's result is not known yet (check first, or unsettled in the budget): figures may change. */
   paymentOpen?: boolean;
+  /** This app holds its paid sends until a check knows that result (check first). */
+  spendHeld?: boolean;
   spend: SpendView | null;
   /** The one tap that opens the ten-minute window (the composer's SpendBar). */
   spendGate: JSX.Element;
@@ -233,10 +235,12 @@ export function WalletPage(props: {
               <>
                 {/* What the person can spend now, and what comes back: never folded (fold rule 2). */}
                 {/* 0 is a known figure, so the test is null, not falsy. */}
-                {/* While a payment's result is open nothing can be spent, so the figure gives way. */}
-                <Show when={!props.paymentOpen} fallback={<p class="wallet-spend-now held" data-wallet-spend-held>{tr('walletSpendHeld')}</p>}>
+                {/* While this app holds its sends, nothing can be spent from it, so the figure gives way. */}
+                <Show when={!props.spendHeld} fallback={<p class="wallet-spend-now held" data-wallet-spend-held>{tr('walletSpendHeld')}</p>}>
                 <Show when={spendNow(props.wallet, notReady()) !== null} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-unknown>{tr('walletSpendUnknown')}</p>}>
                   {(() => { const n = () => spendNow(props.wallet, notReady())!; return <p class="wallet-spend-now" data-wallet-spend-now={n()}>{n() === 1 ? tr('walletSpendNowOne') : tr('walletSpendNow', groupDigits(String(n())))}</p>; })()}
+                  {/* Unsettled elsewhere does not hold this app, but the figure is not final. */}
+                  <Show when={props.paymentOpen}><p class="hint" data-wallet-spend-may-change>{tr('walletSpendableMayChange')}</p></Show>
                 </Show>
                 </Show>
                 <Show when={(props.wallet?.channels.length ?? 0) > 0}>
