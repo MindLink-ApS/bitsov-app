@@ -18,6 +18,8 @@ const DA = 'Godkend forbrug på computeren ved siden af din boks for at sende fr
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals(); setLanguagePref('en'); resetRooms(); });
 
+/** Ends one mount so the next case starts clean. */
+function unmount() { dispose?.(); dispose = undefined; document.body.replaceChildren(); resetRooms(); vi.restoreAllMocks(); }
 const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel);
 type Shape = { phone: boolean; remote: boolean; localApproval: boolean; spendScoped?: boolean };
 const PHONE: Shape = { phone: true, remote: true, localApproval: false };
@@ -96,7 +98,7 @@ it('a phone with a node grant, or with spend on its token, can send to the room'
   await openRoom(source(GRANT), PHONE);
   await vi.waitFor(() => expect(send().disabled).toBe(false));
   expect(gateWords()).toBeNull();
-  dispose?.(); dispose = undefined; document.body.replaceChildren(); resetRooms(); vi.restoreAllMocks();
+  unmount();
   await openRoom(source(null), { ...PHONE, spendScoped: true });
   await vi.waitFor(() => expect(send().disabled).toBe(false));
   expect(gateWords()).toBeNull();

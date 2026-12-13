@@ -316,6 +316,12 @@ export type Actions = {
    * a free one, and it cannot approve spending itself over remote access.
    */
   sendGate?: (peer: string) => string | null;
+  /**
+   * Why a call cannot start from this phone, or null: the send gate's phone, or
+   * (node-routed calls) no live grant to carry one. Call, Ring and the approval
+   * sheet all wait on it: the phone cannot approve spending itself.
+   */
+  callGate?: () => string | null;
   reconcile: () => Promise<Outcome<string>>;
   pendingRevision: () => number;
   /** The owner's one approval for a daily total (B2). */
@@ -1619,6 +1625,13 @@ export function ControlCenter(props: Props) {
     void loadWallet();
     return outcomes;
   };
+  const callGate = (): string | null => {
+    if (!phonePairing()) return null;
+    // `no_grant` is callReadiness's first check, so continuity and the minute limit cannot change it.
+    const readiness = callReadiness({ grant: budget()?.node_grant ?? null, now: Date.now(), continuity: false });
+    const noGrant = nodeRoutedAudio() && !readiness.ready && readiness.reason === 'no_grant';
+    return sendGate() !== null || noGrant ? tr('phoneCallNeedsSpendApproval') : null;
+  };
   /** A budget open for autopay, or the owner's ten-minute window: the app may pay now. */
   const roomCanSpend = () => {
     const b = budget();
@@ -1799,6 +1812,9 @@ export function ControlCenter(props: Props) {
     stopWhenSilenced: isMobilePlatform(),
     closeAdmission: (operationId, peer, callId) => source.closeCallAdmission(operationId, peer, callId),
     authorize: async (peer) => {
+      // Placing a call (the only ask with a peer) from a phone that cannot spend never gets the
+      // approval sheet: it cannot approve it here. Answer and reconnects ask as before.
+      if (peer !== undefined && callGate() !== null) return false;
       clearCallApprovalPeer();
       const revision = callApprovalRevision;
       setCallBudgetSats(null);
@@ -2066,6 +2082,7 @@ export function ControlCenter(props: Props) {
     },
     noEnvelopeFor,
     sendGate,
+    callGate,
     approveContact: async (peer, perActMsat) => {
       clearContactApprovalError();
       const revision = contactApprovalRevision;
@@ -4200,9 +4217,11 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // and only from a session whose node keeps a reservation for its minutes.
   const noMinutePrice = () => nodeRoutedAudio() && cost() !== null && ((quote()?.block_msat ?? null) === null || (quote()?.reservation_max_msat ?? null) === null);
   const noMinutesPaid = () => nodeRoutedAudio() && cost() !== null && !noMinutePrice() && quote()?.minutes_payable !== true;
-  const off = () => props.blocked || cost() === null || props.actions.callActive() || noMinutePrice() || noMinutesPaid();
+  /** A phone that cannot spend: Call and Ring wait with the reason, whatever the price. */
+  const phoneGate = () => props.actions.callGate?.() ?? null;
+  const off = () => phoneGate() !== null || props.blocked || cost() === null || props.actions.callActive() || noMinutePrice() || noMinutesPaid();
   const title = () =>
-    why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
+    phoneGate() ?? why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
       ? tr('uiUpToToRingTheirCallPricePlus', fmtAmount(cost()!, 'up'), fmtAmount(quote()!.offer_msat! + quote()!.offer_max_routing_fee_msat, 'up'), feeCeiling(quote()!.offer_max_routing_fee_msat), fmtAmount(signalCost(quote()!), 'up'), fmtAmount(callCost(quote()!)!, 'up'), callStunLabel())
       : tr('uiReadingTheirCallPrice'));
   const priceReady = () => !refreshing() && why() === null;
@@ -4210,7 +4229,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const fetching = () => refreshing() || (quote() === null && why() === null);
   // The header buttons only ask, so they open the confirm while the price is still on its way.
   // An offline contact cannot be rung whatever the price, so that stays shut.
-  const buttonOff = () => props.blocked || props.actions.callActive() || (fetching() ? props.offline === true : off());
+  const buttonOff = () => phoneGate() !== null || props.blocked || props.actions.callActive() || (fetching() ? props.offline === true : off());
   const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCall(props.peer, media, q); };
   // A call pays and rings someone, so one tap only asks: the call/video button
   // opens a small confirm with the price, and Ring places it. A mis-tap on the
