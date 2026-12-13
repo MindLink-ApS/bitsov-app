@@ -16299,6 +16299,8 @@ mod control_act_tests {
 
     /// One room send against a node that answers `reply`: its error code, and the budget
     /// ledger's entries before and after.
+    // Test-only reads of the budget book; its closures return the host's own error type.
+    #[allow(clippy::result_large_err)]
     async fn room_send_against(reply: serde_json::Value) -> (Fake, &'static str, usize, usize) {
         let routes: Routes = Arc::new(move |m, p, b| {
             if p == "/messages/compose" { return (200, reply.to_string()); }
