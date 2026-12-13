@@ -1171,7 +1171,7 @@ describe('the Wallet page', () => {
     expect(folded($('[data-wallet-channel-comes-back]'))).toBe(false);
     expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12 500 sats more are on the chain; move them into a channel to use them here.');
     expect(folded($('[data-wallet-onchain-more]'))).toBe(false);
-    expect(text('[data-wallet-coins-come-back]')).toBe('Coins on the chain come back with your 12 words.');
+    expect(text('[data-wallet-coins-come-back]')).toBe('Coins on the chain come back with your recovery words.');
     expect(folded($('[data-wallet-coins-come-back]'))).toBe(false);
     const cats = $<HTMLDetailsElement>('[data-wallet-categories]')!;
     expect(cats.open).toBe(false);
@@ -1211,6 +1211,15 @@ describe('the Wallet page', () => {
     expect(text('[data-wallet-spend-now]')).toBe('You can spend 0 sats now from your channels.');
   });
 
+  // A restore takes 12 or 24 words (restoreFailure.ts), so the coins line names no number, in either language.
+  it.each(['en', 'da'] as const)('the coins line names no word count (%s)', async (lang) => {
+    setLanguagePref(lang);
+    stubHost({ payments_overview: () => BREAKDOWN });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-coins-come-back]')).not.toBeNull());
+    expect(text('[data-wallet-coins-come-back]')).not.toMatch(/\d/);
+  });
+
   it('spend now in Danish', async () => {
     setLanguagePref('da');
     stubHost({ payments_overview: () => BREAKDOWN });
@@ -1218,7 +1227,7 @@ describe('the Wallet page', () => {
     await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
     expect(text('[data-wallet-spend-now]').replace(/\s/g, ' ')).toBe('Du kan bruge 4 210 sats nu fra dine kanaler.');
     expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12 500 sats mere ligger på kæden; flyt dem til en kanal for at bruge dem her.');
-    expect(text('[data-wallet-coins-come-back]')).toBe('Mønter på kæden kommer tilbage med dine 12 ord.');
+    expect(text('[data-wallet-coins-come-back]')).toBe('Mønter på kæden kommer tilbage med dine gendannelsesord.');
     expect(text('[data-wallet-channel-comes-back]')).toBe('Når en kanal lukkes, kommer din del selv tilbage til din wallet; det kan tage tid og et lille gebyr.');
     expect($('[data-wallet-categories] summary')!.textContent).toBe('Hvad er der i din wallet');
     expect(text('[data-wallet-balance]').toLowerCase()).not.toMatch(/med det samme|alle dine penge/);
