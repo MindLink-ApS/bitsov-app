@@ -1,0 +1,168 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render } from 'solid-js/web';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { HelpLink, HelpPage, HELP_KEYS } from '../src/control/HelpPage';
+import { InitializationRepair } from '../src/onboarding/InitializationRepair';
+import { ControlCenter } from '../src/control/Shell';
+import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
+import { setLanguagePref } from '../src/i18n';
+import { appEn, appDa } from '../src/appCopy';
+
+const WORDS: Record<string, [string, string]> = {
+  helpTitle: ['Help', 'Hjælp'],
+  helpOpen: ['Help', 'Hjælp'],
+  helpLede: ['Short answers to common questions. For anything else, ask whoever set up your box.', 'Korte svar på almindelige spørgsmål. Spørg den, der har sat din boks op, om alt andet.'],
+  helpLostTitle: ['If a phone is lost', 'Hvis en telefon er væk'],
+  helpLost: [
+    'A phone you approved for spending can still pay your contacts, within its limits, until it is removed at your box or its approval ends. Pausing payments on another device does not stop it. Ask whoever set up your box to remove it there.',
+    'En telefon, du har godkendt forbrug for, kan stadig betale dine kontakter inden for sine grænser, indtil den bliver fjernet på din boks, eller dens godkendelse udløber. En pause på et andet apparat stopper den ikke. Bed den, der har sat din boks op, om at fjerne den der.',
+  ],
+  helpNewPhoneTitle: ['A new phone', 'En ny telefon'],
+  helpNewPhone: [
+    'On the new phone, choose Connect to your box and follow the steps. Your money stays in your box. To pay from the new phone, spending is approved again on the computer connected to your box.',
+    'Vælg Forbind til din boks på den nye telefon, og følg trinnene. Dine penge bliver i din boks. For at betale fra den nye telefon skal forbrug godkendes igen på computeren, der er forbundet med din boks.',
+  ],
+  helpNewBoxTitle: ['A new box', 'En ny boks'],
+  helpNewBox: [
+    'A new box is set up from your recovery phrase, together with whoever set up your box. Do this before you add money to the new box. The restore screen says what your phrase brings back and what it does not.',
+    'En ny boks sættes op ud fra din gendannelsessætning sammen med den, der har sat din boks op. Gør det, før du sætter penge ind i den nye boks. Skærmen for gendannelse fortæller, hvad sætningen henter tilbage, og hvad den ikke gør.',
+  ],
+  helpCostTitle: ['What things cost', 'Hvad ting koster'],
+  helpCost: [
+    'Messages and calls can cost a little. When BitSov knows the price, it shows the most a message or call can cost before you send. A pause stops new payments from this device only.',
+    'Beskeder og opkald kan koste lidt. Når BitSov kender prisen, viser den, hvad en besked eller et opkald højst kan koste, før du sender. En pause stopper kun nye betalinger fra dette apparat.',
+  ],
+};
+
+// Help may not promise what the app cannot keep, point anywhere outside it, or speak operator.
+const BANNED_EN = /\b(refunds?|money back|guarantee[ds]?|support|contact us|e-?mail|hours|secure|safe|private|encrypted|protected|konsensus|terminal|console|command|always|instantly|never lose|cannot lose)\b|--|client=|https?:|www\.|mailto:|from this Mac/i;
+const BANNED_DA = /\b(refusion|pengene tilbage|garanti\w*|support|kontakt os|e-?mail|åbningstider|sikker\w*|privat\w*|krypteret|beskyttet|konsensus|terminal|konsol|kommando\w*|altid|med det samme|mister aldrig)\b|--|client=|https?:|www\.|mailto:|fra denne Mac/i;
+
+const EN = appEn as Record<string, string>;
+const DA = appDa as Record<string, string>;
+
+describe('the words', () => {
+  it.each(Object.keys(WORDS))('%s reads as D7 confirmed, in English and Danish', (k) => {
+    expect(EN[k]).toBe(WORDS[k][0]);
+    expect(DA[k]).toBe(WORDS[k][1]);
+  });
+
+  it('the page shows exactly the confirmed keys', () => {
+    expect([...HELP_KEYS].sort()).toEqual(Object.keys(WORDS).filter((k) => k !== 'helpOpen').sort());
+  });
+
+  it.each(HELP_KEYS)('%s keeps clear of promises, links out and operator words', (k) => {
+    expect(EN[k]).not.toMatch(BANNED_EN);
+    expect(DA[k]).not.toMatch(BANNED_DA);
+    expect(EN[k] + DA[k]).not.toMatch(/\u2014/);
+  });
+
+  it('the guard bites: each banned word is caught', () => {
+    for (const w of ['refund', 'money back', 'guaranteed', 'support', 'secure', 'safe', 'private', 'always', 'instantly', 'never lose', 'cannot lose', 'from this Mac', 'run konsensus --x', 'https://x'])
+      expect(`a ${w} b`, w).toMatch(BANNED_EN);
+    for (const w of ['altid', 'med det samme', 'mister aldrig', 'sikkert', 'privat', 'pengene tilbage', 'fra denne Mac'])
+      expect(`a ${w} b`, w).toMatch(BANNED_DA);
+  });
+
+  it('the lost-phone answer names both ends and that a pause elsewhere does not stop it', () => {
+    expect(EN.helpLost).toContain('removed at your box or its approval ends');
+    expect(EN.helpLost).toContain('does not stop it');
+    expect(EN.helpCost).toContain('from this device only');
+    expect(EN.helpCost).toMatch(/^.*When BitSov knows the price/);
+    expect(EN.helpNewPhone).not.toMatch(/chat/i);
+  });
+});
+
+describe('on screen', () => {
+  let dispose: (() => void) | undefined;
+  let mount: HTMLElement;
+  afterEach(() => { dispose?.(); mount?.remove(); document.querySelectorAll('[data-help-overlay]').forEach((n) => n.remove()); setLanguagePref('en'); });
+  const show = (ui: () => any) => { mount = document.createElement('div'); document.body.appendChild(mount); dispose = render(ui, mount); };
+  const overlay = () => document.querySelector<HTMLElement>('[data-help-overlay]');
+
+  it.each(['en', 'da'] as const)('%s: the page shows the title, lede and four answers in order', (lang) => {
+    setLanguagePref(lang);
+    show(() => <HelpPage />);
+    const i = lang === 'en' ? 0 : 1;
+    const page = mount.querySelector('[data-help-page]')!;
+    expect(page.querySelector('h3')!.textContent).toBe(WORDS.helpTitle[i]);
+    expect([...page.querySelectorAll('[data-help-section]')].map((s) => s.getAttribute('data-help-section'))).toEqual(['lost', 'new-phone', 'new-box', 'cost']);
+    expect(page.textContent).toContain(WORDS.helpLost[i]);
+    expect(page.textContent).toContain(WORDS.helpCost[i]);
+    expect(page.querySelectorAll('a')).toHaveLength(0);
+  });
+
+  it('a step in progress keeps its place and what was typed: open Help, close it, all as it was', () => {
+    show(() => <div><input data-typed /><HelpLink /></div>);
+    const input = mount.querySelector<HTMLInputElement>('[data-typed]')!;
+    input.value = 'half typed';
+    const opener = mount.querySelector<HTMLButtonElement>('[data-help-open]')!;
+    opener.click();
+    expect(overlay()).not.toBeNull();
+    expect(overlay()!.getAttribute('role')).toBe('dialog');
+    expect(overlay()!.getAttribute('aria-modal')).toBe('true');
+    expect(mount.contains(overlay())).toBe(false);
+    expect(mount.querySelector('[data-typed]')).toBe(input);
+    overlay()!.querySelector<HTMLButtonElement>('[data-help-close]')!.click();
+    expect(overlay()).toBeNull();
+    expect(mount.querySelector('[data-typed]')).toBe(input);
+    expect(input.value).toBe('half typed');
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('the repair step, declined, stays declined after Help opens and closes', () => {
+    show(() => <InitializationRepair repairing={false} onConfirm={async () => {}} />);
+    mount.querySelector<HTMLButtonElement>('[data-repair-decline]')!.click();
+    expect(mount.querySelector('[data-repair-review]')).not.toBeNull();
+    mount.querySelector<HTMLButtonElement>('[data-help-open]')!.click();
+    expect(overlay()!.textContent).toContain(WORDS.helpLost[0]);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(overlay()).toBeNull();
+    expect(mount.querySelector('[data-repair-review]')).not.toBeNull();
+    expect(mount.querySelector('[data-repair-consent]')).toBeNull();
+  });
+
+  it('Escape closes only while Help is open', () => {
+    show(() => <HelpLink />);
+    mount.querySelector<HTMLButtonElement>('[data-help-open]')!.click();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(overlay()).toBeNull();
+    mount.querySelector<HTMLButtonElement>('[data-help-open]')!.click();
+    expect(overlay()).not.toBeNull();
+  });
+
+  it.each(['en', 'da'] as const)('%s: Settings has a Help tab that shows the page', async (lang) => {
+    setLanguagePref(lang);
+    show(() => <ControlCenter source={sampleSource({ firstLiveMs: 1e9 })} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />);
+    await vi.waitFor(() => expect(mount.querySelector('[data-tab="help"]')).not.toBeNull());
+    const tab = mount.querySelector<HTMLButtonElement>('[data-tab="help"]')!;
+    expect(tab.textContent).toBe(WORDS.helpTitle[lang === 'en' ? 0 : 1]);
+    tab.click();
+    await vi.waitFor(() => expect(mount.querySelector('[data-help-page]')).not.toBeNull());
+    expect(tab.getAttribute('aria-selected')).toBe('true');
+  });
+});
+
+describe('where the link sits', () => {
+  const src = (p: string) => readFileSync(join(__dirname, '..', 'src', p), 'utf8');
+  const SITES: [string, string][] = [
+    ['onboarding/LocalNodeSetup.tsx', "t('obPairingLinkHelp'))}<HelpLink />"],
+    ['onboarding/Onboarding.tsx', "{t('obPackagedAppLimits')}<HelpLink />"],
+    ['onboarding/Onboarding.tsx', "onboardingDiagnostic(reason(), t('obPairingLinkHelp'))}<HelpLink />"],
+    ['onboarding/Onboarding.tsx', 'onReconnect={props.onRetry} />\n            <p class="hint" data-help-after-error><HelpLink /></p>'],
+    ['onboarding/InitializationRepair.tsx', "{t('obRepairHelp')}<HelpLink />"],
+    ['onboarding/LockedNode.tsx', "{t('obLockedOwnerHelp')}<HelpLink />"],
+    ['onboarding/LockedNode.tsx', "{t('obFinishAtBox')}<HelpLink />"],
+    ['onboarding/LockedNode.tsx', "{t('obBoxApprovalHelp')}<HelpLink />"],
+    ['onboarding/DeviceApprovals.tsx', "t('obApprovalOffHelp'))}<HelpLink />"],
+    ['onboarding/DeviceApprovals.tsx', "t('obDeviceSetupHelp'))} /><p class=\"hint\" data-help-after-error><HelpLink /></p>"],
+    ['control/Shell.tsx', "{tr('uiRunThisCommandOnceInTheOwnerS')}<HelpLink />"],
+    ['control/Shell.tsx', "{tr('caApprovalWho')}<HelpLink />"],
+    ['control/Shell.tsx', "{tr('caTheBoxOwnerApprovesThisGiftOnce')}<HelpLink />"],
+    ['control/Discover.tsx', "<Show when={ask().command}><HelpLink /></Show>"],
+  ];
+  it.each(SITES)('%s: Help follows the "ask whoever set up your box" line', (file, needle) => {
+    expect(src(file)).toContain(needle);
+  });
+});

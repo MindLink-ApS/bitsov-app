@@ -1,4 +1,5 @@
 import { t } from '../i18n';
+import { HelpLink } from '../control/HelpPage';
 import { createSignal, Show } from 'solid-js';
 import { onboardingDiagnostic } from './pairing';
 
@@ -26,7 +27,7 @@ export function InitializationRepair(props: { priceFloor?: boolean; repairing: b
       <p>{t('obRepairPagePrice')}</p>
       <p>{t('obRepairPagePriceConsent')}</p>
     </Show>
-    <p class="hint">{t('obRepairHelp')}</p>
+    <p class="hint">{t('obRepairHelp')}<HelpLink /></p>
     <Show when={error()}><p class="error" role="alert">{onboardingDiagnostic(error()!, t('obRepairHelp'))}</p></Show>
     <Show when={!declined()} fallback={<>
       <p>{t('obNodeRemainsStopped')}</p>
