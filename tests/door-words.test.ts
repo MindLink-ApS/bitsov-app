@@ -10,8 +10,10 @@ describe('the door, said in plain words', () => {
     expect(appDa.doorYoursExplained).toBe('Din dør: det, fremmede betaler for at nå dig første gang. Du bestemmer beløbet.');
   });
 
-  it('neither says "once", in either language', () => {
-    for (const s of [appEn.doorTheirsExplained, appEn.doorYoursExplained]) expect(s).not.toMatch(/\bonce\b/i);
-    for (const s of [appDa.doorTheirsExplained, appDa.doorYoursExplained]) expect(s).not.toMatch(/én gang|en gang/i);
+  it('neither the lines nor the card quote say "once", in either language', () => {
+    expect(appEn.uiOnceToReachThemThen).toBe('the first time to reach them, then');
+    expect(appDa.uiOnceToReachThemThen).toBe('første gang for at nå dem, derefter');
+    for (const s of [appEn.doorTheirsExplained, appEn.doorYoursExplained, appEn.uiOnceToReachThemThen]) expect(s).not.toMatch(/\bonce\b/i);
+    for (const s of [appDa.doorTheirsExplained, appDa.doorYoursExplained, appDa.uiOnceToReachThemThen]) expect(s).not.toMatch(/én gang|en gang/i);
   });
 });

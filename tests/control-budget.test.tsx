@@ -765,7 +765,7 @@ describe('invisible payments in the composer and the context panel', () => {
     await openShell();
     $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
     await waitFor(() => expect($('[data-door-quote]')?.getAttribute('data-door-quote')).toBe('5000'));
-    expect(text('[data-door-quote]')).toContain('3 sats once to reach them');
+    expect(text('[data-door-quote]')).toContain('3 sats the first time to reach them');
     expect(text('[data-door-quote]')).toContain('2 sats a message');
     expect(text('[data-cost]')).toContain('Nadia’s own quote');
     // Budget counts conservatively use the displayed all-in quote.
