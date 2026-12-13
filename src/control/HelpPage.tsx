@@ -59,14 +59,32 @@ export function HelpLink() {
 
 function HelpOverlay(props: { headingId: string; onClose: () => void }) {
   let close!: HTMLButtonElement;
+  let root!: HTMLDivElement;
   onMount(() => {
     close.focus();
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); props.onClose(); } };
-    document.addEventListener('keydown', key);
-    onCleanup(() => document.removeEventListener('keydown', key));
+    // Help is on top: its Escape closes Help only, never a sheet or step underneath.
+    // Tab stays inside Help; what is behind it is inert until Help closes.
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); props.onClose(); return; }
+      if (e.key === 'Tab') {
+        const items = [...root.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter((n) => !n.hasAttribute('disabled'));
+        if (items.length === 0) return;
+        const at = items.indexOf(document.activeElement as HTMLElement);
+        const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : (at === items.length - 1 ? 0 : at + 1);
+        e.preventDefault(); items[next].focus();
+      }
+    };
+    document.addEventListener('keydown', key, true);
+    const host = root.parentElement;
+    const behind = [...document.body.children].filter((n) => n !== host && !n.hasAttribute('inert'));
+    behind.forEach((n) => n.setAttribute('inert', ''));
+    onCleanup(() => {
+      document.removeEventListener('keydown', key, true);
+      behind.forEach((n) => n.removeAttribute('inert'));
+    });
   });
   return (
-    <div class="info-scrim help-overlay" role="dialog" aria-modal="true" aria-labelledby={props.headingId} data-help-overlay>
+    <div ref={root} class="info-scrim help-overlay" role="dialog" aria-modal="true" aria-labelledby={props.headingId} data-help-overlay>
       <div class="info-modal help-overlay-card">
         <HelpPage headingId={props.headingId} />
         <div class="form-actions">

@@ -123,6 +123,45 @@ describe('on screen', () => {
     expect(mount.querySelector('[data-repair-consent]')).toBeNull();
   });
 
+  it('Escape over another listener closes Help only; the step underneath does not hear it', () => {
+    const under = vi.fn();
+    document.addEventListener('keydown', under);
+    try {
+      show(() => <HelpLink />);
+      mount.querySelector<HTMLButtonElement>('[data-help-open]')!.click();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(overlay()).toBeNull();
+      expect(under).not.toHaveBeenCalled();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(under).toHaveBeenCalledTimes(1);
+    } finally { document.removeEventListener('keydown', under); }
+  });
+
+  it('while Help is open, what is behind it is inert and Tab stays on Help; closing gives it back', () => {
+    show(() => <div><input data-typed /><HelpLink /></div>);
+    mount.querySelector<HTMLButtonElement>('[data-help-open]')!.click();
+    expect(mount.hasAttribute('inert')).toBe(true);
+    const close = overlay()!.querySelector<HTMLButtonElement>('[data-help-close]')!;
+    expect(document.activeElement).toBe(close);
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(close);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(close);
+    close.click();
+    expect(mount.hasAttribute('inert')).toBe(false);
+  });
+
+  it('an error alert announces the error, not the Help button', async () => {
+    const { LocalNodeSetup } = await import('../src/onboarding/LocalNodeSetup');
+    show(() => <LocalNodeSetup onConfirm={async () => { throw new Error('no'); }} />);
+    mount.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
+    await vi.waitFor(() => expect(mount.querySelector('[role="alert"]')).not.toBeNull());
+    expect(mount.querySelector('[role="alert"] [data-help-open]')).toBeNull();
+    expect(mount.querySelector('[data-help-after-error] [data-help-open]')).not.toBeNull();
+  });
+
   it('Escape closes only while Help is open', () => {
     show(() => <HelpLink />);
     mount.querySelector<HTMLButtonElement>('[data-help-open]')!.click();
@@ -147,7 +186,7 @@ describe('on screen', () => {
 describe('where the link sits', () => {
   const src = (p: string) => readFileSync(join(__dirname, '..', 'src', p), 'utf8');
   const SITES: [string, string][] = [
-    ['onboarding/LocalNodeSetup.tsx', "t('obPairingLinkHelp'))}<HelpLink />"],
+    ['onboarding/LocalNodeSetup.tsx', "t('obPairingLinkHelp'))}</p><p class=\"hint\" data-help-after-error><HelpLink /></p>"],
     ['onboarding/Onboarding.tsx', "{t('obPackagedAppLimits')}<HelpLink />"],
     ['onboarding/Onboarding.tsx', "onboardingDiagnostic(reason(), t('obPairingLinkHelp'))}<HelpLink />"],
     ['onboarding/Onboarding.tsx', 'onReconnect={props.onRetry} />\n            <p class="hint" data-help-after-error><HelpLink /></p>'],
