@@ -1734,14 +1734,29 @@ fn is_reserved_stem(name: &str) -> bool {
     matches!((rest.next(), rest.next()), (Some('1'..='9' | '\u{B9}' | '\u{B2}' | '\u{B3}'), None))
 }
 
-/// Keep at most `SAVE_NAME_MAX` characters, then drop trailing spaces and dots (Windows reserved tails).
+/// Not format characters, but just as able to hide or split a name: the line
+/// and paragraph separators, and the fillers that render as nothing.
+fn is_hidden_char(c: char) -> bool {
+    is_format_char(c)
+        || matches!(c as u32, 0x2028 | 0x2029 | 0x034F | 0x115F | 0x1160 | 0x3164 | 0xFFA0 | 0x2800)
+}
+
+/// Characters Windows refuses in a file name.
+fn is_windows_forbidden(c: char) -> bool {
+    matches!(c, '<' | '>' | '"' | '|' | '?' | '*')
+}
+
+/// Keep at most `SAVE_NAME_MAX` characters and `SAVE_NAME_MAX_BYTES` bytes, then drop
+/// trailing spaces and dots (Windows reserved tails).
 fn cap_save_name(name: &str) -> String {
     let truncated: String = name.chars().take(SAVE_NAME_MAX).collect();
-    truncated.trim_end_matches([' ', '.']).to_string()
+    byte_prefix(&truncated, SAVE_NAME_MAX_BYTES).trim_end_matches([' ', '.']).to_string()
 }
 
 /// A single path segment for the save dialog: no directories, no empty name,
-/// no control or format characters, never a Windows device name, capped after all of that.
+/// no control, format or hidden characters, no character Windows refuses, no run
+/// of spaces that pushes the real extension out of view, never a Windows device
+/// name, capped after all of that.
 pub fn safe_save_name(filename: &str) -> String {
     let base = filename
         .rsplit(['/', '\\'])
@@ -1749,10 +1764,17 @@ pub fn safe_save_name(filename: &str) -> String {
         .unwrap_or("")
         .trim()
         .trim_start_matches('.');
-    let cleaned: String = base
-        .chars()
-        .map(|c| if c.is_control() || is_format_char(c) || c == ':' { '_' } else { c })
-        .collect();
+    let mut cleaned = String::with_capacity(base.len());
+    for c in base.chars() {
+        let c = if c.is_control() || is_hidden_char(c) || is_windows_forbidden(c) || c == ':' { '_' } else { c };
+        // "invoice.pdf" + many spaces + ".exe" would show only ".pdf" in a narrow
+        // field: any run of Unicode spaces becomes one plain space.
+        if c.is_whitespace() {
+            if !cleaned.ends_with(' ') { cleaned.push(' '); }
+        } else {
+            cleaned.push(c);
+        }
+    }
     let mut name = cap_save_name(&cleaned);
     if is_reserved_stem(&name) {
         name = cap_save_name(&format!("_{name}"));
@@ -2560,6 +2582,20 @@ mod tests {
         for name in ["CONSOLE.txt", "COM0", "COM10", "LPTX", "COM\u{B2}\u{B3}", "LPT\u{2074}", "CONIN", "nullable.md", "icon.png"] {
             assert_eq!(safe_save_name(name), name, "{name}");
         }
+        // Separators and invisible fillers are not format characters, but hide just as well.
+        for c in ['\u{2028}', '\u{2029}', '\u{034F}', '\u{115F}', '\u{1160}', '\u{3164}', '\u{FFA0}', '\u{2800}'] {
+            assert_eq!(safe_save_name(&format!("a{c}b.txt")), "a_b.txt", "U+{:04X}", c as u32);
+        }
+        // A run of any Unicode spaces becomes one space, so the real extension stays in view.
+        assert_eq!(safe_save_name(&format!("invoice.pdf{}.exe", " ".repeat(200))), "invoice.pdf .exe");
+        assert_eq!(safe_save_name("invoice.pdf\u{00A0}\u{2003}\u{3000}\u{202F}\u{205F}  .exe"), "invoice.pdf .exe");
+        assert_eq!(safe_save_name("two  words.txt"), "two words.txt");
+        // Characters Windows refuses become '_'.
+        assert_eq!(safe_save_name("a<b>c\"d|e?f*g.txt"), "a_b_c_d_e_f_g.txt");
+        // The cap is in bytes too: 180 three-byte characters fit 255 bytes, on a character boundary.
+        let wide = safe_save_name(&"\u{65E5}".repeat(SAVE_NAME_MAX));
+        assert!(wide.len() <= SAVE_NAME_MAX_BYTES && wide.chars().all(|c| c == '\u{65E5}'), "{}", wide.len());
+        assert_eq!(wide.chars().count(), SAVE_NAME_MAX_BYTES / 3);
         // Ordinary names are unchanged, Danish letters and spaces included.
         for name in ["Kvittering for maj.pdf", "photo 2.jpg", "æøå.txt", "日本語.txt"] {
             assert_eq!(safe_save_name(name), name);
