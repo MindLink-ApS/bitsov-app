@@ -1747,10 +1747,22 @@ fn is_windows_forbidden(c: char) -> bool {
 }
 
 /// Keep at most `SAVE_NAME_MAX` characters and `SAVE_NAME_MAX_BYTES` bytes, then drop
-/// trailing spaces and dots (Windows reserved tails).
+/// trailing spaces and dots (Windows reserved tails). A name that must be cut keeps
+/// a plain extension (1-16 ASCII letters or digits), as the node does: cutting from
+/// the end would offer "….pdf" for a file that was really "….pdf.exe".
 fn cap_save_name(name: &str) -> String {
-    let truncated: String = name.chars().take(SAVE_NAME_MAX).collect();
-    byte_prefix(&truncated, SAVE_NAME_MAX_BYTES).trim_end_matches([' ', '.']).to_string()
+    let cut = |text: &str, chars: usize, bytes: usize| -> String {
+        let truncated: String = text.chars().take(chars).collect();
+        byte_prefix(&truncated, bytes).trim_end_matches([' ', '.']).to_string()
+    };
+    if name.chars().count() <= SAVE_NAME_MAX && name.len() <= SAVE_NAME_MAX_BYTES {
+        return cut(name, SAVE_NAME_MAX, SAVE_NAME_MAX_BYTES);
+    }
+    let ext = name.rfind('.').filter(|&dot| dot > 0).map(|dot| &name[dot + 1..])
+        .filter(|ext| (1..=SAVE_EXT_MAX_BYTES).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()));
+    let Some(ext) = ext else { return cut(name, SAVE_NAME_MAX, SAVE_NAME_MAX_BYTES) };
+    let stem = cut(&name[..name.len() - ext.len() - 1], SAVE_NAME_MAX - ext.len() - 1, SAVE_NAME_MAX_BYTES - ext.len() - 1);
+    format!("{}.{ext}", if stem.is_empty() { "file" } else { stem.as_str() })
 }
 
 /// A single path segment for the save dialog: no directories, no empty name,
@@ -2596,6 +2608,11 @@ mod tests {
         let wide = safe_save_name(&"\u{65E5}".repeat(SAVE_NAME_MAX));
         assert!(wide.len() <= SAVE_NAME_MAX_BYTES && wide.chars().all(|c| c == '\u{65E5}'), "{}", wide.len());
         assert_eq!(wide.chars().count(), SAVE_NAME_MAX_BYTES / 3);
+        // A name that must be cut keeps its real extension, in characters and in bytes.
+        let hidden_exe = safe_save_name(&format!("{}.pdf.exe", "A".repeat(SAVE_NAME_MAX)));
+        assert!(hidden_exe.ends_with(".exe") && hidden_exe.chars().count() <= SAVE_NAME_MAX, "{hidden_exe}");
+        let wide_exe = safe_save_name(&format!("{}.exe", "\u{65E5}".repeat(100)));
+        assert!(wide_exe.ends_with("\u{65E5}.exe") && wide_exe.len() <= SAVE_NAME_MAX_BYTES, "{}", wide_exe.len());
         // Ordinary names are unchanged, Danish letters and spaces included.
         for name in ["Kvittering for maj.pdf", "photo 2.jpg", "æøå.txt", "日本語.txt"] {
             assert_eq!(safe_save_name(name), name);
