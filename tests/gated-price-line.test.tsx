@@ -6,6 +6,7 @@ import { sampleSource, SAMPLE_OWN_ID, SAMPLE_PEERS, SAMPLE_PRESETS } from '../sr
 import type { Source } from '../src/control/source';
 import type { FirstContactQuote } from '../src/control/types';
 import { setLanguagePref } from '../src/i18n';
+import { satsWhole } from '../src/control/format';
 
 // A phone that cannot spend shows a price only where it helps a decision. For
 // the first message to someone new, that is one line: why Send waits, then
@@ -78,9 +79,9 @@ it.each(['en', 'da'] as const)('%s: gated with a fresh quote: one line, the reas
   expect((document.body.textContent!.match(/5 sats/g) ?? []).length).toBe(1);
 });
 
-it('gated: the total is the rounded-up ceiling, figured exactly as the itemised line figures it', async () => {
+it('gated: the total is the tightest whole-sat ceiling, never "about", while the ungated itemised line keeps its own words', async () => {
   const parts = { admission_msat: 3000, message_msat: 2000, max_routing_fee_msat: 1, total_msat: 5001 };
-  // Ungated, the itemised line's own total for this quote.
+  // Ungated, the itemised line is unchanged: it still says "about" for parts that round.
   const mac = sampleSource(); newContact(mac, async () => quote(parts));
   await mount(mac, false);
   await vi.waitFor(() => expect($('[data-first-contact-cost]')).not.toBeNull());
@@ -88,7 +89,22 @@ it('gated: the total is the rounded-up ceiling, figured exactly as the itemised 
   dispose?.(); document.body.innerHTML = '';
   const phone = sampleSource(); newContact(phone, async () => quote(parts));
   await mount(phone, true);
-  await vi.waitFor(() => expect(reason()).toBe(`${GATE.en} Right now, the first message to ${NAME} costs up to about 6 sats.`));
+  await vi.waitFor(() => expect(reason()).toBe(`${GATE.en} Right now, the first message to ${NAME} costs up to 6 sats.`));
+});
+
+it.each([
+  ['en', 5_001, 6], ['da', 5_001, 6], ['en', 5_000, 5], ['en', 1, 1], ['da', 999_001, 1000], ['en', 1_234_567, 1235],
+] as const)('%s: a total of %i msat reads "up to %i" sats: no about or ca., and never below the total', async (lang, total, figure) => {
+  const words = `${satsWhole(figure)} ${figure === 1 ? 'sat' : 'sats'}`;
+  setLanguagePref(lang);
+  const source = sampleSource(); newContact(source, async () => quote({ admission_msat: total, message_msat: 0, max_routing_fee_msat: 0, total_msat: total }));
+  await mount(source, true);
+  await vi.waitFor(() => expect(reason()).toContain(words));
+  const line = reason()!;
+  expect(line).not.toMatch(/\babout\b|\bca\.|cirka/i);
+  expect(line.endsWith(`costs up to ${words}.`) || line.endsWith(`højst ${words}.`)).toBe(true);
+  expect(figure * 1000).toBeGreaterThanOrEqual(total);
+  expect((figure - 1) * 1000).toBeLessThan(total);
 });
 
 it.each([

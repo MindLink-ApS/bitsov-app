@@ -6717,11 +6717,15 @@ function Composer(props: {
     return tr('uiUpToIncludesMaxRoutingFee', fmtAmount(cap, 'up'));
   };
 
-  /** The first message's ceiling while gated, only from a fresh, valid quote: stale or unknown says nothing. */
+  /** The first message's ceiling while gated, in whole sats rounded up, only from a fresh, valid quote: stale or unknown says nothing. */
   const gatedFirstTotal = (): string | null => {
     if (!gatedFirst() || readmitPrice() || priceProblem() || props.budgetStale) return null;
     const q = doorQuote();
-    return q ? shownTotal(q.total_msat, [q.admission_msat, q.message_msat, q.max_routing_fee_msat ?? 0]) : null;
+    if (!q) return null;
+    // The tightest true ceiling, never "about": up to 6 sats already covers 5,001 msat.
+    if (denom() === 'btc') return fmtAmount(q.total_msat, 'up');
+    const whole = wholeSats(q.total_msat, 'up').sats;
+    return `${satsWhole(whole)} ${whole === 1 ? 'sat' : 'sats'}`;
   };
 
   const firstContactCostLine = (): string | null => {
