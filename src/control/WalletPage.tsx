@@ -355,6 +355,10 @@ const DIRECTION_FILTERS: { id: DirectionFilter; label: string }[] = [
   { id: 'out', get label() { return t('extraSent'); } },
 ];
 const ICON: Record<Activity['kind'], string> = { message: '✉', call: '☎', file: '▤', payment: '⚡', invoice: '⚡' };
+/** A payment whose result is not known yet: a still, muted mark. Not a spinner (nothing may be working on
+ * it) and not the payment's bright mark (that is for one that went through). Its words say the rest. */
+const OPEN_MARK = '◷';
+const paymentOpen = (a: Activity) => a.kind === 'payment' && a.status !== 'settled' && a.status !== 'failed';
 
 /** One sentence for "no channels", wherever it shows (Wallet → Channels, Settings → Wallet). */
 export const NO_CHANNELS = () => tr('caNoChannelsYetAChannelIsHowYourNode');
@@ -439,7 +443,8 @@ function ActivityView(props: {
                 <>
                   <Show when={newDay()}><li class="wallet-day">{day(a.at)}</li></Show>
                   <li class="wallet-row" data-activity={a.kind} data-activity-dir={a.direction} data-activity-id={a.id}>
-                    <span class={`wallet-icon ${a.kind}`} aria-hidden="true">{ICON[a.kind]}</span>
+                    <span class={paymentOpen(a) ? 'wallet-icon open' : `wallet-icon ${a.kind}`} aria-hidden="true"
+                      data-activity-open-mark={paymentOpen(a) ? '' : undefined}>{paymentOpen(a) ? OPEN_MARK : ICON[a.kind]}</span>
                     <span class="wallet-row-main">
                       <span class="wallet-row-title">{activityLabel(a)}</span>
                       <span class="hint">
