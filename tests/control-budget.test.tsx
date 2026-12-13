@@ -724,6 +724,9 @@ describe('invisible payments in the composer and the context panel', () => {
     $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
     await waitFor(() => expect($('[data-door-quote]')?.getAttribute('data-door-quote')).toBe('17500'));
     expect(text('[data-door-quote]')).toContain('up to about 14 sats network fee');
+    // What "door" means, said once on the card, without "once" (re-admission exists).
+    expect(text('[data-door-explained="theirs"]')).toMatch(/^Their door: what .+ charges a new contact to reach them the first time\.$/);
+    expect(mount.querySelectorAll('[data-door-explained="theirs"]')).toHaveLength(1);
     expect(text('[data-first-budget="50000"]')).toBe('50 sats a day · 2 messages');
     type('[data-composer] textarea', 'hello including fees');
     await submit();

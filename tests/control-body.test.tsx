@@ -190,6 +190,7 @@ describe('Body panel', () => {
   it('shows what it has, and says plainly what it cannot read', async () => {
     start();
     await vi.waitFor(() => expect($('[data-door]')?.textContent).toContain('Door open at 1 sat a message'));
+    expect($('[data-door-explained="yours"]')?.textContent).toBe('Your door: what strangers pay to reach you the first time. You set it.');
     await vi.waitFor(() => expect($('[data-nucleus-chain]')?.textContent).toContain('860\u2009123'));
     expect($('[data-membrane-quiet]')?.textContent).toMatch(/^No knocks since \d\d:\d\d\.$/);
     expect($('[data-membrane-n2]')?.textContent).toContain('not visible yet');
