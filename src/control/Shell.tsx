@@ -309,6 +309,13 @@ export type Actions = {
   followUpRead: () => Promise<void> | null;
   /** The contact the node last refused for having no envelope (`grant_no_envelope`). */
   noEnvelopeFor: () => string | null;
+  /**
+   * Why a send to `peer` cannot start from this phone, or null. A phone paired
+   * to a box (not the owner) whose token has no `spend`, with no node grant and
+   * no live envelope for this contact, is refused by the box on every send, even
+   * a free one, and it cannot approve spending itself over remote access.
+   */
+  sendGate?: (peer: string) => string | null;
   reconcile: () => Promise<Outcome<string>>;
   pendingRevision: () => number;
   /** The owner's one approval for a daily total (B2). */
@@ -1539,6 +1546,23 @@ export function ControlCenter(props: Props) {
   const [pairingBlockingActions, setPairingBlockingActions] = createSignal(0);
   usePairingActivity(() => pairingBlockingActions() > 0 || contextOpen() || walletTab() !== null ||
     spend()?.state === 'pending' || device()?.state === 'pending' || !!budget()?.waiting_for_owner);
+  /** A phone pairing, not the owner: it cannot approve spending itself. */
+  const phonePairing = () => props.phone === true && props.remote === true && props.localApproval !== true;
+  /** What a send's authority rests on; a refusal holds until one of these changes. */
+  const sendAuthorityKey = () => JSON.stringify([props.spendScoped === true, budget()?.node_grant ?? null]);
+  const [sendRefusedAt, setSendRefusedAt] = createSignal<string | null>(null);
+  // A new token or grant ends the hold: the next press asks the box again.
+  createEffect(() => { const key = sendAuthorityKey(); if (untrack(sendRefusedAt) !== null && untrack(sendRefusedAt) !== key) setSendRefusedAt(null); });
+  const sendGate = (peer: string): string | null => {
+    if (!phonePairing()) return null;
+    if (sendRefusedAt() !== null && sendRefusedAt() === sendAuthorityKey()) return tr('phoneSendNeedsSpendApproval');
+    if (props.spendScoped === true) return null;
+    const grant = budget()?.node_grant ?? null;
+    // A contact envelope is carried by a grant, so a grant alone already lets the send go.
+    const envelopeLive = (grant?.envelopes?.[peer.toLowerCase()] ?? 0) > Date.now();
+    if (grant !== null || envelopeLive) return null;
+    return tr('phoneSendNeedsSpendApproval');
+  };
   /** Run one action. An approval error re-reads the window; the caller shows the rest. */
   const act = async <T,>(run: () => Promise<T>): Promise<Outcome<T>> => {
     setPairingBlockingActions(n => n + 1);
@@ -1547,6 +1571,7 @@ export function ControlCenter(props: Props) {
     } catch (e) {
       const error = asActionError(e);
       if (needsApproval(error) || error.code === 'spend_refused' || error.code === 'grant_ended') void loadSpend();
+      if (phonePairing() && (error.code === 'spend_refused' || error.code === 'spend_locked')) setSendRefusedAt(sendAuthorityKey());
       return { ok: false, error };
     } finally { setPairingBlockingActions(n => n - 1); }
   };
@@ -2039,6 +2064,7 @@ export function ControlCenter(props: Props) {
       if (r.ok) setDevice(r.value);
     },
     noEnvelopeFor,
+    sendGate,
     approveContact: async (peer, perActMsat) => {
       clearContactApprovalError();
       const revision = contactApprovalRevision;
@@ -6392,6 +6418,8 @@ function Composer(props: {
   const target = () => (props.track as { id: string }).id;
   /** One contact, and this Mac approves with Touch ID. */
   const touchable = () => spends() && !room() && props.actions.device()?.state === 'registered';
+  /** A phone that cannot spend: every send from it is refused, so Send waits with the reason. */
+  const phoneGate = () => (spends() && !room() ? props.actions.sendGate?.(target()) ?? null : null);
   const budget = () => props.budget ?? null;
   /** The book's rolling limits apply even when a separate spending window supplies authority. */
   const appBudgetRemaining = () => {
@@ -7329,6 +7357,7 @@ function Composer(props: {
       return;
     }
     if (!pressed && mode() === 'message' && !draft().trim()) return;
+    if (phoneGate()) return;
     if (props.moneyBlocked || (spends() && props.budgetStale) || busy() || contactWaiting()) return;
     if (mode() === 'message' && priceProblem()) { setNote(priceProblem()); return; }
     // An unknown payment result: the text stays in the box until it is checked.
@@ -7744,7 +7773,7 @@ function Composer(props: {
   createEffect(() => { if (props.moneyBlocked || props.budgetStale || !line().open) setReview(null); });
 
   const disabled = () =>
-    (mode() === 'message' && !draft().trim()) || (mode() === 'file' && !file()) || props.moneyBlocked || (spends() && !!props.budgetStale) || busy() || contactWaiting() || (mode() === 'message' && priceProblem() !== null) ||
+    phoneGate() !== null || (mode() === 'message' && !draft().trim()) || (mode() === 'file' && !file()) || props.moneyBlocked || (spends() && !!props.budgetStale) || busy() || contactWaiting() || (mode() === 'message' && priceProblem() !== null) ||
     // A file to a read card dials that card first, as a message does: an expired one stops it too.
     (mode() === 'file' && cardExpired()) ||
     // A payment result is not known yet: a file never goes until it is checked.
@@ -7761,6 +7790,7 @@ function Composer(props: {
     if (mode() === 'file' && !file()) return tr('uiChooseAFileFor', props.name);
     if (mode() === 'file' && cardExpired()) return tr('uiTheirCardHasExpired');
     if (mode() === 'file' && queue.blocked()) return queue.blocked();
+    if (phoneGate()) return phoneGate();
     if (props.moneyBlocked) return tr('firstSpendOffline');
     if (spends() && props.budgetStale) return tr('firstSpendChecking');
     if (busy()) return tr('firstSpendBusy');

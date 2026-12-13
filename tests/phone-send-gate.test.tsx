@@ -1,0 +1,191 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { render } from 'solid-js/web';
+import { createSignal } from 'solid-js';
+import { ControlCenter } from '../src/control/Shell';
+import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
+import type { Source } from '../src/control/source';
+import type { NodeGrantSummary } from '../src/control/types';
+import { setLanguagePref } from '../src/i18n';
+
+// A phone paired to a box (not the owner), with no `spend` on its token, no
+// node grant and no contact envelope, is refused by the box on every send,
+// a free one too (node test `fresh_paired_phone_cannot_send_even_a_free_message`),
+// and cannot approve spending itself over remote access. So Send waits, with
+// the reason in place, instead of failing after the press.
+
+const EN = 'Approve spending on the computer next to your box to send from this phone.';
+const DA = 'Godkend forbrug på computeren ved siden af din boks for at sende fra denne telefon.';
+
+let dispose: (() => void) | undefined;
+afterEach(() => { dispose?.(); document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); setLanguagePref('en'); });
+
+type Shape = { phone?: boolean; remote?: boolean; localApproval?: boolean; spendScoped?: () => boolean };
+async function mount(source: Source, shape: Shape = {}) {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone');
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+  const scoped = shape.spendScoped ?? (() => false);
+  dispose = render(() => (
+    <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={null}
+      phone={shape.phone ?? true} remote={shape.remote ?? true} localApproval={shape.localApproval ?? false} spendScoped={scoped()} />
+  ), document.body);
+  await vi.waitFor(() => expect(document.querySelector('[data-track^="peer:"]')).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('[data-track^="peer:"]')!.click();
+  await vi.waitFor(() => expect(document.querySelector('[data-composer]')).not.toBeNull());
+}
+const noGrant = (source: Source) => {
+  const budget = source.budgetStatus;
+  source.budgetStatus = async () => ({ ...await budget(), node_grant: null });
+};
+const withGrant = (source: Source, grant: Partial<NodeGrantSummary> = {}) => {
+  const budget = source.budgetStatus;
+  // One grant: the same expiry on every read, as the box reports it.
+  const expires = Date.now() + 3_600_000;
+  source.budgetStatus = async () => ({ ...await budget(), node_grant: {
+    expires_at_ms: expires, budget_msat: 200_000, remaining_msat: 200_000, per_call_max_msat: 10_000,
+    message_per_payment_max_msat: 10_000, ...grant } });
+};
+const type = (text: string) => {
+  const box = document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;
+  box.value = text; box.dispatchEvent(new Event('input', { bubbles: true }));
+};
+const send = () => document.querySelector<HTMLButtonElement>('[data-composer] [data-send]')!;
+const reason = () => document.querySelector('[data-composer] [data-send-disabled-reason]')?.textContent ?? null;
+const submit = () => document.querySelector<HTMLFormElement>('[data-composer] form, form[data-composer]')!.requestSubmit();
+const waitGrey = async (words = EN) => {
+  await vi.waitFor(() => { expect(send().disabled).toBe(true); expect(reason()).toBe(words); });
+};
+
+it('a paid message waits on a phone that cannot spend, and the press sends nothing', async () => {
+  const source = sampleSource(); noGrant(source);
+  const sent = vi.spyOn(source, 'send');
+  await mount(source);
+  type('hello');
+  await waitGrey();
+  submit();
+  await new Promise(r => setTimeout(r, 50));
+  expect(sent).not.toHaveBeenCalled();
+  expect(document.querySelector('[data-first-spend-scrim]')).toBeNull();
+});
+
+it('a free message waits too: the box refuses even a free send without spend', async () => {
+  const source = sampleSource(); noGrant(source);
+  const quote = source.priceQuote;
+  source.priceQuote = async (peer) => ({ ...await quote(peer), peer_msat: 0 });
+  const sent = vi.spyOn(source, 'send');
+  await mount(source);
+  type('free hello');
+  await waitGrey();
+  submit();
+  await new Promise(r => setTimeout(r, 50));
+  expect(sent).not.toHaveBeenCalled();
+  expect(document.querySelector('[data-first-spend-scrim]')).toBeNull();
+});
+
+it('a file waits, with the same words', async () => {
+  const source = sampleSource(); noGrant(source);
+  const fileSend = vi.spyOn(source, 'fileSend');
+  await mount(source);
+  document.querySelector<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+  const input = document.querySelector<HTMLInputElement>('[data-file-input]')!;
+  Object.defineProperty(input, 'files', { value: [new File(['hi'], 'hi.txt', { type: 'text/plain' })] });
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+  await waitGrey();
+  submit();
+  await new Promise(r => setTimeout(r, 50));
+  expect(fileSend).not.toHaveBeenCalled();
+});
+
+it('pay waits, with the same words', async () => {
+  const source = sampleSource(); noGrant(source);
+  await mount(source);
+  document.querySelector<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+  await waitGrey();
+});
+
+it('in Danish', async () => {
+  setLanguagePref('da');
+  const source = sampleSource(); noGrant(source);
+  await mount(source);
+  type('hej');
+  await waitGrey(DA);
+});
+
+it('the owner, with empty scopes and no grant, is not held by this rule', async () => {
+  const source = sampleSource(); noGrant(source);
+  await mount(source, { phone: false, remote: false, localApproval: true });
+  type('hello');
+  await new Promise(r => setTimeout(r, 50));
+  expect(reason()).not.toBe(EN);
+});
+
+it('a phone pairing on its own box (not remote) is not held by this rule', async () => {
+  const source = sampleSource(); noGrant(source);
+  await mount(source, { remote: false });
+  type('hello');
+  await new Promise(r => setTimeout(r, 50));
+  expect(reason()).not.toBe(EN);
+});
+
+it('a phone with a node grant, or a contact envelope, may send', async () => {
+  for (const grant of [{}, { envelopes: { placeholder: Date.now() + 3_600_000 } }]) {
+    const source = sampleSource(); withGrant(source, grant);
+    await mount(source);
+    type('hello');
+    await new Promise(r => setTimeout(r, 50));
+    expect(reason()).not.toBe(EN);
+    dispose?.(); document.body.innerHTML = '';
+  }
+});
+
+it('a phone whose token has spend may send, and a token refresh lifts the wait', async () => {
+  const source = sampleSource(); noGrant(source);
+  const [scoped, setScoped] = createSignal(false);
+  await mount(source, { spendScoped: scoped });
+  type('hello');
+  await waitGrey();
+  setScoped(true);
+  await vi.waitFor(() => expect(reason()).not.toBe(EN));
+});
+
+it('a refused press holds Send with the words until the token or grant changes', async () => {
+  const source = sampleSource(); withGrant(source);
+  const refuse = async () => { throw { code: 'spend_refused', message: 'refused' }; };
+  source.send = vi.fn(refuse);
+  source.budgetApprove = vi.fn(refuse) as never;
+  const [scoped, setScoped] = createSignal(true);
+  await mount(source, { spendScoped: scoped });
+  type('hello');
+  await vi.waitFor(() => expect(send().disabled).toBe(false));
+  submit();
+  // The first paid send asks for the budget first; allow it, and the box refuses.
+  await vi.waitFor(() => expect(document.querySelector('[data-first-spend-allow]')).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('[data-first-spend-allow]')!.click();
+  await vi.waitFor(() => expect(vi.mocked(source.send).mock.calls.length + vi.mocked(source.budgetApprove).mock.calls.length).toBeGreaterThan(0));
+  await waitGrey();
+  await new Promise(r => setTimeout(r, 50));
+  expect(reason()).toBe(EN);
+  // A new token ends the hold; the grant still lets the next press ask the box.
+  setScoped(false);
+  await vi.waitFor(() => expect(reason()).not.toBe(EN));
+  // Back to a token with spend: a new token, so the old refusal no longer holds.
+  setScoped(true);
+  await new Promise(r => setTimeout(r, 50));
+  expect(reason()).not.toBe(EN);
+});
+
+it('a computer paired over remote access is not held by this rule (the words name a phone)', async () => {
+  const source = sampleSource(); noGrant(source);
+  await mount(source, { phone: false });
+  type('hello');
+  await new Promise(r => setTimeout(r, 50));
+  expect(reason()).not.toBe(EN);
+});
+
+it('a phone that is the owner (local approval) is not held by this rule', async () => {
+  const source = sampleSource(); noGrant(source);
+  await mount(source, { localApproval: true });
+  type('hello');
+  await new Promise(r => setTimeout(r, 50));
+  expect(reason()).not.toBe(EN);
+});
