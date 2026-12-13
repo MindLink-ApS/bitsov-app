@@ -1117,6 +1117,26 @@ describe('acting from the track', () => {
     expect(document.querySelectorAll('[data-artifact="failed"]')).toHaveLength(1);
   });
 
+  it.each(['en', 'da'] as const)('%s: during the hold, Enter or the form’s own submit in Pay says why, pays nothing and makes no second card', async (locale) => {
+    setLanguagePref(locale);
+    const host = stubHost({ payment_pay: () => { throw { code: 'node', message: 'x' }; } });
+    host.spend.v = openView();
+    await openShell();
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    await payOnce();
+    await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    type('[data-pay-invoice]', 'lntb10n1second');
+    await waitFor(() => expect(text('[data-send-disabled-reason]')).toBe(HOLD[locale]));
+    const field = $<HTMLInputElement>('[data-pay-invoice]')!;
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    $<HTMLFormElement>('form[data-composer]')!.requestSubmit();
+    await waitFor(() => expect(text('[data-composer-note]')).toBe(HOLD[locale]));
+    expect($('[data-pay-review]')).toBeNull();
+    expect($('[data-pay-confirm]')).toBeNull();
+    expect(host.used('payment_pay')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-artifact="failed"]')).toHaveLength(1);
+  });
+
   it('a payment still in flight (a pending receipt) holds Pay the same way', async () => {
     const host = stubHost({ payment_pay: (args) => ({ method: 'invoice', amount_msat: args!.amount_msat, status: 'pending', paid_at_ms: Date.now() }) });
     host.spend.v = openView();
