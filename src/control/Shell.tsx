@@ -5671,6 +5671,7 @@ const FAILURE_LABEL: Partial<Record<ActionError['code'], string>> = {
   get spend_unknown() { return tr('caOutcomeUnknownPending'); },
   get payment_unknown() { return tr('caPaymentUnknownNotResent'); },
   get failed_paid() { return tr('caPaidRefusedByTheirNode649'); },
+  get room_none_reached() { return tr('caRoomNoneReached'); },
 };
 
 const DELIVERY_TEXT: Record<Delivery['status'], string> = {
