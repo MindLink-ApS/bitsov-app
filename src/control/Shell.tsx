@@ -14,7 +14,7 @@ import { FirstSpendSheet, type FirstSpendChoice } from './FirstSpendSheet';
 import { createAmountDraft } from './amountDraft';
 import { t as tr, possessive, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
 import { CallRepairs } from './CallRepairs';
-import { checkFacts, type PaymentFacts, provenUnpaid } from './paymentOutcome';
+import { checkFacts, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
 import { hostText } from './hostCopy';
 import { AddDevice } from '../onboarding/AddDevice';
 import { PairWords } from '../onboarding/PairWords';
@@ -1840,7 +1840,7 @@ export function ControlCenter(props: Props) {
     if (room) setTrack({ kind: 'bound', id: room.id });
   };
   /** A failed action that is not an approval or budget question stays in the track as a record. */
-  const recordFailure = <T,>(t: TrackRef, action: string, outcome: Outcome<T>, text?: string): Outcome<T> => {
+  const recordFailure = <T,>(t: TrackRef, action: string, outcome: Outcome<T>, text?: string, unsure?: string): Outcome<T> => {
     // The host named its current record (a paid send it now waits on, or the one that refused this send).
     if (!outcome.ok && ['payment_settled_undelivered', 'undelivered_pending'].includes(outcome.error.code) && outcome.error.pending_id) setHostPending(outcome.error.pending_id);
     // A send that did not cross (price, setpoint) is also a membrane reading. A
@@ -1849,7 +1849,7 @@ export function ControlCenter(props: Props) {
     // A message whose outcome is not proven unpaid always keeps a card with its words (`text`), whatever its code.
     const keeps = text !== undefined;
     if (!outcome.ok && (keeps || isChainUnavailable(outcome.error) || (outcome.error.code !== 'not_ready' && !needsApproval(outcome.error) && !isBudgetStop(outcome.error) && outboundKind(outcome.error) !== 'price' && outcome.error.code !== 'readmission_capped' && outcome.error.code !== 'readmission_quoted'))) {
-      addArtifact(t, { type: 'failed', action: FAILURE_LABEL[outcome.error.code] ?? action, error: outcome.error, ...(text !== undefined ? { text } : {}) });
+      addArtifact(t, { type: 'failed', action: failureHeading(outcome.error.code, action, unsure), error: outcome.error, ...(text !== undefined ? { text } : {}) });
     }
     return outcome;
   };
@@ -2513,7 +2513,7 @@ export function ControlCenter(props: Props) {
         if (r.ok) sentOne(t, r.value, text, false);
         for (const m of released) reclaimEcho(t, m);
         // Unknown or partly paid: the failure card keeps the whole text, with no resend.
-        return recordFailure(t, !r.ok && r.error.code === 'room_partial' ? tr('caRoomSendIncomplete') : tr('caMessageNotSent535'), r, !r.ok && !provenUnpaid(r.error.code) ? text : undefined);
+        return recordFailure(t, !r.ok && r.error.code === 'room_partial' ? tr('caRoomSendIncomplete') : tr('caMessageNotSent535'), r, !r.ok && !provenUnpaid(r.error.code) ? text : undefined, tr('failedNotSureSent'));
       });
     },
     retryDelivery: async (t, artifactId, approvedMsat) => {
@@ -5675,6 +5675,21 @@ function VoiceNote(props: { id: string; name: string; load: (messageId: string) 
 }
 
 /** A send whose money is not settled either way, named on its card. Never "not sent". */
+/**
+ * A failed paid action's heading says what is known about the money, never more:
+ * "not sent" only when the code proves nothing was dispatched. A room's partial
+ * send keeps its own heading; it names what happened to each part.
+ */
+export function failureHeading(code: ActionError['code'], notSent: string, unsure?: string): string {
+  // Payments and files keep their labels until they have words of their own.
+  if (unsure === undefined) return FAILURE_LABEL[code] ?? notSent;
+  if (code === 'room_partial' || provenUnpaid(code)) return notSent;
+  if (code === 'failed_paid') return FAILURE_LABEL.failed_paid!;
+  if (sendFacts(code).paymentKnown) return tr('caPaidNotDelivered');
+  // Anything else, an unknown code included: the money may have moved.
+  return unsure;
+}
+
 const FAILURE_LABEL: Partial<Record<ActionError['code'], string>> = {
   get spend_unknown() { return tr('caOutcomeUnknownPending'); },
   get payment_unknown() { return tr('caPaymentUnknownNotResent'); },
