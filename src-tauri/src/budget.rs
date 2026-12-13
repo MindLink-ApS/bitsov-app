@@ -149,9 +149,11 @@ pub struct Book {
 /// One payment's outcome as the book records it, by its ledger id. Display
 /// only: never used for limits or spending.
 /// - settled with a proven payment above 0: `settled`;
-/// - settled with a proven 0 (the node's final failure): `failed`;
 /// - not settled yet: `open`;
-/// - not found, merged by compaction, ambiguous or without evidence: `unknown`.
+/// - everything else: `unknown`. That includes a settled 0, which is either the
+///   node's final failure or a second attempt at a payment an earlier attempt
+///   already made (`settle_payment`). The line cannot tell which, so it never
+///   says "failed": that comes only from the send's own reply.
 pub fn payment_outcome(book: &Book, id: &str) -> &'static str {
     if id.is_empty() || id.starts_with("compacted:") {
         return "unknown";
@@ -162,9 +164,8 @@ pub fn payment_outcome(book: &Book, id: &str) -> &'static str {
         return "open";
     }
     match entry.paid {
-        Some(Paid { msat: 0, .. }) => "failed",
-        Some(_) => "settled",
-        None => "unknown",
+        Some(Paid { msat, .. }) if msat > 0 => "settled",
+        _ => "unknown",
     }
 }
 
@@ -844,8 +845,8 @@ pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: 
 mod tests {
     use super::*;
 
-    /// `payment_outcome` reads one ledger line by its id: settled above 0, a
-    /// proven 0, not settled, and everything it cannot vouch for.
+    /// `payment_outcome` reads one ledger line by its id: settled above 0, not
+    /// settled, and everything it cannot vouch for (a proven 0 included).
     #[test]
     fn payment_outcome_maps_the_ledger_line_and_never_guesses() {
         let line = |id: &str, settled: bool, paid: Option<u64>| Entry {
@@ -864,7 +865,7 @@ mod tests {
             line("compacted:merged", true, Some(5000)),
         ];
         assert_eq!(payment_outcome(&b, "paid"), "settled");
-        assert_eq!(payment_outcome(&b, "zero"), "failed");
+        assert_eq!(payment_outcome(&b, "zero"), "unknown", "a settled 0 may be a failure or a duplicate: never \"failed\"");
         assert_eq!(payment_outcome(&b, "open"), "open");
         assert_eq!(payment_outcome(&b, "open-evidence"), "open", "not settled stays open, whatever evidence it holds");
         assert_eq!(payment_outcome(&b, "no-evidence"), "unknown", "settled without a proven amount is never paid");
@@ -873,6 +874,23 @@ mod tests {
         assert_eq!(payment_outcome(&b, "compacted:merged"), "unknown");
         assert_eq!(payment_outcome(&b, "missing"), "unknown");
         assert_eq!(payment_outcome(&b, ""), "unknown");
+    }
+
+    /// A second attempt at an invoice an earlier attempt already paid settles
+    /// at 0 (`settle_payment`): its outcome is unknown, never failed, and the
+    /// first attempt still reads settled.
+    #[test]
+    fn a_second_attempt_at_a_paid_invoice_never_reads_failed() {
+        let hash = "ab".repeat(32);
+        let mut b = Book::new("n");
+        b.reserve("first", INVOICE_PAYMENTS, false, 5000, 1);
+        b.reserve("second", INVOICE_PAYMENTS, false, 5000, 2);
+        b.settle_payment("first", &hash, 5000, 3);
+        b.settle_payment("second", &hash, 5000, 4);
+        let line = |id: &str| b.ledger.iter().find(|e| e.id == id).unwrap().clone();
+        assert_eq!((line("second").settled, line("second").msat), (true, 0), "booked as the duplicate it is");
+        assert_eq!(payment_outcome(&b, "first"), "settled");
+        assert_eq!(payment_outcome(&b, "second"), "unknown");
     }
 
     #[test]

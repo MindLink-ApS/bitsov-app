@@ -1394,7 +1394,8 @@ impl PaymentReceipt {
 /// used for limits or spending (`budget::payment_outcome`).
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct PaymentOutcome {
-    /// `settled`, `failed`, `open` or `unknown`.
+    /// `settled`, `open` or `unknown`. Never `failed`: the book cannot tell a
+    /// failure from a duplicate of a payment already made.
     pub status: &'static str,
 }
 

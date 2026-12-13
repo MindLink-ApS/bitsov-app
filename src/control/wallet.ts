@@ -271,11 +271,13 @@ export function logActivity(entries: LoggedActivity[]) {
 
 /**
  * What the box's book now records about a payment logged while not final. Forward only:
- * a row not known yet becomes settled or failed, never back, never on "open" or "unknown",
- * and only a row that carries its ledger id (an older row stays as it is).
+ * a row not known yet becomes settled, never back, and only a row that carries its ledger
+ * id (an older row stays as it is). Nothing else moves it: the book cannot tell a failure
+ * from a second attempt at a payment already made, so "did not go through" comes only from
+ * the send's own reply.
  */
 export function updatePayment(pendingId: string, outcome: string) {
-  if (outcome !== 'settled' && outcome !== 'failed') return;
+  if (outcome !== 'settled') return;
   const items = log.items();
   const i = items.findIndex((a) => a.kind === 'payment' && a.pendingId === pendingId);
   if (i < 0 || items[i].status === 'settled' || items[i].status === 'failed') return;

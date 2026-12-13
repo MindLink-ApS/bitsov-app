@@ -32720,6 +32720,21 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(book(&node).is_empty(), "released once the record is gone");
     }
 
+    /// The ledger id goes on a receipt only while its result is open, only with
+    /// a unique request id, and only once a reservation was made: every status.
+    #[test]
+    fn with_pending_id_names_the_line_only_while_open_and_unique() {
+        let reply = MoneyReply { text: String::new(), operation_id: None, charge_id: Some("line".into()) };
+        let receipt = |status: &str| act::PaymentReceipt { fee_paid_msat: None, max_routing_fee_msat: 0, method: "keysend",
+            amount_msat: 1, status: status.into(), paid_at_ms: 1, pending_id: None };
+        for (status, open) in [("pending", true), ("inflight", true), ("settled", false), ("failed", false)] {
+            assert_eq!(with_pending_id(receipt(status), &reply, true).pending_id.as_deref(), open.then_some("line"), "{status}");
+            assert_eq!(with_pending_id(receipt(status), &reply, false).pending_id, None, "{status}: no unique request id");
+        }
+        let unreserved = MoneyReply { charge_id: None, ..reply };
+        assert_eq!(with_pending_id(receipt("pending"), &unreserved, true).pending_id, None, "no reservation, no line");
+    }
+
     /// A receipt whose result is not final names its ledger id, and the read-only
     /// `payment_outcome` follows that line: open while held, settled once the
     /// check accounts it. The read saves nothing to the book or the journal.

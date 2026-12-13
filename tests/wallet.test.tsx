@@ -145,17 +145,22 @@ describe('wallet: activity', () => {
     expect(status('p:h1')).toBe('settled');
     for (const later of ['open', 'unknown', 'failed', 'pending']) updatePayment('h1', later);
     expect(status('p:h1')).toBe('settled');
-    // Forward to failed; never to settled after.
+    // Nothing but settled moves a row: not even a "failed" answer (the book cannot tell a
+    // failure from a second attempt at a payment already made).
     updatePayment('h2', 'failed');
-    expect(status('p:h2')).toBe('failed');
+    expect(status('p:h2')).toBe('inflight');
     updatePayment('h2', 'settled');
-    expect(status('p:h2')).toBe('failed');
+    expect(status('p:h2')).toBe('settled');
+    // A row already final never moves, even to settled: forward only.
+    logActivity([{ ...art(receipt('pending', 'h9')), status: 'failed' }]);
+    updatePayment('h9', 'settled');
+    expect(status('p:h9')).toBe('failed');
     // An old row has no ledger id: nothing can name it.
     updatePayment('keysend:7:4000', 'settled');
     updatePayment('', 'settled');
     expect(status('p:keysend:7:4000')).toBe('pending');
     expect(openPayments(loggedActivity())).toEqual([]);
-    expect(loggedActivity()).toHaveLength(3);
+    expect(loggedActivity()).toHaveLength(4);
   });
   it('logs a payment or invoice once, keeps it across reads, and reads an invoice as received when the node says paid', () => {
     const inv: Artifact = { id: 'local-1', at: 100, type: 'invoice', invoice: { bolt11: INVOICE, amount_msat: 2000, note: 'lunch', expires_at_ms: Date.now() + 60_000 } };
@@ -378,15 +383,27 @@ describe('the Wallet page', () => {
       expect(document.querySelectorAll('[data-activity="payment"]')).toHaveLength(1);
     });
 
-    it.each(['en', 'da'] as const)('%s: failed → "did not go through" and out of both totals', async (locale) => {
+    it.each(['en', 'da'] as const)('%s: a second attempt at a paid invoice (the book reads unknown) never says "did not go through" or "Nothing was paid"', async (locale) => {
       setLanguagePref(locale);
-      stubHost({ payment_outcome: () => ({ status: 'failed' }) });
-      logActivity([openRow('h2')]);
+      const host = stubHost({ payment_outcome: () => ({ status: 'unknown' }) });
+      logActivity([{ ...openRow('h2'), label: 'Paid an invoice' }]);
       await openWallet('activity');
-      await vi.waitFor(() => expect(title('p:h2')).toBe(WORDS[locale].failed.keysend));
-      expect(amount('p:h2')).toMatch(new RegExp(`^1\\s?250 sats${WORDS[locale].nothing}$`));
-      expect(Number($('[data-activity-out]')!.getAttribute('data-activity-out'))).toBeLessThan(1_250_000);
-      expect($('[data-activity-unknown]')).toBeNull();
+      await vi.waitFor(() => expect(host.used('payment_outcome')).toHaveLength(1));
+      await Promise.resolve();
+      expect(title('p:h2')).toBe(WORDS[locale].unknown.invoice);
+      expect(title('p:h2')).not.toBe(WORDS[locale].failed.invoice);
+      expect($('[data-activity-id="p:h2"] [data-activity-nothing-paid]')).toBeNull();
+      expect($('[data-activity-unknown]')!.getAttribute('data-activity-unknown')).toBe('1250000');
+    });
+
+    it('even a "failed" answer from the box leaves the row not known yet: only the send reply says it did not go through', async () => {
+      const host = stubHost({ payment_outcome: () => ({ status: 'failed' }) });
+      logActivity([openRow('h6')]);
+      await openWallet('activity');
+      await vi.waitFor(() => expect(host.used('payment_outcome')).toHaveLength(1));
+      await Promise.resolve();
+      expect(title('p:h6')).toBe(WORDS.en.unknown.keysend);
+      expect($('[data-activity-id="p:h6"] [data-activity-nothing-paid]')).toBeNull();
     });
 
     it('open or unknown leaves the row not known yet; a settled row is never read again; an old row is never read', async () => {
