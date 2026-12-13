@@ -15,9 +15,13 @@ export const HELP_SECTIONS: { title: CopyKey; body: CopyKey; id: string }[] = [
   { id: 'cost', title: 'helpCostTitle', body: 'helpCost' },
 ];
 /** Every key the Help page shows: the guard reads exactly these. */
-export const HELP_KEYS: CopyKey[] = ['helpTitle', 'helpLede', ...HELP_SECTIONS.flatMap((s) => [s.title, s.body])];
+export const HELP_KEYS: CopyKey[] = ['helpTitle', 'helpLede', ...HELP_SECTIONS.flatMap((s) => [s.title, s.body]), 'helpSeeDevices'];
 
-export function HelpPage(props: { headingId?: string }) {
+/**
+ * In Settings, onDevices opens the Devices page from the lost-phone answer, so the list is one tap
+ * away. Over a step (HelpLink) there is no Settings to open, so no button shows there.
+ */
+export function HelpPage(props: { headingId?: string; onDevices?: () => void }) {
   return (
     <section class="panel help-page" data-help-page aria-labelledby={props.headingId}>
       <h3 id={props.headingId}>{t('helpTitle')}</h3>
@@ -27,6 +31,9 @@ export function HelpPage(props: { headingId?: string }) {
           <div class="help-section" data-help-section={s.id}>
             <h4>{t(s.title)}</h4>
             <p>{t(s.body)}</p>
+            <Show when={s.id === 'lost' && props.onDevices}>
+              {(open) => <button type="button" class="soft" data-help-see-devices onClick={() => open()()}>{t('helpSeeDevices')}</button>}
+            </Show>
           </div>
         )}
       </For>

@@ -28,6 +28,7 @@ const WORDS: Record<string, [string, string]> = {
     'A new box is set up from your recovery phrase, together with whoever set up your box. Do this before you add money to the new box. The restore screen says what your phrase brings back and what it does not.',
     'En ny boks sættes op ud fra din gendannelsessætning sammen med den, der har sat din boks op. Gør det, før du sætter penge ind i den nye boks. Skærmen for gendannelse fortæller, hvad sætningen henter tilbage, og hvad den ikke gør.',
   ],
+  helpSeeDevices: ['See your devices', 'Se dine enheder'],
   helpCostTitle: ['What things cost', 'Hvad ting koster'],
   helpCost: [
     'Messages and calls can cost a little. When BitSov knows the price, it shows the most a message or call can cost before you send. A pause stops new payments from the app on this device. It does not stop other devices, or payments already under way.',
@@ -187,6 +188,27 @@ describe('on screen', () => {
     tab.click();
     await vi.waitFor(() => expect(mount.querySelector('[data-help-page]')).not.toBeNull());
     expect(tab.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it.each(['en', 'da'] as const)('%s: a lost phone is one tap from the device list: See your devices opens Devices', async (lang) => {
+    setLanguagePref(lang);
+    show(() => <ControlCenter source={sampleSource({ firstLiveMs: 1e9 })} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />);
+    await vi.waitFor(() => expect(mount.querySelector('[data-tab="help"]')).not.toBeNull());
+    mount.querySelector<HTMLButtonElement>('[data-tab="help"]')!.click();
+    await vi.waitFor(() => expect(mount.querySelector('[data-help-page]')).not.toBeNull());
+    const see = mount.querySelectorAll<HTMLButtonElement>('[data-help-see-devices]');
+    expect(see).toHaveLength(1);
+    expect(see[0].closest('[data-help-section]')!.getAttribute('data-help-section')).toBe('lost');
+    expect(see[0].textContent).toBe(WORDS.helpSeeDevices[lang === 'en' ? 0 : 1]);
+    see[0].click();
+    await vi.waitFor(() => expect(mount.querySelector('[data-tab="devices"]')!.getAttribute('aria-selected')).toBe('true'));
+    expect(mount.querySelector('[data-tab="help"]')!.getAttribute('aria-selected')).toBe('false');
+    expect(mount.querySelector('[data-help-page]')).toBeNull();
+  });
+
+  it('over a step, where there is no Settings to open, Help shows no device button', () => {
+    show(() => <HelpPage />);
+    expect(mount.querySelector('[data-help-see-devices]')).toBeNull();
   });
 });
 
