@@ -107,6 +107,13 @@ describe('wallet: activity', () => {
     expect(activityTotals(items)).toEqual({ in: 2000, out: 10_000 });
     expect(activityTotals([{ ...invoice, status: 'paid' }])).toEqual({ in: 9000, out: 0 });
   });
+  it('a failed payment is not in "out"; a settled one is', () => {
+    const pay = (id: string, status: string, msat: number) =>
+      ({ id, at: 1, kind: 'payment' as const, direction: 'out' as const, msat, who: null, label: 'Paid a node directly', status });
+    expect(activityTotals([pay('s', 'settled', 3000)])).toEqual({ in: 0, out: 3000 });
+    expect(activityTotals([pay('f', 'failed', 5000)])).toEqual({ in: 0, out: 0 });
+    expect(activityTotals([pay('s', 'settled', 3000), pay('f', 'failed', 5000), { ...pay('i', 'failed', 7000), label: 'Paid an invoice' }])).toEqual({ in: 0, out: 3000 });
+  });
   it('logs a payment or invoice once, keeps it across reads, and reads an invoice as received when the node says paid', () => {
     const inv: Artifact = { id: 'local-1', at: 100, type: 'invoice', invoice: { bolt11: INVOICE, amount_msat: 2000, note: 'lunch', expires_at_ms: Date.now() + 60_000 } };
     const paid: Artifact = { id: 'local-2', at: 200, type: 'payment', receipt: { method: 'invoice', amount_msat: 1000, status: 'settled', paid_at_ms: 200 } };
@@ -294,6 +301,18 @@ describe('the Wallet page', () => {
         expect(amount(id)).toMatch(new RegExp(`^1\\s?250 sats${w.nothing}$`));
         expect(amount(id)).not.toContain('−');
       }
+    });
+
+    it('the Sent total on screen leaves out a failed payment', async () => {
+      stubHost();
+      logActivity([
+        { id: 'keysend:settled', at: Date.now() - 2000, kind: 'payment', direction: 'out', msat: 3_000_000, who: null, label: 'Paid a node directly', status: 'settled' },
+        { id: 'keysend:failed', at: Date.now() - 1000, kind: 'payment', direction: 'out', msat: 5_000_000, who: null, label: 'Paid a node directly', status: 'failed' },
+      ]);
+      await openWallet('activity');
+      await vi.waitFor(() => expect(document.querySelectorAll('[data-activity="payment"]')).toHaveLength(2));
+      // The stub's own paid message adds 3 000 msat; the failed 5 000 000 is not there.
+      expect($('[data-activity-out]')!.getAttribute('data-activity-out')).toBe(String(3_000_000 + 3000));
     });
   });
 

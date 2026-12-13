@@ -169,6 +169,8 @@ export function activityTotals(items: Activity[]): { in: number; out: number } {
   let outMsat = 0;
   for (const a of items) {
     if (a.msat === null || (a.kind === 'invoice' && a.status !== 'paid')) continue;
+    // A failed payment is final and booked as 0 paid: nothing left the wallet.
+    if (a.kind === 'payment' && a.status === 'failed') continue;
     if (a.direction === 'in') inMsat += a.msat;
     else outMsat += a.msat;
   }
