@@ -280,8 +280,13 @@ export function resetActivityLog() {
 /** Translate legacy persisted labels at display time; never translate invoice notes. */
 export function activityLabel(a: Activity): string {
   if (a.kind === 'payment') {
-    if (a.label === 'Paid an invoice') return t('walletPaidInvoice');
-    if (a.label === 'Paid a node directly') return t('walletPaidDirect');
+    const invoice = a.label === 'Paid an invoice';
+    if (invoice || a.label === 'Paid a node directly') {
+      // Only a settled payment is "Paid"; 'failed' is final and booked as 0 paid.
+      if (a.status === 'settled') return t(invoice ? 'walletPaidInvoice' : 'walletPaidDirect');
+      if (a.status === 'failed') return t(invoice ? 'walletInvoicePaymentDidNotGoThrough' : 'walletDirectPaymentDidNotGoThrough');
+      return t(invoice ? 'walletInvoicePaymentResultUnknown' : 'walletDirectPaymentResultUnknown');
+    }
   }
   if (a.kind === 'invoice') {
     if (a.label === 'Invoice') return t('uiInvoice');

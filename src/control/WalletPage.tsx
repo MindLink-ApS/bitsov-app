@@ -447,7 +447,8 @@ function ActivityView(props: {
                       </span>
                     </span>
                     <span class="wallet-row-amount" classList={{ in: a.direction === 'in', pending: a.kind === 'invoice' && a.status !== 'paid' }}>
-                      {a.msat === null ? '' : <AmountWithExact msat={a.msat} round={a.direction === 'in' ? 'down' : 'up'} prefix={a.direction === 'in' ? '+' : '−'} />}
+                      {a.msat === null ? '' : <AmountWithExact msat={a.msat} round={a.direction === 'in' ? 'down' : 'up'} prefix={a.direction === 'in' ? '+' : a.kind !== 'payment' || a.status === 'settled' ? '−' : ''} />}
+                      {a.kind === 'payment' && a.status === 'failed' ? <span data-activity-nothing-paid>{` · ${t('walletNothingWasPaid')}`}</span> : ''}
                     </span>
                   </li>
                 </>

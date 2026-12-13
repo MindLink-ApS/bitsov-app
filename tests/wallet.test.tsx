@@ -235,6 +235,68 @@ describe('the Wallet page', () => {
     if (tab) click(`[data-wallet-tab="${tab}"]`);
   }
 
+  describe('Activity rows for payments say what happened, not "Paid", until it settled', () => {
+    const WORDS = {
+      en: {
+        settled: { invoice: 'Paid an invoice', keysend: 'Paid a node directly' },
+        unknown: { invoice: 'Invoice payment, result not known yet', keysend: 'Direct payment, result not known yet' },
+        failed: { invoice: 'Invoice payment did not go through', keysend: 'Direct payment did not go through' },
+        nothing: ' · Nothing was paid',
+        paid: /\bPaid\b/,
+      },
+      da: {
+        settled: { invoice: 'Betalte en faktura', keysend: 'Betalte direkte til en node' },
+        unknown: { invoice: 'Betaling af faktura, resultatet kendes ikke endnu', keysend: 'Direkte betaling, resultatet kendes ikke endnu' },
+        failed: { invoice: 'Betaling af faktura gik ikke igennem', keysend: 'Direkte betaling gik ikke igennem' },
+        nothing: ' · Der blev ikke betalt noget',
+        paid: /\bBetalte?\b/,
+      },
+    } as const;
+    const STATUSES = ['settled', 'pending', 'inflight', 'failed', undefined] as const;
+    const logPayments = () => {
+      let at = Date.now() - 60_000;
+      for (const method of ['invoice', 'keysend'] as const) {
+        for (const status of STATUSES) {
+          logActivity([{
+            id: `${method}:${status ?? 'none'}`, at: at++, kind: 'payment', direction: 'out', msat: 1_250_000, who: null,
+            label: method === 'invoice' ? 'Paid an invoice' : 'Paid a node directly', ...(status ? { status } : {}),
+          }]);
+        }
+      }
+    };
+    const row = (id: string) => $(`[data-activity-id="${id}"]`)!;
+    const title = (id: string) => row(id).querySelector('.wallet-row-title')!.textContent;
+    const amount = (id: string) => row(id).querySelector('.wallet-row-amount')!.textContent;
+
+    it.each(['en', 'da'] as const)('%s: title, sign and suffix per status, for an invoice and a direct payment', async (locale) => {
+      setLanguagePref(locale);
+      const w = WORDS[locale];
+      stubHost();
+      logPayments();
+      await openWallet('activity');
+      await vi.waitFor(() => expect(document.querySelectorAll('[data-activity="payment"]')).toHaveLength(10));
+      for (const method of ['invoice', 'keysend'] as const) {
+        // settled: "Paid …", the amount leaves the wallet (−), no suffix
+        expect(title(`${method}:settled`)).toBe(w.settled[method]);
+        expect(amount(`${method}:settled`)).toMatch(/^−1\s?250 sats$/);
+        // pending, in flight or with no status: not known yet, no sign, no suffix, never "Paid"
+        for (const status of ['pending', 'inflight', 'none']) {
+          const id = `${method}:${status}`;
+          expect(title(id), id).toBe(w.unknown[method]);
+          expect(title(id), id).not.toMatch(w.paid);
+          expect(amount(id), id).toMatch(/^1\s?250 sats$/);
+          expect(row(id).querySelector('[data-activity-nothing-paid]'), id).toBeNull();
+        }
+        // failed: did not go through, the attempted amount with no sign, then "Nothing was paid"
+        const id = `${method}:failed`;
+        expect(title(id)).toBe(w.failed[method]);
+        expect(title(id)).not.toMatch(w.paid);
+        expect(amount(id)).toMatch(new RegExp(`^1\\s?250 sats${w.nothing}$`));
+        expect(amount(id)).not.toContain('−');
+      }
+    });
+  });
+
   it('opens full screen from the avatar menu: the node total with unknown spendability; Escape closes it', async () => {
     stubHost();
     await openWallet();
