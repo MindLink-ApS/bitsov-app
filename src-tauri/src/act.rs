@@ -1376,6 +1376,26 @@ pub struct PaymentReceipt {
     /// `settled`, `pending`, `inflight` or `failed`.
     pub status: String,
     pub paid_at_ms: u64,
+    /// While the result is not final: this payment's budget ledger id, for the
+    /// read-only `payment_outcome`. Only when the send carried its own unique
+    /// request id, so two identical payments never share one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_id: Option<String>,
+}
+
+impl PaymentReceipt {
+    /// Settled or failed: nothing about it can change.
+    pub fn is_final(&self) -> bool {
+        self.status == "settled" || self.status == "failed"
+    }
+}
+
+/// What this app's budget book says about one payment: display only, never
+/// used for limits or spending (`budget::payment_outcome`).
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct PaymentOutcome {
+    /// `settled`, `failed`, `open` or `unknown`.
+    pub status: &'static str,
 }
 
 impl PayReply {
@@ -1389,6 +1409,7 @@ impl PayReply {
             // means it has not settled yet.
             status: if self.preimage.is_empty() { "pending" } else { "settled" }.into(),
             paid_at_ms: now_ms,
+            pending_id: None,
         }
     }
 }
@@ -1406,6 +1427,7 @@ impl KeysendReply {
                 _ => "pending".into(),
             },
             paid_at_ms: now_ms,
+            pending_id: None,
         }
     }
 }

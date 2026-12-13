@@ -192,6 +192,8 @@ export type LoggedActivity = Activity & {
   /** Invoices we issued: the invoice itself, to read whether it was paid. */
   bolt11?: string;
   expiresAt?: number;
+  /** A payment not final when logged: its ledger id in the box's book, to read its outcome later. */
+  pendingId?: string;
 };
 
 const LOG_KEY = 'bitsov.wallet.activity.v1';
@@ -230,7 +232,9 @@ export function artifactActivity(a: Artifact, who: string | null): LoggedActivit
   if (a.type === 'payment') {
     const r = a.receipt;
     return {
-      id: `p:${r.method}:${r.paid_at_ms}:${r.amount_msat}`,
+      // Keyed by its ledger id when the box gave one, so a later outcome finds this row and no other.
+      id: r.pending_id ? `p:${r.pending_id}` : `p:${r.method}:${r.paid_at_ms}:${r.amount_msat}`,
+      ...(r.pending_id ? { pendingId: r.pending_id } : {}),
       at: r.paid_at_ms || a.at,
       kind: 'payment',
       direction: 'out',
@@ -264,6 +268,25 @@ export function logActivity(entries: LoggedActivity[]) {
   const fresh = entries.filter((a) => !known.has(a.id));
   if (fresh.length) saveLog([...log.items(), ...fresh]);
 }
+
+/**
+ * What the box's book now records about a payment logged while not final. Forward only:
+ * a row not known yet becomes settled or failed, never back, never on "open" or "unknown",
+ * and only a row that carries its ledger id (an older row stays as it is).
+ */
+export function updatePayment(pendingId: string, outcome: string) {
+  if (outcome !== 'settled' && outcome !== 'failed') return;
+  const items = log.items();
+  const i = items.findIndex((a) => a.kind === 'payment' && a.pendingId === pendingId);
+  if (i < 0 || items[i].status === 'settled' || items[i].status === 'failed') return;
+  const next = [...items];
+  next[i] = { ...items[i], status: outcome };
+  saveLog(next);
+}
+
+/** Payments logged here whose outcome the box's book can still tell. */
+export const openPayments = (items: LoggedActivity[]): LoggedActivity[] =>
+  items.filter((a) => a.kind === 'payment' && !!a.pendingId && a.status !== 'settled' && a.status !== 'failed');
 
 /** What the node now says about an invoice we issued. */
 export function updateInvoice(id: string, status: InvoiceStatus) {

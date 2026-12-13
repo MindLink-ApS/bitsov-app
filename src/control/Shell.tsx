@@ -72,7 +72,7 @@ import { custodyBadge, CustodyBadgeView } from './custody';
 import { CopyButton, NO_CHANNELS, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
-import { artifactActivity, logActivity, type LoggedActivity } from './wallet';
+import { artifactActivity, logActivity, loggedActivity, openPayments, updatePayment, type LoggedActivity } from './wallet';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -1521,6 +1521,14 @@ export function ControlCenter(props: Props) {
     },
     live: sendLive,
   };
+  // A payment logged while not final: read its outcome from the box's book (read-only),
+  // and move its row forward once that is known. Never back, never on open or unknown.
+  const checkPaymentOutcomes = async () => {
+    for (const a of openPayments(loggedActivity())) {
+      const r = await act(() => source.paymentOutcome(a.pendingId!));
+      if (r.ok) updatePayment(a.pendingId!, r.value.status);
+    }
+  };
   // The Wallet's history of payments and invoices made here (the node lists neither).
   createEffect(() => {
     const entries: LoggedActivity[] = [];
@@ -2071,6 +2079,8 @@ export function ControlCenter(props: Props) {
       const generation = paymentGeneration;
       const revision = pendingRevision();
       const r = await act(() => source.spendReconcile());
+      // Whatever the check answered, the book may now know a payment logged here.
+      void checkPaymentOutcomes();
       // A delayed check of an older slot cannot clear a newer payment in any
       // card, including through Reconcile's local onChecked callback.
       if (generation !== paymentGeneration || revision !== pendingRevision()) {
@@ -2489,6 +2499,7 @@ export function ControlCenter(props: Props) {
     setWalletTab(tab);
     if (phoneShell()) setPhoneTab('wallet');
     void loadWallet();
+    void checkPaymentOutcomes();
   };
 
   const openPhoneSettings = (page: ReturnType<typeof tab>) => { if (phoneGuard.check() || walletBusy()) return; setTab(page); setContextOpen(true); };

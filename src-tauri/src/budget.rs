@@ -146,6 +146,28 @@ pub struct Book {
     pub accounted_payments: BTreeMap<String, u64>,
 }
 
+/// One payment's outcome as the book records it, by its ledger id. Display
+/// only: never used for limits or spending.
+/// - settled with a proven payment above 0: `settled`;
+/// - settled with a proven 0 (the node's final failure): `failed`;
+/// - not settled yet: `open`;
+/// - not found, merged by compaction, ambiguous or without evidence: `unknown`.
+pub fn payment_outcome(book: &Book, id: &str) -> &'static str {
+    if id.is_empty() || id.starts_with("compacted:") {
+        return "unknown";
+    }
+    let mut found = book.ledger.iter().filter(|e| e.id == id);
+    let (Some(entry), None) = (found.next(), found.next()) else { return "unknown" };
+    if !entry.settled {
+        return "open";
+    }
+    match entry.paid {
+        Some(Paid { msat: 0, .. }) => "failed",
+        Some(_) => "settled",
+        None => "unknown",
+    }
+}
+
 fn in_window(entry: &Entry, now_ms: u64) -> bool {
     // Unknown liabilities never age out. An entry from a clock that has
     // since moved back still counts too.
@@ -821,6 +843,37 @@ pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `payment_outcome` reads one ledger line by its id: settled above 0, a
+    /// proven 0, not settled, and everything it cannot vouch for.
+    #[test]
+    fn payment_outcome_maps_the_ledger_line_and_never_guesses() {
+        let line = |id: &str, settled: bool, paid: Option<u64>| Entry {
+            id: id.into(), at_ms: 1, target: "t".into(), room: false, msat: 5000, settled,
+            paid: paid.map(|msat| Paid { msat, fee_unknown: false }),
+        };
+        let mut b = Book::new("n");
+        b.ledger = vec![
+            line("paid", true, Some(5000)),
+            line("zero", true, Some(0)),
+            line("open", false, None),
+            line("open-evidence", false, Some(5000)),
+            line("no-evidence", true, None),
+            line("twice", false, None),
+            line("twice", true, Some(5000)),
+            line("compacted:merged", true, Some(5000)),
+        ];
+        assert_eq!(payment_outcome(&b, "paid"), "settled");
+        assert_eq!(payment_outcome(&b, "zero"), "failed");
+        assert_eq!(payment_outcome(&b, "open"), "open");
+        assert_eq!(payment_outcome(&b, "open-evidence"), "open", "not settled stays open, whatever evidence it holds");
+        assert_eq!(payment_outcome(&b, "no-evidence"), "unknown", "settled without a proven amount is never paid");
+        assert_eq!(payment_outcome(&b, "twice"), "unknown", "an id on two lines is ambiguous");
+        assert_eq!(payment_outcome(&b, "merged"), "unknown", "merged by compaction: its own line is gone");
+        assert_eq!(payment_outcome(&b, "compacted:merged"), "unknown");
+        assert_eq!(payment_outcome(&b, "missing"), "unknown");
+        assert_eq!(payment_outcome(&b, ""), "unknown");
+    }
 
     #[test]
     fn paid_totals_exclude_in_flight_ceiling_but_limits_include_it() {

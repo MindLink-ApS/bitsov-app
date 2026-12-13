@@ -751,7 +751,11 @@ export type PaymentReceipt = {
   amount_msat: number;
   status: 'settled' | 'pending' | 'inflight' | 'failed';
   paid_at_ms: number;
+  /** While not final: this payment's ledger id in the box's budget book, for `payment_outcome`. */
+  pending_id?: string;
 };
+/** What the box's budget book records about one payment: display only. */
+export type PaymentOutcome = { status: 'settled' | 'failed' | 'open' | 'unknown' };
 export type InviteView = { invite_id: string; invite_link: string; invitee: string; expires_at_ms: number };
 export type RedeemView = { inviter_pubkey: string; addr: string };
 export type FileReceipt = {
