@@ -32755,6 +32755,15 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let before = (book_bytes(), journal());
         assert_eq!(do_payment_outcome(&node.state, &id).unwrap().status, "open");
         assert_eq!((book_bytes(), journal()), before, "a read saves nothing");
+        // A save replaces the file (temp + rename) even when the bytes match: the inode says if one ran.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let inode = || std::fs::metadata(budget::book_path(&dir, &node_id)).unwrap().ino();
+            let first = inode();
+            assert_eq!(do_payment_outcome(&node.state, &id).unwrap().status, "open");
+            assert_eq!(inode(), first, "a read never replaces the book file");
+        }
         assert_eq!(do_payment_outcome(&node.state, "not-a-line").unwrap().status, "unknown");
         assert!(do_spend_reconcile(&node.state).await.unwrap().contains("settled"));
         assert_eq!(do_payment_outcome(&node.state, &id).unwrap().status, "settled");
