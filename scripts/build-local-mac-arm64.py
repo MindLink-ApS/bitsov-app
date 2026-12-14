@@ -178,6 +178,10 @@ def probe(command, root, env=None):
     return subprocess.check_output(command, cwd=root, env=env, text=True, timeout=15).strip()
 
 
+# The test network this archive is for (its profile is "remote-only-signet").
+NETWORK = "signet"
+
+
 def build_environment(target):
     allowed = {"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "TZ",
                "CARGO_HOME", "RUSTUP_HOME", "DEVELOPER_DIR", "SDKROOT"}
@@ -187,6 +191,11 @@ def build_environment(target):
         if name in env:
             env[name] = str(Path(env[name]).expanduser().resolve())
     env.update(CARGO_TARGET_DIR=str(target), CARGO_BUILD_JOBS="2", CI="true")
+    # A signet test archive: naming the network turns on the six onboarding
+    # flags (vite.config.ts n4Flag, src-tauri/src/build_network.rs). Owner
+    # decision: AK5 is the default on test builds only. No inherited value or
+    # single-flag override reaches this build: the allowlist above drops both.
+    env["BITSOV_BUILD_NETWORK"] = NETWORK
     return env
 
 
@@ -294,7 +303,7 @@ def build(root, target, output):
     # Ad-hoc seal only: no signing identity, keychain or notarization.
     run(["codesign", "--force", "--deep", "--sign", "-", str(app)], root, env, deadline, gate=False)
     verify_seal(app)
-    metadata = {"commit": commit, "target": TARGET, "profile": "remote-only-signet",
+    metadata = {"commit": commit, "target": TARGET, "profile": "remote-only-signet", "network": NETWORK,
                 "signing": "ad-hoc", "versions": {
                     name: probe(command, root / "src-tauri" if name in ("rustc", "cargo") else root, env)
                     for name, command in (
