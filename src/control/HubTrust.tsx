@@ -145,6 +145,8 @@ export function HubChannelConfirm(props: { nodeId: string; onConfirm: () => void
         <div ref={dialog} class="hub-channel-confirm" role="dialog" aria-labelledby={titleId} tabindex="-1" data-hub-channel-confirm>
           <HubTrust level={2} titleId={titleId} />
           <p class="hint">{t('hubReadOnce')}</p>
+          {/* The first channel is when channel money first exists: say once what the recovery phrase does not bring back by itself. */}
+          <p class="hint" data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
           <div class="row">
             <button type="button" class="primary" data-hub-channel-ack disabled={busy()} onClick={confirm}>
               {busy() ? t('hubOpening') : t('hubConfirm')}
