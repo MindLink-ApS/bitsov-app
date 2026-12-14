@@ -6059,6 +6059,8 @@ fn refine_retry_fee(state: &NodeState, pending: &spend_journal::Pending, reply: 
 struct MoneyReply {
     text: String,
     operation_id: Option<String>,
+    /// The budget ledger id of this send's charge, when it had one.
+    charge_id: Option<String>,
 }
 
 impl MoneyReply {
@@ -6279,6 +6281,8 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             || prior.as_ref().is_some_and(|p| p.non_dispatch_proven)));
     // Once minted/reused, the id accompanies every failure, including begin,
     // retry snapshot writes, ledger repair and the outcome error handler itself.
+    // This send's budget ledger id, once its reservation is made (`MoneyReply::charge_id`).
+    let mut charge_id: Option<String> = None;
     let outcome = async {
     let mut pending = match (&prior, retry) {
         (Some(p), Some(_)) => {
@@ -6336,7 +6340,10 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
     pending.all_in = true;
     let charged = match &charge {
         Some(c) => match reserve(state, auth, c, pending.charge_id(), reserve_msat) {
-            Ok(()) => Some(pending.charge_id().to_string()),
+            Ok(()) => {
+                charge_id = Some(pending.charge_id().to_string());
+                charge_id.clone()
+            }
             Err(e) => {
                 abandon(&journal)?;
                 return Err(e);
@@ -6723,7 +6730,7 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
         update.err().unwrap_or(error)
     })
     }.await;
-    act::with_op(Active(operation_id.as_deref()), outcome).map(|text| MoneyReply { text, operation_id })
+    act::with_op(Active(operation_id.as_deref()), outcome).map(|text| MoneyReply { text, operation_id, charge_id })
     }.await;
     act::with_op(Fallback(existing_operation.as_deref()), result)
 }
@@ -8146,7 +8153,7 @@ async fn resume_admission_send(state: &NodeState, pending_id: &str, peer: &str, 
     if !matches!(reply.state.as_deref(), Some("acked" | "sent")) {
         return Err(spend_journal::unknown("The message is still pending. Check pending result."));
     }
-    Ok(MoneyReply { text, operation_id: Some(id) })
+    Ok(MoneyReply { text, operation_id: Some(id), charge_id: None })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -8494,6 +8501,22 @@ async fn do_invoice_create(
     })
 }
 
+/// A receipt whose result is not final names its ledger id, so the app can read
+/// the outcome later (`payment_outcome`). Without a unique request id in the body,
+/// two identical payments would share that id: then it is left out.
+fn with_pending_id(mut receipt: act::PaymentReceipt, reply: &MoneyReply, unique: bool) -> act::PaymentReceipt {
+    if unique && !receipt.is_final() {
+        receipt.pending_id = reply.charge_id.clone();
+    }
+    receipt
+}
+
+/// Read-only: what this app's budget book records about one payment. It saves
+/// nothing, takes no money lock and is never used for limits.
+fn do_payment_outcome(state: &NodeState, pending_id: &str) -> Result<act::PaymentOutcome, ActionError> {
+    with_book(state, false, |book| Ok(act::PaymentOutcome { status: budget::payment_outcome(book, pending_id) }))
+}
+
 async fn do_payment_pay(state: &NodeState, bolt11: &str, amount_msat: u64, max_msat: u64) -> Result<act::PaymentReceipt, ActionError> {
     let existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = async {
@@ -8505,9 +8528,9 @@ async fn do_payment_pay(state: &NodeState, bolt11: &str, amount_msat: u64, max_m
     body["max_routing_fee_msat"] = serde_json::json!(quote.max_routing_fee_msat);
     let charge = plan_manual_charge(state, budget::INVOICE_PAYMENTS, max_msat)?;
     // One key per payment intent, saved with the pending spend before the POST.
-    if let Some(id) = direct_request_id(state).await? { body["request_id"] = serde_json::json!(id); }
-    let text = money_post(state, Auth::Window(generation), "/payments/pay", body, max_msat, Some(charge)).await?;
-    Ok(text.decode::<act::PayReply>("/payments/pay")?.receipt(now_ms()))
+    let unique = direct_request_id(state).await?.map(|id| body["request_id"] = serde_json::json!(id)).is_some();
+    let reply = money_post(state, Auth::Window(generation), "/payments/pay", body, max_msat, Some(charge)).await?;
+    Ok(with_pending_id(reply.decode::<act::PayReply>("/payments/pay")?.receipt(now_ms()), &reply, unique))
     }.await;
     act::with_op(Fallback(existing_operation.as_deref()), result)
 }
@@ -8528,9 +8551,9 @@ async fn do_payment_keysend(
     ceiling(quote.total_msat, max_msat)?;
     body["max_routing_fee_msat"] = serde_json::json!(quote.max_routing_fee_msat);
     let charge = plan_manual_charge(state, budget::KEYSEND_PAYMENTS, max_msat)?;
-    if let Some(id) = direct_request_id(state).await? { body["request_id"] = serde_json::json!(id); }
-    let text = money_post(state, Auth::Window(generation), "/payments/keysend", body, max_msat, Some(charge)).await?;
-    Ok(text.decode::<act::KeysendReply>("/payments/keysend")?.receipt(now_ms()))
+    let unique = direct_request_id(state).await?.map(|id| body["request_id"] = serde_json::json!(id)).is_some();
+    let reply = money_post(state, Auth::Window(generation), "/payments/keysend", body, max_msat, Some(charge)).await?;
+    Ok(with_pending_id(reply.decode::<act::KeysendReply>("/payments/keysend")?.receipt(now_ms()), &reply, unique))
     }.await;
     act::with_op(Fallback(existing_operation.as_deref()), result)
 }
@@ -11483,6 +11506,18 @@ fn invoice_amount(
     act::invoice_amount(&bolt11)
 }
 
+/// Read-only: a payment's outcome as this app's budget book records it.
+#[tauri::command(rename_all = "snake_case")]
+async fn payment_outcome(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    pending_id: String,
+) -> Result<act::PaymentOutcome, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    do_payment_outcome(state.inner(), &pending_id)
+}
+
 /// `GET /payments/{hash}` for an invoice the app shows: was it paid to us. Read
 /// only; the hash comes from the host's own decode of the invoice.
 #[tauri::command(rename_all = "snake_case")]
@@ -13171,6 +13206,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             invoice_create,
             invoice_amount,
             invoice_status,
+            payment_outcome,
             payment_pay,
             payment_keysend,
             invite_create,
@@ -32684,6 +32720,86 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(book(&node).is_empty(), "released once the record is gone");
     }
 
+    /// The ledger id goes on a receipt only while its result is open, only with
+    /// a unique request id, and only once a reservation was made: every status.
+    #[test]
+    fn with_pending_id_names_the_line_only_while_open_and_unique() {
+        let reply = MoneyReply { text: String::new(), operation_id: None, charge_id: Some("line".into()) };
+        let receipt = |status: &str| act::PaymentReceipt { fee_paid_msat: None, max_routing_fee_msat: 0, method: "keysend",
+            amount_msat: 1, status: status.into(), paid_at_ms: 1, pending_id: None };
+        for (status, open) in [("pending", true), ("inflight", true), ("settled", false), ("failed", false)] {
+            assert_eq!(with_pending_id(receipt(status), &reply, true).pending_id.as_deref(), open.then_some("line"), "{status}");
+            assert_eq!(with_pending_id(receipt(status), &reply, false).pending_id, None, "{status}: no unique request id");
+        }
+        let unreserved = MoneyReply { charge_id: None, ..reply };
+        assert_eq!(with_pending_id(receipt("pending"), &unreserved, true).pending_id, None, "no reservation, no line");
+    }
+
+    /// A receipt whose result is not final names its ledger id, and the read-only
+    /// `payment_outcome` follows that line: open while held, settled once the
+    /// check accounts it. The read saves nothing to the book or the journal.
+    #[tokio::test]
+    async fn payment_outcome_follows_a_pending_keysend_by_its_ledger_id_and_writes_nothing() {
+        let pk = format!("03{}", "cd".repeat(32));
+        let (routes, _) = idempotent_keysend_node("in_flight");
+        let node = fake(AuthMode::Local, routes);
+        spend_advance(&node.state, true).await.unwrap();
+        let receipt = do_payment_keysend(&node.state, &pk, 5000, None, 10000).await.unwrap();
+        assert_eq!(receipt.status, "pending");
+        let held = pending(&node).unwrap();
+        assert_eq!(receipt.pending_id.as_deref(), Some(held.charge_id()), "the receipt names its own ledger line");
+        let id = receipt.pending_id.clone().unwrap();
+        let (dir, node_id) = budget_dir(&node.state).unwrap();
+        let book_bytes = || std::fs::read(budget::book_path(&dir, &node_id)).unwrap();
+        let journal = || pending(&node).map(|p| serde_json::to_string(&p).unwrap());
+        let before = (book_bytes(), journal());
+        assert_eq!(do_payment_outcome(&node.state, &id).unwrap().status, "open");
+        assert_eq!((book_bytes(), journal()), before, "a read saves nothing");
+        // A save replaces the file (temp + rename) even when the bytes match: the inode says if one ran.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let inode = || std::fs::metadata(budget::book_path(&dir, &node_id)).unwrap().ino();
+            let first = inode();
+            assert_eq!(do_payment_outcome(&node.state, &id).unwrap().status, "open");
+            assert_eq!(inode(), first, "a read never replaces the book file");
+        }
+        assert_eq!(do_payment_outcome(&node.state, "not-a-line").unwrap().status, "unknown");
+        assert!(do_spend_reconcile(&node.state).await.unwrap().contains("settled"));
+        assert_eq!(do_payment_outcome(&node.state, &id).unwrap().status, "settled");
+        // Serialized for the app only while it is there.
+        let json = serde_json::to_value(&receipt).unwrap();
+        assert_eq!(json["pending_id"], serde_json::json!(id));
+    }
+
+    /// A final receipt carries no ledger id; nor does one whose send had no
+    /// unique request id (two identical payments would share that id).
+    #[tokio::test]
+    async fn a_final_receipt_or_one_without_a_unique_request_id_names_no_ledger_line() {
+        let pk = format!("03{}", "cd".repeat(32));
+        let (routes, _) = idempotent_keysend_node("settled");
+        let node = fake(AuthMode::Local, routes);
+        spend_advance(&node.state, true).await.unwrap();
+        let receipt = do_payment_keysend(&node.state, &pk, 5000, None, 10000).await.unwrap();
+        assert_eq!(receipt.status, "settled");
+        assert_eq!(receipt.pending_id, None);
+        assert!(serde_json::to_value(&receipt).unwrap().get("pending_id").is_none(), "absent, not null");
+        // A node without direct payment operations: no request id in the body.
+        let node = fake(AuthMode::Local, Arc::new(|m: &str, p: &str, b: &str| {
+            if p == "/status" { return (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1"]}).to_string()); }
+            if p == "/payments/keysend" {
+                assert!(serde_json::from_str::<serde_json::Value>(b).unwrap().get("request_id").is_none());
+                return (202, serde_json::json!({"status": "in_flight", "max_routing_fee_msat": 5000, "fee_paid_msat": null,
+                    "payment_hash": "", "amount_msat": 5000, "preimage": ""}).to_string());
+            }
+            happy()(m, p, b)
+        }));
+        spend_advance(&node.state, true).await.unwrap();
+        let receipt = do_payment_keysend(&node.state, &pk, 5000, None, 10000).await.unwrap();
+        assert_eq!(receipt.status, "pending");
+        assert_eq!(receipt.pending_id, None, "no unique request id, no ledger id");
+    }
+
     /// Pausing while the replay waits for a token refresh sends nothing:
     /// pause and the reservation are checked again after that await.
     #[tokio::test]
@@ -33381,6 +33497,7 @@ mod assistant_acl_tests {
                 "invoice_create",
                 "invoice_amount",
                 "invoice_status",
+                "payment_outcome",
                 "payment_pay",
                 "payment_keysend",
                 "invite_create",

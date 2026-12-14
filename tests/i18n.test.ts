@@ -46,7 +46,7 @@ it('inserts money and recipient text verbatim in both languages', () => {
 
 it('translates persisted activity labels without touching invoice notes', async () => {
   const { activityLabel } = await import('../src/control/wallet');
-  const base = { id: 'test', at: 0, direction: 'in' as const, msat: 1250000, who: null };
+  const base = { id: 'test', at: 0, direction: 'in' as const, msat: 1250000, who: null, status: 'settled' };
   setLanguagePref('da');
   expect(activityLabel({ ...base, kind: 'invoice', label: 'Invoice · lunch {0}' })).toBe('Faktura · lunch {0}');
   expect(activityLabel({ ...base, kind: 'payment', label: 'Paid an invoice' })).toBe('Betalte en faktura');

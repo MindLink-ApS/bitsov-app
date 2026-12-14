@@ -100,6 +100,7 @@
     "allow-invoice-status",
     "allow-payment-pay",
     "allow-payment-keysend",
+    "allow-payment-outcome",
     "allow-invite-create",
     "allow-invite-redeem",
     "allow-file-price",
