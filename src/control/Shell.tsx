@@ -1637,12 +1637,26 @@ export function ControlCenter(props: Props) {
     void loadWallet();
     return outcomes;
   };
+  /**
+   * The box was read and has no channel at all, so a call's hold has nothing to sit on (the node
+   * holds a call on one active channel's outbound). Channels that exist but are not active yet
+   * (reconnecting after a restart) do not count, and an unknown read never blocks: Ring stays as it was.
+   */
+  const callNoChannel = (): boolean => {
+    const w = wallet();
+    // Both must say so: no channel listed, and no outbound reported. A backend that lists none
+    // but reports outbound is not known to be empty.
+    return nodeRoutedAudio() && w !== null && !errors.wallet && Array.isArray(w.channels) && w.channels.length === 0
+      && w.lightning_outbound_msat === 0;
+  };
   const callGate = (): string | null => {
-    if (!phonePairing()) return null;
-    // `no_grant` is callReadiness's first check, so continuity and the minute limit cannot change it.
-    const readiness = callReadiness({ grant: budget()?.node_grant ?? null, now: Date.now(), continuity: false });
-    const noGrant = nodeRoutedAudio() && !readiness.ready && readiness.reason === 'no_grant';
-    return sendGate() !== null || noGrant ? tr('phoneCallNeedsSpendApproval') : null;
+    if (phonePairing()) {
+      // `no_grant` is callReadiness's first check, so continuity and the minute limit cannot change it.
+      const readiness = callReadiness({ grant: budget()?.node_grant ?? null, now: Date.now(), continuity: false });
+      const noGrant = nodeRoutedAudio() && !readiness.ready && readiness.reason === 'no_grant';
+      if (sendGate() !== null || noGrant) return tr('phoneCallNeedsSpendApproval');
+    }
+    return callNoChannel() ? tr('callNoChannelYet') : null;
   };
   // The phone still rings (receive), but every answer, a free one too, is refused by the box
   // (node pin fresh_paired_phone_cannot_send_even_a_free_message): Answer waits, and Decline only stops it here.
