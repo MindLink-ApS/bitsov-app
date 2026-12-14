@@ -4,7 +4,7 @@ import { createSignal } from 'solid-js';
 import { StarterBalance } from '../src/control/StarterBalance';
 import { WalletPage } from '../src/control/WalletPage';
 import type { StarterStatus } from '../src/control/starter';
-import { setLanguagePref } from '../src/i18n';
+import { setLanguagePref, t } from '../src/i18n';
 import { setDenom } from '../src/control/prefs';
 
 const ID = '12345678-1234-4234-8234-123456789abc';
@@ -58,6 +58,24 @@ it.each([
   mount({ ...pending, ...over } as StarterStatus); await flush();
   expect(host.textContent).toContain(words); expect(host.textContent).not.toContain('Ready'); expect(host.textContent).not.toContain('10\u202f000');
 });
+// UX-RT 193/206: the starter channel is the only first-channel path, so it carries the
+// approved line on what the recovery phrase brings back, once a channel is opening or ready.
+it.each([
+  [{ ...pending, state: 'opening' } as StarterStatus, true],
+  [{ ...pending, state: 'ready', verified: false } as StarterStatus, true],
+  [{ ...pending, state: 'ready', verified: true, push_sats: 10000 } as StarterStatus, true],
+  [empty, false],
+  [pending, false],
+  [{ ...pending, state: 'refused' } as StarterStatus, false],
+])('the phrase line shows only once a channel exists (%#)', async (status, shown) => {
+  mount(status); await flush();
+  const line = host.querySelector('[data-phrase-brings-back]');
+  if (shown) {
+    expect(line?.textContent).toBe(t('obPhraseBringsBack'));
+    expect(line?.textContent).toContain('comes back only after the other side closes each channel');
+  } else expect(line).toBeNull();
+});
+
 it('shows confirmed ready as historical receipt with space-grouped amount', async () => {
   mount({ ...pending, state: 'ready', verified: true, push_sats: 10000 }); await flush();
   expect(host.textContent).toContain('Ready'); expect(host.textContent).toContain('10\u202f000 sats');
