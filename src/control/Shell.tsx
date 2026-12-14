@@ -6510,6 +6510,8 @@ function Composer(props: {
   // A press that would be this phone's own Face ID contact approval is not a send: the gate
   // stands aside for exactly that press, which is how a phone with no grant gets one.
   const phoneGate = () => (spends() && !room() && !needsTouch() ? props.actions.sendGate?.(target()) ?? null : null);
+  /** The first message to someone new, from a phone that cannot spend: its price is said once, inside the reason. */
+  const gatedFirst = () => phoneGate() !== null && doorWanted();
   const budget = () => props.budget ?? null;
   /** The book's rolling limits apply even when a separate spending window supplies authority. */
   const appBudgetRemaining = () => {
@@ -6613,7 +6615,9 @@ function Composer(props: {
     // Touch ID approval, the open spend window, or the first-spend sheet.
     // Otherwise the approval and the cap would be the bare message price,
     // which the admission does not fit, and the node refuses every send.
-    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null)))) return;
+    // A phone that cannot spend never reaches the sheet (the gate stops Send first), so
+    // its reason reads the quote here; reading a quote approves and pays nothing.
+    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null || phoneGate() !== null)))) return;
     const peer = target();
     if (untrack(door)?.peer === peer) return;
     const request = { peer, quote: null, loading: true };
@@ -6796,7 +6800,7 @@ function Composer(props: {
       ? null
       : priceBreakdown(props.quote, messageShown().msat);
   const priceLine = () => {
-    if (!draft().trim()) return null;
+    if (!draft().trim() || gatedFirst()) return null;
     if (paidLine()) return paidLine();
     if (priceProblem()) return priceProblem();
     const cap = messageShown().msat;
@@ -6805,7 +6809,20 @@ function Composer(props: {
     return tr('uiUpToIncludesMaxRoutingFee', fmtAmount(cap, 'up'));
   };
 
+  /** The first message's ceiling while gated, in whole sats rounded up, only from a fresh, valid quote: stale or unknown says nothing. */
+  const gatedFirstTotal = (): string | null => {
+    if (!gatedFirst() || readmitPrice() || priceProblem() || props.budgetStale) return null;
+    const q = doorQuote();
+    if (!q) return null;
+    // The tightest true ceiling, never "about": up to 6 sats already covers 5,001 msat.
+    if (denom() === 'btc') return fmtAmount(q.total_msat, 'up');
+    const whole = wholeSats(q.total_msat, 'up').sats;
+    return `${satsWhole(whole)} ${whole === 1 ? 'sat' : 'sats'}`;
+  };
+
   const firstContactCostLine = (): string | null => {
+    // Gated: no itemised line and no price problem; the reason carries the one price.
+    if (gatedFirst()) return null;
     if (!doorWanted() || (!door() && !readmitPrice())) return null;
     const q = readmitPrice() ?? doorQuote();
     if (priceProblem()) return priceProblem();
@@ -7880,7 +7897,7 @@ function Composer(props: {
     if (mode() === 'file' && !file()) return tr('uiChooseAFileFor', props.name);
     if (mode() === 'file' && cardExpired()) return tr('uiTheirCardHasExpired');
     if (mode() === 'file' && queue.blocked()) return queue.blocked();
-    if (phoneGate()) return phoneGate();
+    if (phoneGate()) return gatedFirstTotal() ? `${phoneGate()} ${tr('phoneSendFirstMessagePrice', props.name, gatedFirstTotal()!)}` : phoneGate();
     if (props.moneyBlocked) return tr('firstSpendOffline');
     if (spends() && props.budgetStale) return tr('firstSpendChecking');
     if (busy()) return tr('firstSpendBusy');
@@ -8347,8 +8364,9 @@ function Composer(props: {
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{note()}</p>
       </Show>
-      {/* A draft of only 1-3 emoji shows large like a reaction, but it is a paid message: say so, with the Send price. */}
-      <Show when={mode() === 'message' && bigEmojiCount(draft()) > 0 && (shown().msat ?? 0) > 0}>
+      {/* A draft of only 1-3 emoji shows large like a reaction, but it is a paid message: say so, with the Send price.
+          Gated, the first message's one price is in the reason already. */}
+      <Show when={mode() === 'message' && bigEmojiCount(draft()) > 0 && (shown().msat ?? 0) > 0 && !gatedFirst()}>
         <p class="muted" data-emoji-price>{tr('emojiOnlyPrice', `${estimatedSats(shown().msat!, shown().estimate, 'up')} ${satUnit(shown().msat!, 'up')}`)}</p>
       </Show>
       <Show when={ownerExpired()}>
@@ -8421,7 +8439,7 @@ function Composer(props: {
               room={room()}
               target={target()}
               priceMsat={shown().msat}
-              door={doorQuote()}
+              door={gatedFirst() ? null : doorQuote()}
               firstPick={firstPick()}
               onFirstPick={setFirstPick}
               error={props.budgetError ?? props.approvalError}
@@ -8445,7 +8463,7 @@ function Composer(props: {
           lapse={props.spend?.state === 'expired' ? props.spend.lapse : null}
           dailyExpired={budget()?.autopay.state === 'expired'}
           onRetry={priceProblem() && priceProblem() !== tr('uiPriceLoading') && !busy() ? retryPrice : undefined}
-          costLine={mode() === 'file' && props.filePrice
+          costLine={gatedFirst() ? null : mode() === 'file' && props.filePrice
             ? tr('firstSpendFileCost', fmtAmount(props.filePrice.principal_msat, 'up'), fmtAmount(props.filePrice.max_routing_fee_msat, 'up'), shownTotal(props.filePrice.total_msat, [props.filePrice.principal_msat, props.filePrice.max_routing_fee_msat]))
             : firstContactCostLine() ?? priceLine() ?? tr('uiPriceLoading')}
           blockedReason={disabledReason()}
