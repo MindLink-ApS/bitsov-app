@@ -1,4 +1,4 @@
-// Copy keys that still say "node" (count of whole-word node/nodes/noden/noder…), as of app main b3ee56ba.
+// Copy keys that still say "node" (count of words that start with "node", Danish compounds included), as of app main b3ee56ba.
 // This list may only shrink: a key that drops a "node" lowers its count; a key with none is removed.
 // New copy says "box" / "boks". "node" belongs only in owner-technical text (Advanced/Details, diagnostics,
 // version and capability lines, id and fingerprint labels); that scope is set by doctrine, not here.
@@ -243,6 +243,7 @@ export const NODE_WORDS: Record<string, number> = {
   'en:doorRefusedTryAgainAsk': 1,
   'en:extraAreWaitingForYourNodeSOwner': 1,
   'en:extraCallsAskYourOwnNodeForYourPublic': 2,
+  'en:extraLightningAndOnChainKeysAndOwnerApprovals': 1,
   'en:extraMessagesAndCallsAreTheLatestYourNode': 1,
   'en:extraNode': 1,
   'en:extraNoSTUNServerCallsContactNoThirdParty': 1,
@@ -448,7 +449,7 @@ export const NODE_WORDS: Record<string, number> = {
   'da:caHeadingOutMyNodeStaysUp': 1,
   'da:caHowIsMyNodeDoing': 1,
   'da:caHowThisDeviceReachesYourNode': 1,
-  'da:caICanAnswerFromYourNodeAboutYourBalance': 1,
+  'da:caICanAnswerFromYourNodeAboutYourBalance': 2,
   'da:caIfItIsStillUnavailableCheckInTheBitSov': 1,
   'da:caIfThisPersonRotatedTheirNodeKeyPasteThe': 1,
   'da:caInboundRefusalsAreNotVisibleYetNodeN2': 1,
@@ -603,6 +604,8 @@ export const NODE_WORDS: Record<string, number> = {
   'da:caYourNodeSOwnGateDecisionsN2FromIts': 2,
   'da:caYourNodeSReachableAddressHostPort': 1,
   'da:caYourNodeSWalletIsNotReadyYet': 1,
+  'da:caYourNodeVersionHasNoPairing': 1,
+  'da:caYourNodeVersionHasNoPairingAndTheRead': 1,
   'da:caYourPeerListIsPrivateToThisNodeIt': 2,
   'da:chainUseOwnGuide': 2,
   'da:chatIntroduction': 1,
@@ -615,6 +618,7 @@ export const NODE_WORDS: Record<string, number> = {
   'da:doorRefusedTryAgainAsk': 1,
   'da:extraAreWaitingForYourNodeSOwner': 1,
   'da:extraCallsAskYourOwnNodeForYourPublic': 2,
+  'da:extraLightningAndOnChainKeysAndOwnerApprovals': 1,
   'da:extraMessagesAndCallsAreTheLatestYourNode': 1,
   'da:extraNode': 1,
   'da:extraNoSTUNServerCallsContactNoThirdParty': 1,
@@ -639,12 +643,13 @@ export const NODE_WORDS: Record<string, number> = {
   'da:firstSpendChecking': 1,
   'da:firstSpendCostLoading': 1,
   'da:firstSpendGrantRemaining': 1,
-  'da:firstSpendGrantTooLow': 1,
+  'da:firstSpendGrantTooLow': 2,
   'da:firstSpendOffline': 1,
   'da:hubCannotRead': 2,
   'da:hubReadOnce': 2,
   'da:obAttemptsLeft': 1,
   'da:obBetaConnectSignet': 1,
+  'da:obBetaLocalConfig': 1,
   'da:obBetaLocalUnavailable': 2,
   'da:obBetaMainnet': 2,
   'da:obBetaUnknown': 1,
@@ -710,6 +715,7 @@ export const NODE_WORDS: Record<string, number> = {
   'da:uiNodeGrantLimit': 1,
   'da:uiNodeReportedTotal': 1,
   'da:uiNotEveryMemberIsAConnectedPeerYour': 1,
+  'da:uiOpenNodeSettings': 1,
   'da:uiPayALightningNodeDirectly': 1,
   'da:uiPaysSLightningNode': 1,
   'da:uiPerPaymentAskYourNodeSOwnerFor': 1,
@@ -725,6 +731,7 @@ export const NODE_WORDS: Record<string, number> = {
   'da:uiThisMessageSendsAutomaticallyOnceYourNodeS': 1,
   'da:uiThisNodeCannotGrantSpendingToTheApp': 1,
   'da:uiThisNodeDoesNotSupportRoomsYet': 1,
+  'da:uiThisNodeVersionDoesNotLimitAppTokens': 1,
   'da:uiUsesTheSTUNServerToFindARoute': 1,
   'da:uiWaitingForYourApprovalAtTheNode': 1,
   'da:uiYourLastSetupRequestLapsedSetItUp': 1,
@@ -738,3 +745,6 @@ export const NODE_WORDS: Record<string, number> = {
   'da:waitingConnection': 1,
   'da:walletPaidDirect': 1,
 };
+
+/** The list's total "node" words when it was made; the sum may only go down from here. */
+export const TOTAL_AT_START = 827;
