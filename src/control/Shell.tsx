@@ -72,7 +72,7 @@ import { custodyBadge, CustodyBadgeView } from './custody';
 import { CopyButton, NO_CHANNELS, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
-import { artifactActivity, logActivity, type LoggedActivity } from './wallet';
+import { artifactActivity, logActivity, loggedActivity, openPayments, updatePayment, type LoggedActivity } from './wallet';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -124,6 +124,7 @@ import {
   type ThemePref,
 } from './prefs';
 import { petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
+import { isPersonMuted } from './mutedPeople';
 import {
   ADMISSION_MAX_MSAT,
   applyDelivery,
@@ -1342,8 +1343,10 @@ export function ControlCenter(props: Props) {
     setArtifacts(key, (old) => [...(old ?? []), full]);
     return full.id;
   };
-  const dropArtifact = (t: TrackRef, id: string) =>
+  const dropArtifact = (t: TrackRef, id: string) => {
+    sendingSince.delete(id);
     setArtifacts(trackKey(t), (old) => (old ?? []).filter((x) => x.id !== id));
+  };
   /**
    * An outgoing live message that matches a bubble still sending (same track,
    * same text, the earliest pressed without a leg to that recipient yet) is that
@@ -1533,6 +1536,14 @@ export function ControlCenter(props: Props) {
       return () => { if (box === b) box = null; };
     },
     live: sendLive,
+  };
+  // A payment logged while not final: read its outcome from the box's book (read-only),
+  // and move its row forward once that is known. Never back, never on open or unknown.
+  const checkPaymentOutcomes = async () => {
+    for (const a of openPayments(loggedActivity())) {
+      const r = await act(() => source.paymentOutcome(a.pendingId!));
+      if (r.ok) updatePayment(a.pendingId!, r.value.status);
+    }
   };
   // The Wallet's history of payments and invoices made here (the node lists neither).
   createEffect(() => {
@@ -1904,7 +1915,7 @@ export function ControlCenter(props: Props) {
     },
     onMissed: call => {
       missedCalls.add(call, openKey() === `peer:${call.peer}` && document.hasFocus() && !contextOpen() && walletTab() === null);
-      notifications?.missedCall(`${call.peer}:${call.callId}`);
+      notifications?.missedCall(`${call.peer}:${call.callId}`, callNameOf(call.peer));
     },
     onWaiting: views => {
       setWaitingCalls(views);
@@ -2121,6 +2132,8 @@ export function ControlCenter(props: Props) {
       const generation = paymentGeneration;
       const revision = pendingRevision();
       const r = await act(() => source.spendReconcile());
+      // Whatever the check answered, the book may now know a payment logged here.
+      void checkPaymentOutcomes();
       // A delayed check of an older slot cannot clear a newer payment in any
       // card, including through Reconcile's local onChecked callback.
       if (generation !== paymentGeneration || revision !== pendingRevision()) {
@@ -2539,6 +2552,7 @@ export function ControlCenter(props: Props) {
     setWalletTab(tab);
     if (phoneShell()) setPhoneTab('wallet');
     void loadWallet();
+    void checkPaymentOutcomes();
   };
 
   const openPhoneSettings = (page: ReturnType<typeof tab>) => { if (phoneGuard.check() || walletBusy()) return; setTab(page); setContextOpen(true); };
@@ -3398,6 +3412,7 @@ function Rail(props: {
         onClick={() => props.onOpen(t)}
       >
         <span class="name">{typeof name === 'function' ? name() : name}<Show when={sub?.()}>{(s) => <span class="track-claimed" data-track-claimed>{s()}</span>}</Show></span>
+        <Show when={t.kind === 'peer' && isPersonMuted(t.id)}><span class="track-muted hint" data-track-muted>{tr('caMutedPerson')}</span></Show>
         <Show when={(props.unread[key] ?? 0) > 0} fallback={meta}>
           <span class="badge" aria-label={tr('uiNew', props.unread[key])}>{props.unread[key]}</span>
         </Show>
@@ -5348,6 +5363,13 @@ const DELIVERY_TEXT: Record<Delivery['status'], string> = {
   get rejected() { return tr('chatRejected'); },
 };
 
+/** A paid message still sending after this long says so (and not to send it again). A UI cue, not a result. */
+export const STILL_SENDING_MS = 10_000;
+/** When each bubble was first seen sending, by its id; an entry goes when its bubble does. */
+const sendingSince = new Map<string, number>();
+/** How many bubbles' send times are kept (for the pin that a finished bubble leaves none behind). */
+export const sendingSinceSize = () => sendingSince.size;
+
 /**
  * Single ✓ when acked/delivered; other states keep one short word (details in title).
  * Tapping the ✓ says it in words ("Delivered"), as a sighted user cannot read the label.
@@ -5485,12 +5507,25 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
       <Match when={props.a.type === 'sending' && props.a}>
         {(a) => {
           const m = () => a() as Extract<Artifact, { type: 'sending' }>;
+          // Still sending after STILL_SENDING_MS: say so, and not to send again. Counted from when
+          // this bubble was first seen sending (not waiting), so a re-render cannot restart it. The
+          // bubble is replaced by its result or card, which ends the count: never after a result.
+          const [still, setStill] = createSignal(false);
+          // A bubble only ever leaves waiting (never returns to it), so the line starts hidden once.
+          createEffect(on(() => [m().id, !!m().waiting] as const, ([id, waiting]) => {
+            if (waiting) return;
+            const started = sendingSince.get(id) ?? Date.now();
+            sendingSince.set(id, started);
+            const timer = setTimeout(() => setStill(true), Math.max(0, started + STILL_SENDING_MS - Date.now()));
+            onCleanup(() => clearTimeout(timer));
+          }));
           return (
             <article class="msg out sending" data-sending={m().waiting ? 'waiting' : ''} aria-busy="true">
               <div class="bubble">{m().text}</div>
               <div class="stamp">
                 <span class="sats" data-sending-cap={m().capMsat}>{m().waiting ? (m().waitWord === 'allowed' ? tr('chatSendsWhenAllowed') : tr('chatSendsWhenApproved')) : tr('chatSending')} {tr('chatUpTo')} {fmtAmount(m().capMsat, 'up', true)}</span>
               </div>
+              <Show when={still()}><p class="hint" role="status" data-still-sending>{tr('chatStillSending')}</p></Show>
             </article>
           );
         }}
@@ -9056,11 +9091,14 @@ function BudgetPanel(props: {
   return (
     <div class="panel" data-panel="budget">
       <h2>{tr('caAppPaymentBudget')}</h2>
-      <details class="quiet-detail hint" data-budget-scope>
-        <summary><strong>{tr('caAppAllInRolling24H')}</strong>{' '}{tr('caWhatItCovers')}</summary>
-        <p>
-          {tr('caCoversAutomaticAndManualWindowMessagesRoomSendsFiles')}</p>
-      </details>
+      {/* What the limit covers stays in view; only how the tally is counted folds (UX-RT 82). */}
+      <div class="hint" data-budget-scope>
+        <p data-budget-covers><strong>{tr('caAppAllInRolling24H')}</strong>{' '}{tr('caBudgetCovers')}</p>
+        <details class="quiet-detail" data-budget-tally-how>
+          <summary>{tr('caBudgetTallyHow')}</summary>
+          <p>{tr('caBudgetTallyHowBody')}</p>
+        </details>
+      </div>
       <Show when={props.budget} fallback={<Show when={!props.error} fallback={<p class="err-note">{props.error}</p>}><DelayedSpinner /></Show>}>
         {(b) => (
           <>
@@ -9138,6 +9176,7 @@ function BudgetPanel(props: {
                           <input inputmode="decimal" value={value()} onInput={(e) => setValue(e.currentTarget.value)} aria-label={tr('budgetDailySats', props.nameOf(row.target, row.room))} data-budget-input />
                           <button type="submit" class="small" data-budget-save disabled={props.actions.moneyBlocked()}>{tr('budgetSave')}</button>
                           <button type="button" class="link" onClick={() => setEditing(null)}>{tr('uiCancel')}</button>
+                          <span class="hint" data-budget-zero-hint>{tr('caBudgetZeroHint')}</span>
                         </form>
                       </Show>
                     </Show>
@@ -9148,8 +9187,20 @@ function BudgetPanel(props: {
             <Show when={editing() && amountCleared()}><p class="hint" role="status" data-amount-cleared>{tr('amountDraftCleared')}</p></Show>
             <Show when={note() && note() !== MONEY_NOT_READY}><p class="err-note" role="alert">{note()}</p></Show>
             <Show when={props.error}><p class="err-note" role="alert">{props.error}</p></Show>
-            <p class="hint">
-              {tr('caABudgetCanGoUpToTheAppAll')}</p>
+            {/* Must-see before deciding: never folded (UX-RT 82, D7). */}
+            <div class="hint" data-budget-lead>
+              <p data-budget-lead-line>{tr('caBudgetLeadLimit')}</p>
+              <p data-budget-lead-line>{tr('caBudgetLeadReadmit')}</p>
+              <p data-budget-lead-line>{tr('caBudgetLead24h')}</p>
+              <p data-budget-lead-line>{tr('caBudgetLeadFiles')}</p>
+              <Show when={b().autopay.basis === 'app_lock'}>
+                <p data-budget-older-node>{tr('caBudgetOlderNode')}</p>
+              </Show>
+            </div>
+            <details class="quiet-detail hint" data-budget-how>
+              <summary>{tr('caBudgetHowItWorks')}</summary>
+              <p>{tr('caBudgetHowItWorksBody')}</p>
+            </details>
           </>
         )}
       </Show>
