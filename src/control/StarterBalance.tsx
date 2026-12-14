@@ -265,6 +265,10 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
       <p class="hint">{t('starterFree')}</p>
       <Show when={status()?.hub_alias}>{alias => <p data-starter-hub>{alias()}</p>}</Show>
       <p role="status" aria-live="polite">{words()}</p>
+      {/* The first channel is when channel money first exists: say what the recovery phrase does not bring back by itself. */}
+      <Show when={status()?.state === 'opening' || status()?.state === 'ready'}>
+        <p class="hint" data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
+      </Show>
       <Show when={status() && confirmed(status()!)} fallback={<p class="hint">{t('starterPending')}</p>}>
         <Show when={Number.isSafeInteger(status()?.push_sats) && status()!.push_sats! >= 0}>
           <p>{t('starterReceived', amount(status()!.push_sats! * 1000, 'down'))}</p>

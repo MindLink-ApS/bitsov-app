@@ -5,6 +5,7 @@ import { isPermissionGranted, requestPermission, onAction, registerActionTypes }
 import { t } from '../i18n';
 import { isMacOS } from '../platform';
 import type { Message } from './types';
+import { isPersonMuted } from './mutedPeople';
 
 const ASKED = 'bitsov.notifications.asked';
 const ENABLED = 'bitsov.notifications.enabled';
@@ -152,6 +153,8 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
     defer() { setDeferred(true); save(DEFERRED, true); },
     message(message: Message, ownId: string, senderName: string) {
       if (message.sender.toLowerCase() === ownId.toLowerCase() || !((message.payment_amount_msat ?? 0) > 0) || ![0, 200].includes(message.kind)) return;
+      // A muted person's messages raise no notification. Their calls still ring (call() is not muted).
+      if (isPersonMuted(message.sender)) return;
       if (mobile) {
         if (!heard()) { setHeard(true); save(HEARD, true); }
         const contact = message.sender.toLowerCase();
@@ -171,8 +174,15 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
       void notify(`message:${message.id}`, calls ? t('notificationMessage', name(senderName)) : t('notificationNewMessage'));
     },
     call(id: string, callerName: string, current?: () => boolean, open?: () => void) { if (calls) void notify(`call:${id}`, t('notificationCall', name(callerName)), current, open); },
-    /** Phones: an incoming call that ended unanswered, said once and without a name. */
-    missedCall(id: string) { if (mobile) void notifyPhone(`missed:${id}`, t('notificationMissedCall')); },
+    /**
+     * An incoming call that rang out unanswered, said once. Phones: without a name (the lock
+     * screen is public). A Mac names the caller, as its ringing alert already does. Windows and
+     * Linux: nothing, as with calls. It never places or answers a call.
+     */
+    missedCall(id: string, callerName = '') {
+      if (mobile) void notifyPhone(`missed:${id}`, t('notificationMissedCall'));
+      else if (calls) void notify(`missed:${id}`, t('notificationMissedCallFrom', name(callerName)));
+    },
     dispose() { disposed = true; seen.clear(); callActions.clear(); void listener?.then(l => l.unregister()).catch(() => {}); },
   };
 }

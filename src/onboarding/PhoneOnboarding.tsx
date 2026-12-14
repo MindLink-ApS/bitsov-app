@@ -66,6 +66,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
   const c = () => phoneCopy[props.locale ? systemLanguage(props.locale) : language()];
   const [screen, setScreen] = createSignal<Screen>('start');
   const lineId = createUniqueId();
+  const truthId = createUniqueId();
   let heading: HTMLHeadingElement | undefined;
   const [error, setError] = createSignal<{ kind: Failure; detail: string }>();
   const [busy, setBusy] = createSignal(false);
@@ -367,7 +368,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       return <li classList={{ filled: reached() }} aria-current={current() ? 'step' : undefined}><span class="phone-progress-bar" aria-hidden="true" /><span class="phone-progress-label">{label}</span></li>;
     }}</For></ol>
     <section data-phone-face>
-      <h1 ref={heading} tabindex="-1" aria-describedby={lineId}>{face()[0]}</h1>
+      <h1 ref={heading} tabindex="-1" aria-describedby={screen() === 'done' ? `${lineId} ${truthId}` : lineId}>{face()[0]}</h1>
       <p id={lineId} class="phone-line">{face()[1]}</p>
       <Show when={screen() === 'words'}><ol class="phone-words" aria-label={c().words}><For each={waiting()?.words}>{word => <li data-pair-word>{word}</li>}</For></ol>
         <button type="button" class="quiet" disabled={busy()} onClick={() => void run(async () => { generation++; await props.join({ action: 'cancel' }); setWaiting(undefined); fail({ kind: 'mismatch' }); })}>{c().mismatch}</button>
@@ -381,6 +382,8 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
         {/* Connecting opens this app's protected pairing key; say why before iOS asks. */}
         <Show when={(props.platform ?? appPlatform()) === 'ios'}><p class="why" data-faceid-why>{c().faceIdWhy}</p></Show>
       </Show>
+      {/* A fresh pairing can read only: sending, even free, needs spending approved at the box first. */}
+      <Show when={screen() === 'done'}><p id={truthId} class="phone-line" data-phone-paired-truth>{c().pairedTruth}</p></Show>
       <Show when={screen() === 'done'}><PrimaryAction onClick={props.onDone}>{c().open}</PrimaryAction></Show>
       <Show when={screen() === 'error'}><PrimaryAction disabledReason={busy() ? c().working : undefined} onClick={() => void (stale() ? paste() : run(recover))}>{errorCopy()[2]}</PrimaryAction></Show>
       {/* A timeout, or a refused camera, still has a way in: paste the link instead. */}
