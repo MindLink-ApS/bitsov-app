@@ -19,14 +19,14 @@ const DA = 'Godkend forbrug på computeren ved siden af din boks for at sende fr
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); setLanguagePref('en'); });
 
-type Shape = { phone?: boolean; remote?: boolean; localApproval?: boolean; spendScoped?: () => boolean; active?: () => boolean };
+type Shape = { phone?: boolean; remote?: boolean; localApproval?: boolean; spendScoped?: () => boolean; active?: () => boolean; ownId?: () => string };
 async function mount(source: Source, shape: Shape = {}) {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone');
   vi.stubGlobal('__TAURI_INTERNALS__', {});
   vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
   const scoped = shape.spendScoped ?? (() => false);
   dispose = render(() => (
-    <ControlCenter source={source} active={shape.active?.() ?? true} ready error={null} ownId={SAMPLE_OWN_ID} firstRun={null}
+    <ControlCenter source={source} active={shape.active?.() ?? true} ready error={null} ownId={shape.ownId?.() ?? SAMPLE_OWN_ID} firstRun={null}
       phone={shape.phone ?? true} remote={shape.remote ?? true} localApproval={shape.localApproval ?? false} spendScoped={scoped()} />
   ), document.body);
   await vi.waitFor(() => expect(document.querySelector('[data-track^="peer:"]')).not.toBeNull());
@@ -406,4 +406,38 @@ it('a new device status ends the hold: the next press asks again', async () => {
   await vi.waitFor(() => { expect(send().disabled).toBe(false); expect(reason()).not.toBe(EN); });
   submit();
   await vi.waitFor(() => expect(calls()).toBe(2));
+});
+
+it('the hold belongs to one box: on another box the next press asks again', async () => {
+  const source = sampleSource(); noGrant(source); registered(source);
+  const calls = refuseApproval(source, 'device_approvals_off');
+  const [own, setOwn] = createSignal(SAMPLE_OWN_ID);
+  await mount(source, { ownId: own });
+  type('hello');
+  await vi.waitFor(() => expect(send().disabled).toBe(false));
+  submit();
+  await vi.waitFor(() => expect(calls()).toBe(1));
+  if (!document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!.value) type('hello');
+  await waitGrey();
+  // The same key, now on another box.
+  setOwn('02' + 'ab'.repeat(32));
+  await vi.waitFor(() => expect(document.querySelector('[data-composer]')).not.toBeNull());
+  if (!document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')?.value) type('hello');
+  await vi.waitFor(() => { expect(send().disabled).toBe(false); expect(reason()).not.toBe(EN); });
+  submit();
+  await vi.waitFor(() => expect(calls()).toBe(2));
+});
+
+it('a box with device approvals off: the phone waits with the words, offers no setup and asks nothing', async () => {
+  const source = sampleSource(); noGrant(source);
+  source.deviceKeyStatus = async () => ({ available: true, state: 'off', fingerprint: null, owner_action: null, expires_at_ms: null,
+    off_reason: 'seed_not_encrypted', off_message: 'Biometric approvals are off on your box.' });
+  const approve = vi.spyOn(source, 'relationApprove');
+  await mount(source);
+  type('hello');
+  await waitGrey();
+  expect(document.querySelector('[data-touch-id-first]')).toBeNull();
+  submit();
+  await new Promise(r => setTimeout(r, 50));
+  expect(approve).not.toHaveBeenCalled();
 });

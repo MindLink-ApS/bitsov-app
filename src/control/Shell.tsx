@@ -642,8 +642,6 @@ export function ControlCenter(props: Props) {
   // Face ID and fail the same way, so the press stops being an approval until the
   // device status changes (a new key, a lapse, a cancel, a fresh registration).
   const [deviceApprovalRefused, setDeviceApprovalRefused] = createSignal(false);
-  const deviceStatusKey = createMemo(() => `${device()?.state ?? ''}|${device()?.fingerprint ?? ''}`);
-  createEffect(on(deviceStatusKey, () => setDeviceApprovalRefused(false), { defer: true }));
   const [spendCancels, setSpendCancels] = createSignal(0);
   const [budget, setBudgetValue] = createSignal<BudgetView | null>(null);
   let budgetRevision = 0;
@@ -823,6 +821,10 @@ export function ControlCenter(props: Props) {
   };
 
   const ownId = () => props.ownId ?? overview()?.node_id ?? '';
+  // The hold belongs to one box and one device status: another box (one key can be
+  // registered with several) or a new status asks again.
+  const deviceStatusKey = createMemo(() => `${ownId().toLowerCase()}|${device()?.state ?? ''}|${device()?.fingerprint ?? ''}`);
+  createEffect(on(deviceStatusKey, () => setDeviceApprovalRefused(false), { defer: true }));
   const missedCalls = createMissedCalls(ownId);
   const peerById = createMemo(() => new Map(peers().map((p) => [p.node_id.toLowerCase(), p])));
   const caps = createMemo(() => organismCaps(overview()), undefined, { equals: (a, b) => a.energy === b.energy && a.membrane === b.membrane });
