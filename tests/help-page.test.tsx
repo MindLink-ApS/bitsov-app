@@ -25,8 +25,8 @@ const WORDS: Record<string, [string, string]> = {
   ],
   helpNewBoxTitle: ['A new box', 'En ny boks'],
   helpNewBox: [
-    'A new box is set up from your recovery phrase, together with whoever set up your box. Do this before you add money to the new box. The restore screen says what your phrase brings back and what it does not.',
-    'En ny boks sættes op ud fra din gendannelsessætning sammen med den, der har sat din boks op. Gør det, før du sætter penge ind i den nye boks. Skærmen for gendannelse fortæller, hvad sætningen henter tilbage, og hvad den ikke gør.',
+    'A new box is set up from your recovery phrase, together with whoever set up your box. Do this before you add money to the new box.',
+    'En ny boks sættes op ud fra din gendannelsessætning sammen med den, der har sat din boks op. Gør det, før du sætter penge ind i den nye boks.',
   ],
   helpSeeDevices: ['See your devices', 'Se dine enheder'],
   helpCostTitle: ['What things cost', 'Hvad ting koster'],
@@ -69,6 +69,16 @@ describe('the words', () => {
   it('the cost answer names no box-wide stop, in either language', () => {
     expect(EN.helpCost).not.toMatch(/app payments|\b(all|every) (payments?|devices?)\b|whole box|your box stops|nothing (more )?(can be )?paid|no device can pay/i);
     expect(DA.helpCost).not.toMatch(/appbetalinger|\balle (betalinger|apparater)\b|hele boksen|intet kan betales|intet apparat kan betale/i);
+  });
+
+  // UX-RT 192 P1: no restore screen lists what the phrase brings back, so Help does not promise one.
+  it('the new-box answer promises no restore screen or list of what comes back', () => {
+    for (const k of HELP_KEYS) {
+      expect(EN[k], k).not.toMatch(/restore screen|brings back|bring back|comes back/i);
+      expect(DA[k], k).not.toMatch(/skærmen for gendannelse|henter tilbage|kommer tilbage/i);
+    }
+    expect(EN.helpNewBox).toBe('A new box is set up from your recovery phrase, together with whoever set up your box. Do this before you add money to the new box.');
+    expect(DA.helpNewBox).toBe('En ny boks sættes op ud fra din gendannelsessætning sammen med den, der har sat din boks op. Gør det, før du sætter penge ind i den nye boks.');
   });
 
   it('the lost-phone answer names both ends and that a pause elsewhere does not stop it', () => {
