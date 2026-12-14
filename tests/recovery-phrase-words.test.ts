@@ -71,3 +71,18 @@ describe('no screen says "recovery words"', () => {
     expect(onboardingDa[k]).toBe(da);
   });
 });
+
+// D7 r1 on 50889b2b: the Mac setup line ends at "unless you restore your own." and makes no claim
+// about where the phrase stays; the phone line names the phone (the Mac shows it once at setup).
+describe('the setup lines make no claim about where the phrase stays', () => {
+  it('neither language says the phrase stays on this Mac', () => {
+    expect(onboardingEn.obSetUpMacExplain).toMatch(/unless you restore your own\.$/);
+    expect(onboardingDa.obSetUpMacExplain).toMatch(/medmindre du gendanner din egen\.$/);
+    expect(onboardingEn.obSetUpMacExplain).not.toMatch(/stays? on this Mac/);
+    expect(onboardingDa.obSetUpMacExplain).not.toMatch(/bliver på denne Mac/);
+  });
+  it('the phone line names the phone', () => {
+    expect(onboardingEn.obPhoneTrustKeys).toBe('The keys stay in your box. This phone never shows or copies your recovery phrase.');
+    expect(onboardingDa.obPhoneTrustKeys).toBe('Nøglerne bliver i din boks. Denne telefon viser eller kopierer aldrig din gendannelsessætning.');
+  });
+});
