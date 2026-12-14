@@ -54,3 +54,20 @@ describe('setup calls it the recovery phrase too', () => {
     expect(onboardingDa.obBackupMismatch).toBe('Ordene passer ikke til din gendannelsessætning. Tjek din nedskrevne gendannelsessætning, og indtast dem igen.');
   });
 });
+
+// UX-RT 193 P2 (D7 words, Groot: "recovery words" only; "identity" stays): no screen says
+// "recovery words" / "gendannelsesord", and the confirm buttons name the phrase, not a backup.
+describe('no screen says "recovery words"', () => {
+  it('no copy string, English or Danish, says recovery words', () => {
+    const lines = [...all, ...Object.entries(onboardingEn), ...Object.entries(onboardingDa)];
+    expect(lines.filter(([, l]) => /recovery words|gendannelsesord/i.test(l)).map(([k]) => k)).toEqual([]);
+  });
+  it.each([
+    ['obConfirmBackup', 'Confirm recovery phrase', 'Bekræft gendannelsessætning'],
+    ['obConfirmBackupTouchId', 'Confirm with Touch ID', 'Bekræft med Touch ID'],
+    ['obLocalTrustInSetup', 'Confirming your recovery phrase with Touch ID means you have read this.', 'At bekræfte din gendannelsessætning med Touch ID betyder, at du har læst dette.'],
+  ] as const)('%s reads as D7 approved', (k, en, da) => {
+    expect(onboardingEn[k]).toBe(en);
+    expect(onboardingDa[k]).toBe(da);
+  });
+});

@@ -22,7 +22,7 @@ it('shows once, removes phrase before asking for three words and clears inputs o
   expect([...document.querySelectorAll('label')].map(l => l.textContent)).toEqual(['Word 1', 'Word 5', 'Word 10']);
   const inputs = [...document.querySelectorAll('input')];
   ['abandon', 'above', 'abuse'].forEach((w, i) => { inputs[i].value = w; inputs[i].dispatchEvent(new Event('input', { bubbles: true })); });
-  await click('Confirm backup with Touch ID');
+  await click('Confirm with Touch ID');
   expect(submitted).toEqual(['abandon', 'above', 'abuse']);
   expect(document.querySelectorAll('input').length).toBe(0);
 });
@@ -36,7 +36,7 @@ it('clears phrase on failed cancel but does not claim cancellation', async () =>
 it('a lost finalize is reconciled explicitly, never automatically retried', async () => {
   const api = mount({ finalize: vi.fn(async () => { throw 'Outcome unknown; check the node'; }) });
   await click('Create identity'); await click('I wrote it down');
-  await click('Confirm backup with Touch ID');
+  await click('Confirm with Touch ID');
   expect(api.finalize).toHaveBeenCalledTimes(1);
   expect(document.body.textContent).toContain('Outcome unknown');
   await click('Check your box and continue');
@@ -154,7 +154,7 @@ it('shows the time left on the phrase and word-check steps, capped at 30 minutes
   expect(document.querySelector('[data-setup-time-left]')!.getAttribute('role')).toBe('timer');
   await click('I wrote it down');
   expect(timeLeft()).toBe('You have 30 minutes to finish this step.');
-  await click('Confirm backup with Touch ID');
+  await click('Confirm with Touch ID');
   expect(timeLeft()).toBeNull();
 });
 it('counts down from the host deadline and says when less than a minute is left', async () => {
