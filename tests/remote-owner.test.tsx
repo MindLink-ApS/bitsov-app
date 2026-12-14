@@ -56,6 +56,7 @@ it('reveals backup only after Match and polls only a submitted confirmation awai
   });
   await start(root); click(root, 'Match'); await flush();
   expect(root.textContent).toContain('one two three');
+  expect(root.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels comes back only after the other side closes each channel. That can take days or longer.');
   click(root, 'I wrote it down'); await flush();
   expect(root.textContent).not.toContain('one two three');
   const inputs = root.querySelectorAll<HTMLInputElement>('[data-backup]');
