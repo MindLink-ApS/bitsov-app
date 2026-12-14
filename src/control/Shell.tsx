@@ -953,7 +953,11 @@ export function ControlCenter(props: Props) {
     if ((o || failed) && !track() && !phoneLayout() && peersLoaded()) untrack(() => openAtStart(peers()));
   }, { defer: true }));
   const loadRooms = () => attempt('rooms', () => source.rooms(), setRooms);
-  const loadWallet = () => attempt('wallet', () => source.wallet(), value => { watchWalletAt = Date.now(); setWallet(value); });
+  // Whether the last wallet read succeeded. A failed one (not_ready after a restart too) keeps the
+  // old wallet on screen, but the call gates below must not act on it.
+  const [walletKnown, setWalletKnown] = createSignal(false);
+  const loadWallet = () => attempt('wallet', () => source.wallet(), value => { watchWalletAt = Date.now(); setWallet(value); setWalletKnown(true); },
+    () => setWalletKnown(false));
   // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
   // replacement before the handoff names it, and a waiting message would take that for another request.
   let weeklyOpening = 0;
@@ -1646,7 +1650,7 @@ export function ControlCenter(props: Props) {
     const w = wallet();
     // Both must say so: no channel listed, and no outbound reported. A backend that lists none
     // but reports outbound is not known to be empty.
-    return nodeRoutedAudio() && w !== null && !errors.wallet && Array.isArray(w.channels) && w.channels.length === 0
+    return nodeRoutedAudio() && w !== null && walletKnown() && !errors.wallet && Array.isArray(w.channels) && w.channels.length === 0
       && w.lightning_outbound_msat === 0;
   };
   const callGate = (): string | null => {
@@ -1660,7 +1664,14 @@ export function ControlCenter(props: Props) {
   };
   // The phone still rings (receive), but every answer, a free one too, is refused by the box
   // (node pin fresh_paired_phone_cannot_send_even_a_free_message): Answer waits, and Decline only stops it here.
-  const answerGate = (): string | null => (phonePairing() && sendGate() !== null ? tr('phoneAnswerNeedsSpendApproval') : null);
+  // A paid answer from a box with no channel cannot be paid, the same rule as Ring. A free answer
+  // (both nodes take free replies) needs no channel, so it is never held here. A decline is a paid
+  // hangup too, so the card offers Dismiss, which sends nothing and stops the ring here.
+  const answerGate = (peer: string | null | undefined): string | null => {
+    if (phonePairing() && sendGate() !== null) return tr('phoneAnswerNeedsSpendApproval');
+    const free = !!peer && freeReplies(overview()?.capabilities, peerById().get(peer.toLowerCase()));
+    return !free && callNoChannel() ? tr('callNoChannelAnswer') : null;
+  };
   /** A budget open for autopay, or the owner's ten-minute window: the app may pay now. */
   const roomCanSpend = () => {
     const b = budget();
@@ -3071,8 +3082,8 @@ export function ControlCenter(props: Props) {
             spendingReady={roomCanSpend()} spendBlock={roomSpendBlock()} approveSpending={() => openCallApproval(key)}
             panelRef={el => { waitingPanels.set(key, el); }}
             blocked={moneyBlocked()} streams={{ local: null, remote: null }} nameOf={nameOf} quote={actions.callQuote}
-            answerGate={answerGate()}
-            accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused' || answerGate()) return; void calls.acceptWaiting(key, shown); }} decline={(shown) => void calls.declineWaiting(key, shown)} ignore={() => calls.ignoreWaiting(key)} dismiss={() => calls.dismissWaiting(key)}
+            answerGate={answerGate(view().peer)}
+            accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused' || answerGate(view().peer)) return; void calls.acceptWaiting(key, shown); }} decline={(shown) => void calls.declineWaiting(key, shown)} ignore={() => calls.ignoreWaiting(key)} dismiss={() => calls.dismissWaiting(key)}
             hangup={() => {}} mute={() => {}} camera={() => {}} closeAgain={() => {}} endStuck={() => {}} callAgain={() => {}} />;
         }}</For>
       </div>
@@ -3123,8 +3134,8 @@ export function ControlCenter(props: Props) {
         videoStatus={routedVideo ? callVideoStatus() : null}
         nameOf={nameOf}
         quote={actions.callQuote}
-        answerGate={answerGate()}
-        accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused' || answerGate()) return; void calls.accept(shown); }}
+        answerGate={answerGate(callView().peer)}
+        accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused' || answerGate(callView().peer)) return; void calls.accept(shown); }}
         decline={(shown) => void calls.decline(shown)}
         ignore={() => calls.ignore()}
         refuse={() => void calls.refuse()}
