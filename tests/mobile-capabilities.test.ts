@@ -15,6 +15,16 @@ const commands = (raw: string): string[] =>
  */
 const desktopOnly: Record<string, string> = {};
 
+/**
+ * Commands only the phone may call. The phone is the less trusted side, so a
+ * grant there that the computer does not have must be named here with a reason.
+ */
+const mobileOnly: Record<string, string> = {
+  'allow-pairing-link-take': 'reads the pairing link the phone was opened with; a computer has none',
+  'allow-open-app-settings': "opens the phone's own settings page for this app",
+  'allow-open-tailscale': 'opens the Tailscale app on the phone to reach the box',
+};
+
 it('lets the phone call every app command the computer can, unless it is named desktop-only', () => {
   const mobile = new Set(commands(mobileRaw));
   const missing = commands(desktopRaw).filter((command) => !mobile.has(command) && !(command in desktopOnly));
@@ -28,6 +38,22 @@ it('names only real desktop commands as desktop-only, and never grants them on t
     expect(desktop.has(command), `${command} is not a desktop command`).toBe(true);
     expect(mobile.has(command), `${command} is desktop-only but granted on the phone`).toBe(false);
     expect(desktopOnly[command].trim(), `${command} needs a reason`).not.toBe('');
+  }
+});
+
+it('grants the phone no app command the computer lacks, unless it is named mobile-only', () => {
+  const desktop = new Set(commands(desktopRaw));
+  const extra = commands(mobileRaw).filter((command) => !desktop.has(command) && !(command in mobileOnly));
+  expect(extra, 'add these to desktop capabilities, or to mobileOnly with a reason').toEqual([]);
+});
+
+it('names only real phone commands as mobile-only, and never grants them on the computer', () => {
+  const desktop = new Set(commands(desktopRaw));
+  const mobile = new Set(commands(mobileRaw));
+  for (const command of Object.keys(mobileOnly)) {
+    expect(mobile.has(command), `${command} is not a phone command`).toBe(true);
+    expect(desktop.has(command), `${command} is mobile-only but granted on the computer`).toBe(false);
+    expect(mobileOnly[command].trim(), `${command} needs a reason`).not.toBe('');
   }
 });
 
