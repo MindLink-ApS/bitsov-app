@@ -419,6 +419,11 @@ it('a muted person: no notification for their messages, their call still rings, 
     n.message({ ...message, id: 'm2', sender: 'other' }, 'me', 'Sam');
     await flush();
     expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: 'Sam sent you a message' }));
+    // Every notified message is a paid one, so muting silences those too; a group or room message
+    // (kind 200) from them is silent as well. The body never carries an amount (pinned above).
+    n.message({ ...message, id: 'm-room', kind: 200 }, 'me', 'Robin');
+    await flush();
+    expect(native.sendNotification).toHaveBeenCalledTimes(1);
     n.call('call-m', 'Robin');
     await flush();
     expect(native.sendNotification).toHaveBeenLastCalledWith(expect.objectContaining({ body: 'Robin is calling' }));

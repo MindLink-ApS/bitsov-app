@@ -6,6 +6,7 @@ import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { isPersonMuted, reloadMutedPeople, setPersonMuted } from '../src/control/mutedPeople';
 import { setLanguagePref } from '../src/i18n';
 import type { Peer } from '../src/control/types';
+import { replaceContactKey, resetContactsForTests, setPetname } from '../src/control/petnames';
 
 // UX-RT 191 Mute (D7 words): on the contact panel, this device only; the chat row is marked.
 const A = 'a'.repeat(64);
@@ -53,4 +54,21 @@ it('the chat row of a muted person says Muted, and only theirs', async () => {
   expect(mount.querySelectorAll('[data-track-muted]')).toHaveLength(1);
   setPersonMuted(A, false);
   await vi.waitFor(() => expect(mount.querySelectorAll('[data-track-muted]')).toHaveLength(0));
+});
+
+it('a mute moves with the contact when its node key is replaced, like the petname (D7 P3)', () => {
+  const OLD = 'c'.repeat(64);
+  const NEW = 'd'.repeat(64);
+  resetContactsForTests();
+  try {
+    setPetname(OLD, 'Robin');
+    setPersonMuted(OLD, true);
+    expect(replaceContactKey(OLD, NEW)).toBe(true);
+    expect(isPersonMuted(NEW)).toBe(true);
+    expect(isPersonMuted(OLD)).toBe(false);
+    // A key change that is refused moves nothing.
+    setPersonMuted(NEW, false);
+    expect(replaceContactKey('e'.repeat(64), 'f'.repeat(64))).toBe(false);
+    expect(isPersonMuted('f'.repeat(64))).toBe(false);
+  } finally { setPersonMuted(OLD, false); setPersonMuted(NEW, false); resetContactsForTests(); }
 });
