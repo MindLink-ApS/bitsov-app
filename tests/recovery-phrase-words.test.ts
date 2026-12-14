@@ -3,6 +3,7 @@ import { appDa, appEn } from '../src/appCopy';
 import { controlDa, controlEn } from '../src/controlCopy';
 import { custodyBadge } from '../src/control/custody';
 import { setLanguagePref } from '../src/i18n';
+import { onboardingDa, onboardingEn } from '../src/onboarding/onboardingCopy';
 
 // One name for the words that restore a box: "recovery phrase" / "gendannelsessætning", as Help
 // says. Never the jargon word, anywhere a person can read it, in English or Danish.
@@ -29,5 +30,26 @@ describe('the recovery phrase has one name on screen', () => {
       expect(hosted).toMatch(lang === 'en' ? /Whoever can reach that computer or server can spend/ : /Den, der har adgang til den computer eller server, kan bruge/);
       expect(hosted).not.toMatch(/machine/);
     } finally { setLanguagePref('en'); }
+  });
+});
+
+// UX-RT 192 P3 (D7 words): setup calls the words the recovery phrase too: never "backup words",
+// "written backup" or an "identity" to restore. A backup of the box's data stays a backup.
+describe('setup calls it the recovery phrase too', () => {
+  const PHRASE_KEYS = ['obEnterThreeOrdered', 'obEnterThree', 'obBackupMismatch', 'obRestoreIdentity'] as const;
+  it.each(PHRASE_KEYS)('%s names the recovery phrase, in English and Danish', (k) => {
+    expect(onboardingEn[k]).toMatch(/recovery phrase/);
+    expect(onboardingDa[k]).toMatch(/gendannelsessætning/);
+    expect(onboardingEn[k]).not.toMatch(/backup|identity/i);
+    expect(onboardingDa[k]).not.toMatch(/sikkerhedskopi|backup|identitet/i);
+  });
+  it('no setup line says "written backup" or "backup words"', () => {
+    const lines = [...Object.values(onboardingEn), ...Object.values(onboardingDa)];
+    expect(lines.filter((l) => /written backup|backup words|nedskrevne sikkerhedskopi/i.test(l))).toEqual([]);
+  });
+  it('the words read as D7 approved', () => {
+    expect(onboardingEn.obBackupMismatch).toBe('The words did not match your recovery phrase. Check your written recovery phrase and enter them again.');
+    expect(onboardingEn.obRestoreIdentity).toBe('Restore from your recovery phrase');
+    expect(onboardingDa.obRestoreIdentity).toBe('Gendan fra din gendannelsessætning');
   });
 });
