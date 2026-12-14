@@ -337,7 +337,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
     await waitFor(() => expect(mount.querySelectorAll('[data-local-owner] input')).toHaveLength(3));
     expect($('[data-gate="g6-local-trust-in-setup"]') !== null).toBe(flags.VITE_TRUST_IN_SETUP === '1');
     const beforeBackup = (mount.textContent ?? '').toLowerCase();
-    await person.step('TYPED', 'Type 3 of the words, "Confirm backup with Touch ID"', () => {
+    await person.step('TYPED', 'Type 3 of the words, "Confirm with Touch ID"', () => {
       const inputs = [...mount.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
       ['abandon', 'above', 'abuse'].forEach((w, i) => type(inputs[i], w));
       $<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
@@ -442,7 +442,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
     expect(person.list()).toEqual([
       '1 CHOICE Create my box on this Mac (or a box at home)',
       '1 TASK Write the 12 words down, "I wrote it down"',
-      '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
+      '1 TYPED Type 3 of the words, "Confirm with Touch ID"',
       `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '1 CHOICE Start screen: "Paste a contact\'s card" (of three)',
       '0 OUTSIDE Get Robin\'s card link (from a note or message)',
@@ -475,7 +475,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
     expect(person.list()).toEqual([
       '1 CHOICE Create my box on this Mac (or a box at home)',
       '1 TASK Write the 12 words down, "I wrote it down"',
-      '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
+      '1 TYPED Type 3 of the words, "Confirm with Touch ID"',
       `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '1 CHOICE Start screen: "Add money" (of three)',
       '0 ONLY "Get your starter balance" (opens the next step)',
@@ -516,7 +516,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
     expect(person.list()).toEqual([
       '1 CHOICE Create my box on this Mac (or a box at home)',
       '1 TASK Write the 12 words down, "I wrote it down"',
-      '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
+      '1 TYPED Type 3 of the words, "Confirm with Touch ID"',
       `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '1 NEW "I understand — continue" (what this Mac holds, shown for the first time)',
       '1 CHOICE Start screen: "Add money" (of three)',
@@ -556,7 +556,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
     expect(person.list()).toEqual([
       '1 CHOICE Create my box on this Mac (or a box at home)',
       '1 TASK Write the 12 words down, "I wrote it down"',
-      '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
+      '1 TYPED Type 3 of the words, "Confirm with Touch ID"',
       `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '1 CHOICE Start screen: "Paste a contact\'s card" (of three)',
       '0 OUTSIDE Get Robin\'s card link (from a note or message)',
@@ -597,7 +597,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
     expect(person.list()).toEqual([
       '1 CHOICE Create my box on this Mac (or a box at home)',
       '1 TASK Write the 12 words down, "I wrote it down"',
-      '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
+      '1 TYPED Type 3 of the words, "Confirm with Touch ID"',
       `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '1 CHOICE Start screen: "Add money"',
       '1 TYPED Type an amount, "Create invoice"',
@@ -631,7 +631,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
     expect(person.list()).toEqual([
       '1 CHOICE Create my box on this Mac (or a box at home)',
       '1 TASK Write the 12 words down, "I wrote it down"',
-      '1 TYPED Type 3 of the words, "Confirm backup with Touch ID"',
+      '1 TYPED Type 3 of the words, "Confirm with Touch ID"',
       `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '0 OUTSIDE Get Robin\'s card link (from a note or message)',
       '1 TYPED Paste the card on the start screen, "Read card" (opens the conversation)',
