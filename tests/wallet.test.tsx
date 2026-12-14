@@ -6,7 +6,7 @@ import type { PairingView } from '../src/onboarding/pairing';
 import type { Artifact, BudgetView, Channel, Message, SpendView, WalletOverview } from '../src/control/types';
 import {
   activityTotals, artifactActivity, bitcoinUri, channelWords, filterActivity, logActivity, loggedActivity, mergeActivity, messageActivity,
-  openInvoices, readRecipient, resetActivityLog, splitBalance, statusWords, updateInvoice,
+  openInvoices, openPayments, readRecipient, resetActivityLog, splitBalance, statusWords, updateInvoice, updatePayment,
 } from '../src/control/wallet';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { setDenom } from '../src/control/prefs';
@@ -104,8 +104,63 @@ describe('wallet: activity', () => {
     expect(filterActivity(items, 'all', 'in').map((a) => a.id)).toEqual([invoice.id, 'm:m1']);
     expect(filterActivity(items, 'payments', 'all').map((a) => a.id)).toEqual([invoice.id]);
     // An invoice not paid yet moved nothing.
-    expect(activityTotals(items)).toEqual({ in: 2000, out: 10_000 });
-    expect(activityTotals([{ ...invoice, status: 'paid' }])).toEqual({ in: 9000, out: 0 });
+    expect(activityTotals(items)).toEqual({ in: 2000, out: 10_000, unknown: 0 });
+    expect(activityTotals([{ ...invoice, status: 'paid' }])).toEqual({ in: 9000, out: 0, unknown: 0 });
+  });
+  it('a failed payment is not in "out"; a settled one is', () => {
+    const pay = (id: string, status: string, msat: number) =>
+      ({ id, at: 1, kind: 'payment' as const, direction: 'out' as const, msat, who: null, label: 'Paid a node directly', status });
+    expect(activityTotals([pay('s', 'settled', 3000)])).toEqual({ in: 0, out: 3000, unknown: 0 });
+    expect(activityTotals([pay('f', 'failed', 5000)])).toEqual({ in: 0, out: 0, unknown: 0 });
+    expect(activityTotals([pay('s', 'settled', 3000), pay('f', 'failed', 5000), { ...pay('i', 'failed', 7000), label: 'Paid an invoice' }])).toEqual({ in: 0, out: 3000, unknown: 0 });
+  });
+  it('an open payment is not in "Sent" but kept apart; it moves to Sent once settled and vanishes once failed', () => {
+    const pay = (status: string | undefined) =>
+      ({ id: 'p', at: 1, kind: 'payment' as const, direction: 'out' as const, msat: 4000, who: null, label: 'Paid a node directly', ...(status ? { status } : {}) });
+    for (const open of ['pending', 'inflight', undefined]) expect(activityTotals([pay(open)]), String(open)).toEqual({ in: 0, out: 0, unknown: 4000 });
+    expect(activityTotals([pay('settled')])).toEqual({ in: 0, out: 4000, unknown: 0 });
+    expect(activityTotals([pay('failed')])).toEqual({ in: 0, out: 0, unknown: 0 });
+  });
+  it('a payment logged while not final is keyed by its ledger id and moves forward only', () => {
+    resetActivityLog();
+    const receipt = (status: 'pending' | 'inflight' | 'settled' | 'failed', pending_id?: string) =>
+      ({ method: 'keysend' as const, amount_msat: 4000, max_routing_fee_msat: 5000, status, paid_at_ms: 7, ...(pending_id ? { pending_id } : {}) });
+    const art = (r: ReturnType<typeof receipt>) => artifactActivity({ id: 'a', at: 7, type: 'payment', receipt: r }, null)!;
+    expect(art(receipt('pending', 'h1'))).toMatchObject({ id: 'p:h1', pendingId: 'h1', status: 'pending' });
+    expect(art(receipt('pending'))).toMatchObject({ id: 'p:keysend:7:4000' });
+    expect(art(receipt('pending')).pendingId).toBeUndefined();
+    // Logged twice (every read re-logs the cards): one row.
+    logActivity([art(receipt('pending', 'h1')), art(receipt('inflight', 'h2')), art(receipt('pending'))]);
+    logActivity([art(receipt('pending', 'h1'))]);
+    expect(loggedActivity().map((a) => a.id)).toEqual(['p:h1', 'p:h2', 'p:keysend:7:4000']);
+    expect(openPayments(loggedActivity()).map((a) => a.id)).toEqual(['p:h1', 'p:h2']);
+    const status = (id: string) => loggedActivity().find((a) => a.id === id)!.status;
+    // Open or unknown changes nothing.
+    updatePayment('h1', 'open');
+    updatePayment('h1', 'unknown');
+    updatePayment('h1', 'paid');
+    expect(status('p:h1')).toBe('pending');
+    // Forward to settled; never back, never on to failed.
+    updatePayment('h1', 'settled');
+    expect(status('p:h1')).toBe('settled');
+    for (const later of ['open', 'unknown', 'failed', 'pending']) updatePayment('h1', later);
+    expect(status('p:h1')).toBe('settled');
+    // Nothing but settled moves a row: not even a "failed" answer (the book cannot tell a
+    // failure from a second attempt at a payment already made).
+    updatePayment('h2', 'failed');
+    expect(status('p:h2')).toBe('inflight');
+    updatePayment('h2', 'settled');
+    expect(status('p:h2')).toBe('settled');
+    // A row already final never moves, even to settled: forward only.
+    logActivity([{ ...art(receipt('pending', 'h9')), status: 'failed' }]);
+    updatePayment('h9', 'settled');
+    expect(status('p:h9')).toBe('failed');
+    // An old row has no ledger id: nothing can name it.
+    updatePayment('keysend:7:4000', 'settled');
+    updatePayment('', 'settled');
+    expect(status('p:keysend:7:4000')).toBe('pending');
+    expect(openPayments(loggedActivity())).toEqual([]);
+    expect(loggedActivity()).toHaveLength(4);
   });
   it('logs a payment or invoice once, keeps it across reads, and reads an invoice as received when the node says paid', () => {
     const inv: Artifact = { id: 'local-1', at: 100, type: 'invoice', invoice: { bolt11: INVOICE, amount_msat: 2000, note: 'lunch', expires_at_ms: Date.now() + 60_000 } };
@@ -234,6 +289,181 @@ describe('the Wallet page', () => {
     await vi.waitFor(() => expect($('[data-wallet-page]')).not.toBeNull());
     if (tab) click(`[data-wallet-tab="${tab}"]`);
   }
+
+  describe('Activity rows for payments say what happened, not "Paid", until it settled', () => {
+    const WORDS = {
+      en: {
+        settled: { invoice: 'Paid an invoice', keysend: 'Paid a node directly' },
+        unknown: { invoice: 'Invoice payment, result not known yet', keysend: 'Direct payment, result not known yet' },
+        failed: { invoice: 'Invoice payment did not go through', keysend: 'Direct payment did not go through' },
+        nothing: ' · Nothing was paid',
+        paid: /\bPaid\b/,
+      },
+      da: {
+        settled: { invoice: 'Betalte en faktura', keysend: 'Betalte direkte til en node' },
+        unknown: { invoice: 'Betaling af faktura, resultatet kendes ikke endnu', keysend: 'Direkte betaling, resultatet kendes ikke endnu' },
+        failed: { invoice: 'Betaling af faktura gik ikke igennem', keysend: 'Direkte betaling gik ikke igennem' },
+        nothing: ' · Der blev ikke betalt noget',
+        paid: /\bBetalte?\b/,
+      },
+    } as const;
+    const STATUSES = ['settled', 'pending', 'inflight', 'failed', undefined] as const;
+    const logPayments = () => {
+      let at = Date.now() - 60_000;
+      for (const method of ['invoice', 'keysend'] as const) {
+        for (const status of STATUSES) {
+          logActivity([{
+            id: `${method}:${status ?? 'none'}`, at: at++, kind: 'payment', direction: 'out', msat: 1_250_000, who: null,
+            label: method === 'invoice' ? 'Paid an invoice' : 'Paid a node directly', ...(status ? { status } : {}),
+          }]);
+        }
+      }
+    };
+    const row = (id: string) => $(`[data-activity-id="${id}"]`)!;
+    const title = (id: string) => row(id).querySelector('.wallet-row-title')!.textContent;
+    const amount = (id: string) => row(id).querySelector('.wallet-row-amount')!.textContent;
+
+    it.each(['en', 'da'] as const)('%s: title, sign and suffix per status, for an invoice and a direct payment', async (locale) => {
+      setLanguagePref(locale);
+      const w = WORDS[locale];
+      stubHost();
+      logPayments();
+      await openWallet('activity');
+      await vi.waitFor(() => expect(document.querySelectorAll('[data-activity="payment"]')).toHaveLength(10));
+      for (const method of ['invoice', 'keysend'] as const) {
+        // settled: "Paid …", the amount leaves the wallet (−), no suffix
+        expect(title(`${method}:settled`)).toBe(w.settled[method]);
+        expect(amount(`${method}:settled`)).toMatch(/^−1\s?250 sats$/);
+        // pending, in flight or with no status: not known yet, no sign, no suffix, never "Paid"
+        for (const status of ['pending', 'inflight', 'none']) {
+          const id = `${method}:${status}`;
+          expect(title(id), id).toBe(w.unknown[method]);
+          expect(title(id), id).not.toMatch(w.paid);
+          expect(amount(id), id).toMatch(/^1\s?250 sats$/);
+          expect(row(id).querySelector('[data-activity-nothing-paid]'), id).toBeNull();
+        }
+        // failed: did not go through, the attempted amount with no sign, then "Nothing was paid"
+        const id = `${method}:failed`;
+        expect(title(id)).toBe(w.failed[method]);
+        expect(title(id)).not.toMatch(w.paid);
+        expect(amount(id)).toMatch(new RegExp(`^1\\s?250 sats${w.nothing}$`));
+        expect(amount(id)).not.toContain('−');
+      }
+    });
+
+    it('the Sent total on screen leaves out a failed payment', async () => {
+      stubHost();
+      logActivity([
+        { id: 'keysend:settled', at: Date.now() - 2000, kind: 'payment', direction: 'out', msat: 3_000_000, who: null, label: 'Paid a node directly', status: 'settled' },
+        { id: 'keysend:failed', at: Date.now() - 1000, kind: 'payment', direction: 'out', msat: 5_000_000, who: null, label: 'Paid a node directly', status: 'failed' },
+      ]);
+      await openWallet('activity');
+      await vi.waitFor(() => expect(document.querySelectorAll('[data-activity="payment"]')).toHaveLength(2));
+      // The stub's own paid message adds 3 000 msat; the failed 5 000 000 is not there.
+      expect($('[data-activity-out]')!.getAttribute('data-activity-out')).toBe(String(3_000_000 + 3000));
+      expect($('[data-activity-unknown]')).toBeNull();
+    });
+
+    const openRow = (pendingId: string | null, status = 'pending') => ({
+      id: pendingId ? `p:${pendingId}` : 'p:keysend:1:1250000', at: Date.now() - 1000, kind: 'payment' as const, direction: 'out' as const,
+      msat: 1_250_000, who: null, label: 'Paid a node directly', status, ...(pendingId ? { pendingId } : {}),
+    });
+
+    it.each(['en', 'da'] as const)('%s: opening the wallet reads a not-known payment; settled → Paid and into Sent, once', async (locale) => {
+      setLanguagePref(locale);
+      const host = stubHost({ payment_outcome: () => ({ status: 'settled' }) });
+      logActivity([openRow('h1')]);
+      await openWallet('activity');
+      await vi.waitFor(() => expect(title('p:h1')).toBe(WORDS[locale].settled.keysend));
+      expect(host.used('payment_outcome').map((c) => c.args)).toEqual([{ pending_id: 'h1' }]);
+      expect(amount('p:h1')).toMatch(/^−1\s?250 sats$/);
+      // The fixture's own paid messages add a little; the settled payment is in Sent.
+      expect(Number($('[data-activity-out]')!.getAttribute('data-activity-out'))).toBeGreaterThanOrEqual(1_250_000);
+      expect($('[data-activity-unknown]')).toBeNull();
+      expect(document.querySelectorAll('[data-activity="payment"]')).toHaveLength(1);
+    });
+
+    it.each(['en', 'da'] as const)('%s: a second attempt at a paid invoice (the book reads unknown) never says "did not go through" or "Nothing was paid"', async (locale) => {
+      setLanguagePref(locale);
+      const host = stubHost({ payment_outcome: () => ({ status: 'unknown' }) });
+      logActivity([{ ...openRow('h2'), label: 'Paid an invoice' }]);
+      await openWallet('activity');
+      await vi.waitFor(() => expect(host.used('payment_outcome')).toHaveLength(1));
+      await Promise.resolve();
+      expect(title('p:h2')).toBe(WORDS[locale].unknown.invoice);
+      expect(title('p:h2')).not.toBe(WORDS[locale].failed.invoice);
+      expect($('[data-activity-id="p:h2"] [data-activity-nothing-paid]')).toBeNull();
+      expect($('[data-activity-unknown]')!.getAttribute('data-activity-unknown')).toBe('1250000');
+    });
+
+    it('even a "failed" answer from the box leaves the row not known yet: only the send reply says it did not go through', async () => {
+      const host = stubHost({ payment_outcome: () => ({ status: 'failed' }) });
+      logActivity([openRow('h6')]);
+      await openWallet('activity');
+      await vi.waitFor(() => expect(host.used('payment_outcome')).toHaveLength(1));
+      await Promise.resolve();
+      expect(title('p:h6')).toBe(WORDS.en.unknown.keysend);
+      expect($('[data-activity-id="p:h6"] [data-activity-nothing-paid]')).toBeNull();
+    });
+
+    it('open or unknown leaves the row not known yet; a settled row is never read again; an old row is never read', async () => {
+      let answer = 'open';
+      const host = stubHost({ payment_outcome: () => ({ status: answer }) });
+      logActivity([openRow('h3'), openRow('h4', 'settled'), openRow(null)]);
+      await openWallet('activity');
+      await vi.waitFor(() => expect(host.used('payment_outcome')).toHaveLength(1));
+      expect(host.used('payment_outcome')[0].args).toEqual({ pending_id: 'h3' });
+      expect(title('p:h3')).toBe(WORDS.en.unknown.keysend);
+      expect(title('p:h4')).toBe(WORDS.en.settled.keysend);
+      expect(title('p:keysend:1:1250000')).toBe(WORDS.en.unknown.keysend);
+      expect($('[data-activity-unknown]')!.getAttribute('data-activity-unknown')).toBe('2500000');
+      answer = 'unknown';
+      click('[data-wallet-tab="channels"]');
+      click('[data-wallet-tab="activity"]');
+      expect(title('p:h3')).toBe(WORDS.en.unknown.keysend);
+    });
+
+    it('Check pending result reads the book too, and moves the row', async () => {
+      const host = stubHost({
+        payment_outcome: () => ({ status: 'settled' }),
+        budget_status: () => ({ ...budget(), unsettled_msat: 1_250_000 }),
+        spend_reconcile: () => 'Previous action settled. Nothing was dispatched again.',
+      });
+      // Logged after the wallet opened, so only the check reads it.
+      await openWallet('activity');
+      logActivity([openRow('h5')]);
+      await vi.waitFor(() => expect($('[data-activity-id="p:h5"]')).not.toBeNull());
+      expect(host.used('payment_outcome')).toHaveLength(0);
+      click('[data-wallet-page] [data-spend-reconcile]');
+      await vi.waitFor(() => expect(title('p:h5')).toBe(WORDS.en.settled.keysend));
+      expect(host.used('payment_outcome').map((c) => c.args)).toEqual([{ pending_id: 'h5' }]);
+    });
+
+    it.each(['en', 'da'] as const)('%s: an open payment shows apart from Sent as "N sats not known yet", rounded up', async (locale) => {
+      setLanguagePref(locale);
+      stubHost();
+      logActivity([
+        { id: 'keysend:pending', at: Date.now() - 2000, kind: 'payment', direction: 'out', msat: 1_250_500, who: null, label: 'Paid a node directly', status: 'pending' },
+        { id: 'invoice:inflight', at: Date.now() - 1000, kind: 'payment', direction: 'out', msat: 1_000_000, who: null, label: 'Paid an invoice', status: 'inflight' },
+      ]);
+      await openWallet('activity');
+      await vi.waitFor(() => expect(document.querySelectorAll('[data-activity="payment"]')).toHaveLength(2));
+      // Only the stub's own paid message is sent.
+      expect($('[data-activity-out]')!.getAttribute('data-activity-out')).toBe('3000');
+      expect($('[data-activity-unknown]')!.getAttribute('data-activity-unknown')).toBe('2250500');
+      // Rounded up; a fraction of a sat says "about", as every rounded amount does.
+      expect(text('[data-activity-unknown]').replace(/\s/g, ' ')).toBe(locale === 'en' ? 'about 2 251 sats not known yet' : 'ca. 2 251 sats kendes ikke endnu');
+    });
+
+    it.each(['en', 'da'] as const)('%s: whole sats read exactly "N sats not known yet"', async (locale) => {
+      setLanguagePref(locale);
+      stubHost();
+      logActivity([{ id: 'keysend:pending', at: Date.now() - 1000, kind: 'payment', direction: 'out', msat: 1_250_000, who: null, label: 'Paid a node directly', status: 'pending' }]);
+      await openWallet('activity');
+      await vi.waitFor(() => expect($('[data-activity-unknown]')).not.toBeNull());
+      expect(text('[data-activity-unknown]').replace(/\s/g, ' ')).toBe(locale === 'en' ? '1 250 sats not known yet' : '1 250 sats kendes ikke endnu');
+    });
+  });
 
   it('opens full screen from the avatar menu: the node total with unknown spendability; Escape closes it', async () => {
     stubHost();

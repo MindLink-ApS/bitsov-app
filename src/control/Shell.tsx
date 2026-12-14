@@ -72,7 +72,7 @@ import { custodyBadge, CustodyBadgeView } from './custody';
 import { CopyButton, NO_CHANNELS, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
-import { artifactActivity, logActivity, type LoggedActivity } from './wallet';
+import { artifactActivity, logActivity, loggedActivity, openPayments, updatePayment, type LoggedActivity } from './wallet';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -316,6 +316,12 @@ export type Actions = {
    * a free one, and it cannot approve spending itself over remote access.
    */
   sendGate?: (peer: string) => string | null;
+  /**
+   * Why a call cannot start from this phone, or null: the send gate's phone, or
+   * (node-routed calls) no live grant to carry one. Call, Ring and the approval
+   * sheet all wait on it: the phone cannot approve spending itself.
+   */
+  callGate?: () => string | null;
   reconcile: () => Promise<Outcome<string>>;
   pendingRevision: () => number;
   /** The owner's one approval for a daily total (B2). */
@@ -1528,6 +1534,14 @@ export function ControlCenter(props: Props) {
     },
     live: sendLive,
   };
+  // A payment logged while not final: read its outcome from the box's book (read-only),
+  // and move its row forward once that is known. Never back, never on open or unknown.
+  const checkPaymentOutcomes = async () => {
+    for (const a of openPayments(loggedActivity())) {
+      const r = await act(() => source.paymentOutcome(a.pendingId!));
+      if (r.ok) updatePayment(a.pendingId!, r.value.status);
+    }
+  };
   // The Wallet's history of payments and invoices made here (the node lists neither).
   createEffect(() => {
     const entries: LoggedActivity[] = [];
@@ -1553,13 +1567,14 @@ export function ControlCenter(props: Props) {
   const [sendRefusedAt, setSendRefusedAt] = createSignal<string | null>(null);
   // A new token or grant ends the hold: the next press asks the box again.
   createEffect(() => { const key = sendAuthorityKey(); if (untrack(sendRefusedAt) !== null && untrack(sendRefusedAt) !== key) setSendRefusedAt(null); });
-  const sendGate = (peer: string): string | null => {
+  // With no peer (a room, a call to come) only a token `spend` or a grant can let it go.
+  const sendGate = (peer?: string): string | null => {
     if (!phonePairing()) return null;
     if (sendRefusedAt() !== null && sendRefusedAt() === sendAuthorityKey()) return tr('phoneSendNeedsSpendApproval');
     if (props.spendScoped === true) return null;
     const grant = budget()?.node_grant ?? null;
     // A contact envelope is carried by a grant, so a grant alone already lets the send go.
-    const envelopeLive = (grant?.envelopes?.[peer.toLowerCase()] ?? 0) > Date.now();
+    const envelopeLive = peer !== undefined && (grant?.envelopes?.[peer.toLowerCase()] ?? 0) > Date.now();
     if (grant !== null || envelopeLive) return null;
     return tr('phoneSendNeedsSpendApproval');
   };
@@ -1621,6 +1636,16 @@ export function ControlCenter(props: Props) {
     void loadWallet();
     return outcomes;
   };
+  const callGate = (): string | null => {
+    if (!phonePairing()) return null;
+    // `no_grant` is callReadiness's first check, so continuity and the minute limit cannot change it.
+    const readiness = callReadiness({ grant: budget()?.node_grant ?? null, now: Date.now(), continuity: false });
+    const noGrant = nodeRoutedAudio() && !readiness.ready && readiness.reason === 'no_grant';
+    return sendGate() !== null || noGrant ? tr('phoneCallNeedsSpendApproval') : null;
+  };
+  // The phone still rings (receive), but every answer, a free one too, is refused by the box
+  // (node pin fresh_paired_phone_cannot_send_even_a_free_message): Answer waits, and Decline only stops it here.
+  const answerGate = (): string | null => (phonePairing() && sendGate() !== null ? tr('phoneAnswerNeedsSpendApproval') : null);
   /** A budget open for autopay, or the owner's ten-minute window: the app may pay now. */
   const roomCanSpend = () => {
     const b = budget();
@@ -1801,6 +1826,9 @@ export function ControlCenter(props: Props) {
     stopWhenSilenced: isMobilePlatform(),
     closeAdmission: (operationId, peer, callId) => source.closeCallAdmission(operationId, peer, callId),
     authorize: async (peer) => {
+      // Placing a call (the only ask with a peer) from a phone that cannot spend never gets the
+      // approval sheet: it cannot approve it here. Answer and reconnects ask as before.
+      if (peer !== undefined && callGate() !== null) return false;
       clearCallApprovalPeer();
       const revision = callApprovalRevision;
       setCallBudgetSats(null);
@@ -1884,7 +1912,7 @@ export function ControlCenter(props: Props) {
     },
     onMissed: call => {
       missedCalls.add(call, openKey() === `peer:${call.peer}` && document.hasFocus() && !contextOpen() && walletTab() === null);
-      notifications?.missedCall(`${call.peer}:${call.callId}`);
+      notifications?.missedCall(`${call.peer}:${call.callId}`, callNameOf(call.peer));
     },
     onWaiting: views => {
       setWaitingCalls(views);
@@ -2068,6 +2096,7 @@ export function ControlCenter(props: Props) {
     },
     noEnvelopeFor,
     sendGate,
+    callGate,
     approveContact: async (peer, perActMsat) => {
       clearContactApprovalError();
       const revision = contactApprovalRevision;
@@ -2100,6 +2129,8 @@ export function ControlCenter(props: Props) {
       const generation = paymentGeneration;
       const revision = pendingRevision();
       const r = await act(() => source.spendReconcile());
+      // Whatever the check answered, the book may now know a payment logged here.
+      void checkPaymentOutcomes();
       // A delayed check of an older slot cannot clear a newer payment in any
       // card, including through Reconcile's local onChecked callback.
       if (generation !== paymentGeneration || revision !== pendingRevision()) {
@@ -2518,6 +2549,7 @@ export function ControlCenter(props: Props) {
     setWalletTab(tab);
     if (phoneShell()) setPhoneTab('wallet');
     void loadWallet();
+    void checkPaymentOutcomes();
   };
 
   const openPhoneSettings = (page: ReturnType<typeof tab>) => { if (phoneGuard.check() || walletBusy()) return; setTab(page); setContextOpen(true); };
@@ -2777,8 +2809,12 @@ export function ControlCenter(props: Props) {
                       quote={(peer) => source.priceQuote(peer).catch(() => null)}
                       budgetSkip={roomBudgetSkip}
                       moneyBlocked={moneyBlocked()}
-                      canSpend={roomCanSpend()}
-                      spendGate={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}
+                      // A phone that cannot spend is refused on every leg: Send waits with the phone gate's words,
+                      // not an approval this phone cannot give.
+                      canSpend={roomCanSpend() && sendGate() === null}
+                      spendGate={<Show when={sendGate()} fallback={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}>
+                        {(words) => <p class="hint" role="status" data-room-phone-gate>{words()}</p>}
+                      </Show>}
                       now={now()}
                       send={(legs, plaintext, text) => roomSend(room(), legs, plaintext, text)}
                       onLeave={() => {
@@ -3020,7 +3056,8 @@ export function ControlCenter(props: Props) {
             spendingReady={roomCanSpend()} spendBlock={roomSpendBlock()} approveSpending={() => openCallApproval(key)}
             panelRef={el => { waitingPanels.set(key, el); }}
             blocked={moneyBlocked()} streams={{ local: null, remote: null }} nameOf={nameOf} quote={actions.callQuote}
-            accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused') return; void calls.acceptWaiting(key, shown); }} decline={(shown) => void calls.declineWaiting(key, shown)} ignore={() => calls.ignoreWaiting(key)} dismiss={() => calls.dismissWaiting(key)}
+            answerGate={answerGate()}
+            accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused' || answerGate()) return; void calls.acceptWaiting(key, shown); }} decline={(shown) => void calls.declineWaiting(key, shown)} ignore={() => calls.ignoreWaiting(key)} dismiss={() => calls.dismissWaiting(key)}
             hangup={() => {}} mute={() => {}} camera={() => {}} closeAgain={() => {}} endStuck={() => {}} callAgain={() => {}} />;
         }}</For>
       </div>
@@ -3071,7 +3108,8 @@ export function ControlCenter(props: Props) {
         videoStatus={routedVideo ? callVideoStatus() : null}
         nameOf={nameOf}
         quote={actions.callQuote}
-        accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused') return; void calls.accept(shown); }}
+        answerGate={answerGate()}
+        accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused' || answerGate()) return; void calls.accept(shown); }}
         decline={(shown) => void calls.decline(shown)}
         ignore={() => calls.ignore()}
         refuse={() => void calls.refuse()}
@@ -4198,9 +4236,14 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // and only from a session whose node keeps a reservation for its minutes.
   const noMinutePrice = () => nodeRoutedAudio() && cost() !== null && ((quote()?.block_msat ?? null) === null || (quote()?.reservation_max_msat ?? null) === null);
   const noMinutesPaid = () => nodeRoutedAudio() && cost() !== null && !noMinutePrice() && quote()?.minutes_payable !== true;
-  const off = () => props.blocked || cost() === null || props.actions.callActive() || noMinutePrice() || noMinutesPaid();
+  /** A phone that cannot spend: Call and Ring wait with the reason, whatever the price. */
+  const phoneGate = () => props.actions.callGate?.() ?? null;
+  // One visible line under the row (a phone has no hover for the title); each held button points to it.
+  const gateId = createUniqueId();
+  const gateDescribed = () => (phoneGate() !== null && !props.callbackMedia ? gateId : undefined);
+  const off = () => phoneGate() !== null || props.blocked || cost() === null || props.actions.callActive() || noMinutePrice() || noMinutesPaid();
   const title = () =>
-    why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
+    phoneGate() ?? why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
       ? tr('uiUpToToRingTheirCallPricePlus', fmtAmount(cost()!, 'up'), fmtAmount(quote()!.offer_msat! + quote()!.offer_max_routing_fee_msat, 'up'), feeCeiling(quote()!.offer_max_routing_fee_msat), fmtAmount(signalCost(quote()!), 'up'), fmtAmount(callCost(quote()!)!, 'up'), callStunLabel())
       : tr('uiReadingTheirCallPrice'));
   const priceReady = () => !refreshing() && why() === null;
@@ -4208,7 +4251,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const fetching = () => refreshing() || (quote() === null && why() === null);
   // The header buttons only ask, so they open the confirm while the price is still on its way.
   // An offline contact cannot be rung whatever the price, so that stays shut.
-  const buttonOff = () => props.blocked || props.actions.callActive() || (fetching() ? props.offline === true : off());
+  const buttonOff = () => phoneGate() !== null || props.blocked || props.actions.callActive() || (fetching() ? props.offline === true : off());
   const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCall(props.peer, media, q); };
   // A call pays and rings someone, so one tap only asks: the call/video button
   // opens a small confirm with the price, and Ring places it. A mis-tap on the
@@ -4264,23 +4307,24 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   });
   const callWord = (media: CallMedia) => (media === 'video' ? tr('uiVideoCall') : tr('uiCall'));
   return (
+    <>
     <div class="call-buttons" data-call-buttons ref={wrap}>
-      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} disabled={buttonOff()} title={title()} aria-label={props.callbackMedia ? tr('incomingCallBack') : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
+      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} disabled={buttonOff()} aria-describedby={gateDescribed()} title={title()} aria-label={props.callbackMedia ? tr('incomingCallBack') : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" /></svg>
         <Show when={props.callbackMedia}>{tr('incomingCallBack')}</Show>
       </button>
       {/* Node-routed video, when this build has it: the same price and the same path as the audio. */}
       <Show when={!props.callbackMedia && nodeRoutedVideo()}>
-      <button type="button" class="soft call-button icon-btn" data-call="video" disabled={buttonOff()} title={title()} aria-haspopup="dialog" aria-expanded={armed() === 'video'} onClick={() => arm('video')} aria-label={tr('uiVideoCall')}>
+      <button type="button" class="soft call-button icon-btn" data-call="video" disabled={buttonOff()} aria-describedby={gateDescribed()} title={title()} aria-haspopup="dialog" aria-expanded={armed() === 'video'} onClick={() => arm('video')} aria-label={tr('uiVideoCall')}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="12" height="12" rx="2" /><path d="m15 10 6-3v10l-6-3z" /></svg>
       </button>
       </Show>
       {/* Video and meetings are app-to-app media: hidden while calls are node-routed (M6). */}
       <Show when={!props.callbackMedia && !nodeRoutedAudio()}>
-      <button type="button" class="soft call-button icon-btn" data-call="video" disabled={buttonOff()} title={title()} aria-haspopup="dialog" aria-expanded={armed() === 'video'} onClick={() => arm('video')} aria-label={tr('uiVideoCall98', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) : '')}>
+      <button type="button" class="soft call-button icon-btn" data-call="video" disabled={buttonOff()} aria-describedby={gateDescribed()} title={title()} aria-haspopup="dialog" aria-expanded={armed() === 'video'} onClick={() => arm('video')} aria-label={tr('uiVideoCall98', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) : '')}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="12" height="12" rx="2" /><path d="m15 10 6-3v10l-6-3z" /></svg>
       </button>
-      <button type="button" class="soft call-button icon-btn quiet" data-call="meeting" disabled={off()} title={tr('uiStartAMeetingWithAndUpToMore', props.name, MAX_PARTICIPANTS - 2)} aria-label={tr('uiStartAMeetingWith', props.name)} onClick={() => props.actions.planMeeting(props.peer)}>
+      <button type="button" class="soft call-button icon-btn quiet" data-call="meeting" disabled={off()} aria-describedby={gateDescribed()} title={tr('uiStartAMeetingWithAndUpToMore', props.name, MAX_PARTICIPANTS - 2)} aria-label={tr('uiStartAMeetingWith', props.name)} onClick={() => props.actions.planMeeting(props.peer)}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3" /><path d="M3 20a6 6 0 0 1 12 0" /><circle cx="17" cy="9" r="2.5" /><path d="M17 14a5 5 0 0 1 4 5" /></svg>
       </button>
       </Show>
@@ -4325,6 +4369,11 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
         )}
       </Show>
     </div>
+    {/* Once, under the contact's own row: the call-back button on an ended call adds none. */}
+    <Show when={!props.callbackMedia ? phoneGate() : null}>
+      {(words) => <p class="hint" role="status" id={gateId} data-call-phone-gate>{words()}</p>}
+    </Show>
+    </>
   );
 }
 
@@ -4482,6 +4531,8 @@ function sealLabel(state: SealState | null) {
 function CallPanel(props: {
   waiting?: boolean;
   answerBlocked?: boolean;
+  /** A phone that cannot spend: Answer waits with these words, and Decline only stops the ring here. */
+  answerGate?: string | null;
   payment: JSX.Element;
   panelRef: (el: HTMLElement) => void;
   approvalOpen: boolean;
@@ -4531,6 +4582,7 @@ function CallPanel(props: {
 }) {
   const [tick, setTick] = createSignal(Date.now());
   const nameId = createUniqueId();
+  const answerGateId = createUniqueId();
   const statusId = createUniqueId();
   /** The price on Accept and Decline: a press pays at most this, and neither works without it. */
   const [shown, setShown] = createSignal<CallQuote | null>(null);
@@ -4816,8 +4868,14 @@ function CallPanel(props: {
           <Switch>
             <Match when={v().phase === 'incoming'}>
               {/* No price on either button: a paid Accept stays bounded by the quote read for it (`shown`); a free one needs none. Decline is free. */}
-              <button type="button" class="primary soft money call-answer" data-call-accept disabled={props.blocked || props.answerBlocked || props.spendBlock === 'paused' || props.view.silenced || (!props.freeReply && !shown())} onClick={() => { const q = shown(); if (q || props.freeReply) props.accept(q); }}>{tr('uiAccept')}</button>
-              <button type="button" class="danger soft call-decline" data-call-decline data-call-ignore disabled={props.view.silenced} onClick={() => (props.refuse ?? props.ignore)()}>{tr('uiDecline')}</button>
+              <button type="button" class="primary soft money call-answer" data-call-accept aria-describedby={props.answerGate ? answerGateId : undefined} disabled={!!props.answerGate || props.blocked || props.answerBlocked || props.spendBlock === 'paused' || props.view.silenced || (!props.freeReply && !shown())} onClick={() => { const q = shown(); if (q || props.freeReply) props.accept(q); }}>{tr('uiAccept')}</button>
+              {/* A phone that cannot spend could send no decline either: Dismiss stops the ring here, sends nothing,
+                  and the caller's ring runs out to No answer. */}
+              <Show when={props.answerGate} fallback={
+                <button type="button" class="danger soft call-decline" data-call-decline data-call-ignore disabled={props.view.silenced} onClick={() => (props.refuse ?? props.ignore)()}>{tr('uiDecline')}</button>
+              }>
+                <button type="button" class="soft call-decline" data-call-decline data-call-ignore data-call-dismiss-local disabled={props.view.silenced} onClick={() => props.ignore()}>{tr('phoneCallDismiss')}</button>
+              </Show>
             </Match>
             <Match when={v().phase === 'ended'}>
               <Show when={v().stuck}>
@@ -4851,6 +4909,9 @@ function CallPanel(props: {
             </Match>
           </Switch>
         </div>
+        <Show when={v().phase === 'incoming' ? props.answerGate : null}>
+          {(words) => <p class="hint" role="status" id={answerGateId} data-call-answer-gate>{words()}</p>}
+        </Show>
         {/* M6: the honest label for a node-routed call, from ringing until it ends. It stays visible until the apps encrypt end to end. */}
         <Show when={props.routed && v().phase !== 'idle' && v().phase !== 'ended'}>
           {/* A video call says the boxes can see it too; a build with sealing on has no video, so its label is unchanged. */}
@@ -6422,7 +6483,9 @@ function Composer(props: {
   /** One contact, and this Mac approves with Touch ID. */
   const touchable = () => spends() && !room() && props.actions.device()?.state === 'registered';
   /** A phone that cannot spend: every send from it is refused, so Send waits with the reason. */
-  const phoneGate = () => (spends() && !room() ? props.actions.sendGate?.(target()) ?? null : null);
+  // A press that would be this phone's own Face ID contact approval is not a send: the gate
+  // stands aside for exactly that press, which is how a phone with no grant gets one.
+  const phoneGate = () => (spends() && !room() && !needsTouch() ? props.actions.sendGate?.(target()) ?? null : null);
   const budget = () => props.budget ?? null;
   /** The book's rolling limits apply even when a separate spending window supplies authority. */
   const appBudgetRemaining = () => {
@@ -8986,11 +9049,14 @@ function BudgetPanel(props: {
   return (
     <div class="panel" data-panel="budget">
       <h2>{tr('caAppPaymentBudget')}</h2>
-      <details class="quiet-detail hint" data-budget-scope>
-        <summary><strong>{tr('caAppAllInRolling24H')}</strong>{' '}{tr('caWhatItCovers')}</summary>
-        <p>
-          {tr('caCoversAutomaticAndManualWindowMessagesRoomSendsFiles')}</p>
-      </details>
+      {/* What the limit covers stays in view; only how the tally is counted folds (UX-RT 82). */}
+      <div class="hint" data-budget-scope>
+        <p data-budget-covers><strong>{tr('caAppAllInRolling24H')}</strong>{' '}{tr('caBudgetCovers')}</p>
+        <details class="quiet-detail" data-budget-tally-how>
+          <summary>{tr('caBudgetTallyHow')}</summary>
+          <p>{tr('caBudgetTallyHowBody')}</p>
+        </details>
+      </div>
       <Show when={props.budget} fallback={<Show when={!props.error} fallback={<p class="err-note">{props.error}</p>}><DelayedSpinner /></Show>}>
         {(b) => (
           <>
@@ -9068,6 +9134,7 @@ function BudgetPanel(props: {
                           <input inputmode="decimal" value={value()} onInput={(e) => setValue(e.currentTarget.value)} aria-label={tr('budgetDailySats', props.nameOf(row.target, row.room))} data-budget-input />
                           <button type="submit" class="small" data-budget-save disabled={props.actions.moneyBlocked()}>{tr('budgetSave')}</button>
                           <button type="button" class="link" onClick={() => setEditing(null)}>{tr('uiCancel')}</button>
+                          <span class="hint" data-budget-zero-hint>{tr('caBudgetZeroHint')}</span>
                         </form>
                       </Show>
                     </Show>
@@ -9078,8 +9145,20 @@ function BudgetPanel(props: {
             <Show when={editing() && amountCleared()}><p class="hint" role="status" data-amount-cleared>{tr('amountDraftCleared')}</p></Show>
             <Show when={note() && note() !== MONEY_NOT_READY}><p class="err-note" role="alert">{note()}</p></Show>
             <Show when={props.error}><p class="err-note" role="alert">{props.error}</p></Show>
-            <p class="hint">
-              {tr('caABudgetCanGoUpToTheAppAll')}</p>
+            {/* Must-see before deciding: never folded (UX-RT 82, D7). */}
+            <div class="hint" data-budget-lead>
+              <p data-budget-lead-line>{tr('caBudgetLeadLimit')}</p>
+              <p data-budget-lead-line>{tr('caBudgetLeadReadmit')}</p>
+              <p data-budget-lead-line>{tr('caBudgetLead24h')}</p>
+              <p data-budget-lead-line>{tr('caBudgetLeadFiles')}</p>
+              <Show when={b().autopay.basis === 'app_lock'}>
+                <p data-budget-older-node>{tr('caBudgetOlderNode')}</p>
+              </Show>
+            </div>
+            <details class="quiet-detail hint" data-budget-how>
+              <summary>{tr('caBudgetHowItWorks')}</summary>
+              <p>{tr('caBudgetHowItWorksBody')}</p>
+            </details>
           </>
         )}
       </Show>

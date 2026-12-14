@@ -243,6 +243,43 @@ it.each([['Windows', windowsUa], ['Linux', linuxUa]] as const)('wires live paid 
   expect(native.requestPermission).not.toHaveBeenCalled();
 });
 
+// A true answer is pinned on the call engine (control-calls: never missed, however it ends).
+it.each(['ring out', 'decline'] as const)('a Mac through the real shell: a call that rang out names its caller once; one declined says nothing (%s)', async (end) => {
+  localStorage.removeItem('bitsov.notifications.muted');
+  const { ControlCenter } = await import('../src/control/Shell');
+  const { RING_MS } = await import('../src/control/call');
+  const { sampleSource, SAMPLE_OWN_ID } = await import('../src/control/sample');
+  vi.stubGlobal('__TAURI_INTERNALS__', {}); vi.stubGlobal('isTauri', true);
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Macintosh');
+  const source = sampleSource({ firstLiveMs: 1e9 });
+  let live!: Parameters<typeof source.onLive>[0];
+  source.onLive = async callback => { live = callback; return () => {}; };
+  mount = document.createElement('div'); document.body.append(mount);
+  dispose = render(() => <ControlCenter source={source} remote active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={null} />, mount);
+  await vi.waitFor(() => expect(live).toBeTypeOf('function'));
+  if (end === 'ring out') vi.useFakeTimers();
+  live({ type: 'message', room_id: null, message: { ...message, id: 'offer', kind: 400, sender: 'a'.repeat(64), recipient: SAMPLE_OWN_ID, timestamp: Date.now(),
+    plaintext: JSON.stringify({ v: 1, call_id: 'b'.repeat(32), media: 'audio', sdp: 'private-sdp' }) } });
+  await flush();
+  const bodies = () => native.sendNotification.mock.calls.map(([o]) => o.body as string);
+  expect(bodies()).toHaveLength(1);
+  const caller = bodies()[0].replace(/ is calling$/, '');
+  expect(caller).not.toBe(bodies()[0]);
+  if (end === 'ring out') {
+    await vi.advanceTimersByTimeAsync(RING_MS + 1);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(bodies()).toEqual([`${caller} is calling`, `You missed a call from ${caller}`]));
+    expect(JSON.stringify(native.sendNotification.mock.calls)).not.toContain('private-sdp');
+    return;
+  }
+  const button = '[data-call-decline]';
+  await vi.waitFor(() => expect(mount.querySelector<HTMLButtonElement>(button)?.disabled).toBe(false));
+  mount.querySelector<HTMLButtonElement>(button)!.click();
+  await vi.waitFor(() => expect(mount.querySelector('[data-call-panel="incoming"]')).toBeNull());
+  await flush();
+  expect(bodies()).toEqual([`${caller} is calling`]);
+});
+
 it.each(['en', 'da'] as const)('on a phone (%s), a message notification is generic: no name, text or amount', async lang => {
   setLanguagePref(lang);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
@@ -359,17 +396,51 @@ it('the iPhone sound name matches the file the host installs', () => {
   expect(existsSync(join(__dirname, '../src-tauri/resources/sounds', PHONE_SOUND))).toBe(true);
 });
 
-it('a missed call is said once on a phone, without a name; never on a computer', async () => {
+it('a missed call is said once on a phone, without a name', async () => {
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
   const phone = createMessageNotifications({ mobile: true });
-  phone.missedCall('peer:c1'); phone.missedCall('peer:c1'); await flush();
+  phone.missedCall('peer:c1', 'Robin'); phone.missedCall('peer:c1', 'Robin'); await flush();
   expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: 'You missed a call' });
   phone.dispose();
-  native.sendNotification.mockClear();
-  const computer = createMessageNotifications();
-  computer.missedCall('peer:c2'); await flush();
+});
+
+it.each(['en', 'da'] as const)('%s: a Mac names who called, once, with no call action and never a ring', async lang => {
+  setLanguagePref(lang);
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Macintosh');
+  const mac = createMessageNotifications();
+  expect(mac.calls).toBe(true);
+  mac.missedCall('peer:c2', 'Robin\u202e'); mac.missedCall('peer:c2', 'Robin'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov',
+    body: lang === 'en' ? 'You missed a call from Robin' : 'Du har et ubesvaret opkald fra Robin', sound: 'NSUserNotificationDefaultSoundName' });
+  // A plain alert: no "Open call" action, and no listener that could answer or place a call.
+  expect(native.registerActionTypes).not.toHaveBeenCalled(); expect(native.onAction).not.toHaveBeenCalled();
+  // Its own line: the ringing alert for the same call does not stand in for it, nor the other way round.
+  mac.call('peer:c3', 'Sam'); mac.missedCall('peer:c3', 'Sam'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(3);
+  // No name read: still says a call was missed.
+  mac.missedCall('peer:c4'); await flush();
+  expect(native.sendNotification).toHaveBeenLastCalledWith(expect.objectContaining({ body: lang === 'en' ? 'You missed a call from Someone' : expect.stringContaining('ubesvaret opkald fra') }));
+  mac.dispose();
+});
+
+it('a Mac in front, or muted, says nothing about a missed call; the chat bubble is enough', async () => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Macintosh');
+  const mac = createMessageNotifications();
+  native.isFocused.mockResolvedValue(true); mac.missedCall('peer:f1', 'Robin'); await flush();
+  native.isFocused.mockResolvedValue(false); mac.setMuted(true); mac.missedCall('peer:f2', 'Robin'); await flush();
   expect(native.sendNotification).not.toHaveBeenCalled();
-  computer.dispose();
+  mac.dispose();
+});
+
+it.each([['Windows', windowsUa], ['Linux', linuxUa]] as const)('%s: a missed call shows no alert, as with calls', async (_os, ua) => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua);
+  const n = createMessageNotifications();
+  n.missedCall('peer:w1', 'Robin'); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  n.dispose();
 });
 
 it('phones offer permission only after the first real incoming message, never at launch, and remember it', async () => {

@@ -1160,6 +1160,8 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     // The sample never leaves a payment settled but undelivered.
     retry: () => refuse('retry_unavailable', tr('caNothingToRetry')),
     dismissUndelivered: () => refuse('retry_unavailable', tr('caNothingIsWaitingForDelivery')),
+    // The sample's payments are final at once: nothing to read later.
+    paymentOutcome: async () => ({ status: 'unknown' as const }),
     send: async (recipient, isRoom, plaintext, maxMsat, _caps, firstContactMsat) => {
       const to = recipient.toLowerCase();
       const confirm = await planSend(to, isRoom, maxMsat, firstContactMsat);
