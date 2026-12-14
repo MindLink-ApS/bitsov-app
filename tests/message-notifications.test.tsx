@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createMessageNotifications, NotificationSettings, PHONE_SOUND } from '../src/control/messageNotifications';
 import { setLanguagePref } from '../src/i18n';
+import { reloadMutedPeople, setPersonMuted } from '../src/control/mutedPeople';
 const native = vi.hoisted(() => ({ isFocused: vi.fn(), isPermissionGranted: vi.fn(), requestPermission: vi.fn(), sendNotification: vi.fn(), onAction: vi.fn(), registerActionTypes: vi.fn(), show: vi.fn(), unminimize: vi.fn(), setFocus: vi.fn() }));
 vi.mock('@tauri-apps/api/core', async original => {
   const api = await original<typeof import('@tauri-apps/api/core')>();
@@ -403,4 +404,30 @@ it('phones offer permission only after the first real incoming message, never at
   desk.message({ ...message, id: 'm2' }, 'me', 'Robin');
   expect(desk.offerOnPhone()).toBe(false);
   desk.dispose(); later.dispose(); n.dispose();
+});
+
+// UX-RT 191 Mute (D7): a muted person's messages raise no notification; their calls still ring;
+// other people are unaffected; it lasts across a restart and is undone by Unmute.
+it('a muted person: no notification for their messages, their call still rings, others still notify', async () => {
+  try {
+    setPersonMuted('PEER', true);
+    reloadMutedPeople();
+    const n = createMessageNotifications();
+    n.message(message, 'me', 'Robin');
+    await flush();
+    expect(native.sendNotification).not.toHaveBeenCalled();
+    n.message({ ...message, id: 'm2', sender: 'other' }, 'me', 'Sam');
+    await flush();
+    expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: 'Sam sent you a message' }));
+    n.call('call-m', 'Robin');
+    await flush();
+    expect(native.sendNotification).toHaveBeenLastCalledWith(expect.objectContaining({ body: 'Robin is calling' }));
+    n.dispose();
+    setPersonMuted('peer', false);
+    const again = createMessageNotifications();
+    again.message({ ...message, id: 'm3' }, 'me', 'Robin');
+    await flush();
+    expect(native.sendNotification).toHaveBeenLastCalledWith(expect.objectContaining({ body: 'Robin sent you a message' }));
+    again.dispose();
+  } finally { setPersonMuted('peer', false); }
 });
