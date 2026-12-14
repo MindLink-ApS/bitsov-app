@@ -171,8 +171,15 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
       void notify(`message:${message.id}`, calls ? t('notificationMessage', name(senderName)) : t('notificationNewMessage'));
     },
     call(id: string, callerName: string, current?: () => boolean, open?: () => void) { if (calls) void notify(`call:${id}`, t('notificationCall', name(callerName)), current, open); },
-    /** Phones: an incoming call that ended unanswered, said once and without a name. */
-    missedCall(id: string) { if (mobile) void notifyPhone(`missed:${id}`, t('notificationMissedCall')); },
+    /**
+     * An incoming call that rang out unanswered, said once. Phones: without a name (the lock
+     * screen is public). A Mac names the caller, as its ringing alert already does. Windows and
+     * Linux: nothing, as with calls. It never places or answers a call.
+     */
+    missedCall(id: string, callerName = '') {
+      if (mobile) void notifyPhone(`missed:${id}`, t('notificationMissedCall'));
+      else if (calls) void notify(`missed:${id}`, t('notificationMissedCallFrom', name(callerName)));
+    },
     dispose() { disposed = true; seen.clear(); callActions.clear(); void listener?.then(l => l.unregister()).catch(() => {}); },
   };
 }
