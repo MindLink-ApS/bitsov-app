@@ -83,12 +83,14 @@ it('the phrase step says nothing is saved until the words are confirmed, and its
   await click('Create identity');
   expect(document.body.textContent).toContain('abandon');
   expect(document.body.textContent).toContain('Nothing is saved until you confirm the words on the next step.');
-  // Product ruling: the panel header says what the phrase brings back, not "identity"; the whole step is now free of it.
-  expect(document.body.textContent).toContain('Your recovery phrase brings back your account and your wallet.');
+  // Product ruling: the panel header says to keep the phrase safe, not "identity"; what the phrase
+  // brings back is said once, by obPhraseBringsBack (with the channel caveat). The step has no "identity".
+  expect(document.body.textContent).toContain('Keep your recovery phrase safe.');
+  expect(document.body.textContent).not.toContain('Your recovery phrase brings back');
   expect(document.body.textContent).not.toMatch(/\bidentity\b|identitet/i);
   for (const k of ['obRecoveryControlsIdentity', 'obRecoveryControlsIdentityNoTouchId'] as const) {
-    expect(enCopy[k].startsWith('Your recovery phrase brings back your account and your wallet.')).toBe(true);
-    expect(daCopy[k].startsWith('Din sætning henter din konto og din tegnebog tilbage.')).toBe(true);
+    expect(enCopy[k].startsWith('Keep your recovery phrase safe. This Mac keeps the password that protects it in Keychain')).toBe(true);
+    expect(daCopy[k].startsWith('Pas godt på din sætning. Denne Mac gemmer adgangskoden, der beskytter den, i Nøglering')).toBe(true);
     expect(enCopy[k] + daCopy[k]).not.toMatch(/identit|\u2014/i);
   }
   expect(daCopy.obRecoveryShownOnce).toBe('Den vises kun denne ene gang. Intet gemmes, før du har bekræftet ordene på næste trin. Tag ikke et skærmbillede.');
