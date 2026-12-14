@@ -224,3 +224,113 @@ it('a phone that is the owner (local approval) is not held by this rule', async 
   await new Promise(r => setTimeout(r, 50));
   expect(reason()).not.toBe(EN);
 });
+
+// A phone with its own registered biometric key approves a contact itself
+// (approveContact over remote access). With no spend scope and no grant yet,
+// that approval is the very thing that gives it a grant, so the gate stands
+// aside exactly when the press would be that approval, and only then.
+const registered = (source: Source) => {
+  source.deviceKeyStatus = async () => ({ available: true, state: 'registered', fingerprint: '3F9A-12C4-77B0-E51D', owner_action: null, expires_at_ms: null });
+};
+/** The box grants on approval, as a real box answers: an open window on the
+ * node grant with this contact's envelope, and budget reads that carry it. */
+const grantOnApprove = (source: Source) => {
+  let peer: string | null = null;
+  const until = Date.now() + 3_600_000;
+  const budget = source.budgetStatus;
+  source.budgetStatus = async () => {
+    const view = await budget();
+    if (peer === null) return view;
+    return { ...view, node_grant: { expires_at_ms: until, budget_msat: 200_000, remaining_msat: 200_000, per_call_max_msat: 10_000,
+      message_per_payment_max_msat: 10_000, envelopes: { [peer]: until }, envelope_id_by_recipient: { [peer]: 'env-1' } } };
+  };
+  source.relationApprove = vi.fn(async (to: string) => {
+    peer = to.toLowerCase();
+    return { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600_000, pending: null, window_ms: 600_000,
+      granted_op: 'cd34', envelope_id: 'env-1' };
+  }) as never;
+};
+
+it('a registered phone with no scope and no grant may approve: the press asks for its own approval and sends nothing', async () => {
+  const source = sampleSource(); noGrant(source); registered(source);
+  const approve = vi.spyOn(source, 'relationApprove');
+  const sent = vi.spyOn(source, 'send');
+  await mount(source);
+  type('hello');
+  await vi.waitFor(() => { expect(send().disabled).toBe(false); expect(reason()).not.toBe(EN); });
+  submit();
+  await vi.waitFor(() => expect(approve).toHaveBeenCalledTimes(1));
+  await new Promise(r => setTimeout(r, 50));
+  expect(approve).toHaveBeenCalledTimes(1);
+  expect(sent).not.toHaveBeenCalled();
+});
+
+it('a registered phone sends once its own approval gave it a grant', async () => {
+  const source = sampleSource(); noGrant(source); registered(source); grantOnApprove(source);
+  const sent = vi.spyOn(source, 'send');
+  await mount(source);
+  type('hello');
+  await vi.waitFor(() => expect(send().disabled).toBe(false));
+  submit();
+  await vi.waitFor(() => expect(source.relationApprove).toHaveBeenCalledTimes(1));
+  // The approved message goes on its own, or on the next press.
+  await new Promise(r => setTimeout(r, 100));
+  if (sent.mock.calls.length === 0) {
+    if (!document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!.value) type('hello');
+    await vi.waitFor(() => expect(send().disabled).toBe(false));
+    submit();
+  }
+  await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+  expect(reason()).not.toBe(EN);
+});
+
+it('an unregistered phone with no scope and no grant still waits, and asks for no approval', async () => {
+  const source = sampleSource(); noGrant(source);
+  const approve = vi.spyOn(source, 'relationApprove');
+  const sent = vi.spyOn(source, 'send');
+  await mount(source);
+  type('hello');
+  await waitGrey();
+  submit();
+  await new Promise(r => setTimeout(r, 50));
+  expect(approve).not.toHaveBeenCalled();
+  expect(sent).not.toHaveBeenCalled();
+});
+
+it('a registered phone whose press would not be an approval (a line looks open) still waits with no grant', async () => {
+  const source = sampleSource(); noGrant(source); registered(source);
+  source.spendStatus = async () => ({ state: 'open', basis: null, open_until_ms: Date.now() + 600_000, pending: null, window_ms: 600_000 }) as never;
+  const approve = vi.spyOn(source, 'relationApprove');
+  const sent = vi.spyOn(source, 'send');
+  await mount(source);
+  type('hello');
+  await waitGrey();
+  submit();
+  await new Promise(r => setTimeout(r, 50));
+  expect(approve).not.toHaveBeenCalled();
+  expect(sent).not.toHaveBeenCalled();
+});
+
+it('after the box refused its approval, a registered phone may approve again', async () => {
+  const source = sampleSource(); noGrant(source); registered(source);
+  let calls = 0;
+  const approve = source.relationApprove.bind(source);
+  source.relationApprove = vi.fn(async (...args: Parameters<Source['relationApprove']>) => {
+    calls += 1;
+    if (calls === 1) throw { code: 'spend_refused', message: 'refused' };
+    return approve(...args);
+  }) as never;
+  const sent = vi.spyOn(source, 'send');
+  await mount(source, { spendScoped: () => true });
+  type('hello');
+  await vi.waitFor(() => expect(send().disabled).toBe(false));
+  submit();
+  await vi.waitFor(() => expect(calls).toBe(1));
+  await new Promise(r => setTimeout(r, 50));
+  // The refusal holds a send, not this phone's own approval: the next press asks again.
+  if (!document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!.value) type('hello');
+  await vi.waitFor(() => { expect(send().disabled).toBe(false); expect(reason()).not.toBe(EN); });
+  submit();
+  await vi.waitFor(() => expect(calls).toBe(2));
+  expect(sent).not.toHaveBeenCalled();
+});
