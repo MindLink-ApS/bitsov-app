@@ -6422,7 +6422,9 @@ function Composer(props: {
   /** One contact, and this Mac approves with Touch ID. */
   const touchable = () => spends() && !room() && props.actions.device()?.state === 'registered';
   /** A phone that cannot spend: every send from it is refused, so Send waits with the reason. */
-  const phoneGate = () => (spends() && !room() ? props.actions.sendGate?.(target()) ?? null : null);
+  // A press that would be this phone's own Face ID contact approval is not a send: the gate
+  // stands aside for exactly that press, which is how a phone with no grant gets one.
+  const phoneGate = () => (spends() && !room() && !needsTouch() ? props.actions.sendGate?.(target()) ?? null : null);
   const budget = () => props.budget ?? null;
   /** The book's rolling limits apply even when a separate spending window supplies authority. */
   const appBudgetRemaining = () => {
