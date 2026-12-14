@@ -51,5 +51,6 @@ describe('setup calls it the recovery phrase too', () => {
     expect(onboardingEn.obBackupMismatch).toBe('The words did not match your recovery phrase. Check your written recovery phrase and enter them again.');
     expect(onboardingEn.obRestoreIdentity).toBe('Restore from your recovery phrase');
     expect(onboardingDa.obRestoreIdentity).toBe('Gendan fra din gendannelsessætning');
+    expect(onboardingDa.obBackupMismatch).toBe('Ordene passer ikke til din gendannelsessætning. Tjek din nedskrevne gendannelsessætning, og indtast dem igen.');
   });
 });

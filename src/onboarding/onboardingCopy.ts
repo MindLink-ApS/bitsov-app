@@ -611,7 +611,7 @@ export const onboardingDa: Record<keyof typeof onboardingEn, string> = {
   obPrepareStep: "Gør kontrolordene klar",
   obComparisonWords: "Kontrolord",
   obRemoteSetupExpired: "Opsætningen er udløbet. Annuller dette forsøg, og åbn et nyt link fra boksens side.",
-  obBackupMismatch: "Ordene passede ikke med din gendannelsessætning. Tjek din nedskrevne gendannelsessætning, og indtast dem igen.",
+  obBackupMismatch: "Ordene passer ikke til din gendannelsessætning. Tjek din nedskrevne gendannelsessætning, og indtast dem igen.",
   obSetupBox: "Sæt din BitSov-boks op",
   obChooseBoxPassword: "Vælg en adgangskode én gang. Denne Mac beskytter den med Touch ID, så du kan låse din boks op efter en genstart.",
   obBoxPassword: "Adgangskode til boksen",
