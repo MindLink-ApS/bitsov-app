@@ -895,7 +895,7 @@ class RealRegtestChannelSetupTests(unittest.TestCase):
         path = SCRIPTS / 'real-ui-e2e/run.py'
         tree = ast.parse(path.read_text())
         fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'setup_channels')
-        calls, funded = [], set()
+        calls, funded, paid = [], set(), []
         router = '02' + 'ab' * 32
 
         class Evidence:
@@ -917,6 +917,7 @@ class RealRegtestChannelSetupTests(unittest.TestCase):
                 raise AssertionError(route)
             def api(self, n, method, route, body=None, expect=None):
                 calls.append(('api', n, route))
+                if route == '/payments/pay': paid.append(body)
                 return 200, {'bolt11': 'lnbcrt1', 'payment_hash': 'h'}
 
         def fixture(op, **args):
@@ -941,6 +942,9 @@ class RealRegtestChannelSetupTests(unittest.TestCase):
         b_synced = calls.index(('get', 'b', '/payments/balance'))
         self.assertLess(calls.index(('fixture', 'fund', 'bcrt1qb')), b_synced)
         self.assertLess(b_synced, calls.index(('fixture', 'open', '03' + 'cd' * 32)))
+        # The node refuses a payment without an idempotency key (HTTP 400, nothing paid).
+        self.assertEqual(len(paid), 1)
+        self.assertTrue(paid[0].get('request_id'))
 
 
 class RealRegtestConfigTests(unittest.TestCase):

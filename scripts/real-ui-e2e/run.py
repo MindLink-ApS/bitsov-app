@@ -164,7 +164,10 @@ def setup_channels(infra):
         need(len(ch) == 1 and ch[0]['peer_pubkey'] == infra['router_id'], f'{n} has only router channel')
     invoice = r.api('b', 'POST', '/payments/invoice', {'amount_msat': 50_000_000, 'description': 'regtest reply liquidity'}, expect=200)[1]
     need(invoice['bolt11'].startswith('lnbcrt'), 'invoice network')
-    r.api('a', 'POST', '/payments/pay', {'bolt11': invoice['bolt11'], 'max_routing_fee_msat': 1000}, expect=200)
+    # The node takes a payment only with a client idempotency key, and answers one still in flight with 202.
+    status, _ = r.api('a', 'POST', '/payments/pay', {'bolt11': invoice['bolt11'], 'max_routing_fee_msat': 1000,
+                                                    'request_id': 'regtest-reply-liquidity'})
+    need(status in (200, 202), 'reply liquidity payment accepted')
     need(r.wait_until(lambda: any(p['payment_hash'] == invoice['payment_hash'] and p['status'] == 'settled' and p['fee_msat'] == 1000 for p in r.get('a', '/payments')), 60), 'reply liquidity settled at 1000 msat fee')
     r.evidence.write('topology.json', {'infra':infra,'before':capacities(),'setup_seconds':time.monotonic()-started})
 
