@@ -164,7 +164,7 @@ describe('app shell pairing wiring', () => {
     dispose = render(() => <App />, mount);
     await vi.advanceTimersByTimeAsync(100);
     if (kind === 'restore') mount.querySelector<HTMLButtonElement>('[data-restore-open]')!.click();
-    if (kind === 'restore') expect(mount.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and savings wallet. Money in open payment channels comes back when they close, which can take days.');
+    if (kind === 'restore') expect(mount.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels comes back only after the other side closes each channel. That can take days or longer.');
     // Typed password is the default until one is remembered; open it only if collapsed.
     if (kind === 'unlock') mount.querySelector<HTMLButtonElement>('[data-unlock-type-open]')?.click();
     const input = mount.querySelector<HTMLInputElement>(kind === 'paste' ? '#remote-pairing-link' : kind === 'restore' ? '#restore-phrase' : '#node-unlock-password')!;
