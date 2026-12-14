@@ -195,6 +195,7 @@ export function LocalOwnerCeremony(props: {
         <input id="owner-restore-phrase" type="password" autocomplete="off" autocapitalize="none" spellcheck={false}
           disabled={busy()} value={restoreWords()} onInput={e => setRestoreWords(e.currentTarget.value)} />
         <p class="hint">{t('obOwnerRestoreNote')}</p>
+        <p class="hint" data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
         <button type="submit" class="quiet" data-owner-restore-submit disabled={busy()}>
           {busy() ? t('obRestoring') : t('obRestore')}</button>
         <button type="button" class="quiet" disabled={busy()} onClick={() => { clear(); setError(''); setStep('start'); }}>
@@ -204,6 +205,7 @@ export function LocalOwnerCeremony(props: {
     <Show when={step() === 'phrase'}>
       <h3>{t('obWriteRecovery')}</h3>
       <p>{t('obRecoveryShownOnce')}</p>
+      <p data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
       <Show when={minutesLeft() !== null}>
         <p class="hint" role="timer" aria-live="off" data-setup-time-left>{minutesLeft()! > 1 ? t('obTimeLeftMinutes', minutesLeft()!) : t('obTimeLeftLastMinute')}</p>
       </Show>
