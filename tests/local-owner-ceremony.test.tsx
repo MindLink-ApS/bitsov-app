@@ -83,9 +83,14 @@ it('the phrase step says nothing is saved until the words are confirmed, and its
   await click('Create identity');
   expect(document.body.textContent).toContain('abandon');
   expect(document.body.textContent).toContain('Nothing is saved until you confirm the words on the next step.');
-  // The step's own line; the panel's standing header (obRecoveryControlsIdentity) is a separate, open wording question.
-  const line = [...document.querySelectorAll('p')].find(p => p.textContent?.startsWith('This is its only display.'))!;
-  expect(line.textContent).not.toMatch(/identity|identitet/i);
+  // Product ruling: the panel header says what the phrase brings back, not "identity"; the whole step is now free of it.
+  expect(document.body.textContent).toContain('Your recovery phrase brings back your account and your wallet.');
+  expect(document.body.textContent).not.toMatch(/\bidentity\b|identitet/i);
+  for (const k of ['obRecoveryControlsIdentity', 'obRecoveryControlsIdentityNoTouchId'] as const) {
+    expect(enCopy[k].startsWith('Your recovery phrase brings back your account and your wallet.')).toBe(true);
+    expect(daCopy[k].startsWith('Din sætning henter din konto og din tegnebog tilbage.')).toBe(true);
+    expect(enCopy[k] + daCopy[k]).not.toMatch(/identit|\u2014/i);
+  }
   expect(daCopy.obRecoveryShownOnce).toBe('Den vises kun denne ene gang. Intet gemmes, før du har bekræftet ordene på næste trin. Tag ikke et skærmbillede.');
   expect(enCopy.obRecoveryShownOnce + daCopy.obRecoveryShownOnce).not.toMatch(/identit|\u2014/i);
 });
