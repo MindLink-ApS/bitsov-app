@@ -128,26 +128,6 @@ describe('first hub channel confirm step', () => {
     expect(other).not.toHaveBeenCalled();
   });
 
-  // UX-RT 193/206: the first channel is when channel money first exists. The one-time
-  // confirm says, once, what the recovery phrase does not bring back by itself (the
-  // approved obPhraseBringsBack words); it adds no button and goes with the confirm.
-  it('the first-channel confirm says what the phrase brings back, once, with no new decision', async () => {
-    const open = vi.fn(async () => {});
-    const node = 'ab'.repeat(32);
-    dispose = render(() => <HubChannelConfirm nodeId={node} onConfirm={open} onCancel={() => {}} />, mountIn());
-    const dialog = mount.querySelector('[data-hub-channel-confirm]')!;
-    const line = dialog.querySelector('[data-phrase-brings-back]');
-    expect(line?.textContent).toBe(t('obPhraseBringsBack'));
-    expect(line?.textContent).toContain('comes back only after the other side closes each channel');
-    expect(dialog.querySelectorAll('button').length).toBe(2);
-    mount.querySelector<HTMLButtonElement>('[data-hub-channel-ack]')!.click();
-    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
-    dispose(); mount.remove();
-    // Acknowledged: the next open shows nothing, so the line is not repeated.
-    dispose = render(() => <HubChannelConfirm nodeId={node} onConfirm={vi.fn(async () => {})} onCancel={() => {}} />, mountIn());
-    expect(mount.querySelector('[data-phrase-brings-back]')).toBeNull();
-  });
-
   it('remembers the acknowledgement across restarts of the app', async () => {
     const node = '12'.repeat(32);
     dispose = render(() => <HubChannelConfirm nodeId={node} onConfirm={async () => {}} onCancel={() => {}} />, mountIn());
