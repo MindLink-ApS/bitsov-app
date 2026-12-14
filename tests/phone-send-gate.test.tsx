@@ -174,6 +174,41 @@ it('a refused press holds Send with the words until the token or grant changes',
   expect(reason()).not.toBe(EN);
 });
 
+// spend_locked is the host's own approval state (approval changed mid-send, the
+// window closed), not the box refusing this phone. Approving again must let the
+// next press go: holding it on [spendScoped, node_grant] would keep the phone on
+// "approve spending" until a restart, since approving changes neither.
+it('a local spend_locked does not hold Send: approve, and the next press goes', async () => {
+  const source = sampleSource(); withGrant(source);
+  // The first approval meets a closed or changed local window; the next one goes through.
+  let approvals = 0;
+  const realApprove = source.budgetApprove.bind(source);
+  source.budgetApprove = vi.fn(async (...args: unknown[]) => {
+    approvals += 1;
+    if (approvals === 1) throw { code: 'spend_locked', message: 'Approve spending first' };
+    return (realApprove as (...a: unknown[]) => unknown)(...args);
+  }) as never;
+  await mount(source, { spendScoped: () => true });
+  type('hello');
+  await vi.waitFor(() => expect(send().disabled).toBe(false));
+  submit();
+  await vi.waitFor(() => expect(document.querySelector('[data-first-spend-allow]')).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('[data-first-spend-allow]')!.click();
+  await vi.waitFor(() => expect(approvals).toBe(1));
+  await new Promise(r => setTimeout(r, 50));
+  // Not held with the phone words: the refusal was this app's approval, not the box.
+  expect(reason()).not.toBe(EN);
+  // Approve again: the next press reaches the box.
+  type('hello');
+  await vi.waitFor(() => expect(send().disabled).toBe(false));
+  submit();
+  await vi.waitFor(() => expect(document.querySelector('[data-first-spend-allow]')).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('[data-first-spend-allow]')!.click();
+  await vi.waitFor(() => expect(approvals).toBe(2));
+  // The press reached the box again (the sample box then waits for its owner).
+  expect(reason()).not.toBe(EN);
+});
+
 it('a computer paired over remote access is not held by this rule (the words name a phone)', async () => {
   const source = sampleSource(); noGrant(source);
   await mount(source, { phone: false });
