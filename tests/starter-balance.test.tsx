@@ -272,3 +272,58 @@ it.each(['ready', 'refused'] as const)('adopts an already-terminal %s response a
     expect(request.mock.calls[1][0]).not.toBe(otherId);
   }
 });
+
+it.each([
+  ['trust_no_reserve_required', 'isn’t set up to receive a starter balance'],
+  ['hub_not_configured', 'isn’t set up to receive a starter balance'],
+  ['starter_disabled', 'turned off on this box'],
+  ['network_not_allowed', 'only for test boxes'],
+  ['hub_unsupported', 'can’t give starter balances'],
+])('a setup refusal (%s) says why, offers no retry and forgets the unsent ID', async (code, words) => {
+  localStorage.clear();
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => { throw `starter_not_ready:${code}`; });
+  mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
+  expect(host.querySelector(`[data-starter-not-ready="${code}"]`)?.textContent).toContain(words);
+  expect(host.textContent).not.toContain('Could not confirm the request.');
+  expect(host.querySelectorAll('button')).toHaveLength(0);
+  expect(Object.keys(localStorage).filter((k) => k.startsWith('bitsov.starter-request.'))).toHaveLength(0);
+});
+
+it('a box not ready for money says so and keeps the button', async () => {
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => { throw 'starter_not_ready:money_not_ready'; });
+  mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
+  expect(host.querySelector('[data-starter-not-ready="money_not_ready"]')?.textContent).toContain('Try again in a few minutes');
+  expect(host.querySelectorAll('button')).toHaveLength(1);
+});
+
+it('an unknown not-ready code stays the fixed request error, never raw text', async () => {
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => { throw 'starter_not_ready:NODE_SECRET'; });
+  mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
+  expect(host.textContent).toContain('Could not confirm the request.');
+  expect(host.textContent).not.toContain('NODE_SECRET');
+  expect(host.querySelector('[data-starter-not-ready]')).toBeNull();
+});
+
+it.each([
+  ['already_served', 'already had its starter balance'],
+  ['network_mismatch', 'different test networks'],
+  ['daily_cap_reached', 'all of today’s starter balances'],
+  ['hub_insufficient_funds', 'no starter balance left'],
+])('a final refusal names the hub’s reason (%s)', async (reason, words) => {
+  mount({ ...pending, state: 'refused', retry_allowed: false, reason } as StarterStatus); await flush();
+  expect(host.textContent).toContain('Request refused.');
+  expect(host.textContent).toContain(words);
+});
+
+it('a final refusal with an unknown reason says only "Request refused", never the code', async () => {
+  mount({ ...pending, state: 'refused', retry_allowed: false, reason: 'NODE_SECRET_code' } as StarterStatus); await flush();
+  expect(host.textContent).toContain('Request refused');
+  expect(host.textContent).not.toContain('NODE_SECRET');
+});
+
+it('says the setup refusal in Danish', async () => {
+  setLanguagePref('da');
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => { throw 'starter_not_ready:trust_no_reserve_required'; });
+  mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
+  expect(host.textContent).toContain('Din boks er ikke sat op til at modtage en startsaldo.');
+});

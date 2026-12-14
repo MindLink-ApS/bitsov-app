@@ -1,9 +1,9 @@
 import { usePairingActivity } from '../pairingActivity';
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from 'solid-js';
-import { t } from '../i18n';
+import { t, type CopyKey } from '../i18n';
 import { amount } from './format';
 import { localSetupCompletedFor } from './setupSession';
-import type { StarterApi, StarterStatus } from './starter';
+import { starterNotReady, type StarterApi, type StarterNotReady, type StarterStatus } from './starter';
 
 const inFlight = new Set<string>();
 const requestKey = (nodeId: string) => `bitsov.starter-request.${nodeId}`;
@@ -12,6 +12,25 @@ const declinedKey = (nodeId: string) => `bitsov.starter-declined.${nodeId}`;
 const scheduled = (s: StarterStatus) => s.state === 'refused' && s.retry_allowed === true
   && s.retry_after_unix != null && s.detail !== 'auto_retry_exhausted';
 const adopting = (s: StarterStatus) => s.detail?.startsWith('adopt:') === true;
+const NOT_READY_WORDS: Record<StarterNotReady, CopyKey> = {
+  starter_disabled: 'starterNotReadyOff',
+  network_not_allowed: 'starterNotReadyNetwork',
+  hub_not_configured: 'starterNotReadySetup',
+  trust_no_reserve_required: 'starterNotReadySetup',
+  hub_unsupported: 'starterNotReadyHub',
+  money_not_ready: 'starterNotReadyMoney',
+};
+/** A refused request says the hub's reason when it is one we can word; otherwise just "refused". */
+const REFUSED_WORDS: Partial<Record<string, CopyKey>> = {
+  already_served: 'starterRefusedAlreadyServed',
+  network_mismatch: 'starterRefusedNetwork',
+  daily_cap_reached: 'starterRefusedDailyCap',
+  hub_insufficient_funds: 'starterRefusedNoFunds',
+};
+const refusedWords = (reason: string | null | undefined) => {
+  const key = reason ? REFUSED_WORDS[reason] : undefined;
+  return key ? `${t('starterRefused')}. ${t(key)}` : t('starterRefused');
+};
 const confirmed = (s: StarterStatus) => s.state === 'ready' && s.verified === true;
 const terminal = (s: StarterStatus) => confirmed(s) || (s.state === 'refused' && !scheduled(s) && !adopting(s));
 
@@ -44,7 +63,7 @@ const eligibleNodeId = (props: StarterBalanceProps) =>
 
 type WriteAheadResult =
   | { ok: true; status: StarterStatus }
-  | { ok: false; kind: 'storage' | 'request' };
+  | { ok: false; kind: 'storage' | 'request'; notReady?: StarterNotReady };
 
 async function writeAheadRequest(
   key: string,
@@ -61,7 +80,12 @@ async function writeAheadRequest(
   } catch { return { ok: false, kind: 'storage' }; }
   inFlight.add(key);
   try { return { ok: true, status: await api.request(id) }; }
-  catch { return { ok: false, kind: 'request' }; }
+  catch (e) {
+    const notReady = starterNotReady(e);
+    // Refused before the node stored anything: this ID started nothing, so forget it.
+    if (notReady) { try { localStorage.removeItem(key); } catch { /* the next send reuses it harmlessly */ } }
+    return notReady ? { ok: false, kind: 'request', notReady } : { ok: false, kind: 'request' };
+  }
   finally { inFlight.delete(key); }
 }
 
@@ -159,6 +183,9 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
   const [busy, setBusy] = createSignal(false);
   usePairingActivity(busy);
   const [error, setError] = createSignal<'read' | 'request' | 'storage' | null>(null);
+  // Why the node would not send a request, in words. Only money_not_ready may be retried.
+  const [notReady, setNotReady] = createSignal<StarterNotReady | null>(null);
+  const setupBlocked = () => { const r = notReady(); return r !== null && r !== 'money_not_ready'; };
   const [now, setNow] = createSignal(Date.now());
   let alive = true;
   let reading = false;
@@ -221,8 +248,10 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
         () => savedId() ?? localStorage.getItem(key) ?? crypto.randomUUID(),
         setSavedId,
       );
-      if (result.ok) accept(result.status, true);
-      else if (result.kind === 'storage' || alive) setError(result.kind);
+      if (result.ok) { setNotReady(null); accept(result.status, true); }
+      else if (result.notReady) {
+        if (alive) { setNotReady(result.notReady); setSavedId(null); setError(null); }
+      } else if (result.kind === 'storage' || alive) setError(result.kind);
     } finally { if (alive) setBusy(false); }
   };
   const decline = () => {
@@ -240,13 +269,13 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
     if (s.detail === 'auto_retry_exhausted') return t('starterFailed');
     if (confirmed(s)) return t('starterReady');
     if (s.state === 'opening' || s.state === 'ready') return t('starterOpening');
-    if (s.state === 'refused') return t('starterRefused');
+    if (s.state === 'refused') return refusedWords(s.reason);
     if (s.state === 'requested') return t(s.detail ? 'starterWaiting' : 'starterRequested');
     return '';
   });
   const canAct = () => {
     const s = status();
-    return s && !confirmed(s) && !scheduled(s) && !adopting(s)
+    return s && !confirmed(s) && !scheduled(s) && !adopting(s) && !setupBlocked()
       && (s.state === 'refused' || s.state === 'not_requested' || error() === 'request' || error() === 'read'
         || s.detail === 'delivery_retry_exhausted' || s.detail === 'hub_silent_24h');
   };
@@ -275,6 +304,7 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
         </Show>
         <p class="hint">{t('starterSpendable')}</p>
       </Show>
+      <Show when={notReady()}>{(r) => <p class="err-note" role="status" data-starter-not-ready={r()}>{t(NOT_READY_WORDS[r()])}</p>}</Show>
       <Show when={error()}><p class="err-note" role="status">{t(error() === 'storage' ? 'starterStorageError' : error() === 'read' ? 'starterReadError' : 'starterRequestError')}</p></Show>
       <Show when={autoOn() && declined() && !savedId() && status()?.state === 'not_requested'}>
         <p class="hint" data-starter-declined>{t('starterDeclined')}</p>
