@@ -1062,7 +1062,6 @@ header > .money-notice { position: fixed; top: max(var(--s-2), env(safe-area-ins
 .call-buttons { display: flex; gap: var(--s-2); flex: none; }
 /* A phone that cannot spend: the reason sits under the header, the full width, never in its one-line row. */
 .call-gate-line { margin: 0; padding: var(--s-2) var(--s-6); border-bottom: 1px solid var(--line); flex-shrink: 0; }
-@media (max-width: 480px) { .call-gate-line { padding-inline: var(--s-4); } }
 .track-head:has(.call-confirm) { position: relative; }
 /* Call / Video call ask first: a small confirm under the header buttons, with the price. */
 /* Above the stream and composer (2), below every menu, sheet and modal (avatar 6+, settings 20/21, wallet 18). */
@@ -1560,6 +1559,7 @@ html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc
 @media (max-width: 480px) {
   /* Chat header: the name and the call buttons; the node id lives in the contact panel. */
   .track-head { gap: var(--s-2); padding: var(--s-3) var(--s-4); }
+  .call-gate-line { padding-inline: var(--s-4); }
   .track-head .sub:not(:has(.endpoint-badge)) { display: none; }
   .track-head .call-buttons { margin-left: auto; }
   .call-button { min-width: 44px; min-height: 44px; }
