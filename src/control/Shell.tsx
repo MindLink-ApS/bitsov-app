@@ -1343,8 +1343,10 @@ export function ControlCenter(props: Props) {
     setArtifacts(key, (old) => [...(old ?? []), full]);
     return full.id;
   };
-  const dropArtifact = (t: TrackRef, id: string) =>
+  const dropArtifact = (t: TrackRef, id: string) => {
+    sendingSince.delete(id);
     setArtifacts(trackKey(t), (old) => (old ?? []).filter((x) => x.id !== id));
+  };
   /**
    * An outgoing live message that matches a bubble still sending (same track,
    * same text, the earliest pressed without a leg to that recipient yet) is that
@@ -5361,6 +5363,13 @@ const DELIVERY_TEXT: Record<Delivery['status'], string> = {
   get rejected() { return tr('chatRejected'); },
 };
 
+/** A paid message still sending after this long says so (and not to send it again). A UI cue, not a result. */
+export const STILL_SENDING_MS = 10_000;
+/** When each bubble was first seen sending, by its id; an entry goes when its bubble does. */
+const sendingSince = new Map<string, number>();
+/** How many bubbles' send times are kept (for the pin that a finished bubble leaves none behind). */
+export const sendingSinceSize = () => sendingSince.size;
+
 /**
  * Single ✓ when acked/delivered; other states keep one short word (details in title).
  * Tapping the ✓ says it in words ("Delivered"), as a sighted user cannot read the label.
@@ -5498,12 +5507,25 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
       <Match when={props.a.type === 'sending' && props.a}>
         {(a) => {
           const m = () => a() as Extract<Artifact, { type: 'sending' }>;
+          // Still sending after STILL_SENDING_MS: say so, and not to send again. Counted from when
+          // this bubble was first seen sending (not waiting), so a re-render cannot restart it. The
+          // bubble is replaced by its result or card, which ends the count: never after a result.
+          const [still, setStill] = createSignal(false);
+          // A bubble only ever leaves waiting (never returns to it), so the line starts hidden once.
+          createEffect(on(() => [m().id, !!m().waiting] as const, ([id, waiting]) => {
+            if (waiting) return;
+            const started = sendingSince.get(id) ?? Date.now();
+            sendingSince.set(id, started);
+            const timer = setTimeout(() => setStill(true), Math.max(0, started + STILL_SENDING_MS - Date.now()));
+            onCleanup(() => clearTimeout(timer));
+          }));
           return (
             <article class="msg out sending" data-sending={m().waiting ? 'waiting' : ''} aria-busy="true">
               <div class="bubble">{m().text}</div>
               <div class="stamp">
                 <span class="sats" data-sending-cap={m().capMsat}>{m().waiting ? (m().waitWord === 'allowed' ? tr('chatSendsWhenAllowed') : tr('chatSendsWhenApproved')) : tr('chatSending')} {tr('chatUpTo')} {fmtAmount(m().capMsat, 'up', true)}</span>
               </div>
+              <Show when={still()}><p class="hint" role="status" data-still-sending>{tr('chatStillSending')}</p></Show>
             </article>
           );
         }}

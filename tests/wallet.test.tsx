@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { setLanguagePref } from '../src/i18n';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
@@ -924,6 +926,34 @@ describe('the Wallet page', () => {
     click('[data-wallet-tab="activity"]');
     await vi.waitFor(() => expect($('[data-activity="payment"]')).not.toBeNull());
     expect(text('[data-activity="payment"]')).toMatch(/Paid an invoice.*Paid.*−2 sats/);
+  });
+
+  it('a payment not known yet shows a still, muted mark; only a settled one keeps the bright payment mark', async () => {
+    stubHost();
+    const row = (id: string, status: string | undefined) => ({ id, at: Date.now() - 1000, kind: 'payment' as const, direction: 'out' as const,
+      msat: 1000, who: null, label: 'Paid a node directly', ...(status ? { status } : {}) });
+    logActivity([row('p:settled', 'settled'), row('p:pending', 'pending'), row('p:inflight', 'inflight'), row('p:failed', 'failed'), row('p:none', undefined)]);
+    await openWallet('activity');
+    await vi.waitFor(() => expect($('[data-activity-id="p:settled"]')).not.toBeNull());
+    const icon = (id: string) => $(`[data-activity-id="${id}"] .wallet-icon`)!;
+    for (const id of ['p:pending', 'p:inflight', 'p:none']) {
+      expect(icon(id).hasAttribute('data-activity-open-mark'), id).toBe(true);
+      expect(icon(id).className, id).toBe('wallet-icon open');
+      expect(icon(id).textContent, id).toBe('◷');
+    }
+    for (const id of ['p:settled', 'p:failed']) {
+      expect(icon(id).hasAttribute('data-activity-open-mark'), id).toBe(false);
+      expect(icon(id).textContent, id).toBe('⚡');
+    }
+    // Never a spinner on a row: a result not known yet may stay that way.
+    expect(mount.querySelector('[data-activity="payment"] .spinner, [data-activity="payment"] [role="progressbar"]')).toBeNull();
+  });
+
+  it('the not-known mark never animates, whatever the motion setting', () => {
+    const css = readFileSync(join(__dirname, '../src/styles.css'), 'utf8');
+    const rule = css.match(/\.wallet-icon\.open\s*\{([^}]*)\}/);
+    expect(rule?.[1]).toMatch(/animation:\s*none/);
+    expect(rule?.[1]).not.toMatch(/var\(--accent\)|var\(--ember\)/);
   });
 
   it('Send to a node id pays directly (keysend) through the same review; an on-chain address is not sent from here', async () => {
