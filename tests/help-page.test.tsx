@@ -171,6 +171,31 @@ describe('on screen', () => {
     expect(mount.hasAttribute('inert')).toBe(false);
   });
 
+  it('Help sits above a call and its approval, and every other panel, below only quitting and a pairing request', () => {
+    const css = readFileSync(join(__dirname, '../src/styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const layers: [string, number][] = [];
+    for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const z = /(?:^|;)\s*z-index:\s*(\d+)/.exec(m[2]);
+      if (z) layers.push([m[1].trim(), Number(z[1])]);
+    }
+    const z = (sel: string) => layers.find(([s]) => s === sel)?.[1];
+    const help = z('.info-scrim.help-overlay')!;
+    expect(help).toBeDefined();
+    expect(help).toBeGreaterThan(z('.call-panel[data-call-approval-open]')!);
+    expect(help).toBeGreaterThan(z('.info-scrim')!);
+    expect(help).toBeLessThan(z('.quit-confirm')!);
+    // Only the app's own interruptions stay above Help: quitting, and a pairing request under review.
+    const above = layers.filter(([s, n]) => n >= help && s !== '.info-scrim.help-overlay' && !/quit|pairing-link/.test(s));
+    expect(above).toEqual([]);
+    // And Help is the last layer in the page: nothing added later paints over it at the same level.
+    show(() => <div class="call-panel" data-call-panel data-call-approval-open><HelpLink /></div>);
+    mount.querySelector<HTMLButtonElement>('[data-help-open]')!.click();
+    expect(document.body.lastElementChild!.contains(overlay()!)).toBe(true);
+    expect(overlay()!.classList.contains('info-scrim')).toBe(true);
+    expect(overlay()!.classList.contains('help-overlay')).toBe(true);
+    expect(mount.hasAttribute('inert')).toBe(true);
+  });
+
   it('an error alert announces the error, not the Help button', async () => {
     const { LocalNodeSetup } = await import('../src/onboarding/LocalNodeSetup');
     show(() => <LocalNodeSetup onConfirm={async () => { throw new Error('no'); }} />);

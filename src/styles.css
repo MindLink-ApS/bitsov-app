@@ -1185,6 +1185,10 @@ button.danger { background: var(--err); color: var(--err-ink); border: none; }
 .help-page { display: flex; flex-direction: column; gap: var(--s-3); }
 .help-section h4 { font-size: var(--t-sm); font-weight: 600; margin-bottom: var(--s-1); }
 .help-overlay-card .help-page { border: none; background: none; padding: 0; }
+/* Help opens from anywhere, a call or its approval included: it sits above every panel and
+   sheet (the call's approval is 52, fullscreen video and the first-spend sheet 60-61), below
+   only the app's own interruptions: quitting and a pairing request under review. */
+.info-scrim.help-overlay { z-index: 70; }
 .payment-line .stamp { font-size: var(--t-sm); color: var(--muted); }
 .payment-line { background: transparent; border-color: transparent; padding: var(--s-1) 0; }
 
