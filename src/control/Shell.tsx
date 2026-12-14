@@ -1578,7 +1578,10 @@ export function ControlCenter(props: Props) {
     } catch (e) {
       const error = asActionError(e);
       if (needsApproval(error) || error.code === 'spend_refused' || error.code === 'grant_ended') void loadSpend();
-      if (phonePairing() && (error.code === 'spend_refused' || error.code === 'spend_locked')) setSendRefusedAt(sendAuthorityKey());
+      // Only the box's own refusal holds Send. spend_locked is this app's local approval
+      // (closed or changed mid-send); approving again changes nothing in the hold key, so
+      // holding on it would leave the phone on "approve spending" until a restart.
+      if (phonePairing() && error.code === 'spend_refused') setSendRefusedAt(sendAuthorityKey());
       return { ok: false, error };
     } finally { setPairingBlockingActions(n => n - 1); }
   };
