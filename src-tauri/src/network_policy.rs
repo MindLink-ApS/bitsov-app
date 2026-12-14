@@ -48,6 +48,12 @@ impl NetworkRefusal {
         }
     }
 
+    /// The node itself reported a network this build refuses. An unreadable
+    /// report (`Unknown`) may be an outage and is retried; this is not.
+    pub(crate) fn reported_by_node(self) -> bool {
+        matches!(self, Self::Mainnet | Self::Other)
+    }
+
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::None => "",

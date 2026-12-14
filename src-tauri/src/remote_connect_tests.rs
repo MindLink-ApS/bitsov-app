@@ -1025,3 +1025,44 @@ async fn a_queued_bootstrap_resumes_auth_left_unfinished_behind_a_proxy() {
     state.remote_proxy.lock().unwrap().take().unwrap().stop_and_wait().await;
     task.abort();
 }
+
+// The old box's refusal lands after the new link is saved and before the old
+// credential is cleared. It must not forget the replacement link: Connect
+// would then succeed with nothing saved for the next launch.
+#[tokio::test]
+async fn an_old_box_refusal_during_replacement_keeps_the_new_link() {
+    let mut state = NodeState::for_api(proxy_api_base());
+    state.signet_only = true;
+    let app = tauri::test::mock_builder().manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+    let state = app.state::<NodeState>();
+    let dir = tempfile::tempdir().unwrap();
+    remote_access::import_pairing_link(dir.path(), &ticket_for("127.0.0.1:1".into(), false, 41)).unwrap();
+    *state.app_dir.lock().unwrap() = Some(dir.path().to_path_buf());
+    state.remote_mode.store(true, Ordering::SeqCst);
+    // A token refresh for the old box read its authority before Connect.
+    let earlier = *state.network_auth_epoch.lock().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let next = ticket(listener.local_addr().unwrap().to_string(), false);
+    let next_id = remote_access::parse_pairing_link(&next).unwrap().node_id().to_owned();
+    let server = tokio::spawn(noise_responder(listener));
+    let (arrived, release) = pause_points::arm(&state.api_base, "after_link_saved");
+    let old_refresh = async {
+        arrived.notified().await;
+        // Its reply arrives now and is published as `refresh_paired` does:
+        // only under the authority it started with.
+        {
+            let mut authority = state.network_auth_epoch.lock().unwrap();
+            if *authority == earlier {
+                let _ = accept_signet_candidate_report(&state, &mut authority,
+                    Err(crate::network_policy::NetworkRefusal::Mainnet));
+            }
+        }
+        release.notify_one();
+    };
+    let (connected, ()) = tokio::join!(remote_access_connect_at(app.handle(), &state, dir.path(), &next), old_refresh);
+    connected.unwrap();
+    let saved = remote_access::load_persisted(dir.path()).unwrap();
+    assert_eq!(saved.as_ref().map(|d| d.node_id()), Some(next_id.as_str()), "the replacement link must stay saved");
+    tokio::time::timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+}
