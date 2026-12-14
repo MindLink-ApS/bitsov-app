@@ -128,6 +128,7 @@ export function RemoteOwnerCeremony(props: {
     <Show when={step() === 'phrase'}>
       <h3>{t('obWriteRecovery')}</h3>
       <p>{t('obKeepRecoveryPrivate')}</p>
+      <p data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
       <p class="recovery-phrase" style={{ 'user-select': 'none', 'overflow-wrap': 'anywhere' }}>{phrase()}</p>
       <button disabled={busy()} onClick={() => { setPhrase(''); setStep('backup'); }}>{t('obWroteItDown')}</button>
     </Show>
