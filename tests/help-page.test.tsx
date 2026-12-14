@@ -20,8 +20,8 @@ const WORDS: Record<string, [string, string]> = {
   ],
   helpNewPhoneTitle: ['A new phone', 'En ny telefon'],
   helpNewPhone: [
-    'On the new phone, choose Connect to your box and follow the steps. Your money stays in your box. To pay from the new phone, spending is approved again on the computer connected to your box.',
-    'Vælg Forbind til din boks på den nye telefon, og følg trinnene. Dine penge bliver i din boks. For at betale fra den nye telefon skal forbrug godkendes igen på computeren, der er forbundet med din boks.',
+    'On the new phone, choose Connect to your box and follow the steps. Your money stays in your box. To pay from the new phone, spending is approved again on the computer connected to your box. Your messages come with you on the new phone. Your names for contacts and the people you muted stay on the old phone.',
+    'Vælg Forbind til din boks på den nye telefon, og følg trinnene. Dine penge bliver i din boks. For at betale fra den nye telefon skal forbrug godkendes igen på computeren, der er forbundet med din boks. Dine beskeder følger med til den nye telefon. Dine navne til kontakter og de personer, du har slået lyden fra for, bliver på den gamle telefon.',
   ],
   helpNewBoxTitle: ['A new box', 'En ny boks'],
   helpNewBox: [
@@ -79,6 +79,18 @@ describe('the words', () => {
     }
     expect(EN.helpNewBox).toBe('A new box is set up from your recovery phrase, together with whoever set up your box. Do this before you add money to the new box.');
     expect(DA.helpNewBox).toBe('En ny boks sættes op ud fra din gendannelsessætning sammen med den, der har sat din boks op. Gør det, før du sætter penge ind i den nye boks.');
+  });
+
+  // UX-RT 192 P2: a new phone paired to the same box reads its messages from there;
+  // names for contacts and mutes are kept per device, so they stay behind.
+  it('the new-phone answer says messages come along and what stays on the old phone', () => {
+    expect(EN.helpNewPhone).toContain('Your messages come with you on the new phone.');
+    expect(EN.helpNewPhone).toContain('Your names for contacts and the people you muted stay on the old phone.');
+    expect(DA.helpNewPhone).toContain('Dine beskeder følger med til den nye telefon.');
+    expect(DA.helpNewPhone).toContain('bliver på den gamle telefon.');
+    // It never says everything comes along.
+    expect(EN.helpNewPhone).not.toMatch(/everything|all your/i);
+    expect(DA.helpNewPhone).not.toMatch(/\balt\b|alle dine/i);
   });
 
   it('the lost-phone answer names both ends and that a pause elsewhere does not stop it', () => {
