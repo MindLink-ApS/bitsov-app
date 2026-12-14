@@ -629,13 +629,13 @@ describe('invisible payments in the composer and the context panel', () => {
       ],
     }[lang];
     const OLDER = {
-      en: 'On an older node without spending limits, approve again after this app restarts.',
-      da: 'På en ældre node uden beløbsgrænser skal du godkende igen, når appen genstarter.',
+      en: 'On an older box without spending limits, approve again after this app restarts.',
+      da: 'På en ældre boks uden beløbsgrænser skal du godkende igen, når appen genstarter.',
     }[lang];
     const FOLD = {
-      en: ['Budgets and this tally are saved on this device.', 'it survives a restart of the node or this app', 'Any node grant applies separately.',
+      en: ['Budgets and this tally are saved on this device.', 'it survives a restart of the box or this app', 'Any box grant applies separately.',
         'Paid totals use reported principal and fees.', 'In-flight ceilings are reserved separately; unreported fees remain unknown.'],
-      da: ['Budgetter og denne opgørelse gemmes på enheden.', 'den overlever en genstart af noden eller appen', 'En eventuel tilladelse fra noden gælder separat.',
+      da: ['Budgetter og denne opgørelse gemmes på enheden.', 'den overlever en genstart af boksen eller appen', 'En eventuel tilladelse fra boksen gælder separat.',
         'Betalte totaler bruger rapporterede beløb og gebyrer.', 'Beløbsgrænser for igangværende betalinger reserveres separat; urapporterede gebyrer er stadig ukendte.'],
     }[lang];
     const ZERO = { en: '0 forgets a contact, so they are asked again.', da: '0 glemmer en kontakt, så du bliver spurgt igen.' }[lang];
