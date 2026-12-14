@@ -19,14 +19,14 @@ const DA = 'Godkend forbrug på computeren ved siden af din boks for at sende fr
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); setLanguagePref('en'); });
 
-type Shape = { phone?: boolean; remote?: boolean; localApproval?: boolean; spendScoped?: () => boolean };
+type Shape = { phone?: boolean; remote?: boolean; localApproval?: boolean; spendScoped?: () => boolean; active?: () => boolean };
 async function mount(source: Source, shape: Shape = {}) {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone');
   vi.stubGlobal('__TAURI_INTERNALS__', {});
   vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
   const scoped = shape.spendScoped ?? (() => false);
   dispose = render(() => (
-    <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={null}
+    <ControlCenter source={source} active={shape.active?.() ?? true} ready error={null} ownId={SAMPLE_OWN_ID} firstRun={null}
       phone={shape.phone ?? true} remote={shape.remote ?? true} localApproval={shape.localApproval ?? false} spendScoped={scoped()} />
   ), document.body);
   await vi.waitFor(() => expect(document.querySelector('[data-track^="peer:"]')).not.toBeNull());
@@ -333,4 +333,77 @@ it('after the box refused its approval, a registered phone may approve again', a
   submit();
   await vi.waitFor(() => expect(calls).toBe(2));
   expect(sent).not.toHaveBeenCalled();
+});
+
+// A box that refuses this phone's own approval for a reason another press can't
+// change (no remote route on an older box, or its device approvals are off)
+// would otherwise ask for Face ID on every press and fail the same way. The
+// press stops being an approval, so Send waits with the reason, until the
+// phone's device status changes.
+const refuseApproval = (source: Source, code: string) => {
+  let calls = 0;
+  const approve = source.relationApprove.bind(source);
+  source.relationApprove = vi.fn(async (...args: Parameters<Source['relationApprove']>) => {
+    calls += 1;
+    if (calls === 1) throw { code, message: 'refused' };
+    return approve(...args);
+  }) as never;
+  return () => calls;
+};
+
+for (const code of ['device_remote_unsupported', 'device_approvals_off']) {
+  it(`after ${code}, a registered phone with no grant waits with the words instead of asking again`, async () => {
+    const source = sampleSource(); noGrant(source); registered(source);
+    const calls = refuseApproval(source, code);
+    const sent = vi.spyOn(source, 'send');
+    await mount(source);
+    type('hello');
+    await vi.waitFor(() => expect(send().disabled).toBe(false));
+    submit();
+    await vi.waitFor(() => expect(calls()).toBe(1));
+    if (!document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!.value) type('hello');
+    await waitGrey();
+    submit();
+    await new Promise(r => setTimeout(r, 50));
+    expect(calls()).toBe(1);
+    expect(sent).not.toHaveBeenCalled();
+  });
+}
+
+it('a cancelled Face ID prompt is not a refusal: the next press asks again', async () => {
+  const source = sampleSource(); noGrant(source); registered(source);
+  const calls = refuseApproval(source, 'device_cancelled');
+  await mount(source);
+  type('hello');
+  await vi.waitFor(() => expect(send().disabled).toBe(false));
+  submit();
+  await vi.waitFor(() => expect(calls()).toBe(1));
+  if (!document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!.value) type('hello');
+  await vi.waitFor(() => { expect(send().disabled).toBe(false); expect(reason()).not.toBe(EN); });
+  submit();
+  await vi.waitFor(() => expect(calls()).toBe(2));
+});
+
+it('a new device status ends the hold: the next press asks again', async () => {
+  const source = sampleSource(); noGrant(source);
+  let fingerprint = '3F9A-12C4-77B0-E51D';
+  source.deviceKeyStatus = async () => ({ available: true, state: 'registered', fingerprint, owner_action: null, expires_at_ms: null });
+  const calls = refuseApproval(source, 'device_approvals_off');
+  const [active, setActive] = createSignal(true);
+  await mount(source, { active });
+  type('hello');
+  await vi.waitFor(() => expect(send().disabled).toBe(false));
+  submit();
+  await vi.waitFor(() => expect(calls()).toBe(1));
+  if (!document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!.value) type('hello');
+  await waitGrey();
+  // The phone registers again (a new key): the app reads its device status anew.
+  fingerprint = '7C2E-91D0-4B5A-3F6E';
+  setActive(false);
+  await new Promise(r => setTimeout(r, 20));
+  setActive(true);
+  if (!document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')?.value) type('hello');
+  await vi.waitFor(() => { expect(send().disabled).toBe(false); expect(reason()).not.toBe(EN); });
+  submit();
+  await vi.waitFor(() => expect(calls()).toBe(2));
 });
