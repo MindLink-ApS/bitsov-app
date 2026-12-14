@@ -11,6 +11,7 @@
  */
 
 import { createRoot, createSignal } from 'solid-js';
+import { isPersonMuted, setPersonMuted } from './mutedPeople';
 
 const STORE_KEY = 'bitsov.contacts.v2';
 const STORE_KEY_V1 = 'bitsov.contacts.v1';
@@ -294,6 +295,8 @@ export function replaceContactKey(fromNodeKey: string, toNodeKey: string): boole
   delete copy.verifiedAt;
   next.byId[copy.id] = copy;
   bump(next);
+  // A mute moves with the contact, as the petname does.
+  if (isPersonMuted(from)) { setPersonMuted(to, true); setPersonMuted(from, false); }
   return true;
 }
 
