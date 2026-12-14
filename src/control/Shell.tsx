@@ -311,6 +311,9 @@ export type Actions = {
   followUpRead: () => Promise<void> | null;
   /** The contact the node last refused for having no envelope (`grant_no_envelope`). */
   noEnvelopeFor: () => string | null;
+  /** This box refused this device's own approval: it can't take one over remote access,
+   * or its device approvals are off. Held until the device status changes. */
+  deviceApprovalRefused?: () => boolean;
   /**
    * Why a send to `peer` cannot start from this phone, or null. A phone paired
    * to a box (not the owner) whose token has no `spend`, with no node grant and
@@ -636,6 +639,11 @@ export function ControlCenter(props: Props) {
   const [spend, setSpend] = createSignal<SpendView | null>(null);
   const [device, setDevice] = createSignal<DeviceView | null>(null);
   const [noEnvelopeFor, setNoEnvelopeFor] = createSignal<string | null>(null);
+  // The box refused this device's own approval for a reason another press can't change
+  // (no remote route, or its device approvals are off). Asking again would only ask for
+  // Face ID and fail the same way, so the press stops being an approval until the
+  // device status changes (a new key, a lapse, a cancel, a fresh registration).
+  const [deviceApprovalRefused, setDeviceApprovalRefused] = createSignal(false);
   const [spendCancels, setSpendCancels] = createSignal(0);
   const [budget, setBudgetValue] = createSignal<BudgetView | null>(null);
   let budgetRevision = 0;
@@ -815,6 +823,10 @@ export function ControlCenter(props: Props) {
   };
 
   const ownId = () => props.ownId ?? overview()?.node_id ?? '';
+  // The hold belongs to one box and one device status: another box (one key can be
+  // registered with several) or a new status asks again.
+  const deviceStatusKey = createMemo(() => `${ownId().toLowerCase()}|${device()?.state ?? ''}|${device()?.fingerprint ?? ''}`);
+  createEffect(on(deviceStatusKey, () => setDeviceApprovalRefused(false), { defer: true }));
   const missedCalls = createMissedCalls(ownId);
   const peerById = createMemo(() => new Map(peers().map((p) => [p.node_id.toLowerCase(), p])));
   const caps = createMemo(() => organismCaps(overview()), undefined, { equals: (a, b) => a.energy === b.energy && a.membrane === b.membrane });
@@ -2099,6 +2111,7 @@ export function ControlCenter(props: Props) {
       if (r.ok) setDevice(r.value);
     },
     noEnvelopeFor,
+    deviceApprovalRefused,
     sendGate,
     callGate,
     approveContact: async (peer, perActMsat) => {
@@ -2115,6 +2128,7 @@ export function ControlCenter(props: Props) {
           message: r.error.code === 'device_remote_unsupported' ? tr('relationApprovalRemoteUnsupported') : r.error.message,
         });
         if (r.error.code === 'device_invalid') void loadDevice();
+        if (r.error.code === 'device_remote_unsupported' || r.error.code === 'device_approvals_off') setDeviceApprovalRefused(true);
       }
       // The read started next is the first one after this approval returned.
       const readsFrom = budgetReadSeq + 1;
@@ -6508,7 +6522,7 @@ function Composer(props: {
   const spends = () => mode() !== 'request';
   const target = () => (props.track as { id: string }).id;
   /** One contact, and this Mac approves with Touch ID. */
-  const touchable = () => spends() && !room() && props.actions.device()?.state === 'registered';
+  const touchable = () => spends() && !room() && props.actions.device()?.state === 'registered' && props.actions.deviceApprovalRefused?.() !== true;
   /** A phone that cannot spend: every send from it is refused, so Send waits with the reason. */
   // A press that would be this phone's own Face ID contact approval is not a send: the gate
   // stands aside for exactly that press, which is how a phone with no grant gets one.
