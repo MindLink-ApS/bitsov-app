@@ -6528,7 +6528,9 @@ function Composer(props: {
     // Touch ID approval, the open spend window, or the first-spend sheet.
     // Otherwise the approval and the cap would be the bare message price,
     // which the admission does not fit, and the node refuses every send.
-    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null)))) return;
+    // A phone that cannot spend never reaches the sheet (the gate stops Send first), so
+    // its reason reads the quote here; reading a quote approves and pays nothing.
+    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null || phoneGate() !== null)))) return;
     const peer = target();
     if (untrack(door)?.peer === peer) return;
     const request = { peer, quote: null, loading: true };

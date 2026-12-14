@@ -159,3 +159,42 @@ it('gated, to someone already written to (no door): the reason stays as it is an
   expect($('[data-first-contact-cost]')).toBeNull();
   expect(document.body.textContent).not.toContain('Right now, the first message');
 });
+
+// Review probe (#851): a phone that starts with daily approval off, spending
+// locked and no grant never opens the daily-choice sheet (the gate stops Send
+// first), so the read-only door quote must still be read while gated.
+it('gated from the start, daily approval off and no grant: the door quote is still read, and the price shows once', async () => {
+  const source = sampleSource();
+  const read = vi.fn(async () => quote());
+  newContact(source, read);
+  const open = source.budgetStatus;
+  source.budgetStatus = async () => ({ ...await open(), autopay: { state: 'off' as const, open_until_ms: null, ceiling_msat: 0, basis: 'node_grant' as const }, node_grant: null } as Awaited<ReturnType<Source['budgetStatus']>>);
+  await mount(source, true);
+  await vi.waitFor(() => expect(reason()).toBe(`${GATE.en} Right now, the first message to ${NAME} costs up to 5 sats.`));
+  expect(read).toHaveBeenCalled();
+  expect($('[data-first-spend-cost]')).toBeNull();
+  expect((document.body.textContent!.match(/5 sats/g) ?? []).length).toBe(1);
+});
+
+// Review probe (#851): an emoji-only first message while gated says its
+// price once, in the reason; the large-emoji note adds no second amount.
+it.each(['en', 'da'] as const)('%s: gated, an emoji-only first message: no emoji price note, and the total is said once', async (lang) => {
+  setLanguagePref(lang);
+  const source = sampleSource(); newContact(source, async () => quote());
+  await mount(source, true);
+  const box = document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;
+  box.value = '\u{1F44B}'; box.dispatchEvent(new Event('input', { bubbles: true }));
+  const words = lang === 'en' ? 'costs up to 5 sats.' : 'højst 5 sats.';
+  await vi.waitFor(() => expect(reason()?.endsWith(words)).toBe(true));
+  await new Promise(r => setTimeout(r, 50));
+  expect($('[data-emoji-price]')).toBeNull();
+  expect((document.body.textContent!.match(/\b5 sats?\b/g) ?? []).length).toBe(1);
+});
+
+it('not gated, an emoji-only message keeps its price note', async () => {
+  const source = sampleSource(); newContact(source, async () => quote());
+  await mount(source, false);
+  const box = document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;
+  box.value = '\u{1F44B}'; box.dispatchEvent(new Event('input', { bubbles: true }));
+  await vi.waitFor(() => expect($('[data-emoji-price]')).not.toBeNull());
+});
