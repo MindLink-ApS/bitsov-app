@@ -1775,7 +1775,9 @@ pub fn safe_save_name(filename: &str) -> String {
         .next()
         .unwrap_or("")
         .trim()
-        .trim_start_matches('.');
+        // Leading dots and spaces together: ". .exe" is never saved as " .exe"
+        // (a leading space) nor ".exe" (a hidden dotfile).
+        .trim_start_matches(|c: char| c == '.' || c.is_whitespace());
     let mut cleaned = String::with_capacity(base.len());
     for c in base.chars() {
         let c = if c.is_control() || is_hidden_char(c) || is_windows_forbidden(c) || c == ':' { '_' } else { c };
@@ -2575,6 +2577,13 @@ mod tests {
         assert_eq!(safe_save_name("../etc/passwd"), "passwd");
         assert_eq!(safe_save_name("a\\b:c.png"), "b_c.png");
         assert_eq!(safe_save_name("..."), "file");
+        // Leading dots and spaces go together: no leading space, never a bare dotfile.
+        assert_eq!(safe_save_name(". .exe"), "exe");
+        assert_eq!(safe_save_name(" . . report.pdf"), "report.pdf");
+        assert_eq!(safe_save_name(&format!(". {}.exe", ".".repeat(300))), "exe");
+        // A cut that leaves no stem keeps its type under "file", never ".exe".
+        assert_eq!(cap_save_name(&format!(".{}.exe", ".".repeat(300))), "file.exe");
+        assert_eq!(cap_save_name(&format!("{}.exe", " ".repeat(300))), "file.exe");
         assert_eq!(safe_save_name("note.txt   "), "note.txt");
         // A peer's name never reorders or hides itself: bidi and other format characters become '_'.
         assert_eq!(safe_save_name("report\u{202E}fdp.exe"), "report_fdp.exe");
