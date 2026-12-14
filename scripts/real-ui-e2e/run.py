@@ -145,6 +145,13 @@ def setup_channels(infra):
     need(r.wait_until(lambda: fixture('mempool'), 120), 'A-C funding in mempool')
     fixture('mine')
     need(r.wait_until(lambda: any(ch['active'] for ch in r.get('a', '/payments/channels')), 180), 'A-C usable')
+    # B accepts C's anchor channel only with its own anchor reserve on-chain:
+    # liquidity stays disabled, so C is not a trusted no-reserve peer, and an
+    # unfunded B rejects the open ("Inbound channels require anchors").
+    address = r.get('b', '/payments/funding-address')['address']
+    need(address.startswith('bcrt1'), 'B funding address is not regtest')
+    fixture('fund', address=address)
+    need(r.wait_until(lambda: r.get('b', '/payments/balance')['balance_msat'] >= 3_000_000_000, 180), 'B reserve sync')
     pubkey = r.get('b', '/status')['lightning_node_pubkey']
     fixture('open', pubkey=pubkey, address=f"127.0.0.1:{r.ports['b'][2]}")
     need(r.wait_until(lambda: fixture('mempool'), 120), 'C-B funding in mempool')

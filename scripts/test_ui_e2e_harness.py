@@ -890,6 +890,59 @@ class SandboxSkipTests(unittest.TestCase):
         self.assertIsInstance(process_inspection_denied(), bool)
 
 
+class RealRegtestChannelSetupTests(unittest.TestCase):
+    def test_b_is_funded_and_synced_before_the_router_opens_to_it(self):
+        path = SCRIPTS / 'real-ui-e2e/run.py'
+        tree = ast.parse(path.read_text())
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'setup_channels')
+        calls, funded = [], set()
+        router = '02' + 'ab' * 32
+
+        class Evidence:
+            def write(self, *args, **kwargs): pass
+
+        class R:
+            ports = {'a': [1, 2, 3], 'b': [4, 5, 6]}
+            evidence = Evidence()
+            def wait_until(self, check, *args): return check()
+            def get(self, n, route):
+                calls.append(('get', n, route))
+                if route == '/status': return {'money_ready': True, 'lightning_node_pubkey': '03' + 'cd' * 32}
+                if route == '/payments/funding-address': return {'address': f'bcrt1q{n}'}
+                if route == '/payments/balance': return {'balance_msat': 3_000_000_000 if f'bcrt1q{n}' in funded else 0}
+                if route == '/payments/channels':
+                    return [{'active': True, 'peer_pubkey': router, 'local_balance_msat': 0}]
+                if route == '/payments':
+                    return [{'payment_hash': 'h', 'status': 'settled', 'fee_msat': 1000}]
+                raise AssertionError(route)
+            def api(self, n, method, route, body=None, expect=None):
+                calls.append(('api', n, route))
+                return 200, {'bolt11': 'lnbcrt1', 'payment_hash': 'h'}
+
+        def fixture(op, **args):
+            calls.append(('fixture', op, args.get('pubkey') or args.get('address')))
+            if op == 'fund': funded.add(args['address'])
+            if op == 'mempool': return ['txid']
+            if op == 'snapshot':
+                return {'channels': [{'usable': True, 'fee_base_msat': 1000, 'fee_ppm': 0}] * 2}
+            return {}
+
+        def need(value, message):
+            if not value: raise AssertionError(message)
+
+        scope = {'r': R(), 'fixture': fixture, 'need': need, 'capacities': lambda: {},
+                 'time': __import__('time'), 'started': 0}
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), str(path), 'exec'), scope)
+        scope['setup_channels']({'router_id': router, 'router_addr': '127.0.0.1:9'})
+
+        fixtures = [c for c in calls if c[0] == 'fixture']
+        opened = fixtures.index(('fixture', 'open', '03' + 'cd' * 32))
+        self.assertIn(('fixture', 'fund', 'bcrt1qb'), fixtures[:opened])
+        b_synced = calls.index(('get', 'b', '/payments/balance'))
+        self.assertLess(calls.index(('fixture', 'fund', 'bcrt1qb')), b_synced)
+        self.assertLess(b_synced, calls.index(('fixture', 'open', '03' + 'cd' * 32)))
+
+
 class RealRegtestConfigTests(unittest.TestCase):
     def lightning_section(self):
         path = SCRIPTS / 'real-ui-e2e/run.py'
