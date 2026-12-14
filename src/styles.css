@@ -1060,6 +1060,9 @@ header > .money-notice { position: fixed; top: max(var(--s-2), env(safe-area-ins
 /* ---- calls (regtest prototype) ---- */
 .track > .call-network-note { margin: 0; max-width: none; flex: none; padding: var(--s-2) var(--s-6); font-size: var(--t-xs); color: var(--faint); border-bottom: 1px solid var(--line); }
 .call-buttons { display: flex; gap: var(--s-2); flex: none; }
+/* A phone that cannot spend: the reason sits under the header, the full width, never in its one-line row. */
+.call-gate-line { margin: 0; padding: var(--s-2) var(--s-6); border-bottom: 1px solid var(--line); flex-shrink: 0; }
+@media (max-width: 480px) { .call-gate-line { padding-inline: var(--s-4); } }
 .track-head:has(.call-confirm) { position: relative; }
 /* Call / Video call ask first: a small confirm under the header buttons, with the price. */
 /* Above the stream and composer (2), below every menu, sheet and modal (avatar 6+, settings 20/21, wallet 18). */

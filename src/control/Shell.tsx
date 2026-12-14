@@ -3120,7 +3120,8 @@ export function ControlCenter(props: Props) {
         dismiss={() => { closeCallApproval(); calls.dismiss(); }}
         closeAgain={() => void calls.closeAgain()}
         endStuck={() => void calls.endStuck()}
-        callAgain={(peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote); }}
+        callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote); }}
+        callGate={callGate()}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
       />
       <Show when={quitGuard.asking()}>
@@ -3776,6 +3777,7 @@ function Conversation(props: {
     ),
   );
 
+  const callGateId = createUniqueId();
   const sub = () =>
     props.track.kind === 'peer' ? (
       <span class="row" style={{ gap: 'var(--s-2)' }}>
@@ -3795,7 +3797,7 @@ function Conversation(props: {
         sub={sub()}
         extra={
           <Show when={props.track.kind === 'peer' && props.peer ? props.track.id : null}>
-            {(peer) => <CallButtons peer={peer()} name={props.name} blocked={props.moneyBlocked} actions={props.actions} offline={props.peer?.connected === false} />}
+            {(peer) => <CallButtons peer={peer()} name={props.name} blocked={props.moneyBlocked} actions={props.actions} offline={props.peer?.connected === false} gateId={callGateId} />}
           </Show>
         }
         onContext={props.onContext}
@@ -3803,6 +3805,10 @@ function Conversation(props: {
         verified={peerVerify().verified}
         keyChanged={peerVerify().keyChanged}
       />
+      {/* Under the header, not in its one-line row: on a phone the sentence would push the buttons off. */}
+      <Show when={props.track.kind === 'peer' && props.peer ? props.actions.callGate?.() ?? null : null}>
+        {(words) => <p class="hint call-gate-line" role="status" id={callGateId} data-call-phone-gate>{words()}</p>}
+      </Show>
       <Show when={props.track.kind === 'peer' && props.peer ? props.peer : null}>
         {(p) => (
           <ContactPanel
@@ -4209,7 +4215,7 @@ const callStunLabel = () => effectiveStun()
  * Call and video buttons. The price is read (never paid) first and shown on
  * the button: offer + hangup, with room for one fresh admission on recovery.
  */
-function CallButtons(props: { peer: string; name: string; blocked: boolean; actions: Actions; callbackMedia?: CallMedia; offline?: boolean }) {
+function CallButtons(props: { peer: string; name: string; blocked: boolean; actions: Actions; callbackMedia?: CallMedia; offline?: boolean; gateId?: string }) {
   const [quote, setQuote] = createSignal<CallQuote | null>(null);
   const [why, setWhy] = createSignal<string | null>(null);
   const [refreshing, setRefreshing] = createSignal(false);
@@ -4239,8 +4245,9 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   /** A phone that cannot spend: Call and Ring wait with the reason, whatever the price. */
   const phoneGate = () => props.actions.callGate?.() ?? null;
   // One visible line under the row (a phone has no hover for the title); each held button points to it.
-  const gateId = createUniqueId();
-  const gateDescribed = () => (phoneGate() !== null && !props.callbackMedia ? gateId : undefined);
+  // The thread shows the line under its header (gateId given); a missed call's Call back shows it here.
+  const gateId = props.gateId ?? createUniqueId();
+  const gateDescribed = () => (phoneGate() !== null ? gateId : undefined);
   const off = () => phoneGate() !== null || props.blocked || cost() === null || props.actions.callActive() || noMinutePrice() || noMinutesPaid();
   const title = () =>
     phoneGate() ?? why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
@@ -4370,7 +4377,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
       </Show>
     </div>
     {/* Once, under the contact's own row: the call-back button on an ended call adds none. */}
-    <Show when={!props.callbackMedia ? phoneGate() : null}>
+    <Show when={!props.gateId ? phoneGate() : null}>
       {(words) => <p class="hint" role="status" id={gateId} data-call-phone-gate>{words()}</p>}
     </Show>
     </>
@@ -4528,7 +4535,7 @@ function sealLabel(state: SealState | null) {
 }
 
 /** The call card: incoming (accept/decline with price), ringing, live (mute, camera, duration, hang up), ended. */
-function CallPanel(props: {
+export function CallPanel(props: {
   waiting?: boolean;
   answerBlocked?: boolean;
   /** A phone that cannot spend: Answer waits with these words, and Decline only stops the ring here. */
@@ -4571,6 +4578,8 @@ function CallPanel(props: {
   /** H2: end the earlier call the host still holds open to this contact. */
   endStuck: () => void;
   callAgain: (peer: string, media: CallMedia, quote: CallQuote) => void;
+  /** A phone that cannot spend: Call again and Ring wait with this sentence (placing would be refused). */
+  callGate?: string | null;
   /** M6 A2: confirm the node's hold for this outgoing call before its first minute is paid. */
   confirmMinutes?: () => void;
   /** Opens Settings → General, where the STUN server is chosen. */
@@ -4590,6 +4599,7 @@ function CallPanel(props: {
   const [again, setAgain] = createSignal<CallQuote | null>(null);
   const [againError, setAgainError] = createSignal<string | null>(null);
   createEffect(on(() => props.view.callId, () => { setAgain(null); setAgainError(null); }));
+  const againGateId = createUniqueId();
   const offerAgain = async () => {
     const call = props.view.callId;
     const peer = props.view.peer;
@@ -4886,13 +4896,14 @@ function CallPanel(props: {
               </Show>
               {/* Every ended call can be called again (same priced confirm), once nothing of it is still open or settling. */}
               <Show when={v().callId !== null && v().peer !== null && (v().outgoing ? v().close?.status === 'closed' : (v().close === null || v().close!.status === 'closed')) && !v().stuck && v().pendingCount === 0 && v().unknownCount === 0}>
-                <Show when={again()} fallback={<button type="button" class="soft" data-call-again disabled={props.blocked} onClick={() => void offerAgain()}>{tr('uiCallAgain')}</button>}>
+                <Show when={again()} fallback={<button type="button" class="soft" data-call-again disabled={props.blocked || !!props.callGate} aria-describedby={props.callGate ? againGateId : undefined} onClick={() => { if (!props.callGate) void offerAgain(); }}>{tr('uiCallAgain')}</button>}>
                   {(q) => <>
                     <Show when={props.routed && q().block_msat != null}><MinutesConsent quote={q()} /></Show>
-                    <button type="button" class="primary money" data-call-again-confirm disabled={props.blocked} onClick={() => props.callAgain(v().peer!, v().media, q())}>{tr('uiRingUpTo')} {fmtAmount(2 * callCost(q())!, 'up')}</button>
+                    <button type="button" class="primary money" data-call-again-confirm disabled={props.blocked || !!props.callGate} aria-describedby={props.callGate ? againGateId : undefined} onClick={() => props.callAgain(v().peer!, v().media, q())}>{tr('uiRingUpTo')} {fmtAmount(2 * callCost(q())!, 'up')}</button>
                   </>}
                 </Show>
                 <Show when={againError()}><p class="hint" role="status">{againError()}</p></Show>
+                <Show when={props.callGate}>{(words) => <p class="hint" role="status" id={againGateId} data-call-again-gate>{words()}</p>}</Show>
               </Show>
               <button type="button" class="soft" data-call-dismiss disabled={v().pendingCount > 0} title={v().pendingCount > 0 ? tr('uiClosesOnceThePaymentHasSettled') : undefined} onClick={() => props.dismiss()}>{tr('uiClose')}</button>
             </Match>
