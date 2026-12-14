@@ -6528,7 +6528,9 @@ function Composer(props: {
     // Touch ID approval, the open spend window, or the first-spend sheet.
     // Otherwise the approval and the cap would be the bare message price,
     // which the admission does not fit, and the node refuses every send.
-    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null)))) return;
+    // A phone that cannot spend never reaches the sheet (the gate stops Send first), so
+    // its reason reads the quote here; reading a quote approves and pays nothing.
+    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null || phoneGate() !== null)))) return;
     const peer = target();
     if (untrack(door)?.peer === peer) return;
     const request = { peer, quote: null, loading: true };
@@ -8275,8 +8277,9 @@ function Composer(props: {
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{note()}</p>
       </Show>
-      {/* A draft of only 1-3 emoji shows large like a reaction, but it is a paid message: say so, with the Send price. */}
-      <Show when={mode() === 'message' && bigEmojiCount(draft()) > 0 && (shown().msat ?? 0) > 0}>
+      {/* A draft of only 1-3 emoji shows large like a reaction, but it is a paid message: say so, with the Send price.
+          Gated, the first message's one price is in the reason already. */}
+      <Show when={mode() === 'message' && bigEmojiCount(draft()) > 0 && (shown().msat ?? 0) > 0 && !gatedFirst()}>
         <p class="muted" data-emoji-price>{tr('emojiOnlyPrice', `${estimatedSats(shown().msat!, shown().estimate, 'up')} ${satUnit(shown().msat!, 'up')}`)}</p>
       </Show>
       <Show when={ownerExpired()}>
