@@ -1,6 +1,7 @@
 import { render } from 'solid-js/web';
 import { afterEach, expect, it, vi } from 'vitest';
 import { LocalOwnerCeremony, type OwnerApi } from '../src/onboarding/LocalOwnerCeremony';
+import { onboardingEn as enCopy, onboardingDa as daCopy } from '../src/onboarding/onboardingCopy';
 const phrase = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
 const pending = () => ({ ceremony_id: 'c'.repeat(32), node_id: 'a'.repeat(64), mnemonic: phrase, backup_check: [0, 4, 9], expires_at: 9999999999 });
 let dispose: (() => void) | undefined;
@@ -73,6 +74,20 @@ it('a refused restore clears the typed phrase, creates nothing and can go back',
   await click('Cancel');
   expect(document.querySelector('input')).toBeNull();
   expect([...document.querySelectorAll('button')].some(b => b.textContent === 'Create identity')).toBe(true);
+});
+// UX-RT 193/206 (D7 words): the phrase step names no "identity". It says, truly, that
+// nothing is saved before the words are confirmed on the next step: the pending
+// identity lives only in the node's memory until finalize (bootstrap.rs create_pending).
+it('the phrase step says nothing is saved until the words are confirmed, and its line never says "identity"', async () => {
+  mount();
+  await click('Create identity');
+  expect(document.body.textContent).toContain('abandon');
+  expect(document.body.textContent).toContain('Nothing is saved until you confirm the words on the next step.');
+  // The step's own line; the panel's standing header (obRecoveryControlsIdentity) is a separate, open wording question.
+  const line = [...document.querySelectorAll('p')].find(p => p.textContent?.startsWith('This is its only display.'))!;
+  expect(line.textContent).not.toMatch(/identity|identitet/i);
+  expect(daCopy.obRecoveryShownOnce).toBe('Den vises kun denne ene gang. Intet gemmes, før du har bekræftet ordene på næste trin. Tag ikke et skærmbillede.');
+  expect(enCopy.obRecoveryShownOnce + daCopy.obRecoveryShownOnce).not.toMatch(/identit|\u2014/i);
 });
 it('start="create" with Touch ID creates once on mount and shows the recovery phrase', async () => {
   const api = mount({}, { start: 'create', touchId: true });
