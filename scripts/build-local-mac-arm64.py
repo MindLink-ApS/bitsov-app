@@ -180,6 +180,8 @@ def probe(command, root, env=None):
 
 # The test network this archive is for (its profile is "remote-only-signet").
 NETWORK = "signet"
+# AK5 without a starter hub: the starter balance and its automatic request off.
+STARTER_OFF = {"VITE_STARTER_BALANCE": "0", "VITE_STARTER_AUTO": "0"}
 
 
 def build_environment(target):
@@ -191,11 +193,15 @@ def build_environment(target):
         if name in env:
             env[name] = str(Path(env[name]).expanduser().resolve())
     env.update(CARGO_TARGET_DIR=str(target), CARGO_BUILD_JOBS="2", CI="true")
-    # A signet test archive: naming the network turns on the six onboarding
-    # flags (vite.config.ts n4Flag, src-tauri/src/build_network.rs). Owner
-    # decision: AK5 is the default on test builds only. No inherited value or
-    # single-flag override reaches this build: the allowlist above drops both.
+    # A signet test archive: naming the network turns on the onboarding flags
+    # (vite.config.ts n4Flag, src-tauri/src/build_network.rs). Owner decision:
+    # AK5 without a starter hub is the default on test builds only. A starter
+    # hub is what a build gives the boxes it creates, and this archive creates
+    # none, so the two starter flags are off (build.rs stops a build with the
+    # starter balance on and no hub). No inherited value reaches this build:
+    # the allowlist above drops every VITE_* and BITSOV_* name.
     env["BITSOV_BUILD_NETWORK"] = NETWORK
+    env.update(STARTER_OFF)
     return env
 
 
@@ -304,6 +310,7 @@ def build(root, target, output):
     run(["codesign", "--force", "--deep", "--sign", "-", str(app)], root, env, deadline, gate=False)
     verify_seal(app)
     metadata = {"commit": commit, "target": TARGET, "profile": "remote-only-signet", "network": NETWORK,
+                "flags_off": sorted(STARTER_OFF),
                 "signing": "ad-hoc", "versions": {
                     name: probe(command, root / "src-tauri" if name in ("rustc", "cargo") else root, env)
                     for name, command in (

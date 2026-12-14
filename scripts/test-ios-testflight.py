@@ -22,6 +22,9 @@ if tool == "rustc":
     sys.exit(0)
 with open(os.environ["CALL_LOG"], "a") as log:
     log.write(json.dumps([tool, *args]) + "\n")
+if tool == "npx" and os.environ.get("ENV_LOG"):
+    with open(os.environ["ENV_LOG"], "w") as log:
+        json.dump({k: v for k, v in os.environ.items() if k.startswith(("VITE_", "BITSOV_"))}, log)
 '''
 
 
@@ -135,6 +138,21 @@ class TestFlightBuildTest(unittest.TestCase):
         for forbidden in ("--no-sign", "DEVELOPMENT_TEAM", "-allowProvisioningUpdates"):
             self.assertFalse(any(forbidden in arg for arg in call), forbidden)
         self.assertIn(f"(build {count})", result.stdout)
+
+    def test_a_signet_test_build_with_the_onboarding_flags_and_no_starter_hub(self):
+        # Owner: AK5 without a starter hub is the default on test builds. Whatever the
+        # calling shell names, the archive is signet with both starter flags off and no hub.
+        env_log = Path(self.tmp.name) / "env.json"
+        self.env.update(ENV_LOG=str(env_log), BITSOV_BUILD_NETWORK="mainnet", VITE_STARTER_BALANCE="1",
+                        VITE_STARTER_AUTO="1", BITSOV_STARTER_HUB_ADDR="127.0.0.1:9735")
+        result = self.run_build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        env = json.loads(env_log.read_text())
+        self.assertEqual(env["BITSOV_BUILD_NETWORK"], "signet")
+        self.assertEqual(env["VITE_STARTER_BALANCE"], "0")
+        self.assertEqual(env["VITE_STARTER_AUTO"], "0")
+        self.assertFalse(any(name.startswith("BITSOV_STARTER_HUB_") for name in env))
+        self.assertIn("network signet, starter balance 0, automatic starter 0", result.stdout)
 
     def test_override_and_passthrough(self):
         self.env["IOS_BUILD_NUMBER"] = "512"
