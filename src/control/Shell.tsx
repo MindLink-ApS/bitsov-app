@@ -1177,12 +1177,17 @@ export function ControlCenter(props: Props) {
   createEffect(on(peers, schedulePreviews));
   // Back after a gap: messages may have arrived meanwhile, and only the open chat reloads
   // itself. What was read before the gap no longer counts as read, so every other row asks again.
-  const previewLink = createMemo(() => !!live());
-  createEffect(on(previewLink, (up, was) => {
-    if (!up || was !== false) return;
+  // Two kinds of gap end here: the node becoming ready again, and the live socket opening again
+  // while the node stayed ready (the link handler below calls this for that one).
+  const previewsAfterGap = () => {
     previewAsked.clear();
     historyRead.clear();
     schedulePreviews();
+  };
+  const previewLink = createMemo(() => !!live());
+  createEffect(on(previewLink, (up, was) => {
+    if (!up || was !== false) return;
+    previewsAfterGap();
   }));
   onCleanup(() => clearTimeout(previewTimer));
   const loadThread = (t: TrackRef) => {
@@ -1308,6 +1313,9 @@ export function ControlCenter(props: Props) {
               }
               // Back after a gap: re-read the open track so nothing is missed.
               if (event.state === 'open' && live() && track()) loadThread(track()!);
+              // The other rows: a message that came while the socket was down reached no live event.
+              // A first open counts too: the first preview read can be older than the socket.
+              if (event.state === 'open' && prevLink !== 'open' && live()) previewsAfterGap();
               if (event.state === 'open' && live() && caps().membrane) void loadMembrane();
               return;
             }
