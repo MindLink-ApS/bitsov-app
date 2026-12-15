@@ -2965,6 +2965,7 @@ export function ControlCenter(props: Props) {
                   <Conversation
                     nodeRooms={nodeRooms()}
                     moneyBlocked={moneyBlocked()}
+                    linkDown={!live()}
                     track={t()}
                     name={trackName(t())}
                     peer={t().kind === 'peer' ? peerById().get((t() as { id: string }).id) : undefined}
@@ -3818,6 +3819,8 @@ function Bolt() {
 function Conversation(props: {
   nodeRooms: boolean;
   moneyBlocked: boolean;
+  /** The box itself is unreachable (not only payments not ready): names a dropped send's reason. */
+  linkDown?: boolean;
   track: TrackRef;
   name: string;
   peer: Peer | undefined;
@@ -4086,6 +4089,7 @@ function Conversation(props: {
           .find((op) => op.state === 'admission_resumable' && props.track.kind === 'peer' && op.peer === props.track.id)}
         ownId={props.ownId}
         moneyBlocked={props.moneyBlocked}
+        linkDown={props.linkDown}
         track={props.track}
         name={props.name}
         cost={cost()}
@@ -4389,7 +4393,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const gateDescribed = () => (phoneGate() !== null ? gateId : undefined);
   const off = () => phoneGate() !== null || props.blocked || cost() === null || props.actions.callActive() || noMinutePrice() || noMinutesPaid();
   const title = () =>
-    phoneGate() ?? why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
+    phoneGate() ?? (props.blocked ? tr('callWaitsForPayments') : null) ?? why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
       ? tr('uiUpToToRingTheirCallPricePlus', fmtAmount(cost()!, 'up'), fmtAmount(quote()!.offer_msat! + quote()!.offer_max_routing_fee_msat, 'up'), feeCeiling(quote()!.offer_max_routing_fee_msat), fmtAmount(signalCost(quote()!), 'up'), fmtAmount(callCost(quote()!)!, 'up'), callStunLabel())
       : tr('uiReadingTheirCallPrice'));
   const priceReady = () => !refreshing() && why() === null;
@@ -6256,6 +6260,7 @@ function Composer(props: {
   admissionResume?: OpView;
   ownId: string;
   moneyBlocked: boolean;
+  linkDown?: boolean;
   track: TrackRef;
   name: string;
   cost: ReturnType<typeof costToSend>;
@@ -7531,7 +7536,8 @@ function Composer(props: {
     if (c && trackKey(props.track) === trackKey(c.track) && msat !== c.msat) dropConsent(tr('uiThePriceChangedWhileItWaitedForApproval'));
   }, { defer: true }));
   createEffect(on(() => trackKey(props.track), () => { cancelHanded(); dropConsent(tr('uiYouLeftThisChatBeforeItWasApproved')); }, { defer: true }));
-  createEffect(() => { if (props.moneyBlocked) dropConsent(tr('uiYourNodeWentOfflineBeforeItWasApproved')); });
+  // The reason follows the link: a box that is unreachable, or one that is up with payments not ready (D7, 15 Dec).
+  createEffect(() => { if (props.moneyBlocked) dropConsent(tr(props.linkDown ? 'uiBoxWentOfflineBeforeItWasApproved' : 'uiYourNodeWentOfflineBeforeItWasApproved')); });
   createEffect(on(consent, (c) => {
     if (!c) return;
     const timer = setTimeout(() => { if (untrack(consent) === c) dropConsent(tr('uiItWasNotApprovedWithin10Minutes')); }, Math.max(0, c.until - Date.now()));
@@ -7665,7 +7671,7 @@ function Composer(props: {
     setHanded((list) => list.filter((x) => x !== p));
     if (p.cancelled) return p.cancelReason ?? tr('uiYouLeftThisChatBeforeItWasSent');
     if (trackKey(props.track) !== trackKey(p.track)) return tr('uiYouLeftThisChatBeforeItWasSent');
-    if (props.moneyBlocked) return tr('uiYourNodeWentOfflineBeforeItWasSent');
+    if (props.moneyBlocked) return tr(props.linkDown ? 'uiBoxWentOfflineBeforeItWasSent' : 'uiYourNodeWentOfflineBeforeItWasSent');
     if (Date.now() >= p.until) return tr('uiItWasNotApprovedWithin10Minutes');
     // A budget read known to be stale proves nothing, for either kind.
     if (props.budgetStale) return p.kind === 'touch' ? TOUCH_AGAIN() : p.kind === 'budget' ? BUDGET_AGAIN() : tr('uiSpendingNeedsApprovingAgainPressSendToAsk');

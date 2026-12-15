@@ -251,9 +251,9 @@ describe('P1-16: plain sidebar words, developer sections under Advanced', () => 
   });
 
   it.each([
-    ['en', 'Connected · Ready to pay'],
-    ['da', 'Forbundet · Klar til at betale'],
-  ] as const)('status pill says Connected (%s)', (lang, words) => {
+    ['en', 'Ready to pay'],
+    ['da', 'Klar til at betale'],
+  ] as const)('status pill says it is ready to pay (%s)', (lang, words) => {
     setLanguagePref(lang);
     const now = Date.now();
     const pill = nodePill({ ready: true, error: null, overview: { money_ready: true, read_at: now } as NodeOverview, link: 'open', nowMs: now });
