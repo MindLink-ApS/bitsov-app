@@ -514,19 +514,32 @@ export function createCallMinutes(opts: {
     if (attempt + 1 < MAX_ATTEMPTS && !running) await new Promise((resolve) => setTimeout(resolve, RETRY_MS)).then(() => checkHold(attempt + 1));
   };
 
+  // The deadline on the app's own confirm gives the button back while that confirm is still out,
+  // so two confirms can be out at once. Each has a number; only the newest one's answer may change
+  // what is shown or stop the call. A success from an older one still counts, once: the hold is
+  // confirmed and the minute loop starts once, and whatever answers after that changes nothing.
+  let confirmNo = 0;
   const confirm = async (): Promise<void> => {
     const hold = view.reservation;
     if (disposed || settling || stopped || !opts.pays || !hold || view.confirmed || view.confirming) return;
+    const no = ++confirmNo;
     emit({ confirming: true, holdError: null });
     let r: Outcome<CallStatus>;
     try { r = await deps.hold(peer, callId, hold.reserved_msat); } catch (error) { r = { ok: false, error: asActionError(error) }; }
     if (disposed || settling || stopped) return;
+    // Already confirmed by the other one: nothing more to do, whatever this answer is.
+    if (view.confirmed) return;
+    const stale = no !== confirmNo;
     if (r.ok) {
+      // An older confirm's success is for the hold it confirmed, not for one that replaced it.
+      if (stale && view.reservation?.reserved_msat !== hold.reserved_msat) return;
       apply(r.value);
-      emit({ confirming: false, confirmed: true });
+      emit({ confirming: false, confirmed: true, holdError: null });
       if (running) { clearTimeout(timer); timer = undefined; void tick(); }
       return;
     }
+    // An older confirm's failure says nothing about the newer one that is out or has answered.
+    if (stale) return;
     emit({ confirming: false, holdError: r.error.message });
     if (HOLD_REFUSED.has(r.error.code)) stopWith('hold_refused', r.error.message, undefined, undefined, r.error.code === PAST_HOLD);
     else if (r.error.code === 'call_hold_changed') void checkHold(0);

@@ -1625,8 +1625,12 @@ export function createCallEngine(deps: CallDeps) {
       // route. An unknown limit leaves the node the authority for the minutes, and the offer and
       // hangup are checked, as before.
       const limit = deps.minutes ? deps.callLimitMinutes?.() ?? null : null;
-      const hold = deps.minutes ? callHoldMsat(q, limit) : null;
-      const least = deps.minutes && deps.directChannel?.(peer, q) === true ? callMinHoldMsat(q, limit) : null;
+      // `toLimit`: the tap read the box's call limit itself and made the quote's most held from
+      // that read. The kept copy here can be older than that read, so the amount checked is the
+      // tap's number (the routed bound), never one worked out again from the kept copy.
+      const tapHold = toLimit && deps.minutes ? q.reservation_max_msat ?? null : null;
+      const hold = tapHold ?? (deps.minutes ? callHoldMsat(q, limit) : null);
+      const least = tapHold === null && deps.minutes && deps.directChannel?.(peer, q) === true ? callMinHoldMsat(q, limit) : null;
       const needed = Math.max(q.call_total_msat, hold ?? 0);
       const grant = deps.grant?.();
       if (grant && Math.max(q.call_total_msat, least ?? hold ?? 0) > grant.remaining_msat) {

@@ -193,6 +193,73 @@ describe('paying the minutes of one outgoing call', () => {
     expect(s.last()).toMatchObject({ confirmed: true, autoConfirming: false });
   });
 
+  /** The app's own confirm passes its deadline; then the owner confirms by hand. Both are out, each answered by the test. */
+  async function twoConfirmsOut() {
+    const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+    const answers: Array<{ pass: () => void; refuse: (code: string, message: string) => void }> = [];
+    const s = ringSession(node, { hold: async (_peer, _call, confirm) => {
+      if (confirm === null) return ok(node.status());
+      return new Promise((resolve) => { answers.push({ pass: () => resolve(ok(node.status())), refuse: (code, message) => resolve(fail(code, message)) }); });
+    } });
+    s.minutes.start();
+    await s.minutes.refresh();
+    await vi.advanceTimersByTimeAsync(20_001);
+    expect(s.last()).toMatchObject({ confirming: false, confirmed: false });
+    void s.minutes.confirm();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(answers).toHaveLength(2);
+    expect(s.last()).toMatchObject({ confirming: true, holdError: null });
+    return { s, node, first: answers[0], second: answers[1] };
+  }
+
+  it('one action: past the deadline the owner confirms by hand; the first confirm’s late failure then changes nothing', async () => {
+    const { s, first, second } = await twoConfirmsOut();
+    const before = s.views.length;
+    // Late, and with a code that would stop the call had it been the confirm that counts.
+    first.refuse('call_hold_above_consent', 'The hold is above what was agreed.');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.views.length).toBe(before);
+    expect(s.last()).toMatchObject({ confirming: true, holdError: null, confirmed: false });
+    expect(s.stops).toEqual([]);
+    // The owner's own confirm is still the one that decides.
+    second.pass();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.last()).toMatchObject({ confirming: false, confirmed: true, holdError: null });
+    expect(s.stops).toEqual([]);
+  });
+
+  it('one action: the owner’s confirm goes through, then the first one fails late: still confirmed, nothing shown, not stopped', async () => {
+    const { s, first, second } = await twoConfirmsOut();
+    second.pass();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.last()).toMatchObject({ confirmed: true, holdError: null });
+    const before = s.views.filter((v) => v.holdError !== null).length;
+    first.refuse('call_hold_above_consent', 'The hold is above what was agreed.');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.views.filter((v) => v.holdError !== null).length).toBe(before);
+    expect(s.last()).toMatchObject({ confirmed: true, holdError: null });
+    expect(s.stops).toEqual([]);
+  });
+
+  it.each([['the first answers first', 0], ['the owner’s answers first', 1]])('one action: both confirms go through (%s): confirmed once, and one minute loop pays each minute once', async (_what, order) => {
+    const { s, first, second } = await twoConfirmsOut();
+    const [a, b] = order === 0 ? [first, second] : [second, first];
+    a.pass();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.last()).toMatchObject({ confirmed: true, confirming: false });
+    const confirmedViews = () => s.views.filter((v, i) => v.confirmed && !(s.views[i - 1]?.confirmed)).length;
+    expect(confirmedViews()).toBe(1);
+    b.pass();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(confirmedViews()).toBe(1);
+    // Two minute loops would each pay the same minute: every sequence number is paid once.
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    const paid = (s.deps.pay as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[2]);
+    expect(paid.length).toBeGreaterThan(0);
+    expect(new Set(paid).size).toBe(paid.length);
+    expect(s.stops).toEqual([]);
+  });
+
   it('one action: a hold above what Ring showed, or a dearer minute, is never confirmed by the app', async () => {
     const above = ringSession(fakeNode({ now: () => Date.now(), minutes: 10 }), { most: 10 * (BLOCK + FEE) - 1 });
     await above.minutes.refresh();
@@ -3147,6 +3214,30 @@ describe('the shell: consent, running cost, stop states and summary', () => {
         await vi.waitFor(() => expect($('[data-call-asked="limit"]')?.textContent).toBe('Your box now allows calls up to 240 minutes.'));
         await settle();
         expect(host.used('call_signal')).toHaveLength(0);
+      });
+
+      it('the checks before the ring use the limit read at the tap, not the kept copy: a lowered limit is not refused for the old, longer hold', async () => {
+        let limit = 60;
+        let tapped = false;
+        let readsAfterTap = 0;
+        const base = overviewAt(() => limit);
+        // After the tap only its own read of the box answers: any later read of the kept copy hangs,
+        // so the engine's checks see the tap's read only if the tap kept it.
+        const replies = { node_overview: () => (tapped && ++readsAfterTap > 1 ? new Promise(() => {}) : base.node_overview()) };
+        // Room for the call at 10 minutes (and not large), but not for a 60-minute hold.
+        const room = 2 * shownAt(10) + 50_000;
+        expect(room).toBeLessThan(60 * (BLOCK + FEE));
+        const host = stubHost({ minutes: 10, grant: { expires_at_ms: Date.now() + 86_400_000, budget_msat: room, remaining_msat: room, per_call_max_msat: room }, replies });
+        await openShell();
+        const btn = await showing(shownAt(60));
+        limit = 10;
+        tapped = true;
+        btn.click();
+        await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+        expect((host.used('call_signal')[0].args as { minutes: unknown }).minutes).toEqual({ block_msat: BLOCK, block_max_routing_fee_msat: FEE, max_hold_msat: FIRST });
+        expect($('[data-call-ended]')).toBeNull();
+        expect($('[data-call-confirm-box]')).toBeNull();
+        await vi.waitFor(() => expect($('[data-call-panel]')).not.toBeNull());
       });
 
       it('the box’s call limit is lower than the app’s copy: the call goes with the number from the read at the tap', async () => {

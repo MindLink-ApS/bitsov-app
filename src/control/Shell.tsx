@@ -2134,9 +2134,12 @@ export function ControlCenter(props: Props) {
     callLimitFresh: async () => {
       const own = ownId();
       const now = await source.nodeOverview();
-      // Keep the shown number in step with what was just read.
-      void loadOverview();
-      return own && now.node_id === own ? knownCallLimit(now.max_call_minutes) : null;
+      if (!own || now.node_id !== own) return null;
+      // The read is kept before the tap goes on, so every later check of this call (the engine's
+      // own included) works from the limit the tap's number was made from, not an older copy.
+      overviewRevision++;
+      setOverview(now);
+      return knownCallLimit(now.max_call_minutes);
     },
     callGrant: () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) ? null : budget()?.node_grant ?? null,
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
@@ -4471,6 +4474,8 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   };
   /** The box's call limit as the app last read it. */
   const limitNow = () => props.actions.callLimitMinutes?.() ?? null;
+  // An owner session's box keeps no closing reserve inside its hold, so there the number shown is
+  // a little above the real hold: the tap never sends more than it showed, only less.
   const whole = () => wholeAt(limitNow());
   /**
    * One number: with the box's call limit known, the one tap is a call up to that limit. The
