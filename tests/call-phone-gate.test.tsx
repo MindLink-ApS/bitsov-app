@@ -216,6 +216,68 @@ it('the owner Mac and a granted phone answer and decline as before', async () =>
   }
 });
 
+const NO_CHANNEL_EN = 'Your box can’t pay to answer calls yet: it has no open channel. Dismiss stops the ringing here.';
+const NO_CHANNEL_DA = 'Din boks kan ikke betale for at besvare opkald endnu: den har ingen åben kanal. Luk stopper ringningen her.';
+
+/** A box whose wallet reads with no channel and no outbound; `then` answers every later read. */
+function noChannel(s: Source, then?: () => Promise<never>) {
+  const wallet = s.wallet.bind(s);
+  let reads = 0;
+  s.wallet = async () => {
+    if (reads++ > 0 && then) return then();
+    return { ...await wallet(), channels: [], lightning_outbound_msat: 0 };
+  };
+  return s;
+}
+
+it('node-routed, a box with no channel: a paid Answer waits with the words, and Dismiss sends nothing', async () => {
+  vi.stubEnv('VITE_CALL_MEDIA', 'node');
+  const s = noChannel(source(null));
+  const sent = [vi.spyOn(s, 'callSignal'), vi.spyOn(s, 'callFreeReply')];
+  await ringMe(s, OWNER_MAC);
+  await vi.waitFor(() => expect(answerLine()?.textContent).toBe(NO_CHANNEL_EN));
+  expect(accept().disabled).toBe(true);
+  expect(accept().getAttribute('aria-describedby')).toBe(answerLine()!.id);
+  accept().click();
+  expect(decline().hasAttribute('data-call-dismiss-local')).toBe(true);
+  decline().click();
+  await vi.waitFor(() => expect($('[data-call-accept]')).toBeNull());
+  await new Promise((r) => setTimeout(r, 30));
+  for (const spy of sent) expect(spy).not.toHaveBeenCalled();
+  unmount();
+  setLanguagePref('da');
+  await ringMe(noChannel(source(null)), OWNER_MAC);
+  await vi.waitFor(() => expect(answerLine()?.textContent).toBe(NO_CHANNEL_DA));
+});
+
+it('node-routed, no channel but a free answer: nothing is paid, so Answer is not held', async () => {
+  vi.stubEnv('VITE_CALL_MEDIA', 'node');
+  await ringMe(noChannel(source(null)), OWNER_MAC, true);
+  await vi.waitFor(() => expect(accept().disabled).toBe(false));
+  expect(answerLine()).toBeNull();
+});
+
+it('node-routed: an empty read followed by a failed one (not_ready after a restart) does not hold Answer on the old read', async () => {
+  vi.stubEnv('VITE_CALL_MEDIA', 'node');
+  const s = noChannel(source(null), () => Promise.reject({ code: 'not_ready', message: 'starting' }));
+  await ringMe(s, OWNER_MAC);
+  await vi.waitFor(() => expect(answerLine()?.textContent).toBe(NO_CHANNEL_EN));
+  // The wallet tab, then its page: opening the page reads the wallet again.
+  $<HTMLButtonElement>('[data-tab="wallet"]')!.click();
+  await vi.waitFor(() => expect($('[data-open-wallet-page]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-open-wallet-page]')!.click();
+  await vi.waitFor(() => expect(answerLine()).toBeNull());
+});
+
+it('node-routed: a wallet that has not been read never holds Answer', async () => {
+  vi.stubEnv('VITE_CALL_MEDIA', 'node');
+  const s = source(null);
+  s.wallet = () => Promise.reject({ code: 'not_ready', message: 'starting' });
+  await ringMe(s, OWNER_MAC);
+  await new Promise((r) => setTimeout(r, 30));
+  expect(answerLine()).toBeNull();
+});
+
 // On a phone the header is one line, 56 px high: the reason sits under it, the full width,
 // not in that row where it pushed the call buttons off.
 it('a phone that cannot spend: the reason sits under the chat header, not in its row', async () => {
