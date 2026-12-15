@@ -53,6 +53,10 @@ describe('node money readiness', () => {
     expect(budgetSet).not.toHaveBeenCalled();
     expect(mount.querySelector<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
     expect(mount.querySelector('[data-money-notice]')?.textContent).toContain('Waiting for the connection');
+    // The greyed call button names the same reason as the notice: the connection, not payments.
+    const call = mount.querySelector<HTMLButtonElement>('[data-call="audio"]')!;
+    expect(call.disabled).toBe(true);
+    expect(call.getAttribute('title')).toBe('Calls wait until the box is connected again.');
     for (const mode of ['pay', 'request', 'file']) {
       mount.querySelector<HTMLButtonElement>(`[data-composer-mode="${mode}"]`)!.click();
       expect(mount.querySelector<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
