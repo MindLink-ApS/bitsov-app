@@ -1182,6 +1182,13 @@ button.danger { background: var(--err); color: var(--err-ink); border: none; }
 .info-card strong { font-size: var(--t-sm); color: var(--ink); font-family: var(--font-sans); font-weight: 600; }
 .info-card p { font-size: var(--t-sm); line-height: var(--lh-body); color: var(--ink); }
 .info-modal .primary { align-self: flex-end; }
+.help-page { display: flex; flex-direction: column; gap: var(--s-3); }
+.help-section h4 { font-size: var(--t-sm); font-weight: 600; margin-bottom: var(--s-1); }
+.help-overlay-card .help-page { border: none; background: none; padding: 0; }
+/* Help opens from anywhere, a call or its approval included: it sits above every panel and
+   sheet (the call's approval is 52, fullscreen video and the first-spend sheet 60-61), below
+   only the app's own interruptions: quitting and a pairing request under review. */
+.info-scrim.help-overlay { z-index: 70; }
 .payment-line .stamp { font-size: var(--t-sm); color: var(--muted); }
 .payment-line { background: transparent; border-color: transparent; padding: var(--s-1) 0; }
 
@@ -1229,6 +1236,8 @@ button.danger { background: var(--err); color: var(--err-ink); border: none; }
 .wallet-row:last-child { border-bottom: none; }
 .wallet-icon { flex: none; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: var(--raised); color: var(--muted); font-size: 15px; }
 .wallet-icon.payment, .wallet-icon.invoice { color: var(--accent); background: var(--ember); }
+/* A payment not known yet: still and muted, never animated. */
+.wallet-icon.open { color: var(--muted); background: var(--raised); animation: none; }
 .wallet-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .wallet-row-title { font-weight: 550; }
 .wallet-row-main .hint { font-size: var(--t-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

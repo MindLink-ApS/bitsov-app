@@ -28,7 +28,8 @@ export function FirstSpendSheet(props: {
   dailyExpired?: boolean;
   onRetry?: () => void;
   onSetupApprovals?: () => void;
-  costLine: string;
+  /** Null on a phone that cannot spend: its reason already says the one price. */
+  costLine: string | null;
   blockedReason: string | null;
   onPreset: (id: PresetId) => void;
   onAllow: (choice: FirstSpendChoice) => void;
@@ -113,7 +114,7 @@ export function FirstSpendSheet(props: {
         <div class="first-spend-keyboard-summary money" data-first-spend-keyboard-summary>
           <strong data-first-spend-keyboard-daily>{daily() === null ? t('firstSpendAllowUnavailable') : t('firstSpendAllow', daily()!)}</strong>
           <span data-first-spend-keyboard-window>{t('firstSpendWindow')}</span>
-          <span data-first-spend-keyboard-cost>{props.costLine}</span>
+          <Show when={props.costLine}><span data-first-spend-keyboard-cost>{props.costLine}</span></Show>
         </div>
         <div class="first-spend-grabber" aria-hidden="true"
           onPointerDown={e => { dragY = e.clientY; e.currentTarget.setPointerCapture?.(e.pointerId); }}
@@ -145,7 +146,7 @@ export function FirstSpendSheet(props: {
         <Show when={props.lapse}><p class="hint" data-budget-lapse={props.lapse}>
           {t(props.lapse === 'lost' ? 'uiYourNodeCanNoLongerApproveYourLast' : 'uiYourLastRequestLapsedBeforeItWasApproved')}
         </p></Show>
-        <p id={costId} class="first-spend-cost money" data-first-spend-cost>{props.costLine}</p>
+        <Show when={props.costLine}><p id={costId} class="first-spend-cost money" data-first-spend-cost>{props.costLine}</p></Show>
         <details class="first-spend-options">
           <summary>{t('firstSpendOtherOptions')}</summary>
           <p class="hint">{t('firstSpendAppPresets', budgetAmount(maximum()))}</p>

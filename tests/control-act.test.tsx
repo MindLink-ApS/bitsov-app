@@ -8,7 +8,7 @@ import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { sampleInvoiceMsat, sampleSource, SAMPLE_OPEN_ROOM_ID, SAMPLE_ROOM_ID } from '../src/control/sample';
 import type { LiveEvent, SpendView } from '../src/control/types';
 import { setDenom } from '../src/control/prefs';
-import { setShowLegacyRoomsUi } from '../src/control/Shell';
+import { setShowLegacyRoomsUi, STILL_SENDING_MS } from '../src/control/Shell';
 
 // Slice B: acting from the track against a stubbed host whose spend window is
 // stateful, plus the dev sample source on its own. No node, no network.
@@ -162,6 +162,15 @@ describe('acting from the track', () => {
     await waitFor(() => expect($('[data-sending="waiting"]')).not.toBeNull());
     await waitFor(() => expect(host.used('spend_request')).toHaveLength(1));
   };
+
+  it('a bubble waiting for approval never says "still sending", however long it waits', async () => {
+    const host = stubHost();
+    await openShell();
+    await pressWaiting(host);
+    await vi.advanceTimersByTimeAsync(STILL_SENDING_MS * 3);
+    expect($('[data-sending="waiting"]')).not.toBeNull();
+    expect($('[data-still-sending]')).toBeNull();
+  });
 
   it.each([
     ['en', true, false], ['da', true, false],

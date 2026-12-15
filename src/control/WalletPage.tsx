@@ -355,6 +355,10 @@ const DIRECTION_FILTERS: { id: DirectionFilter; label: string }[] = [
   { id: 'out', get label() { return t('extraSent'); } },
 ];
 const ICON: Record<Activity['kind'], string> = { message: '✉', call: '☎', file: '▤', payment: '⚡', invoice: '⚡' };
+/** A payment whose result is not known yet: a still, muted mark. Not a spinner (nothing may be working on
+ * it) and not the payment's bright mark (that is for one that went through). Its words say the rest. */
+const OPEN_MARK = '◷';
+const paymentOpen = (a: Activity) => a.kind === 'payment' && a.status !== 'settled' && a.status !== 'failed';
 
 /** One sentence for "no channels", wherever it shows (Wallet → Channels, Settings → Wallet). */
 export const NO_CHANNELS = () => tr('caNoChannelsYetAChannelIsHowYourNode');
@@ -417,6 +421,9 @@ function ActivityView(props: {
       <p class="wallet-totals" data-activity-totals>
         <span>{t('extraReceived')} <strong data-activity-in={totals().in}><AmountWithExact msat={totals().in} round="down" /></strong></span>
         <span>{t('extraSent')} <strong data-activity-out={totals().out}><AmountWithExact msat={totals().out} round="up" /></strong></span>
+        <Show when={totals().unknown > 0}>
+          <span class="hint" data-activity-unknown={totals().unknown}>{t('walletAmountNotKnownYet', fmtAmount(totals().unknown, 'up'))}</span>
+        </Show>
       </p>
       <Show when={!loading() || shown().length > 0} fallback={<DelayedSpinner />}>
         <ul class="wallet-list" data-activity-list>
@@ -439,7 +446,8 @@ function ActivityView(props: {
                 <>
                   <Show when={newDay()}><li class="wallet-day">{day(a.at)}</li></Show>
                   <li class="wallet-row" data-activity={a.kind} data-activity-dir={a.direction} data-activity-id={a.id}>
-                    <span class={`wallet-icon ${a.kind}`} aria-hidden="true">{ICON[a.kind]}</span>
+                    <span class={paymentOpen(a) ? 'wallet-icon open' : `wallet-icon ${a.kind}`} aria-hidden="true"
+                      data-activity-open-mark={paymentOpen(a) ? '' : undefined}>{paymentOpen(a) ? OPEN_MARK : ICON[a.kind]}</span>
                     <span class="wallet-row-main">
                       <span class="wallet-row-title">{activityLabel(a)}</span>
                       <span class="hint">
@@ -447,7 +455,8 @@ function ActivityView(props: {
                       </span>
                     </span>
                     <span class="wallet-row-amount" classList={{ in: a.direction === 'in', pending: a.kind === 'invoice' && a.status !== 'paid' }}>
-                      {a.msat === null ? '' : <AmountWithExact msat={a.msat} round={a.direction === 'in' ? 'down' : 'up'} prefix={a.direction === 'in' ? '+' : '−'} />}
+                      {a.msat === null ? '' : <AmountWithExact msat={a.msat} round={a.direction === 'in' ? 'down' : 'up'} prefix={a.direction === 'in' ? '+' : a.kind !== 'payment' || a.status === 'settled' ? '−' : ''} />}
+                      {a.kind === 'payment' && a.status === 'failed' ? <span data-activity-nothing-paid>{` · ${t('walletNothingWasPaid')}`}</span> : ''}
                     </span>
                   </li>
                 </>
