@@ -1147,19 +1147,40 @@ export function ControlCenter(props: Props) {
     return !thread ? preview : !preview ? thread : preview.at > thread.at ? preview : thread;
   };
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  // One sweep at a time: a contact list refresh during a sweep asks the running one to go
+  // round again, so the reads stay one after another.
+  let sweeping = false;
+  let sweepAgain = false;
   const readPreviews = async () => {
-    for (const p of untrack(peers)) {
-      const id = p.node_id.toLowerCase();
-      const key = trackKey({ kind: 'peer', id });
-      if (previewAsked.has(key) || historyRead.has(key) || !untrack(live)) continue;
-      previewAsked.add(key);
-      try { setPreviews(key, lastLine(await props.source.messages(id))); }
-      catch { previewAsked.delete(key); }
-    }
+    if (sweeping) { sweepAgain = true; return; }
+    sweeping = true;
+    try {
+      do {
+        sweepAgain = false;
+        for (const p of untrack(peers)) {
+          const id = p.node_id.toLowerCase();
+          const key = trackKey({ kind: 'peer', id });
+          if (previewAsked.has(key) || historyRead.has(key) || !untrack(live)) continue;
+          previewAsked.add(key);
+          try { setPreviews(key, lastLine(await props.source.messages(id))); }
+          catch { previewAsked.delete(key); }
+        }
+      } while (sweepAgain);
+    } finally { sweeping = false; }
   };
-  createEffect(on(peers, () => {
+  const schedulePreviews = () => {
     clearTimeout(previewTimer);
     previewTimer = setTimeout(() => void readPreviews(), PREVIEW_DELAY_MS);
+  };
+  createEffect(on(peers, schedulePreviews));
+  // Back after a gap: messages may have arrived meanwhile, and only the open chat reloads
+  // itself. What was read before the gap no longer counts as read, so every other row asks again.
+  const previewLink = createMemo(() => !!live());
+  createEffect(on(previewLink, (up, was) => {
+    if (!up || was !== false) return;
+    previewAsked.clear();
+    historyRead.clear();
+    schedulePreviews();
   }));
   onCleanup(() => clearTimeout(previewTimer));
   const loadThread = (t: TrackRef) => {
