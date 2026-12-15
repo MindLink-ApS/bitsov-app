@@ -56,7 +56,7 @@ export const phoneCopy = {
     assisted: 'Jeg får hjælp', assistedLine: 'Bed dem sende dig linket, og tryk så på Indsæt link. Når der står 4 ord, så læs dem højt, så de kan godkende på deres computer.',
     retry: 'Prøv igen', restart: 'Start forfra', newQr: 'Scan den nye kode', settings: 'Åbn Indstillinger', tailscale: 'Åbn Tailscale',
     working: 'Vent et øjeblik…', cancel: 'Annuller', unavailable: 'Scanning er ikke tilgængelig. Brug Indsæt link herunder.',
-    stopped: 'Stoppet. Intet blev tilføjet.', stoppedLine: '“Words differ”: Ordene er ikke ens.',
+    stopped: 'Stoppet. Intet blev tilføjet.', stoppedLine: 'Vælg også “Ordene er forskellige” på computeren.',
     camera: 'BitSov kan ikke bruge kameraet', cameraLine: 'Tillad Kamera i appens indstillinger.', androidCameraLine: 'Tillad Kamera i appens indstillinger.',
     unreachable: 'Kan ikke nå din boks', unreachableLine: 'Tjek, at din boks er tændt.',
     tailscaleLine: 'Slå Tailscale til, og vend tilbage.',
