@@ -286,6 +286,21 @@ export function updatePayment(pendingId: string, outcome: string) {
   saveLog(next);
 }
 
+/**
+ * The chat card for the same payment, moved the same way as its row: forward to settled only
+ * when the box's book says settled (a proven payment above 0), and never back. Returns the
+ * updated card, or null when this card is not that payment or is already final.
+ */
+export function settleCard(a: Artifact, pendingId: string, outcome: string): Artifact | null {
+  if (outcome !== 'settled' || a.type !== 'payment' || a.receipt.pending_id !== pendingId) return null;
+  if (a.receipt.status === 'settled' || a.receipt.status === 'failed') return null;
+  return { ...a, receipt: { ...a.receipt, status: 'settled' } };
+}
+
+/** Payment cards whose outcome the box's book can still tell: their ledger ids. */
+export const openPaymentCards = (all: Artifact[]): string[] =>
+  all.flatMap((a) => (a.type === 'payment' && a.receipt.pending_id && a.receipt.status !== 'settled' && a.receipt.status !== 'failed' ? [a.receipt.pending_id] : []));
+
 /** Payments logged here whose outcome the box's book can still tell. */
 export const openPayments = (items: LoggedActivity[]): LoggedActivity[] =>
   items.filter((a) => a.kind === 'payment' && !!a.pendingId && a.status !== 'settled' && a.status !== 'failed');

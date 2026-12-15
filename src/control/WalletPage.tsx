@@ -357,7 +357,7 @@ const DIRECTION_FILTERS: { id: DirectionFilter; label: string }[] = [
 const ICON: Record<Activity['kind'], string> = { message: '✉', call: '☎', file: '▤', payment: '⚡', invoice: '⚡' };
 /** A payment whose result is not known yet: a still, muted mark. Not a spinner (nothing may be working on
  * it) and not the payment's bright mark (that is for one that went through). Its words say the rest. */
-const OPEN_MARK = '◷';
+export const OPEN_MARK = '◷';
 const paymentOpen = (a: Activity) => a.kind === 'payment' && a.status !== 'settled' && a.status !== 'failed';
 
 /** One sentence for "no channels", wherever it shows (Wallet → Channels, Settings → Wallet). */
