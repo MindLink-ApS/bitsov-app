@@ -4,7 +4,7 @@ import { createSignal } from 'solid-js';
 import { StarterBalance } from '../src/control/StarterBalance';
 import { WalletPage } from '../src/control/WalletPage';
 import type { StarterStatus } from '../src/control/starter';
-import { setLanguagePref } from '../src/i18n';
+import { setLanguagePref, t } from '../src/i18n';
 import { setDenom } from '../src/control/prefs';
 
 const ID = '12345678-1234-4234-8234-123456789abc';
@@ -58,6 +58,24 @@ it.each([
   mount({ ...pending, ...over } as StarterStatus); await flush();
   expect(host.textContent).toContain(words); expect(host.textContent).not.toContain('Ready'); expect(host.textContent).not.toContain('10\u202f000');
 });
+// UX-RT 193/206: the starter channel is the only first-channel path, so it carries the
+// approved line on what the recovery phrase brings back, once a channel is opening or ready.
+it.each([
+  [{ ...pending, state: 'opening' } as StarterStatus, true],
+  [{ ...pending, state: 'ready', verified: false } as StarterStatus, true],
+  [{ ...pending, state: 'ready', verified: true, push_sats: 10000 } as StarterStatus, true],
+  [empty, false],
+  [pending, false],
+  [{ ...pending, state: 'refused' } as StarterStatus, false],
+])('the phrase line shows only once a channel exists (%#)', async (status, shown) => {
+  mount(status); await flush();
+  const line = host.querySelector('[data-phrase-brings-back]');
+  if (shown) {
+    expect(line?.textContent).toBe(t('obPhraseBringsBack'));
+    expect(line?.textContent).toContain('comes back only after the other side closes each channel');
+  } else expect(line).toBeNull();
+});
+
 it('shows confirmed ready as historical receipt with space-grouped amount', async () => {
   mount({ ...pending, state: 'ready', verified: true, push_sats: 10000 }); await flush();
   expect(host.textContent).toContain('Ready'); expect(host.textContent).toContain('10\u202f000 sats');
@@ -253,4 +271,106 @@ it.each(['ready', 'refused'] as const)('adopts an already-terminal %s response a
     expect(request.mock.calls[1][0]).not.toBe(writeAheadId);
     expect(request.mock.calls[1][0]).not.toBe(otherId);
   }
+});
+
+it.each([
+  ['trust_no_reserve_required', 'isn’t set up to receive a starter balance'],
+  ['hub_not_configured', 'isn’t set up to receive a starter balance'],
+  ['starter_disabled', 'turned off on this box'],
+  ['network_not_allowed', 'only for test boxes'],
+  ['hub_unsupported', 'can’t give starter balances'],
+])('a setup refusal (%s) says why, offers no retry and forgets the unsent ID', async (code, words) => {
+  localStorage.clear();
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => { throw `starter_not_ready:${code}`; });
+  mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
+  expect(host.querySelector(`[data-starter-not-ready="${code}"]`)?.textContent).toContain(words);
+  expect(host.textContent).not.toContain('Could not confirm the request.');
+  expect(host.querySelectorAll('button')).toHaveLength(0);
+  expect(Object.keys(localStorage).filter((k) => k.startsWith('bitsov.starter-request.'))).toHaveLength(0);
+});
+
+it('a box not ready for money says so and keeps the button', async () => {
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => { throw 'starter_not_ready:money_not_ready'; });
+  mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
+  expect(host.querySelector('[data-starter-not-ready="money_not_ready"]')?.textContent).toContain('Try again in a few minutes');
+  expect(host.querySelectorAll('button')).toHaveLength(1);
+});
+
+it('an unknown not-ready code stays the fixed request error, never raw text', async () => {
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => { throw 'starter_not_ready:NODE_SECRET'; });
+  mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
+  expect(host.textContent).toContain('Could not confirm the request.');
+  expect(host.textContent).not.toContain('NODE_SECRET');
+  expect(host.querySelector('[data-starter-not-ready]')).toBeNull();
+});
+
+it.each([
+  ['already_served', 'already had its starter balance'],
+  ['network_mismatch', 'different test networks'],
+  ['daily_cap_reached', 'all of today’s starter balances'],
+  ['hub_insufficient_funds', 'no starter balance left'],
+])('a final refusal names the hub’s reason (%s)', async (reason, words) => {
+  mount({ ...pending, state: 'refused', retry_allowed: false, reason } as StarterStatus); await flush();
+  expect(host.textContent).toContain('Request refused.');
+  expect(host.textContent).toContain(words);
+});
+
+it('a final refusal with an unknown reason says only "Request refused", never the code', async () => {
+  mount({ ...pending, state: 'refused', retry_allowed: false, reason: 'NODE_SECRET_code' } as StarterStatus); await flush();
+  expect(host.textContent).toContain('Request refused');
+  expect(host.textContent).not.toContain('NODE_SECRET');
+});
+
+it.each([['__proto__'], ['constructor'], ['toString'], ['hasOwnProperty']])('a refusal reason that is no word of ours (%s) says only "Request refused" and never throws', async (reason) => {
+  mount({ ...pending, state: 'refused', retry_allowed: false, reason } as StarterStatus); await flush();
+  expect(host.textContent).toContain('Request refused');
+  expect(host.textContent).not.toContain(reason);
+});
+
+it('a not-ready line goes away once a poll shows the request ready', async () => {
+  vi.useFakeTimers();
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => { throw 'starter_not_ready:money_not_ready'; });
+  const api = mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
+  expect(host.querySelector('[data-starter-not-ready="money_not_ready"]')).not.toBeNull();
+  // Still nothing requested: the line stays across a poll.
+  await vi.advanceTimersByTimeAsync(5000); await flush();
+  expect(host.querySelector('[data-starter-not-ready="money_not_ready"]')).not.toBeNull();
+  api.current.mockResolvedValue({ ...pending, state: 'ready', verified: true });
+  await vi.advanceTimersByTimeAsync(5000); await flush();
+  expect(host.querySelector('[data-starter-not-ready]')).toBeNull();
+});
+
+it('a not-ready line is replaced by a later failure', async () => {
+  let n = 0;
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => {
+    n += 1;
+    if (n === 1) throw 'starter_not_ready:money_not_ready';
+    throw 'starter_not_ready:hub_unsupported';
+  });
+  mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
+  expect(host.querySelector('[data-starter-not-ready="money_not_ready"]')).not.toBeNull();
+  host.querySelector('button')!.click(); await flush();
+  expect(host.querySelector('[data-starter-not-ready="hub_unsupported"]')).not.toBeNull();
+  expect(host.querySelector('[data-starter-not-ready="money_not_ready"]')).toBeNull();
+});
+
+it('a not-ready line is cleared by a later plain request failure', async () => {
+  let n = 0;
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => {
+    n += 1;
+    if (n === 1) throw 'starter_not_ready:money_not_ready';
+    throw 'node unreachable';
+  });
+  mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
+  expect(host.querySelector('[data-starter-not-ready="money_not_ready"]')).not.toBeNull();
+  host.querySelector('button')!.click(); await flush();
+  expect(host.querySelector('[data-starter-not-ready]')).toBeNull();
+  expect(host.textContent).toContain('Could not confirm the request.');
+});
+
+it('says the setup refusal in Danish', async () => {
+  setLanguagePref('da');
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => { throw 'starter_not_ready:trust_no_reserve_required'; });
+  mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
+  expect(host.textContent).toContain('Din boks er ikke sat op til at modtage en startsaldo.');
 });

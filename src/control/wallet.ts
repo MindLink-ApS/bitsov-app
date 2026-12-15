@@ -163,16 +163,23 @@ export function filterActivity(items: Activity[], kind: KindFilter, direction: D
     && (direction === 'all' || a.direction === direction));
 }
 
-/** Money that moved in the listed items. An invoice counts once it is paid. */
-export function activityTotals(items: Activity[]): { in: number; out: number } {
+/**
+ * Money that moved in the listed items. An invoice counts once it is paid; a
+ * payment counts as sent once it settled. A payment whose result is not known
+ * yet is kept apart (`unknown`), and a failed one is final at 0 paid.
+ */
+export function activityTotals(items: Activity[]): { in: number; out: number; unknown: number } {
   let inMsat = 0;
   let outMsat = 0;
+  let unknownMsat = 0;
   for (const a of items) {
     if (a.msat === null || (a.kind === 'invoice' && a.status !== 'paid')) continue;
+    if (a.kind === 'payment' && a.status === 'failed') continue;
+    if (a.kind === 'payment' && a.status !== 'settled') { unknownMsat += a.msat; continue; }
     if (a.direction === 'in') inMsat += a.msat;
     else outMsat += a.msat;
   }
-  return { in: inMsat, out: outMsat };
+  return { in: inMsat, out: outMsat, unknown: unknownMsat };
 }
 
 // ---- payments and invoices made on this device ------------------------------
@@ -185,6 +192,8 @@ export type LoggedActivity = Activity & {
   /** Invoices we issued: the invoice itself, to read whether it was paid. */
   bolt11?: string;
   expiresAt?: number;
+  /** A payment not final when logged: its ledger id in the box's book, to read its outcome later. */
+  pendingId?: string;
 };
 
 const LOG_KEY = 'bitsov.wallet.activity.v1';
@@ -223,7 +232,9 @@ export function artifactActivity(a: Artifact, who: string | null): LoggedActivit
   if (a.type === 'payment') {
     const r = a.receipt;
     return {
-      id: `p:${r.method}:${r.paid_at_ms}:${r.amount_msat}`,
+      // Keyed by its ledger id when the box gave one, so a later outcome finds this row and no other.
+      id: r.pending_id ? `p:${r.pending_id}` : `p:${r.method}:${r.paid_at_ms}:${r.amount_msat}`,
+      ...(r.pending_id ? { pendingId: r.pending_id } : {}),
       at: r.paid_at_ms || a.at,
       kind: 'payment',
       direction: 'out',
@@ -258,6 +269,42 @@ export function logActivity(entries: LoggedActivity[]) {
   if (fresh.length) saveLog([...log.items(), ...fresh]);
 }
 
+/**
+ * What the box's book now records about a payment logged while not final. Forward only:
+ * a row not known yet becomes settled, never back, and only a row that carries its ledger
+ * id (an older row stays as it is). Nothing else moves it: the book cannot tell a failure
+ * from a second attempt at a payment already made, so "did not go through" comes only from
+ * the send's own reply.
+ */
+export function updatePayment(pendingId: string, outcome: string) {
+  if (outcome !== 'settled') return;
+  const items = log.items();
+  const i = items.findIndex((a) => a.kind === 'payment' && a.pendingId === pendingId);
+  if (i < 0 || items[i].status === 'settled' || items[i].status === 'failed') return;
+  const next = [...items];
+  next[i] = { ...items[i], status: outcome };
+  saveLog(next);
+}
+
+/**
+ * The chat card for the same payment, moved the same way as its row: forward to settled only
+ * when the box's book says settled (a proven payment above 0), and never back. Returns the
+ * updated card, or null when this card is not that payment or is already final.
+ */
+export function settleCard(a: Artifact, pendingId: string, outcome: string): Artifact | null {
+  if (outcome !== 'settled' || a.type !== 'payment' || a.receipt.pending_id !== pendingId) return null;
+  if (a.receipt.status === 'settled' || a.receipt.status === 'failed') return null;
+  return { ...a, receipt: { ...a.receipt, status: 'settled' } };
+}
+
+/** Payment cards whose outcome the box's book can still tell: their ledger ids. */
+export const openPaymentCards = (all: Artifact[]): string[] =>
+  all.flatMap((a) => (a.type === 'payment' && a.receipt.pending_id && a.receipt.status !== 'settled' && a.receipt.status !== 'failed' ? [a.receipt.pending_id] : []));
+
+/** Payments logged here whose outcome the box's book can still tell. */
+export const openPayments = (items: LoggedActivity[]): LoggedActivity[] =>
+  items.filter((a) => a.kind === 'payment' && !!a.pendingId && a.status !== 'settled' && a.status !== 'failed');
+
 /** What the node now says about an invoice we issued. */
 export function updateInvoice(id: string, status: InvoiceStatus) {
   const items = log.items();
@@ -280,8 +327,13 @@ export function resetActivityLog() {
 /** Translate legacy persisted labels at display time; never translate invoice notes. */
 export function activityLabel(a: Activity): string {
   if (a.kind === 'payment') {
-    if (a.label === 'Paid an invoice') return t('walletPaidInvoice');
-    if (a.label === 'Paid a node directly') return t('walletPaidDirect');
+    const invoice = a.label === 'Paid an invoice';
+    if (invoice || a.label === 'Paid a node directly') {
+      // Only a settled payment is "Paid"; 'failed' is final and booked as 0 paid.
+      if (a.status === 'settled') return t(invoice ? 'walletPaidInvoice' : 'walletPaidDirect');
+      if (a.status === 'failed') return t(invoice ? 'walletInvoicePaymentDidNotGoThrough' : 'walletDirectPaymentDidNotGoThrough');
+      return t(invoice ? 'walletInvoicePaymentResultUnknown' : 'walletDirectPaymentResultUnknown');
+    }
   }
   if (a.kind === 'invoice') {
     if (a.label === 'Invoice') return t('uiInvoice');

@@ -1,6 +1,7 @@
 import { render } from 'solid-js/web';
 import { afterEach, expect, it, vi } from 'vitest';
 import { LocalOwnerCeremony, type OwnerApi } from '../src/onboarding/LocalOwnerCeremony';
+import { onboardingEn as enCopy, onboardingDa as daCopy } from '../src/onboarding/onboardingCopy';
 const phrase = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
 const pending = () => ({ ceremony_id: 'c'.repeat(32), node_id: 'a'.repeat(64), mnemonic: phrase, backup_check: [0, 4, 9], expires_at: 9999999999 });
 let dispose: (() => void) | undefined;
@@ -17,12 +18,14 @@ it('shows once, removes phrase before asking for three words and clears inputs o
   const api = mount({ finalize: vi.fn(async words => { submitted = [...words]; }) });
   await click('Create identity');
   expect(document.body.textContent).toContain('abandon');
+  // At backup, before the words are written down: what the phrase brings back, and what waits for channels.
+  expect(document.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels comes back only after the other side closes each channel. That can take days or longer.');
   await click('I wrote it down');
   expect(document.body.textContent).not.toContain('abandon');
   expect([...document.querySelectorAll('label')].map(l => l.textContent)).toEqual(['Word 1', 'Word 5', 'Word 10']);
   const inputs = [...document.querySelectorAll('input')];
   ['abandon', 'above', 'abuse'].forEach((w, i) => { inputs[i].value = w; inputs[i].dispatchEvent(new Event('input', { bubbles: true })); });
-  await click('Confirm backup with Touch ID');
+  await click('Confirm with Touch ID');
   expect(submitted).toEqual(['abandon', 'above', 'abuse']);
   expect(document.querySelectorAll('input').length).toBe(0);
 });
@@ -36,7 +39,7 @@ it('clears phrase on failed cancel but does not claim cancellation', async () =>
 it('a lost finalize is reconciled explicitly, never automatically retried', async () => {
   const api = mount({ finalize: vi.fn(async () => { throw 'Outcome unknown; check the node'; }) });
   await click('Create identity'); await click('I wrote it down');
-  await click('Confirm backup with Touch ID');
+  await click('Confirm with Touch ID');
   expect(api.finalize).toHaveBeenCalledTimes(1);
   expect(document.body.textContent).toContain('Outcome unknown');
   await click('Check your box and continue');
@@ -74,6 +77,27 @@ it('a refused restore clears the typed phrase, creates nothing and can go back',
   expect(document.querySelector('input')).toBeNull();
   expect([...document.querySelectorAll('button')].some(b => b.textContent === 'Create identity')).toBe(true);
 });
+// UX-RT 193/206 (D7 words): the phrase step names no "identity". It says, truly, that
+// nothing is saved before the words are confirmed on the next step: the pending
+// identity lives only in the node's memory until finalize (bootstrap.rs create_pending).
+it('the phrase step says nothing is saved until the words are confirmed, and its line never says "identity"', async () => {
+  mount();
+  await click('Create identity');
+  expect(document.body.textContent).toContain('abandon');
+  expect(document.body.textContent).toContain('Nothing is saved until you confirm the words on the next step.');
+  // Product ruling: the panel header says to keep the phrase safe, not "identity"; what the phrase
+  // brings back is said once, by obPhraseBringsBack (with the channel caveat). The step has no "identity".
+  expect(document.body.textContent).toContain('Keep your recovery phrase safe.');
+  expect(document.body.textContent).not.toContain('Your recovery phrase brings back');
+  expect(document.body.textContent).not.toMatch(/\bidentity\b|identitet/i);
+  for (const k of ['obRecoveryControlsIdentity', 'obRecoveryControlsIdentityNoTouchId'] as const) {
+    expect(enCopy[k].startsWith('Keep your recovery phrase safe. This Mac keeps the password that protects it in Keychain')).toBe(true);
+    expect(daCopy[k].startsWith('Pas godt på din sætning. Denne Mac gemmer adgangskoden, der beskytter den, i Nøglering')).toBe(true);
+    expect(enCopy[k] + daCopy[k]).not.toMatch(/identit|\u2014/i);
+  }
+  expect(daCopy.obRecoveryShownOnce).toBe('Den vises kun denne ene gang. Intet gemmes, før du har bekræftet ordene på næste trin. Tag ikke et skærmbillede.');
+  expect(enCopy.obRecoveryShownOnce + daCopy.obRecoveryShownOnce).not.toMatch(/identit|\u2014/i);
+});
 it('start="create" with Touch ID creates once on mount and shows the recovery phrase', async () => {
   const api = mount({}, { start: 'create', touchId: true });
   await tick();
@@ -94,6 +118,7 @@ it('start="restore" opens the restore form directly and never creates', async ()
   expect(api.create).not.toHaveBeenCalled();
   expect(document.querySelector('input[type=password]')).not.toBeNull();
   expect(document.querySelector('[data-owner-restore-submit]')).not.toBeNull();
+  expect(document.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels comes back only after the other side closes each channel. That can take days or longer.');
 });
 it('after Cancel setup from an auto-created phrase, create is not called again until Create identity is pressed', async () => {
   const api = mount({}, { start: 'create', touchId: true });
@@ -154,7 +179,7 @@ it('shows the time left on the phrase and word-check steps, capped at 30 minutes
   expect(document.querySelector('[data-setup-time-left]')!.getAttribute('role')).toBe('timer');
   await click('I wrote it down');
   expect(timeLeft()).toBe('You have 30 minutes to finish this step.');
-  await click('Confirm backup with Touch ID');
+  await click('Confirm with Touch ID');
   expect(timeLeft()).toBeNull();
 });
 it('counts down from the host deadline and says when less than a minute is left', async () => {

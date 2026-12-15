@@ -164,6 +164,7 @@ describe('app shell pairing wiring', () => {
     dispose = render(() => <App />, mount);
     await vi.advanceTimersByTimeAsync(100);
     if (kind === 'restore') mount.querySelector<HTMLButtonElement>('[data-restore-open]')!.click();
+    if (kind === 'restore') expect(mount.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels comes back only after the other side closes each channel. That can take days or longer.');
     // Typed password is the default until one is remembered; open it only if collapsed.
     if (kind === 'unlock') mount.querySelector<HTMLButtonElement>('[data-unlock-type-open]')?.click();
     const input = mount.querySelector<HTMLInputElement>(kind === 'paste' ? '#remote-pairing-link' : kind === 'restore' ? '#restore-phrase' : '#node-unlock-password')!;
@@ -300,7 +301,7 @@ describe('app shell pairing wiring', () => {
     press('I wrote it down');
     await vi.waitFor(() => expect(ceremony.querySelectorAll('[data-backup]')).toHaveLength(3));
     ceremony.querySelectorAll<HTMLInputElement>('[data-backup]').forEach((input, i) => { input.value = ['one', 'two', 'three'][i]; });
-    press('Confirm backup');
+    press('Confirm recovery phrase');
     // Finalised: the box restarts, and the ceremony polls it.
     await vi.waitFor(() => expect(ceremony.textContent).toContain('Keep this app open while the box restarts'));
     // During the restart a transport cooldown: the offline card shows, the steps are hidden.
@@ -505,13 +506,13 @@ describe('app shell pairing wiring', () => {
     const text = mount.textContent ?? '';
     if (bootstrap) {
       expect(mount.querySelector('[data-restore-open]')).not.toBeNull();
-      expect(text).toContain('Restore an existing identity');
+      expect(text).toContain('Restore from your recovery phrase');
       expect(text).not.toContain('restore it now');
       expect(text).toContain('Restore your existing identity on this Mac');
       expect(text).not.toContain('waiting on a genome release');
       expect(text).not.toContain('I understand — continue');
     } else {
-      expect(mount.querySelector('[data-restore-open]')?.textContent).toContain('Restore an existing identity');
+      expect(mount.querySelector('[data-restore-open]')?.textContent).toContain('Restore from your recovery phrase');
       expect(text).toContain('restore it now');
     }
   });

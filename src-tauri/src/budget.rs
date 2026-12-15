@@ -146,6 +146,29 @@ pub struct Book {
     pub accounted_payments: BTreeMap<String, u64>,
 }
 
+/// One payment's outcome as the book records it, by its ledger id. Display
+/// only: never used for limits or spending.
+/// - settled with a proven payment above 0: `settled`;
+/// - not settled yet: `open`;
+/// - everything else: `unknown`. That includes a settled 0, which is either the
+///   node's final failure or a second attempt at a payment an earlier attempt
+///   already made (`settle_payment`). The line cannot tell which, so it never
+///   says "failed": that comes only from the send's own reply.
+pub fn payment_outcome(book: &Book, id: &str) -> &'static str {
+    if id.is_empty() || id.starts_with("compacted:") {
+        return "unknown";
+    }
+    let mut found = book.ledger.iter().filter(|e| e.id == id);
+    let (Some(entry), None) = (found.next(), found.next()) else { return "unknown" };
+    if !entry.settled {
+        return "open";
+    }
+    match entry.paid {
+        Some(Paid { msat, .. }) if msat > 0 => "settled",
+        _ => "unknown",
+    }
+}
+
 fn in_window(entry: &Entry, now_ms: u64) -> bool {
     // Unknown liabilities never age out. An entry from a clock that has
     // since moved back still counts too.
@@ -778,6 +801,9 @@ pub struct BudgetView {
     pub max_daily_msat: u64,
     /// The live G1 node grant this run's approvals are bounded by, if any.
     pub node_grant: Option<GrantSummary>,
+    /// Too many unresolved sends to track another: `plan` refuses every paid send
+    /// (`budget_ledger_full`) until some resolve.
+    pub ledger_full: bool,
 }
 
 pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: u64) -> BudgetView {
@@ -815,12 +841,61 @@ pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: 
         fee_unknown: rows.iter().any(|r| r.fee_unknown),
         rows, presets: PRESETS.to_vec(), window_ms: BUDGET_WINDOW_MS,
         max_daily_msat: MAX_DAILY_MSAT, node_grant: None,
+        ledger_full: book.full(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `payment_outcome` reads one ledger line by its id: settled above 0, not
+    /// settled, and everything it cannot vouch for (a proven 0 included).
+    #[test]
+    fn payment_outcome_maps_the_ledger_line_and_never_guesses() {
+        let line = |id: &str, settled: bool, paid: Option<u64>| Entry {
+            id: id.into(), at_ms: 1, target: "t".into(), room: false, msat: 5000, settled,
+            paid: paid.map(|msat| Paid { msat, fee_unknown: false }),
+        };
+        let mut b = Book::new("n");
+        b.ledger = vec![
+            line("paid", true, Some(5000)),
+            line("zero", true, Some(0)),
+            line("open", false, None),
+            line("open-evidence", false, Some(5000)),
+            line("no-evidence", true, None),
+            line("twice", false, None),
+            line("twice", true, Some(5000)),
+            line("compacted:merged", true, Some(5000)),
+        ];
+        assert_eq!(payment_outcome(&b, "paid"), "settled");
+        assert_eq!(payment_outcome(&b, "zero"), "unknown", "a settled 0 may be a failure or a duplicate: never \"failed\"");
+        assert_eq!(payment_outcome(&b, "open"), "open");
+        assert_eq!(payment_outcome(&b, "open-evidence"), "open", "not settled stays open, whatever evidence it holds");
+        assert_eq!(payment_outcome(&b, "no-evidence"), "unknown", "settled without a proven amount is never paid");
+        assert_eq!(payment_outcome(&b, "twice"), "unknown", "an id on two lines is ambiguous");
+        assert_eq!(payment_outcome(&b, "merged"), "unknown", "merged by compaction: its own line is gone");
+        assert_eq!(payment_outcome(&b, "compacted:merged"), "unknown");
+        assert_eq!(payment_outcome(&b, "missing"), "unknown");
+        assert_eq!(payment_outcome(&b, ""), "unknown");
+    }
+
+    /// A second attempt at an invoice an earlier attempt already paid settles
+    /// at 0 (`settle_payment`): its outcome is unknown, never failed, and the
+    /// first attempt still reads settled.
+    #[test]
+    fn a_second_attempt_at_a_paid_invoice_never_reads_failed() {
+        let hash = "ab".repeat(32);
+        let mut b = Book::new("n");
+        b.reserve("first", INVOICE_PAYMENTS, false, 5000, 1);
+        b.reserve("second", INVOICE_PAYMENTS, false, 5000, 2);
+        b.settle_payment("first", &hash, 5000, 3);
+        b.settle_payment("second", &hash, 5000, 4);
+        let line = |id: &str| b.ledger.iter().find(|e| e.id == id).unwrap().clone();
+        assert_eq!((line("second").settled, line("second").msat), (true, 0), "booked as the duplicate it is");
+        assert_eq!(payment_outcome(&b, "first"), "settled");
+        assert_eq!(payment_outcome(&b, "second"), "unknown");
+    }
 
     #[test]
     fn paid_totals_exclude_in_flight_ceiling_but_limits_include_it() {
@@ -863,6 +938,18 @@ mod tests {
         assert_eq!(shown.accounted_msat, 120_006_000);
         assert_eq!(shown.unsettled_msat, 0);
         assert!(shown.fee_unknown);
+    }
+
+    #[test]
+    fn the_view_says_when_the_ledger_is_full_as_plan_refuses() {
+        let mut book = Book::new(ME);
+        assert!(!view(&book, Autopay::default().view(T), false, T).ledger_full);
+        for i in 0..LEDGER_MAX {
+            book.reserve(&format!("open-{i}"), ROBIN, false, 1, T);
+        }
+        assert!(book.full());
+        assert!(view(&book, Autopay::default().view(T), false, T).ledger_full);
+        assert_eq!(plan(&book, ask(ROBIN, 1, Some(1_000_000))).unwrap_err().code, "budget_ledger_full");
     }
 
     const ME: &str = "1111111111111111111111111111111111111111111111111111111111111111";

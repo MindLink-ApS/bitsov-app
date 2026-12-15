@@ -17,12 +17,12 @@ function mountIn() {
 
 describe('custody badge (node REMOTE-SIGNER.md §2)', () => {
   it('words each mode, with hosted custody as the warning that says who can spend', () => {
-    expect(custodyBadge('local_seed')).toMatchObject({ label: 'Seed on this machine', tone: 'plain' });
-    expect(custodyBadge('encrypted_seed')).toMatchObject({ label: 'Encrypted seed', tone: 'ok' });
+    expect(custodyBadge('local_seed')).toMatchObject({ label: 'Recovery phrase on this computer, not encrypted', tone: 'plain' });
+    expect(custodyBadge('encrypted_seed')).toMatchObject({ label: 'Encrypted recovery phrase', tone: 'ok' });
     const hosted = custodyBadge('hosted_custody')!;
     expect(hosted).toMatchObject({ label: 'Hosted custody', tone: 'warn' });
-    expect(hosted.title).toContain('Seed on another computer or server, or this connection is not proven local.');
-    expect(hosted.title).toContain('Whoever can reach that machine can spend its bitcoin and read its messages.');
+    expect(hosted.title).toContain('The recovery phrase is on another computer or server, or this connection is not proven local.');
+    expect(hosted.title).toContain('Whoever can reach that computer or server can spend its bitcoin and read its messages.');
     expect(hosted.title).not.toContain('Use this Mac instead');
     const money = custodyBadge('money_signer')!;
     expect(money).toMatchObject({ label: 'Money on your device', tone: 'warn' });
@@ -43,7 +43,7 @@ describe('custody badge (node REMOTE-SIGNER.md §2)', () => {
 
   it.each([
     ['hosted_custody', 'Hosted custody'],
-    ['encrypted_seed', 'Encrypted seed'],
+    ['encrypted_seed', 'Encrypted recovery phrase'],
   ] as const)('the Node panel shows %s', async (mode, label) => {
     const source = sampleSource({ firstLiveMs: 1e9 });
     const base = await source.nodeOverview();

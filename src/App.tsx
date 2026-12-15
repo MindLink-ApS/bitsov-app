@@ -195,6 +195,11 @@ function AppScreen() {
   const [phoneDone, setPhoneDone] = createSignal(false);
   const phoneTrustFlow = () => onPhone && phoneDone() && !trustAck();
   const phoneFlow = () => onPhone && source().mode === 'node' && phoneSetup() === true && !phoneDone() && !trustAck();
+  // The phone's route is still unknown and the host already reports an error:
+  // secure setup could not finish at launch. Say so, with the owner's retry,
+  // instead of the empty page every phone screen leaves while the route is unknown.
+  const setupHeld = () => onPhone && phoneSetup() === null && !!status().error;
+  const [setupRetrying, setSetupRetrying] = createSignal(false);
   const [device, setDevice] = createSignal<DeviceView | null>(null);
   // The node accepted a typed password; the host holds it for one yes/no.
   const [rememberOffer, setRememberOffer] = createSignal(false);
@@ -497,6 +502,21 @@ function AppScreen() {
     <>
     <Show when={status().regtest_test_build === true}>
       <RegtestTestBuildNote />
+    </Show>
+    <Show when={setupHeld()}>
+      <div class="first-run phone-first-run" data-secure-setup-held>
+        <div class="state error">
+          <h1>{t('obSecureSetupHeldTitle')}</h1>
+          <p role="alert">{t('obSecureSetupHeld', deviceWord() === 'iPad' ? 'iPad' : t('obPhone'))}</p>
+          <button type="button" class="primary" data-secure-setup-retry disabled={setupRetrying()} onClick={async () => {
+            if (setupRetrying()) return;
+            setSetupRetrying(true);
+            // A refusal keeps this screen: the next status read still carries the error.
+            try { await invoke<void>('secure_setup_retry'); } catch { /* shown by the status read below */ }
+            finally { await poll(); setSetupRetrying(false); }
+          }}>{t('obTryAgain')}</button>
+        </div>
+      </div>
     </Show>
     <Show when={networkRefused()}>
       <div class="panel" role="alert" data-network-refusal>
@@ -826,6 +846,7 @@ function IdentityGate(props: {
           />
           <p class="hint">
             {t('obRestoreHint')}</p>
+          <p class="hint" data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
           <div class="row">
             <button type="submit" class="primary" disabled={busy()}>
               {busy() ? t('obRestoring') : t('obRestore')}

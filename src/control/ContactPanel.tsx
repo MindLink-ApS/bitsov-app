@@ -4,6 +4,7 @@ import { t as tr } from '../i18n';
  * Petnames never leave the device. Peer labels / profile names are suggestions.
  */
 
+import { isPersonMuted, setPersonMuted } from './mutedPeople';
 import { createEffect, createMemo, createSignal, on, onCleanup, Show, untrack, type JSX } from 'solid-js';
 import { qrSvg } from '../qr';
 import { shortId } from './format';
@@ -152,6 +153,16 @@ export function ContactPanel(props: {
           </div>
         </Show>
 
+        {/* Mute: this device only. No notification for their messages; nothing else changes (it is not Block). */}
+        <div class="panel" data-contact-mute>
+          <button type="button" class="soft" data-contact-mute-toggle aria-pressed={isPersonMuted(contactKey())}
+            onClick={() => setPersonMuted(contactKey(), !isPersonMuted(contactKey()))}>
+            {isPersonMuted(contactKey()) ? tr('caUnmutePerson') : tr('caMutePerson')}
+          </button>
+          <Show when={isPersonMuted(contactKey())}>
+            <p class="hint" data-contact-muted-line>{tr('caMutedPersonLine')}</p>
+          </Show>
+        </div>
         <div class="panel">
           <h3>{tr('caYourNameForThem')}</h3>
           <p class="hint">{tr('caAPetnameStaysOnThisDeviceItIsNever')}</p>

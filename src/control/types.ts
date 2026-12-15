@@ -453,7 +453,7 @@ export type ActionError = {
     // rate_limited (minute/hour) and velocity recover with time on their own.
     | 'grant_paused' | 'grant_failures_pending' | 'grant_rate_limited' | 'grant_velocity'
     // This Mac's Touch ID approvals (device key).
-    | 'device_not_registered' | 'device_biometry' | 'device_cancelled' | 'device_unavailable' | 'device_invalid' | 'device_key' | 'device_unsupported' | 'device_remote_unsupported'
+    | 'device_not_registered' | 'device_biometry' | 'device_cancelled' | 'device_unavailable' | 'device_invalid' | 'device_key' | 'device_unsupported' | 'device_remote_unsupported' | 'device_approvals_off'
     | 'room_unreachable'
     // Paid, not delivered (node 502 `payment_settled_send_incomplete`), and its retry.
     | 'payment_settled_undelivered' | 'retry_unavailable' | 'retry_needs_admission' | 'undelivered_pending'
@@ -668,6 +668,8 @@ export type BudgetView = BudgetAccounting & {
   max_daily_msat: number;
   /** The live G1 node grant (`GET /pair/grant`) bounding this session's approvals. */
   node_grant: NodeGrantSummary | null;
+  /** Too many unresolved sends to track another: the host refuses every paid send. Absent on older hosts. */
+  ledger_full?: boolean;
 };
 
 /** What the node reports about its budget grant. No credentials or authority. */
@@ -751,7 +753,11 @@ export type PaymentReceipt = {
   amount_msat: number;
   status: 'settled' | 'pending' | 'inflight' | 'failed';
   paid_at_ms: number;
+  /** While not final: this payment's ledger id in the box's budget book, for `payment_outcome`. */
+  pending_id?: string;
 };
+/** What the box's budget book records about one payment: display only. */
+export type PaymentOutcome = { status: 'settled' | 'open' | 'unknown' };
 export type InviteView = { invite_id: string; invite_link: string; invitee: string; expires_at_ms: number };
 export type RedeemView = { inviter_pubkey: string; addr: string };
 export type FileReceipt = {

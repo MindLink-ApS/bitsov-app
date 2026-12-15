@@ -504,17 +504,26 @@ mod tests {
     // A CLI stand-in records the actual POSIX-shell argument boundaries. The
     // real CLI/control socket is exercised by the real-window UI-E2E fixture.
     struct Fixture { dir: tempfile::TempDir }
+    /// Writes a stand-in executable from a short-lived child shell, never from this process.
+    /// Tests run in parallel threads: if this process held the write descriptor while another
+    /// test forked, the forked child kept it open until its own exec, and on Linux executing
+    /// the script then failed with ETXTBSY. `sh` does not stop there: it goes on down PATH and
+    /// runs the real `date`, so the receipt took the wall clock instead of the fixture's.
+    fn write_stand_in(path: &Path, script: &str) {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"]).arg(path)
+            .stdin(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), script.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success(), "could not write {}", path.display());
+    }
     impl Fixture {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let cli = dir.path().join("konsensus");
-            std::fs::write(&cli, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$OWNER_TEST_ARGS\"\nprintf 1050 > \"$OWNER_TEST_CLOCK\"\nexit \"${OWNER_TEST_EXIT:-0}\"\n").unwrap();
-            std::fs::set_permissions(cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+            write_stand_in(&dir.path().join("konsensus"),
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$OWNER_TEST_ARGS\"\nprintf 1050 > \"$OWNER_TEST_CLOCK\"\nexit \"${OWNER_TEST_EXIT:-0}\"\n");
             let clock = dir.path().join("clock");
             std::fs::write(&clock, "1000").unwrap();
-            let date = dir.path().join("date");
-            std::fs::write(&date, "#!/bin/sh\ncat \"$OWNER_TEST_CLOCK\"\n").unwrap();
-            std::fs::set_permissions(date, std::fs::Permissions::from_mode(0o700)).unwrap();
+            write_stand_in(&dir.path().join("date"), "#!/bin/sh\ncat \"$OWNER_TEST_CLOCK\"\n");
             Self { dir }
         }
     }

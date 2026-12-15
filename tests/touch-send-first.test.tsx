@@ -23,6 +23,12 @@ import type {
 } from '../src/control/types';
 import viteConfig, { touchSendFirstFlag } from '../vite.config';
 
+// Runs entirely in virtual time, so its result is deterministic. Advancing 10 virtual minutes
+// still fires every app interval (clock, 1 s ticks, the 3 s poll) many hundreds of times, which
+// costs real CPU; on a loaded machine that went past vitest's 5 s wall-clock default with nothing
+// wrong. The budget below only bounds that real work; it changes no assertion.
+const SLOW_VIRTUAL_MS = 30_000;
+
 const OWN = '1'.repeat(64);
 const OWN2 = '2'.repeat(64);
 const A = 'a'.repeat(64);
@@ -513,7 +519,7 @@ describe('first-message Touch ID send (VITE_TOUCH_SEND_FIRST)', () => {
     expect(host.used('message_send')).toHaveLength(0);
   });
 
-  it('wait expiry: nothing sent after 10 minutes', async () => {
+  it('wait expiry: nothing sent after 10 minutes', { timeout: SLOW_VIRTUAL_MS }, async () => {
     vi.stubEnv('VITE_TOUCH_SEND_FIRST', '1');
     let releaseApprove!: () => void;
     const approveGate = new Promise<void>((r) => { releaseApprove = r; });

@@ -1,0 +1,103 @@
+import { createSignal, createUniqueId, For, onCleanup, onMount, Show } from 'solid-js';
+import { Portal } from 'solid-js/web';
+import { t, type CopyKey } from '../i18n';
+
+/**
+ * Plain answers to the questions people ask whoever set up their box. No links
+ * out, no contact, no promise of money back: what is true today, in words.
+ * The same words show in Settings → Help and, before the app opens, over the
+ * step someone is on (that step and its fields stay as they were).
+ */
+export const HELP_SECTIONS: { title: CopyKey; body: CopyKey; id: string }[] = [
+  { id: 'lost', title: 'helpLostTitle', body: 'helpLost' },
+  { id: 'new-phone', title: 'helpNewPhoneTitle', body: 'helpNewPhone' },
+  { id: 'new-box', title: 'helpNewBoxTitle', body: 'helpNewBox' },
+  { id: 'cost', title: 'helpCostTitle', body: 'helpCost' },
+];
+/** Every key the Help page shows: the guard reads exactly these. */
+export const HELP_KEYS: CopyKey[] = ['helpTitle', 'helpLede', ...HELP_SECTIONS.flatMap((s) => [s.title, s.body]), 'helpSeeDevices'];
+
+/**
+ * In Settings, onDevices opens the Devices page from the lost-phone answer, so the list is one tap
+ * away. Over a step (HelpLink) there is no Settings to open, so no button shows there.
+ */
+export function HelpPage(props: { headingId?: string; onDevices?: () => void }) {
+  return (
+    <section class="panel help-page" data-help-page aria-labelledby={props.headingId}>
+      <h3 id={props.headingId}>{t('helpTitle')}</h3>
+      <p class="hint">{t('helpLede')}</p>
+      <For each={HELP_SECTIONS}>
+        {(s) => (
+          <div class="help-section" data-help-section={s.id}>
+            <h4>{t(s.title)}</h4>
+            <p>{t(s.body)}</p>
+            <Show when={s.id === 'lost' && props.onDevices}>
+              {(open) => <button type="button" class="soft" data-help-see-devices onClick={() => open()()}>{t('helpSeeDevices')}</button>}
+            </Show>
+          </div>
+        )}
+      </For>
+    </section>
+  );
+}
+
+/**
+ * "Help" after a line that says to ask whoever set up the box. It opens the
+ * Help page over the current screen and closes back to it: nothing underneath
+ * is unmounted, so a step in progress keeps its place and what was typed.
+ */
+export function HelpLink() {
+  const [open, setOpen] = createSignal(false);
+  const headingId = createUniqueId();
+  let opener: HTMLButtonElement | undefined;
+  const close = () => { setOpen(false); opener?.focus(); };
+  return (
+    <>
+      {' '}
+      <button type="button" class="link" data-help-open ref={opener} aria-haspopup="dialog" onClick={() => setOpen(true)}>{t('helpOpen')}</button>
+      <Show when={open()}>
+        <Portal>
+          <HelpOverlay headingId={headingId} onClose={close} />
+        </Portal>
+      </Show>
+    </>
+  );
+}
+
+function HelpOverlay(props: { headingId: string; onClose: () => void }) {
+  let close!: HTMLButtonElement;
+  let root!: HTMLDivElement;
+  onMount(() => {
+    close.focus();
+    // Help is on top: its Escape closes Help only, never a sheet or step underneath.
+    // Tab stays inside Help; what is behind it is inert until Help closes.
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); props.onClose(); return; }
+      if (e.key === 'Tab') {
+        const items = [...root.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter((n) => !n.hasAttribute('disabled'));
+        if (items.length === 0) return;
+        const at = items.indexOf(document.activeElement as HTMLElement);
+        const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : (at === items.length - 1 ? 0 : at + 1);
+        e.preventDefault(); items[next].focus();
+      }
+    };
+    document.addEventListener('keydown', key, true);
+    const host = root.parentElement;
+    const behind = [...document.body.children].filter((n) => n !== host && !n.hasAttribute('inert'));
+    behind.forEach((n) => n.setAttribute('inert', ''));
+    onCleanup(() => {
+      document.removeEventListener('keydown', key, true);
+      behind.forEach((n) => n.removeAttribute('inert'));
+    });
+  });
+  return (
+    <div ref={root} class="info-scrim help-overlay" role="dialog" aria-modal="true" aria-labelledby={props.headingId} data-help-overlay>
+      <div class="info-modal help-overlay-card">
+        <HelpPage headingId={props.headingId} />
+        <div class="form-actions">
+          <button type="button" class="primary" data-help-close ref={close} onClick={() => props.onClose()}>{t('uiClose')}</button>
+        </div>
+      </div>
+    </div>
+  );
+}

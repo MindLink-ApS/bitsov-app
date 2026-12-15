@@ -1,4 +1,5 @@
 import { t, type CopyKey } from '../i18n';
+import { HelpLink } from '../control/HelpPage';
 import { deviceWord, isMobilePlatform } from '../platform';
 import type { JoinInput, JoinView } from './AddDevice';
 import { BoxIllustration } from './BoxIllustration';
@@ -298,6 +299,7 @@ export function Onboarding(props: {
                   <span class="target-radio-indicator" aria-hidden="true">✓</span>
                 </div>
               </div>
+              <p data-local-awake>{t('obMacAwakeShort')}</p>
               <p class="hint" data-local-only>{t('obMacOnlyHint')}</p>
             </div>
           </button>
@@ -520,7 +522,7 @@ export function Onboarding(props: {
                     {t('obCodeTripwire')}</p>
                 </Show>
                 <p class="hint">
-                  {t('obPackagedAppLimits')}</p>
+                  {t('obPackagedAppLimits')}<HelpLink /></p>
                 <p class="hint">{t('obLocalSecurityLimit')}</p>
               </div>
             </details>
@@ -550,7 +552,7 @@ export function Onboarding(props: {
             <Show when={props.pairing().reason}>{reason => (
               <details class="quiet-detail" data-soft-detail>
                 <summary>{t('uiDetails')}</summary>
-                <p class="hint">{onboardingDiagnostic(reason(), t('obPairingLinkHelp'))}</p>
+                <p class="hint">{onboardingDiagnostic(reason(), t('obPairingLinkHelp'))}<HelpLink /></p>
               </details>
             )}</Show>
           </div>
@@ -560,6 +562,7 @@ export function Onboarding(props: {
           <div class="panel pairing error" data-pairing="failed">
             <h2>{t('obPairingFailedTitle')}</h2>
             <SoftError message={onboardingDiagnostic(props.pairing().reason ?? t('obPairingFailed'), t('obPairingLinkHelp'))} summary={t('obCouldNotPair')} detailNote={t('obNoFallback')} onReconnect={props.onRetry} />
+            <p class="hint" data-help-after-error><HelpLink /></p>
           </div>
         </Match>
 

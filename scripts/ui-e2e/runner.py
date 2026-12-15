@@ -249,11 +249,15 @@ def owner_first_contact(command):
         raise RuntimeError('Owner first-contact FIXTURE command failed; see sanitized evidence.')
 
 
-def api(n, method, path, body=None, expect=None, token=None, anonymous=False):
+def api(n, method, path, body=None, expect=None, token=None, anonymous=False, authorization=None):
+    """`authorization` replaces the bearer header (a pairing proof). Headers
+    are never written to evidence: a proof is a credential."""
     conn = http.client.HTTPConnection('127.0.0.1', ports[n][0], timeout=40)
     raw = None if body is None else json.dumps(body)
     headers = {'Content-Type': 'application/json'}
-    if not anonymous:
+    if authorization is not None:
+        headers['Authorization'] = authorization
+    elif not anonymous:
         headers['Authorization'] = 'Bearer ' + (token or jwt(n))
     try:
         conn.request(method, '/api/v1' + path, raw, headers)
@@ -298,7 +302,13 @@ def pair_reader(n):
 
 def refresh_reader(n):
     key, client, _ = readers[n]
-    challenge = api(n, 'GET', '/pair/challenge?client_id=' + client, expect=200, anonymous=True)[1]['challenge']
+    # The node issues a local token challenge only against a fresh proof of
+    # the paired key: PairChallenge <unix ts>:<sig over
+    # "bitsov-pair-challenge-v1:<client_id>:<ts>"> (node #379).
+    stamp = int(time.time())
+    proof = key.sign(f'bitsov-pair-challenge-v1:{client}:{stamp}'.encode()).hex()
+    challenge = api(n, 'GET', '/pair/challenge?client_id=' + client, expect=200,
+                    authorization=f'PairChallenge {stamp}:{proof}')[1]['challenge']
     token = api(n, 'POST', '/pair/token', {'client_id': client, 'challenge': challenge,
                                            'signature': key.sign(challenge.encode()).hex()},
                 expect=200, anonymous=True)[1]['token']

@@ -256,6 +256,37 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
     await vi.waitFor(() => expect(mount.textContent).toContain('hello Robin'));
   });
 
+  // The host keeps one pending money record: while a paid message is not delivered, it
+  // refuses every new send that is not its retry, before paying (spend_unknown; host test
+  // a_paid_undelivered_message_refuses_every_new_send_until_retried_or_stopped). This stub
+  // answers as the host does. It pins what the app does with that refusal today: the paid
+  // card stays, nothing new is paid, and Deliver again still delivers the paid message.
+  it('a retyped message while one is paid and undelivered is refused by the host; nothing new is paid', async () => {
+    let pendingRecord = false;
+    const host = stubHost({
+      message_send: () => {
+        if (pendingRecord) throw { code: 'spend_unknown', message: 'Outcome unknown; another spend is blocked until reconciled. Check the pending result before sending again.' };
+        pendingRecord = true;
+        throw UNDELIVERED(2000, true);
+      },
+      message_retry: (args) => { pendingRecord = false; return { message_id: 'sent-r', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() }; },
+    });
+    await sendUndelivered(host);
+    type('[data-composer] textarea', 'hello Robin');
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+    submit();
+    await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(2));
+    await vi.waitFor(() => expect(mount.textContent).toContain('Outcome unknown'));
+    // The paid card is still the way out, and nothing else was paid.
+    expect($('[data-artifact="undelivered"]')).not.toBeNull();
+    expect($('[data-retry-delivery]')).not.toBeNull();
+    expect(host.used('payment_pay')).toHaveLength(0);
+    expect(host.used('message_retry')).toHaveLength(0);
+    $<HTMLButtonElement>('[data-retry-delivery]')!.click();
+    await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
+    expect(host.used('message_retry').map((c) => c.args)).toEqual([{ recipient: A, plaintext: 'hello Robin', approved_msat: null }]);
+  });
+
   it('offers no retry when the node did not say it will not pay again', async () => {
     const host = stubHost({ message_send: () => { throw UNDELIVERED(4000, false); } });
     await sendUndelivered(host);

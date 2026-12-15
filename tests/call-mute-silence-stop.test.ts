@@ -20,6 +20,12 @@ import type { MediaBridge, MediaLink } from '../src/control/mediaBridge';
 import { setLanguagePref } from '../src/i18n';
 import type { ActionError, CallQuote, CallReceipt, CallReservation, CallStatus } from '../src/control/types';
 
+// Runs entirely in virtual time, so its result is deterministic. Advancing 10 virtual minutes
+// still fires every app interval (clock, 1 s ticks, the 3 s poll) many hundreds of times, which
+// costs real CPU; on a loaded machine that went past vitest's 5 s wall-clock default with nothing
+// wrong. The budget below only bounds that real work; it changes no assertion.
+const SLOW_VIRTUAL_MS = 30_000;
+
 const OWN = '1'.repeat(64);
 const A = 'a'.repeat(64);
 const ID = '0123456789abcdef0123456789abcdef';
@@ -222,7 +228,7 @@ describe('a phone call muted, then unmuted into a silenced microphone', () => {
 });
 
 describe('a suspended phone call whose minute check arrives after the stop deadline', () => {
-  it('an overdue minute poll ends the call and pays no further minute', async () => {
+  it('an overdue minute poll ends the call and pays no further minute', { timeout: SLOW_VIRTUAL_MS }, async () => {
     const h = phone();
     await h.live();
     await vi.advanceTimersByTimeAsync(30_000);
@@ -246,7 +252,7 @@ describe('a suspended phone call whose minute check arrives after the stop deadl
     expect(h.pay).toHaveBeenCalledTimes(1);
   });
 
-  it('a status reply that arrives after the deadline ends the call and pays no further minute', async () => {
+  it('a status reply that arrives after the deadline ends the call and pays no further minute', { timeout: SLOW_VIRTUAL_MS }, async () => {
     const h = phone();
     await h.live();
     await vi.advanceTimersByTimeAsync(25_000);

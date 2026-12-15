@@ -160,3 +160,37 @@ async fn starter_build_flag_on_allows_requests_and_drops_raw_errors() {
         }
     }
 }
+
+#[test]
+fn starter_not_ready_names_only_known_node_refusals() {
+    use bitsov_app::starter::not_ready_reason;
+    let body = |reason: &str| serde_json::json!({"error":"not dispatched","code":"not_dispatched",
+        "reason":reason,"retry_allowed":true}).to_string();
+    for code in ["starter_disabled", "network_not_allowed", "hub_not_configured",
+        "trust_no_reserve_required", "hub_unsupported", "money_not_ready"] {
+        assert_eq!(not_ready_reason(400, &body(code)), Some(code));
+    }
+    assert_eq!(not_ready_reason(400, &body("NODE_SECRET raw reason")), None);
+    assert_eq!(not_ready_reason(500, &body("trust_no_reserve_required")), None);
+    assert_eq!(not_ready_reason(400, r#"{"code":"invalid_request_id","reason":"hub_not_configured"}"#), None);
+    assert_eq!(not_ready_reason(400, "not json"), None);
+}
+
+#[tokio::test]
+async fn starter_request_passes_a_known_setup_refusal_and_nothing_raw() {
+    if option_env!("VITE_STARTER_BALANCE") != Some("1") { return; }
+    for (reason, expected) in [
+        ("trust_no_reserve_required", "starter_not_ready:trust_no_reserve_required"),
+        ("NODE_SECRET raw reason", "Could not confirm the starter balance request."),
+    ] {
+        let routes: Routes = Arc::new(move |m, p, b| {
+            if m == "POST" && p == "/onboarding/starter-channel" {
+                return (400, serde_json::json!({"error":"not dispatched","code":"not_dispatched",
+                    "reason":reason,"retry_allowed":true}).to_string());
+            }
+            starter_routes("signet", true)(m, p, b)
+        });
+        let (node, _dir) = paired_fake(routes);
+        assert_eq!(do_starter_request(&node.state, OWN, STARTER_ID).await.unwrap_err(), expected);
+    }
+}

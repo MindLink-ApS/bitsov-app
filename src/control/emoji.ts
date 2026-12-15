@@ -45,3 +45,26 @@ export function bigEmojiCount(text: string | null | undefined): number {
   }
   return count;
 }
+
+/** How many recently picked emoji the picker shows first. */
+export const RECENT_MAX = 8;
+/** Kept only in this device's storage: never synced, sent or counted anywhere. */
+const RECENT_KEY = 'bitsov.emoji.recent';
+
+/** The recent list after picking `emoji`: it moves to the front, once, at most RECENT_MAX. */
+export function nextRecent(list: readonly string[], emoji: string): string[] {
+  return [emoji, ...list.filter((e) => e !== emoji)].slice(0, RECENT_MAX);
+}
+
+/** Recently picked emoji on this device; only ones the picker offers, so stored junk never shows. */
+export function loadRecent(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]');
+    const offered = new Set<string>(EMOJIS);
+    return Array.isArray(raw) ? raw.filter((e): e is string => typeof e === 'string' && offered.has(e)).slice(0, RECENT_MAX) : [];
+  } catch { return []; }
+}
+
+export function saveRecent(list: readonly string[]): void {
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, RECENT_MAX))); } catch { /* storage off: recents stay for this session only */ }
+}
