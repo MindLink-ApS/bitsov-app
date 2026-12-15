@@ -321,6 +321,53 @@ it('a final refusal with an unknown reason says only "Request refused", never th
   expect(host.textContent).not.toContain('NODE_SECRET');
 });
 
+it.each([['__proto__'], ['constructor'], ['toString'], ['hasOwnProperty']])('a refusal reason that is no word of ours (%s) says only "Request refused" and never throws', async (reason) => {
+  mount({ ...pending, state: 'refused', retry_allowed: false, reason } as StarterStatus); await flush();
+  expect(host.textContent).toContain('Request refused');
+  expect(host.textContent).not.toContain(reason);
+});
+
+it('a not-ready line goes away once a poll shows the request ready', async () => {
+  vi.useFakeTimers();
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => { throw 'starter_not_ready:money_not_ready'; });
+  const api = mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
+  expect(host.querySelector('[data-starter-not-ready="money_not_ready"]')).not.toBeNull();
+  // Still nothing requested: the line stays across a poll.
+  await vi.advanceTimersByTimeAsync(5000); await flush();
+  expect(host.querySelector('[data-starter-not-ready="money_not_ready"]')).not.toBeNull();
+  api.current.mockResolvedValue({ ...pending, state: 'ready', verified: true });
+  await vi.advanceTimersByTimeAsync(5000); await flush();
+  expect(host.querySelector('[data-starter-not-ready]')).toBeNull();
+});
+
+it('a not-ready line is replaced by a later failure', async () => {
+  let n = 0;
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => {
+    n += 1;
+    if (n === 1) throw 'starter_not_ready:money_not_ready';
+    throw 'starter_not_ready:hub_unsupported';
+  });
+  mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
+  expect(host.querySelector('[data-starter-not-ready="money_not_ready"]')).not.toBeNull();
+  host.querySelector('button')!.click(); await flush();
+  expect(host.querySelector('[data-starter-not-ready="hub_unsupported"]')).not.toBeNull();
+  expect(host.querySelector('[data-starter-not-ready="money_not_ready"]')).toBeNull();
+});
+
+it('a not-ready line is cleared by a later plain request failure', async () => {
+  let n = 0;
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => {
+    n += 1;
+    if (n === 1) throw 'starter_not_ready:money_not_ready';
+    throw 'node unreachable';
+  });
+  mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
+  expect(host.querySelector('[data-starter-not-ready="money_not_ready"]')).not.toBeNull();
+  host.querySelector('button')!.click(); await flush();
+  expect(host.querySelector('[data-starter-not-ready]')).toBeNull();
+  expect(host.textContent).toContain('Could not confirm the request.');
+});
+
 it('says the setup refusal in Danish', async () => {
   setLanguagePref('da');
   const request = vi.fn(async (_id: string): Promise<StarterStatus> => { throw 'starter_not_ready:trust_no_reserve_required'; });

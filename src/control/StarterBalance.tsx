@@ -28,7 +28,8 @@ const REFUSED_WORDS: Partial<Record<string, CopyKey>> = {
   hub_insufficient_funds: 'starterRefusedNoFunds',
 };
 const refusedWords = (reason: string | null | undefined) => {
-  const key = reason ? REFUSED_WORDS[reason] : undefined;
+  // Only the table's own entries: a reason like "__proto__" or "constructor" is unknown.
+  const key = reason && Object.prototype.hasOwnProperty.call(REFUSED_WORDS, reason) ? REFUSED_WORDS[reason] : undefined;
   return key ? `${t('starterRefused')}. ${t(key)}` : t('starterRefused');
 };
 const confirmed = (s: StarterStatus) => s.state === 'ready' && s.verified === true;
@@ -198,6 +199,9 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
 
   const accept = (next: StarterStatus, fromRequest = false) => {
     if (!alive) return;
+    // A box that would not send says why only until a request exists: any request
+    // state from the node replaces that line.
+    if (next.state !== 'not_requested') setNotReady(null);
     // Storage is the shared source of truth across StarterAutoStep and StarterStep;
     // resync before checking olderTerminal so an adopted ID is not misclassified.
     let readFailed = false;
@@ -251,7 +255,10 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
       if (result.ok) { setNotReady(null); accept(result.status, true); }
       else if (result.notReady) {
         if (alive) { setNotReady(result.notReady); setSavedId(null); setError(null); }
-      } else if (result.kind === 'storage' || alive) setError(result.kind);
+      } else {
+        if (alive) setNotReady(null);
+        if (result.kind === 'storage' || alive) setError(result.kind);
+      }
     } finally { if (alive) setBusy(false); }
   };
   const decline = () => {
