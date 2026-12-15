@@ -89,7 +89,7 @@ import { createCallAudio } from './callAudio';
 import { admitRoom, leaveRoom, localRoom, localRooms, newRoom, rememberRoom, ROOM_CAPABILITY, ROOM_PAGE, roomOf, sameRoom, sendRoom, type LegPlan, type LocalRoom } from './room';
 import { NewRoomPanel, RoomThread, type RoomSend, type ThreadRead } from './RoomPanel';
 import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileNameOf, isVoiceNote, type Recording, startRecording, VOICE_MAX_MS } from './voice';
-import { EMOJIS, bigEmojiCount, insertEmoji, loadRecent, nextRecent, saveRecent } from './emoji';
+import { EMOJIS, bigEmojiCount, insertEmoji, loadRecent, nextRecent, pickerMove, saveRecent } from './emoji';
 import { initials, lastLine } from './trackPreview';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
@@ -6448,20 +6448,21 @@ function Composer(props: {
     });
   };
   /**
-   * Arrow keys move between emoji (recent first, then the grid), Up and Down by one row,
-   * Home and End to the first and last. Enter or Space picks, as on any button.
+   * Arrow keys move between emoji (recent first, then the grid), Up and Down to the emoji
+   * drawn above or below, Home and End to the first and last. Enter or Space picks, as on any button.
    */
   const movePickerFocus = (e: KeyboardEvent) => {
     if (!emojiPicker || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
     const all = [...emojiPicker.querySelectorAll<HTMLButtonElement>('[data-emoji-recent], [data-emoji-pick]')];
     const at = all.indexOf(document.activeElement as HTMLButtonElement);
     if (at < 0) return;
-    // A row is as wide as the picker holds; without layout (or before it), the picker's 8.
-    const width = all[at].offsetWidth;
-    const cols = width > 0 ? Math.max(1, Math.floor(emojiPicker.clientWidth / width)) : EMOJI_COLUMNS;
-    const step: Record<string, number> = { ArrowLeft: at - 1, ArrowRight: at + 1, ArrowUp: at - cols, ArrowDown: at + cols, Home: 0, End: all.length - 1 };
+    // Rows are read from where the buttons are drawn; without layout (or before it), the picker's 8.
+    const cells = all.map((b) => {
+      const r = b.getBoundingClientRect();
+      return { section: b.hasAttribute('data-emoji-recent') ? 'recent' : 'grid', top: r.top, left: r.left, width: r.width, height: r.height };
+    });
     e.preventDefault();
-    all[Math.max(0, Math.min(all.length - 1, step[e.key]))].focus();
+    all[pickerMove(cells, at, e.key, EMOJI_COLUMNS)].focus();
   };
   const placePendingCaret = (el: HTMLTextAreaElement) => {
     if (pendingCaret === null) return;

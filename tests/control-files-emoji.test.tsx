@@ -427,6 +427,53 @@ describe('received files and emoji in the thread', () => {
     expect((document.activeElement as HTMLElement).getAttribute('data-emoji-pick')).toBe(EMOJIS[0]);
   });
 
+  it('Down from a single recent emoji goes to the emoji drawn under it, not eight further on; Up comes back', async () => {
+    stubHost();
+    await openShell();
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-picker]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-emoji-pick="🔥"]')!.click();
+    await vi.waitFor(() => expect(document.querySelectorAll('[data-emoji-recent]').length).toBe(1));
+    const key = (k: string) => (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    const at = () => document.activeElement as HTMLElement;
+    $<HTMLButtonElement>('[data-emoji-recent="🔥"]')!.focus();
+    // The recent row holds one emoji: the grid's first row starts right under it.
+    key('ArrowDown'); expect(at().getAttribute('data-emoji-pick')).toBe(EMOJIS[0]);
+    key('ArrowDown'); expect(at().getAttribute('data-emoji-pick')).toBe(EMOJIS[8]);
+    key('ArrowUp'); key('ArrowUp'); expect(at().getAttribute('data-emoji-recent')).toBe('🔥');
+    // From further along the grid's first row, Up still lands on the one recent emoji.
+    $<HTMLButtonElement>(`[data-emoji-pick="${EMOJIS[5]}"]`)!.focus();
+    key('ArrowUp'); expect(at().getAttribute('data-emoji-recent')).toBe('🔥');
+    // The top row stops there.
+    key('ArrowUp'); expect(at().getAttribute('data-emoji-recent')).toBe('🔥');
+  });
+
+  it('Up and Down follow the rows as drawn: padding and the gaps between emoji do not shift the column', async () => {
+    stubHost();
+    await openShell();
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-picker]')!.contains(document.activeElement)).toBe(true));
+    // A 240px picker with 8px padding and 2px gaps holds eight 26px buttons a row
+    // (8 × 26 + 7 × 2 = 222 of the 224 inside), though 240 / 26 rounds down to nine.
+    const picker = $<HTMLElement>('[data-emoji-picker]')!;
+    const buttons = [...picker.querySelectorAll<HTMLButtonElement>('[data-emoji-pick]')];
+    Object.defineProperty(picker, 'clientWidth', { configurable: true, value: 240 });
+    buttons.forEach((b, i) => {
+      const left = 8 + (i % 8) * 28;
+      const top = 8 + Math.floor(i / 8) * 30;
+      Object.defineProperty(b, 'offsetWidth', { configurable: true, value: 26 });
+      b.getBoundingClientRect = () => ({ left, top, width: 26, height: 28, right: left + 26, bottom: top + 28, x: left, y: top, toJSON: () => ({}) });
+    });
+    const key = (k: string) => (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    const at = () => (document.activeElement as HTMLElement).getAttribute('data-emoji-pick');
+    expect(at()).toBe(EMOJIS[0]);
+    key('ArrowDown'); expect(at()).toBe(EMOJIS[8]);
+    key('ArrowDown'); expect(at()).toBe(EMOJIS[16]);
+    key('ArrowUp'); expect(at()).toBe(EMOJIS[8]);
+    buttons[7].focus();
+    key('ArrowDown'); expect(at()).toBe(EMOJIS[15]);
+  });
+
   it('a mouse or touch press into the draft keeps the place it pressed; only a keyboard return moves the caret', async () => {
     stubHost();
     await openShell();

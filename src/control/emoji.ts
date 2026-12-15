@@ -68,3 +68,41 @@ export function loadRecent(): string[] {
 export function saveRecent(list: readonly string[]): void {
   try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, RECENT_MAX))); } catch { /* storage off: recents stay for this session only */ }
 }
+
+/** One emoji button as the picker shows it: which block it is in, and where it is drawn. */
+export type PickerCell = { section: string; top: number; left: number; width: number; height: number };
+
+/**
+ * The emoji an arrow key moves to, as an index into `cells` (the buttons in reading order).
+ *
+ * Rows are the rows as drawn: buttons of one block that share a top edge. So the recent
+ * row, however short, is a row of its own, and a row is as long as the picker really
+ * wrapped it; padding and the gaps between buttons need no arithmetic. Up and Down go to
+ * the button in the next row that is drawn closest under or over this one. Before layout
+ * (every width 0) a row is `fallbackColumns` buttons of one block, and Up and Down keep
+ * the place in the row. A row that is shorter gives its last button. The ends stop.
+ */
+export function pickerMove(cells: readonly PickerCell[], at: number, key: string, fallbackColumns: number): number {
+  const last = cells.length - 1;
+  if (at < 0 || at > last) return at;
+  if (key === 'Home') return 0;
+  if (key === 'End') return last;
+  if (key === 'ArrowLeft') return Math.max(0, at - 1);
+  if (key === 'ArrowRight') return Math.min(last, at + 1);
+  if (key !== 'ArrowUp' && key !== 'ArrowDown') return at;
+  const drawn = cells.some((c) => c.width > 0);
+  const rows: number[][] = [];
+  cells.forEach((c, i) => {
+    const row = rows[rows.length - 1];
+    const first = row ? cells[row[0]] : null;
+    const same = first !== null && first.section === c.section
+      && (drawn ? Math.abs(first.top - c.top) < Math.max(1, first.height / 2) : row!.length < Math.max(1, fallbackColumns));
+    if (same) row!.push(i); else rows.push([i]);
+  });
+  const r = rows.findIndex((row) => row.includes(at));
+  const to = rows[key === 'ArrowUp' ? r - 1 : r + 1];
+  if (!to) return at;
+  if (!drawn) return to[Math.min(to.length - 1, rows[r].indexOf(at))];
+  const x = cells[at].left;
+  return to.reduce((best, i) => (Math.abs(cells[i].left - x) < Math.abs(cells[best].left - x) ? i : best), to[0]);
+}
