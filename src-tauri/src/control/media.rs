@@ -129,6 +129,14 @@ pub fn is_video_payload(payload: &[u8]) -> bool {
     matches!(payload.first(), Some(0x20..=0x2F | 0x38..=0x3F))
 }
 
+/// Whether a payload carries audio: type byte `0x01` (mu-law) or `0x02` (Opus)
+/// followed by data, as `src/control/mediaFrame.ts` writes it. A HELLO
+/// (`0x00`) is not audio: the app repeats it on a timer of its own until the
+/// other side answers, whether or not anything is captured.
+pub fn is_audio_payload(payload: &[u8]) -> bool {
+    payload.len() > 1 && matches!(payload[0], 0x01 | 0x02)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaFrame {
     pub seq: u32,
