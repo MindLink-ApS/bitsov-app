@@ -190,7 +190,7 @@ describe('node money readiness', () => {
 
   it('a call the host refuses before it reserves or sends anything is not an unknown result', () => {
     // Each of these returns before the reservation and before any request to the node.
-    for (const code of ['call_unsupported', 'call_needs_contact', 'price_quote_unavailable']) {
+    for (const code of ['call_unsupported', 'call_needs_contact', 'price_quote_unavailable', 'call_not_started']) {
       expect(provenUnpaid(code), code).toBe(true);
     }
     // A plain node error proves nothing either way; nor does a second press while
@@ -201,6 +201,9 @@ describe('node money readiness', () => {
     try {
       expect(asActionError({ code: 'price_quote_unavailable', message: 'Call price unavailable: timed out. Nothing was sent or paid.' }).message)
         .toBe('Opkaldsprisen er ikke tilgængelig: timed out. Intet blev sendt eller betalt.');
+      // A new call's offer the host gave up before its reservation: the host's own words, in Danish.
+      expect(asActionError({ code: 'call_not_started', message: 'Your box did not answer in time, so the call was not started. Nothing was sent or paid.' }).message)
+        .toBe('Din boks svarede ikke i tide, så opkaldet blev ikke startet. Intet blev sendt eller betalt.');
     } finally {
       setLanguagePref('en');
     }

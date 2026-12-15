@@ -19,6 +19,8 @@ const PROVEN_UNPAID = new Set([
   'call_uplink_silent',
   // Refused by the host before any reservation or request for this call.
   'call_unsupported', 'call_needs_contact',
+  // A new call's offer the host gave up before anything was reserved, journaled or sent.
+  'call_not_started',
   // The box approval ends before this call could: refused by the host before dispatch.
   'call_window_short',
   // M6 call minutes: refused by the host before paying, or by the node under its grant / not dispatched.

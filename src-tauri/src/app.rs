@@ -5885,6 +5885,25 @@ struct Charge {
     /// A node-routed paid offer or a paid answer: the grant read under the
     /// money lock must also outlast this node's call limit (`call_window_fits`).
     call_window: bool,
+    /// A new call's offer: the time after which it is no longer started. Read
+    /// under the money lock, before anything is reserved or sent.
+    not_after_ms: Option<StartDeadline>,
+}
+
+/// When a new call's offer stops being started, on two clocks. The time of day
+/// goes on while the device sleeps, but its owner can set it; the steady clock
+/// cannot be set, but may stand still in sleep. Late by either is late.
+#[derive(Clone, Copy)]
+struct StartDeadline { wall_ms: u64, steady_ms: u64 }
+
+impl StartDeadline {
+    fn after(limit: Duration) -> Self {
+        let limit = limit.as_millis() as u64;
+        Self { wall_ms: now_ms().saturating_add(limit), steady_ms: steady_ms().saturating_add(limit) }
+    }
+    fn passed(&self, wall_now: u64, steady_now: u64) -> bool {
+        wall_now > self.wall_ms || steady_now > self.steady_ms
+    }
 }
 
 fn budget_dir(state: &NodeState) -> Result<(PathBuf, String), ActionError> {
@@ -5964,6 +5983,7 @@ fn plan_manual_charge(state: &NodeState, target: &str, max_msat: u64) -> Result<
         target: target.into(), room: false, confirm: None,
         readmission_possible: false, confirmed: false, operation: false, envelope_ids: None, failure_final_on: None,
         call_window: false,
+        not_after_ms: None,
     })
 }
 
@@ -6266,6 +6286,13 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
     // replaced by a short one after the earlier checks still refuses it.
     if charge.as_ref().is_some_and(|c| c.call_window) {
         if let Some(g) = &node_grant { call_window_fits(state, g.expires_at_ms())?; }
+    }
+    // A new call's offer that waited past its start limit (for this lock, or
+    // while the device slept) is not started late: nobody is rung minutes
+    // after the tap. Before anything is reserved or sent.
+    if cfg!(test) { pause_points::at(&state.api_base, "before_reserve").await; }
+    if charge.as_ref().and_then(|c| c.not_after_ms).is_some_and(|not_after| not_after.passed(now_ms(), steady_ms())) {
+        return Err(call_not_started());
     }
     let reserve_msat = match (&charge, &node_grant) {
         // A zero cap: the node pays nothing, re-admission included.
@@ -8266,7 +8293,7 @@ async fn do_message_send_inner(
             body["max_routing_fee_msat"] = serde_json::json!(ask.max_routing_fee_msat);
         }
     }
-    let charge = Charge { target: target.clone(), room: is_room, confirm: plan.confirm, readmission_possible, confirmed: node_ok.is_some(), operation: caps.operations && !is_room, envelope_ids: Some(caps.envelope_ids), failure_final_on: final_failure_node(&caps.status), call_window: false };
+    let charge = Charge { target: target.clone(), room: is_room, confirm: plan.confirm, readmission_possible, confirmed: node_ok.is_some(), operation: caps.operations && !is_room, envelope_ids: Some(caps.envelope_ids), failure_final_on: final_failure_node(&caps.status), call_window: false, not_after_ms: None };
     let sent = money_post(state, auth, "/messages/compose", body.clone(), max_msat, Some(charge)).await;
     let sent = match sent {
         // After a reconnect or restart the contact asks for admission again,
@@ -8439,7 +8466,7 @@ async fn do_message_retry_with_approval(state: &NodeState, recipient: &str, plai
         confirm_first_contact(state, &target, cap, contact_budget, caps.readmission_possible).await?;
     }
     // Nothing can be paid under a zero cap, re-admission included.
-    let charge = Charge { target: target.clone(), room: false, confirm: None, readmission_possible: readmission_possible && approved_msat.is_some(), confirmed: approved_msat.is_some(), operation: caps.operations, envelope_ids: Some(caps.envelope_ids), failure_final_on: None, call_window: false };
+    let charge = Charge { target: target.clone(), room: false, confirm: None, readmission_possible: readmission_possible && approved_msat.is_some(), confirmed: approved_msat.is_some(), operation: caps.operations, envelope_ids: Some(caps.envelope_ids), failure_final_on: None, call_window: false, not_after_ms: None };
     let text = match money_post_with(state, auth, "/messages/compose", body, cap, Some(charge), Some(&undelivered)).await {
         // The node pays re-admission under a cap that fits the contact's signed
         // quote: Retry delivery (zero cap) asks the owner for that price.
@@ -9102,6 +9129,21 @@ mod pause_points {
         gates.retain(|g| !(g.api_base == api_base && g.point == point && Arc::ptr_eq(&g.release, release)));
     }
 
+    static START_LIMITS: Mutex<Vec<(String, std::time::Duration)>> = Mutex::new(Vec::new());
+
+    /// This node's call start limit, when a test set one. Tests only.
+    #[cfg_attr(any(not(test), feature = "mobile"), allow(dead_code))]
+    pub fn set_start_limit(api_base: &str, limit: std::time::Duration) {
+        let mut limits = START_LIMITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        limits.retain(|(base, _)| base != api_base);
+        limits.push((api_base.into(), limit));
+    }
+
+    pub fn start_limit(api_base: &str) -> Option<std::time::Duration> {
+        START_LIMITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter().find(|(base, _)| base == api_base).map(|(_, limit)| *limit)
+    }
+
     pub async fn at(api_base: &str, point: &'static str) {
         let gate = {
             let mut gates = GATES.lock().unwrap();
@@ -9495,6 +9537,7 @@ async fn do_call_block(state: &NodeState, peer: &str, call_id: &str, seq: u32) -
             envelope_ids: Some(caps.envelope_ids),
             failure_final_on: final_failure_node(&caps.status),
             call_window: false,
+            not_after_ms: None,
         };
         // Refused or ended while this minute was prepared: nothing is sent.
         consent_payable(state, &consent, hold.reserved_msat)?;
@@ -9584,6 +9627,24 @@ async fn do_call_signal_for_admission(
     do_call_signal_bounded(state, peer, kind, plaintext, max_msat, admission, None, None).await
 }
 
+/// How long a new call's offer may take to prepare (prices, approval, grant)
+/// before it is given up unsent. The app stops waiting for a signal after 30 s
+/// and then cannot say what became of it; a slow box is answered before that.
+const CALL_START_LIMIT: Duration = Duration::from_secs(15);
+
+fn call_start_limit(state: &NodeState) -> Duration {
+    // Tests shorten the limit for one node; a build that is not a test never does.
+    if cfg!(test) {
+        if let Some(limit) = pause_points::start_limit(&state.api_base) { return limit; }
+    }
+    CALL_START_LIMIT
+}
+
+/// The offer was given up before anything was reserved, journaled or sent.
+fn call_not_started() -> ActionError {
+    ActionError::new("call_not_started", "Your box did not answer in time, so the call was not started. Nothing was sent or paid.")
+}
+
 /// `minutes`: an offer under the minutes the owner agreed to. Its routing
 /// ceiling is at most the agreed allowance per minute (the caller's node
 /// takes the offer's routing ceiling as every block's, never wider), and it
@@ -9611,7 +9672,14 @@ async fn do_call_signal_bounded(
         }
     }
     let mut existing_operation = admission.map(|r| r.op_id.clone()).or_else(|| pending_operation_id(state).unwrap_or_default());
+    // A new call's offer is prepared within `CALL_START_LIMIT`, or not started.
+    let start_limit = (kind == act::KIND_CALL_OFFER && admission.is_none()).then(|| call_start_limit(state));
+    let not_after_ms = start_limit.map(StartDeadline::after);
     let result = async {
+    // Everything before the locked money path: reads and checks only. Nothing
+    // is reserved, journaled or sent here, so giving up here proves no send.
+    let prepared = async {
+    if cfg!(test) { pause_points::at(&state.api_base, "call_prepare").await; }
     let target = control::node_id(peer).map_err(ActionError::invalid)?;
     let signal_node_id = state.node_id.lock().unwrap().clone().unwrap_or_default();
     // Bind ordinary renderer hangups too, before any quote/auth await.
@@ -9751,6 +9819,15 @@ async fn do_call_signal_bounded(
         envelope_ids: Some(caps.envelope_ids),
         failure_final_on: final_failure_node(&caps.status),
         call_window: !continuity && (kind == act::KIND_CALL_ANSWER || (kind == act::KIND_CALL_OFFER && minutes.is_some())),
+        not_after_ms,
+    };
+    Ok::<_, ActionError>((auth, body, charge, target, signal_node_id))
+    };
+    // The preparation ends first, then the send begins: a preparation that
+    // ran out of time is dropped and never goes on to send.
+    let (auth, body, charge, target, signal_node_id) = match start_limit {
+        Some(limit) => tokio::time::timeout(limit, prepared).await.map_err(|_| call_not_started())??,
+        None => prepared.await?,
     };
     let text = money_post(state, auth, "/messages/compose", body, max_msat, Some(charge)).await?;
     let reply: act::SendReply = text.decode("/messages/compose")?;
@@ -10069,6 +10146,7 @@ async fn do_porch_read(state: &NodeState, peer: &str, path: &str, max_msat: u64)
         envelope_ids: None,
         failure_final_on: None,
         call_window: false,
+        not_after_ms: None,
     };
     let (text, accounted) = porch_post(state, auth, body, max_msat, charge).await?;
     porch::project(&text, &target, &path, accounted, now_unix().max(0) as u64).map_err(|e| {
@@ -10274,6 +10352,7 @@ async fn do_file_send(
         envelope_ids: Some(caps.envelope_ids),
         failure_final_on: None,
         call_window: false,
+        not_after_ms: None,
     };
     let text = money_post(
         state,
@@ -16911,7 +16990,7 @@ mod control_act_tests {
             // A minute reaches the node only under an admitted, confirmed consent.
             if kind == 404 { admit_minutes(&node.state, A, CALL_ID); }
             let charge = Charge { target: A.into(), room, confirm: None, readmission_possible: false,
-                confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false };
+                confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None };
             let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()), path,
                 serde_json::json!({"recipient": A, "is_room": room, "kind": kind, "plaintext": OFFER}),
                 15000, Some(charge), None).await.unwrap_err();
@@ -16963,7 +17042,7 @@ mod control_act_tests {
             journal.save(&prior).unwrap();
             drop(journal);
             let charge = Charge { target: A.into(), room: false, confirm: None, readmission_possible: false,
-                confirmed: false, operation: has_operation_id, envelope_ids: Some(true), failure_final_on: None, call_window: false };
+                confirmed: false, operation: has_operation_id, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None };
             let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()),
                 "/messages/compose", body, 15000, Some(charge), prior.undelivered.as_ref()).await.unwrap_err();
             if has_operation_id && (kind == 400 || !delivery_retry) {
@@ -17284,7 +17363,7 @@ mod control_act_tests {
         let mut body = act::compose_body(ROOM, true, "hi").unwrap();
         body["max_total_msat"] = serde_json::json!(13000);
         body["max_recipient_msat"] = serde_json::json!({A: 7000, C: 6000});
-        let charge = Charge { target: ROOM.into(), room: true, confirm: plan.confirm, readmission_possible: false, confirmed: false, operation: true, envelope_ids: None, failure_final_on: None, call_window: false };
+        let charge = Charge { target: ROOM.into(), room: true, confirm: plan.confirm, readmission_possible: false, confirmed: false, operation: true, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None };
         money_post(&ops.state, auth, "/messages/compose", body, 13000, Some(charge)).await.unwrap();
         assert_eq!(op_ids(&node), [None]);
         assert_eq!(op_ids(&ops), [None], "genome refuses operation_id for rooms (slice 4)");
@@ -17989,7 +18068,7 @@ mod control_act_tests {
                     else if command == "porch" {
                         porch_post(&node.state, Auth::Window(0), serde_json::json!({}), 6000,
                             Charge { target: A.into(), room: false, confirm: None,
-                                readmission_possible: false, confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false }).await.map(|_| ())
+                                readmission_possible: false, confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None }).await.map(|_| ())
                     }
                     else { money_post_with(&node.state, Auth::Window(0), "/messages/compose",
                         serde_json::json!({}), 7000, None, None).await.map(|_| ()) }
@@ -26053,7 +26132,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             journal.record_outcome(&prior, spend_journal::OperationState::Unpaid, None).unwrap();
         }
         let charge = Charge { target: A.into(), room: false, confirm: None, readmission_possible: false,
-            confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false };
+            confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None };
         let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()),
             "/messages/compose", body, 15000, Some(charge), None).await.unwrap_err();
         assert_eq!(err.code, "not_dispatched");
@@ -26098,6 +26177,89 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let mut grant = g1_grant(3600, 400_000, 21_000);
         grant["per_call_max_msat"] = 20_000.into();
         *g1.grant.lock().unwrap() = grant;
+        let receipt = do_call_signal(&node.state, A, 400, OFFER, 15_000).await.unwrap();
+        assert_eq!(receipt.total_msat, 15_000);
+        assert_eq!(composes(&node), 1);
+    }
+
+    /// A new call's start limit is held on two clocks, and late by either is
+    /// late: a time of day set back does not let a late offer out, and a sleep
+    /// the steady clock did not count does not either.
+    #[test]
+    fn a_new_calls_start_limit_is_late_by_either_clock() {
+        let deadline = StartDeadline { wall_ms: 1_000_000, steady_ms: 5_000 };
+        assert!(!deadline.passed(1_000_000, 5_000), "at the limit on both clocks it is still in time");
+        assert!(deadline.passed(1_000_001, 5_000), "the time of day alone is past the limit");
+        assert!(deadline.passed(900_000, 5_001), "the time of day was set back, the steady clock is past the limit");
+        assert!(!deadline.passed(0, 0));
+        // What a new offer gets: the limit from now, on each clock.
+        let (wall, steady) = (now_ms(), steady_ms());
+        let made = StartDeadline::after(Duration::from_secs(15));
+        assert!((wall + 15_000..wall + 16_000).contains(&made.wall_ms), "{} from {wall}", made.wall_ms);
+        assert!((steady + 15_000..steady + 16_000).contains(&made.steady_ms), "{} from {steady}", made.steady_ms);
+    }
+
+    /// A new call's offer has `CALL_START_LIMIT` to be prepared and to reach its
+    /// reservation. Past that it is refused as proven unpaid and never sent.
+    #[tokio::test]
+    async fn a_new_calls_offer_that_is_not_ready_in_time_is_not_started() {
+        let routes = call_routes(Some(10_000));
+        let first: Routes = Arc::new(move |m, p, b| {
+            if p == "/status" {
+                return (200, serde_json::json!({"api_capabilities": [
+                    "paid_send_caps_v1", "room_terminal_outcomes_v1", "spend_budget_grant_v1",
+                    "message_operations_v1"]}).to_string());
+            }
+            if p.contains("/call") || p == "/payments/price/401" || p == "/messages/compose" {
+                routes(m, p, b)
+            } else { (0, String::new()) }
+        });
+        let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(first));
+        g1_approved(&node, 500_000).await;
+        with_book(&node.state, true, |b| b.set_limit(A, false, 50_000)).unwrap();
+        let mut grant = g1_grant(3600, 400_000, 21_000);
+        grant["per_call_max_msat"] = 20_000.into();
+        *g1.grant.lock().unwrap() = grant;
+        let limit = |ms: u64| pause_points::set_start_limit(&node.state.api_base, Duration::from_millis(ms));
+        let nothing_started = |node: &Fake| {
+            assert_eq!(composes(node), 0, "nothing was sent");
+            assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_none(), "no pending journal entry");
+            let budget = budget_now(&node.state);
+            assert_eq!((budget.spent_msat, budget.unsettled_msat), (0, 0), "nothing spent or unsettled");
+        };
+
+        // The preparation itself runs out of time: it is dropped where it waits.
+        limit(40);
+        let (_arrived, _held) = pause_points::arm(&node.state.api_base, "call_prepare");
+        let seen = node.seen.lock().unwrap().len();
+        let error = tokio::time::timeout(Duration::from_secs(10), do_call_signal(&node.state, A, 400, OFFER, 15_000)).await
+            .expect("the preparation is given up at the start limit").unwrap_err();
+        assert_eq!(error.code, "call_not_started");
+        assert!(error.message.ends_with("was sent or paid."), "{}", error.message);
+        assert_eq!(node.seen.lock().unwrap().len(), seen, "no request to the node");
+        nothing_started(&node);
+
+        // Prepared in time, but the limit passed before the reservation (the
+        // money lock was busy, or the device slept): refused there, unsent.
+        limit(1_500);
+        let (arrived, release) = pause_points::arm(&node.state.api_base, "before_reserve");
+        let (late, ()) = tokio::join!(do_call_signal(&node.state, A, 400, OFFER, 15_000), async {
+            arrived.notified().await;
+            tokio::time::sleep(Duration::from_millis(1_700)).await;
+            release.notify_one();
+        });
+        assert_eq!(late.unwrap_err().code, "call_not_started");
+        nothing_started(&node);
+
+        // Only a new call's offer has a start limit: a hangup is never refused by it.
+        limit(0);
+        assert_eq!(do_call_signal(&node.state, A, 400, OFFER, 15_000).await.unwrap_err().code, "call_not_started");
+        let hangup = r#"{"v":1,"call_id":"0123456789abcdef0123456789abcdef"}"#;
+        assert_ne!(do_call_signal(&node.state, A, 403, hangup, 6_000).await.map(|_| "").unwrap_or_else(|e| e.code), "call_not_started");
+        nothing_started(&node);
+
+        // Within the limit the same offer is sent and paid once.
+        limit(CALL_START_LIMIT.as_millis() as u64);
         let receipt = do_call_signal(&node.state, A, 400, OFFER, 15_000).await.unwrap();
         assert_eq!(receipt.total_msat, 15_000);
         assert_eq!(composes(&node), 1);
@@ -28520,7 +28682,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         spend_advance(&node.state, true).await.unwrap();
         let (auth, plan) = plan_message(&node.state, A, false, 5000, None).unwrap();
         let charge = Charge { target: A.into(), room: false, confirm: plan.confirm, readmission_possible: false,
-            confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false };
+            confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None };
         reserve(&node.state, auth, &charge, "charge-1", 5000).unwrap();
         reserve(&node.state, auth, &charge, "charge-1", 5000).unwrap();
         let rows = with_book(&node.state, false, |b| Ok(b.ledger.iter().filter(|e| e.id == "charge-1").count())).unwrap();
