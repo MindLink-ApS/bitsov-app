@@ -90,6 +90,7 @@ import { admitRoom, leaveRoom, localRoom, localRooms, newRoom, rememberRoom, ROO
 import { NewRoomPanel, RoomThread, type RoomSend, type ThreadRead } from './RoomPanel';
 import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileNameOf, isVoiceNote, type Recording, startRecording, VOICE_MAX_MS } from './voice';
 import { EMOJIS, bigEmojiCount, insertEmoji, loadRecent, nextRecent, saveRecent } from './emoji';
+import { initials, lastLine } from './trackPreview';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import type { PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
@@ -438,6 +439,8 @@ let artifactSeq = 0;
 /** An artifact before it has an id; `at` defaults to now. Distributes over the union. */
 type NewArtifact = Artifact extends infer A ? (A extends Artifact ? Omit<A, 'id' | 'at'> & { at?: number } : never) : never;
 
+/** Chat list previews start this long after the contacts load (startup reads go first). */
+const PREVIEW_DELAY_MS = 1500;
 /** A price request their box refused for asking too often (HTTP 429) says when to ask
  *  again: that wait in ms, at most 30 s (10 s when it names none). Anything else: null. */
 export const quoteRetryAfterMs = (error: unknown): number | null => {
@@ -1128,6 +1131,37 @@ export function ControlCenter(props: Props) {
       setMembraneReadAt(read.read_at);
     }) : Promise.resolve();
 
+  // Chat list previews for contacts not opened yet (after a restart, say): one history read each,
+  // kept apart from the threads so nothing is claimed, merged or counted as unread. They are the
+  // lowest priority: they wait until startup is done, go one at a time, and stay out of the two
+  // shared read slots, so they never delay a price, budget or thread read.
+  const [previews, setPreviews] = createStore<Record<string, { text: string; at: number } | null>>({});
+  const previewAsked = new Set<string>();
+  // Threads whose history has been read. A thread made only by live traffic (a file, a call
+  // receipt, a room envelope) on a chat never opened is partial, so its preview is still read.
+  const historyRead = new Set<string>();
+  /** The newest text line of what is known: the thread here, or the preview read for a chat not opened yet. */
+  const newestLine = (key: string) => {
+    const thread = threads.t[key] ? lastLine(threads.t[key]) : null;
+    const preview = previews[key] ?? null;
+    return !thread ? preview : !preview ? thread : preview.at > thread.at ? preview : thread;
+  };
+  let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  const readPreviews = async () => {
+    for (const p of untrack(peers)) {
+      const id = p.node_id.toLowerCase();
+      const key = trackKey({ kind: 'peer', id });
+      if (previewAsked.has(key) || historyRead.has(key) || !untrack(live)) continue;
+      previewAsked.add(key);
+      try { setPreviews(key, lastLine(await props.source.messages(id))); }
+      catch { previewAsked.delete(key); }
+    }
+  };
+  createEffect(on(peers, () => {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => void readPreviews(), PREVIEW_DELAY_MS);
+  }));
+  onCleanup(() => clearTimeout(previewTimer));
   const loadThread = (t: TrackRef) => {
     if (t.kind === 'bound') {
       // The node's room thread: both directions, our copies of one message as one entry.
@@ -1138,6 +1172,7 @@ export function ControlCenter(props: Props) {
     const key = trackKey(t);
     void readThread(key, () => source.messages(t.id), (page) => {
       // History can already hold a message still sending here: its bubble claims it, as for the live echo.
+      historyRead.add(key);
       for (const m of page) claimEcho(m, t.kind === 'room' ? t.id : null);
       setThreads('t', key, (old) => mergeMessages(old ?? [], page));
       if (t.kind === 'peer') {
@@ -2705,6 +2740,7 @@ export function ControlCenter(props: Props) {
         onNewRoom={() => setRoomPlan(true)}
         knocks={knocks()}
         nameOf={nameOf}
+        lastOf={newestLine}
         unread={Object.entries(missedCalls.unread()).reduce((all, [key, count]) => ({ ...all, [key]: (all[key] ?? 0) + count }), { ...threads.unread })}
         openKey={openKey()}
         ownId={ownId()}
@@ -2908,6 +2944,7 @@ export function ControlCenter(props: Props) {
                   <Conversation
                     nodeRooms={nodeRooms()}
                     moneyBlocked={moneyBlocked()}
+                    linkDown={!live()}
                     track={t()}
                     name={trackName(t())}
                     peer={t().kind === 'peer' ? peerById().get((t() as { id: string }).id) : undefined}
@@ -3439,6 +3476,8 @@ function Rail(props: {
   onProfile: () => void;
   onWallet: () => void;
   balanceMsat: number | null;
+  /** A contact row's newest text line and its time (text only, never an amount). */
+  lastOf?: (key: string) => { text: string; at: number } | null;
   /** Owner approvals this device may give, waiting now (0 hides the badge and the menu entry). */
   approvalsWaiting?: number;
   onApprovals?: () => void;
@@ -3466,18 +3505,30 @@ function Rail(props: {
     const key = props.openKey ?? '';
     if (advanced && (key === 'ai' || key === 'discover' || key === 'porch' || key.startsWith('assistant:'))) advanced.open = true;
   });
-  const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null) => {
+  // Today: the time; earlier: the day, as other messengers' chat lists do.
+  const when = (at: number) => (new Date(at).toDateString() === new Date().toDateString() ? clock(at) : day(at));
+  const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null, row?: boolean) => {
     const key = trackKey(t);
+    const shown = () => (typeof name === 'function' ? name() : name);
+    const last = () => (row ? props.lastOf?.(key) ?? null : null);
     return (
       <button
         class="track-link"
+        classList={{ 'track-row': !!row }}
         data-track={key}
         aria-current={props.openKey === key}
         disabled={!props.active}
         onClick={() => props.onOpen(t)}
       >
-        <span class="name">{typeof name === 'function' ? name() : name}<Show when={sub?.()}>{(s) => <span class="track-claimed" data-track-claimed>{s()}</span>}</Show></span>
-        <Show when={t.kind === 'peer' && isPersonMuted(t.id)}><span class="track-muted hint" data-track-muted>{tr('caMutedPerson')}</span></Show>
+        <Show when={row}><span class="track-avatar" aria-hidden="true" data-track-avatar>{initials(shown())}</span></Show>
+        <span class="track-text">
+          <span class="name">{shown()}<Show when={sub?.()}>{(s) => <span class="track-claimed" data-track-claimed>{s()}</span>}</Show></span>
+          <Show when={t.kind === 'peer' && isPersonMuted(t.id)}><span class="track-muted hint" data-track-muted>{tr('caMutedPerson')}</span></Show>
+          <Show when={last()}>{(l) => <span class="track-last" data-track-last>
+            <span class="track-last-text">{l().text}</span>
+            <time class="track-last-time" data-track-last-time>{when(l().at)}</time>
+          </span>}</Show>
+        </span>
         <Show when={(props.unread[key] ?? 0) > 0} fallback={meta}>
           <span class="badge" aria-label={tr('uiNew', props.unread[key])}>{props.unread[key]}</span>
         </Show>
@@ -3517,7 +3568,7 @@ function Rail(props: {
           }>
             {(p) =>
               item({ kind: 'peer', id: p.node_id.toLowerCase() }, () => peerName(p, p.node_id), <span class={`dot ${p.connected ? 'ok' : ''}`} title={p.connected ? tr('uiConnected') : tr('uiOffline')} />,
-                () => !petnameOf(p.node_id) && claimedName(p) ? tr('contactCallsThemselves', claimedName(p)!) : null)
+                () => !petnameOf(p.node_id) && claimedName(p) ? tr('contactCallsThemselves', claimedName(p)!) : null, true)
             }
           </For>
         </Show>
@@ -3747,6 +3798,8 @@ function Bolt() {
 function Conversation(props: {
   nodeRooms: boolean;
   moneyBlocked: boolean;
+  /** The box itself is unreachable (not only payments not ready): names a dropped send's reason. */
+  linkDown?: boolean;
   track: TrackRef;
   name: string;
   peer: Peer | undefined;
@@ -4015,6 +4068,7 @@ function Conversation(props: {
           .find((op) => op.state === 'admission_resumable' && props.track.kind === 'peer' && op.peer === props.track.id)}
         ownId={props.ownId}
         moneyBlocked={props.moneyBlocked}
+        linkDown={props.linkDown}
         track={props.track}
         name={props.name}
         cost={cost()}
@@ -4318,7 +4372,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const gateDescribed = () => (phoneGate() !== null ? gateId : undefined);
   const off = () => phoneGate() !== null || props.blocked || cost() === null || props.actions.callActive() || noMinutePrice() || noMinutesPaid();
   const title = () =>
-    phoneGate() ?? why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
+    phoneGate() ?? (props.blocked ? tr('callWaitsForPayments') : null) ?? why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
       ? tr('uiUpToToRingTheirCallPricePlus', fmtAmount(cost()!, 'up'), fmtAmount(quote()!.offer_msat! + quote()!.offer_max_routing_fee_msat, 'up'), feeCeiling(quote()!.offer_max_routing_fee_msat), fmtAmount(signalCost(quote()!), 'up'), fmtAmount(callCost(quote()!)!, 'up'), callStunLabel())
       : tr('uiReadingTheirCallPrice'));
   const priceReady = () => !refreshing() && why() === null;
@@ -6189,6 +6243,7 @@ function Composer(props: {
   admissionResume?: OpView;
   ownId: string;
   moneyBlocked: boolean;
+  linkDown?: boolean;
   track: TrackRef;
   name: string;
   cost: ReturnType<typeof costToSend>;
@@ -7464,7 +7519,8 @@ function Composer(props: {
     if (c && trackKey(props.track) === trackKey(c.track) && msat !== c.msat) dropConsent(tr('uiThePriceChangedWhileItWaitedForApproval'));
   }, { defer: true }));
   createEffect(on(() => trackKey(props.track), () => { cancelHanded(); dropConsent(tr('uiYouLeftThisChatBeforeItWasApproved')); }, { defer: true }));
-  createEffect(() => { if (props.moneyBlocked) dropConsent(tr('uiYourNodeWentOfflineBeforeItWasApproved')); });
+  // The reason follows the link: a box that is unreachable, or one that is up with payments not ready (D7, 15 Dec).
+  createEffect(() => { if (props.moneyBlocked) dropConsent(tr(props.linkDown ? 'uiBoxWentOfflineBeforeItWasApproved' : 'uiYourNodeWentOfflineBeforeItWasApproved')); });
   createEffect(on(consent, (c) => {
     if (!c) return;
     const timer = setTimeout(() => { if (untrack(consent) === c) dropConsent(tr('uiItWasNotApprovedWithin10Minutes')); }, Math.max(0, c.until - Date.now()));
@@ -7598,7 +7654,7 @@ function Composer(props: {
     setHanded((list) => list.filter((x) => x !== p));
     if (p.cancelled) return p.cancelReason ?? tr('uiYouLeftThisChatBeforeItWasSent');
     if (trackKey(props.track) !== trackKey(p.track)) return tr('uiYouLeftThisChatBeforeItWasSent');
-    if (props.moneyBlocked) return tr('uiYourNodeWentOfflineBeforeItWasSent');
+    if (props.moneyBlocked) return tr(props.linkDown ? 'uiBoxWentOfflineBeforeItWasSent' : 'uiYourNodeWentOfflineBeforeItWasSent');
     if (Date.now() >= p.until) return tr('uiItWasNotApprovedWithin10Minutes');
     // A budget read known to be stale proves nothing, for either kind.
     if (props.budgetStale) return p.kind === 'touch' ? TOUCH_AGAIN() : p.kind === 'budget' ? BUDGET_AGAIN() : tr('uiSpendingNeedsApprovingAgainPressSendToAsk');
