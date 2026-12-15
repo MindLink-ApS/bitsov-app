@@ -437,6 +437,15 @@ let artifactSeq = 0;
 /** An artifact before it has an id; `at` defaults to now. Distributes over the union. */
 type NewArtifact = Artifact extends infer A ? (A extends Artifact ? Omit<A, 'id' | 'at'> & { at?: number } : never) : never;
 
+/** A price request their box refused for asking too often (HTTP 429) says when to ask
+ *  again: that wait in ms, at most 30 s (10 s when it names none). Anything else: null. */
+export const quoteRetryAfterMs = (error: unknown): number | null => {
+  const text = String((error as { message?: unknown } | null)?.message ?? error);
+  if (!/\(429\)/.test(text)) return null;
+  const secs = /retry in (\d+) s/.exec(text);
+  return Math.min(30, secs ? Number(secs[1]) : 10) * 1000;
+};
+
 export function ControlCenter(props: Props) {
   const notifications = isTauri() ? createMessageNotifications({ mobile: isMobilePlatform(), ios: appPlatform() === 'ios' }) : null;
   onMount(() => { void notifications?.checkPermission(); });
@@ -6689,6 +6698,12 @@ function Composer(props: {
   // so let it check the replacement against the book rather than counting
   // the full cap twice here. Approval, pause and grant gates still apply.
   const stand = () => budgetStand(budget(), target(), room(), mode() === 'message' && props.admissionResume ? 0 : shown().msat, readmit());
+  // Message mode only: the door quote prices a chat message, not a file (a file to a
+  // stranger is priced by its own path), so a chosen file never reads it here. And only
+  // when they have shared no price: a contact whose price is known keeps its flow, where
+  // the sheet reads the door quote when it opens.
+  const composed = () => mode() === 'message' && draft().trim() !== '' && props.quote?.peer_msat === null;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   createEffect(() => {
     if (props.moneyBlocked) { setDoor(null); return; }
     // A card read but not dialled (VITE_KNOCK_IN_SEND): its signed prices are
@@ -6707,17 +6722,32 @@ function Composer(props: {
     // which the admission does not fit, and the node refuses every send.
     // A phone that cannot spend never reaches the sheet (the gate stops Send first), so
     // its reason reads the quote here; reading a quote approves and pays nothing.
-    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null || phoneGate() !== null)))) return;
+    // A typed message reads it too: without it a stranger whose price table never
+    // arrived (no session yet) has no price, Send stays disabled, and the sheet that
+    // would read it can never open. Reading it asks their box for its price (their node
+    // signs a quote); it approves, opens and pays nothing.
+    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null || phoneGate() !== null || composed())))) return;
     const peer = target();
     if (untrack(door)?.peer === peer) return;
     const request = { peer, quote: null, loading: true };
     setDoor(request);
-    void props.actions.doorQuote(peer).then((quote) => {
+    if (retryTimer !== undefined) { clearTimeout(retryTimer); retryTimer = undefined; }
+    // Their box answers one price request per 10 s from us. A refusal for that reason
+    // says when to ask again: wait that long (at most 30 s) and ask once more, still
+    // showing the price as loading. Asking pays and reserves nothing. A second refusal,
+    // or any other error, ends here; Retry clears the door and asks again.
+    const read = (again: boolean) => void props.actions.doorQuote(peer).then((quote) => {
       if (untrack(door) === request) setDoor({ peer, quote });
     }).catch((error) => {
-      if (untrack(door) === request) setDoor({ peer, quote: null, error });
+      if (untrack(door) !== request) return;
+      const wait = again ? null : quoteRetryAfterMs(error);
+      if (wait === null) { setDoor({ peer, quote: null, error }); return; }
+      retryTimer = setTimeout(() => { retryTimer = undefined; if (untrack(door) === request) read(true); }, wait);
     });
+    read(false);
   });
+  // The chat closing or the view going away during that wait asks nothing more.
+  onCleanup(() => { if (retryTimer !== undefined) clearTimeout(retryTimer); });
   // A door quote read after the refusal that asks for less than the refused
   // total is new terms from their node: the refusal no longer applies. The
   // same or a higher total keeps it (blocked, or a fresh Touch ID).
