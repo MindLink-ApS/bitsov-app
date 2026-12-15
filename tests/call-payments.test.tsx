@@ -3255,6 +3255,20 @@ describe('the shell: consent, running cost, stop states and summary', () => {
 
     const grant = (per: number, left: number): NodeGrantSummary => ({ expires_at_ms: Date.now() + 86_400_000, budget_msat: left, remaining_msat: left, per_call_max_msat: per });
 
+    it('what this device may spend is not known (the read of it failed): the tap asks and says so; unknown is not none, so nothing is sent', async () => {
+      const host = stubHost({ budget: () => { throw { code: 'grant_unknown', message: 'Node grant unavailable' }; } });
+      await openShell();
+      const btn = await priced();
+      btn.click();
+      await vi.waitFor(() => expect($('[data-call-asked="budget"]')).not.toBeNull());
+      expect($('[data-call-asked]')!.textContent).toBe('We’re checking how much this device may spend.');
+      expect($('[data-call-confirm-box]')).not.toBeNull();
+      await settle();
+      expect(host.used('call_signal')).toHaveLength(0);
+      expect(host.used('call_block')).toHaveLength(0);
+      expect(host.used('call_hold')).toHaveLength(0);
+    });
+
     it('large for this device asks first: above the grant’s limit for one call', async () => {
       const host = stubHost({ grant: grant(1_000_000, 100_000_000) });
       await openShell();

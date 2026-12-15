@@ -433,6 +433,8 @@ export type Actions = {
   callActive: () => boolean;
   /** Read-only, display only: the current node grant for the call confirm's contact-budget line; null when unknown or stale. */
   callGrant?: () => NodeGrantSummary | null;
+  /** What this device may spend is not known right now (the read is unconfirmed or failed). Unknown is not none. */
+  callBudgetUnknown?: () => boolean;
   /** The app's own budget book, for judging a call large where no grant bounds this session. Display only. */
   callBook?: () => BudgetView | null;
   /** The box's call limit, read from the box now (never a kept copy); null when it cannot be read or the box does not report one. */
@@ -2142,6 +2144,7 @@ export function ControlCenter(props: Props) {
       return knownCallLimit(now.max_call_minutes);
     },
     callGrant: () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) ? null : budget()?.node_grant ?? null,
+    callBudgetUnknown: () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)),
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
     planMeeting: (peer) => {
       if (meetingOn() || routedCalls) return;
@@ -4503,7 +4506,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const [checking, setChecking] = createSignal(false);
   // Why the confirm opened after a tap on a priced button: the price rose since it was shown, or it is large for this person.
   // `limit`: the box's call limit is not the one the button's number was made from.
-  const [asked, setAsked] = createSignal<{ why: 'rose' | 'large' | 'limit'; words: string } | null>(null);
+  const [asked, setAsked] = createSignal<{ why: 'rose' | 'large' | 'limit' | 'budget'; words: string } | null>(null);
   /** Large for this person (`callLargeForYou`): the number the button shows, judged by limits the owner already set. */
   const large = (w: number) => {
     const book = props.actions.callBook?.() ?? null;
@@ -4527,7 +4530,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     const shown = shownCeiling();
     // No amount on the button: no call. It only asks.
     if (shown === null) { arm(media); return; }
-    const ask = (a: { why: 'rose' | 'large' | 'limit'; words: string } | null) => {
+    const ask = (a: { why: 'rose' | 'large' | 'limit' | 'budget'; words: string } | null) => {
       setAsked(a);
       setArmed(media);
       queueMicrotask(() => { if (armed() === media) ringBtn?.focus(); });
@@ -4543,6 +4546,9 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
       setQuote(r.value);
       const now = wholeAt(limit);
       if (now === null || off()) { ask(null); return; }
+      // "Large for you" is judged from what this device may spend. While that is not known, the
+      // judgement would be made from an unconfirmed copy, or from nothing: the tap asks instead.
+      if (props.actions.callBudgetUnknown?.()) { ask({ why: 'budget', words: tr('callAskBudgetChecking') }); return; }
       // The dialog that asks shows and sends its own number (the whole consent). With the box's
       // limit known the tap's number is another one, so the line says what changed and gives no
       // second amount; with the limit unknown the two are the same number, and both are said.
