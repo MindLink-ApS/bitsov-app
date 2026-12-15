@@ -97,7 +97,11 @@ describe('node money readiness', () => {
   it('shows local health, retry and age, blocks every composer mode, then recovers without replay', async () => {
     vi.useFakeTimers();
     const { source, status } = await start(false);
-    expect(mount.querySelector('.node-pill')?.textContent).toContain('Money not ready yet');
+    expect(mount.querySelector('.node-pill')?.textContent).toContain('Payments paused');
+    // A greyed call button says why at the button (owner, 15 Dec).
+    const call = mount.querySelector('[data-call="audio"]') as HTMLButtonElement | null;
+    expect(call?.disabled).toBe(true);
+    expect(call?.getAttribute('title')).toBe('Calls wait until payments are ready again.');
     expect(mount.querySelector('[data-panel="body"]')?.textContent).toContain('Local OK');
     expect(mount.querySelector('[data-readiness]')?.textContent).toContain('Retrying');
     expect(mount.querySelector('[data-readiness]')?.textContent).toContain('2 min');

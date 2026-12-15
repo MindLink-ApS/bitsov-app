@@ -45,6 +45,20 @@ impl Startup {
         self.ready = true;
         Ok(true)
     }
+
+    /// The owner pressed Try again on the setup screen. Unlike `foreground`,
+    /// this needs no earlier suspension and may repeat: each press is the owner's
+    /// own action. True exactly once, when setup becomes ready; later calls do
+    /// nothing, so a finished install never deletes its identity.
+    pub(crate) fn retry(&mut self, root: &Path, delete_identity: impl FnOnce() -> Result<(), String>) -> Result<bool, String> {
+        if self.ready { return Ok(false); }
+        prepare(root, delete_identity)?;
+        complete(root)?;
+        self.retry_pending = false;
+        self.backgrounded = false;
+        self.ready = true;
+        Ok(true)
+    }
 }
 
 // An upgrade may predate our marker. Protect *any* surviving app data, including
@@ -142,6 +156,26 @@ mod tests {
         assert!(!legacy.exists());
         assert!(dir.path().join(MARKER).is_file());
         assert!(!startup.foreground(dir.path(), false, || panic!("duplicate foreground must not delete the new identity")).unwrap());
+        assert_eq!(deletions.get(), 1);
+    }
+
+    #[test]
+    fn owner_retry_finishes_a_foreground_launch_that_failed_and_runs_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut startup = Startup::default();
+        assert!(startup.launch(dir.path(), || Err("refused".into())).is_err());
+        // A foreground launch is never suspended, so `foreground` alone would never retry.
+        assert!(!startup.foreground(dir.path(), false, || panic!("no suspension, no automatic retry")).unwrap());
+        assert!(startup.retry(dir.path(), || Err("still refused".into())).is_err());
+        assert!(!startup.ready());
+        assert!(!dir.path().join(MARKER).exists());
+        let deletions = Cell::new(0);
+        assert!(startup.retry(dir.path(), || { deletions.set(deletions.get() + 1); Ok(()) }).unwrap());
+        assert!(startup.ready());
+        assert!(!startup.retry_pending());
+        assert!(dir.path().join(MARKER).is_file());
+        assert!(!startup.retry(dir.path(), || panic!("a finished setup must not delete the new identity")).unwrap());
+        assert!(!startup.foreground(dir.path(), false, || panic!("a finished setup must not delete the new identity")).unwrap());
         assert_eq!(deletions.get(), 1);
     }
 

@@ -3797,6 +3797,18 @@ async fn open_tailscale(window: WebviewWindow<impl tauri::Runtime>) -> Result<()
     crate::phone_recovery::open(true).await
 }
 
+/// Finish the iOS first-launch secure setup that could not run at launch. It
+/// reads no identity and takes no input; elsewhere there is nothing to finish.
+#[tauri::command]
+async fn secure_setup_retry(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    #[cfg(target_os = "ios")]
+    return retry_ios_startup(&app);
+    #[cfg(not(target_os = "ios"))]
+    { drop(app); Ok(()) }
+}
+
 /// Parse a ticket for owner review. No app state, storage or network access.
 #[tauri::command(rename_all = "snake_case")]
 fn remote_access_preview(
@@ -13026,7 +13038,8 @@ fn run() {
     });
 }
 
-/// During deferred iOS cleanup only status reads may enter the app. In
+/// During deferred iOS cleanup only status reads and the owner's own Try again
+/// (`secure_setup_retry`, which runs that cleanup) may enter the app. In
 /// particular import/Forget must not write app data that could make the next
 /// fresh-install inspection preserve an orphaned identity.
 #[cfg(any(target_os = "ios", all(test, unix, desktop, not(feature = "mobile"))))]
@@ -13037,7 +13050,7 @@ fn guard_ios_startup<R: tauri::Runtime>(
         let webview = invoke.message.webview();
         let startup = webview.state::<Mutex<crate::ios_install::Startup>>();
         let ready = startup.lock().unwrap().ready();
-        if !ready && !matches!(invoke.message.command(), "node_status" | "pairing_status") {
+        if !ready && !matches!(invoke.message.command(), "node_status" | "pairing_status" | "secure_setup_retry") {
             invoke.resolver.reject("Unlock this device and return to BitSov to finish secure setup. If it still fails, restart BitSov.");
             return true;
         }
@@ -13072,15 +13085,37 @@ fn resume_ios_startup(app: &AppHandle) -> bool {
         startup.foreground(&dir, bitsov_ffi::client_keychain::app_is_backgrounded(), || bitsov_ffi::client_keychain::delete(&dir.join(PAIRING_STORE_DIR)))
     });
     match result {
-        Ok(true) => {
-            *app.state::<NodeState>().error.lock().unwrap() = None;
-            tauri::async_runtime::spawn(bootstrap_node(app.clone()));
-            tauri::async_runtime::spawn(live_bridge(app.clone()));
-        }
+        Ok(true) => start_after_ios_setup(app),
         Ok(false) => {},
         Err(_) => set_error(&app.state::<NodeState>(), "Secure setup could not finish. Unlock this device and restart BitSov."),
     }
     false
+}
+
+/// Setup has just become ready: clear its notice and start what launch deferred.
+#[cfg(target_os = "ios")]
+fn start_after_ios_setup(app: &AppHandle) {
+    *app.state::<NodeState>().error.lock().unwrap() = None;
+    tauri::async_runtime::spawn(bootstrap_node(app.clone()));
+    tauri::async_runtime::spawn(live_bridge(app.clone()));
+}
+
+/// The owner's Try again. The `Startup` lock is held across the cleanup and the
+/// readiness flip, so this and a foreground resume can never both start the tasks.
+#[cfg(target_os = "ios")]
+fn retry_ios_startup(app: &AppHandle) -> Result<(), String> {
+    // The same sentence the foreground resume reports; the phone shows its own held-setup screen.
+    const FAILED: &str = "Secure setup could not finish. Unlock this device and restart BitSov.";
+    let startup = app.state::<Mutex<crate::ios_install::Startup>>();
+    let mut startup = startup.lock().unwrap();
+    let result = app.path().app_data_dir().map_err(|error| error.to_string()).and_then(|dir| {
+        startup.retry(&dir, || bitsov_ffi::client_keychain::delete(&dir.join(PAIRING_STORE_DIR)))
+    });
+    match result {
+        Ok(true) => { start_after_ios_setup(app); Ok(()) }
+        Ok(false) => Ok(()),
+        Err(_) => { set_error(&app.state::<NodeState>(), FAILED); Err(FAILED.into()) }
+    }
 }
 
 /// Normal CS-1 / CS-2 desktop shell: NodeState, wallet commands, bootstrap.
@@ -13144,6 +13179,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             pairing_link_take,
             open_app_settings,
             open_tailscale,
+            secure_setup_retry,
             remote_access_forget,
             node_overview,
             live_link,
@@ -33483,6 +33519,7 @@ mod assistant_acl_tests {
                 "pairing_link_take",
                 "open_app_settings",
                 "open_tailscale",
+                "secure_setup_retry",
                 "remote_access_forget",
                 // Control center reads (main window only, ACL + reject_sealed_window).
                 "node_overview",
@@ -33925,7 +33962,7 @@ mod assistant_acl_tests {
         let main_perms = permission_identifiers(main);
         assert!(main_perms.iter().any(|id| id == "core:default"));
         for command in &commands {
-            if ["pairing_link_take", "open_app_settings", "open_tailscale"].contains(&command.as_str()) {
+            if ["pairing_link_take", "open_app_settings", "open_tailscale", "secure_setup_retry"].contains(&command.as_str()) {
                 assert!(
                     !main_perms.iter().any(|id| id == &allow_perm(command)),
                     "the Android intent inbox must not be granted on desktop"
@@ -34290,6 +34327,9 @@ mod assistant_acl_tests {
             let error = invoke(&main, command, serde_json::json!({"link": "invalid"})).unwrap_err();
             assert!(error_text(&error).contains("finish secure setup"), "{command}: {error}");
         }
+        // The owner's Try again is the one action let through: it runs the cleanup itself.
+        let error = invoke(&main, "secure_setup_retry", serde_json::json!({})).unwrap_err();
+        assert!(!error_text(&error).contains("finish secure setup"), "{error}");
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
         let startup = app.state::<Mutex<Startup>>();
         startup.lock().unwrap().suspended();
