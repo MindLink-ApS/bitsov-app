@@ -396,6 +396,7 @@ function MembraneOrgan(props: OrganismProps & { fresh: { label: string; stale: b
           )}
         </Show>
       </p>
+      <p class="hint" data-door-explained="yours">{tr('doorYoursExplained')}</p>
       <div class="organ-row" data-membrane-admitted>
         <span class="who"><span class="dot ok" />{' '}{tr('caAdmitted')}</span>
         <span class="sats">{ringRead() ? s().admitted : '—'}</span>

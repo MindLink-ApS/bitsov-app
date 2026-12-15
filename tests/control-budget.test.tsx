@@ -821,6 +821,9 @@ describe('invisible payments in the composer and the context panel', () => {
     $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
     await waitFor(() => expect($('[data-door-quote]')?.getAttribute('data-door-quote')).toBe('17500'));
     expect(text('[data-door-quote]')).toContain('up to about 14 sats network fee');
+    // What "door" means, said once on the card, without "once" (re-admission exists).
+    expect(text('[data-door-explained="theirs"]')).toMatch(/^Their door: what .+ charges a new contact to reach them the first time\.$/);
+    expect(mount.querySelectorAll('[data-door-explained="theirs"]')).toHaveLength(1);
     expect(text('[data-first-budget="50000"]')).toBe('50 sats a day · 2 messages');
     type('[data-composer] textarea', 'hello including fees');
     await submit();
@@ -849,6 +852,30 @@ describe('invisible payments in the composer and the context panel', () => {
     await waitFor(() => expect($('[data-budget="ok"]')).not.toBeNull());
   });
 
+  it('with no name of your own for them, the door line says "they", never "New contact" or a claimed name', async () => {
+    stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]), {
+      first_contact_quote: (args) => ({ recipient: args!.peer, admission_msat: 3000, message_msat: 2000, total_msat: 5000,
+        expires_at: Math.floor(Date.now() / 1000) + 60 }),
+    });
+    await openShell();
+    setPetname(NEW, null);
+    $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
+    await waitFor(() => expect($('[data-door-quote]')?.getAttribute('data-door-quote')).toBe('5000'));
+    expect(text('[data-door-explained="theirs"]')).toBe('Their door: what they charge a new contact to reach them the first time.');
+  });
+
+  it('a room shows no door quote and no door line: a room has no door', async () => {
+    stubHost(open([{ target: ROOM, room: true, limit_msat: 50_000, spent_msat: 0 }]), {
+      room_quote: () => ({ room_id: ROOM, members: [{ node_id: ROBIN, msat: 2000, max_routing_fee_msat: 0, advertised: true, connected: true }],
+        total_msat: 2000, max_routing_fee_msat: 0, unreachable: [], estimate: false }),
+    });
+    await openShell();
+    $<HTMLButtonElement>(`[data-track="room:${ROOM}"]`)!.click();
+    await waitFor(() => expect($('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('2000'));
+    expect($('[data-door-quote]')).toBeNull();
+    expect($('[data-door-explained="theirs"]')).toBeNull();
+  });
+
   it('shows a stranger’s own signed quote on the door card and confirms exactly that total', async () => {
     const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]), {
       first_contact_quote: (args) => ({
@@ -859,8 +886,9 @@ describe('invisible payments in the composer and the context panel', () => {
     await openShell();
     $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
     await waitFor(() => expect($('[data-door-quote]')?.getAttribute('data-door-quote')).toBe('5000'));
-    expect(text('[data-door-quote]')).toContain('3 sats once to reach them');
+    expect(text('[data-door-quote]')).toContain('3 sats the first time to reach them');
     expect(text('[data-door-quote]')).toContain('2 sats a message');
+    expect(text('[data-door-explained="theirs"]')).toBe('Their door: what Nadia charges a new contact to reach them the first time.');
     expect(text('[data-cost]')).toContain('Nadia’s own quote');
     // Budget counts conservatively use the displayed all-in quote.
     expect(text('[data-first-budget="50000"]')).toBe('50 sats a day · 10 messages');
