@@ -37,9 +37,14 @@ const LOOKALIKE: Record<string, string> = {
   '0': 'o', '1': 'l', '3': 'e', '5': 's', '|': 'l', ı: 'i', ł: 'l', ø: 'o',
 };
 
-/** The comparison form: two names that fold the same could be mistaken for each other. */
+/**
+ * The comparison form: two names that fold the same could be mistaken for each other.
+ * Hidden characters and quote marks go from BOTH sides: a shown self-chosen name has
+ * already lost them, so a name you use that contains one (O'Brien) must lose it too.
+ */
 export function foldName(name: string): string {
-  const base = name.normalize('NFKD').replace(/\p{M}/gu, '').normalize('NFKC').toLocaleLowerCase('en');
+  const plain = name.normalize('NFKC').replace(HIDDEN, '').replace(QUOTES, '');
+  const base = plain.normalize('NFKD').replace(/\p{M}/gu, '').normalize('NFKC').toLocaleLowerCase('en');
   return [...base].map((c) => LOOKALIKE[c] ?? c).join('').replace(/[\s._\-·,]+/g, '').replace(/rn/g, 'm').replace(/vv/g, 'w');
 }
 

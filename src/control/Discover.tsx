@@ -566,6 +566,8 @@ export function FrontDoorEditor(props: { source: Source; now: number }) {
       }
       const c = await props.source.frontDoorPublish(fields);
       setMine(c);
+      // The name just published is the owner's own from now on: a contact must not show up under it.
+      setOwnNames([c.profile.display_name]);
     } catch (e) {
       setErr(asActionError(e).message);
     } finally {

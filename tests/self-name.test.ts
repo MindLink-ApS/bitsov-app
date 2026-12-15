@@ -54,6 +54,18 @@ describe('hidden when it could pass for a name you use', () => {
     expect(peerName(peer(A, 'gbox1'), A)).toBe('“gbox1” · named by themselves');
   });
 
+  it('a name you use that holds an apostrophe or quote marks is still protected', () => {
+    setPetname(B, 'O\'Brien');
+    for (const fake of ['O\'Brien', 'OBrien', 'o\u2019brien', '"O Brien"']) {
+      expect(selfNameClash(A, fake), fake).toBe(true);
+      expect(peerName(peer(A, fake), A), fake).toBe('New contact');
+    }
+    setOwnNames(['Mor\'s box']);
+    expect(selfNameClash(A, 'Mors box')).toBe(true);
+    expect(selfNameClash(A, 'Mor\u2019s Box')).toBe(true);
+    expect(foldName('O\'Brien')).toBe(foldName('OBrien'));
+  });
+
   it('an unrelated name is shown quoted and marked, and your own name for them always wins', () => {
     expect(peerName(peer(A, 'Robin'), A)).toBe('“Robin” · named by themselves');
     setPetname(A, 'Kim');
