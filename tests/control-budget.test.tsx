@@ -812,6 +812,49 @@ describe('invisible payments in the composer and the context panel', () => {
     await waitFor(() => expect(text('[data-budget-line]')).toContain('4 sats of 50 sats'));
   });
 
+  // A box writing its first message to a stranger whose price table it never got (no
+  // session yet), with the app budget not approved this session: the stranger's door
+  // quote is the price. It was read only once a sheet, a window or a grant was open, and
+  // the sheet only opened from a Send the missing price disabled: a dead end. A typed
+  // draft now reads the quote (reading pays nothing), so Send can open the sheet.
+  it('a stranger with no shared price, budget off: a typed draft reads the door quote, Send opens the sheet, nothing is paid', async () => {
+    const PAY = ['message_send', 'budget_approve', 'budget_set', 'first_contact_request', 'payment_pay', 'payment_keysend', 'spend_open', 'spend_reconcile'];
+    const host = stubHost(budgetView(), {
+      price_quote: (args) => (args!.peer === NEW
+        ? { kind: 0, own_msat: 1000, peer_msat: null, peer_age_secs: null, max_routing_fee_msat: 0, peer_stale: false }
+        : { kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
+    });
+    await openShell();
+    $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
+    // Opening the stranger alone reads no quote (pinned elsewhere): only a draft does.
+    expect(host.used('first_contact_quote')).toHaveLength(0);
+    type('[data-composer] textarea', 'hello stranger');
+    await waitFor(() => expect(host.used('first_contact_quote')).toHaveLength(1));
+    expect(host.used('first_contact_quote')[0].args).toMatchObject({ peer: NEW });
+    // The door total is the price: no "peer has not shared a price", and Send can go.
+    await waitFor(() => expect($('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('2000'));
+    expect(text('[data-composer]')).not.toContain('peer has not shared a price');
+    await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+    sendOnly();
+    await waitFor(() => expect($('[data-first-spend-sheet]')).not.toBeNull());
+    await waitFor(() => expect(text('[data-first-spend-cost]')).toContain('Entry fee:'));
+    // Reading the quote and opening the sheet approved, dialled and paid nothing.
+    for (const cmd of PAY) expect(host.used(cmd), cmd).toHaveLength(0);
+    expect(host.state.budget.rows).toEqual([]);
+    expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('hello stranger');
+  });
+
+  it('a stranger, budget off, empty composer: no door quote is read', async () => {
+    const host = stubHost(budgetView(), {
+      price_quote: (args) => ({ kind: 0, own_msat: 1000, peer_msat: args!.peer === NEW ? null : 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
+    });
+    await openShell();
+    $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
+    type('[data-composer] textarea', '   ');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(host.used('first_contact_quote')).toHaveLength(0);
+  });
+
   it('sends the quoted all-in first-contact cap to the owner grant and paid request', async () => {
     const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]), {
       first_contact_quote: () => ({ recipient: NEW, admission_msat: 2000, message_msat: 2000,
