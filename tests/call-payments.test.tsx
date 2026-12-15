@@ -946,6 +946,7 @@ describe('the call engine with paid minutes', () => {
     expect(shell).toContain('if (h !== null) props.actions.placeCallByRingToLimit(props.peer, media, { ...q, reservation_max_msat: h });');
     expect(shell).toContain('else props.actions.placeCallByRing(props.peer, media, q);');
     expect(shell.match(/[^.\w]placeTap\(/g)).toHaveLength(1);
+    expect(shell).toContain('placeTap(media, limit);');
     expect(shell).not.toMatch(/\bplaceCall\b/);
     expect(shell).toContain('const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCallByRing(props.peer, media, q); };');
     // Ring on an ended call: its one caller is the priced call-again button.
@@ -3051,6 +3052,90 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       (await priced()).click();
       await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
       expect($('[data-call-asked]')).toBeNull();
+    });
+
+    describe('the exact number has no room, so the tap reads the limit and the price again and works it out from that read', () => {
+      const overviewAt = (limit: () => number | null, fail?: () => boolean) => ({ node_overview: () => {
+        if (fail?.()) throw { code: 'node_unreachable', message: 'Your box could not be reached.' };
+        return { node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+          lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
+          capabilities: ['call_hold_renew_v1'], ...(limit() === null ? {} : { max_call_minutes: limit() }) };
+      } });
+      const shownAt = (limit: number, q: CallQuote = QUOTE) => 2 * q.call_total_msat! + limit * (q.block_msat! + q.block_max_routing_fee_msat!) + q.signal_msat + q.signal_max_routing_fee_msat;
+      const showing = async (msat: number) => {
+        await vi.waitFor(() => expect($('[data-call="audio"] [data-call-ceiling]')?.getAttribute('data-call-ceiling')).toBe(String(msat)));
+        return $<HTMLButtonElement>('[data-call="audio"]')!;
+      };
+
+      it('the box’s call limit is higher than the app’s copy: the tap asks, and nothing is sent or paid', async () => {
+        let limit = 10;
+        const host = stubHost({ minutes: 20, replies: overviewAt(() => limit) });
+        await openShell();
+        const btn = await showing(shownAt(10));
+        limit = 20;
+        btn.click();
+        await vi.waitFor(() => expect($('[data-call-asked="rose"]')).not.toBeNull());
+        expect($('[data-call-asked]')!.textContent).toBe('The price went up: it was up to 198 sats, now up to 348 sats.');
+        await settle();
+        expect(host.used('call_signal')).toHaveLength(0);
+        expect(host.used('call_block')).toHaveLength(0);
+        expect(host.used('call_hold')).toHaveLength(0);
+      });
+
+      it.each([
+        ['the hangup’s routing allowance', { signal_max_routing_fee_msat: QUOTE.signal_max_routing_fee_msat + 3_000 }, 'now up to 201 sats.'],
+        ['a minute’s routing allowance', { block_max_routing_fee_msat: FEE + 1_000 }, 'now up to 208 sats.'],
+      ])('the box’s fee is higher than the app’s copy (%s): the tap asks, and nothing is sent or paid', async (_what, change, words) => {
+        let q: CallQuote = QUOTE;
+        const host = stubHost({ minutes: 10, quote: () => q, replies: overviewAt(() => 10) });
+        await openShell();
+        const btn = await showing(shownAt(10));
+        q = { ...QUOTE, ...change };
+        btn.click();
+        await vi.waitFor(() => expect($('[data-call-asked="rose"]')).not.toBeNull());
+        expect($('[data-call-asked]')!.textContent).toBe(`The price went up: it was up to 198 sats, ${words}`);
+        await settle();
+        expect(host.used('call_signal')).toHaveLength(0);
+        expect(host.used('call_block')).toHaveLength(0);
+        expect(host.used('call_hold')).toHaveLength(0);
+      });
+
+      it('the box’s call limit cannot be read at the tap: it counts as unknown, so the tap asks with the whole ceiling', async () => {
+        let fail = false;
+        const host = stubHost({ minutes: 10, replies: overviewAt(() => 10, () => fail) });
+        await openShell();
+        const btn = await showing(shownAt(10));
+        fail = true;
+        btn.click();
+        await vi.waitFor(() => expect($('[data-call-asked="rose"]')).not.toBeNull());
+        expect($('[data-call-asked]')!.textContent).toBe('The price went up: it was up to 198 sats, now up to 3 642 sats.');
+        await settle();
+        expect(host.used('call_signal')).toHaveLength(0);
+      });
+
+      it('a box that reports no call limit at the tap is not trusted from an old copy either', async () => {
+        let limit: number | null = 10;
+        const host = stubHost({ minutes: 10, replies: overviewAt(() => limit) });
+        await openShell();
+        const btn = await showing(shownAt(10));
+        limit = null;
+        btn.click();
+        await vi.waitFor(() => expect($('[data-call-asked="rose"]')).not.toBeNull());
+        await settle();
+        expect(host.used('call_signal')).toHaveLength(0);
+      });
+
+      it('the box’s call limit is lower than the app’s copy: the call goes with the number from the read at the tap', async () => {
+        let limit = 20;
+        const host = stubHost({ minutes: 10, replies: overviewAt(() => limit) });
+        await openShell();
+        const btn = await showing(shownAt(20));
+        limit = 10;
+        btn.click();
+        await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+        expect((host.used('call_signal')[0].args as { minutes: unknown }).minutes).toEqual({ block_msat: BLOCK, block_max_routing_fee_msat: FEE, max_hold_msat: FIRST });
+        expect($('[data-call-confirm-box]')).toBeNull();
+      });
     });
 
     const grant = (per: number, left: number): NodeGrantSummary => ({ expires_at_ms: Date.now() + 86_400_000, budget_msat: left, remaining_msat: left, per_call_max_msat: per });

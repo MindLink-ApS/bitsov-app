@@ -435,6 +435,8 @@ export type Actions = {
   callGrant?: () => NodeGrantSummary | null;
   /** The app's own budget book, for judging a call large where no grant bounds this session. Display only. */
   callBook?: () => BudgetView | null;
+  /** The box's call limit, read from the box now (never a kept copy); null when it cannot be read or the box does not report one. */
+  callLimitFresh?: () => Promise<number | null>;
   /** Display only: the call limit (minutes) this box pinned on a reservation earlier this session; null when not seen. */
   callLimitMinutes?: () => number | null;
   /** Our node keeps an admitted call after its grant ends (`call_continuity_v1`). */
@@ -2129,6 +2131,13 @@ export function ControlCenter(props: Props) {
     callLimitMinutes,
     callContinuity: () => callContinuity(overview()?.capabilities),
     callBook: () => budget(),
+    callLimitFresh: async () => {
+      const own = ownId();
+      const now = await source.nodeOverview();
+      // Keep the shown number in step with what was just read.
+      void loadOverview();
+      return own && now.node_id === own ? knownCallLimit(now.max_call_minutes) : null;
+    },
     callGrant: () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) ? null : budget()?.node_grant ?? null,
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
     planMeeting: (peer) => {
@@ -4452,30 +4461,33 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
    * The most this call may cost, as the box will hold it: the ring (offer and hangup, with
    * recovery) plus the most held for the minutes. It is what the Ring tap consents to.
    */
-  const whole = () => {
+  const wholeAt = (limit: number | null) => {
     const q = quote();
     const c = cost();
     if (!q || c === null) return null;
-    const most = firstHold() ?? q.reservation_max_msat ?? null;
+    const most = firstHoldAt(limit) ?? q.reservation_max_msat ?? null;
     const w = most !== null ? c + most : c;
     return Number.isSafeInteger(w) ? w : null;
   };
+  /** The box's call limit as the app last read it. */
+  const limitNow = () => props.actions.callLimitMinutes?.() ?? null;
+  const whole = () => wholeAt(limitNow());
   /**
    * One number: with the box's call limit known, the one tap is a call up to that limit. The
    * box's first hold is what the button shows (with the ring), what "large" judges, and the
    * most held that is sent. Null while the limit is unknown, or when that hold would not be
    * under the quote's own most held: then the whole ceiling is the one number, as in the dialog.
    */
-  const firstHold = () => {
+  const firstHoldAt = (limit: number | null) => {
     const q = quote();
-    const h = callFirstHoldMsat(q, props.actions.callLimitMinutes?.() ?? null);
+    const h = callFirstHoldMsat(q, limit);
     return h !== null && q?.reservation_max_msat != null && h < q.reservation_max_msat ? h : null;
   };
-  /** The one tap's own placing: exactly the number the button showed. */
-  const placeTap = (media: CallMedia) => {
+  /** The one tap's own placing: exactly the number judged at the tap, from the limit and price read then. */
+  const placeTap = (media: CallMedia, limit: number | null) => {
     const q = quote();
     if (!q || off() || !priceReady()) return;
-    const h = firstHold();
+    const h = firstHoldAt(limit);
     if (h !== null) props.actions.placeCallByRingToLimit(props.peer, media, { ...q, reservation_max_msat: h });
     else props.actions.placeCallByRing(props.peer, media, q);
   };
@@ -4496,8 +4508,12 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   };
   /**
    * One action is enough: a tap on a call button that shows its ceiling places the call, up to
-   * that amount. The price is read again first; a higher one, or a large one, asks with both
-   * numbers, and a lower one just goes. A button with no amount on it only asks, as before.
+   * that amount. The price and the box's call limit are read again first, together, and the
+   * number is worked out from that read: the exact amount sent has no room for an old copy of
+   * either (the host ends a call whose hold is above it, after the ring was paid). A higher
+   * number, or a large one, asks with both numbers; a lower one just goes. A limit that cannot
+   * be read counts as unknown, so the whole ceiling is the number and the tap asks. A button
+   * with no amount on it only asks, as before.
    */
   const tap = (media: CallMedia) => {
     if (buttonOff() || checking()) return;
@@ -4512,17 +4528,18 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     };
     const read = ++dialogRead;
     setChecking(true);
-    void props.actions.callQuote(props.peer).then((r) => {
+    const freshLimit = props.actions.callLimitFresh ? props.actions.callLimitFresh().catch(() => null) : Promise.resolve(limitNow());
+    void Promise.all([props.actions.callQuote(props.peer), freshLimit]).then(([r, limit]) => {
       setChecking(false);
       if (read !== dialogRead) return;
       if (!r.ok) { setWhy(r.error.message || tr('caCallPriceUnreadNothingPaid')); ask(null); return; }
       setQuote(r.value);
-      const now = whole();
+      const now = wholeAt(limit);
       if (now === null || off()) { ask(null); return; }
       // Never above what the button showed at the tap, without asking.
       if (now > shown) { ask({ why: 'rose', shown, now }); return; }
       if (large(now)) { ask({ why: 'large', shown, now }); return; }
-      placeTap(media);
+      placeTap(media, limit);
     });
   };
   createEffect(() => { if (!armed()) setAsked(null); });
