@@ -6630,6 +6630,7 @@ function Composer(props: {
   // when they have shared no price: a contact whose price is known keeps its flow, where
   // the sheet reads the door quote when it opens.
   const composed = () => mode() === 'message' && draft().trim() !== '' && props.quote?.peer_msat === null;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   createEffect(() => {
     if (props.moneyBlocked) { setDoor(null); return; }
     // A card read but not dialled (VITE_KNOCK_IN_SEND): its signed prices are
@@ -6657,6 +6658,7 @@ function Composer(props: {
     if (untrack(door)?.peer === peer) return;
     const request = { peer, quote: null, loading: true };
     setDoor(request);
+    if (retryTimer !== undefined) { clearTimeout(retryTimer); retryTimer = undefined; }
     // Their box answers one price request per 10 s from us. A refusal for that reason
     // says when to ask again: wait that long (at most 30 s) and ask once more, still
     // showing the price as loading. Asking pays and reserves nothing. A second refusal,
@@ -6667,10 +6669,12 @@ function Composer(props: {
       if (untrack(door) !== request) return;
       const wait = again ? null : quoteRetryAfterMs(error);
       if (wait === null) { setDoor({ peer, quote: null, error }); return; }
-      setTimeout(() => { if (untrack(door) === request) read(true); }, wait);
+      retryTimer = setTimeout(() => { retryTimer = undefined; if (untrack(door) === request) read(true); }, wait);
     });
     read(false);
   });
+  // The chat closing or the view going away during that wait asks nothing more.
+  onCleanup(() => { if (retryTimer !== undefined) clearTimeout(retryTimer); });
   // A door quote read after the refusal that asks for less than the refused
   // total is new terms from their node: the refusal no longer applies. The
   // same or a higher total keeps it (blocked, or a fresh Touch ID).

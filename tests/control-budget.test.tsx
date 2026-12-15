@@ -888,6 +888,15 @@ describe('invisible payments in the composer and the context panel', () => {
       for (const cmd of PAY) expect(host.used(cmd), cmd).toHaveLength(0);
     });
 
+    it('the chat going away during the wait asks nothing more', async () => {
+      const host = stranger(n => { if (n === 1) throw RATE; return undefined; });
+      await open();
+      await waitFor(() => expect(host.used('first_contact_quote')).toHaveLength(1));
+      dispose?.(); dispose = undefined;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(host.used('first_contact_quote')).toHaveLength(1);
+    });
+
     it('any other refusal is not retried', async () => {
       const host = stranger(() => { throw '/messages/first-contact/quote failed (503): target refused admission quote'; });
       await open();
