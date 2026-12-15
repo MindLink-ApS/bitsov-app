@@ -16,7 +16,19 @@ export type CallMediaPath = 'node' | 'webrtc';
 
 export type CallMediaEnv = { VITE_CALL_MEDIA?: string; VITE_CALL_VIDEO?: string; VITE_CALL_SEAL?: string };
 
-export function callMediaPath(env: CallMediaEnv = import.meta.env as CallMediaEnv): CallMediaPath {
+/**
+ * This build's values, each read as its own constant so the build's `define`
+ * (vite.config.ts) decides it. Reading the whole `import.meta.env` object would
+ * also pick up a Vite `.env` file, which the parent build process and the Rust
+ * host never see.
+ */
+const buildCallEnv = (): CallMediaEnv => ({
+  VITE_CALL_MEDIA: import.meta.env.VITE_CALL_MEDIA,
+  VITE_CALL_VIDEO: import.meta.env.VITE_CALL_VIDEO,
+  VITE_CALL_SEAL: import.meta.env.VITE_CALL_SEAL,
+});
+
+export function callMediaPath(env: CallMediaEnv = buildCallEnv()): CallMediaPath {
   return env.VITE_CALL_MEDIA === 'webrtc' ? 'webrtc' : 'node';
 }
 
@@ -31,7 +43,7 @@ export const nodeRoutedAudio = (env?: CallMediaEnv) => callMediaPath(env) === 'n
  * has no video: video is never sealed, and a sealed call sends nothing in the
  * clear.
  */
-export const nodeRoutedVideo = (env: CallMediaEnv = import.meta.env as CallMediaEnv) =>
+export const nodeRoutedVideo = (env: CallMediaEnv = buildCallEnv()) =>
   callMediaPath(env) === 'node' && env.VITE_CALL_VIDEO === 'node' && env.VITE_CALL_SEAL !== 'sealed';
 
 /**
@@ -39,5 +51,5 @@ export const nodeRoutedVideo = (env: CallMediaEnv = import.meta.env as CallMedia
  * value `sealed` turns it on, and only on the node-routed path. With it off
  * a call sends the same bytes as a build without the code.
  */
-export const sealedAudio = (env: CallMediaEnv = import.meta.env as CallMediaEnv) =>
+export const sealedAudio = (env: CallMediaEnv = buildCallEnv()) =>
   callMediaPath(env) === 'node' && env.VITE_CALL_SEAL === 'sealed';

@@ -411,8 +411,10 @@ describe('pairing panel', () => {
     expect(panel.textContent).toContain('no longer accepts this app');
     expect(panel.textContent).toContain('Add a device');
     expect(panel.querySelector('[data-soft-reconnect]')).toBeNull();
-    const buttons = panel.querySelectorAll('button');
+    // One recovery action; Help only opens words over this screen.
+    const buttons = panel.querySelectorAll<HTMLButtonElement>('button:not([data-help-open])');
     expect(buttons).toHaveLength(1);
+    expect(panel.querySelectorAll('[data-help-open]')).toHaveLength(1);
     expect(buttons[0].textContent).toBe('Scan new QR code');
     buttons[0].click();
     await vi.waitFor(() => expect(onScanRemote).toHaveBeenCalledTimes(1));
