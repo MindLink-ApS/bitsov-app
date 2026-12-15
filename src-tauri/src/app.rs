@@ -12585,7 +12585,22 @@ fn uplink_silent_refusal() -> ActionError {
 /// carry is never silent here.
 fn call_uplink_silent(state: &NodeState, call_id: &str) -> bool {
     state.media.lock().unwrap().as_ref().is_some_and(|session| session.call_id == call_id
-        && now_ms().saturating_sub(session.uplink_at.load(Ordering::SeqCst)) > CALL_UPLINK_SILENT_MS)
+        && uplink_silent_since(session.uplink_at.load(Ordering::SeqCst), steady_ms()))
+}
+
+/// Whether the last audio, at `last` on the steady clock, is too long before `now`.
+fn uplink_silent_since(last: u64, now: u64) -> bool {
+    now.saturating_sub(last) > CALL_UPLINK_SILENT_MS
+}
+
+/// Milliseconds on a clock that only moves forward, for how long ago something
+/// happened in this process. Not a time of day: setting the device's clock,
+/// forward or back, does not move it. It starts an hour in, so a moment before
+/// the process began can still be written. It may stand still while the device
+/// sleeps; nothing is paid then either.
+fn steady_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    3_600_000 + START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
 /// Stop the current media session, if any. Idempotent; the socket task sees
@@ -12758,7 +12773,7 @@ fn install_media_session(
     *state.media.lock().unwrap() = Some(MediaSession {
         call_id: call_id.to_string(),
         uplink: uplink.clone(),
-        uplink_at: Arc::new(std::sync::atomic::AtomicU64::new(now_ms())),
+        uplink_at: Arc::new(std::sync::atomic::AtomicU64::new(steady_ms())),
         downlink: downlink.clone(),
         send_order: Arc::new(control::media::SendOrder::starting_at(send_base)),
         video: video.clone(),
@@ -12925,7 +12940,7 @@ fn admit_media_send(state: &NodeState, order: Option<u64>, payload: Result<Vec<u
     let audio = payload.as_ref().is_ok_and(|bytes| control::media::is_audio_payload(bytes));
     // Only audio that has a place in this session counts as its audio: a late
     // frame from an earlier session is dropped by the send order.
-    if send_order.admit(order, payload.ok(), &uplink) && audio { uplink_at.store(now_ms(), Ordering::SeqCst); }
+    if send_order.admit(order, payload.ok(), &uplink) && audio { uplink_at.store(steady_ms(), Ordering::SeqCst); }
     checked
 }
 
@@ -15499,7 +15514,7 @@ mod control_act_tests {
         let activity = control::call_activity::CallActivity::new(Box::new(Quiet));
         let open = |call: &str| { install_media_session(&node.state, call, false, None, Arc::new(activity.hold(call))); };
         let last_frame = |ago_ms: u64| node.state.media.lock().unwrap().as_ref().unwrap()
-            .uplink_at.store(now_ms() - ago_ms, Ordering::SeqCst);
+            .uplink_at.store(steady_ms() - ago_ms, Ordering::SeqCst);
         let before = node.seen.lock().unwrap().len();
 
         open(CALL_ID);
@@ -15545,6 +15560,46 @@ mod control_act_tests {
         stop_media_session(&node.state);
     }
 
+    /// The silence is measured on a clock the device's clock setting cannot
+    /// move. Measured by the time of day, setting the clock back would make old
+    /// audio look fresh for as long as the step, and a silent call would be paid.
+    #[tokio::test]
+    async fn setting_the_devices_clock_does_not_change_whether_a_call_is_silent() {
+        struct Quiet;
+        impl control::call_activity::ActivityDriver for Quiet {
+            fn begin(&self) {}
+            fn end(&self) {}
+        }
+        let (routes, _paid) = minutes_routes("live", hold_json(8_000, 2_000, 60));
+        let node = minute_ready(routes).await;
+        let activity = control::call_activity::CallActivity::new(Box::new(Quiet));
+        install_media_session(&node.state, CALL_ID, false, None, Arc::new(activity.hold(CALL_ID)));
+        let stamp = || node.state.media.lock().unwrap().as_ref().unwrap().uplink_at.load(Ordering::SeqCst);
+        // What the session keeps is a reading of the steady clock, at open and
+        // at each audio frame: never the time of day, which is far above it.
+        let day = now_ms();
+        for at in [stamp(), { admit_media_send(&node.state, None, Ok(vec![0x02, 0xf8, 0xff, 0xfe])).unwrap(); stamp() }] {
+            assert!(at <= steady_ms() && steady_ms() - at < 60_000, "{at} is a recent steady reading");
+            assert!(at < day / 1_000, "{at} is not a time of day ({day})");
+        }
+        // The steady clock does not run backwards.
+        let (a, b) = (steady_ms(), steady_ms());
+        assert!(b >= a);
+        // The rule itself, on steady readings: silent only past the limit.
+        // A reading ahead of now (it cannot happen) reads as just heard.
+        assert!(!uplink_silent_since(50_000, 50_000 + CALL_UPLINK_SILENT_MS));
+        assert!(uplink_silent_since(50_000, 50_001 + CALL_UPLINK_SILENT_MS));
+        assert!(!uplink_silent_since(50_000, 40_000));
+        // The clock set back by a day: a time-of-day stamp from before the step
+        // would read as a day ahead, so "just heard", for a whole day. The
+        // steady stamp of the same moment is silent as soon as the limit passes.
+        let heard = steady_ms() - CALL_UPLINK_SILENT_MS - 1_000;
+        node.state.media.lock().unwrap().as_ref().unwrap().uplink_at.store(heard, Ordering::SeqCst);
+        assert!(call_uplink_silent(&node.state, CALL_ID));
+        assert!(!uplink_silent_since(day, day - 86_400_000), "what the time of day would have said");
+        stop_media_session(&node.state);
+    }
+
     /// The app's send count never resets, and a session starts at the count it
     /// had at open: a frame counted below that was made for an earlier call.
     #[tokio::test]
@@ -15560,7 +15615,7 @@ mod control_act_tests {
         let activity = control::call_activity::CallActivity::new(Box::new(Quiet));
         install_media_session(&node.state, CALL_ID, false, Some(100), Arc::new(activity.hold(CALL_ID)));
         let silent_for = |ms: u64| node.state.media.lock().unwrap().as_ref().unwrap()
-            .uplink_at.store(now_ms() - ms, Ordering::SeqCst);
+            .uplink_at.store(steady_ms() - ms, Ordering::SeqCst);
         let before = node.seen.lock().unwrap().len();
 
         silent_for(CALL_UPLINK_SILENT_MS + 1_000);
@@ -15602,7 +15657,7 @@ mod control_act_tests {
         let (minute, ()) = tokio::join!(do_call_block(&node.state, A, CALL_ID, 0), async {
             arrive(&arrived, "before_decision").await;
             node.state.media.lock().unwrap().as_ref().unwrap()
-                .uplink_at.store(now_ms() - CALL_UPLINK_SILENT_MS - 1_000, Ordering::SeqCst);
+                .uplink_at.store(steady_ms() - CALL_UPLINK_SILENT_MS - 1_000, Ordering::SeqCst);
             release.notify_one();
         });
         assert_eq!(minute.unwrap_err().code, "call_uplink_silent");
