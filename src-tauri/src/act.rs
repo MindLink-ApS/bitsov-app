@@ -206,11 +206,19 @@ pub fn readiness_refusal(status: u16, body: &str) -> bool {
 
 /// The node's #115 refusal and the local proxy's pre-forward failures prove
 /// non-dispatch. Generic 503s, transport failures and malformed replies stay unknown.
+///
+/// Every code but `not_dispatched` is written only by this app's loopback proxy
+/// (`remote_access::write_proxy_error`), and only before its tunnel to the node
+/// carries a byte of the request: the accept limits, a failed or refused
+/// connection, and a node that came back with another transport key. The node
+/// sends none of them.
 pub fn not_dispatched_refusal(status: u16, body: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(body).ok().is_some_and(|v| {
-        (status == 400 && v["code"] == "not_dispatched")
-            || (status == 503 && matches!(v["code"].as_str(),
-                Some("remote_retry_wait" | "remote_handshake_unavailable" | "remote_proxy_busy")))
+        matches!((status, v["code"].as_str()),
+            (400, Some("not_dispatched"))
+            | (503, Some("remote_retry_wait" | "remote_handshake_unavailable" | "remote_proxy_busy"
+                | "remote_proxy_auth_busy" | "node_locked"))
+            | (502, Some("remote_transport_refused")))
     })
 }
 

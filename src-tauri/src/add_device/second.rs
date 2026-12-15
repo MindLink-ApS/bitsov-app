@@ -9,9 +9,24 @@ pub(super) struct Session {
     ticket_id: Option<String>,
     expires_at: i64,
     pending: Vec<Pending>,
+    /// Set once any comparison arrived for the current ticket.
+    used: bool,
 }
 impl Session {
     pub(super) fn is_active(&self) -> bool { self.uri.is_some() || !self.pending.is_empty() }
+    /// Takes the valid comparisons of one poll. Only a comparison made with the
+    /// current ticket marks it used, and that stays. One from another ticket or
+    /// the console says nothing about this ticket: when it is gone again, an
+    /// expired ticket nobody scanned can still be replaced.
+    fn take_pending(&mut self, pending: Vec<Pending>) {
+        if pending.iter().any(|p| self.ticket_id.as_deref() == Some(p.ticket_id.as_str())) {
+            self.used = true;
+        }
+        if !pending.is_empty() {
+            if let Some(uri) = &mut self.uri { uri.clear(); }
+        }
+        self.pending = pending;
+    }
 }
 fn context(state: &NodeState, owner: &Owner) -> Result<home_node::UnlockBinding, ActionError> {
     let node = state.node_id.lock().unwrap().clone().ok_or_else(|| refusal(403))?;
@@ -35,6 +50,7 @@ fn view(session: &Session) -> View {
             op_id: p.op_id.clone(), name: p.name.clone(), words: p.sas_words.clone(),
             expires_at: expiry_deadline(p.expires_at), can_approve: p.can_approve(session.ticket_id.as_deref()),
         }).collect(),
+        used: session.used || !session.pending.is_empty(),
     }
 }
 pub(super) async fn run(state: &NodeState, setup: &mut Setup, input: Input) -> Result<View, ActionError> {
@@ -70,10 +86,7 @@ pub(super) async fn run(state: &NodeState, setup: &mut Setup, input: Input) -> R
                     _ => eprintln!("Skipped an invalid second-device comparison; nothing was signed."),
                 }
             }
-            if !pending.is_empty() {
-                if let Some(uri) = &mut session.uri { uri.clear(); }
-            }
-            session.pending = pending;
+            session.take_pending(pending);
             Ok(view(session))
         }
         Input::Mint => {
@@ -99,6 +112,7 @@ pub(super) async fn run(state: &NodeState, setup: &mut Setup, input: Input) -> R
                 return Err(invalid("The ticket is expired or belongs to another node."));
             }
             session.ticket_id = descriptor.ticket_id();
+            session.used = false;
             session.uri = Some(Zeroizing::new(issued.uri));
             session.expires_at = issued.expires_at;
             Ok(view(session))
@@ -156,5 +170,44 @@ mod tests {
         session.pending.clear();
         session.expires_at = now - 30;
         assert_eq!(serde_json::to_value(view(&session)).unwrap()["uri"], "");
+    }
+    /// A comparison as the node lists it: made at the console, or with a ticket
+    /// (then the issuer is the key that signed the ticket).
+    fn comparison(ticket_id: &str, console: bool) -> Pending {
+        let mut p: Pending = serde_json::from_str(include_str!("../../tests/fixtures/node356-pending.json")).unwrap();
+        p.ticket_id = ticket_id.into();
+        p.issuer = if console { "console".into() } else { p.approver_key.clone() };
+        p
+    }
+    fn expired_ticket(ticket_id: &str) -> Session {
+        Session {
+            uri: Some(Zeroizing::new("node-issued-ticket".into())),
+            ticket_id: Some(ticket_id.into()),
+            expires_at: now_unix() - 3600,
+            ..Default::default()
+        }
+    }
+    fn used(session: &Session) -> serde_json::Value { serde_json::to_value(view(session)).unwrap()["used"].clone() }
+    #[test]
+    fn a_comparison_from_another_ticket_or_the_console_does_not_use_up_this_ticket() {
+        for (ticket_id, console) in [("another-ticket", false), ("console-op", true)] {
+            let mut session = expired_ticket("this-ticket");
+            assert_eq!(used(&session), false);
+            // Poll 1: someone is comparing, but not with this ticket.
+            session.take_pending(vec![comparison(ticket_id, console)]);
+            assert_eq!(used(&session), true, "while anyone compares, no new ticket is offered");
+            // Poll 2: that comparison is gone. This ticket was never scanned.
+            session.take_pending(Vec::new());
+            assert_eq!(used(&session), false, "{ticket_id}: an unused expired ticket must still be replaceable");
+            assert!(matches!(view(&session), View::Ticket { .. }));
+        }
+    }
+    #[test]
+    fn a_comparison_made_with_this_ticket_uses_it_up_for_good() {
+        let mut session = expired_ticket("this-ticket");
+        session.take_pending(vec![comparison("another-ticket", false), comparison("this-ticket", false)]);
+        assert_eq!(used(&session), true);
+        session.take_pending(Vec::new());
+        assert_eq!(used(&session), true, "a scanned ticket stays used after its comparison is gone");
     }
 }
