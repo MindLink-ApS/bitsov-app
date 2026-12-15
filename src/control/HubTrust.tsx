@@ -107,10 +107,11 @@ export function acknowledgeHubChannel(nodeId: string): void {
 }
 
 /**
- * The one-time confirm step before a node opens its first channel to the
- * MindLink hub. Any path that opens a hub channel must go through it: until the
- * owner acknowledges, `onConfirm` is never called. Once acknowledged for this
- * node, it calls `onConfirm` straight away and shows nothing.
+ * A one-time confirm step before a node opens its first channel to the
+ * hub: until the owner acknowledges, `onConfirm` is never called. Once
+ * acknowledged for this node, it calls `onConfirm` straight away and shows
+ * nothing. Not mounted by the app today: the starter channel (StarterBalance,
+ * StarterAutoRequest) is the only first-channel path, and it does not use this.
  */
 export function HubChannelConfirm(props: { nodeId: string; onConfirm: () => void | Promise<void>; onCancel: () => void }) {
   const already = hubChannelAcknowledged(props.nodeId);

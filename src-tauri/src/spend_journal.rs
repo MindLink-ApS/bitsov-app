@@ -417,9 +417,7 @@ impl Journal {
             let valid_call_id = |id: &str| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
             let call_id = payload.as_ref().and_then(|p| p["call_id"].as_str())
                 .filter(|id| valid_call_id(id)).map(str::to_string);
-            let recovery = payload.as_ref().and_then(|p| p["sdp"].as_str())
-                .and_then(|s| s.lines().find_map(|l| l.strip_prefix("a=x-bitsov-restart-of:")))
-                .filter(|id| valid_call_id(id));
+            let recovery = payload.as_ref().and_then(|p| p["sdp"].as_str()).and_then(restart_of);
             let kind = match signal_kind {
                 400 if recovery.is_some() => "call_recovery",
                 400 => "call_offer", 401 => "call_answer", 402 => "call_ice", 403 => "call_hangup",
@@ -1374,6 +1372,18 @@ pub fn read_completed_call_admission(dir: &Path, node_id: &str, peer: &str, call
 }
 
 /// Settling or failing a paid offer does not prove its admission is closed.
+/// The one parser of a call restart, used by the journal (`call_recovery`), the host's
+/// one-reconnect guard and its no-minutes rule alike: the first SDP line that starts with
+/// `a=x-bitsov-restart-of:`, as written. `restart_line` is any such line; `restart_of` is its
+/// call id when that is a valid one (32 lowercase hex), which is what makes a `call_recovery`.
+pub fn restart_line(sdp: &str) -> Option<&str> {
+    sdp.lines().find_map(|l| l.strip_prefix("a=x-bitsov-restart-of:"))
+}
+
+pub fn restart_of(sdp: &str) -> Option<&str> {
+    restart_line(sdp).filter(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()))
+}
+
 pub fn admission_open(offer: &OperationRecord, records: &[OperationRecord]) -> bool {
     matches!(offer.kind.as_str(), "call_offer" | "call_recovery")
         && !offer.call_closed
@@ -2938,6 +2948,28 @@ mod tests {
             Some((new_operation_id().unwrap(), operation(&body)))).unwrap();
         assert_eq!(list_operations(dir.path(), "node", None, 100).unwrap().operations.len(), 2);
         assert_eq!(journal.operation_record(&id).unwrap().unwrap().state, OperationState::Unpaid);
+    }
+
+    #[test]
+    fn one_restart_parser_decides_recovery_the_guard_and_no_minutes_alike() {
+        let id = "0123456789abcdef0123456789abcdef";
+        // Exactly as call.ts writes it, CRLF or LF: a restart of that call.
+        for sdp in [format!("v=0\r\na=x-bitsov-restart-of:{id}\r\n"), format!("v=0\na=x-bitsov-restart-of:{id}")] {
+            assert_eq!(restart_of(&sdp), Some(id));
+            assert!(restart_line(&sdp).is_some());
+        }
+        // Any other spelling is not a restart line for anyone: not a recovery, not refused minutes.
+        for sdp in [format!("v=0\nA=X-BITSOV-RESTART-OF:{id}"), format!("v=0\na=x-bitsov-restart-of {id}"), format!("v=0\n a=x-bitsov-restart-of:{id}")] {
+            assert_eq!(restart_line(&sdp), None, "{sdp}");
+            assert_eq!(restart_of(&sdp), None);
+        }
+        // A restart line with an id the journal will not take: no recovery, but still a restart
+        // line, so such an offer can never carry minutes either.
+        for bad in [id.to_uppercase(), format!("{id} "), "short".to_string()] {
+            let sdp = format!("v=0\na=x-bitsov-restart-of:{bad}");
+            assert_eq!(restart_of(&sdp), None, "{bad}");
+            assert!(restart_line(&sdp).is_some(), "{bad}");
+        }
     }
 
     #[test]

@@ -47,6 +47,16 @@ export const peerName = (_peer: Peer | undefined, id: string): string => {
   return petnameOf(id) ?? t('contactNew');
 };
 
+/**
+ * Display name for someone who is not a contact (a paid knock, an introduction): the owner's
+ * own name for them if they gave one, else a plain "Someone new". Never the node id, which
+ * stays under Details, and never a name they claim.
+ */
+export const strangerName = (id: string): string => {
+  contactRevision();
+  return petnameOf(id) ?? t('strangerSomeoneNew');
+};
+
 /** Remote-supplied name (peer label / profile card). Suggestion only — never truth. */
 export const claimedName = (peer: Peer | undefined): string | null => {
   const n = peer?.label?.trim();
