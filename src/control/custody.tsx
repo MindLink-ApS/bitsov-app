@@ -1,5 +1,6 @@
 import { t } from '../i18n';
 import { Show } from 'solid-js';
+import { appPlatform, type AppPlatform } from '../platform';
 import type { CustodyMode } from './types';
 
 // Where the node's seed lives, said plainly (node REMOTE-SIGNER.md §2, §6).
@@ -8,7 +9,7 @@ import type { CustodyMode } from './types';
 
 export type CustodyBadge = { label: string; tone: 'ok' | 'warn' | 'plain'; title: string };
 
-export function custodyBadge(mode: CustodyMode | null | undefined): CustodyBadge | null {
+export function custodyBadge(mode: CustodyMode | null | undefined, platform: AppPlatform = appPlatform()): CustodyBadge | null {
   switch (mode) {
     case 'local_seed':
       return {
@@ -23,6 +24,16 @@ export function custodyBadge(mode: CustodyMode | null | undefined): CustodyBadge
         title: t('extraYourRecoveryPhraseIsEncryptedOnThisMachine'),
       };
     case 'hosted_custody':
+      // A phone never runs the box, so every paired phone gets this mode. On a
+      // phone, say the one thing that is known: the keys are not on it. The
+      // full warning (who can spend) stays in the title, word for word.
+      if (platform !== 'desktop') {
+        return {
+          label: t('extraKeysOnBoxNotPhone'),
+          tone: 'plain',
+          title: t('extraSeedOnAnotherComputerOrServerOrThis'),
+        };
+      }
       return {
         label: t('extraHostedCustody'),
         tone: 'warn',
@@ -45,14 +56,24 @@ export function custodyBadge(mode: CustodyMode | null | undefined): CustodyBadge
   }
 }
 
-export function CustodyBadgeView(props: { mode: CustodyMode | null | undefined }) {
-  const badge = () => custodyBadge(props.mode);
+export function CustodyBadgeView(props: { mode: CustodyMode | null | undefined; platform?: AppPlatform }) {
+  const platform = () => props.platform ?? appPlatform();
+  const badge = () => custodyBadge(props.mode, platform());
+  // A phone has no hover, so a `title` is never read there: the badge opens
+  // its explanation on a tap instead.
   return (
     <Show when={badge()}>
       {(b) => (
-        <span class={`contact-pill ${b().tone}`} data-custody={props.mode} title={b().title}>
-          {b().label}
-        </span>
+        <Show when={platform() !== 'desktop'} fallback={
+          <span class={`contact-pill ${b().tone}`} data-custody={props.mode} title={b().title}>
+            {b().label}
+          </span>
+        }>
+          <details class="custody-more" data-custody-more>
+            <summary class={`contact-pill ${b().tone}`} data-custody={props.mode}>{b().label}</summary>
+            <p class="hint" data-custody-detail>{b().title}</p>
+          </details>
+        </Show>
       )}
     </Show>
   );

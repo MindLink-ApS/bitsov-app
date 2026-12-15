@@ -2184,3 +2184,11 @@ html[data-platform='ios'] .call-confirm {
   bottom: calc(var(--keyboard-inset) + max(12px, var(--safe-area-bottom)));
   max-height: calc(var(--visible-height, 100dvh) - max(12px, var(--safe-area-top)) - max(12px, var(--safe-area-bottom)));
 }
+
+/* The custody badge on a phone opens its explanation on a tap (no hover there). */
+.custody-more { display: block; }
+.custody-more > summary { display: inline-flex; align-items: center; min-height: 44px; cursor: pointer; list-style: none; }
+.custody-more > summary::-webkit-details-marker { display: none; }
+.custody-more > summary::after { content: '›'; margin-left: var(--s-1); color: var(--faint); }
+.custody-more[open] > summary::after { content: '⌄'; }
+.custody-more > .hint { margin: var(--s-1) 0 0; text-align: left; }
