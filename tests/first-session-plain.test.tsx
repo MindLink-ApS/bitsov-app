@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { render } from 'solid-js/web';
 import { createSignal } from 'solid-js';
 import { ControlCenter } from '../src/control/Shell';
@@ -102,6 +104,18 @@ describe('P1-3: a person, never "Unnamed contact (c1926…)"', () => {
     // Named by the owner: no mark is left.
     expect($(`[data-track="peer:${E}"] [data-track-self-mark]`)).toBeNull();
     expect($('[data-add-name]')).toBeNull();
+  });
+
+  it('the quoted name alone is used in one place only, and that place also shows the mark', () => {
+    // Ratchet: "“Far”" without "named by themselves" must never appear by itself. Whoever adds a
+    // second use of the bare quoted form has to add the mark beside it and raise this count.
+    const dir = join(process.cwd(), 'src');
+    const files = (readdirSync(dir, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && !f.endsWith('appCopy.ts'));
+    const uses = files.filter((f) => readFileSync(join(dir, f), 'utf8').includes("'contactSelfQuoted'"));
+    expect(uses).toEqual([join('control', 'Shell.tsx')]);
+    const shell = readFileSync(join(dir, 'control', 'Shell.tsx'), 'utf8');
+    expect(shell.split("'contactSelfQuoted'").length - 1).toBe(1);
+    expect(shell.split("'contactSelfMark'").length - 1).toBe(1);
   });
 
   it('your own box name is protected for that box only: another box without a public profile leaves none', async () => {
