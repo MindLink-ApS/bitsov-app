@@ -826,6 +826,7 @@ function IdentityGate(props: {
           />
           <p class="hint">
             {t('obRestoreHint')}</p>
+          <p class="hint" data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
           <div class="row">
             <button type="submit" class="primary" disabled={busy()}>
               {busy() ? t('obRestoring') : t('obRestore')}

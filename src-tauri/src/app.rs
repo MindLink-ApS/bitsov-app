@@ -5597,7 +5597,8 @@ async fn do_starter_request(
 ) -> Result<bitsov_app::starter::Status, String> {
     require_starter_build()?;
     do_starter_request_enabled(state, node_id, request_id).await
-        .map_err(|_| "Could not confirm the starter balance request.".into())
+        .map_err(|e| if e.starts_with(bitsov_app::starter::NOT_READY_PREFIX) { e }
+            else { "Could not confirm the starter balance request.".into() })
 }
 
 async fn do_starter_request_enabled(
@@ -5622,6 +5623,10 @@ async fn do_starter_request_enabled(
     }
     let (status, body) = call_api(state, reqwest::Method::POST, bitsov_app::starter::PATH,
         Some(serde_json::json!({"request_id": id}))).await?;
+    // Refused before anything was sent (setup, or a box not ready for money): name it.
+    if let Some(reason) = bitsov_app::starter::not_ready_reason(status.as_u16(), &body) {
+        return Err(format!("{}{reason}", bitsov_app::starter::NOT_READY_PREFIX));
+    }
     // Another paired device may already have started the node's one request.
     // Adopt the node's current root; never invent a replacement UUID here.
     if status == reqwest::StatusCode::CONFLICT
@@ -6059,6 +6064,8 @@ fn refine_retry_fee(state: &NodeState, pending: &spend_journal::Pending, reply: 
 struct MoneyReply {
     text: String,
     operation_id: Option<String>,
+    /// The budget ledger id of this send's charge, when it had one.
+    charge_id: Option<String>,
 }
 
 impl MoneyReply {
@@ -6069,6 +6076,19 @@ impl MoneyReply {
 
 /// No automatic HTTP retry on a money path. Journal before dispatch, and retain
 /// ambiguity on every transport/5xx/decode failure, even across app restarts.
+/// A call restarts at most once: a further recovery offer is refused before it pays.
+const CALL_RECOVERY_USED: &str = "call_recovery_used";
+/// A reconnect offer never carries a minutes consent of its own.
+const CALL_RECOVERY_MINUTES: &str = "call_recovery_minutes";
+
+/// The offer restarts an earlier call: any restart line (`spend_journal::restart_line`), even one
+/// whose call id the journal would not take, so no such offer ever carries minutes.
+fn restarts_a_call(plaintext: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(plaintext).ok()
+        .and_then(|v| v["sdp"].as_str().map(|sdp| spend_journal::restart_line(sdp).is_some()))
+        .unwrap_or(false)
+}
+
 async fn money_post(state: &NodeState, auth: Auth, path: &str, body: serde_json::Value, max_msat: u64, charge: Option<Charge>) -> Result<MoneyReply, ActionError> {
     money_post_with(state, auth, path, body, max_msat, charge, None).await
 }
@@ -6124,10 +6144,34 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             let calls = journal.call_operations(&node_id, Some(peer))?;
             let payload = body["plaintext"].as_str().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
             let call_id = payload.as_ref().and_then(|v| v["call_id"].as_str());
+            // One recovery per call, refused here before anything is paid: the Ring ceiling
+            // promises the admission plus one recovery, never more. A recovery names the call
+            // it restarts (`a=x-bitsov-restart-of:`) and is journaled as `call_recovery` under
+            // that call's admission. It counts as used unless the journal proves it paid
+            // nothing (`Unpaid`), or it is this same operation dispatched again.
+            if kind == 400 {
+                let restarts = payload.as_ref().and_then(|v| v["sdp"].as_str())
+                    .and_then(spend_journal::restart_of);
+                if let Some(of) = restarts {
+                    let original = calls.iter().filter(|r| r.call_id.as_deref() == Some(of)
+                        && matches!(r.kind.as_str(), "call_offer" | "call_recovery"))
+                        .max_by_key(|r| (r.created_ms, &r.op_id));
+                    let parent = body["host_admission_op"].as_str().map(str::to_string)
+                        .or_else(|| original.map(|r| r.op_id.clone()));
+                    let used = original.filter(|r| r.kind == "call_recovery").or_else(|| calls.iter().find(|r|
+                        r.kind == "call_recovery" && r.parent_op.is_some() && r.parent_op == parent
+                            && r.state != spend_journal::OperationState::Unpaid
+                            && existing_operation.as_deref() != Some(r.op_id.as_str())));
+                    if let Some(record) = used {
+                        return act::with_op(Active(Some(&record.op_id)), Err(ActionError::new(CALL_RECOVERY_USED,
+                            "This call has already used its one reconnect. Call again to talk. Nothing was paid.")));
+                    }
+                }
+            }
             let blocked = if kind == 400 {
                 calls.iter().find(|r| spend_journal::admission_open(r, &calls))
                     .map(|r| (r, "call_admission_open", if payload.as_ref().and_then(|v| v["sdp"].as_str())
-                        .is_some_and(|sdp| sdp.lines().any(|line| line.starts_with("a=x-bitsov-restart-of:"))) {
+                        .is_some_and(|sdp| spend_journal::restart_line(sdp).is_some()) {
                             "Your last call is still closing. End it, then call again."
                         } else { "End the existing call before starting another admission. Nothing was paid." }))
             } else {
@@ -6242,6 +6286,8 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             || prior.as_ref().is_some_and(|p| p.non_dispatch_proven)));
     // Once minted/reused, the id accompanies every failure, including begin,
     // retry snapshot writes, ledger repair and the outcome error handler itself.
+    // This send's budget ledger id, once its reservation is made (`MoneyReply::charge_id`).
+    let mut charge_id: Option<String> = None;
     let outcome = async {
     let mut pending = match (&prior, retry) {
         (Some(p), Some(_)) => {
@@ -6299,7 +6345,10 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
     pending.all_in = true;
     let charged = match &charge {
         Some(c) => match reserve(state, auth, c, pending.charge_id(), reserve_msat) {
-            Ok(()) => Some(pending.charge_id().to_string()),
+            Ok(()) => {
+                charge_id = Some(pending.charge_id().to_string());
+                charge_id.clone()
+            }
             Err(e) => {
                 abandon(&journal)?;
                 return Err(e);
@@ -6686,7 +6735,7 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
         update.err().unwrap_or(error)
     })
     }.await;
-    act::with_op(Active(operation_id.as_deref()), outcome).map(|text| MoneyReply { text, operation_id })
+    act::with_op(Active(operation_id.as_deref()), outcome).map(|text| MoneyReply { text, operation_id, charge_id })
     }.await;
     act::with_op(Fallback(existing_operation.as_deref()), result)
 }
@@ -8109,7 +8158,7 @@ async fn resume_admission_send(state: &NodeState, pending_id: &str, peer: &str, 
     if !matches!(reply.state.as_deref(), Some("acked" | "sent")) {
         return Err(spend_journal::unknown("The message is still pending. Check pending result."));
     }
-    Ok(MoneyReply { text, operation_id: Some(id) })
+    Ok(MoneyReply { text, operation_id: Some(id), charge_id: None })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -8457,6 +8506,22 @@ async fn do_invoice_create(
     })
 }
 
+/// A receipt whose result is not final names its ledger id, so the app can read
+/// the outcome later (`payment_outcome`). Without a unique request id in the body,
+/// two identical payments would share that id: then it is left out.
+fn with_pending_id(mut receipt: act::PaymentReceipt, reply: &MoneyReply, unique: bool) -> act::PaymentReceipt {
+    if unique && !receipt.is_final() {
+        receipt.pending_id = reply.charge_id.clone();
+    }
+    receipt
+}
+
+/// Read-only: what this app's budget book records about one payment. It saves
+/// nothing, takes no money lock and is never used for limits.
+fn do_payment_outcome(state: &NodeState, pending_id: &str) -> Result<act::PaymentOutcome, ActionError> {
+    with_book(state, false, |book| Ok(act::PaymentOutcome { status: budget::payment_outcome(book, pending_id) }))
+}
+
 async fn do_payment_pay(state: &NodeState, bolt11: &str, amount_msat: u64, max_msat: u64) -> Result<act::PaymentReceipt, ActionError> {
     let existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = async {
@@ -8468,9 +8533,9 @@ async fn do_payment_pay(state: &NodeState, bolt11: &str, amount_msat: u64, max_m
     body["max_routing_fee_msat"] = serde_json::json!(quote.max_routing_fee_msat);
     let charge = plan_manual_charge(state, budget::INVOICE_PAYMENTS, max_msat)?;
     // One key per payment intent, saved with the pending spend before the POST.
-    if let Some(id) = direct_request_id(state).await? { body["request_id"] = serde_json::json!(id); }
-    let text = money_post(state, Auth::Window(generation), "/payments/pay", body, max_msat, Some(charge)).await?;
-    Ok(text.decode::<act::PayReply>("/payments/pay")?.receipt(now_ms()))
+    let unique = direct_request_id(state).await?.map(|id| body["request_id"] = serde_json::json!(id)).is_some();
+    let reply = money_post(state, Auth::Window(generation), "/payments/pay", body, max_msat, Some(charge)).await?;
+    Ok(with_pending_id(reply.decode::<act::PayReply>("/payments/pay")?.receipt(now_ms()), &reply, unique))
     }.await;
     act::with_op(Fallback(existing_operation.as_deref()), result)
 }
@@ -8491,9 +8556,9 @@ async fn do_payment_keysend(
     ceiling(quote.total_msat, max_msat)?;
     body["max_routing_fee_msat"] = serde_json::json!(quote.max_routing_fee_msat);
     let charge = plan_manual_charge(state, budget::KEYSEND_PAYMENTS, max_msat)?;
-    if let Some(id) = direct_request_id(state).await? { body["request_id"] = serde_json::json!(id); }
-    let text = money_post(state, Auth::Window(generation), "/payments/keysend", body, max_msat, Some(charge)).await?;
-    Ok(text.decode::<act::KeysendReply>("/payments/keysend")?.receipt(now_ms()))
+    let unique = direct_request_id(state).await?.map(|id| body["request_id"] = serde_json::json!(id)).is_some();
+    let reply = money_post(state, Auth::Window(generation), "/payments/keysend", body, max_msat, Some(charge)).await?;
+    Ok(with_pending_id(reply.decode::<act::KeysendReply>("/payments/keysend")?.receipt(now_ms()), &reply, unique))
     }.await;
     act::with_op(Fallback(existing_operation.as_deref()), result)
 }
@@ -8792,6 +8857,14 @@ async fn do_call_offer_with_minutes(
 async fn offer_within_consent(
     state: &NodeState, peer: &str, plaintext: &str, max_msat: u64, consent: control::MinutesConsent, shown_hangup: Option<u64>,
 ) -> Result<act::CallReceipt, ActionError> {
+    // A reconnect pays its minutes from the call it restarts, never from a hold of its own:
+    // an offer that restarts a call (`a=x-bitsov-restart-of:`) carries no minutes consent,
+    // refused here before any consent is registered or anything is posted. Without a consent
+    // no minute of the reconnect's call id can ever be paid (`block_consent_refusal`).
+    if restarts_a_call(plaintext) {
+        return Err(ActionError::new(CALL_RECOVERY_MINUTES,
+            "A reconnect pays its minutes from the call it restarts, so it carries no minutes of its own. Nothing was sent or paid."));
+    }
     let consent = consent.validated().map_err(ActionError::invalid)?;
     let target = control::node_id(peer).map_err(ActionError::invalid)?;
     let call_id = serde_json::from_str::<serde_json::Value>(plaintext).ok()
@@ -11438,6 +11511,18 @@ fn invoice_amount(
     act::invoice_amount(&bolt11)
 }
 
+/// Read-only: a payment's outcome as this app's budget book records it.
+#[tauri::command(rename_all = "snake_case")]
+async fn payment_outcome(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    pending_id: String,
+) -> Result<act::PaymentOutcome, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    do_payment_outcome(state.inner(), &pending_id)
+}
+
 /// `GET /payments/{hash}` for an invoice the app shows: was it paid to us. Read
 /// only; the hash comes from the host's own decode of the invoice.
 #[tauri::command(rename_all = "snake_case")]
@@ -13126,6 +13211,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             invoice_create,
             invoice_amount,
             invoice_status,
+            payment_outcome,
             payment_pay,
             payment_keysend,
             invite_create,
@@ -16178,6 +16264,28 @@ mod control_act_tests {
         let err = do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
         assert_eq!(err.code, "payment_settled_undelivered", "{}", err.message);
         pending(node).expect("the fence stays")
+    }
+
+    /// While a paid message is not delivered, no new paid send goes out: not the same
+    /// words to the same contact, not new words, not another contact. Only its retry
+    /// (Deliver again), or a new send after Stop retrying. Refused sends post nothing
+    /// and reserve nothing, so retyping a message can never pay for it twice.
+    #[tokio::test]
+    async fn a_paid_undelivered_message_refuses_every_new_send_until_retried_or_stopped() {
+        let node = fake(AuthMode::Local, compose_script(vec![psi_502(2000, 0, 2000, PSI_TIMEOUT), delivered("after-stop", 0)]));
+        let record = psi_first(&node).await;
+        let accounted = book(&node);
+        for (to, text) in [(A, "gm"), (A, "something else"), (C, "hi")] {
+            let err = do_message_send(&node.state, to, false, text, 14000, None).await.unwrap_err();
+            assert_eq!(err.code, "spend_unknown", "{to} {text}: {}", err.message);
+        }
+        assert_eq!(compose_bodies(&node).len(), 1, "no refused send reached the node");
+        assert_eq!(book(&node), accounted, "nothing more was reserved or paid");
+        assert_eq!(serde_json::to_value(pending(&node).expect("the record stays")).unwrap(), serde_json::to_value(&record).unwrap());
+        // Stop retrying is the deliberate way to send something new; that send pays as a new message.
+        do_spend_dismiss_undelivered(&node.state, &record.id).unwrap();
+        do_message_send(&node.state, A, false, "something else", 14000, None).await.unwrap();
+        assert_eq!(compose_bodies(&node).len(), 2);
     }
 
     // ---- exactly-once slice 3: operation_id journal and reconcile ----------------
@@ -23441,6 +23549,57 @@ mod control_act_tests {
             assert_eq!(paid.lock().unwrap().pays, 1);
             assert_eq!(node.posts().iter().filter(|(_, b)| b["kind"] == 400).count(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_offer_with_minutes_is_refused_before_any_consent_or_post() {
+        // Routes and grant under which an ordinary offer with minutes goes out and keeps its consent.
+        let (routes, _paid) = offer_routes(10_000, hold_json(10_000, 5_000, 60));
+        let node = fake(AuthMode::Local, routes);
+        approve_calls(&node).await;
+        const RECOVERY_ID: &str = "1123456789abcdef0123456789abcdef";
+        let recovery = format!(r#"{{"v":1,"call_id":"{RECOVERY_ID}","media":"audio","sdp":"v=0\na=x-bitsov-restart-of:{CALL_ID}"}}"#);
+        let error = offer_within_consent(&node.state, A, &recovery, 15000, MINUTES, Some(SHOWN_HANGUP)).await.unwrap_err();
+        assert_eq!(error.code, CALL_RECOVERY_MINUTES);
+        assert!(node.posts().is_empty(), "refused before anything was posted");
+        assert!(call_consent(&node.state, A, RECOVERY_ID).is_none(), "no consent registered for the reconnect");
+        assert!(call_consent(&node.state, A, CALL_ID).is_none());
+        // The same offer without the restart line goes out and keeps its consent: the guard is the difference.
+        offer_within_consent(&node.state, A, OFFER, 15000, MINUTES, Some(SHOWN_HANGUP)).await.unwrap();
+        assert!(call_consent(&node.state, A, CALL_ID).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_call_restarts_at_most_once_and_a_second_recovery_pays_nothing() {
+        let (routes, paid) = ledger_call_routes();
+        let node = fake(AuthMode::Local, routes);
+        approve_calls(&node).await;
+        let recovery = |call: &str, of: &str| format!(r#"{{"v":1,"call_id":"{call}","sdp":"v=0\na=x-bitsov-restart-of:{of}"}}"#);
+        const FIRST: &str = "1123456789abcdef0123456789abcdef";
+        do_call_signal(&node.state, A, 400, OFFER, 15000).await.unwrap();
+        do_op_end_call(&node.state, CALL_ID).await.unwrap();
+        // The one recovery the Ring ceiling allows goes through.
+        do_call_signal(&node.state, A, 400, &recovery(FIRST, CALL_ID), 15000).await.unwrap();
+        // A paired node keys its hold by call id and does not read the restart line, so it
+        // may reserve one for the recovery id. Nothing is ever paid from it: the recovery
+        // carries no minutes consent, and a minute without one is refused before any post.
+        let composed = node.posts().len();
+        assert_eq!(do_call_block(&node.state, A, FIRST, 0).await.unwrap_err().code, "call_no_consent");
+        assert_eq!(node.posts().len(), composed);
+        do_op_end_call(&node.state, FIRST).await.unwrap();
+        let offers = || node.posts().iter().filter(|(_, b)| b["kind"] == 400).count();
+        let (posted, pays) = (offers(), paid.lock().unwrap().pays);
+        assert_eq!(posted, 2);
+        // A second recovery of the same call, and a recovery of the recovery: refused before
+        // any compose, with nothing paid.
+        for (call, of) in [("2123456789abcdef0123456789abcdef", CALL_ID), ("3123456789abcdef0123456789abcdef", FIRST)] {
+            let error = do_call_signal(&node.state, A, 400, &recovery(call, of), 15000).await.unwrap_err();
+            assert_eq!(error.code, CALL_RECOVERY_USED, "{call} restarting {of}");
+            assert_eq!((offers(), paid.lock().unwrap().pays), (posted, pays));
+        }
+        // A new call (no restart line) is not a recovery and still goes out.
+        do_call_signal(&node.state, A, 400, r#"{"v":1,"call_id":"4123456789abcdef0123456789abcdef","sdp":"v=0"}"#, 15000).await.unwrap();
+        assert_eq!(offers(), posted + 1);
     }
 
     const CALL_ID: &str = "0123456789abcdef0123456789abcdef";
@@ -32566,6 +32725,86 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(book(&node).is_empty(), "released once the record is gone");
     }
 
+    /// The ledger id goes on a receipt only while its result is open, only with
+    /// a unique request id, and only once a reservation was made: every status.
+    #[test]
+    fn with_pending_id_names_the_line_only_while_open_and_unique() {
+        let reply = MoneyReply { text: String::new(), operation_id: None, charge_id: Some("line".into()) };
+        let receipt = |status: &str| act::PaymentReceipt { fee_paid_msat: None, max_routing_fee_msat: 0, method: "keysend",
+            amount_msat: 1, status: status.into(), paid_at_ms: 1, pending_id: None };
+        for (status, open) in [("pending", true), ("inflight", true), ("settled", false), ("failed", false)] {
+            assert_eq!(with_pending_id(receipt(status), &reply, true).pending_id.as_deref(), open.then_some("line"), "{status}");
+            assert_eq!(with_pending_id(receipt(status), &reply, false).pending_id, None, "{status}: no unique request id");
+        }
+        let unreserved = MoneyReply { charge_id: None, ..reply };
+        assert_eq!(with_pending_id(receipt("pending"), &unreserved, true).pending_id, None, "no reservation, no line");
+    }
+
+    /// A receipt whose result is not final names its ledger id, and the read-only
+    /// `payment_outcome` follows that line: open while held, settled once the
+    /// check accounts it. The read saves nothing to the book or the journal.
+    #[tokio::test]
+    async fn payment_outcome_follows_a_pending_keysend_by_its_ledger_id_and_writes_nothing() {
+        let pk = format!("03{}", "cd".repeat(32));
+        let (routes, _) = idempotent_keysend_node("in_flight");
+        let node = fake(AuthMode::Local, routes);
+        spend_advance(&node.state, true).await.unwrap();
+        let receipt = do_payment_keysend(&node.state, &pk, 5000, None, 10000).await.unwrap();
+        assert_eq!(receipt.status, "pending");
+        let held = pending(&node).unwrap();
+        assert_eq!(receipt.pending_id.as_deref(), Some(held.charge_id()), "the receipt names its own ledger line");
+        let id = receipt.pending_id.clone().unwrap();
+        let (dir, node_id) = budget_dir(&node.state).unwrap();
+        let book_bytes = || std::fs::read(budget::book_path(&dir, &node_id)).unwrap();
+        let journal = || pending(&node).map(|p| serde_json::to_string(&p).unwrap());
+        let before = (book_bytes(), journal());
+        assert_eq!(do_payment_outcome(&node.state, &id).unwrap().status, "open");
+        assert_eq!((book_bytes(), journal()), before, "a read saves nothing");
+        // A save replaces the file (temp + rename) even when the bytes match: the inode says if one ran.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let inode = || std::fs::metadata(budget::book_path(&dir, &node_id)).unwrap().ino();
+            let first = inode();
+            assert_eq!(do_payment_outcome(&node.state, &id).unwrap().status, "open");
+            assert_eq!(inode(), first, "a read never replaces the book file");
+        }
+        assert_eq!(do_payment_outcome(&node.state, "not-a-line").unwrap().status, "unknown");
+        assert!(do_spend_reconcile(&node.state).await.unwrap().contains("settled"));
+        assert_eq!(do_payment_outcome(&node.state, &id).unwrap().status, "settled");
+        // Serialized for the app only while it is there.
+        let json = serde_json::to_value(&receipt).unwrap();
+        assert_eq!(json["pending_id"], serde_json::json!(id));
+    }
+
+    /// A final receipt carries no ledger id; nor does one whose send had no
+    /// unique request id (two identical payments would share that id).
+    #[tokio::test]
+    async fn a_final_receipt_or_one_without_a_unique_request_id_names_no_ledger_line() {
+        let pk = format!("03{}", "cd".repeat(32));
+        let (routes, _) = idempotent_keysend_node("settled");
+        let node = fake(AuthMode::Local, routes);
+        spend_advance(&node.state, true).await.unwrap();
+        let receipt = do_payment_keysend(&node.state, &pk, 5000, None, 10000).await.unwrap();
+        assert_eq!(receipt.status, "settled");
+        assert_eq!(receipt.pending_id, None);
+        assert!(serde_json::to_value(&receipt).unwrap().get("pending_id").is_none(), "absent, not null");
+        // A node without direct payment operations: no request id in the body.
+        let node = fake(AuthMode::Local, Arc::new(|m: &str, p: &str, b: &str| {
+            if p == "/status" { return (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1"]}).to_string()); }
+            if p == "/payments/keysend" {
+                assert!(serde_json::from_str::<serde_json::Value>(b).unwrap().get("request_id").is_none());
+                return (202, serde_json::json!({"status": "in_flight", "max_routing_fee_msat": 5000, "fee_paid_msat": null,
+                    "payment_hash": "", "amount_msat": 5000, "preimage": ""}).to_string());
+            }
+            happy()(m, p, b)
+        }));
+        spend_advance(&node.state, true).await.unwrap();
+        let receipt = do_payment_keysend(&node.state, &pk, 5000, None, 10000).await.unwrap();
+        assert_eq!(receipt.status, "pending");
+        assert_eq!(receipt.pending_id, None, "no unique request id, no ledger id");
+    }
+
     /// Pausing while the replay waits for a token refresh sends nothing:
     /// pause and the reservation are checked again after that await.
     #[tokio::test]
@@ -33263,6 +33502,7 @@ mod assistant_acl_tests {
                 "invoice_create",
                 "invoice_amount",
                 "invoice_status",
+                "payment_outcome",
                 "payment_pay",
                 "payment_keysend",
                 "invite_create",

@@ -56,11 +56,12 @@ it('reveals backup only after Match and polls only a submitted confirmation awai
   });
   await start(root); click(root, 'Match'); await flush();
   expect(root.textContent).toContain('one two three');
+  expect(root.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels comes back only after the other side closes each channel. That can take days or longer.');
   click(root, 'I wrote it down'); await flush();
   expect(root.textContent).not.toContain('one two three');
   const inputs = root.querySelectorAll<HTMLInputElement>('[data-backup]');
   ['one','five','ten'].forEach((word,i)=> {inputs[i].value=word;});
-  click(root, 'Confirm backup'); await flush();
+  click(root, 'Confirm recovery phrase'); await flush();
   expect(root.textContent).toContain('Waiting for box approval');
   expect(calls).toEqual(['create','match','finalize']);
   await vi.advanceTimersByTimeAsync(2000);
@@ -95,7 +96,7 @@ it('asks for corrected backup words instead of polling the same failed check', a
     return {state:'backup_check',backup_check:[0,4,9]};
   });
   await start(root);click(root,'Match');await flush();click(root,'I wrote it down');
-  click(root,'Confirm backup');await flush();
+  click(root,'Confirm recovery phrase');await flush();
   expect(root.querySelectorAll('[data-backup]')).toHaveLength(3);
   expect(root.textContent).toContain('did not match');
   await vi.advanceTimersByTimeAsync(6000);
@@ -113,7 +114,7 @@ it('recovers a lost finalize reply through an explicit poll without replaying co
     return { state: 'done' };
   });
   await start(root); click(root, 'Match'); await flush();
-  click(root, 'I wrote it down'); click(root, 'Confirm backup'); await flush();
+  click(root, 'I wrote it down'); click(root, 'Confirm recovery phrase'); await flush();
   expect(root.textContent).toContain('finalize reply was lost');
   expect(root.querySelectorAll('[data-backup]')).toHaveLength(0);
   await vi.advanceTimersByTimeAsync(6000);
@@ -134,7 +135,7 @@ it('backs approval polling off to ten seconds and stops once finalized', async (
     return { state: approved ? 'done' : 'waiting_for_box_approval' };
   });
   await start(root); click(root, 'Match'); await flush();
-  click(root, 'I wrote it down'); click(root, 'Confirm backup'); await flush();
+  click(root, 'I wrote it down'); click(root, 'Confirm recovery phrase'); await flush();
   for (const delay of [2000, 4000, 8000, 10000, 10000]) {
     const before = calls.length;
     await vi.advanceTimersByTimeAsync(delay - 1);

@@ -98,6 +98,60 @@ const msg = (kind: number, body: Record<string, unknown>, sender = A): Message =
   id: `in-${kind}-${Math.random()}`, kind, sender, recipient: OWN, timestamp: 0, plaintext: JSON.stringify({ v: 1, call_id: ID, ...body }), payment_amount_msat: 1000,
 });
 
+describe('a missed call is only a call that rang out unanswered', () => {
+  const ringing = async (over: Partial<CallDeps> = {}) => {
+    const onMissed = vi.fn();
+    const made = engine({ onMissed, ...over });
+    await made.e.receive(msg(400, { media: 'audio', sdp: 'offer' }), OWN);
+    return { ...made, onMissed };
+  };
+
+  it('rings out: missed, once, with its peer and call id', async () => {
+    vi.useFakeTimers();
+    try {
+      const { onMissed, last } = await ringing();
+      await vi.advanceTimersByTimeAsync(RING_MS);
+      expect(last().phase).toBe('ended');
+      await vi.advanceTimersByTimeAsync(RING_MS);
+      expect(onMissed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ peer: A, callId: ID, media: 'audio' }));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('answered, declined, or an Accept the price check refused: never missed, however it ends', async () => {
+    vi.useFakeTimers();
+    try {
+      const answered = await ringing();
+      await answered.e.accept(QUOTE);
+      expect(answered.last().phase).not.toBe('incoming');
+      await answered.e.hangup();
+      await vi.advanceTimersByTimeAsync(RING_MS * 2);
+      expect(answered.onMissed).not.toHaveBeenCalled();
+
+      const declined = await ringing();
+      await declined.e.decline(QUOTE);
+      expect(declined.last().reason).toBe('declined');
+      await vi.advanceTimersByTimeAsync(RING_MS * 2);
+      expect(declined.onMissed).not.toHaveBeenCalled();
+
+      const refused = await ringing({ quote: async () => ({ ok: false as const, error: { code: 'node', message: 'Could not read it' } as ActionError }) });
+      await refused.e.accept(QUOTE);
+      expect(refused.last().phase).toBe('ended');
+      await vi.advanceTimersByTimeAsync(RING_MS * 2);
+      expect(refused.onMissed).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('a decline still reading its price when the ring runs out is a decline, not a missed call', async () => {
+    vi.useFakeTimers();
+    try {
+      const slow = await ringing({ quote: () => new Promise(() => {}) });
+      void slow.e.decline(QUOTE);
+      await vi.advanceTimersByTimeAsync(RING_MS * 2);
+      expect(slow.onMissed).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 describe('answering and declining within the price shown', () => {
   const live = (value: CallQuote) => async () => ({ ok: true as const, value });
   const REFUSED: [string, CallDeps['quote']][] = [

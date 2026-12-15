@@ -78,8 +78,10 @@ describe('quiet errors', () => {
     start(() => <App />);
     await vi.waitFor(() => expect(mount.querySelector('[data-pairing="failed"]')).not.toBeNull());
     const box = mount.querySelector('[data-pairing="failed"]')!;
-    expect(box.querySelectorAll('button')).toHaveLength(1);
-    expect(box.querySelector('button')!.textContent).toBe('Reconnect');
+    // One recovery action; Help only opens words over this screen.
+    expect(box.querySelectorAll('button:not([data-help-open])')).toHaveLength(1);
+    expect(box.querySelector('button:not([data-help-open])')!.textContent).toBe('Reconnect');
+    expect(box.querySelectorAll('[data-help-open]')).toHaveLength(1);
     expect(box.querySelector<HTMLDetailsElement>('details')!.open).toBe(false);
     button('Reconnect').click();
     await vi.waitFor(() => expect(mount.querySelector('[data-pairing="paired"]')).not.toBeNull());

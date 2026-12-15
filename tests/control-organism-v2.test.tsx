@@ -225,9 +225,22 @@ describe('Body panel and stream on an N1/N2 node', () => {
     await vi.waitFor(() => expect($(`[data-door-track="peer:${SAMPLE_STRANGER}"]`)).not.toBeNull());
     expect($(`[data-track="peer:${SAMPLE_STRANGER}"]`)).toBeNull();
     expect(SAMPLE_PEERS.some((p) => p.node_id === SAMPLE_STRANGER)).toBe(false);
+    // A stranger is never a raw key on the row: "Someone new", the key only in the tooltip.
+    const row = $(`[data-door-track="peer:${SAMPLE_STRANGER}"]`)!;
+    expect(row.querySelector('[data-door-track-name]')!.textContent).toBe('Someone new');
+    expect(row.textContent).not.toContain(SAMPLE_STRANGER.slice(0, 8));
+    expect(row.textContent).not.toContain(SAMPLE_STRANGER.slice(-8));
     $<HTMLButtonElement>(`[data-door-track="peer:${SAMPLE_STRANGER}"]`)!.click();
     await vi.waitFor(() => expect($('[data-door="in-admitted"]')).not.toBeNull());
     const card = $('[data-door="in-admitted"]')!;
+    // On the card: "Someone new paid …", and their whole key only under a closed Details.
+    expect(card.querySelector('[data-door-sender]')!.textContent).toBe('Someone new');
+    const detail = card.querySelector<HTMLDetailsElement>('[data-door-sender-detail]')!;
+    expect(detail.open).toBe(false);
+    expect(detail.querySelector('code')!.textContent).toBe(SAMPLE_STRANGER);
+    const main = [...card.children].filter((c) => c !== detail).map((c) => c.textContent).join(' ');
+    expect(main).not.toContain(SAMPLE_STRANGER.slice(0, 8));
+    expect(main).not.toContain(SAMPLE_STRANGER.slice(-8));
     expect(card.textContent).toContain('paid 1 sat to reach you');
     expect(card.textContent).toContain('settled · recipient-bound · single-use');
     expect(card.textContent).toContain('Not a contact, and not added');

@@ -68,8 +68,7 @@ import type {
   MembraneRead,
   RestoreOutcome,
   Room,
-  WalletOverview,
-} from './types';
+  WalletOverview, PaymentOutcome } from './types';
 
 export type RemotePreviewView = {
   second_device?: boolean;
@@ -241,6 +240,8 @@ export interface Source {
   retry(recipient: string, plaintext: string, approvedMsat?: number): Promise<SendReceipt>;
   /** Stop retrying the paid, undelivered message `pendingId` names. Dispatches nothing. */
   dismissUndelivered(pendingId: string): Promise<string>;
+  /** Read-only: what the box's budget book records about one payment. Moves no money. */
+  paymentOutcome(pendingId: string): Promise<PaymentOutcome>;
   // budgets (B2): numbers the host keeps; the approval itself stays in host memory
   budgetStatus(): Promise<BudgetView>;
   /** The owner's one approval for a daily total. Lowering an open one needs no new approval. */
@@ -416,6 +417,7 @@ export const hostSource: Source = {
     invoke<SendReceipt>('message_send', { recipient, is_room: isRoom, plaintext, max_msat: maxMsat, max_recipient_msat: maxRecipientMsat ?? null, first_contact_msat: firstContactMsat ?? null }),
   retry: (recipient, plaintext, approvedMsat) => invoke<SendReceipt>('message_retry', { recipient, plaintext, approved_msat: approvedMsat ?? null }),
   dismissUndelivered: (pendingId) => invoke<string>('spend_dismiss_undelivered', { pending_id: pendingId }),
+  paymentOutcome: (pendingId) => invoke<PaymentOutcome>('payment_outcome', { pending_id: pendingId }),
   budgetStatus: () => invoke<BudgetView>('budget_status'),
   // Approval responses include request_id; forward the complete view unchanged.
   budgetApprove: (ceilingMsat, preset) => invoke<BudgetView>('budget_approve', { ceiling_msat: ceilingMsat, preset }),
