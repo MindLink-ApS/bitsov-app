@@ -13102,7 +13102,8 @@ fn start_after_ios_setup(app: &AppHandle) {
 /// readiness flip, so this and a foreground resume can never both start the tasks.
 #[cfg(target_os = "ios")]
 fn retry_ios_startup(app: &AppHandle) -> Result<(), String> {
-    const FAILED: &str = "Secure setup could not finish. Unlock this device and try again.";
+    // The same sentence the foreground resume reports; the phone shows its own held-setup screen.
+    const FAILED: &str = "Secure setup could not finish. Unlock this device and restart BitSov.";
     let startup = app.state::<Mutex<crate::ios_install::Startup>>();
     let mut startup = startup.lock().unwrap();
     let result = app.path().app_data_dir().map_err(|error| error.to_string()).and_then(|dir| {
