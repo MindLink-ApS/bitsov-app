@@ -855,6 +855,23 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(host.used('first_contact_quote')).toHaveLength(0);
   });
 
+  // The door quote prices a chat message: a file to a stranger keeps its own path
+  // (unchanged here; its pricing is #742's), and choosing one reads no door quote.
+  it('a stranger, budget off, a chosen file: no door quote is read', async () => {
+    const host = stubHost(budgetView(), {
+      price_quote: (args) => ({ kind: 0, own_msat: 1000, peer_msat: args!.peer === NEW ? null : 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
+    });
+    await openShell();
+    $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = $<HTMLInputElement>('[data-composer] input[type="file"]')!;
+    Object.defineProperty(input, 'files', { value: [new File(['x'], 'a.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(host.used('first_contact_quote')).toHaveLength(0);
+    expect(host.used('file_send')).toHaveLength(0);
+  });
+
   it('sends the quoted all-in first-contact cap to the owner grant and paid request', async () => {
     const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]), {
       first_contact_quote: () => ({ recipient: NEW, admission_msat: 2000, message_msat: 2000,

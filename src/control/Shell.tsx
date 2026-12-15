@@ -6616,7 +6616,9 @@ function Composer(props: {
   // so let it check the replacement against the book rather than counting
   // the full cap twice here. Approval, pause and grant gates still apply.
   const stand = () => budgetStand(budget(), target(), room(), mode() === 'message' && props.admissionResume ? 0 : shown().msat, readmit());
-  const composed = () => (mode() === 'message' ? draft().trim() !== '' : mode() === 'file' && file() !== null);
+  // Message mode only: the door quote prices a chat message, not a file (a file to a
+  // stranger is priced by its own path), so a chosen file never reads it here.
+  const composed = () => mode() === 'message' && draft().trim() !== '';
   createEffect(() => {
     if (props.moneyBlocked) { setDoor(null); return; }
     // A card read but not dialled (VITE_KNOCK_IN_SEND): its signed prices are
@@ -6635,9 +6637,10 @@ function Composer(props: {
     // which the admission does not fit, and the node refuses every send.
     // A phone that cannot spend never reaches the sheet (the gate stops Send first), so
     // its reason reads the quote here; reading a quote approves and pays nothing.
-    // A typed message or a chosen file reads it too: without it a stranger whose price
-    // table never arrived (no session yet) has no price, Send stays disabled, and the
-    // sheet that would read it can never open. Reading it opens, dials and pays nothing.
+    // A typed message reads it too: without it a stranger whose price table never
+    // arrived (no session yet) has no price, Send stays disabled, and the sheet that
+    // would read it can never open. Reading it asks their box for its price (their node
+    // signs a quote); it approves, opens and pays nothing.
     if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null || phoneGate() !== null || composed())))) return;
     const peer = target();
     if (untrack(door)?.peer === peer) return;
