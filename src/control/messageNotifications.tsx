@@ -183,6 +183,13 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
       if (mobile) void notifyPhone(`missed:${id}`, t('notificationMissedCall'));
       else if (calls) void notify(`missed:${id}`, t('notificationMissedCallFrom', name(callerName)));
     },
+    /**
+     * Phones: the call's own countdown has started because the app left the screen. Said where
+     * the owner is looking, without a name (the lock screen is public) and without a number of
+     * seconds, which would be less by the time it is read. Not under the per-minute cap: it is
+     * about a call that is being paid for. It never ends or keeps a call.
+     */
+    callStopping(id: string) { if (mobile) void notify(`call-stopping:${id}`, t('notificationCallStopping')); },
     dispose() { disposed = true; seen.clear(); callActions.clear(); void listener?.then(l => l.unregister()).catch(() => {}); },
   };
 }

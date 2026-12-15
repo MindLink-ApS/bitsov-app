@@ -303,6 +303,33 @@ it('on a phone, nothing is shown while the app is in the foreground', async () =
   n.dispose();
 });
 
+it.each(['en', 'da'] as const)('on a phone (%s), a call about to end for leaving the app is said once per countdown, without a name', async lang => {
+  setLanguagePref(lang);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  const n = createMessageNotifications({ mobile: true });
+  n.callStopping('peer:c1:1000'); n.callStopping('peer:c1:1000'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov',
+    body: lang === 'en' ? 'Your call is about to end. Open BitSov to keep it.' : 'Dit opkald er ved at slutte. Åbn BitSov for at fortsætte.' });
+  // No number of seconds: it would be less by the time it is read.
+  expect(JSON.stringify(native.sendNotification.mock.calls)).not.toMatch(/\d/);
+  // Leaving again later in the same call is a new countdown, so it is said again.
+  n.callStopping('peer:c1:9000'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(2);
+  n.dispose();
+});
+
+it('the leaving-the-app alert is for phones only, and never shows while the app is in view', async () => {
+  const mac = createMessageNotifications();
+  mac.callStopping('peer:c1:1000'); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  mac.dispose();
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  const phone = createMessageNotifications({ mobile: true });
+  phone.callStopping('peer:c2:1000'); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  phone.dispose();
+});
+
 it('on a phone, one contact gets at most one message notification per 30 s', async () => {
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
   let clock = 1_000_000;

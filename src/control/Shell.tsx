@@ -2017,6 +2017,9 @@ export function ControlCenter(props: Props) {
       }
       if (view.phase === 'incoming') clearCallApprovalPeer();
       setCallView(view);
+      // Phones: the countdown for leaving the app is said where the owner now is, once per countdown.
+      const stopping = callStoppingId(view);
+      if (stopping) notifications?.callStopping(stopping);
       if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!));
     },
     onMissed: call => {
@@ -4602,6 +4605,7 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null }) {
               ? tr('callCostMinuteFee', fmtAmount(props.quote.block_msat!, 'up'), fmtAmount(props.quote.block_max_routing_fee_msat!, 'up'))
               : tr('callCostMinute', fmtAmount(props.quote.block_msat!, 'up')), fmtAmount(w(), 'up'), fmtAmount(props.ringMsat!, 'up'), holdLength(props.quote))}
           </p>
+          <Show when={isMobilePlatform()}><p class="hint" data-call-leave-note="before">{tr('callLeaveEndsHold')}</p></Show>
           <details class="quiet-detail" data-call-cost-detail>
             <summary>{tr('uiDetails')}</summary>
             {rules()}
@@ -4680,6 +4684,32 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
 }
 
 /** The route label's words. They claim only what this call's key exchange has shown. */
+/**
+ * Phones only: leaving the app ends the call (see SILENCED_GRACE_MS). Said from the first
+ * moment of a call until it ends, and not while the countdown's own line is showing.
+ * While it rings, leaving does not end the call by that rule (it runs from the answer on),
+ * so the line there only asks to keep the app open. From the answer on, that leaving ends
+ * the call is said by the call sheet's own keep-open hint, not here; this adds only what
+ * happens to money set aside, when this call has any. The box frees what is not used, not
+ * at once, so the line never says "at once".
+ */
+export function callLeaveNote(v: CallView, phone: boolean): string | null {
+  if (!phone || v.stopped) return null;
+  if (['incoming', 'calling', 'ringing'].includes(v.phase)) return tr('callKeepOpen');
+  if (!['connecting', 'live', 'reconnecting'].includes(v.phase)) return null;
+  const held = !!v.minutes && (v.minutes.reservation !== null || (v.minutes.reservationMaxMsat ?? 0) > 0);
+  return held ? tr('callLeaveHoldFreed') : null;
+}
+
+/**
+ * The id of the countdown that started because the app left the screen, or null: one id per
+ * countdown (its end time is part of it), so the notification is said once for each.
+ */
+export function callStoppingId(v: CallView): string | null {
+  const s = v.stopped;
+  return s && s.cause === 'background' && s.endsAt !== null && v.callId && v.peer ? `${v.peer}:${v.callId}:${s.endsAt}` : null;
+}
+
 function sealLabel(state: SealState | null) {
   switch (state) {
     case 'setting_up': return 'caCallSealSettingUp' as const;
@@ -4695,6 +4725,8 @@ export function CallPanel(props: {
   answerBlocked?: boolean;
   /** A phone that cannot spend: Answer waits with these words, and Decline only stops the ring here. */
   answerGate?: string | null;
+  /** Test-only: the app never passes it and reads the platform itself, the same check as the keep-open hint. */
+  phone?: boolean;
   payment: JSX.Element;
   panelRef: (el: HTMLElement) => void;
   approvalOpen: boolean;
@@ -5001,6 +5033,11 @@ export function CallPanel(props: {
         {/* Phones: a call lives only while the app is in view. Said up front; the countdown below replaces it. */}
         <Show when={isMobilePlatform() && !v().stopped && (v().phase === 'connecting' || v().phase === 'live' || v().phase === 'reconnecting')}>
           <p class="hint" data-call-keep-open>{tr('caCallKeepOpenHint')}</p>
+        </Show>
+        {/* Phones, right under it: while it rings, that the app must stay open; once answered, what happens to money set aside
+            if the call ends that way. The line above already says that leaving ends the call. */}
+        <Show when={callLeaveNote(v(), props.phone ?? isMobilePlatform())}>
+          {(text) => <p class="hint" data-call-leave-note>{text()}</p>}
         </Show>
         {/* Phones: the call is out of view or its microphone is silenced, and ends unless that clears; or it ended for that. */}
         <Show when={v().stopped}>
