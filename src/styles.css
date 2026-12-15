@@ -2200,6 +2200,14 @@ html[data-platform='ios'] .call-confirm {
 .call-button.call-details { width: 28px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 0 22px 22px 0; color: var(--muted); }
 .call-button.call-details:hover:not(:disabled) { background: var(--surface); color: var(--ink); }
 .call-ceiling { font-size: var(--t-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A phone header cannot hold the name and the pill with its amount side by side (at 320px the name
+   was cut to two letters and the last button left the screen). So the name and settings keep the
+   first row, and the call buttons take a row of their own under it. */
+@media (max-width: 480px) {
+  .track-head:has(.call-pill.priced) { flex-wrap: wrap; row-gap: var(--s-1); }
+  .track-head:has(.call-pill.priced) > :is(.track-title-btn, h1) { flex: 1 1 0; }
+  .track-head:has(.call-pill.priced) > .call-buttons { order: 2; flex: 0 0 100%; justify-content: flex-end; }
+}
 /* Touch: each target is at least 44px, whatever the device calls itself. */
 @media (pointer: coarse) {
   .call-button.priced { min-height: 44px; }
