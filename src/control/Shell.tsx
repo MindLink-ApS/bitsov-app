@@ -7264,7 +7264,8 @@ function Composer(props: {
     if (trackKey(untrack(() => props.track)) === trackKey(c.track) && !untrack(draft)) {
       props.actions.settleWaiting(c.track, c.bubble, '');
       setDraft(c.text);
-      setDrafted(true);
+      // The owner's own words, back in the box: never marked as an assistant's draft.
+      setDrafted(false);
       if (noteText !== null) setNote(noteText);
     } else props.actions.settleWaiting(c.track, c.bubble, reason);
   };
