@@ -534,7 +534,10 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     expect(details.querySelector('summary')?.textContent).toBe('Detaljer');
     expect(details.querySelector('[data-call-route="node"]')).toBeNull();
     expect($('[data-call-panel] [data-call-route="node"]')?.textContent).toBe('Opkaldet går gennem din egen boks og deres. De to bokse bærer lyden, så de kunne høre den.');
-    expect($('[data-call-panel]')!.textContent).not.toMatch(/Betal|Lightning-betalingsadresse/);
+    // No Pay button and no address note. (The card's own paid-minutes line may say “betalt”: the hold
+    // is confirmed by the Ring tap now, so minutes run in this card.)
+    expect($('[data-call-pay]')).toBeNull();
+    expect($('[data-call-panel]')!.textContent).not.toMatch(/Lightning-betalingsadresse/);
   });
 
   it('shows the label in Danish too', async () => {

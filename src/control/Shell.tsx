@@ -421,7 +421,12 @@ export type Actions = {
   /** Read-only: what calling this contact costs. */
   callQuote: (peer: string) => Promise<Outcome<CallQuote>>;
   /** Place a call after the price was shown. */
-  placeCall: (peer: string, media: CallMedia, quote: CallQuote) => void;
+  /**
+   * Only for a Ring button's own click: that tap is the consent to a hold within the ceiling the
+   * button showed, so the app may confirm such a hold itself. Anything else that ever places a
+   * call (an assistant, a link, a notification) must not use this action.
+   */
+  placeCallByRing: (peer: string, media: CallMedia, quote: CallQuote) => void;
   callActive: () => boolean;
   /** Read-only, display only: the current node grant for the call confirm's contact-budget line; null when unknown or stale. */
   callGrant?: () => NodeGrantSummary | null;
@@ -2106,7 +2111,7 @@ export function ControlCenter(props: Props) {
     spendScoped: () => props.spendScoped === true,
     moneyBlocked,
     callQuote: (peer) => act(() => source.callQuote(peer)),
-    placeCall: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote); },
+    placeCallByRing: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true); },
     callView,
     callActive: () => !['idle', 'ended'].includes(callView().phase) || meetingOn(),
     callLimitMinutes,
@@ -3224,7 +3229,7 @@ export function ControlCenter(props: Props) {
         dismiss={() => { closeCallApproval(); calls.dismiss(); }}
         closeAgain={() => void calls.closeAgain()}
         endStuck={() => void calls.endStuck()}
-        callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote); }}
+        callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote, true); }}
         callGate={callGate()}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
       />
@@ -4381,7 +4386,8 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // The header buttons only ask, so they open the confirm while the price is still on its way.
   // An offline contact cannot be rung whatever the price, so that stays shut.
   const buttonOff = () => phoneGate() !== null || props.blocked || props.actions.callActive() || (fetching() ? props.offline === true : off());
-  const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCall(props.peer, media, q); };
+  // The Ring button's own click: the one place that marks a call as placed by Ring.
+  const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCallByRing(props.peer, media, q); };
   // A call pays and rings someone, so one tap only asks: the call/video button
   // opens a small confirm with the price, and Ring places it. A mis-tap on the
   // header costs nothing.
@@ -4598,7 +4604,7 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
             <Show when={m().renews && renewalMinutes(h(), m().renewMinutes ?? null, m().reservationMaxMsat)}>
               {(adds) => <p class="hint" data-call-hold-renews>{tr('uiMinutesRenews', String(h().max_call_minutes), String(adds()))}</p>}
             </Show>
-            <Show when={props.confirm}>
+            <Show when={props.confirm && !m().autoConfirming}>
               {/* The call only connects once the hold is confirmed: say so next to the button, in plain words. */}
               <p class="hint" aria-live="polite" data-call-hold-needed>{tr('uiMinutesConfirmNeeded')}</p>
               <button type="button" class="primary money" data-call-minutes-confirm disabled={m().confirming} onClick={() => props.confirm?.()}>{tr('uiMinutesConfirmHold')}</button>

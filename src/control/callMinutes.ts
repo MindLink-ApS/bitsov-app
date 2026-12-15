@@ -191,6 +191,11 @@ export type MinutesView = {
   confirmed: boolean;
   /** The confirmation is with the host. */
   confirming: boolean;
+  /**
+   * The app is confirming this hold by itself: it is within the most the owner agreed to
+   * at Ring, so the Ring tap already was the consent. No button is shown meanwhile.
+   */
+  autoConfirming?: boolean;
   /** Why the last confirmation did not go through (the hold changed, or the host could not be reached). */
   holdError: string | null;
   /** End of the last paid minute (node clock, Unix ms), as of the last status read. */
@@ -272,11 +277,18 @@ export function createCallMinutes(opts: {
   onStop: (stop: MinutesStop) => void;
   /** The call this session pays for is still going on (checked right before every payment). */
   canPay?: () => boolean;
+  /**
+   * One action is enough: the owner's own Ring tap showed the most this call may hold, so a
+   * hold within it is confirmed without a second tap. Only the call the owner's tap placed
+   * sets this; any other session keeps the confirm button. A hold above the agreed most, a
+   * higher minute price, or a failed confirmation always asks.
+   */
+  confirmWithinAgreed?: boolean;
 }): CallMinutes {
   const { peer, callId, deps, now } = opts;
   let view: MinutesView = {
     agreedBlockMsat: opts.agreedBlockMsat, reservationMaxMsat: opts.reservationMaxMsat, renews: (opts.renewMinutes ?? 0) > 0, renewMinutes: (opts.renewMinutes ?? 0) > 0 ? opts.renewMinutes! : null,
-    reservation: null, confirmed: false, confirming: false, holdError: null,
+    reservation: null, confirmed: false, confirming: false, autoConfirming: false, holdError: null,
     paidUntilMs: null, paidUntilBlocks: 0, blocks: 0, receiptsMsat: 0, paying: false, lostMinute: false, undeliveredMinute: false, undeliveredPendingId: null, stop: null, settled: false, final: false,
   };
   /** Paying blocks (between answer and end). */
@@ -305,12 +317,42 @@ export function createCallMinutes(opts: {
   /** The node's clock: has the paid time (plus grace) run out? */
   const lapsed = () => view.paidUntilMs !== null && now() > view.paidUntilMs + BLOCK_GRACE_MS;
   // The node's latest view replaces the last one: a reservation it no longer reports is not shown as still held.
-  const apply = (status: CallStatus) => emit({
-    reservation: status.reservation ?? null,
-    paidUntilMs: status.paid_until_ms ?? view.paidUntilMs,
-    paidUntilBlocks: status.paid_until_ms != null ? status.next_block_seq : view.paidUntilBlocks,
-    blocks: Math.max(view.blocks, status.next_block_seq),
-  });
+  const apply = (status: CallStatus) => {
+    emit({
+      reservation: status.reservation ?? null,
+      paidUntilMs: status.paid_until_ms ?? view.paidUntilMs,
+      paidUntilBlocks: status.paid_until_ms != null ? status.next_block_seq : view.paidUntilBlocks,
+      blocks: Math.max(view.blocks, status.next_block_seq),
+    });
+    confirmWithinAgreed();
+  };
+  /**
+   * What the app has confirmed by itself for this call, in total. It never passes the most
+   * agreed at Ring, however the node's holds change; and after one confirmation of its own
+   * that did not go through, the app confirms nothing more for this call.
+   */
+  let autoConfirmedMsat = 0;
+  let autoOff = false;
+  const confirmWithinAgreed = () => {
+    if (!opts.confirmWithinAgreed || !opts.pays || disposed || settling || stopped) return;
+    const hold = view.reservation;
+    if (!hold || hold.closed || view.confirmed || view.confirming) return;
+    const most = view.reservationMaxMsat;
+    // Above what Ring showed, or a dearer minute: never without the owner.
+    if (most === null || !Number.isSafeInteger(hold.reserved_msat) || hold.reserved_msat > most) return;
+    if (hold.per_block_msat > view.agreedBlockMsat) return;
+    if (autoOff) return;
+    const sum = autoConfirmedMsat + hold.reserved_msat;
+    if (!Number.isSafeInteger(sum) || sum > most) return;
+    const total = hold.reserved_msat;
+    // Off until this one is known to have gone through: a failure, or a call that ended meanwhile, leaves it off.
+    autoOff = true;
+    emit({ autoConfirming: true });
+    void confirm().finally(() => {
+      if (view.confirmed && view.reservation?.reserved_msat === total) { autoConfirmedMsat = sum; autoOff = false; }
+      if (!disposed && view.autoConfirming) emit({ autoConfirming: false });
+    });
+  };
   /**
    * Paying may go on. Publishing a view runs the call's own checks, which can
    * end the call there and then (`finish` or `dispose`): every step after an
@@ -452,26 +494,28 @@ export function createCallMinutes(opts: {
     if (attempt + 1 < MAX_ATTEMPTS && !running) await new Promise((resolve) => setTimeout(resolve, RETRY_MS)).then(() => checkHold(attempt + 1));
   };
 
+  const confirm = async (): Promise<void> => {
+    const hold = view.reservation;
+    if (disposed || settling || stopped || !opts.pays || !hold || view.confirmed || view.confirming) return;
+    emit({ confirming: true, holdError: null });
+    let r: Outcome<CallStatus>;
+    try { r = await deps.hold(peer, callId, hold.reserved_msat); } catch (error) { r = { ok: false, error: asActionError(error) }; }
+    if (disposed || settling || stopped) return;
+    if (r.ok) {
+      apply(r.value);
+      emit({ confirming: false, confirmed: true });
+      if (running) { clearTimeout(timer); timer = undefined; void tick(); }
+      return;
+    }
+    emit({ confirming: false, holdError: r.error.message });
+    if (HOLD_REFUSED.has(r.error.code)) stopWith('hold_refused', r.error.message, undefined, undefined, r.error.code === PAST_HOLD);
+    else if (r.error.code === 'call_hold_changed') void checkHold(0);
+  };
+
   return {
     view: () => view,
     refresh: () => checkHold(0),
-    confirm: async () => {
-      const hold = view.reservation;
-      if (disposed || settling || stopped || !opts.pays || !hold || view.confirmed || view.confirming) return;
-      emit({ confirming: true, holdError: null });
-      let r: Outcome<CallStatus>;
-      try { r = await deps.hold(peer, callId, hold.reserved_msat); } catch (error) { r = { ok: false, error: asActionError(error) }; }
-      if (disposed || settling || stopped) return;
-      if (r.ok) {
-        apply(r.value);
-        emit({ confirming: false, confirmed: true });
-        if (running) { clearTimeout(timer); timer = undefined; void tick(); }
-        return;
-      }
-      emit({ confirming: false, holdError: r.error.message });
-      if (HOLD_REFUSED.has(r.error.code)) stopWith('hold_refused', r.error.message, undefined, undefined, r.error.code === PAST_HOLD);
-      else if (r.error.code === 'call_hold_changed') void checkHold(0);
-    },
+    confirm,
     start: () => {
       if (running || disposed || settling || stopped) return;
       running = true;
