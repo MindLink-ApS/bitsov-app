@@ -31,10 +31,11 @@ keeps it under the same Keychain password; the app then restarts its own child
 and checks the identity. A restore enrolls no device, so the app says that this
 Mac cannot approve spending yet. Refusals never repeat the node's text.
 
-**Trust disclosure in setup (`VITE_TRUST_IN_SETUP=1`, off by default).** By
-default, finishing local owner setup still shows the separate local-trust page
-(Gate G6) before the wallet opens. Setting `VITE_TRUST_IN_SETUP=1` in the
-renderer build environment shows that same local-trust disclosure inside the
+**Trust disclosure in setup (`VITE_TRUST_IN_SETUP`, on only in test-network
+builds).** By default, finishing local owner setup still shows the separate
+local-trust page (Gate G6) before the wallet opens. A build for a test network
+(`BITSOV_BUILD_NETWORK=signet` or `regtest`, see docs/STARTER-BALANCE.md,
+"Onboarding flags and the build network") shows that same local-trust disclosure inside the
 Mac owner setup on the backup-confirmation step, so pressing "Confirm backup
 with Touch ID" also acknowledges Gate G6 once the new identity has settled.
 This saves one decision on the first run. Turning it on is an owner decision

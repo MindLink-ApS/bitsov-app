@@ -30,8 +30,10 @@ const plainErrors = () => ['src-tauri/src/app.rs', 'src-tauri/src/remote_owner.r
   return [...source.matchAll(/"([A-Z][^"\n]{14,}[.!?])"/g)]
     .map((m) => m[1].replace(/\{[a-z_:?]*\}/g, '{}'));
 });
+/** Read only by build.rs: its errors stop a build and never reach a person using the app. */
+const BUILD_ONLY = new Set([join('src-tauri', 'src', 'build_network.rs')]);
 /** In the other host files: sentences returned directly by `Err`, `map_err` or `ok_or`. */
-const directErrors = () => rust('src-tauri/src').flatMap((f) => {
+const directErrors = () => rust('src-tauri/src').filter((f) => !BUILD_ONLY.has(f)).flatMap((f) => {
   const source = readFileSync(f, 'utf8').split('#[cfg(test)]')[0];
   return [...source.matchAll(/(?:Err\(\s*(?:format!\(\s*)?|map_err\(\|[a-z_]+\|\s*(?:format!\(\s*)?|\.ok_or(?:_else\(\|\|)?\(?\s*(?:format!\(\s*)?)"([A-Z][^"]{14,})"/g)]
     .map((m) => m[1].replace(/\\\s*\n\s*/g, '').replace(/\{[A-Za-z_]*\}/g, '{}'));

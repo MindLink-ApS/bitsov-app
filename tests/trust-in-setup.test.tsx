@@ -227,7 +227,9 @@ const fillBackupWords = (root: ParentNode) => {
 
 describe('VITE_TRUST_IN_SETUP flag helper and Vite build define', () => {
   it.each([undefined, '', '0', 'true', 'yes', '1'])('enables only for exact value "1" (%s)', value => {
-    expect(trustInSetupFlag({ VITE_TRUST_IN_SETUP: value })).toBe(value === '1' ? '1' : '0');
+    // Without a test network the flag is off, and asking for it stops the build.
+    if (value === '1') expect(() => trustInSetupFlag({ VITE_TRUST_IN_SETUP: value })).toThrow(/BITSOV_BUILD_NETWORK/);
+    else expect(trustInSetupFlag({ VITE_TRUST_IN_SETUP: value })).toBe('0');
     if (value === undefined) vi.unstubAllEnvs();
     else vi.stubEnv('VITE_TRUST_IN_SETUP', value);
     expect(trustInSetup()).toBe(value === '1');
@@ -264,17 +266,18 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     expect(address.querySelector('code')?.textContent).toBe('127.0.0.1');
     for (const p of panel!.querySelectorAll(':scope > p')) expect(p.textContent).not.toContain('127.0.0.1');
     if (lang === 'en') {
-      expect(panel!.querySelector('h2')?.textContent).toBe('Local trust — read this before you deposit');
+      expect(panel!.querySelector('h2')?.textContent).toBe('Before you add money');
+      expect(panel!.querySelector(':scope > [data-local-trust-short]')?.textContent).toBe('Any program running as you on this computer can spend from your box and read your messages. Only add money on a computer you control.');
       expect(panel!.textContent).toContain('Your box is only reachable while this Mac is awake and BitSov is open.');
       expect(panel!.textContent).toContain('Your box trusts every program on this computer.');
       expect(panel!.textContent).toContain('Your keys stay in your box.');
-      expect(panel!.textContent).toContain('Confirming your backup with Touch ID also means you have read this.');
+      expect(panel!.textContent).toContain('Confirming your recovery phrase with Touch ID means you have read this.');
     } else {
-      expect(panel!.querySelector('h2')?.textContent).toBe('Lokal tillid — læs dette, før du indsætter penge');
+      expect(panel!.querySelector('h2')?.textContent).toBe('Før du sætter penge ind');
       expect(panel!.textContent).toContain('Din boks kan kun nås, mens denne Mac er vågen, og BitSov er åben.');
       expect(panel!.textContent).toContain('Din boks stoler på alle programmer på denne computer.');
       expect(panel!.textContent).toContain('Dine nøgler bliver i din boks.');
-      expect(panel!.textContent).toContain('Når du bekræfter din sikkerhedskopi med Touch ID, betyder det også, at du har læst dette.');
+      expect(panel!.textContent).toContain('At bekræfte din gendannelsessætning med Touch ID betyder, at du har læst dette.');
     }
 
     // Confirming calls onTrustReadInSetup once with the created node id, only after finalize resolves.
@@ -297,7 +300,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     );
     await clickButton(mount!, 'Create identity');
     await clickButton(mount!, 'I wrote it down');
-    await clickButton(mount!, 'Confirm backup with Touch ID');
+    await clickButton(mount!, 'Confirm with Touch ID');
     expect(onMixedTrust).toHaveBeenCalledTimes(1);
     expect(onMixedTrust).toHaveBeenCalledWith(mixedCaseId);
     dispose!();
@@ -320,7 +323,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     await clickButton(mount!, 'Cancel setup');
     await clickButton(mount!, 'Create identity');
     await clickButton(mount!, 'I wrote it down');
-    await clickButton(mount!, 'Confirm backup with Touch ID');
+    await clickButton(mount!, 'Confirm with Touch ID');
     expect(onSecondTrust).toHaveBeenCalledTimes(1);
     expect(onSecondTrust).toHaveBeenCalledWith(secondId);
     dispose!();
@@ -335,7 +338,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     );
     await clickButton(mount!, 'Create identity');
     await clickButton(mount!, 'I wrote it down');
-    await clickButton(mount!, 'Confirm backup with Touch ID');
+    await clickButton(mount!, 'Confirm with Touch ID');
     expect(onEmptyTrust).not.toHaveBeenCalled();
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
@@ -537,7 +540,7 @@ describe('App trust-in-setup end-to-end flow', () => {
 
     const panel = mount!.querySelector('[data-gate="g6-local-trust-in-setup"]');
     expect(panel).not.toBeNull();
-    expect(panel!.textContent).toContain('Confirming your backup with Touch ID also means you have read this.');
+    expect(panel!.textContent).toContain('Confirming your recovery phrase with Touch ID means you have read this.');
     expect(trustCalls(invoke)).toHaveLength(0);
 
     fillBackupWords(mount!);

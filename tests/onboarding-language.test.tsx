@@ -17,13 +17,13 @@ const mount = (view: () => ReturnType<typeof PairSteps>) => {
 it('updates step labels and accessible names without remounting', () => {
   setLanguagePref('en');
   const root = mount(() => <PairSteps current={1} secondDevice />);
-  expect(root.textContent).toContain('Prepare comparison words');
+  expect(root.textContent).toContain('Prepare check words');
   setLanguagePref('da');
-  expect(root.textContent).toContain('Gør ordene klar til sammenligning');
+  expect(root.textContent).toContain('Gør kontrolordene klar');
   expect(root.querySelector('ol')?.getAttribute('aria-label')).toBe('Tilføjelse af en enhed');
-  expect(root.querySelector('[aria-current="step"]')?.textContent).toContain('Gør ordene klar');
+  expect(root.querySelector('[aria-current="step"]')?.textContent).toContain('Gør kontrolordene klar');
   setLanguagePref('en');
-  expect(root.textContent).toContain('Prepare comparison words');
+  expect(root.textContent).toContain('Prepare check words');
 });
 it('updates onboarding status labels when the language changes', () => {
   setLanguagePref('en');
@@ -41,7 +41,7 @@ it('localizes local ticket validation while preserving host errors', async () =>
     initialPairingLink="not-a-ticket" status={() => ({ ready: false, node_id: null, error: null })}
     pairing={() => INITIAL_PAIRING} trustAck={() => false} onRetry={() => {}} />);
   await Promise.resolve();
-  expect(root.textContent).toContain('Brug et bitsov://pair/-parringslink fra din node.');
+  expect(root.textContent).toContain('Brug et bitsov://pair/-parringslink fra din boks.');
   dispose?.();
   const message = 'Node rejected request {0}: device id å42';
   const locked = mount(() => <LockedNode onUnlock={async () => {}} hostError={message} />);
@@ -54,9 +54,9 @@ it.each(['en', 'da'] as const)('shows honest, equal node choices in %s', lang =>
     pairing={() => INITIAL_PAIRING} trustAck={() => false} onRetry={() => {}} />);
   const local = root.querySelector('[data-target="local"]')!;
   const home = root.querySelector<HTMLButtonElement>('[data-target="network"]')!;
-  expect(local.textContent).toContain(lang === 'en' ? 'Only this Mac can use this box' : 'Kun denne Mac kan bruge denne boks');
-  expect(local.textContent).toContain(lang === 'en' ? 'A phone can join a box at home' : 'En telefon kan tilsluttes en boks derhjemme');
-  expect(home.textContent).toContain(lang === 'en' ? 'A box at home (Pi/Umbrel)' : 'En boks derhjemme (Pi/Umbrel)');
+  expect(local.textContent).toContain(lang === 'en' ? 'Only this Mac can use it' : 'Kun denne Mac kan bruge den');
+  expect(local.textContent).toContain(lang === 'en' ? 'A phone needs a box that stays on' : 'En telefon skal bruge en boks, der altid er tændt');
+  expect(home.textContent).toContain(lang === 'en' ? 'A box at home' : 'En boks derhjemme');
   expect(home.closest('details')).toBeNull();
   home.click();
   expect(home.getAttribute('aria-checked')).toBe('true');

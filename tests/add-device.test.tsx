@@ -35,7 +35,7 @@ it('shows the QR, polls for SAS and never approves without an explicit tap', asy
   expect(root.querySelector('svg[role="img"]')).not.toBeNull();
   expect(root.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('bitsov://pair/test');
   // Where to go on the new device, and the code it will ask for (no box or console jargon).
-  expect(root.querySelector('[data-ticket-where]')!.textContent).toContain('choose “A box at home (Pi/Umbrel)” on a computer, then scan or paste this ticket');
+  expect(root.querySelector('[data-ticket-where]')!.textContent).toContain('scan or paste this ticket. On a computer, choose “A box at home” first');
   expect(root.querySelector('[data-ticket-claim-warning]')!.textContent).toContain('18-character claim code');
   expect(root.textContent).not.toContain('konsensus ');
   await vi.advanceTimersByTimeAsync(2000); await flush();
@@ -72,7 +72,7 @@ it('joining clears the claim code, shows SAS while waiting and polls enrollment'
   expect(root.textContent).not.toMatch(/setup printed/);
   expect(root.textContent).not.toMatch(/Box claim code|trusted console/);
   expect(input.closest('label')!.textContent).toBe('Claim code');
-  input.value = 'physical sticker'; await click(root, 'Show comparison words');
+  input.value = 'physical sticker'; await click(root, 'Show check words');
   expect(submitted).toBe('physical sticker'); expect(input.value).toBe('');
   expect(root.textContent).toContain('gallery'); expect(root.textContent).toContain('owner device');
   await vi.advanceTimersByTimeAsync(2000); await flush();
@@ -181,7 +181,7 @@ it('second-device start never renders or sends a claim code', async () => {
   await flush();
   expect(root.querySelector('input')).toBeNull();
   expect(root.textContent).not.toMatch(/claim code|sticker|claim-code/);
-  await click(root, 'Show comparison words');
+  await click(root, 'Show check words');
   expect(calls[calls.length - 1]).toEqual({action:'start_second'});
   expect(root.querySelectorAll('[data-pair-word]').length).toBe(4);
   expect(root.textContent).toContain('Approve on your other device');
@@ -232,7 +232,7 @@ it.each(['waiting','done'] as const)('reopening a second-device join at %s never
     : {state,second_device:true}} />);
   await flush();
   expect(root.textContent).not.toMatch(/claim code|claim-code|sticker/);
-  expect(root.textContent).toContain('Prepare comparison words');
+  expect(root.textContent).toContain('Prepare check words');
 });
 
 it.each(['en', 'da'] as const)('keeps claim entry and validation free of shell commands in %s', async lang => {
@@ -289,4 +289,48 @@ it('ticket instructions name the choice the new device shows, in both languages'
   for (const lang of ['en', 'da'] as const) {
     expect(copy[lang].obTicketWhere).toContain(`“${copy[lang].obComputerAtHome}”`);
   }
+});
+it('shows how long the ticket still works, counting down from the host expiry', async () => {
+  vi.useFakeTimers();
+  const expires = Date.now()/1000 + 252;
+  const root = mount(() => <AddDevice api={async input => input.action === 'status' ? {state:'ready', owner:true} : {state:'ticket', uri:'bitsov://pair/test', expires_at:expires, pending:[]}} />);
+  await flush(); await click(root, 'Add a device');
+  const left = () => root.querySelector('[data-ticket-time-left]');
+  expect(left()!.textContent).toBe('Works for 4:12 more.');
+  expect(left()!.getAttribute('role')).toBe('timer');
+  await vi.advanceTimersByTimeAsync(62_000); await flush();
+  expect(left()!.textContent).toBe('Works for 3:10 more.');
+});
+it('an expired, unused ticket offers New ticket: it closes the old one and makes a fresh one', async () => {
+  const calls: AddInput[] = [];
+  let mints = 0;
+  const root = mount(() => <AddDevice api={async input => { calls.push(input);
+    if (input.action === 'status' || input.action === 'cancel') return {state:'ready', owner:true};
+    if (input.action === 'mint') { mints += 1; return {state:'ticket', uri:`bitsov://pair/t${mints}`, expires_at: mints === 1 ? Date.now()/1000 - 1 : Date.now()/1000 + 300, pending:[]}; }
+    return {state:'ticket', uri:'bitsov://pair/t1', expires_at:Date.now()/1000 - 1, pending:[]};
+  }} />);
+  await flush(); await click(root, 'Add a device');
+  expect(root.querySelector('[data-ticket-time-left]')).toBeNull();
+  expect(root.textContent).toContain('This ticket expired.');
+  root.querySelector<HTMLButtonElement>('[data-new-ticket]')!.click(); await flush();
+  expect(calls.map(c => c.action).slice(-2)).toEqual(['cancel', 'mint']);
+  expect(root.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('bitsov://pair/t2');
+  expect(root.querySelector('[data-new-ticket]')).toBeNull();
+});
+it('New ticket makes no fresh ticket once the close says this device is not an owner', async () => {
+  const calls: AddInput[] = [];
+  const root = mount(() => <AddDevice api={async input => { calls.push(input);
+    if (input.action === 'status') return {state:'ready', owner:true};
+    if (input.action === 'cancel') return {state:'ready', owner:false};
+    return {state:'ticket', uri:'bitsov://pair/old', expires_at:Date.now()/1000 - 1, pending:[]};
+  }} />);
+  await flush(); await click(root, 'Add a device');
+  root.querySelector<HTMLButtonElement>('[data-new-ticket]')!.click(); await flush();
+  expect(calls.filter(c => c.action === 'mint').length).toBe(1);
+});
+it('a used ticket (not expired) offers no New ticket', async () => {
+  const root = mount(() => <AddDevice api={async input => input.action === 'status' ? {state:'ready', owner:true} : {state:'ticket', uri:'', expires_at:Date.now()/1000 + 300, pending:[]}} />);
+  await flush(); await click(root, 'Add a device');
+  expect(root.textContent).toContain('This ticket was used.');
+  expect(root.querySelector('[data-new-ticket]')).toBeNull();
 });

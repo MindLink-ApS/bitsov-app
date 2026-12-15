@@ -1,4 +1,5 @@
 import { defineConfig } from '@playwright/test';
+import { onlyN4Flag } from './playwright.n4-env';
 
 // Local only. Not wired into GitHub Actions.
 // Uses the installed Google Chrome so the check does not download a browser.
@@ -89,7 +90,7 @@ export default defineConfig({
   ],
   webServer: [
     server(desktopPort),
-    server(phonePort, { VITE_STARTER_BALANCE: '1' }),
+    server(phonePort, onlyN4Flag('VITE_STARTER_BALANCE')),
     server(legacyMediaPort, { VITE_CALL_MEDIA: 'webrtc' }),
   ],
 });

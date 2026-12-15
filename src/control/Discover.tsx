@@ -1,4 +1,5 @@
 import { knockInSendEnabled } from './knockInSend';
+import { HelpLink } from './HelpPage';
 import { t as tr } from '../i18n';
 import { plainDialFailure } from './dialFailure';
 import { OperatorDetails } from './OperatorDetails';
@@ -202,7 +203,7 @@ export function DiscoverPanel(props: Props) {
       <Show when={card()} keyed>
         {(c) => <FrontDoorCardView card={c} now={props.now} shareQr />}
       </Show>
-      <Show when={knockInSendEnabled()}>
+      <Show when={knockInSendEnabled() && props.onRead}>
         <p class="hint" data-discover-read-local>{tr('discoverReadIsLocal')}</p>
       </Show>
       <Show when={live() && !(knockInSendEnabled() && props.onRead && live()!.reach === 'public') ? live() : null}>
@@ -702,7 +703,7 @@ export function FrontDoorEditor(props: { source: Source; now: number }) {
         {(ask) => (
           <div class="hint" data-fd-owner-action>
             {/* Plain words by default; the node's own text and line only under Details, for whoever set up the box. */}
-            <p>{ask().command ? tr('caFrontDoorNeedsOneYes') : ask().text}</p>
+            <p>{ask().command ? tr('caFrontDoorNeedsOneYes') : ask().text}<Show when={ask().command}><HelpLink /></Show></p>
             <Show when={ask().command}>
               <OperatorDetails>
                 <p>{ask().text}</p>

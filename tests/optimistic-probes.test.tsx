@@ -2,7 +2,8 @@
 // room caps, each ordering pinned. Nothing here talks to a node.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
-import { ControlCenter, setShowLegacyRoomsUi } from '../src/control/Shell';
+import { ControlCenter, sendingSinceSize, setShowLegacyRoomsUi, STILL_SENDING_MS } from '../src/control/Shell';
+import { setLanguagePref } from '../src/i18n';
 import { sampleSource, SAMPLE_OWN_ID, SAMPLE_PRESETS, SAMPLE_ROOM_ID } from '../src/control/sample';
 import type { BudgetView, LiveEvent, OwnerContactApproval, RoomQuote } from '../src/control/types';
 
@@ -188,6 +189,120 @@ describe('live region', () => {
   });
 });
 
+describe('a send still going after 10 s says so, and never after its result', () => {
+  const still = () => $('[data-still-sending]');
+  const WORDS = {
+    en: 'Still sending: the result isn’t known yet. Don’t send it again.',
+    da: 'Sender stadig: resultatet kendes ikke endnu. Send den ikke igen.',
+  } as const;
+  afterEach(() => { vi.useRealTimers(); setLanguagePref('en'); });
+  const begin = async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const ctx = deferredSource();
+    await open(ctx.source);
+    return ctx;
+  };
+  const pressed = async (text: string) => {
+    type(text);
+    await vi.waitFor(() => expect($('[data-send-price]')?.textContent ?? '').toMatch(/\d/));
+    $<HTMLButtonElement>('[data-send]')!.click();
+    await vi.waitFor(() => expect(sending()).toHaveLength(1));
+    return Date.now();
+  };
+  const until = async (at: number) => { await vi.advanceTimersByTimeAsync(Math.max(0, at - Date.now())); };
+
+  it.each(['en', 'da'] as const)('%s: not before 10 s; then one quiet line with no success words; gone with the result', async (lang) => {
+    setLanguagePref(lang);
+    const { pending } = await begin();
+    const at = await pressed('slow one');
+    await until(at + STILL_SENDING_MS - 300);
+    expect(still()).toBeNull();
+    await until(at + STILL_SENDING_MS + 300);
+    expect(still()?.textContent).toBe(WORDS[lang]);
+    expect(still()!.closest('[data-sending]')).not.toBeNull();
+    expect(still()!.textContent).not.toMatch(/\bpaid\b|\bsent\b|delivered|betalt|sendt|leveret/i);
+    expect(mount.querySelectorAll('[data-still-sending]')).toHaveLength(1);
+    const kept = sendingSinceSize();
+    expect(kept).toBeGreaterThan(0);
+    pending[0].settle(receipt('m-slow', A));
+    await vi.waitFor(() => expect(sending()).toHaveLength(0));
+    expect(still()).toBeNull();
+    expect(sendingSinceSize()).toBe(kept - 1);
+    await until(Date.now() + STILL_SENDING_MS * 2);
+    expect(still()).toBeNull();
+  });
+
+  it('the threshold is D7’s fixed 10 s', () => { expect(STILL_SENDING_MS).toBe(10_000); });
+
+  it('a result just before 10 s never flashes the line', async () => {
+    const { pending } = await begin();
+    const at = await pressed('nearly');
+    await until(at + STILL_SENDING_MS - 100);
+    pending[0].settle(receipt('m-nearly', A));
+    await vi.waitFor(() => expect(sending()).toHaveLength(0));
+    await until(Date.now() + STILL_SENDING_MS * 2);
+    expect(still()).toBeNull();
+  });
+
+  // D7: a send queued behind one whose result becomes unknown is held. The hold drops its bubble
+  // and adds the held card in one batch, so the line never sits beside the held card.
+  const twoQueued = async () => {
+    const ctx = await begin();
+    const at = await pressed('first slow');
+    type('second queued');
+    await vi.waitFor(() => expect($('[data-send-price]')?.textContent ?? '').toMatch(/\d/));
+    $<HTMLButtonElement>('[data-send]')!.click();
+    await vi.waitFor(() => expect(sending()).toHaveLength(2));
+    let together = false;
+    const watch = new MutationObserver(() => { if ($('[data-unsent="held"]') && still()) together = true; });
+    watch.observe(mount, { childList: true, subtree: true });
+    return { ...ctx, at, seenTogether: () => { watch.disconnect(); return together; } };
+  };
+
+  it('a queued send held after 10 s loses the line in the same render as its held card', async () => {
+    const { pending, at, seenTogether } = await twoQueued();
+    await until(at + STILL_SENDING_MS + 300);
+    expect(mount.querySelectorAll('[data-still-sending]')).toHaveLength(2);
+    pending[0].fail({ code: 'payment_unknown', message: 'Outcome unknown.' });
+    await vi.waitFor(() => expect(unsent().map((u) => u.getAttribute('data-unsent'))).toContain('held'));
+    expect(sending()).toHaveLength(0);
+    expect(still()).toBeNull();
+    expect(seenTogether()).toBe(false);
+    await until(Date.now() + STILL_SENDING_MS * 2);
+    expect(still()).toBeNull();
+  });
+
+  it('a queued send held before 10 s never shows the line', async () => {
+    const { pending, at, seenTogether } = await twoQueued();
+    await until(at + STILL_SENDING_MS / 2);
+    expect(still()).toBeNull();
+    pending[0].fail({ code: 'payment_unknown', message: 'Outcome unknown.' });
+    await vi.waitFor(() => expect(unsent().map((u) => u.getAttribute('data-unsent'))).toContain('held'));
+    await until(at + STILL_SENDING_MS * 3);
+    expect(still()).toBeNull();
+    expect(seenTogether()).toBe(false);
+  });
+
+  it('an unknown result replaces the bubble and the line with its own card', async () => {
+    const { pending } = await begin();
+    const at = await pressed('unknown one');
+    await until(at + STILL_SENDING_MS + 300);
+    expect(still()).not.toBeNull();
+    pending[0].fail({ code: 'spend_unknown', message: 'The payment result is not known yet.' });
+    await vi.waitFor(() => expect(sending()).toHaveLength(0));
+    expect(still()).toBeNull();
+  });
+
+  it('a live echo while it sends does not restart the count', async () => {
+    const { emit } = await begin();
+    const at = await pressed('echoed');
+    await until(at + 6_000);
+    emit(echo('m-echoed', A, 'echoed'));
+    await until(at + STILL_SENDING_MS + 300);
+    expect(still()).not.toBeNull();
+  });
+});
+
 describe('owner-approved first contact × queue', () => {
   // B (Kim) is a first contact behind an owner approval; A (Robin) sends at once.
   async function start() {
@@ -235,6 +350,18 @@ describe('owner-approved first contact × queue', () => {
     await vi.waitFor(() => expect(sending()).toHaveLength(0));
     expect(area().value).toBe('typed while it sends');
     expect(source.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('a first contact waiting on its approval card never says "still sending", however long it waits', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    try {
+      const { source } = await start();
+      await pressHere('waits for the owner');
+      await vi.waitFor(() => expect($('[data-contact-approval]')).not.toBeNull());
+      await vi.advanceTimersByTimeAsync(STILL_SENDING_MS * 3);
+      expect(source.send).not.toHaveBeenCalled();
+      expect($('[data-still-sending]')).toBeNull();
+    } finally { vi.useRealTimers(); }
   });
 
   // A first approved send is in flight; a second approved send waits its turn behind it.

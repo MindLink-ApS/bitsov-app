@@ -30,7 +30,8 @@ async function wrapPill(page: Page) {
   await expect(what).toBeVisible();
   const lines = await what.evaluate((el) => {
     const text = el.textContent ?? '';
-    el.textContent = Array(20).fill(text).join(' · ');
+    // Repeat until it is long, whatever the pill says: a short status ("Box online") needs more copies.
+    el.textContent = Array(Math.max(20, Math.ceil(600 / Math.max(1, text.length)))).fill(text).join(' · ');
     const style = getComputedStyle(el);
     const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
     return el.getBoundingClientRect().height / line;

@@ -23,6 +23,12 @@ import type {
 } from '../src/control/types';
 import viteConfig, { touchSendFirstFlag } from '../vite.config';
 
+// Runs entirely in virtual time, so its result is deterministic. Advancing 10 virtual minutes
+// still fires every app interval (clock, 1 s ticks, the 3 s poll) many hundreds of times, which
+// costs real CPU; on a loaded machine that went past vitest's 5 s wall-clock default with nothing
+// wrong. The budget below only bounds that real work; it changes no assertion.
+const SLOW_VIRTUAL_MS = 30_000;
+
 const OWN = '1'.repeat(64);
 const OWN2 = '2'.repeat(64);
 const A = 'a'.repeat(64);
@@ -68,8 +74,9 @@ const baseBudget = (extra: Partial<BudgetView> = {}): BudgetView => ({
   ...extra,
 });
 
-const baseOverview = (nodeId: string, capabilities: string[]): NodeOverview => ({
+const baseOverview = (nodeId: string, capabilities: string[], network = 'signet'): NodeOverview => ({
   node_id: nodeId,
+  network,
   status: 'ok',
   version: 'api v2',
   connected_peers: 1,
@@ -86,6 +93,8 @@ const baseOverview = (nodeId: string, capabilities: string[]): NodeOverview => (
 
 type HostOptions = {
   capabilities?: string[];
+  /** The network the node reports (default signet). */
+  network?: string;
   overview?: () => NodeOverview | Promise<NodeOverview>;
   peers?: Peer[];
   rows?: BudgetView['rows'];
@@ -117,7 +126,7 @@ function stubHost(opts: HostOptions = {}) {
     node_status: () => ({ ready: true, node_id: OWN, error: null }),
     trust_acknowledge: () => true,
     pairing_status: () => paired,
-    node_overview: () => (opts.overview ? opts.overview() : baseOverview(OWN, capabilities)),
+    node_overview: () => (opts.overview ? opts.overview() : baseOverview(OWN, capabilities, opts.network)),
     peers_list: () => peers,
     rooms_list: () => [],
     messages_list: () => (opts.messagesList ? opts.messagesList() : (opts.messages ?? [])),
@@ -225,8 +234,9 @@ describe('VITE_TOUCH_SEND_FIRST build flag helpers', () => {
     expect(touchSendFirstFlag({ VITE_TOUCH_SEND_FIRST: '0' })).toBe('0');
     expect(touchSendFirstFlag({ VITE_TOUCH_SEND_FIRST: 'true' })).toBe('0');
     expect(touchSendFirstFlag({ VITE_TOUCH_SEND_FIRST: 'yes' })).toBe('0');
-    expect(touchSendFirstFlag({ VITE_TOUCH_SEND_FIRST: '1' })).toBe('1');
-    expect((viteConfig as { define?: Record<string, unknown> }).define?.['import.meta.env.VITE_TOUCH_SEND_FIRST']).toBe('"0"');
+    expect(touchSendFirstFlag({ BITSOV_BUILD_NETWORK: 'signet', VITE_TOUCH_SEND_FIRST: '1' })).toBe('1');
+    expect(() => touchSendFirstFlag({ VITE_TOUCH_SEND_FIRST: '1' })).toThrow(/BITSOV_BUILD_NETWORK=signet or regtest/);
+    expect((viteConfig as { define?: Record<string, unknown> }).define?.['import.meta.env.VITE_TOUCH_SEND_FIRST']).toBe(JSON.stringify(touchSendFirstFlag(process.env)));
 
     expect(touchSendFirstEnabled({})).toBe(false);
     expect(touchSendFirstEnabled({ VITE_TOUCH_SEND_FIRST: '' })).toBe(false);
@@ -509,7 +519,7 @@ describe('first-message Touch ID send (VITE_TOUCH_SEND_FIRST)', () => {
     expect(host.used('message_send')).toHaveLength(0);
   });
 
-  it('wait expiry: nothing sent after 10 minutes', async () => {
+  it('wait expiry: nothing sent after 10 minutes', { timeout: SLOW_VIRTUAL_MS }, async () => {
     vi.stubEnv('VITE_TOUCH_SEND_FIRST', '1');
     let releaseApprove!: () => void;
     const approveGate = new Promise<void>((r) => { releaseApprove = r; });
@@ -806,6 +816,20 @@ describe('first-message Touch ID send (VITE_TOUCH_SEND_FIRST)', () => {
     typeDraft('hello');
     await waitFor(() => expect($('[data-send]')!.textContent).toBe(boundText));
     if (lang === 'da') expect($('[data-send]')!.textContent).not.toBe('Godkend og send');
+
+    // Flag on + capability present, but the node reports mainnet (or no network):
+    // the onboarding flag does not run, so a typed draft stays unbound.
+    for (const network of ['bitcoin', 'mainnet', '']) {
+      closeApp();
+      stubHost({ capabilities: [RELATION_ENVELOPE_ID_CAPABILITY], network });
+      await openApp();
+      typeDraft('hello');
+      await waitFor(() => {
+        const btn = $<HTMLButtonElement>('[data-send]')!;
+        expect(btn.disabled).toBe(false);
+        expect(btn.textContent).toBe(unboundText);
+      });
+    }
 
     // Clean up and check unbound (capability absent) keeps Approve with Touch ID / Godkend med Touch ID.
     closeApp();

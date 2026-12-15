@@ -15,6 +15,8 @@ pub mod front_door;
 pub mod porch;
 pub mod sponsor;
 pub mod starter;
+#[cfg(test)]
+mod build_network;
 pub mod ai;
 pub mod spend_journal;
 // Not wired: MCP client grant checker (docs/AI-MCP-DESIGN.md). Test builds

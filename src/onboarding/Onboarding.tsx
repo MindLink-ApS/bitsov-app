@@ -1,4 +1,5 @@
 import { t, type CopyKey } from '../i18n';
+import { HelpLink } from '../control/HelpPage';
 import { deviceWord, isMobilePlatform } from '../platform';
 import type { JoinInput, JoinView } from './AddDevice';
 import { BoxIllustration } from './BoxIllustration';
@@ -264,7 +265,7 @@ export function Onboarding(props: {
           <h1>{phone() ? t('obConnectDevice', device()) : t('obWhereNode')}</h1>
           <p class="lede">{phone()
             ? t('obDevicePayments', device())
-            : t('obPaymentsNeedHome')}</p>
+            : t('obPaymentsShort')}</p>
         </header>
       </Show>
 
@@ -298,7 +299,7 @@ export function Onboarding(props: {
                   <span class="target-radio-indicator" aria-hidden="true">✓</span>
                 </div>
               </div>
-              <p>{t('obMacNodeHint')}</p>
+              <p data-local-awake>{t('obMacAwakeShort')}</p>
               <p class="hint" data-local-only>{t('obMacOnlyHint')}</p>
             </div>
           </button>
@@ -338,7 +339,7 @@ export function Onboarding(props: {
               </div>
               <p>{phone()
                 ? t('obHomeNodeConnect', props.onScanRemote ? t('obScanOrPaste') : t('obPaste'), device())
-                : t('obHomeComputerHint')}</p>
+                : t('obHomeComputerShort')}</p>
             </div>
           </button>
 
@@ -371,6 +372,17 @@ export function Onboarding(props: {
           </button>
           </Show>
         </div>
+        {/* The full card texts, unchanged, one tap away: the cards above say the short version. */}
+        <Show when={!phone() && stage() === 'node'}>
+          <details class="node-details" data-choice-details>
+            <summary>{t('obChoiceDetails')}</summary>
+            <p>{t('obPaymentsNeedHome')}</p>
+            <Show when={!localUnavailable()}>
+              <p>{t('obMacNodeHint')}</p>
+            </Show>
+            <p>{t('obHomeComputerHint')}</p>
+          </details>
+        </Show>
         {/* Joining from another owner device is a first-run path of its own: directly accessible. */}
         <Show when={!phone() && stage() === 'node' && target() === 'local'}>
           <p class="hint" data-join-from-device>
@@ -425,8 +437,10 @@ export function Onboarding(props: {
               </div>
             </div>
             <Show when={!props.pairing().remote} fallback={<p class="hint">{t('obWaitingEncrypted')}</p>}>
-              <p class="hint">
-                {t('obFileChallenge')}</p>
+              <details class="pairing-details" data-pairing-how>
+                <summary>{t('obPairingDetails')}</summary>
+                <p class="hint">{t('obFileChallenge')}</p>
+              </details>
             </Show>
           </div>
         </Match>
@@ -508,7 +522,7 @@ export function Onboarding(props: {
                     {t('obCodeTripwire')}</p>
                 </Show>
                 <p class="hint">
-                  {t('obPackagedAppLimits')}</p>
+                  {t('obPackagedAppLimits')}<HelpLink /></p>
                 <p class="hint">{t('obLocalSecurityLimit')}</p>
               </div>
             </details>
@@ -538,7 +552,7 @@ export function Onboarding(props: {
             <Show when={props.pairing().reason}>{reason => (
               <details class="quiet-detail" data-soft-detail>
                 <summary>{t('uiDetails')}</summary>
-                <p class="hint">{onboardingDiagnostic(reason(), t('obPairingLinkHelp'))}</p>
+                <p class="hint">{onboardingDiagnostic(reason(), t('obPairingLinkHelp'))}<HelpLink /></p>
               </details>
             )}</Show>
           </div>
@@ -548,14 +562,18 @@ export function Onboarding(props: {
           <div class="panel pairing error" data-pairing="failed">
             <h2>{t('obPairingFailedTitle')}</h2>
             <SoftError message={onboardingDiagnostic(props.pairing().reason ?? t('obPairingFailed'), t('obPairingLinkHelp'))} summary={t('obCouldNotPair')} detailNote={t('obNoFallback')} onReconnect={props.onRetry} />
+            <p class="hint" data-help-after-error><HelpLink /></p>
           </div>
         </Match>
 
         <Match when={props.pairing().state === 'fallback'}>
           <div class="panel pairing" data-pairing="fallback">
             <h2>{t('obPairingUnavailable')}</h2>
-            <p class="hint">
-              {t('obOlderNode')}</p>
+            <p data-older-box>{t('obOlderBoxShort')}</p>
+            <details class="pairing-details">
+              <summary>{t('obPairingDetails')}</summary>
+              <p class="hint">{t('obOlderNode')}</p>
+            </details>
           </div>
         </Match>
       </Switch>

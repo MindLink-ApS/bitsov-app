@@ -1,4 +1,5 @@
 import { t } from '../i18n';
+import { HelpLink } from '../control/HelpPage';
 import { createSignal, Show } from 'solid-js';
 import { onboardingDiagnostic } from './pairing';
 
@@ -25,9 +26,12 @@ export function LocalNodeSetup(props: {
   };
   return <div class="panel" data-local-setup aria-busy={busy()}>
     <h2>{t('obSetUpMacTitle')}</h2>
-    <p>{t('obNothingCreated')}{' '}{t('obSetUpMacExplain')}</p>
-    <p class="hint">{t('obSetUpMacOther')}</p>
-    <Show when={error()}><p class="error" role="alert">{onboardingDiagnostic(error()!, t('obPairingLinkHelp'))}</p></Show>
+    <p>{t('obSetUpMacShort')}</p>
+    <details class="node-details" data-setup-details>
+      <summary>{t('obSetUpDetails')}</summary>
+      <p>{t('obNothingCreated')}{' '}{t('obSetUpMacExplain')}</p>
+    </details>
+    <Show when={error()}><p class="error" role="alert">{onboardingDiagnostic(error()!, t('obPairingLinkHelp'))}</p><p class="hint" data-help-after-error><HelpLink /></p></Show>
     <button type="button" class="primary" data-local-setup-confirm disabled={busy()} onClick={() => void confirm('create')}>
       {busy() ? t('obSettingUpMac') : t('obSetUpMacConfirm')}
     </button>

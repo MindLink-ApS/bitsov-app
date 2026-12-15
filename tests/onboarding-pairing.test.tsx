@@ -248,8 +248,8 @@ describe('pairing panel', () => {
   });
 
   it.each([
-    ['en', 'Use a bitsov://pair/ pairing ticket from your node.'],
-    ['da', 'Brug et bitsov://pair/-parringslink fra din node.'],
+    ['en', 'Use a bitsov://pair/ pairing ticket from your box.'],
+    ['da', 'Brug et bitsov://pair/-parringslink fra din boks.'],
   ] as const)('a wrong-format link shows the %s format message itself, with no Error: prefix', async (locale, message) => {
     setLanguagePref(locale);
     const preview = vi.fn();
@@ -277,8 +277,8 @@ describe('pairing panel', () => {
       onPreviewRemote={vi.fn()} onImportRemote={vi.fn()} initialPairingLink="bitsov://invite/abc" />, mount);
     await vi.waitFor(() => expect(mount!.querySelector('[data-soft-summary]')).not.toBeNull());
     expect(mount.querySelector('[data-soft-summary]')!.textContent).toBe(locale === 'da'
-      ? 'Brug et bitsov://pair/-parringslink fra din node.'
-      : 'Use a bitsov://pair/ pairing ticket from your node.');
+      ? 'Brug et bitsov://pair/-parringslink fra din boks.'
+      : 'Use a bitsov://pair/ pairing ticket from your box.');
     expect(mount.textContent).not.toContain('Error:');
   });
 
@@ -411,8 +411,10 @@ describe('pairing panel', () => {
     expect(panel.textContent).toContain('no longer accepts this app');
     expect(panel.textContent).toContain('Add a device');
     expect(panel.querySelector('[data-soft-reconnect]')).toBeNull();
-    const buttons = panel.querySelectorAll('button');
+    // One recovery action; Help only opens words over this screen.
+    const buttons = panel.querySelectorAll<HTMLButtonElement>('button:not([data-help-open])');
     expect(buttons).toHaveLength(1);
+    expect(panel.querySelectorAll('[data-help-open]')).toHaveLength(1);
     expect(buttons[0].textContent).toBe('Scan new QR code');
     buttons[0].click();
     await vi.waitFor(() => expect(onScanRemote).toHaveBeenCalledTimes(1));
@@ -446,6 +448,10 @@ describe('pairing panel', () => {
     expect(panel.textContent).toContain('/auth/local');
     expect(panel.textContent).not.toContain('read and receive');
     expect(el.querySelector('[data-short-code]')).toBeNull();
+    // The plain line says what to do; the technical reason stays under Details.
+    expect(panel.querySelector('[data-older-box]')!.textContent).toBe('This box is older, so BitSov connects the old way. Update the box to pair.');
+    expect(panel.querySelector('[data-older-box]')!.textContent).not.toContain('/auth/local');
+    expect(panel.querySelector('details')!.textContent).toContain('/auth/local');
   });
 
   it('identity-free node describes local restore', () => {
@@ -494,7 +500,7 @@ describe('pairing panel', () => {
     expect(mount.querySelector('.node-target-advanced summary')).toBeNull();
     expect(mount.querySelector('[data-target="network"]')).not.toBeNull();
     expect(mount.querySelector('[data-remote-access]')).not.toBeNull();
-    expect(mount.textContent).not.toMatch(/Use this Mac instead|separate wallet|Keys on this Mac|this Mac must stay awake/);
+    expect(mount.textContent).not.toMatch(/Use this Mac instead|separate wallet|Keys on this Mac|stay on this Mac|Keep it awake/);
   });
 
   it('on an iPhone (phone set, no Android scanner) there is no This Mac either', () => {
@@ -526,7 +532,7 @@ describe('pairing panel', () => {
     const el = show(starting, booting);
     expect(el.querySelector('[data-target="local"]')).not.toBeNull();
     expect(el.querySelector('h1')!.textContent).toBe('Where should your box run?');
-    expect(el.querySelector('[data-target="network"] strong')!.textContent).toBe('A box at home (Pi/Umbrel)');
+    expect(el.querySelector('[data-target="network"] strong')!.textContent).toBe('A box at home');
     expect(el.querySelector('[data-target="network"]')!.closest('details')).toBeNull();
   });
 
@@ -545,9 +551,12 @@ describe('pairing panel', () => {
     const el = show(starting, booting);
     const local = el.querySelector<HTMLButtonElement>('[data-target="local"]')!;
     expect(local.getAttribute('aria-checked')).toBe('true');
-    expect(local.textContent).toContain('awake and BitSov must stay open');
+    // The card says the short version; the full line is one tap away under the choices' Details.
+    expect(local.textContent).not.toContain('Keep it awake and BitSov open');
+    expect(local.querySelector('[data-local-awake]')!.textContent).toBe('Keep this Mac awake to receive.');
+    expect(el.querySelector('[data-choice-details]')!.textContent).toContain('Keep it awake and BitSov open');
     // Said at the fork: a node on this Mac is for this Mac only (no box or sticker assumed).
-    expect(local.querySelector('[data-local-only]')!.textContent).toBe('Only this Mac can use this box. A phone can join a box at home, or a Mac set up separately that stays on.');
+    expect(local.querySelector('[data-local-only]')!.textContent).toBe('Only this Mac can use it. A phone needs a box that stays on.');
     const home = el.querySelector<HTMLButtonElement>('[data-target="network"]')!;
     expect(home.parentElement).toBe(local.parentElement);
     expect(home.closest('details')).toBeNull();
@@ -639,9 +648,12 @@ describe('pairing panel', () => {
   it('pending pairing stays distinct from device registration', () => {
     const unenrolled = show(pending, booting, () => {}, null);
     const unenrolledPanel = unenrolled.querySelector('[data-pairing="pending"]')!;
-    expect(unenrolledPanel.textContent).toContain(
-      'Establishing an authenticated pairing between this app and your box.',
-    );
+    expect(unenrolledPanel.textContent).toContain('This takes a few seconds.');
+    // How a local pairing proves itself is a technical detail: under Details, not in the plain lines.
+    const how = unenrolledPanel.querySelector('[data-pairing-how]')!;
+    expect(how.tagName).toBe('DETAILS');
+    expect(how.textContent).toContain('signing a one-time challenge');
+    for (const p of unenrolledPanel.querySelectorAll('p')) if (!p.closest('details')) expect(p.textContent).not.toContain('challenge');
     expect(unenrolledPanel.textContent).not.toContain('Secure Enclave');
     expect(unenrolledPanel.textContent).not.toContain('Registering');
 
@@ -654,9 +666,7 @@ describe('pairing panel', () => {
     };
     const enrolled = show(pending, booting, () => {}, enrolledDevice);
     const enrolledPanel = enrolled.querySelector('[data-pairing="pending"]')!;
-    expect(enrolledPanel.textContent).toContain(
-      'Establishing an authenticated pairing between this app and your box.',
-    );
+    expect(enrolledPanel.textContent).toContain('This takes a few seconds.');
     expect(enrolledPanel.textContent).toContain(
       'Touch ID approvals are already set up on this Mac; pairing does not create that key.',
     );
@@ -718,7 +728,7 @@ describe('pairing panel', () => {
     await submitReview(mount.querySelector<HTMLFormElement>('[data-remote-access]')!);
 
     await vi.waitFor(() => {
-      expect(mount!.textContent).toContain('Node ID fingerprint: 01234567…89abcdef');
+      expect(mount!.textContent).toContain('Fingerprint: 01234567…89abcdef');
     });
     expect(onImportRemote).toHaveBeenCalledWith(link);
     expect(input.value).toBe('');
@@ -779,7 +789,7 @@ describe('pairing panel', () => {
     } else if (path === 'scan') {
       mount.querySelector<HTMLButtonElement>('[data-scan-pairing-qr]')!.click();
     }
-    await vi.waitFor(() => expect(mount!.textContent).toContain('Use a bitsov://pair/ pairing ticket from your node.'));
+    await vi.waitFor(() => expect(mount!.textContent).toContain('Use a bitsov://pair/ pairing ticket from your box.'));
     expect(onImportRemote).not.toHaveBeenCalled();
     expect(mount.textContent).not.toContain(link);
     expect(mount.querySelector<HTMLInputElement>('#remote-pairing-link')!.value).toBe('');
@@ -846,7 +856,7 @@ describe('pairing panel', () => {
     const el = await importWith(async () => ({ endpoint: 'home:4242', node_id_fingerprint: 'ab…cd', restart_required: true }));
     await vi.waitFor(() => expect(el.querySelector('[data-import-result]')).not.toBeNull());
     expect(el.querySelector('[data-import-result]')!.textContent).toBe(
-      'Your box home:4242 saved. Node ID fingerprint: ab…cd. Restart BitSov to connect.',
+      'Your box home:4242 saved. Fingerprint: ab…cd. Restart BitSov to connect.',
     );
     expect(el.querySelector('[data-hosted-by]')).toBeNull();
     expect(badge().textContent).toBe('Pairing link');
@@ -856,7 +866,7 @@ describe('pairing panel', () => {
     const el = await importWith(async () => ({ endpoint: 'home:4242', node_id_fingerprint: 'ab…cd', hosted_by: "Alex's Pi", restart_required: true }));
     await vi.waitFor(() => expect(el.querySelector('[data-import-result]')).not.toBeNull());
     expect(el.querySelector('[data-import-result]')!.textContent).toBe(
-      "Your box home:4242 (hosted by Alex's Pi) saved. Node ID fingerprint: ab…cd. Restart BitSov to connect.",
+      "Your box home:4242 (hosted by Alex's Pi) saved. Fingerprint: ab…cd. Restart BitSov to connect.",
     );
     expect(badge().textContent).toBe("Hosted by Alex's Pi");
     expect(badge().getAttribute('title')).toBe("Hosted by Alex's Pi");

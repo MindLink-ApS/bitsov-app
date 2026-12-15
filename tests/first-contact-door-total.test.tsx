@@ -58,6 +58,10 @@ function freshMacHost(price: {
   hold?: () => Promise<void>;
   /** The file send is accepted instead of refused. */
   fileOk?: boolean;
+  /** The file is paid for, then refused by their node. */
+  fileFailedPaid?: boolean;
+  /** Holds each file send until the returned promise settles. */
+  fileHold?: () => Promise<void>;
   /** The file is paid and delivered, but its answer is lost: only the payment check confirms it. */
   fileUnknown?: boolean;
   /** With `fileUnknown`: the uncertain answer names this contact's pending payment, not Robin's file. */
@@ -68,6 +72,21 @@ function freshMacHost(price: {
   const callbacks = new Map<number, (e: unknown) => void>();
   let fileSent = false;
   let fileSettled = false;
+  const fileSend = (a: Record<string, unknown> | undefined) => {
+    if (price.fileFailedPaid) throw { code: 'failed_paid', message: 'Paid, but their node refused the file.' };
+    if (price.fileUnknown) {
+        fileSent = true;
+        throw { code: 'payment_unknown', message: 'The payment result is not known yet.', operation_id: 'op-file' };
+      }
+      if (price.fileOk) {
+        // Delivered and paid: the node has admitted Robin.
+        price.admitted = true;
+        return { message_id: 'file-paid', recipient: a!.recipient as string, filename: a!.filename as string, delivered: true, amount_msat: 6000, fee_paid_msat: 0, sent_at_ms: Date.now() };
+      }
+      // Their node refuses the file's cap before paying.
+      s.refused.push(a!.max_msat as number);
+      throw { code: 'price_cap_exceeded', message: 'The all-in price changed. Review the new quote.' };
+  };
   const s = {
     phase: (price.settledWithAutopay || price.nodeGrant ? 'settled' : 'fresh') as 'fresh' | 'bootstrap' | 'settled',
     trusted: (price.settledWithAutopay || price.nodeGrant ? OWN : null) as string | null,
@@ -174,20 +193,7 @@ function freshMacHost(price: {
       return s.spend;
     },
     file_price: () => ({ principal_msat: 6000, max_routing_fee_msat: 0, total_msat: 6000 }),
-    file_send: (a) => {
-      if (price.fileUnknown) {
-        fileSent = true;
-        throw { code: 'payment_unknown', message: 'The payment result is not known yet.', operation_id: 'op-file' };
-      }
-      if (price.fileOk) {
-        // Delivered and paid: the node has admitted Robin.
-        price.admitted = true;
-        return { message_id: 'file-paid', recipient: a!.recipient as string, filename: a!.filename as string, delivered: true, amount_msat: 6000, fee_paid_msat: 0, sent_at_ms: Date.now() };
-      }
-      // Their node refuses the file's cap before paying.
-      s.refused.push(a!.max_msat as number);
-      throw { code: 'price_cap_exceeded', message: 'The all-in price changed. Review the new quote.' };
-    },
+    file_send: (a) => (price.fileHold ? price.fileHold().then(() => fileSend(a)) : fileSend(a)),
     // The payment check settles the lost file answer: delivered, so Robin is admitted.
     spend_reconcile: () => { if (fileSent) { fileSettled = true; if (!price.fileUnknownOpPeer) price.admitted = true; } return 'Accounted: the earlier payment settled and the file was delivered.'; },
     op_list: () => ({
@@ -427,6 +433,126 @@ describe('shipped build: first paid message to a new contact', () => {
     expect(host.s.paid).toEqual([]);
   });
 
+  // A paid file is one payment. While its send is still out, pressing Send
+  // again must never start a second paid file to the same contact. Real time:
+  // reading the file runs on Happy DOM's own timer, which the fake clock never moves.
+  it('a file send still out: pressing Send again never sends a second paid file', { timeout: 30_000 }, async () => {
+    vi.useRealTimers();
+    const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    let release!: () => void;
+    const host = freshMacHost({
+      door: () => 5000,
+      required: () => 6000,
+      fileOk: true,
+      fileHold: () => new Promise<void>((r) => { release = r; }),
+    });
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = $<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    // Touch ID for the file, then Send: pressed like a person would, whenever enabled.
+    for (let i = 0; i < 6 && host.used('file_send').length === 0; i++) {
+      if (!sendButton().disabled) sendButton().click();
+      await pause(300);
+    }
+    await waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
+    // The first file is still out. Press Send whenever the button lets a user.
+    const enabledWhileOut: boolean[] = [];
+    for (let n = 0; n < 4; n++) {
+      enabledWhileOut.push(!sendButton().disabled);
+      if (!sendButton().disabled) sendButton().click();
+      await pause(300);
+    }
+    expect(host.used('file_send')).toHaveLength(1);
+    release();
+    await pause(1_000);
+    expect(host.used('file_send')).toHaveLength(1);
+    expect(enabledWhileOut).toEqual([false, false, false, false]);
+  });
+
+  /**
+   * Press Send until the file goes. Reading it runs on real time, so a press can
+   * look unanswered for a while: wait for the send OR an open button, and press
+   * only while nothing has gone, never a second file after a send.
+   */
+  async function pressUntilFileSent(host: ReturnType<typeof freshMacHost>) {
+    for (let i = 0; i < 4 && host.used('file_send').length === 0; i++) {
+      await waitFor(() => expect(host.used('file_send').length > 0 || !sendButton().disabled).toBe(true), { timeout: 5_000 });
+      if (host.used('file_send').length === 0 && !sendButton().disabled) sendButton().click();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+  }
+
+  /** Robin refuses a first message; then a file is chosen and pressed until it goes. */
+  async function fileAfterARefusal(host: ReturnType<typeof freshMacHost>) {
+    await upToTheSendButton(host);
+    await approveThenSend(host, 1);
+    sendButton().click();
+    await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = $<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await pressUntilFileSent(host);
+    await waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
+  }
+
+  // A file whose payment result is unknown may have been paid. The same file
+  // (or any other) is never offered again until the pending check answers.
+  it('an unknown file result: Send stays closed with its reason, across a chat switch, until the check', { timeout: 30_000 }, async () => {
+    const pause = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+    const host = freshMacHost({ door: () => 5000, required: () => 6000, fileUnknown: true, sam: true });
+    await fileAfterARefusal(host);
+    const closedWithReason = () => {
+      expect(sendButton().disabled).toBe(true);
+      expect(mount.textContent).toContain('A payment result is not known yet. Nothing was sent.');
+    };
+    await waitFor(closedWithReason, { timeout: 5_000 });
+    for (let n = 0; n < 4; n++) {
+      if (!sendButton().disabled) sendButton().click();
+      await pause(300);
+    }
+    expect(host.used('file_send')).toHaveLength(1);
+    // Another chat and back: a new composer, the same hold.
+    await waitFor(() => expect($(`[data-track="peer:${SAM}"]`)).not.toBeNull(), { timeout: 60_000 });
+    $<HTMLButtonElement>(`[data-track="peer:${SAM}"]`)!.click();
+    await pause(300);
+    $<HTMLButtonElement>(`[data-track="peer:${ROBIN}"]`)!.click();
+    await waitFor(() => expect($('[data-composer-mode="file"]')).not.toBeNull(), { timeout: 5_000 });
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const again = $<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(again, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+    again.dispatchEvent(new Event('change', { bubbles: true }));
+    await pause(500);
+    closedWithReason();
+    if (!sendButton().disabled) sendButton().click();
+    await pause(500);
+    expect(host.used('file_send')).toHaveLength(1);
+    // The check answers: the hold lifts.
+    const check = await waitFor(() => { const b = $<HTMLButtonElement>('[data-spend-reconcile]'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
+    check.click();
+    await waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1), { timeout: 5_000 });
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
+    expect(host.used('file_send')).toHaveLength(1);
+  });
+
+  // Paid, then refused by their node: the file leaves the box, so no press pays for it again.
+  it('a file paid for and then refused leaves the box: a second press never pays for it again', { timeout: 30_000 }, async () => {
+    const pause = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+    const host = freshMacHost({ door: () => 5000, required: () => 6000, fileFailedPaid: true });
+    await fileAfterARefusal(host);
+    await waitFor(() => expect(sendButton().disabled).toBe(true), { timeout: 5_000 });
+    for (let n = 0; n < 4; n++) {
+      if (!sendButton().disabled) sendButton().click();
+      await pause(300);
+    }
+    expect(host.used('file_send')).toHaveLength(1);
+  });
+
   it('a queued message never goes at the refused total, even while a Try again pass is live', { timeout: 30_000 }, async () => {
     let release!: () => void;
     let held = false;
@@ -530,6 +656,40 @@ describe('shipped build: first paid message to a new contact', () => {
     expect(host.used('message_send')[0].args).toMatchObject({ max_msat: 2000 });
     expect(host.s.paid).toEqual([2000]);
   });
+
+  // The same two holds when the file goes from an open budget (the other send path).
+  for (const [name, answer] of [['paid for and then refused', { fileFailedPaid: true }], ['unknown', { fileUnknown: true }]] as const) {
+    it(`a file whose payment is ${name}, sent from an open budget, is never paid for again by a press`, { timeout: 30_000 }, async () => {
+      vi.useRealTimers();
+      const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      const host = freshMacHost({ door: () => 5000, settledWithAutopay: true, ...answer });
+      mount = document.createElement('div');
+      document.body.appendChild(mount);
+      dispose = render(() => <App />, mount);
+      await vi.waitFor(() => expect($(`[data-track="peer:${ROBIN}"]`)).not.toBeNull(), { timeout: 10_000 });
+      $<HTMLButtonElement>(`[data-track="peer:${ROBIN}"]`)!.click();
+      await vi.waitFor(() => expect($('[data-composer-mode="file"]')).not.toBeNull(), { timeout: 5_000 });
+      $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+      const input = $<HTMLInputElement>('[data-file-input]')!;
+      Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      for (let i = 0; i < 8 && host.used('file_send').length === 0; i++) {
+        if ($('[data-first-spend-sheet]') && !$<HTMLButtonElement>('[data-first-spend-allow]')!.disabled) $<HTMLButtonElement>('[data-first-spend-allow]')!.click();
+        else if (!sendButton().disabled) sendButton().click();
+        await pause(300);
+      }
+      await vi.waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
+      await pause(500);
+      if ('fileFailedPaid' in answer) expect(sendButton().textContent).not.toContain('Send file');
+      else expect(mount.textContent).toContain('A payment result is not known yet. Nothing was sent.');
+      for (let n = 0; n < 4; n++) {
+        if ($('[data-first-spend-sheet]') && !$<HTMLButtonElement>('[data-first-spend-allow]')!.disabled) $<HTMLButtonElement>('[data-first-spend-allow]')!.click();
+        else if (!sendButton().disabled) sendButton().click();
+        await pause(300);
+      }
+      expect(host.used('file_send')).toHaveLength(1);
+    });
+  }
 
   it('a refused FILE cap never blocks a first message at its own door total', { timeout: 30_000 }, async () => {
     vi.useRealTimers();
@@ -815,11 +975,7 @@ describe('shipped build: first paid message to a new contact', () => {
     const input = $<HTMLInputElement>('[data-file-input]')!;
     Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
     input.dispatchEvent(new Event('change', { bubbles: true }));
-    for (let i = 0; i < 4 && host.used('file_send').length === 0; i++) {
-      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
-      sendButton().click();
-      await vi.advanceTimersByTimeAsync(500);
-    }
+    await pressUntilFileSent(host);
     await waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
     const before = host.used('message_send').length;
     // Back to a message: an ordinary one, at their live price.
@@ -849,11 +1005,7 @@ describe('shipped build: first paid message to a new contact', () => {
     const input = $<HTMLInputElement>('[data-file-input]')!;
     Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
     input.dispatchEvent(new Event('change', { bubbles: true }));
-    for (let i = 0; i < 4 && host.used('file_send').length === 0; i++) {
-      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
-      sendButton().click();
-      await vi.advanceTimersByTimeAsync(500);
-    }
+    await pressUntilFileSent(host);
     await waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
     // Its answer was lost: the payment check confirms it went through.
     const check = await waitFor(() => { const b = $<HTMLButtonElement>('[data-spend-reconcile]'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
@@ -889,11 +1041,7 @@ describe('shipped build: first paid message to a new contact', () => {
     const input = $<HTMLInputElement>('[data-file-input]')!;
     Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hi'], 'brief.txt', { type: 'text/plain' })] });
     input.dispatchEvent(new Event('change', { bubbles: true }));
-    for (let i = 0; i < 4 && host.used('file_send').length === 0; i++) {
-      await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
-      sendButton().click();
-      await vi.advanceTimersByTimeAsync(500);
-    }
+    await pressUntilFileSent(host);
     await waitFor(() => expect(host.used('file_send')).toHaveLength(1), { timeout: 5_000 });
     const check = await waitFor(() => { const b = $<HTMLButtonElement>('[data-spend-reconcile]'); expect(b).not.toBeNull(); return b!; }, { timeout: 5_000 });
     check.click();

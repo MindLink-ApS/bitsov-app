@@ -9,6 +9,8 @@
  */
 export type PasteOnWelcomeEnv = { VITE_PASTE_ON_WELCOME?: string };
 
-export function pasteOnWelcomeEnabled(env: PasteOnWelcomeEnv = import.meta.env as PasteOnWelcomeEnv): boolean {
-  return env.VITE_PASTE_ON_WELCOME === '1';
+export function pasteOnWelcomeEnabled(env?: PasteOnWelcomeEnv): boolean {
+  // A direct member read, so the build's `define` (vite.config.ts) decides it,
+  // not a Vite .env file that lands on the whole env object.
+  return (env ? env.VITE_PASTE_ON_WELCOME : import.meta.env.VITE_PASTE_ON_WELCOME) === '1';
 }

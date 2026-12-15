@@ -38,7 +38,7 @@ const mount = () => { dispose = render(() => <App />, document.body); };
 const gate = () => document.querySelector('[data-gate="g6-remote-trust"]');
 const anyGate = () => document.querySelector('[data-gate^="g6-"]');
 const summaries = () => [...document.querySelectorAll('[data-soft-summary]')].map(e => e.textContent);
-const TRUST_RETRY = 'Could not save your answer. Check that your node is running, then press the button again.';
+const TRUST_RETRY = 'Could not save your answer. Check that your box is running, then press the button again.';
 async function failTrustSave(state: { fail: boolean }) {
   state.fail = true;
   await vi.waitFor(() => expect(anyGate()).not.toBeNull());
@@ -111,7 +111,7 @@ it('shows a persistence failure and allows retry before opening funding', async 
   accept();
   // A plain sentence with a next step; the raw host error stays behind Details.
   await vi.waitFor(() => expect(document.querySelector('[data-soft-summary]')?.textContent)
-    .toBe('Could not save your answer. Check that your node is running, then press the button again.'));
+    .toBe('Could not save your answer. Check that your box is running, then press the button again.'));
   expect(document.querySelector('[data-soft-summary]')!.textContent).not.toContain('Error');
   expect(document.querySelector('[data-soft-summary]')!.textContent).not.toContain('acknowledgement');
   expect(document.querySelector('[data-soft-detail]')?.textContent).toContain('Could not save trust acknowledgement.');
@@ -148,7 +148,7 @@ it('a Danish trust save failure shows the Danish message, not the raw error', as
   await vi.waitFor(() => expect(gate()).not.toBeNull());
   [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Jeg forstår'))!.click();
   await vi.waitFor(() => expect(document.querySelector('[data-soft-summary]')?.textContent)
-    .toBe('Dit svar kunne ikke gemmes. Tjek at din node kører, og tryk så på knappen igen.'));
+    .toBe('Dit svar kunne ikke gemmes. Tjek at din boks kører, og tryk så på knappen igen.'));
   expect(document.querySelector('[data-soft-detail]')?.textContent).toContain('Could not save trust acknowledgement.');
   expect(document.querySelector<HTMLDetailsElement>('[data-soft-detail]')!.open).toBe(false);
   expect(gate()).not.toBeNull();
@@ -184,7 +184,7 @@ it.each([true, false])('renders the G6 disclosure and its button in Danish (remo
     expect(disclosure.querySelector('h2')!.textContent).toBe('Tillid til fjernnoden — læs dette, før du indsætter penge');
     expect(text).toContain('Denne nodes nøgler ligger på fjernmaskinen. Alle med adgang — alle, der kan logge ind på den computer — kan bruge det, du indsætter. Indsæt kun penge på en node, hvis vært du stoler på.');
   } else {
-    expect(disclosure.querySelector('h2')!.textContent).toBe('Lokal tillid — læs dette, før du indsætter penge');
+    expect(disclosure.querySelector('h2')!.textContent).toBe('Før du sætter penge ind');
     expect(text).toContain('Din boks kan kun nås, mens denne Mac er vågen, og BitSov er åben.');
     expect(text).toContain('Din boks stoler på alle programmer på denne computer. Alt, der kører under din brugerkonto, kan bede den om fuld adgang: nok til at bruge de penge, du sætter ind, og læse din historik. Sæt kun penge ind i en boks på en computer, du selv styrer.');
     // The address is a technical detail: only under Detaljer, never in the plain sentence.

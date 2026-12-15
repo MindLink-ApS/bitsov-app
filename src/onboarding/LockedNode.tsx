@@ -1,4 +1,5 @@
 import { hostText } from '../control/hostCopy';
+import { HelpLink } from '../control/HelpPage';
 import { t } from '../i18n';
 import { usePairingActivity } from '../pairingActivity';
 import { createEffect, createSignal, Show } from 'solid-js';
@@ -89,12 +90,12 @@ export function LockedNode(props: {
       </Show>
       <Show when={props.state === 'not-enrolled'}>
         <p>{t('obNotOwnerYet', deviceLabel(props))}</p>
-        <p>{t('obLockedOwnerHelp')}</p>
+        <p>{t('obLockedOwnerHelp')}<HelpLink /></p>
         <details>
           <summary>{t('obWhatDoesThisMean')}</summary>
           <p>{t('obLockedOwnerExplanation')}</p>
         </details>
-        <p>{t('obOnceUnlockedSettings')}{' '}{isMobilePlatform(platformFor(props)) ? t('obSetupBiometrics') : t('obSetupTouchId')}{t('obFinishAtBox')}</p>
+        <p>{t('obOnceUnlockedSettings')}{' '}{isMobilePlatform(platformFor(props)) ? t('obSetupBiometrics') : t('obSetupTouchId')}{t('obFinishAtBox')}<HelpLink /></p>
         <button disabled>{isMobilePlatform(platformFor(props)) ? t('obSetupBiometrics') : t('obSetupTouchId')}</button>
         <p class="hint">{t('obSetupWhenUnlocked')}</p>
       </Show>
@@ -226,7 +227,7 @@ export function PendingApproval(props: {
   };
   return <div class="approval" data-device="pending" data-pending-approval>
     <p>{t('obCompareFingerprint', deviceLabel(props))} <code data-device-fingerprint>{props.pending.fingerprint}</code></p>
-    <p><strong>{t('obAtBox')}</strong>{' '}{t('obBoxApprovalHelp')}</p>
+    <p><strong>{t('obAtBox')}</strong>{' '}{t('obBoxApprovalHelp')}<HelpLink /></p>
     <p><strong>{t('obAnotherOwnerDevice')}</strong>{t('obAnotherOwnerInstructions')}</p>
     <button type="button" class="link" data-device-cancel disabled={busy() || !props.onCancel} onClick={() => void cancel()}>{t('obCancel')}</button>
     <Show when={error()}><p role="alert">{error()}</p></Show>

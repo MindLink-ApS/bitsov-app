@@ -359,6 +359,28 @@ describe('rooms in the shell', { timeout: 20_000 }, () => {
     expect($('[data-room-msg]')!.classList.contains('fresh')).toBe(false);
   });
 
+  it('a room message of only emoji shows large, like the same message in a one-to-one chat; text stays a bubble', async () => {
+    const host = stubHost({ price_quote: () => quote(5500) });
+    await openShell();
+    await openRoom(A, B);
+    for (const draft of ['👍', 'ok 👍']) {
+      await vi.waitFor(() => expect($('[data-cost-msat]')).not.toBeNull());
+      typeDraft(draft);
+      $<HTMLTextAreaElement>('[data-room-draft]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await vi.waitFor(() => expect($('[data-room-confirm]')).not.toBeNull());
+      click('[data-room-confirm]');
+      await vi.waitFor(() => expect([...mount.querySelectorAll('[data-room-msg] .bubble')].some((b) => b.textContent === draft)).toBe(true));
+    }
+    const bubbles = [...mount.querySelectorAll('[data-room-msg] .bubble')];
+    const big = bubbles.find((b) => b.textContent === '👍')!;
+    const text = bubbles.find((b) => b.textContent === 'ok 👍')!;
+    expect(big.classList.contains('big-emoji')).toBe(true);
+    expect(big.getAttribute('data-big-emoji')).toBe('1');
+    expect(text.classList.contains('big-emoji')).toBe(false);
+    expect(text.hasAttribute('data-big-emoji')).toBe(false);
+    expect(host.used('message_send').length).toBe(4);
+  });
+
   it.each([true, false])('Start and sidebar describe the node rooms capability (%s)', async (supported) => {
     stubHost({ node_overview: () => overview(supported ? ['room_binding_v1'] : []) });
     await openShell();

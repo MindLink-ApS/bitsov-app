@@ -1,5 +1,5 @@
 import { t as tr } from '../i18n';
-import { createSignal, onCleanup, onMount, Show } from 'solid-js';
+import { createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 
 /**
  * Mount only while loading. Fast operations never flash a spinner.
@@ -17,6 +17,33 @@ export function DelayedSpinner(props: { small?: boolean; class?: string; decorat
       <Show when={props.decorative} fallback={<span class={props.class ?? (props.small ? 'spinner small' : 'spinner')} role="status" aria-label={tr('caLoading')} />}>
         <span class={props.class ?? 'spinner'} aria-hidden="true" data-delayed-spinner />
       </Show>
+    </Show>
+  );
+}
+
+/**
+ * Placeholder rows in the shape of the chat list (initials circle, two lines),
+ * after the same delay as the spinner. One "Loading" status for assistive tech;
+ * the rows themselves are decorative. Static under reduced motion.
+ */
+export function DelayedSkeletonRows(props: { count?: number }) {
+  const [visible, setVisible] = createSignal(false);
+  onMount(() => {
+    const timer = setTimeout(() => setVisible(true), 600);
+    onCleanup(() => clearTimeout(timer));
+  });
+  return (
+    <Show when={visible()}>
+      <div class="skeleton-rows" role="status" aria-label={tr('caLoading')} data-skeleton-rows>
+        <For each={Array.from({ length: props.count ?? 3 }, (_, i) => i)}>
+          {() => (
+            <span class="skeleton-row" aria-hidden="true">
+              <span class="sk-avatar" />
+              <span class="sk-lines"><span class="sk-line" /><span class="sk-line short" /></span>
+            </span>
+          )}
+        </For>
+      </div>
     </Show>
   );
 }

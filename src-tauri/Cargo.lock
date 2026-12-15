@@ -438,6 +438,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rfd",
  "ring",
+ "secp256k1",
  "secret-service",
  "serde",
  "serde_json",
