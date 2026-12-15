@@ -7,7 +7,7 @@ import type { CustodyMode } from './types';
 // The host already strengthened unverified connections to `hosted_custody`;
 // this only words the mode the host passed through.
 
-export type CustodyBadge = { label: string; tone: 'ok' | 'warn' | 'plain'; title: string };
+export type CustodyBadge = { label: string; tone: 'ok' | 'warn' | 'plain'; title: string; note?: string };
 
 export function custodyBadge(mode: CustodyMode | null | undefined, platform: AppPlatform = appPlatform()): CustodyBadge | null {
   switch (mode) {
@@ -25,13 +25,15 @@ export function custodyBadge(mode: CustodyMode | null | undefined, platform: App
       };
     case 'hosted_custody':
       // A phone never runs the box, so every paired phone gets this mode. On a
-      // phone, say the one thing that is known: the keys are not on it. The
-      // full warning (who can spend) stays in the title, word for word.
+      // phone or tablet, say what is known: the keys are not on it. One line
+      // stays visible without a tap (who can spend), true whether or not the
+      // box is hosted; the full warning stays in the title, word for word.
       if (platform !== 'desktop') {
         return {
-          label: t('extraKeysOnBoxNotPhone'),
+          label: t('extraKeysOnBoxNotDevice'),
           tone: 'plain',
           title: t('extraSeedOnAnotherComputerOrServerOrThis'),
+          note: t('extraWhoeverCanReachTheBoxCanSpend'),
         };
       }
       return {
@@ -73,6 +75,7 @@ export function CustodyBadgeView(props: { mode: CustodyMode | null | undefined; 
             <summary class={`contact-pill ${b().tone}`} data-custody={props.mode}>{b().label}</summary>
             <p class="hint" data-custody-detail>{b().title}</p>
           </details>
+          <Show when={b().note}><p class="hint custody-note" data-custody-note>{b().note}</p></Show>
         </Show>
       )}
     </Show>

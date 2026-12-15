@@ -33,17 +33,18 @@ describe('custody badge (node REMOTE-SIGNER.md §2)', () => {
     expect(remote.title).toContain('Transport and storage keys');
   });
 
-  it('on a phone, says where the keys are instead of “hosted”, and keeps the whole warning behind it', () => {
+  it('on a phone or tablet, says where the keys are instead of “hosted”, with who can spend still in view', () => {
     for (const platform of ['ios', 'android'] as const) {
       const badge = custodyBadge('hosted_custody', platform)!;
-      expect(badge).toMatchObject({ label: 'Keys are on the box, not this phone', tone: 'plain' });
-      expect(badge.label).not.toMatch(/your|own|host/i);
+      expect(badge).toMatchObject({ label: 'Keys are on the box, not this device', tone: 'plain', note: 'Whoever can reach the box can spend its bitcoin.' });
+      expect(badge.label).not.toMatch(/your|own|host|phone/i);
       // The warning is the desktop one, unchanged: never weaker.
       expect(badge.title).toBe(custodyBadge('hosted_custody', 'desktop')!.title);
       expect(badge.title).toContain('Whoever can reach that computer or server can spend its bitcoin and read its messages.');
     }
     // The desktop keeps the warning badge, and no other mode changes on a phone.
     expect(custodyBadge('hosted_custody', 'desktop')).toMatchObject({ label: 'Hosted custody', tone: 'warn' });
+    expect(custodyBadge('hosted_custody', 'desktop')!.note).toBeUndefined();
     for (const mode of ['encrypted_seed', 'money_signer', 'remote_signer'] as const) {
       expect(custodyBadge(mode, 'ios')).toEqual(custodyBadge(mode, 'desktop'));
     }
@@ -52,12 +53,29 @@ describe('custody badge (node REMOTE-SIGNER.md §2)', () => {
   it('on a phone the badge opens the whole warning on a tap; the desktop keeps its hover text', () => {
     dispose = render(() => <CustodyBadgeView mode="hosted_custody" platform="ios" />, mountIn());
     const more = mount.querySelector('details[data-custody-more]')!;
-    expect(more.querySelector('summary[data-custody="hosted_custody"]')?.textContent).toBe('Keys are on the box, not this phone');
+    expect(more.querySelector('summary[data-custody="hosted_custody"]')?.textContent).toBe('Keys are on the box, not this device');
+    // Who can spend is on screen without a tap: it sits outside the closed details.
+    const note = mount.querySelector('[data-custody-note]')!;
+    expect(note.textContent).toBe('Whoever can reach the box can spend its bitcoin.');
+    expect(note.closest('details')).toBeNull();
+    expect((more as HTMLDetailsElement).open).toBe(false);
     expect(more.querySelector('[data-custody-detail]')?.textContent).toBe(custodyBadge('hosted_custody', 'desktop')!.title);
     dispose(); mount.remove();
     dispose = render(() => <CustodyBadgeView mode="hosted_custody" platform="desktop" />, mountIn());
     expect(mount.querySelector('details')).toBeNull();
+    expect(mount.querySelector('[data-custody-note]')).toBeNull();
     expect(mount.querySelector('span[data-custody="hosted_custody"]')?.getAttribute('title')).toContain('Whoever can reach');
+  });
+
+  it('says the same in Danish: the line in view and the whole warning on a tap', async () => {
+    const { setLanguagePref } = await import('../src/i18n');
+    setLanguagePref('da');
+    try {
+      const badge = custodyBadge('hosted_custody', 'ios')!;
+      expect(badge.label).toBe('Nøglerne ligger på boksen, ikke på denne enhed');
+      expect(badge.note).toBe('Den, der kan nå boksen, kan bruge dens bitcoin.');
+      expect(badge.title).toContain('Den, der har adgang til den computer eller server, kan bruge dens bitcoin og læse dens beskeder.');
+    } finally { setLanguagePref('en'); }
   });
 
   it('claims nothing for an older node or an unknown value', () => {

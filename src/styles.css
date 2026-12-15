@@ -2192,3 +2192,4 @@ html[data-platform='ios'] .call-confirm {
 .custody-more > summary::after { content: '›'; margin-left: var(--s-1); color: var(--faint); }
 .custody-more[open] > summary::after { content: '⌄'; }
 .custody-more > .hint { margin: var(--s-1) 0 0; text-align: left; }
+.custody-note { margin: 0; text-align: center; }
