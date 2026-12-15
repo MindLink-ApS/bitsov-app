@@ -146,6 +146,28 @@ describe('paying the minutes of one outgoing call', () => {
     expect(s.deps.pay).not.toHaveBeenCalled();
   });
 
+  it('one action: while the app’s own confirm is out the view says so, says it is slow after a while, and the answer clears both', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+    let answer!: () => void;
+    const s = ringSession(node, { hold: async (_peer, _call, confirm) => {
+      if (confirm !== null) await new Promise<void>((r) => { answer = r; });
+      return ok(node.status());
+    } });
+    await s.minutes.refresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.last()).toMatchObject({ autoConfirming: true, autoConfirmSlow: false, confirmed: false });
+    await vi.advanceTimersByTimeAsync(7_998);
+    expect(s.last()).toMatchObject({ autoConfirming: true, autoConfirmSlow: false });
+    await vi.advanceTimersByTimeAsync(2);
+    expect(s.last()).toMatchObject({ autoConfirming: true, autoConfirmSlow: true, confirmed: false });
+    // Waiting never confirms twice and never pays.
+    expect(s.confirms()).toHaveLength(1);
+    expect(s.deps.pay).not.toHaveBeenCalled();
+    answer();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.last()).toMatchObject({ confirmed: true, autoConfirming: false, autoConfirmSlow: false });
+  });
+
   it('one action: a hold above what Ring showed, or a dearer minute, is never confirmed by the app', async () => {
     const above = ringSession(fakeNode({ now: () => Date.now(), minutes: 10 }), { most: 10 * (BLOCK + FEE) - 1 });
     await above.minutes.refresh();
@@ -1699,7 +1721,7 @@ const paired = { state: 'paired', scopes: ['read', 'receive', 'spend'], node_id:
 
 type Reply = (args?: Record<string, unknown>) => unknown;
 
-function stubHost(opts: { quote?: CallQuote | Reply; peers?: string[]; grant?: NodeGrantSummary; offer?: Reply; block?: Reply; hold?: Reply; confirmFailsOnce?: boolean; spendRequest?: Reply; ownerCanGrant?: boolean; minutes?: number; retireOnEnd?: boolean; endKeepsHold?: boolean; endLeavesUnresolved?: boolean; pairing?: Reply; spend?: SpendView; request?: Reply; reconcile?: Reply; dismiss?: Reply; budget?: Reply; cancel?: Reply; replies?: Record<string, Reply> } = {}) {
+function stubHost(opts: { quote?: CallQuote | Reply; peers?: string[]; grant?: NodeGrantSummary; offer?: Reply; block?: Reply; hold?: Reply; confirmFailsOnce?: boolean; confirmHangs?: boolean; spendRequest?: Reply; ownerCanGrant?: boolean; minutes?: number; retireOnEnd?: boolean; endKeepsHold?: boolean; endLeavesUnresolved?: boolean; pairing?: Reply; spend?: SpendView; request?: Reply; reconcile?: Reply; dismiss?: Reply; budget?: Reply; cancel?: Reply; replies?: Record<string, Reply> } = {}) {
   let retired = false;
   let confirmFailed = false;
   resetContactsForTests();
@@ -1752,6 +1774,8 @@ function stubHost(opts: { quote?: CallQuote | Reply; peers?: string[]; grant?: N
       if (opts.hold) return opts.hold(args);
       const confirm = (args as { confirm_reserved_msat?: number }).confirm_reserved_msat;
       // The app's own confirmation did not get through once: the owner's button is the way on.
+      // The app's own confirmation never comes back.
+      if (opts.confirmHangs && confirm !== undefined) return new Promise(() => {});
       if (opts.confirmFailsOnce && confirm !== undefined && !confirmFailed) { confirmFailed = true; throw { code: 'node_unreachable', message: 'Your box could not be reached. Nothing was paid.' }; }
       if (confirm !== undefined && confirm !== node.reservation?.reserved_msat) throw { code: 'call_hold_changed', message: 'Your node’s hold for this call is not the one you confirmed.' };
       return { ...node.status(), id: callId };
@@ -1867,7 +1891,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     });
     const capture = vi.spyOn(navigator.mediaDevices, 'getUserMedia');
     await openShell();
-    $<HTMLButtonElement>('[data-call="' + media + '"]')!.click();
+    ($<HTMLButtonElement>(`[data-call-price="${media}"]`) ?? $<HTMLButtonElement>(`[data-call="${media}"]`))!.click();
     await vi.waitFor(() =>
       expect($<HTMLButtonElement>('[data-call-confirm="' + media + '"]')?.disabled).toBe(false));
     failNextPairing = true;
@@ -1911,7 +1935,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       for (const peer of [A, other]) {
         $<HTMLButtonElement>('[data-track="peer:' + peer + '"]')!.click();
         await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')?.disabled).toBe(false));
-        $<HTMLButtonElement>('[data-call="audio"]')!.click();
+        ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
         await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
         failNextPairing = true;
         $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
@@ -1955,7 +1979,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       reply = () => new Promise<OnboardingPairingView>((_resolve, reject) => {
         rejectPairing = reject;
       });
-      $<HTMLButtonElement>('[data-call="audio"]')!.click();
+      ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
       await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
       $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
       await vi.waitFor(() => expect(rejectPairing).toBeTypeOf('function'));
@@ -1992,7 +2016,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     });
     const capture = vi.spyOn(navigator.mediaDevices, 'getUserMedia');
     await openShell();
-    $<HTMLButtonElement>(`[data-call="${media}"]`)!.click();
+    ($<HTMLButtonElement>(`[data-call-price="${media}"]`) ?? $<HTMLButtonElement>(`[data-call="${media}"]`))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>(`[data-call-confirm="${media}"]`)?.disabled).toBe(false));
     $<HTMLButtonElement>(`[data-call-confirm="${media}"]`)!.click();
     await vi.waitFor(() => expect($('[data-call-approval]')).not.toBeNull());
@@ -2012,7 +2036,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     });
     const capture = vi.spyOn(navigator.mediaDevices, 'getUserMedia');
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-approval]')).not.toBeNull());
@@ -2057,7 +2081,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await openShell();
     let finish!: (value: OnboardingPairingView) => void;
     reply = () => new Promise<OnboardingPairingView>(resolve => { finish = resolve; });
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
@@ -2086,7 +2110,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       },
     });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-budget-sats]')).not.toBeNull());
@@ -2116,7 +2140,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     const capture = vi.spyOn(navigator.mediaDevices, 'getUserMedia');
     const host = stubHost({ grant: SHORT() });
     await openShell(); setLanguagePref(lang);
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
@@ -2129,7 +2153,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   it('rings as before inside a whole-day approval', async () => {
     const host = stubHost({ grant: { ...SHORT(), expires_at_ms: Date.now() + 86_400_000 } });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
@@ -2158,7 +2182,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   it('a continuity node rings with one minute left on the box approval', async () => {
     const host = stubHost({ grant: { ...SHORT(), expires_at_ms: Date.now() + 60_000 }, replies: { node_overview: OVERVIEW(['call_continuity_v1']) } });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
@@ -2201,7 +2225,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   ] as const)('%s does not lift the guard: a short approval still rings nothing', async (_name, capabilities) => {
     const host = stubHost({ grant: SHORT(), replies: { node_overview: OVERVIEW([...capabilities]) } });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
@@ -2218,7 +2242,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   ] as const)('the ring confirm says whether calls are ready (%s, %s)', async (lang, _name, left, capabilities, said) => {
     stubHost({ grant: { ...SHORT(), expires_at_ms: Date.now() + left }, replies: { node_overview: OVERVIEW([...capabilities]) } });
     await openShell(); setLanguagePref(lang);
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($('[data-call-ready]')?.textContent).toBe(said));
     expect($('[data-call-ready]')!.getAttribute('data-call-ready')).toBe(said.startsWith('Ready') || said.startsWith('Klar') ? 'ready' : 'not-ready');
     expect(visibleText($('[data-call-confirm-box]')!)).not.toMatch(/konsensus\s|--op\b|--config\b|Terminal/);
@@ -2230,7 +2254,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     const capture = vi.spyOn(navigator.mediaDevices, 'getUserMedia');
     const host = stubHost({ grant: HOUR() });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
@@ -2265,7 +2289,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     const host = stubHost({ grant: LONG_ENOUGH() });
     await openShell();
     slowMicrophone();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
@@ -2338,7 +2362,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     const capture = vi.spyOn(navigator.mediaDevices, 'getUserMedia');
     await openShell();
     setLanguagePref(language);
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-approval]')).not.toBeNull());
@@ -2383,7 +2407,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       } });
     const capture = vi.spyOn(navigator.mediaDevices, 'getUserMedia');
     await openShell();
-    $<HTMLButtonElement>(`[data-call="${media}"]`)!.click();
+    ($<HTMLButtonElement>(`[data-call-price="${media}"]`) ?? $<HTMLButtonElement>(`[data-call="${media}"]`))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>(`[data-call-confirm="${media}"]`)?.disabled).toBe(false));
     $<HTMLButtonElement>(`[data-call-confirm="${media}"]`)!.click();
     await vi.waitFor(() => expect($('[data-call-approval]')).not.toBeNull());
@@ -2409,7 +2433,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
         return { ...spend };
       } });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-pending-budget-hint]')).not.toBeNull());
@@ -2443,7 +2467,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
         return { ...spend };
       } });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-approve]')).not.toBeNull());
@@ -2452,7 +2476,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     [...$('[data-call-approval]')!.querySelectorAll('button')].find(b => b.textContent === 'Close')!.click();
     $<HTMLButtonElement>(`[data-track="peer:${peer}"]`)!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')?.disabled).toBe(false));
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-approval] [data-approval="pending"]')).not.toBeNull());
@@ -2479,7 +2503,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     const openApproval = async () => {
       $<HTMLButtonElement>(`[data-track="peer:${A}"]`)!.click();
       await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')?.disabled).toBe(false));
-      $<HTMLButtonElement>('[data-call="audio"]')!.click();
+      ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
       await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
       $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
       await vi.waitFor(() => expect($('[data-call-approval]')).not.toBeNull());
@@ -2523,7 +2547,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
         return { ...spend };
       } }, request: () => ({ ...spend }) });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-approve]')).not.toBeNull());
@@ -2561,7 +2585,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_block')).toHaveLength(0);
   });
   async function ringAndAnswer(host: ReturnType<typeof stubHost>) {
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
@@ -2581,7 +2605,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       grant: { budget_msat: 500_000, remaining_msat: 499_000, per_call_max_msat: 500_000, expires_at_ms: Date.now() + 600_000, envelopes: null },
     });
     await openShell(); setLanguagePref(lang);
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
@@ -2608,7 +2632,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
         signal_msat: 1_000, signal_max_routing_fee_msat: 0, call_total_msat: 601_000 }, grant,
     });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-budget-request]')).not.toBeNull());
@@ -2635,7 +2659,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
         expires_at_ms: Date.now() + 600_000, envelopes: null },
     });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-budget-sats]')).not.toBeNull());
@@ -2660,7 +2684,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     });
     const capture = vi.spyOn(navigator.mediaDevices, 'getUserMedia');
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-budget-sats]')).not.toBeNull());
@@ -2691,7 +2715,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       offer: () => { throw { code: 'call_window_short', message: 'Your box’s approval ends before this call could end, and the call would stop there. Nothing was sent or paid. Ask the person who set up your box for a new approval.' }; },
     });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
@@ -2707,7 +2731,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     });
     await openShell();
     setLanguagePref(lang);
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
@@ -2730,7 +2754,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       offer: () => { throw { code: 'grant_exhausted', message: 'Not enough remaining budget.' }; },
     });
     await openShell(); setLanguagePref(lang);
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-budget-request]')).not.toBeNull());
@@ -2750,7 +2774,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       spendRequest: () => { if (reject) throw { code: 'node', message: 'Request unavailable.' }; },
     });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
@@ -2769,7 +2793,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     vi.stubEnv('VITE_CALL_VIDEO', 'node');
     const host = stubHost({ quote: () => QUOTE });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($('[data-call-cost-line]')).not.toBeNull());
     // Ringing: the offer and hangup with recovery (2 x call_total_msat), as the header said before.
     const ring = 2 * QUOTE.call_total_msat!;
@@ -2793,7 +2817,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     vi.stubEnv('VITE_CALL_VIDEO', 'node');
     stubHost({ quote: () => ({ ...QUOTE, block_max_routing_fee_msat: 0, reservation_max_msat: 240 * BLOCK }) });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($('[data-call-cost-line]')).not.toBeNull());
     expect($('[data-call-cost-line]')!.textContent).toMatch(/^10 sats a minute · you pay at most /);
     expect($('[data-call-cost-line]')!.textContent).not.toContain('network fee');
@@ -2803,9 +2827,199 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     vi.stubEnv('VITE_CALL_VIDEO', 'node');
     stubHost({ quote: () => ({ ...QUOTE, reservation_max_msat: minutes * (BLOCK + FEE) }) });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($('[data-call-cost-line]')).not.toBeNull());
     expect($('[data-call-cost-line]')!.textContent).toContain(`for the whole call (up to ${words})`);
+  });
+
+  describe('one action: the call button shows its ceiling, and one tap places the call', () => {
+    const WHOLE = 2 * QUOTE.call_total_msat! + QUOTE.reservation_max_msat!;
+    const priced = async () => {
+      await vi.waitFor(() => expect($('[data-call="audio"] [data-call-ceiling]')).not.toBeNull());
+      return $<HTMLButtonElement>('[data-call="audio"]')!;
+    };
+    const settle = () => new Promise((r) => setTimeout(r, 60));
+
+    it('the amount is inside the tapped button (text and name) before any spend; the tap places the call up to it, with no dialog', async () => {
+      const host = stubHost({});
+      await openShell();
+      const btn = await priced();
+      expect(btn.querySelector('[data-call-ceiling]')!.getAttribute('data-call-ceiling')).toBe(String(WHOLE));
+      expect(btn.textContent).toBe('up to 3 642 sats');
+      expect(btn.getAttribute('aria-label')).toBe('Call Robin, up to 3 642 sats');
+      expect(btn.getAttribute('aria-haspopup')).toBeNull();
+      expect(host.used('call_signal')).toHaveLength(0);
+      btn.click();
+      await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+      expect($('[data-call-confirm-box]')).toBeNull();
+      expect(host.used('call_signal')[0].args).toMatchObject({ peer: A, kind: 400,
+        minutes: { block_msat: BLOCK, block_max_routing_fee_msat: FEE, max_hold_msat: QUOTE.reservation_max_msat } });
+      // It is a Ring tap: the hold within what the button showed is confirmed by the app, and the card says the ring is paid.
+      await vi.waitFor(() => expect(host.used('call_hold').some((c) => (c.args as { confirm_reserved_msat?: number }).confirm_reserved_msat !== undefined)).toBe(true));
+      expect($('[data-call-panel] [data-call-ring-paid]')?.textContent).toBe('The ring is paid whether or not they answer.');
+      expect($('[data-call-minutes-confirm]')).toBeNull();
+    });
+
+    it('a price that rose since the button showed it is never used without asking: both numbers, then Ring', async () => {
+      let q: CallQuote = QUOTE;
+      const host = stubHost({ quote: () => q });
+      await openShell();
+      const btn = await priced();
+      q = { ...QUOTE, block_msat: 20_000, reservation_max_msat: 240 * (20_000 + FEE) };
+      btn.click();
+      await vi.waitFor(() => expect($('[data-call-asked="rose"]')).not.toBeNull());
+      expect($('[data-call-asked]')!.textContent).toBe('The price went up: it was up to 3 642 sats, now up to 6 042 sats.');
+      await settle();
+      expect(host.used('call_signal')).toHaveLength(0);
+      $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+      await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+      expect(host.used('call_signal')[0].args).toMatchObject({ minutes: { block_msat: 20_000, max_hold_msat: 240 * (20_000 + FEE) } });
+    });
+
+    it('a price that rose and is then cancelled sends nothing', async () => {
+      let q: CallQuote = QUOTE;
+      const host = stubHost({ quote: () => q });
+      await openShell();
+      const btn = await priced();
+      q = { ...QUOTE, block_msat: 20_000, reservation_max_msat: 240 * (20_000 + FEE) };
+      btn.click();
+      await vi.waitFor(() => expect($('[data-call-asked="rose"]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-call-confirm-cancel]')!.click();
+      await settle();
+      expect(host.used('call_signal')).toHaveLength(0);
+      expect($('[data-call-asked]')).toBeNull();
+    });
+
+    it('a price that fell just goes, at the lower price', async () => {
+      let q: CallQuote = QUOTE;
+      const host = stubHost({ quote: () => q });
+      await openShell();
+      const btn = await priced();
+      q = { ...QUOTE, block_msat: 5_000, reservation_max_msat: 240 * (5_000 + FEE) };
+      btn.click();
+      await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+      expect($('[data-call-confirm-box]')).toBeNull();
+      expect(host.used('call_signal')[0].args).toMatchObject({ minutes: { block_msat: 5_000, max_hold_msat: 240 * (5_000 + FEE) } });
+    });
+
+    it('one tap is one call: more taps while the price is read again place nothing more', async () => {
+      let reply: Reply = () => QUOTE;
+      const host = stubHost({ quote: (args) => reply(args) });
+      await openShell();
+      const btn = await priced();
+      let finish!: (q: CallQuote) => void;
+      reply = () => new Promise<CallQuote>((resolve) => { finish = resolve; });
+      btn.click();
+      expect(btn.disabled).toBe(true);
+      btn.click();
+      btn.click();
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+      finish(QUOTE);
+      await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+      $<HTMLButtonElement>('[data-call="audio"]')?.click();
+      await settle();
+      expect(host.used('call_signal').filter((c) => (c.args as { kind: number }).kind === 400)).toHaveLength(1);
+    });
+
+    it('no amount on the button, no call: while the price is still being read the tap only asks', async () => {
+      const host = stubHost({ quote: () => new Promise<CallQuote>(() => {}) });
+      await openShell();
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')?.disabled).toBe(false));
+      const btn = $<HTMLButtonElement>('[data-call="audio"]')!;
+      expect(btn.querySelector('[data-call-ceiling]')).toBeNull();
+      expect($('[data-call-price]')).toBeNull();
+      expect(btn.getAttribute('aria-haspopup')).toBe('dialog');
+      btn.click();
+      await vi.waitFor(() => expect($('[data-call-confirm-box]')).not.toBeNull());
+      expect($<HTMLButtonElement>('[data-call-confirm="audio"]')!.disabled).toBe(true);
+      await settle();
+      expect(host.used('call_signal')).toHaveLength(0);
+    });
+
+    it('the narrow second target only shows the whole breakdown, with its own Ring', async () => {
+      const host = stubHost({});
+      await openShell();
+      await priced();
+      const more = $<HTMLButtonElement>('[data-call-price="audio"]')!;
+      expect(more.getAttribute('aria-label')).toBe('See the price of a call to Robin');
+      expect(more.getAttribute('aria-haspopup')).toBe('dialog');
+      more.click();
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+      expect($('[data-call-cost-line]')!.getAttribute('data-call-cost-line')).toBe(String(WHOLE));
+      expect($('[data-call-confirm-box] [data-call-ring-paid]')?.textContent).toBe('The ring is paid whether or not they answer.');
+      expect($('[data-call-asked]')).toBeNull();
+      await settle();
+      expect(host.used('call_signal')).toHaveLength(0);
+    });
+
+    it('video carries no amount, so it always asks', async () => {
+      vi.stubEnv('VITE_CALL_VIDEO', 'node');
+      const host = stubHost({});
+      await openShell();
+      await priced();
+      const video = $<HTMLButtonElement>('[data-call="video"]')!;
+      expect(video.querySelector('[data-call-ceiling]')).toBeNull();
+      video.click();
+      await vi.waitFor(() => expect($('[data-call-confirm="video"]')).not.toBeNull());
+      await settle();
+      expect(host.used('call_signal')).toHaveLength(0);
+    });
+
+    it('while the app’s own confirm of the hold is out, the card says it is waiting; no second button, nothing silent', async () => {
+      const host = stubHost({ confirmHangs: true });
+      await openShell();
+      (await priced()).click();
+      await vi.waitFor(() => expect($('[data-call-hold-confirming]')).not.toBeNull());
+      expect($('[data-call-hold-confirming]')!.textContent).toBe('Confirming the amount held for the minutes…');
+      expect($('[data-call-hold-confirming]')!.getAttribute('role')).toBe('status');
+      expect($('[data-call-minutes-confirm]')).toBeNull();
+      expect(host.used('call_block')).toHaveLength(0);
+    });
+
+    const grant = (per: number, left: number): NodeGrantSummary => ({ expires_at_ms: Date.now() + 86_400_000, budget_msat: left, remaining_msat: left, per_call_max_msat: per });
+
+    it('large for this device asks first: above the grant’s limit for one call', async () => {
+      const host = stubHost({ grant: grant(1_000_000, 100_000_000) });
+      await openShell();
+      const btn = await priced();
+      btn.click();
+      await vi.waitFor(() => expect($('[data-call-asked="large"]')).not.toBeNull());
+      expect($('[data-call-asked]')!.textContent).toBe('This is a large amount for you: up to 3 642 sats.');
+      await settle();
+      expect(host.used('call_signal')).toHaveLength(0);
+    });
+
+    it('large for this device asks first: more than half of what is left of the grant', async () => {
+      const host = stubHost({ grant: grant(100_000_000, 2 * WHOLE - 1) });
+      await openShell();
+      (await priced()).click();
+      await vi.waitFor(() => expect($('[data-call-asked="large"]')).not.toBeNull());
+      await settle();
+      expect(host.used('call_signal')).toHaveLength(0);
+    });
+
+    it('within the grant it just goes', async () => {
+      const host = stubHost({ grant: grant(100_000_000, 100_000_000) });
+      await openShell();
+      (await priced()).click();
+      await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+      expect($('[data-call-confirm-box]')).toBeNull();
+    });
+
+    it('the owner’s own session is not skipped: the contact’s limit in the budget book asks by the same half rule', async () => {
+      const book = (limit: number) => () => ({
+        paused: false, autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null },
+        waiting_for_owner: false, preset: 'careful', ceiling_msat: 100_000_000, spent_msat: 0, unsettled_msat: 0,
+        rows: [{ target: A, room: false, limit_msat: limit, spent_msat: 0 }], presets: [], window_ms: 86_400_000, max_daily_msat: 100_000_000,
+        node_grant: null,
+      });
+      const host = stubHost({ budget: book(2 * WHOLE - 1) });
+      await openShell();
+      (await priced()).click();
+      await vi.waitFor(() => expect($('[data-call-asked="large"]')).not.toBeNull());
+      await settle();
+      expect(host.used('call_signal')).toHaveLength(0);
+    });
   });
 
   it.each(['audio', 'video'] as const)('refreshes the minute price before enabling %s Ring and submits the displayed limits', async (media) => {
@@ -2815,7 +3029,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await openShell();
     let finish!: (q: CallQuote) => void;
     reply = () => new Promise<CallQuote>((resolve) => { finish = resolve; });
-    $<HTMLButtonElement>(`[data-call="${media}"]`)!.click();
+    ($<HTMLButtonElement>(`[data-call-price="${media}"]`) ?? $<HTMLButtonElement>(`[data-call="${media}"]`))!.click();
     const ring = $<HTMLButtonElement>(`[data-call-confirm="${media}"]`)!;
     expect(ring.disabled).toBe(true);
     expect($('[data-call-minute-price]')).toBeNull();
@@ -2842,7 +3056,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await openShell();
     for (const price of [20_000, 30_000]) {
       q = { ...QUOTE, block_msat: price, reservation_max_msat: 240 * (price + FEE) };
-      $<HTMLButtonElement>('[data-call="audio"]')!.click();
+      ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
       await vi.waitFor(() => expect($('[data-call-minute-price]')?.textContent).toContain(`${price / 1000} sats a minute`));
       $<HTMLButtonElement>('[data-call-confirm-cancel]')!.click();
     }
@@ -2859,7 +3073,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     const host = stubHost({ quote: () => q });
     await openShell();
     q = unavailable;
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($('[data-call-confirm-box]')).toBeNull());
     expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(true);
     expect(host.used('call_signal')).toHaveLength(0);
@@ -2871,7 +3085,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     const host = stubHost({ quote: () => reply() });
     await openShell();
     reply = () => { throw { code: 'node', message: 'Call price is unavailable.' }; };
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($('[data-call-confirm-box]')?.textContent).toContain('Call price is unavailable.'));
     expect($('[data-call-minute-price]')).toBeNull();
     expect($('[data-call-reservation-max]')).toBeNull();
@@ -2880,7 +3094,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_signal')).toHaveLength(0);
     $<HTMLButtonElement>('[data-call-confirm-cancel]')!.click();
     reply = () => ({ ...QUOTE, block_msat: 30_000 });
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($('[data-call-minute-price]')?.textContent).toContain('30 sats a minute'));
     expect($<HTMLButtonElement>('[data-call-confirm="audio"]')!.disabled).toBe(false);
   });
@@ -2891,10 +3105,10 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     const host = stubHost({ quote: () => reply() });
     await openShell();
     reply = () => new Promise<CallQuote>((resolve) => { pending.push(resolve); });
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect(pending).toHaveLength(1));
     $<HTMLButtonElement>('[data-call-confirm-cancel]')!.click();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect(pending).toHaveLength(2));
     pending[0]({ ...QUOTE, block_msat: 20_000 });
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -2911,7 +3125,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     const host = stubHost({ quote: () => reply() });
     await openShell();
     reply = () => { throw { code: 'node', message: '' }; };
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect(host.used('call_quote')).toHaveLength(2));
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect($<HTMLButtonElement>('[data-call-confirm="audio"]')!.disabled).toBe(true);
@@ -2939,7 +3153,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>(`[data-track="peer:${A}"]`)!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')?.disabled).toBe(false));
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     expect($('[data-call-minute-price]')?.textContent).toContain('30 sats a minute');
     finish(QUOTE);
@@ -2953,7 +3167,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   it('shows the per-minute price and the most the node will hold before Ring; nothing is dialled until Ring', async () => {
     const host = stubHost();
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     expect($('[data-call-minute-price]')?.textContent).toBe(`Then ${amount(BLOCK, 'up')} a minute, plus up to ${amount(FEE, 'up')} routing a minute, paid by your node while the call runs.`);
     expect($('[data-call-reservation-max]')?.textContent).toBe(`Your node sets aside at most ${amount(240 * (BLOCK + FEE), 'up')} for the minutes and gives back what is not used. If it would need more, it does not ring and nothing is paid. You confirm before the first minute is paid.`);
@@ -2971,7 +3185,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     stubHost();
     setLanguagePref('da');
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     expect($('[data-call-minute-price]')?.textContent).toContain('pr. minut');
     expect($('[data-call-reservation-max]')?.textContent).toBe(`Din node reserverer højst ${amount(240 * (BLOCK + FEE), 'up')} til minutterne og giver det ubrugte tilbage. Skulle den bruge mere, ringer den ikke op, og der betales intet. Du bekræfter, før det første minut betales.`);
@@ -2989,7 +3203,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     }) });
     await openShell();
     // The limit is unknown before any call: no warning, Ring enabled.
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     expect($('[data-call-reservation-max]')).not.toBeNull();
     expect($('[data-call-contact-budget-short]')).toBeNull();
@@ -3001,7 +3215,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-dismiss]')?.disabled).toBe(false), { timeout: 4_000 });
     $<HTMLButtonElement>('[data-call-dismiss]')!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     const hold = 10 * (BLOCK + FEE) + QUOTE.offer_msat! + QUOTE.offer_max_routing_fee_msat + QUOTE.signal_msat + QUOTE.signal_max_routing_fee_msat;
     expect($('[data-call-contact-budget-short]')?.textContent).toBe(
@@ -3014,7 +3228,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   it('Ring is the one action: a hold within what Ring showed is confirmed with no confirm on screen, once', async () => {
     const host = stubHost({ minutes: 60 });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     let sawButton = false;
     const watch = new MutationObserver(() => { if ($('[data-call-minutes-confirm]')) sawButton = true; });
@@ -3036,7 +3250,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   it('when the app’s own confirmation fails, the card shows the node’s exact hold under its call limit (max_call_minutes) to confirm', async () => {
     const host = stubHost({ minutes: 60, confirmFailsOnce: true });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-hold]')).not.toBeNull());
@@ -3060,7 +3274,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
         capabilities: ['call_hold_renew_v1'], max_call_minutes: limit }),
     } });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
@@ -3079,7 +3293,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(holdRenewal(overview.capabilities)).toBe(true);
     const host = stubHost({ minutes: 10, replies: { node_overview: () => ({ ...overview, read_at: Date.now() }) } });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
@@ -3094,7 +3308,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
         capabilities: ['call_hold_renew_v1'], max_call_minutes: 240 }),
     } });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-hold]')).not.toBeNull());
@@ -3104,7 +3318,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   it('next to Confirm hold, the card says the call connects only after you confirm (EN and DA); the line goes once confirmed', async () => {
     const host = stubHost({ minutes: 60, confirmFailsOnce: true });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-minutes-confirm]')).not.toBeNull());
@@ -3123,7 +3337,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     stubHost({ minutes: 60, confirmFailsOnce: true });
     setLanguagePref('da');
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-hold]')).not.toBeNull());
@@ -3134,7 +3348,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   it('a hold above the consent: the host hung up, the card ends with the reason, and no minute is paid', async () => {
     const host = stubHost({ hold: () => { throw { code: 'call_hold_above_consent', message: ABOVE }; } });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
@@ -3155,7 +3369,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     [...mount.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.hasAttribute('data-trust-continue'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')?.title).toContain('keeps no reservation for a call’s minutes'));
     expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(true);
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     expect(host.used('call_signal')).toHaveLength(0);
   });
 
@@ -3168,7 +3382,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     [...mount.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.hasAttribute('data-trust-continue'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')?.title).toContain('does not advertise a per-minute call price'));
     expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(true);
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     expect(host.used('call_signal')).toHaveLength(0);
   });
 
@@ -3660,7 +3874,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   it('a liquidity refusal of the reservation ends the call before ringing, nothing paid', async () => {
     const host = stubHost({ offer: () => { throw { code: 'call_liquidity_insufficient', message: 'Your node’s channel cannot hold this call’s reservation right now. Nothing was paid. Add outbound capacity, then call again.' }; } });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
@@ -3681,7 +3895,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')?.disabled).toBe(true));
     expect($('[data-call-phone-gate]')?.textContent).toBe('Your box can’t pay for calls yet: it has no open channel. Calls work once its first channel is open.');
     expect($('[data-call="audio"]')?.getAttribute('aria-describedby')).toBe($('[data-call-phone-gate]')?.id);
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     expect($('[data-call-confirm="audio"]')).toBeNull();
     expect(host.used('call_offer')).toHaveLength(0);
   });
@@ -3795,7 +4009,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   it('a call cancelled before an answer pays no minutes and shows no minutes line, so it keeps "media was not billed" (EN and DA)', async () => {
     const host = stubHost({ retireOnEnd: true });
     await openShell();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     // Ring waits for the fresh quote.
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();

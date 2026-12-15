@@ -224,7 +224,7 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     const host = stubHost();
     await openShell();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($('[data-call-reservation-max]')).not.toBeNull());
     const hold = $('[data-call-reservation-max]')!.textContent!;
     expect(hold).toMatch(/^Your node sets aside at most .+? for the minutes and gives back what is not used\. If it would need more, it does not ring and nothing is paid\. You confirm before the first minute is paid\.$/);
@@ -246,7 +246,7 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     const host = stubHost();
     await openShell();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')?.click();
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
@@ -265,7 +265,7 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     const host = stubHost();
     await openShell();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')?.click();
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
@@ -317,7 +317,7 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     vi.stubEnv('VITE_CALL_SEAL', 'sealed');
     await openShell();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')?.click();
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
@@ -404,7 +404,7 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
     expect(comparisonWords()).toEqual([]);
     $<HTMLButtonElement>('[data-call-dismiss]')!.click();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')?.click();
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
@@ -460,7 +460,7 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     const host = stubHost();
     await openShell();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')?.click();
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
@@ -479,7 +479,7 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
   async function routedLive(host: ReturnType<typeof stubHost>, atRinging?: () => void) {
     await openShell();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')?.click();
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
@@ -545,7 +545,7 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     setLanguagePref('da');
     await openShell();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')?.click();
     await vi.waitFor(() => expect($('[data-call-route="node"]')).not.toBeNull());

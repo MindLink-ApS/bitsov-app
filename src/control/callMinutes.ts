@@ -196,6 +196,8 @@ export type MinutesView = {
    * at Ring, so the Ring tap already was the consent. No button is shown meanwhile.
    */
   autoConfirming?: boolean;
+  /** That confirm has been out for a while: the card says so, and that no minute is paid meanwhile. */
+  autoConfirmSlow?: boolean;
   /** Why the last confirmation did not go through (the hold changed, or the host could not be reached). */
   holdError: string | null;
   /** End of the last paid minute (node clock, Unix ms), as of the last status read. */
@@ -261,6 +263,9 @@ export function theirBoxRefused(error: Pick<ActionError, 'message'> & { reason?:
   return error.reason === 'call_block_unpayable' || /callee refused the call block invoice/i.test(error.message);
 }
 
+/** How long the app's own hold confirm may be out before the card says it is slow. */
+const AUTO_CONFIRM_SLOW_MS = 8_000;
+
 export function createCallMinutes(opts: {
   peer: string;
   callId: string;
@@ -284,6 +289,8 @@ export function createCallMinutes(opts: {
    * higher minute price, or a failed confirmation always asks.
    */
   confirmWithinAgreed?: boolean;
+  /** After this long the waiting line says the confirm is slow (tests shorten it). */
+  autoConfirmSlowMs?: number;
 }): CallMinutes {
   const { peer, callId, deps, now } = opts;
   let view: MinutesView = {
@@ -347,10 +354,12 @@ export function createCallMinutes(opts: {
     const total = hold.reserved_msat;
     // Off until this one is known to have gone through: a failure, or a call that ended meanwhile, leaves it off.
     autoOff = true;
-    emit({ autoConfirming: true });
+    emit({ autoConfirming: true, autoConfirmSlow: false });
+    const slow = setTimeout(() => { if (!disposed && view.autoConfirming) emit({ autoConfirmSlow: true }); }, opts.autoConfirmSlowMs ?? AUTO_CONFIRM_SLOW_MS);
     void confirm().finally(() => {
       if (view.confirmed && view.reservation?.reserved_msat === total) { autoConfirmedMsat = sum; autoOff = false; }
-      if (!disposed && view.autoConfirming) emit({ autoConfirming: false });
+      clearTimeout(slow);
+      if (!disposed && view.autoConfirming) emit({ autoConfirming: false, autoConfirmSlow: false });
     });
   };
   /**

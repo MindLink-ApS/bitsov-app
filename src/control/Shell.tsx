@@ -5,7 +5,8 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { MicAccessNote } from './MicAccessNote';
-import { currentCallLimit, directChannelTo, knownCallLimit, RingBudgetNote } from './ringBudget';
+import { callHoldMsat, currentCallLimit, directChannelTo, knownCallLimit, RingBudgetNote } from './ringBudget';
+import { callLargeForYou } from './callLarge';
 import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
@@ -430,6 +431,8 @@ export type Actions = {
   callActive: () => boolean;
   /** Read-only, display only: the current node grant for the call confirm's contact-budget line; null when unknown or stale. */
   callGrant?: () => NodeGrantSummary | null;
+  /** The app's own budget book, for judging a call large where no grant bounds this session. Display only. */
+  callBook?: () => BudgetView | null;
   /** Display only: the call limit (minutes) this box pinned on a reservation earlier this session; null when not seen. */
   callLimitMinutes?: () => number | null;
   /** Our node keeps an admitted call after its grant ends (`call_continuity_v1`). */
@@ -2122,6 +2125,7 @@ export function ControlCenter(props: Props) {
     callActive: () => !['idle', 'ended'].includes(callView().phase) || meetingOn(),
     callLimitMinutes,
     callContinuity: () => callContinuity(overview()?.capabilities),
+    callBook: () => budget(),
     callGrant: () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) ? null : budget()?.node_grant ?? null,
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
     planMeeting: (peer) => {
@@ -4441,6 +4445,64 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     setArmed(null);
     if (refocus && media) wrap?.querySelector<HTMLButtonElement>(`[data-call="${media}"]`)?.focus();
   };
+  /**
+   * The most this call may cost, as the box will hold it: the ring (offer and hangup, with
+   * recovery) plus the most held for the minutes. It is what the Ring tap consents to.
+   */
+  const whole = () => {
+    const q = quote();
+    const c = cost();
+    if (!q || c === null) return null;
+    const w = q.reservation_max_msat != null ? c + q.reservation_max_msat : c;
+    return Number.isSafeInteger(w) ? w : null;
+  };
+  /** The ceiling the call button shows right now; null while no amount is on it. */
+  const shownCeiling = () => (nodeRoutedAudio() && !fetching() && priceReady() && !off() ? whole() : null);
+  const ownMedia = (): CallMedia => props.callbackMedia ?? 'audio';
+  // The tap's own fresh read of the price is on its way: one tap, one call.
+  const [checking, setChecking] = createSignal(false);
+  // Why the confirm opened after a tap on a priced button: the price rose since it was shown, or it is large for this person.
+  const [asked, setAsked] = createSignal<{ why: 'rose' | 'large'; shown: number; now: number } | null>(null);
+  /** Large for this person (`callLargeForYou`): judged on what the box will hold, by limits the owner already set. */
+  const large = (w: number) => {
+    const book = props.actions.callBook?.() ?? null;
+    return callLargeForYou({
+      ceilingMsat: w, holdMsat: callHoldMsat(quote(), props.actions.callLimitMinutes?.() ?? null),
+      grant: props.actions.callGrant?.() ?? book?.node_grant ?? null, book, peer: props.peer, now: Date.now(),
+    });
+  };
+  /**
+   * One action is enough: a tap on a call button that shows its ceiling places the call, up to
+   * that amount. The price is read again first; a higher one, or a large one, asks with both
+   * numbers, and a lower one just goes. A button with no amount on it only asks, as before.
+   */
+  const tap = (media: CallMedia) => {
+    if (buttonOff() || checking()) return;
+    if (armed() === media) { disarm(false); return; }
+    const shown = shownCeiling();
+    // No amount on the button: no call. It only asks.
+    if (shown === null) { arm(media); return; }
+    const ask = (a: { why: 'rose' | 'large'; shown: number; now: number } | null) => {
+      setAsked(a);
+      setArmed(media);
+      queueMicrotask(() => { if (armed() === media) ringBtn?.focus(); });
+    };
+    const read = ++dialogRead;
+    setChecking(true);
+    void props.actions.callQuote(props.peer).then((r) => {
+      setChecking(false);
+      if (read !== dialogRead) return;
+      if (!r.ok) { setWhy(r.error.message || tr('caCallPriceUnreadNothingPaid')); ask(null); return; }
+      setQuote(r.value);
+      const now = whole();
+      if (now === null || off()) { ask(null); return; }
+      // Never above what the button showed at the tap, without asking.
+      if (now > shown) { ask({ why: 'rose', shown, now }); return; }
+      if (large(now)) { ask({ why: 'large', shown, now }); return; }
+      place(media);
+    });
+  };
+  createEffect(() => { if (!armed()) setAsked(null); });
   createEffect(() => {
     if (!armed()) return;
     // Anything else pressed or focused (the contact name, settings, You, the
@@ -4461,11 +4523,23 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   return (
     <>
     <div class="call-buttons" data-call-buttons ref={wrap}>
-      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} disabled={buttonOff()} aria-describedby={gateDescribed()} title={title()} aria-label={props.callbackMedia ? tr('incomingCallBack') : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
+      <span class="call-pill" classList={{ priced: shownCeiling() !== null }}>
+      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} classList={{ priced: shownCeiling() !== null }} data-call={ownMedia()} data-call-back={props.callbackMedia ? '' : undefined} disabled={buttonOff() || checking()} aria-busy={checking() ? true : undefined} aria-describedby={gateDescribed()} title={title()}
+        aria-label={shownCeiling() !== null ? tr('callButtonName', props.name, fmtAmount(shownCeiling()!, 'up')) : props.callbackMedia ? tr('incomingCallBack') : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) : '')}
+        aria-haspopup={shownCeiling() !== null ? undefined : 'dialog'} aria-expanded={shownCeiling() !== null ? undefined : armed() === ownMedia()} onClick={() => tap(ownMedia())}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" /></svg>
         <Show when={props.callbackMedia}>{tr('incomingCallBack')}</Show>
+        <Show when={shownCeiling()}>{(c) => <span class="call-ceiling" data-call-ceiling={c()}>{tr('callButtonCeiling', fmtAmount(c(), 'up'))}</span>}</Show>
       </button>
-      {/* Node-routed video, when this build has it: the same price and the same path as the audio. */}
+      {/* The whole breakdown is one tap away, with its own Ring: the amount's own target calls, this one only shows. */}
+      <Show when={shownCeiling() !== null}>
+        <button type="button" class="soft call-button call-details" data-call-price={ownMedia()} disabled={buttonOff() || checking()} aria-label={tr('callSeePrice', props.name)} title={tr('callSeePrice', props.name)} aria-haspopup="dialog" aria-expanded={armed() === ownMedia()} onClick={() => arm(ownMedia())}>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+      </Show>
+      </span>
+      {/* Node-routed video, when this build has it: the same price and the same path as the audio.
+          It carries no amount, so it only asks: its confirm shows the price, and Ring places it. */}
       <Show when={!props.callbackMedia && nodeRoutedVideo()}>
       <button type="button" class="soft call-button icon-btn" data-call="video" disabled={buttonOff()} aria-describedby={gateDescribed()} title={title()} aria-haspopup="dialog" aria-expanded={armed() === 'video'} onClick={() => arm('video')} aria-label={tr('uiVideoCall')}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="12" height="12" rx="2" /><path d="m15 10 6-3v10l-6-3z" /></svg>
@@ -4500,6 +4574,9 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
               {/* A node-routed call with a minute price says it all in its one cost line below. */}
               <Show when={priceReady() && cost() !== null && !(nodeRoutedAudio() && quote()?.block_msat != null && quote()?.reservation_max_msat != null)}>{' '}<span class="hint">{tr('uiUpTo105')} {fmtAmount(cost()!, 'up')}{tr('uiNothingIsPaidUntilYouPressRing')}</span></Show>
             </p>
+            <Show when={asked()}>{(a) => <p class="call-cost-line" role="status" data-call-asked={a().why}>
+              {a().why === 'rose' ? tr('callAskPriceRose', fmtAmount(a().shown, 'up'), fmtAmount(a().now, 'up')) : tr('callAskLarge', fmtAmount(a().now, 'up'))}
+            </p>}</Show>
             <Show when={!priceReady() || fetching()}><p class="hint" role="status" data-call-fetching={fetching() ? '' : undefined}>{why() ?? tr('callFetchingPrice')}</p></Show>
             <Show when={nodeRoutedAudio()}>
               <CallReadyLine grant={props.actions.callGrant?.() ?? null} continuity={props.actions.callContinuity?.() === true} limitMinutes={props.actions.callLimitMinutes?.() ?? null} />
@@ -4507,6 +4584,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             <Show when={priceReady() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
               <MinutesConsent quote={q()} ringMsat={cost()} />
               <RingBudgetNote grant={props.actions.callGrant?.() ?? null} peer={props.peer} name={props.name} quote={q()} callLimitMinutes={props.actions.callLimitMinutes?.() ?? null} />
+              <p class="hint" data-call-ring-paid>{tr('callRingPaidEitherWay')}</p>
             </>}</Show>
             {/* The route finder's address is technical: only under Details. */}
             <details class="quiet-detail" data-call-stun-detail>
@@ -4620,6 +4698,10 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
             {/* What the host's renewal of this hold adds: the agreed minutes at its pinned price, within the most agreed before Ring. */}
             <Show when={m().renews && renewalMinutes(h(), m().renewMinutes ?? null, m().reservationMaxMsat)}>
               {(adds) => <p class="hint" data-call-hold-renews>{tr('uiMinutesRenews', String(h().max_call_minutes), String(adds()))}</p>}
+            </Show>
+            {/* The app's own confirm of a hold within what Ring showed is on its way: never a silent card. */}
+            <Show when={m().autoConfirming}>
+              <p class="hint" role="status" data-call-hold-confirming={m().autoConfirmSlow ? 'slow' : ''}>{tr(m().autoConfirmSlow ? 'callHoldConfirmingSlow' : 'callHoldConfirming')}</p>
             </Show>
             <Show when={props.confirm && !m().autoConfirming}>
               {/* The call only connects once the hold is confirmed: say so next to the button, in plain words. */}
@@ -5006,6 +5088,10 @@ export function CallPanel(props: {
             Before it is answered the running figures wait under Details, unless the node's hold needs the owner's confirm now. */}
         <Show when={props.routed && v().outgoing && v().minutes && (!preLive() || holdNeedsConfirm()) ? v().minutes : null}>
           {(m) => <CallMinutesLine minutes={m()} ended={v().phase === 'ended'} confirm={props.confirmMinutes} inTotal={totalShown()} />}
+        </Show>
+        {/* While it rings: the ring itself is paid, answered or not. */}
+        <Show when={props.routed && v().outgoing && (v().phase === 'calling' || v().phase === 'ringing')}>
+          <p class="hint" data-call-ring-paid>{tr('callRingPaidEitherWay')}</p>
         </Show>
         {/* Said only once nothing about this call can still be paid: every payment settled, the host closed it, and any minutes hold is settled. */}
         <Show when={nothingMore()}>

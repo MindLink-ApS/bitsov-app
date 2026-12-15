@@ -192,7 +192,7 @@ describe('call video flag', () => {
     await openShell();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
     expect($('[data-call="video"]')).toBeNull();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')?.click();
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
@@ -264,7 +264,7 @@ describe('call video flag', () => {
       const host = stubHost();
       await openShell();
       await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
-      $<HTMLButtonElement>('[data-call="audio"]')!.click();
+      ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
       await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
       $<HTMLButtonElement>('[data-call-confirm="audio"]')?.click();
       await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());

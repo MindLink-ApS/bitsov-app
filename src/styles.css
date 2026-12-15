@@ -2190,3 +2190,14 @@ html[data-platform='ios'] .call-confirm {
   bottom: calc(var(--keyboard-inset) + max(12px, var(--safe-area-bottom)));
   max-height: calc(var(--visible-height, 100dvh) - max(12px, var(--safe-area-top)) - max(12px, var(--safe-area-bottom)));
 }
+
+/* One action: the call button that shows its ceiling is a pill with two targets.
+   The first (icon and amount) places the call; the narrow second one opens the breakdown. */
+.call-pill { display: inline-flex; align-items: center; }
+.call-pill.priced { border: 1px solid var(--line); border-radius: 22px; }
+.call-pill.priced > .call-button { border: none; background: transparent; }
+.call-button.priced { width: auto; padding: 0 6px 0 10px; border-radius: 22px 0 0 22px; display: inline-flex; align-items: center; gap: 6px; color: var(--ink); }
+.call-button.call-details { width: 28px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 0 22px 22px 0; color: var(--muted); }
+.call-button.call-details:hover:not(:disabled) { background: var(--surface); color: var(--ink); }
+.call-ceiling { font-size: var(--t-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+html[data-platform='ios'] .call-button.call-details, html[data-platform='android'] .call-button.call-details { width: 44px; height: 44px; }
