@@ -3,16 +3,19 @@ import { t as tr } from '../i18n';
 import { shownPhase, type CallView } from './call';
 import { callEndLine } from './callEnd';
 import { petnameOf } from './petnames';
+import { shownSelfName } from './selfName';
 import { duration } from './voice';
 
 /**
- * The person on a call, as the owner named them: their local contact name, or
- * "Unknown contact". Never a name the other side sent, and never a key or id
- * (those stay under Details, for a deliberate check).
+ * The person on a call, as the owner named them: their local contact name; else their own
+ * name, quoted and marked "named by themselves" (D7, 15 Dec; still not known, so the key
+ * line stays under it); else "Unknown contact". Never the full key or id.
  */
-export function callPersonName(peer: string | null): { name: string; known: boolean } {
+export function callPersonName(peer: string | null): { name: string; known: boolean; selfNamed?: boolean } {
   const pet = peer ? petnameOf(peer) : null;
-  return pet ? { name: pet, known: true } : { name: tr('callUnknownContact'), known: false };
+  if (pet) return { name: pet, known: true };
+  const self = peer ? shownSelfName(peer) : null;
+  return self ? { name: tr('contactSelfNamed', self), known: false, selfNamed: true } : { name: tr('callUnknownContact'), known: false };
 }
 
 /** Up to two letters for the round avatar, from the owner's own name for them. */

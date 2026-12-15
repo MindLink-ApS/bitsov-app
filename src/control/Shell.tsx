@@ -126,6 +126,7 @@ import {
   type ThemePref,
 } from './prefs';
 import { petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
+import { selfNameClash, setOwnNames, setSelfNames } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
   ADMISSION_MAX_MSAT,
@@ -150,6 +151,8 @@ import {
   nodePill,
   type PillStatus,
   peerName,
+  peerAvatarName,
+  peerPlainName,
   claimedName,
   sentMessage,
   spendLine,
@@ -497,6 +500,14 @@ export function ControlCenter(props: Props) {
     setReadinessRefused(true);
     setOverview((old) => old ? { ...old, money_ready: false, readiness: null } : old);
   });
+  // The owner's own public box name: a contact's self-chosen name may never pass for it (selfName.ts).
+  // Read once each time the box comes up; a box without a front door simply has none.
+  // A memo, so this runs when the link comes up, not on every live tick.
+  const linkUp = createMemo(() => !!live());
+  createEffect(on(linkUp, (up) => {
+    if (!up) return;
+    void Promise.resolve().then(() => source.frontDoorMine()).then((c) => setOwnNames([c?.profile?.display_name])).catch(() => {});
+  }));
   const relationEnvelopeIdCapable = () => {
     if (!touchSendFirstEnabled()) return false;
     if (!overviewConfirmed() || !!errors.overview || !live()) return false;
@@ -523,6 +534,8 @@ export function ControlCenter(props: Props) {
   });
   onCleanup(() => setNodeStun(null));
   const [peers, setPeers] = createSignal<Peer[]>([]);
+  // Self-chosen names are read from the peer list, wherever a name is shown (selfName.ts).
+  createEffect(() => setSelfNames(peers()));
   const [peersLoaded, setPeersLoaded] = createSignal(false);
   const [rooms, setRooms] = createSignal<Room[]>([]);
   const [recentCallPeers, setRecentCallPeers] = createSignal<string[]>([]);
@@ -3536,7 +3549,7 @@ function Rail(props: {
   });
   // Today: the time; earlier: the day, as other messengers' chat lists do.
   const when = (at: number) => (new Date(at).toDateString() === new Date().toDateString() ? clock(at) : day(at));
-  const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null, row?: boolean) => {
+  const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null, row?: boolean, avatar?: () => string) => {
     const key = trackKey(t);
     const shown = () => (typeof name === 'function' ? name() : name);
     const last = () => (row ? props.lastOf?.(key) ?? null : null);
@@ -3549,7 +3562,7 @@ function Rail(props: {
         disabled={!props.active}
         onClick={() => props.onOpen(t)}
       >
-        <Show when={row}><span class="track-avatar" aria-hidden="true" data-track-avatar>{initials(shown())}</span></Show>
+        <Show when={row}><span class="track-avatar" aria-hidden="true" data-track-avatar>{initials(avatar ? avatar() : shown())}</span></Show>
         <span class="track-text">
           <span class="name">{shown()}<Show when={sub?.()}>{(s) => <span class="track-claimed" data-track-claimed>{s()}</span>}</Show></span>
           <Show when={t.kind === 'peer' && isPersonMuted(t.id)}><span class="track-muted hint" data-track-muted>{tr('caMutedPerson')}</span></Show>
@@ -3597,7 +3610,8 @@ function Rail(props: {
           }>
             {(p) =>
               item({ kind: 'peer', id: p.node_id.toLowerCase() }, () => peerName(p, p.node_id), <span class={`dot ${p.connected ? 'ok' : ''}`} title={p.connected ? tr('uiConnected') : tr('uiOffline')} />,
-                () => !petnameOf(p.node_id) && claimedName(p) ? tr('contactCallsThemselves', claimedName(p)!) : null, true)
+                // The self-chosen name is the title now (quoted, marked); a hidden one says why here.
+                () => !petnameOf(p.node_id) && selfNameClash(p.node_id, p.label) ? tr('contactSelfNameHidden') : null, true, () => peerAvatarName(p, p.node_id))
             }
           </For>
         </Show>
@@ -3986,7 +4000,7 @@ function Conversation(props: {
                 {(c) => (
                   <p data-claimed-name>
                     {tr('contactCallsThemselves', c())}{' '}
-                    <Show when={!petnameTakenByOther(p().node_id, c())} fallback={<span class="hint" style={{ color: "var(--warn)" }} data-claimed-clash role="note">{tr('contactNameClash')}</span>}>
+                    <Show when={!petnameTakenByOther(p().node_id, c()) && !selfNameClash(p().node_id, p().label)} fallback={<span class="hint" style={{ color: "var(--warn)" }} data-claimed-clash role="note">{tr('contactNameClash')}</span>}>
                       <button type="button" class="link" data-use-claimed onClick={() => setPetname(p().node_id, c())}>{tr('contactUseThisName')}</button>
                     </Show>
                   </p>
@@ -5568,7 +5582,7 @@ function DeliveryMark(props: { d: Delivery }) {
  * button that would admit, add or pay.
  */
 /** The name a call notification shows: the owner's own name for them, else none, so it reads "Someone". */
-export const callNotifyName = (id: string) => { const p = callPersonName(id); return p.known ? p.name : ''; };
+export const callNotifyName = (id: string) => { const p = callPersonName(id); return p.known || p.selfNamed ? p.name : ''; };
 
 function DoorView(props: { card: DoorCard; at: number; nameOf: (id: string) => string }) {
   const c = props.card;
@@ -8716,9 +8730,9 @@ function Composer(props: {
         {(w) => (
           <PaidWaitingNote
             waiting={w()}
-            waitingName={props.nameOf(w().peer)}
+            waitingName={peerPlainName(w().peer)}
             here={props.track.kind === 'peer' && w().peer.toLowerCase() === target().toLowerCase()}
-            hereName={props.track.kind === 'peer' ? props.nameOf(target()) : props.name}
+            hereName={props.track.kind === 'peer' ? peerPlainName(target()) : props.name}
             blocked={props.moneyBlocked || busy()}
             onDeliver={() => { const { peer, cardId, approveMsat } = w(); setWaitShown(false); void props.actions.retryDelivery({ kind: 'peer', id: peer }, cardId, approveMsat ?? undefined); }}
           />

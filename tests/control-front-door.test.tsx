@@ -3,6 +3,7 @@ import { render } from 'solid-js/web';
 import type { JSX } from 'solid-js';
 import { DiscoverPanel, FrontDoorEditor, frontDoorOwnerAsk } from '../src/control/Discover';
 import { safeImageMime } from '../src/control/frontDoorMedia';
+import { resetSelfNamesForTests, selfNameClash } from '../src/control/selfName';
 import {
   sampleSource,
   SAMPLE_FRONT_DOOR_LINK,
@@ -353,6 +354,28 @@ describe('front door Discover and editor', () => {
     expect(root.querySelector('[data-soft-error="fd-edit-error"]')).toBeNull();
     expect(root.querySelector('[data-fd-loading]')).toBeNull();
     expect(root.querySelector<HTMLInputElement>('[data-fd-edit-name]')).not.toBeNull();
+  });
+
+  it('a name just published is protected at once: a contact using it is not shown under it', async () => {
+    resetSelfNamesForTests();
+    const source = sampleSource();
+    mount(() => <FrontDoorEditor source={source} now={Date.now()} />);
+    await viWait();
+    await viWait();
+    const other = 'c'.repeat(64);
+    expect(selfNameClash(other, 'Kestrel Nine')).toBe(false);
+    const name = root.querySelector<HTMLInputElement>('[data-fd-edit-name]')!;
+    name.value = 'Kestrel Nine';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    await viWait();
+    root.querySelector<HTMLButtonElement>('[data-fd-publish]')!.click();
+    await viWait();
+    await viWait();
+    expect(root.querySelector('[data-fd-edit-error]')).toBeNull();
+    // No reload and no reconnect in between: the published name is the owner's own now.
+    expect(selfNameClash(other, 'Kestrel Nine')).toBe(true);
+    expect(selfNameClash(other, 'kestrel-nine')).toBe(true);
+    resetSelfNamesForTests();
   });
 
   it('shows the owner request with the node command when publishing needs front_door', async () => {
