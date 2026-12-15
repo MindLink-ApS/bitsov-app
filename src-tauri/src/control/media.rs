@@ -401,24 +401,26 @@ impl SendOrder {
     /// Take one send: `order` is its count (none from a renderer that does not
     /// send one, which goes straight on), `payload` the frame, or none when the
     /// send failed its checks. Every frame now in order goes onto `queue`.
-    pub fn admit(&self, order: Option<u64>, payload: Option<Vec<u8>>, queue: &FrameQueue) {
+    /// Answers whether the send has a place in this session: false for one
+    /// dropped as counted below the next expected, or after the last count.
+    pub fn admit(&self, order: Option<u64>, payload: Option<Vec<u8>>, queue: &FrameQueue) -> bool {
         // Held across the pushes, so frames enter the queue in the order released.
         let mut state = self.state.lock().unwrap();
         let Some(order) = order else {
             if let Some(payload) = payload {
                 queue.push(payload);
             }
-            return;
+            return true;
         };
         let next = *state.next.get_or_insert(order);
         if order < next || state.finished {
             // Its place was given up, or it belongs to an earlier session:
             // dropped, so nothing leaves out of capture order.
-            return;
+            return false;
         }
         state.held.insert(order, payload);
         if order > next && state.held.len() <= SEND_ORDER_HOLD {
-            return;
+            return true;
         }
         let mut next = if order == next {
             next
@@ -450,6 +452,7 @@ impl SendOrder {
             }
         }
         state.next = Some(next);
+        true
     }
 
     /// Frames waiting for an earlier one.

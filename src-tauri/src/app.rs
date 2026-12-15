@@ -12922,8 +12922,10 @@ fn admit_media_send(state: &NodeState, order: Option<u64>, payload: Result<Vec<u
         return Err("no media session is open".into());
     };
     let checked = payload.as_ref().map(|_| ()).map_err(Clone::clone);
-    if payload.as_ref().is_ok_and(|bytes| control::media::is_audio_payload(bytes)) { uplink_at.store(now_ms(), Ordering::SeqCst); }
-    send_order.admit(order, payload.ok(), &uplink);
+    let audio = payload.as_ref().is_ok_and(|bytes| control::media::is_audio_payload(bytes));
+    // Only audio that has a place in this session counts as its audio: a late
+    // frame from an earlier session is dropped by the send order.
+    if send_order.admit(order, payload.ok(), &uplink) && audio { uplink_at.store(now_ms(), Ordering::SeqCst); }
     checked
 }
 
@@ -15540,6 +15542,43 @@ mod control_act_tests {
         last_frame(CALL_UPLINK_SILENT_MS + 1_000);
         admit_media_send(&node.state, None, Err("bad frame".into())).unwrap_err();
         assert!(call_uplink_silent(&node.state, CALL_ID));
+        stop_media_session(&node.state);
+    }
+
+    /// The app's send count never resets, and a session starts at the count it
+    /// had at open: a frame counted below that was made for an earlier call.
+    #[tokio::test]
+    async fn an_earlier_calls_late_audio_does_not_pay_this_calls_minute() {
+        struct Quiet;
+        impl control::call_activity::ActivityDriver for Quiet {
+            fn begin(&self) {}
+            fn end(&self) {}
+        }
+        let (routes, paid) = minutes_routes("live", hold_json(8_000, 2_000, 60));
+        let node = minute_ready(routes).await;
+        let pays = paid.lock().unwrap().pays;
+        let activity = control::call_activity::CallActivity::new(Box::new(Quiet));
+        install_media_session(&node.state, CALL_ID, false, Some(100), Arc::new(activity.hold(CALL_ID)));
+        let silent_for = |ms: u64| node.state.media.lock().unwrap().as_ref().unwrap()
+            .uplink_at.store(now_ms() - ms, Ordering::SeqCst);
+        let before = node.seen.lock().unwrap().len();
+
+        silent_for(CALL_UPLINK_SILENT_MS + 1_000);
+        for late in [0, 57, 99] {
+            admit_media_send(&node.state, Some(late), Ok(vec![0x02, 0xf8, 0xff, 0xfe])).unwrap();
+            assert!(call_uplink_silent(&node.state, CALL_ID), "a frame counted {late} is older than this session");
+        }
+        assert_eq!(do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_err().code, "call_uplink_silent");
+        assert_eq!(node.seen.lock().unwrap().len(), before);
+        assert_eq!(paid.lock().unwrap().pays, pays);
+        // This session's own audio counts: in order, or early and held for its turn.
+        admit_media_send(&node.state, Some(103), Ok(vec![0x02, 0xf8, 0xff, 0xfe])).unwrap();
+        assert!(!call_uplink_silent(&node.state, CALL_ID));
+        silent_for(CALL_UPLINK_SILENT_MS + 1_000);
+        admit_media_send(&node.state, Some(100), Ok(vec![0x01, 0xff, 0xff, 0xff])).unwrap();
+        assert!(!call_uplink_silent(&node.state, CALL_ID));
+        do_call_block(&node.state, A, CALL_ID, 0).await.unwrap();
+        assert_eq!(paid.lock().unwrap().pays, pays + 1);
         stop_media_session(&node.state);
     }
 
