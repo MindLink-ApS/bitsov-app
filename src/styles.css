@@ -864,6 +864,7 @@ html[data-theme='light'] .target-badge.honest { color: #6b4c00; }
 .primary.small { font-size: var(--t-sm); padding: 6px 12px; }
 button.small:not(.primary) { font-size: var(--t-xs); padding: 4px 10px; background: var(--raised); border: 1px solid var(--line-strong); }
 .tally { display: flex; flex-direction: column; gap: var(--s-1); }
+.left-today { margin: 0 0 var(--s-2); font-weight: 600; }
 .tally .label { font-size: var(--t-sm); color: var(--muted); }
 .tally .sats.big { font-size: var(--t-2xl); font-weight: 600; letter-spacing: -0.02em; }
 .tally .sats.big .unit { font-size: var(--t-md); }
