@@ -843,6 +843,86 @@ describe('the call engine with paid minutes', () => {
     expect(e.last().error ?? '').not.toMatch(/ends in/);
   });
 
+  it('one action: a call placed without the Ring tap’s mark never confirms its own hold; the Ring tap’s call does, once', async () => {
+    const confirmsOf = (m: MinutesDeps) => (m.hold as ReturnType<typeof vi.fn>).mock.calls.filter((c) => c[2] !== null);
+    // Any caller of place() that is not a Ring button (an assistant, a link, a notification): no mark, no consent.
+    const plain = minutesOf(fakeNode({ now: () => Date.now() }), vi.fn());
+    const a = engine(plain);
+    await a.engine.place(A, 'audio', QUOTE);
+    await vi.waitFor(() => expect((plain.hold as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(0));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(confirmsOf(plain)).toEqual([]);
+    expect(a.last().minutes).toMatchObject({ confirmed: false });
+    a.engine.dismiss();
+    // The same call from the Ring button.
+    const node = fakeNode({ now: () => Date.now() });
+    const rung = minutesOf(node, vi.fn());
+    const b = engine(rung);
+    await b.engine.place(A, 'audio', QUOTE, true);
+    await vi.waitFor(() => expect(confirmsOf(rung)).toEqual([[A, ID, node.reservation!.reserved_msat]]));
+    await vi.waitFor(() => expect(b.last().minutes).toMatchObject({ confirmed: true }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(confirmsOf(rung)).toHaveLength(1);
+    b.engine.dismiss();
+  });
+
+  it('one action: only the two Ring buttons mark a call as placed by Ring, anywhere in the app', async () => {
+    const { readdirSync, readFileSync, statSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const files: string[] = [];
+    const walk = (dir: string) => { for (const f of readdirSync(dir)) { const p = join(dir, f); if (statSync(p).isDirectory()) walk(p); else if (/\.tsx?$/.test(f)) files.push(p); } };
+    walk(join(__dirname, '..', 'src'));
+    // Every call of the engine's place() with a fourth argument, and every other way to arm the session.
+    const marked: string[] = [];
+    const armed: string[] = [];
+    for (const file of files) {
+      for (const line of readFileSync(file, 'utf8').split('\n')) {
+        if (/\.place\([^;]*,[^;]*,[^;]*,[^;)]+\)/.test(line)) marked.push(`${file.split('/src/')[1]}: ${line.trim()}`);
+        if (/confirmWithinAgreed\s*:/.test(line) && !/^\s*(\*|\/\/)/.test(line)) armed.push(`${file.split('/src/')[1]}: ${line.trim()}`);
+      }
+    }
+    expect(marked).toEqual([
+      // The Ring button's action, named for what it is.
+      'control/Shell.tsx: placeCallByRing: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true); },',
+      // Ring on an ended call.
+      'control/Shell.tsx: callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote, true); }}',
+    ]);
+    // The session is armed in one place, and only from that mark.
+    expect(armed).toEqual(['control/call.ts: confirmWithinAgreed: pays && byRing,']);
+    // placeCallByRing, the action that carries the mark, is called only by the Ring buttons' own place().
+    const shell = readFileSync(join(__dirname, '..', 'src', 'control', 'Shell.tsx'), 'utf8');
+    expect(shell.match(/placeCallByRing\(/g)).toHaveLength(1);
+    expect(shell).not.toMatch(/\bplaceCall\b/);
+    expect(shell).toContain('const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCallByRing(props.peer, media, q); };');
+    // Ring on an ended call: its one caller is the priced call-again button.
+    const again = shell.split('\n').filter((l) => /callAgain\(/.test(l));
+    expect(again).toHaveLength(1);
+    expect(again[0]).toContain('data-call-again-confirm');
+    // And that place() runs only from the header confirm's Ring button.
+    expect(shell.match(/[^.\w]place\(m\)/g)).toHaveLength(1);
+    expect(shell).toContain('data-call-confirm={media()} disabled={off() || !priceReady()} onClick={() => { if (off() || !priceReady()) return; const m = media(); setArmed(null); place(m); }}');
+  });
+
+  it('one action: the host’s hold confirmation can never raise a Touch ID or approval prompt (it would appear while it rings)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const host = readFileSync(join(__dirname, '..', 'src-tauri', 'src', 'app.rs'), 'utf8');
+    // The command is the window check and do_call_hold, nothing else.
+    const cmd = host.slice(host.indexOf('async fn call_hold('), host.indexOf('/// `POST /messages/compose` for one call signal'));
+    expect(cmd.length).toBeLessThan(1500);
+    expect(cmd.length).toBeGreaterThan(100);
+    expect(cmd).toContain('reject_sealed_window(&window)?;');
+    expect(cmd).toContain('do_call_hold(state.inner(), &peer, &call_id, confirm_reserved_msat).await');
+    // Everything do_call_hold runs: the node's call status, the kept consent, and a hangup when refused.
+    const path = host.slice(host.indexOf('async fn hang_up_unpaid_call('), host.indexOf('async fn read_call_status('));
+    expect(path.length).toBeLessThan(40_000);
+    expect(path).toContain('async fn checked_call_hold(');
+    expect(path).toContain('async fn do_call_hold(');
+    for (const body of [cmd, path]) {
+      expect(body).not.toMatch(/local_owner|owner_approval|enclave|biometr|touch_id|presence|keychain|[a-z_]*sign[a-z_]*\(/i);
+    }
+  });
+
   it('the offer carries the minutes agreed before Ring, for the host to keep; never from an owner session', async () => {
     const node = fakeNode({ now: () => Date.now() });
     const e = engine(minutesOf(node, vi.fn()));

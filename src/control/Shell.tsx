@@ -421,7 +421,12 @@ export type Actions = {
   /** Read-only: what calling this contact costs. */
   callQuote: (peer: string) => Promise<Outcome<CallQuote>>;
   /** Place a call after the price was shown. */
-  placeCall: (peer: string, media: CallMedia, quote: CallQuote) => void;
+  /**
+   * Only for a Ring button's own click: that tap is the consent to a hold within the ceiling the
+   * button showed, so the app may confirm such a hold itself. Anything else that ever places a
+   * call (an assistant, a link, a notification) must not use this action.
+   */
+  placeCallByRing: (peer: string, media: CallMedia, quote: CallQuote) => void;
   callActive: () => boolean;
   /** Read-only, display only: the current node grant for the call confirm's contact-budget line; null when unknown or stale. */
   callGrant?: () => NodeGrantSummary | null;
@@ -2106,8 +2111,7 @@ export function ControlCenter(props: Props) {
     spendScoped: () => props.spendScoped === true,
     moneyBlocked,
     callQuote: (peer) => act(() => source.callQuote(peer)),
-    // Reached only from a Ring button's click: that tap is the consent for a hold within the shown ceiling.
-    placeCall: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true); },
+    placeCallByRing: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true); },
     callView,
     callActive: () => !['idle', 'ended'].includes(callView().phase) || meetingOn(),
     callLimitMinutes,
@@ -4382,7 +4386,8 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // The header buttons only ask, so they open the confirm while the price is still on its way.
   // An offline contact cannot be rung whatever the price, so that stays shut.
   const buttonOff = () => phoneGate() !== null || props.blocked || props.actions.callActive() || (fetching() ? props.offline === true : off());
-  const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCall(props.peer, media, q); };
+  // The Ring button's own click: the one place that marks a call as placed by Ring.
+  const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCallByRing(props.peer, media, q); };
   // A call pays and rings someone, so one tap only asks: the call/video button
   // opens a small confirm with the price, and Ring places it. A mis-tap on the
   // header costs nothing.
