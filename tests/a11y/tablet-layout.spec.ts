@@ -138,9 +138,15 @@ test.describe('mouse', () => {
   test('1024x768 with a mouse: the rail keeps its compact rows', async ({ page }) => {
     await open(page, 1024, 768, 'en');
     expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(false);
-    const row = await page.locator('.rail .track-link').first().boundingBox();
-    expect(row).not.toBeNull();
-    expect(row!.height).toBeLessThan(44);
+    // A contact row is two lines (name over the newest text), so its height is not one number.
+    // Compact means the touch rules are off: no 44 px minimum, and no height beyond its content.
+    const row = await page.locator('.rail .track-link').first().evaluate((el) => {
+      const cs = getComputedStyle(el);
+      const inner = Math.max(...[...el.children].map((c) => c.getBoundingClientRect().height));
+      return { min: cs.minHeight, height: el.getBoundingClientRect().height, content: inner + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) };
+    });
+    expect(row.min).not.toBe('44px');
+    expect(row.height).toBeLessThanOrEqual(row.content + 1);
     await page.locator('[data-track^="peer:"]').first().click();
     const send = await page.locator('[data-composer-bar] .send-btn').first().boundingBox();
     expect(send!.height).toBeLessThan(44);

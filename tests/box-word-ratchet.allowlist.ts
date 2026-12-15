@@ -363,8 +363,6 @@ export const NODE_WORDS: Record<string, number> = {
   'en:uiYourNodeReportsOneTotalButDoesNot': 1,
   'en:uiYourNodeSOwnerGrantIsInEffect': 1,
   'en:uiYourNodeSSpendGrantCannotCoverThis': 1,
-  'en:uiYourNodeWentOfflineBeforeItWasApproved': 1,
-  'en:uiYourNodeWentOfflineBeforeItWasSent': 1,
   'en:waitingConnection': 1,
   'en:walletPaidDirect': 1,
   'da:admissionEstimatedDetail': 1,
@@ -730,8 +728,6 @@ export const NODE_WORDS: Record<string, number> = {
   'da:uiYourNodeReportsOneTotalButDoesNot': 1,
   'da:uiYourNodeSOwnerGrantIsInEffect': 1,
   'da:uiYourNodeSSpendGrantCannotCoverThis': 1,
-  'da:uiYourNodeWentOfflineBeforeItWasApproved': 1,
-  'da:uiYourNodeWentOfflineBeforeItWasSent': 1,
   'da:waitingConnection': 1,
   'da:walletPaidDirect': 1,
 };
