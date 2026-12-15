@@ -168,6 +168,31 @@ describe('paying the minutes of one outgoing call', () => {
     expect(s.last()).toMatchObject({ confirmed: true, autoConfirming: false, autoConfirmSlow: false });
   });
 
+  it('one action: the wait for the app’s own confirm ends at the deadline: the button is back with the reason, and the app confirms nothing more', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+    let hangs = true;
+    const s = ringSession(node, { hold: async (_peer, _call, confirm) => {
+      if (confirm !== null && hangs) await new Promise<void>(() => {});
+      return ok(node.status());
+    } });
+    await s.minutes.refresh();
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(s.last()).toMatchObject({ autoConfirming: true, autoConfirmSlow: true, confirming: true });
+    await vi.advanceTimersByTimeAsync(2);
+    expect(s.last()).toMatchObject({ autoConfirming: false, autoConfirmSlow: false, confirming: false, confirmed: false,
+      holdError: 'Your box did not answer in time. No minute is paid until the held amount is confirmed. Confirm it here to go on.' });
+    // Reading the hold again does not start another confirm of the app's own.
+    await s.minutes.refresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.confirms()).toHaveLength(1);
+    expect(s.deps.pay).not.toHaveBeenCalled();
+    // The owner's button is the way on, at the same exact total.
+    hangs = false;
+    await s.minutes.confirm();
+    expect(s.confirms()).toEqual([[A, ID, 10 * (BLOCK + FEE)], [A, ID, 10 * (BLOCK + FEE)]]);
+    expect(s.last()).toMatchObject({ confirmed: true, autoConfirming: false });
+  });
+
   it('one action: a hold above what Ring showed, or a dearer minute, is never confirmed by the app', async () => {
     const above = ringSession(fakeNode({ now: () => Date.now(), minutes: 10 }), { most: 10 * (BLOCK + FEE) - 1 });
     await above.minutes.refresh();

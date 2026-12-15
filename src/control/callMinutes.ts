@@ -265,6 +265,8 @@ export function theirBoxRefused(error: Pick<ActionError, 'message'> & { reason?:
 
 /** How long the app's own hold confirm may be out before the card says it is slow. */
 const AUTO_CONFIRM_SLOW_MS = 8_000;
+/** How long the app waits for its own hold confirm before it gives the button back with the reason. */
+const AUTO_CONFIRM_DEADLINE_MS = 20_000;
 
 export function createCallMinutes(opts: {
   peer: string;
@@ -291,6 +293,8 @@ export function createCallMinutes(opts: {
   confirmWithinAgreed?: boolean;
   /** After this long the waiting line says the confirm is slow (tests shorten it). */
   autoConfirmSlowMs?: number;
+  /** After this long the app stops waiting for its own confirm: the button is back, with the reason (tests shorten it). */
+  autoConfirmDeadlineMs?: number;
 }): CallMinutes {
   const { peer, callId, deps, now } = opts;
   let view: MinutesView = {
@@ -356,7 +360,14 @@ export function createCallMinutes(opts: {
     autoOff = true;
     emit({ autoConfirming: true, autoConfirmSlow: false });
     const slow = setTimeout(() => { if (!disposed && view.autoConfirming) emit({ autoConfirmSlow: true }); }, opts.autoConfirmSlowMs ?? AUTO_CONFIRM_SLOW_MS);
+    // The wait always ends: past the deadline the owner's button is back with the reason. The app
+    // confirms nothing more for this call by itself; an answer that still arrives is applied as it is.
+    const deadline = setTimeout(() => {
+      if (disposed || !view.autoConfirming) return;
+      emit({ autoConfirming: false, autoConfirmSlow: false, confirming: false, holdError: tr('callHoldConfirmTimedOut') });
+    }, opts.autoConfirmDeadlineMs ?? AUTO_CONFIRM_DEADLINE_MS);
     void confirm().finally(() => {
+      clearTimeout(deadline);
       if (view.confirmed && view.reservation?.reserved_msat === total) { autoConfirmedMsat = sum; autoOff = false; }
       clearTimeout(slow);
       if (!disposed && view.autoConfirming) emit({ autoConfirming: false, autoConfirmSlow: false });

@@ -2200,4 +2200,8 @@ html[data-platform='ios'] .call-confirm {
 .call-button.call-details { width: 28px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 0 22px 22px 0; color: var(--muted); }
 .call-button.call-details:hover:not(:disabled) { background: var(--surface); color: var(--ink); }
 .call-ceiling { font-size: var(--t-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
-html[data-platform='ios'] .call-button.call-details, html[data-platform='android'] .call-button.call-details { width: 44px; height: 44px; }
+/* Touch: each target is at least 44px, whatever the device calls itself. */
+@media (pointer: coarse) {
+  .call-button.priced { min-height: 44px; }
+  .call-button.call-details { width: 44px; height: 44px; }
+}
