@@ -45,6 +45,13 @@ describe.each(['en', 'da'] as const)('paid-send words (%s)', (lang) => {
     }
   });
 
+  it('a send dropped while the box itself is unreachable says so, and that nothing was paid (D7 P3)', () => {
+    setLanguagePref(lang);
+    for (const k of ['uiBoxWentOfflineBeforeItWasSent', 'uiBoxWentOfflineBeforeItWasApproved'] as const) {
+      expect(t(k)).toMatch(lang === 'en' ? /^Your box went offline .*Nothing was paid\.$/ : /^Din boks gik offline.*Intet er betalt\.$/);
+    }
+  });
+
   it('the composer budget line says what can still be sent and that the smallest limit decides', () => {
     setLanguagePref(lang);
     expect(t('sendBudgetRemaining', '49 sats')).toBe(lang === 'en'
