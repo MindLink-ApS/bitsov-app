@@ -3254,6 +3254,7 @@ export function ControlCenter(props: Props) {
         closeAgain={() => void calls.closeAgain()}
         endStuck={() => void calls.endStuck()}
         callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote, true); }}
+        writeInstead={() => { const peer = callView().peer; if (!peer) return; setWalletTab(null); setContextOpen(false); if (phoneShell()) setPhoneTab('chats'); setTrack({ kind: 'peer', id: peer.toLowerCase() }); queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-message-draft]:not(:disabled)')?.focus()); }}
         callGate={callGate()}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
       />
@@ -4690,6 +4691,16 @@ function sealLabel(state: SealState | null) {
 }
 
 /** The call card: incoming (accept/decline with price), ringing, live (mute, camera, duration, hang up), ended. */
+/**
+ * An ended call that she placed and nobody answered (no answer, declined, busy, never connected) can offer
+ * "Write instead". Not while a payment of the call is still settling or unknown, so the card's money line is read first,
+ * and not for a call the box is still closing.
+ */
+export function callWriteInstead(v: CallView): boolean {
+  return v.phase === 'ended' && v.outgoing && v.liveAt === null && v.peer !== null && v.callId !== null
+    && !v.stuck && v.pendingCount === 0 && v.unknownCount === 0;
+}
+
 export function CallPanel(props: {
   waiting?: boolean;
   answerBlocked?: boolean;
@@ -4733,6 +4744,8 @@ export function CallPanel(props: {
   /** H2: end the earlier call the host still holds open to this contact. */
   endStuck: () => void;
   callAgain: (peer: string, media: CallMedia, quote: CallQuote) => void;
+  /** Go to this chat's text field. Sends nothing. */
+  writeInstead?: () => void;
   /** A phone that cannot spend: Call again and Ring wait with this sentence (placing would be refused). */
   callGate?: string | null;
   /** M6 A2: confirm the node's hold for this outgoing call before its first minute is paid. */
@@ -5059,6 +5072,10 @@ export function CallPanel(props: {
                 </Show>
                 <Show when={againError()}><p class="hint" role="status">{againError()}</p></Show>
                 <Show when={props.callGate}>{(words) => <p class="hint" role="status" id={againGateId} data-call-again-gate>{words()}</p>}</Show>
+              </Show>
+              {/* A call nobody answered: the next move is a message. This only goes to the text field; it sends and pays nothing. */}
+              <Show when={props.writeInstead && callWriteInstead(v())}>
+                <button type="button" class="soft" data-call-write-instead onClick={() => props.writeInstead!()}>{tr('uiCallWriteInstead')}</button>
               </Show>
               <button type="button" class="soft" data-call-dismiss disabled={v().pendingCount > 0} title={v().pendingCount > 0 ? tr('uiClosesOnceThePaymentHasSettled') : undefined} onClick={() => props.dismiss()}>{tr('uiClose')}</button>
             </Match>
@@ -8518,6 +8535,7 @@ function Composer(props: {
           onFocus={(e) => placePendingCaret(e.currentTarget)}
           rows={1}
           placeholder={tr('uiMessage', props.name)}
+          data-message-draft
           value={draft()}
           disabled={mode() !== 'message'}
           onInput={(e) => setDraft(e.currentTarget.value)}
