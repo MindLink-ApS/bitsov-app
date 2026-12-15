@@ -303,6 +303,8 @@ describe('first-message Touch ID send (VITE_TOUCH_SEND_FIRST)', () => {
     $('[data-send]')!.click();
     await waitFor(() => expect(host.used('relation_approve')).toHaveLength(1));
     await waitFor(() => expect($('[data-composer-note]')?.textContent).toBe('Approved. Press Send to send it.'));
+    // Your own message came back after the approval: it is not an assistant's draft.
+    expect(document.querySelector('[data-drafted]')).toBeNull();
     expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin');
     await vi.advanceTimersByTimeAsync(1_000);
     expect(host.used('message_send')).toHaveLength(0);
