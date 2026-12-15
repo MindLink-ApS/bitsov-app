@@ -2184,3 +2184,21 @@ html[data-platform='ios'] .call-confirm {
   bottom: calc(var(--keyboard-inset) + max(12px, var(--safe-area-bottom)));
   max-height: calc(var(--visible-height, 100dvh) - max(12px, var(--safe-area-top)) - max(12px, var(--safe-area-bottom)));
 }
+
+/* Phone design spec, part A (tokens): a phone has buttons, not web links.
+   A stand-alone text action ("Back", "Refresh", "Not now", "Check pending result") is a
+   text button: ink colour, semibold, no underline, still a 44px target. A link inside a
+   sentence keeps its underline, so it is never told apart by colour alone. */
+html:is([data-platform='ios'], [data-platform='android']) {
+  --text-button-ink: var(--ink);
+  --text-button-weight: 550;
+}
+html:is([data-platform='ios'], [data-platform='android']) button.link:not(:is(p, li, .hint, .stamp) *),
+html:is([data-platform='ios'], [data-platform='android']) .first-spend-options summary {
+  color: var(--text-button-ink);
+  font-size: var(--t-control);
+  font-weight: var(--text-button-weight);
+  text-decoration: none;
+}
+html:is([data-platform='ios'], [data-platform='android']) button.link:not(:is(p, li, .hint, .stamp) *):disabled { color: var(--faint); }
+html:is([data-platform='ios'], [data-platform='android']) button.link:not(:is(p, li, .hint, .stamp) *):active:not(:disabled) { opacity: .6; }
