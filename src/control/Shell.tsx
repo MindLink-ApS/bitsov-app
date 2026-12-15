@@ -89,7 +89,7 @@ import { createCallAudio } from './callAudio';
 import { admitRoom, leaveRoom, localRoom, localRooms, newRoom, rememberRoom, ROOM_CAPABILITY, ROOM_PAGE, roomOf, sameRoom, sendRoom, type LegPlan, type LocalRoom } from './room';
 import { NewRoomPanel, RoomThread, type RoomSend, type ThreadRead } from './RoomPanel';
 import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileNameOf, isVoiceNote, type Recording, startRecording, VOICE_MAX_MS } from './voice';
-import { EMOJIS, bigEmojiCount, insertEmoji, loadRecent, nextRecent, saveRecent } from './emoji';
+import { EMOJIS, bigEmojiCount, insertEmoji, loadRecent, nextRecent, pickerMove, saveRecent } from './emoji';
 import { initials, lastLine } from './trackPreview';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
@@ -6320,6 +6320,8 @@ function PaidWaitingNote(props: { waiting: PaidWaiting; waitingName: string; her
   );
 }
 const satsText = (msat: number) => `${sats(msat, 'up')} ${satUnit(msat, 'up')}`;
+/** Emoji per row in the 240px picker. */
+const EMOJI_COLUMNS = 8;
 
 function Composer(props: {
   admissionResume?: OpView;
@@ -6444,6 +6446,23 @@ function Composer(props: {
       if (!emojiPicker || emojiPicker.contains(document.activeElement)) return;
       emojiPicker.querySelector<HTMLElement>(`[${attr}="${e}"]`)?.focus({ preventScroll: true });
     });
+  };
+  /**
+   * Arrow keys move between emoji (recent first, then the grid), Up and Down to the emoji
+   * drawn above or below, Home and End to the first and last. Enter or Space picks, as on any button.
+   */
+  const movePickerFocus = (e: KeyboardEvent) => {
+    if (!emojiPicker || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
+    const all = [...emojiPicker.querySelectorAll<HTMLButtonElement>('[data-emoji-recent], [data-emoji-pick]')];
+    const at = all.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    // Rows are read from where the buttons are drawn; without layout (or before it), the picker's 8.
+    const cells = all.map((b) => {
+      const r = b.getBoundingClientRect();
+      return { section: b.hasAttribute('data-emoji-recent') ? 'recent' : 'grid', top: r.top, left: r.left, width: r.width, height: r.height };
+    });
+    e.preventDefault();
+    all[pickerMove(cells, at, e.key, EMOJI_COLUMNS)].focus();
   };
   const placePendingCaret = (el: HTMLTextAreaElement) => {
     if (pendingCaret === null) return;
@@ -8458,7 +8477,7 @@ function Composer(props: {
           <svg class="composer-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M8.5 14.5c.9 1.3 2.1 2 3.5 2s2.6-.7 3.5-2" /><path d="M9 9.5v.01M15 9.5v.01" /></svg>
         </button>
       <Show when={emojiOpen()}>
-        <div ref={(el) => { emojiPicker = el; }} class="emoji-picker" data-emoji-picker role="group" aria-label={tr('uiEmoji')}>
+        <div ref={(el) => { emojiPicker = el; }} class="emoji-picker" data-emoji-picker role="group" aria-label={tr('uiEmoji')} onKeyDown={movePickerFocus}>
           <Show when={recentEmoji().length > 0}>
             <div class="emoji-recent" data-emoji-recent-row role="group" aria-label={tr('uiEmojiRecent')}>
               <For each={recentEmoji()}>
