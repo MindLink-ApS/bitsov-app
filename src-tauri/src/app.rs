@@ -5597,7 +5597,8 @@ async fn do_starter_request(
 ) -> Result<bitsov_app::starter::Status, String> {
     require_starter_build()?;
     do_starter_request_enabled(state, node_id, request_id).await
-        .map_err(|_| "Could not confirm the starter balance request.".into())
+        .map_err(|e| if e.starts_with(bitsov_app::starter::NOT_READY_PREFIX) { e }
+            else { "Could not confirm the starter balance request.".into() })
 }
 
 async fn do_starter_request_enabled(
@@ -5622,6 +5623,10 @@ async fn do_starter_request_enabled(
     }
     let (status, body) = call_api(state, reqwest::Method::POST, bitsov_app::starter::PATH,
         Some(serde_json::json!({"request_id": id}))).await?;
+    // Refused before anything was sent (setup, or a box not ready for money): name it.
+    if let Some(reason) = bitsov_app::starter::not_ready_reason(status.as_u16(), &body) {
+        return Err(format!("{}{reason}", bitsov_app::starter::NOT_READY_PREFIX));
+    }
     // Another paired device may already have started the node's one request.
     // Adopt the node's current root; never invent a replacement UUID here.
     if status == reqwest::StatusCode::CONFLICT
