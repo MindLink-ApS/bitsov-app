@@ -326,6 +326,8 @@ describe('acting from the track', () => {
     await waitFor(() => expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin'));
     expect($('[data-sending]')).toBeNull();
     expect(text('[data-composer-note]')).toBe('Approved. Press Send to send it.');
+    // Your own message came back after the approval: it is not an assistant's draft.
+    expect(document.querySelector('[data-drafted]')).toBeNull();
     await vi.advanceTimersByTimeAsync(300);
     expect(host.used('message_send')).toHaveLength(0);
   });

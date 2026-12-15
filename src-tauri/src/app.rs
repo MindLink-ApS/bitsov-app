@@ -9623,7 +9623,9 @@ async fn do_call_signal_bounded(
     // `call_continuity_v1`: this node keeps an admitted call through its
     // grant's expiry or renewal, so the grant need not outlast the call.
     let continuity = status_lists(&caps.status, CALL_CONTINUITY_CAPABILITY);
-    let quote = read_call_quote(state, &target).await.map_err(ActionError::node)?;
+    // Read-only and before any reservation or request: a failure here proves nothing was sent.
+    let quote = read_call_quote(state, &target).await.map_err(|reason| ActionError::new("price_quote_unavailable",
+        format!("Call price unavailable: {reason}. Nothing was sent or paid.")))?;
     let unsupported = || ActionError::new(
         "call_unsupported", "Their node does not take calls yet (no call price advertised). Nothing was paid.");
     let no_live_price = || ActionError::new("call_price_unknown",
@@ -15715,11 +15717,13 @@ mod control_act_tests {
 
     #[test]
     fn proxy_not_dispatched_mapping_requires_exact_status_and_code() {
-        for code in ["remote_retry_wait", "remote_handshake_unavailable", "remote_proxy_busy"] {
+        // Every code the proxy writes before its tunnel carries the request, at its own status only.
+        for (own, code) in [(503, "remote_retry_wait"), (503, "remote_handshake_unavailable"), (503, "remote_proxy_busy"),
+            (503, "remote_proxy_auth_busy"), (503, "node_locked"), (502, "remote_transport_refused")] {
             let body = serde_json::json!({"code":code}).to_string();
-            assert!(act::not_dispatched_refusal(503, &body));
-            for status in [400, 500, 502, 504] {
-                assert!(!act::not_dispatched_refusal(status, &body));
+            assert!(act::not_dispatched_refusal(own, &body), "{own} {code}");
+            for status in [400, 500, 502, 503, 504] {
+                if status != own { assert!(!act::not_dispatched_refusal(status, &body), "{status} {code}"); }
             }
         }
         for body in [r#"{"code":"remote_transport_failed"}"#, r#"{"message":"remote_retry_wait"}"#, "unavailable"] {
@@ -30197,6 +30201,55 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         g1_approved(&node, 400000).await;
         node.seen.lock().unwrap().clear();
         (node, dir, g1)
+    }
+
+    /// A paired phone rings a contact. `own_price` is the node's answer to the
+    /// first pre-flight read; `compose` is its answer to the offer itself.
+    async fn ring_with(own_price: u16, compose: (u16, &'static str)) -> (Fake, tempfile::TempDir, Result<(), ActionError>) {
+        let routes: Routes = Arc::new(move |_, p, _| {
+            let value = match p {
+                "/status" => serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "room_terminal_outcomes_v1",
+                    "spend_budget_grant_v1", "first_contact_grant_v1", "relation_envelope_id_v1", "message_operations_v1"]}),
+                "/payments/price/401" if own_price != 200 => return (own_price, r#"{"error":"unavailable"}"#.into()),
+                "/payments/price/401" => serde_json::json!({"kind": 401, "price_msat": 50}),
+                r if r == format!("/pricing/peers/{A}/call") => serde_json::json!({"peer_id": A, "offer_msat": 10000, "signal_msat": 50}),
+                "/messages/compose" => return (compose.0, compose.1.into()),
+                _ => return (0, String::new()),
+            };
+            (200, value.to_string())
+        });
+        let (node, dir, g1) = g1_node_with(&["read", "receive"], Some(routes));
+        *g1.first_contact.lock().unwrap() = Some((200, serde_json::json!({})));
+        *g1.quote.lock().unwrap() = Some(serde_json::json!({
+            "recipient": A, "admission_msat": 1500, "message_msat": 2000,
+            "max_routing_fee_msat": 5000, "total_msat": 8500, "expires_at": now_unix() + 60
+        }));
+        g1.grant.lock().unwrap()["per_recipient_msat"] = serde_json::json!({A: 100000});
+        with_book(&node.state, true, |b| b.set_limit(A, false, 100000)).unwrap();
+        g1_approved(&node, 400000).await;
+        let rung = do_call_signal(&node.state, A, 400, OFFER, 15000).await.map(|_| ());
+        (node, dir, rung)
+    }
+
+    #[tokio::test]
+    async fn a_call_offer_the_proxy_never_forwarded_is_released_as_not_sent() {
+        for (status, code) in [(502, "remote_transport_refused"), (503, "remote_proxy_auth_busy"), (503, "node_locked")] {
+            let body: &'static str = Box::leak(serde_json::json!({"code": code, "message": "proxy"}).to_string().into_boxed_str());
+            let (node, _dir, rung) = ring_with(200, (status, body)).await;
+            assert_eq!(rung.unwrap_err().code, "not_dispatched", "{code}");
+            assert_eq!(budget_now(&node.state).unsettled_msat, 0, "{code}");
+            assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_none(), "{code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_offer_whose_price_read_fails_is_not_sent_and_holds_nothing() {
+        let (node, _dir, rung) = ring_with(503, (200, "{}")).await;
+        // Before the fix this was `node`, which the app counts as an unknown result.
+        assert_eq!(rung.unwrap_err().code, "price_quote_unavailable");
+        assert!(!node.targets().iter().any(|p| p == "POST /messages/compose"));
+        assert_eq!(budget_now(&node.state).unsettled_msat, 0);
+        assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_none());
     }
 
     async fn preflight_send(node: &Fake, call: bool) -> Result<(), ActionError> {
