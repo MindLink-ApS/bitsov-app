@@ -151,6 +151,7 @@ import {
   nodePill,
   type PillStatus,
   peerName,
+  peerAvatarName,
   claimedName,
   sentMessage,
   spendLine,
@@ -3517,7 +3518,7 @@ function Rail(props: {
   });
   // Today: the time; earlier: the day, as other messengers' chat lists do.
   const when = (at: number) => (new Date(at).toDateString() === new Date().toDateString() ? clock(at) : day(at));
-  const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null, row?: boolean) => {
+  const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null, row?: boolean, avatar?: () => string) => {
     const key = trackKey(t);
     const shown = () => (typeof name === 'function' ? name() : name);
     const last = () => (row ? props.lastOf?.(key) ?? null : null);
@@ -3530,7 +3531,7 @@ function Rail(props: {
         disabled={!props.active}
         onClick={() => props.onOpen(t)}
       >
-        <Show when={row}><span class="track-avatar" aria-hidden="true" data-track-avatar>{initials(shown())}</span></Show>
+        <Show when={row}><span class="track-avatar" aria-hidden="true" data-track-avatar>{initials(avatar ? avatar() : shown())}</span></Show>
         <span class="track-text">
           <span class="name">{shown()}<Show when={sub?.()}>{(s) => <span class="track-claimed" data-track-claimed>{s()}</span>}</Show></span>
           <Show when={t.kind === 'peer' && isPersonMuted(t.id)}><span class="track-muted hint" data-track-muted>{tr('caMutedPerson')}</span></Show>
@@ -3579,7 +3580,7 @@ function Rail(props: {
             {(p) =>
               item({ kind: 'peer', id: p.node_id.toLowerCase() }, () => peerName(p, p.node_id), <span class={`dot ${p.connected ? 'ok' : ''}`} title={p.connected ? tr('uiConnected') : tr('uiOffline')} />,
                 // The self-chosen name is the title now (quoted, marked); a hidden one says why here.
-                () => !petnameOf(p.node_id) && selfNameClash(p.node_id, p.label) ? tr('contactSelfNameHidden') : null, true)
+                () => !petnameOf(p.node_id) && selfNameClash(p.node_id, p.label) ? tr('contactSelfNameHidden') : null, true, () => peerAvatarName(p, p.node_id))
             }
           </For>
         </Show>

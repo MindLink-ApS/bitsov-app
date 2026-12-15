@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cleanSelfName, foldName, resetSelfNamesForTests, selfNameClash, setOwnNames, setSelfNames, shownSelfName, SELF_NAME_MAX } from '../src/control/selfName';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
-import { peerName } from '../src/control/state';
+import { peerAvatarName, peerName } from '../src/control/state';
+import { initials } from '../src/control/trackPreview';
 import { setLanguagePref } from '../src/i18n';
 import type { Peer } from '../src/control/types';
 
@@ -57,6 +58,17 @@ describe('hidden when it could pass for a name you use', () => {
     expect(peerName(peer(A, 'Robin'), A)).toBe('“Robin” · named by themselves');
     setPetname(A, 'Kim');
     expect(peerName(peer(A, 'Robin'), A)).toBe('Kim');
+  });
+
+  it('the avatar takes its letters from the name itself, never from the quotes or the mark', () => {
+    expect(initials(peerName(peer(A, 'gbox1'), A))).toBe('“·');
+    expect(initials(peerAvatarName(peer(A, 'gbox1'), A))).toBe('GB');
+    expect(initials(peerAvatarName(peer(A, 'Robin Berg'), A))).toBe('RB');
+    // A hidden look-alike gets the plain "New contact" letters; your own name for them wins.
+    setOwnNames(['gbox2']);
+    expect(peerAvatarName(peer(A, 'GBOX2'), A)).toBe('New contact');
+    setPetname(A, 'Kim');
+    expect(peerAvatarName(peer(A, 'gbox1'), A)).toBe('Kim');
   });
 
   it('reads the peer list when no label is passed (call card, notifications)', () => {

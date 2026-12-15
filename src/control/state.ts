@@ -54,6 +54,15 @@ export const peerName = (peer: Peer | undefined, id: string): string => {
 };
 
 /**
+ * The name the row's round avatar takes its letters from: as {@link peerName}, but the contact's
+ * own name without the quotes and the mark, which would otherwise become the letters.
+ */
+export const peerAvatarName = (peer: Peer | undefined, id: string): string => {
+  contactRevision();
+  return petnameOf(id) || shownSelfName(id, peer ? peer.label : undefined) || t('contactNew');
+};
+
+/**
  * Display name for someone who is not a contact (a paid knock, an introduction): the owner's
  * own name for them if they gave one, else a plain "Someone new". Never the node id, which
  * stays under Details, and never a name they claim.

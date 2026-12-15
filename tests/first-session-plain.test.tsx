@@ -74,6 +74,8 @@ describe('P1-3: a person, never "Unnamed contact (c1926…)"', () => {
     await vi.waitFor(() => expect($(`[data-track="peer:${E}"]`)).not.toBeNull());
     const row = $(`[data-track="peer:${E}"]`)!;
     expect(row.querySelector('.name')!.firstChild!.textContent).toBe(fresh);
+    // The round avatar takes its letters from the name itself, not from the quote marks.
+    expect(row.querySelector('[data-track-avatar]')!.textContent).toBe('FA');
     // The title carries the name now; the second line only appears when the name is hidden.
     expect(row.querySelector('[data-track-claimed]')).toBeNull();
     row.click();
