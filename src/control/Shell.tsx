@@ -70,10 +70,10 @@ import { PorchPanel } from './Porch';
 import { ContactPanel } from './ContactPanel';
 import { onEscape } from './escapeStack';
 import { custodyBadge, CustodyBadgeView } from './custody';
-import { CopyButton, NO_CHANNELS, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
+import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
-import { artifactActivity, logActivity, loggedActivity, openPayments, updatePayment, type LoggedActivity } from './wallet';
+import { artifactActivity, logActivity, loggedActivity, openPaymentCards, openPayments, settleCard, updatePayment, type LoggedActivity } from './wallet';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -1553,10 +1553,21 @@ export function ControlCenter(props: Props) {
   };
   // A payment logged while not final: read its outcome from the box's book (read-only),
   // and move its row forward once that is known. Never back, never on open or unknown.
+  // Only reads: source.paymentOutcome is the one call to the box here (no send, no pay, no reconcile).
   const checkPaymentOutcomes = async () => {
-    for (const a of openPayments(loggedActivity())) {
-      const r = await act(() => source.paymentOutcome(a.pendingId!));
-      if (r.ok) updatePayment(a.pendingId!, r.value.status);
+    // A row and its chat card are one payment: whichever is still open is checked, and both move together.
+    const ids = new Set([...openPayments(loggedActivity()).map((a) => a.pendingId!), ...openPaymentCards(Object.values(artifacts).flatMap((l) => l ?? []))]);
+    const boxAtStart = sourceMemo();
+    for (const id of ids) {
+      if (sourceMemo() !== boxAtStart) return;
+      const r = await act(() => source.paymentOutcome(id));
+      // A box changed while asking: its answer is about the old box, and moves nothing.
+      if (!r.ok || sourceMemo() !== boxAtStart) continue;
+      updatePayment(id, r.value.status);
+      for (const key of Object.keys(artifacts)) {
+        if (!(artifacts[key] ?? []).some((a) => settleCard(a, id, r.value.status))) continue;
+        setArtifacts(key, (old) => (old ?? []).map((a) => settleCard(a, id, r.value.status) ?? a));
+      }
     }
   };
   // The Wallet's history of payments and invoices made here (the node lists neither).
@@ -5607,7 +5618,24 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
                   when={r().status !== 'failed'}
                   fallback={<span class="err-note">{tr('chatPaymentOf')} <span class="sats">{sats(r().amount_msat, 'up', true)}</span> {satUnit(r().amount_msat, 'up')} {tr('chatFailed')}</span>}
                 >
-                  <span>{tr('chatYouSent')} <span class="sats">{sats(r().amount_msat, 'up', true)}</span> {satUnit(r().amount_msat, 'up')}{r().method === 'keysend' ? tr('chatDirectKeysend') : ''}</span>
+                  {/* Never "Paid" or "sent" while the result is open: say so, and not to pay again. */}
+                  <Show
+                    when={r().status === 'settled'}
+                    fallback={
+                      <span data-pay-unknown>
+                        <span class="pay-open-mark" aria-hidden="true">{OPEN_MARK}</span> <span class="sats">{sats(r().amount_msat, 'up', true)}</span> {satUnit(r().amount_msat, 'up')} · {tr('chatPaymentUnknownDontPayAgain')}
+                        {/* The app's book learns the outcome only when it is checked: the check is here, on the card. */}
+                        <Show when={props.callActions}>{(acts) => <Reconcile actions={acts()} hasPending />}</Show>
+                      </span>
+                    }
+                  >
+                    <Show
+                      when={r().method === 'keysend'}
+                      fallback={<span data-pay-settled>{tr('chatYouSent')} <span class="sats">{sats(r().amount_msat, 'up', true)}</span> {satUnit(r().amount_msat, 'up')}</span>}
+                    >
+                      <span data-pay-settled><span class="sats">{sats(r().amount_msat, 'up', true)}</span> {satUnit(r().amount_msat, 'up')} · {tr('chatPaidToIdYouEntered')}</span>
+                    </Show>
+                  </Show>
                 </Show>
                 <span class="hint">{clock(r().paid_at_ms)}</span>
               </span>

@@ -1240,6 +1240,7 @@ button.danger { background: var(--err); color: var(--err-ink); border: none; }
 .wallet-icon.payment, .wallet-icon.invoice { color: var(--accent); background: var(--ember); }
 /* A payment not known yet: still and muted, never animated. */
 .wallet-icon.open { color: var(--muted); background: var(--raised); animation: none; }
+.pay-open-mark { color: var(--muted); }
 .wallet-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .wallet-row-title { font-weight: 550; }
 .wallet-row-main .hint { font-size: var(--t-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
