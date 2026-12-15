@@ -126,7 +126,7 @@ import {
   type ThemePref,
 } from './prefs';
 import { petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
-import { selfNameClash, setOwnNames, setSelfNames } from './selfName';
+import { selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
   ADMISSION_MAX_MSAT,
@@ -506,9 +506,15 @@ export function ControlCenter(props: Props) {
   // Read once each time the box comes up; a box without a front door simply has none.
   // A memo, so this runs when the link comes up, not on every live tick.
   const linkUp = createMemo(() => !!live());
-  createEffect(on(linkUp, (up) => {
+  // The name belongs to one box. When the link comes up on ANOTHER box, the old box's name is cleared
+  // before the read, so a read that fails (a box with no front door) leaves none, not the old one.
+  // On the same box it stays until the read answers: a reconnect must not open a gap.
+  let ownNamesBox = '';
+  createEffect(on([linkUp, () => ownId()], ([up, id]) => {
     if (!up) return;
-    void Promise.resolve().then(() => source.frontDoorMine()).then((c) => setOwnNames([c?.profile?.display_name])).catch(() => {});
+    const box = id.toLowerCase();
+    if (box !== ownNamesBox) { setOwnNames([]); ownNamesBox = box; }
+    void Promise.resolve().then(() => source.frontDoorMine()).then((c) => { if (ownNamesBox === box) setOwnNames([c?.profile?.display_name]); }).catch(() => {});
   }));
   const relationEnvelopeIdCapable = () => {
     if (!touchSendFirstEnabled()) return false;
@@ -3581,7 +3587,7 @@ function Rail(props: {
   });
   // Today: the time; earlier: the day, as other messengers' chat lists do.
   const when = (at: number) => (new Date(at).toDateString() === new Date().toDateString() ? clock(at) : day(at));
-  const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null, row?: boolean, avatar?: () => string) => {
+  const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null, row?: boolean, avatar?: () => string, mark?: () => string | null) => {
     const key = trackKey(t);
     const shown = () => (typeof name === 'function' ? name() : name);
     const last = () => (row ? props.lastOf?.(key) ?? null : null);
@@ -3596,6 +3602,9 @@ function Rail(props: {
       >
         <Show when={row}><span class="track-avatar" aria-hidden="true" data-track-avatar>{initials(avatar ? avatar() : shown())}</span></Show>
         <span class="track-text">
+          {/* The mark on a self-chosen name is its own element, before the name and outside the name's
+              ellipsis, so a narrow list or a long name can never cut it off. */}
+          <Show when={mark?.()}>{(m) => <span class="track-self-mark" data-track-self-mark>{m()}</span>}</Show>
           <span class="name">{shown()}<Show when={sub?.()}>{(s) => <span class="track-claimed" data-track-claimed>{s()}</span>}</Show></span>
           <Show when={t.kind === 'peer' && isPersonMuted(t.id)}><span class="track-muted hint" data-track-muted>{tr('caMutedPerson')}</span></Show>
           <Show when={last()}>{(l) => <span class="track-last" data-track-last>
@@ -3641,9 +3650,10 @@ function Rail(props: {
             }><p class="track-empty">{tr('uiNoContactsYet')}</p></Show>
           }>
             {(p) =>
-              item({ kind: 'peer', id: p.node_id.toLowerCase() }, () => peerName(p, p.node_id), <span class={`dot ${p.connected ? 'ok' : ''}`} title={p.connected ? tr('uiConnected') : tr('uiOffline')} />,
+              item({ kind: 'peer', id: p.node_id.toLowerCase() }, () => { const self = shownSelfName(p.node_id, p.label); return self ? tr('contactSelfQuoted', self) : peerName(p, p.node_id); }, <span class={`dot ${p.connected ? 'ok' : ''}`} title={p.connected ? tr('uiConnected') : tr('uiOffline')} />,
                 // The self-chosen name is the title now (quoted, marked); a hidden one says why here.
-                () => !petnameOf(p.node_id) && selfNameClash(p.node_id, p.label) ? tr('contactSelfNameHidden') : null, true, () => peerAvatarName(p, p.node_id))
+                () => !petnameOf(p.node_id) && selfNameClash(p.node_id, p.label) ? tr('contactSelfNameHidden') : null, true, () => peerAvatarName(p, p.node_id),
+                () => (shownSelfName(p.node_id, p.label) ? tr('contactSelfMark') : null))
             }
           </For>
         </Show>
