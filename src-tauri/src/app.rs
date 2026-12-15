@@ -12565,9 +12565,12 @@ struct MediaSession {
 /// call is refused. Frames come every 20 ms, muted or not.
 const CALL_UPLINK_SILENT_MS: u64 = 10_000;
 
-/// The host carries this call's audio, and this device has handed over none
-/// for [`CALL_UPLINK_SILENT_MS`]: its microphone capture or its web view has
-/// stopped. A call whose audio the host does not carry is never silent here.
+/// The host carries this call's audio, and this device has handed it no audio
+/// frame for [`CALL_UPLINK_SILENT_MS`]: its capture pipeline or its web view
+/// has stopped. That is all this says. A microphone that delivers digital
+/// silence still hands over frames, and so does a call whose link to the node
+/// has stalled; neither is silent here. A call whose audio the host does not
+/// carry is never silent here.
 fn call_uplink_silent(state: &NodeState, call_id: &str) -> bool {
     state.media.lock().unwrap().as_ref().is_some_and(|session| session.call_id == call_id
         && now_ms().saturating_sub(session.uplink_at.load(Ordering::SeqCst)) > CALL_UPLINK_SILENT_MS)
