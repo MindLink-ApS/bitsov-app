@@ -82,7 +82,7 @@ it.each([
   ['tailscale', "Can't reach your box", 'Open Tailscale'],
   ['expired', 'This link no longer works', 'Paste new link'],
   ['used', 'This link no longer works', 'Paste new link'],
-  ['clock', 'This code has expired', 'Scan the new code'],
+  ['clock', 'Check this phone’s date and time', 'Scan again'],
   ['claim_mismatch', 'This phone could not be added', 'Start over'],
   ['busy', 'Your box is busy', 'Try again'],
   ['other', "Can't connect to your box", 'Try again'],
@@ -313,8 +313,14 @@ it('still refuses a fresh second-device link the box cannot enrol', async () => 
   await vi.waitFor(() => expect(document.querySelector('[data-phone-onboarding]')?.getAttribute('data-phone-onboarding')).toBe('error'));
   expect(props.beginJoin).not.toHaveBeenCalled();
   // Said as a box that needs an update, not as an approval to give on the computer.
-  expect(document.querySelector('[data-phone-face] [tabindex="-1"]')?.textContent).toBe("Pairing didn't finish");
-  expect(document.body.textContent).toContain('This box needs an update before it can add this phone.');
+  expect(document.querySelector('[data-phone-face] [tabindex="-1"]')?.textContent).toBe('Your box needs an update');
+  expect(document.body.textContent).toContain('Your box cannot add this phone until it is updated. Ask whoever set up your box to update it.');
+  // A new scan cannot help an old box: the one button goes back to the start and scans nothing.
+  expect([...document.querySelectorAll('button.primary')].map(b => b.textContent)).toEqual(['Start over']);
+  expect(props.scan).toHaveBeenCalledTimes(1);
+  button('Start over').click(); await tick();
+  expect(props.scan).toHaveBeenCalledTimes(1);
+  expect(document.querySelector('[data-phone-onboarding]')?.getAttribute('data-phone-onboarding')).toBe('start');
   expect(document.body.textContent).not.toContain('Approve this phone on your computer');
 });
 it('offers Paste new link beside Try again when connecting timed out', async () => {
@@ -981,4 +987,15 @@ it('a refused camera reported as an Error with a kind still shows the camera scr
   expect(document.querySelector('h1')?.textContent).toBe("BitSov can't use the camera");
   expect(button('Paste a link instead')).toBeTruthy();
   expect(props.preview).not.toHaveBeenCalled();
+});
+it('a phone whose own key is unavailable is not told its box is too old', async () => {
+  mount({ status: () => ({ ready: true, node_id: 'ABCDEF', error: null }), pairing: () => ({ ...INITIAL_PAIRING, remote: true, state: 'paired' }),
+    device: () => ({ available: false, delegation_supported: true, state: 'unavailable', fingerprint: null, owner_action: null, expires_at_ms: null }) });
+  await tick();
+  await vi.waitFor(() => expect(document.querySelector('[data-phone-onboarding]')?.getAttribute('data-phone-onboarding')).toBe('error'));
+  expect(document.querySelector('h1')?.textContent).toBe("Can't connect to your box");
+  expect(document.body.textContent).toContain('This phone could not get ready to be added. Try again.');
+  expect(document.body.textContent).not.toContain('needs an update');
+  expect(document.body.textContent).not.toContain('until it is updated');
+  expect(button('Try again')).toBeTruthy();
 });

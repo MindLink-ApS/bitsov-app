@@ -126,7 +126,9 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     const d = props.device();
     if (!d) return;
     if (d.delegation_supported === false) { setScreen(compared ? 'done' : 'fingerprint'); return; }
-    if (!d.available || !d.delegation_supported) { fail({ kind: 'other', detail: c().unsupported }); return; }
+    // Here the phone's own device key is unavailable, or support was not reported: neither is known
+    // to be an old box, so the old-box line is not said.
+    if (!d.available || !d.delegation_supported) { fail({ kind: 'other', detail: c().notReady }); return; }
     joining = true;
     const turn = generation, joinTurn = joinGeneration;
     try {
@@ -251,9 +253,10 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       await props.openSettings();
     } else if (kind === 'tailscale') {
       resume = 'connection'; await props.openTailscale();
-    } else if (['expired', 'used', 'clock', 'approval_expired', 'unsupported', 'unclaimed'].includes(kind ?? '')) {
+    } else if (['expired', 'used', 'clock', 'approval_expired', 'unclaimed'].includes(kind ?? '')) {
       await reset(); setBusy(false); await scan();
-    } else if (['mismatch', 'claim_mismatch'].includes(kind ?? '')) await reset();
+    // A box that is too old cannot be helped by a new scan: back to the start, nothing scanned.
+    } else if (['mismatch', 'claim_mismatch', 'unsupported'].includes(kind ?? '')) await reset();
     else await retry();
   };
   createEffect(() => {
@@ -310,7 +313,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     const t = c();
     switch (error()?.kind) {
       // The box cannot enrol this phone: an update problem, not an approval step.
-      case 'unsupported': return [t.pairFailed, t.unsupported, t.newQr];
+      case 'unsupported': return [t.unsupportedTitle, t.unsupported, t.restart];
       case 'unclaimed': return [t.unclaimed, t.unclaimedLine, t.unclaimedAction];
       case 'local_network': return [t.localNetwork, (props.platform ?? appPlatform()) === 'android' ? t.nearbyLine : t.localNetworkLine, t.settings];
       case 'tailscale': return [t.unreachable, t.tailscaleLine, t.tailscale];
@@ -319,7 +322,9 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       case 'expired': case 'used': case 'stale': return [t.stale, t.staleLine, t.pasteNew];
       case 'refused': return [t.refused, t.staleLine, t.pasteNew];
       case 'bad_link': return [t.badLink, t.badLinkLine, t.pasteNew];
-      case 'clock': return [t.expired, t.clockLine, t.newQr];
+      // The host says only that the code's end is over a day past by this phone's clock: the clock is
+      // wrong, or the code really is that old. Both causes and both ways out are said; same action as before.
+      case 'clock': return [t.clock, t.clockLine, t.scanAgain];
       case 'camera': return [t.camera, (props.platform ?? appPlatform()) === 'android' ? t.androidCameraLine : t.cameraLine, t.settings];
       case 'mismatch': return [t.stopped, t.stoppedLine, t.restart];
       case 'claim_mismatch': return [t.claimMismatch, t.claimMismatchLine, t.restart];
