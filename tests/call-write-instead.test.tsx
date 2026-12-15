@@ -7,7 +7,8 @@ import { sampleSource } from '../src/control/sample';
 import { setLanguagePref } from '../src/i18n';
 
 // A call she placed and nobody answered ends on a card with Call again and Close. The next move is
-// usually a message, so the card also offers "Write instead": it goes to the text field and nothing else.
+// usually a message, so the card also offers "Write instead". The card lies over the message field (it is fixed
+// to the bottom of the window), so the press closes the card and goes to the field. It sends and pays nothing.
 
 const PEER = 'ab12cd34' + '0'.repeat(48) + 'ef56ab78';
 const unanswered = (over: Partial<CallView> = {}): CallView => ({
@@ -19,7 +20,7 @@ let dispose: (() => void) | null = null;
 afterEach(() => { dispose?.(); dispose = null; document.body.innerHTML = ''; setLanguagePref('en'); });
 const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel);
 
-function card(view: CallView, writeInstead: (() => void) | undefined) {
+function card(view: CallView, writeInstead: ((peer: string) => void) | undefined) {
   const spies = { accept: vi.fn(), decline: vi.fn(), ignore: vi.fn(), hangup: vi.fn(), dismiss: vi.fn(), closeAgain: vi.fn(), endStuck: vi.fn(), callAgain: vi.fn(), quote: vi.fn() };
   const noop = () => {};
   dispose = render(() => (
@@ -67,13 +68,14 @@ describe('the button on the ended card', () => {
     expect(button()?.textContent).toBe('Skriv i stedet');
   });
 
-  it('a press asks for the text field, once, and nothing else: no call, no price read, no close', () => {
+  it('a press asks the shell once, naming the person on the card, and does nothing itself: no call, no price read', () => {
     const write = vi.fn();
     const spies = card(unanswered(), write);
     button()!.click();
     expect(write).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith(PEER);
     for (const [name, spy] of Object.entries(spies)) expect(spy, name).not.toHaveBeenCalled();
-    // The card and its money lines stay as they were.
+    // The card itself closes nothing and changes nothing: that is the shell's one step.
     expect($('[data-call-panel="ended"]')).not.toBeNull();
     expect($('[data-call-again]')).not.toBeNull();
     expect($('[data-call-dismiss]')).not.toBeNull();
@@ -96,14 +98,35 @@ describe('what the shell does on a press', () => {
   const start = shell.indexOf('        writeInstead={');
   const handler = shell.slice(start, shell.indexOf('\n', start));
 
-  it('opens that chat and puts the cursor in its message field', () => {
+  it('closes the ended card, opens that chat and puts the cursor in its message field', () => {
     expect(shell.split('        writeInstead={').length).toBe(2);
+    // The same two steps as the card's own Close, and the person comes from the card, not from a second read of the call.
+    expect(handler).toContain('writeInstead={(peer) => { closeCallApproval(); calls.dismiss(); ');
+    expect(handler).not.toContain('callView()');
     expect(handler).toContain("setTrack({ kind: 'peer', id: peer.toLowerCase() })");
     expect(handler).toContain("querySelector<HTMLTextAreaElement>('[data-message-draft]:not(:disabled)')?.focus()");
     expect(shell.split('data-message-draft\n').length).toBe(2);
   });
 
-  it('sends nothing and pays nothing: it reaches no call, no action and no source', () => {
-    for (const word of ['calls.', 'actions.', 'source.', 'submit', 'send', 'pay', 'place', 'dismiss', 'setDraft', '.click(']) expect(handler, word).not.toContain(word);
+  it('sends nothing and pays nothing: apart from closing the card it reaches no call, no action and no source', () => {
+    const rest = handler.replace('closeCallApproval(); calls.dismiss(); ', '');
+    expect(rest.length).toBe(handler.length - 'closeCallApproval(); calls.dismiss(); '.length);
+    for (const word of ['calls.', 'actions.', 'source.', 'submit', 'send', 'pay', 'place', 'dismiss', 'setDraft', '.click(']) expect(rest, word).not.toContain(word);
+  });
+
+  it('closing is safe exactly here: Close is free whenever the button is offered, and closing an ended call only clears the card', () => {
+    // Close is disabled only while a payment settles; the button is never offered then.
+    expect(shell).toContain('data-call-dismiss disabled={v().pendingCount > 0}');
+    expect(callWriteInstead(unanswered({ pendingCount: 1 }))).toBe(false);
+    const engine = readFileSync('src/control/call.ts', 'utf8');
+    expect(engine).toContain("dismiss: () => { if (view.phase === 'ended' && view.pendingCount === 0) set(IDLE); },");
+  });
+
+  it('sits in the row whose buttons are 8 px apart, next to Call again', () => {
+    const css = readFileSync('src/styles.css', 'utf8');
+    expect(css).toContain('.call-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }');
+    // 0.5rem is 8 px at the 16 px base; the phone rule keeps it at 8 px for its 17 px base.
+    expect(css).toContain('  --s-2: 0.5rem;');
+    expect(css).toContain('  --s-2: min(.470588rem, 12px);');
   });
 });
