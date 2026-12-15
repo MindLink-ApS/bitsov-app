@@ -326,6 +326,56 @@ describe('call unknown outcomes', () => {
     expect(last()).toMatchObject({ phase: 'ended', paidMsat: 15_000, unknownCount: 1, unknownMsat: 6_000, pendingCount: 0, pendingMsat: 0 });
   });
 
+  // A hangup the host answers only after the 30 s wait: `late` settles it.
+  const lateHangup = (over: Partial<CallDeps> = {}) => {
+    let late!: (r: Awaited<ReturnType<CallDeps['signal']>>) => void;
+    const made = engine({ signal: (_peer, kind) => {
+      if (kind === 403) return new Promise((resolve) => { late = resolve; });
+      return Promise.resolve({ ok: true as const, value: { message_id: 'm', kind, amount_msat: 10_000, total_msat: 15_000, max_routing_fee_msat: 5_000, delivered: true, accepted: true, sent_at_ms: 0 } });
+    }, ...over });
+    const giveUp = async () => {
+      await made.e.place(A, 'audio', QUOTE);
+      await made.e.receive(msg(401, { sdp: 'v=0 answer' }), OWN);
+      FakePc.made[0].connect();
+      const hanging = made.e.hangup();
+      await vi.advanceTimersByTimeAsync(30_001);
+      await hanging;
+      expect(made.last()).toMatchObject({ phase: 'ended', paidMsat: 15_000, unknownCount: 1, unknownMsat: 6_000, pendingCount: 0, pendingMsat: 0 });
+    };
+    return { ...made, giveUp, land: async (r: Awaited<ReturnType<CallDeps['signal']>>) => { late(r); await vi.advanceTimersByTimeAsync(0); } };
+  };
+  const hangupReceipt = { ok: true as const, value: { message_id: 'h', kind: 403, amount_msat: 1_000, total_msat: 1_200, max_routing_fee_msat: 5_000, delivered: true, accepted: true, sent_at_ms: 0 } };
+
+  it('a signal counted unknown by the 30 s wait is corrected once when its node answers late: paid', async () => {
+    const t = lateHangup();
+    await t.giveUp();
+    await t.land(hangupReceipt);
+    expect(t.last()).toMatchObject({ phase: 'ended', paidMsat: 16_200, unknownCount: 0, unknownMsat: 0, pendingCount: 0, pendingMsat: 0 });
+  });
+
+  it.each([
+    ['proven unpaid: nothing is left unknown or paid', { code: 'spend_refused', message: 'refused' }, { paidMsat: 15_000, unknownCount: 0, unknownMsat: 0 }],
+    ['paid for certain without a receipt: its cap is paid', { code: 'failed_paid', message: 'paid' }, { paidMsat: 21_000, unknownCount: 0, unknownMsat: 0 }],
+    ['still not proven either way: it stays one unknown', { code: 'node', message: 'connection lost' }, { paidMsat: 15_000, unknownCount: 1, unknownMsat: 6_000 }],
+    ['itself unknown: it stays one unknown', { code: 'spend_unknown', message: 'unknown' }, { paidMsat: 15_000, unknownCount: 1, unknownMsat: 6_000 }],
+  ])('a late answer that is %s', async (_name, error, want) => {
+    const t = lateHangup({ provenUnpaid: (code) => code === 'spend_refused' });
+    await t.giveUp();
+    await t.land({ ok: false, error: error as never });
+    expect(t.last()).toMatchObject({ phase: 'ended', pendingCount: 0, pendingMsat: 0, ...want });
+  });
+
+  it('a late answer never reaches another call\'s totals', async () => {
+    const t = lateHangup();
+    await t.giveUp();
+    const old = t.e.view().callId;
+    await t.e.place(A, 'audio', QUOTE);
+    expect(t.e.view().callId).not.toBe(old);
+    const before = { ...t.e.view() };
+    await t.land(hangupReceipt);
+    expect(t.e.view()).toMatchObject({ callId: before.callId, paidMsat: before.paidMsat, unknownCount: before.unknownCount, unknownMsat: before.unknownMsat, pendingCount: before.pendingCount, pendingMsat: before.pendingMsat });
+  });
+
   it('a hangup whose signal rejects after dispatch is counted as unknown, and the rejection still reaches the caller', async () => {
     const { e, last } = engine({ signal: async (_peer, kind) => {
       if (kind === 403) throw new Error('connection lost');
