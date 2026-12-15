@@ -844,6 +844,79 @@ describe('invisible payments in the composer and the context panel', () => {
     expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('hello stranger');
   });
 
+  describe('a stranger\'s price refused for asking too often (429)', () => {
+    const PAY = ['message_send', 'budget_approve', 'budget_set', 'first_contact_request', 'payment_pay', 'payment_keysend', 'spend_open', 'spend_reconcile'];
+    const RATE = '/messages/first-contact/quote failed (429): the target rate-limits admission quotes; retry in 10 s';
+    const stranger = (fcq: (n: number) => unknown) => {
+      let n = 0;
+      return stubHost(budgetView(), {
+        price_quote: (args) => (args!.peer === NEW
+          ? { kind: 0, own_msat: 1000, peer_msat: null, peer_age_secs: null, max_routing_fee_msat: 0, peer_stale: false }
+          : { kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
+        first_contact_quote: (args) => fcq(++n) ?? ({ recipient: args!.peer, admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 0, total_msat: 2000, expires_at: Math.floor(Date.now() / 1000) + 600 }),
+      });
+    };
+    const open = async () => {
+      await openShell();
+      $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
+      type('[data-composer] textarea', 'hello stranger');
+    };
+
+    it('waits the time it names, asks once more, and the price arrives; nothing is paid', async () => {
+      const host = stranger(n => { if (n === 1) throw RATE; return undefined; });
+      await open();
+      await waitFor(() => expect(host.used('first_contact_quote')).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(host.used('first_contact_quote')).toHaveLength(1);
+      expect(text('[data-composer]')).not.toContain('first-contact quote unavailable');
+      await vi.advanceTimersByTimeAsync(1_500);
+      await waitFor(() => expect(host.used('first_contact_quote')).toHaveLength(2));
+      await waitFor(() => expect($('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('2000'));
+      for (const cmd of PAY) expect(host.used(cmd), cmd).toHaveLength(0);
+      expect(host.state.budget.rows).toEqual([]);
+    });
+
+    it('asks again at most once: a second 429 shows unavailable, and Retry asks anew', async () => {
+      const host = stranger(n => { if (n <= 2) throw RATE; return undefined; });
+      await open();
+      await waitFor(() => expect(host.used('first_contact_quote')).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(host.used('first_contact_quote')).toHaveLength(2);
+      await waitFor(() => expect(text('[data-composer]')).toContain('first-contact quote unavailable'));
+      $<HTMLButtonElement>('[data-price-retry]')!.click();
+      await waitFor(() => expect(host.used('first_contact_quote')).toHaveLength(3));
+      for (const cmd of PAY) expect(host.used(cmd), cmd).toHaveLength(0);
+    });
+
+    it('any other refusal is not retried', async () => {
+      const host = stranger(() => { throw '/messages/first-contact/quote failed (503): target refused admission quote'; });
+      await open();
+      await waitFor(() => expect(host.used('first_contact_quote')).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(host.used('first_contact_quote')).toHaveLength(1);
+    });
+
+    it('a longer named wait is capped at 30 s', async () => {
+      const host = stranger(n => { if (n === 1) throw RATE.replace('10 s', '300 s'); return undefined; });
+      await open();
+      await waitFor(() => expect(host.used('first_contact_quote')).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(host.used('first_contact_quote')).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await waitFor(() => expect(host.used('first_contact_quote')).toHaveLength(2));
+    });
+
+    it('leaving the stranger before the wait ends asks nothing more', async () => {
+      const host = stranger(n => { if (n === 1) throw RATE; return undefined; });
+      await open();
+      await waitFor(() => expect(host.used('first_contact_quote')).toHaveLength(1));
+      $<HTMLButtonElement>(`[data-track="peer:${ROBIN}"]`)!.click();
+      await waitFor(() => expect($('[data-track="peer:' + ROBIN + '"][aria-current]') ?? $('[data-track="peer:' + ROBIN + '"]')).not.toBeNull());
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(host.used('first_contact_quote').filter(c => (c.args as { peer?: string })?.peer === NEW)).toHaveLength(1);
+    });
+  });
+
   it('a contact with a known price reads no door quote while typing (the sheet reads it)', async () => {
     const host = stubHost(budgetView());
     await openShell();
