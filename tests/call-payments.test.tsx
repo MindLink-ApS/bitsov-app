@@ -115,6 +115,117 @@ describe('paying the minutes of one outgoing call', () => {
     return { minutes, deps, views, stops, last, confirmed };
   }
 
+  /** A session the owner's Ring tap armed (`confirmWithinAgreed`), with the hold replies given. */
+  function ringSession(node: ReturnType<typeof fakeNode>, o: { armed?: boolean; most?: number; hold?: MinutesDeps['hold']; pay?: MinutesDeps['pay'] } = {}) {
+    const views: MinutesView[] = [];
+    const stops: MinutesStop[] = [];
+    const deps: MinutesDeps = {
+      status: vi.fn(async () => ok(node.status())),
+      hold: vi.fn(o.hold ?? (async () => ok(node.status()))),
+      pay: vi.fn(o.pay ?? (async (_peer, _call, seq) => { node.settle(seq); return ok(receipt(seq)); })),
+    };
+    const minutes = createCallMinutes({
+      peer: A, callId: ID, agreedBlockMsat: BLOCK, reservationMaxMsat: o.most ?? QUOTE.reservation_max_msat!, pays: true, deps, now: () => Date.now(),
+      onChange: (v) => views.push(v), onStop: (s) => stops.push(s), confirmWithinAgreed: o.armed ?? true,
+    });
+    const confirms = () => (deps.hold as ReturnType<typeof vi.fn>).mock.calls.filter((c) => c[2] !== null);
+    return { minutes, deps, views, stops, last: () => views[views.length - 1], confirms };
+  }
+
+  it('one action: a hold within what Ring showed is confirmed once by the app, at the node’s exact total', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+    const s = ringSession(node);
+    await s.minutes.refresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.confirms()).toEqual([[A, ID, 10 * (BLOCK + FEE)]]);
+    expect(s.last()).toMatchObject({ confirmed: true, autoConfirming: false, holdError: null });
+    // Reading the same hold again confirms nothing more.
+    await s.minutes.refresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.confirms()).toHaveLength(1);
+    expect(s.deps.pay).not.toHaveBeenCalled();
+  });
+
+  it('one action: a hold above what Ring showed, or a dearer minute, is never confirmed by the app', async () => {
+    const above = ringSession(fakeNode({ now: () => Date.now(), minutes: 10 }), { most: 10 * (BLOCK + FEE) - 1 });
+    await above.minutes.refresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(above.confirms()).toEqual([]);
+    expect(above.last()).toMatchObject({ confirmed: false });
+    expect(above.last().autoConfirming ?? false).toBe(false);
+    const dearer = ringSession(fakeNode({ now: () => Date.now(), minutes: 10, perBlock: BLOCK + 1 }));
+    await dearer.minutes.refresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(dearer.confirms()).toEqual([]);
+    expect(dearer.last().confirmed).toBe(false);
+  });
+
+  it('one action: a call that no Ring tap placed never confirms its own hold', async () => {
+    const s = ringSession(fakeNode({ now: () => Date.now(), minutes: 10 }), { armed: false });
+    await s.minutes.refresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.confirms()).toEqual([]);
+    expect(s.last().confirmed).toBe(false);
+    // The owner's own button still works there.
+    await s.minutes.confirm();
+    expect(s.confirms()).toHaveLength(1);
+    expect(s.last().confirmed).toBe(true);
+  });
+
+  it('one action: a device that may not spend is refused at the host, nothing is confirmed, and the app does not try again', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+    const s = ringSession(node, { hold: async (_p, _c, confirm) => confirm === null ? ok(node.status()) : fail('spend_not_allowed', 'This device needs spending approval. Nothing was held.') });
+    await s.minutes.refresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.confirms()).toHaveLength(1);
+    expect(s.last()).toMatchObject({ confirmed: false, autoConfirming: false, holdError: 'This device needs spending approval. Nothing was held.' });
+    for (let i = 0; i < 3; i++) { await s.minutes.refresh(); await vi.advanceTimersByTimeAsync(1); }
+    expect(s.confirms()).toHaveLength(1);
+    expect(s.deps.pay).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['room for one such hold and a half: the second is the owner’s to confirm', 1.5, 1],
+    ['room for two: the app may confirm the second too', 2, 2],
+  ] as const)('one action: what the app confirms by itself for one call never adds up past what Ring showed (%s)', async (_name, room, expected) => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+    const total = 10 * (BLOCK + FEE);
+    // The host has no confirmation for the first minute (it lost it): the hold is unconfirmed again.
+    let lost = false;
+    const s = ringSession(node, { most: total * room, pay: async (_p, _c, seq) => {
+      if (!lost) { lost = true; return fail('call_hold_unconfirmed', 'Confirm the hold first. Nothing was paid.'); }
+      node.settle(seq); return ok(receipt(seq));
+    } });
+    await s.minutes.refresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.confirms()).toEqual([[A, ID, total]]);
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(lost).toBe(true);
+    expect(s.confirms()).toHaveLength(expected);
+    expect(s.last().confirmed).toBe(expected === 2);
+  });
+
+  it('one action: a confirmation of the app’s own that fails turns it off for the rest of the call', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 10 });
+    let failed = false;
+    const s = ringSession(node, { hold: async (_p, _c, confirm) => {
+      if (confirm !== null && !failed) { failed = true; return fail('node_unreachable', 'Your box could not be reached. Nothing was paid.'); }
+      return ok(node.status());
+    } });
+    await s.minutes.refresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.last()).toMatchObject({ confirmed: false, holdError: 'Your box could not be reached. Nothing was paid.' });
+    // Even a different, smaller hold is the owner's to confirm now.
+    node.reservation = { ...node.reservation!, reserved_msat: 5 * (BLOCK + FEE), remaining_msat: 5 * (BLOCK + FEE), max_call_minutes: 5 };
+    await s.minutes.refresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.confirms()).toHaveLength(1);
+    await s.minutes.confirm();
+    expect(s.confirms()).toHaveLength(2);
+    expect(s.last().confirmed).toBe(true);
+  });
+
   it('a call is paid to its hold, at the exact boundary, and a minute past it is refused and ends the call', async () => {
     const node = fakeNode({ now: () => Date.now(), minutes: 3 });
     const s = session(node);
@@ -732,6 +843,86 @@ describe('the call engine with paid minutes', () => {
     expect(e.signals.map((x) => x.kind)).toEqual([401]);
     expect(e.last().phase).not.toBe('incoming');
     expect(e.last().error ?? '').not.toMatch(/ends in/);
+  });
+
+  it('one action: a call placed without the Ring tap’s mark never confirms its own hold; the Ring tap’s call does, once', async () => {
+    const confirmsOf = (m: MinutesDeps) => (m.hold as ReturnType<typeof vi.fn>).mock.calls.filter((c) => c[2] !== null);
+    // Any caller of place() that is not a Ring button (an assistant, a link, a notification): no mark, no consent.
+    const plain = minutesOf(fakeNode({ now: () => Date.now() }), vi.fn());
+    const a = engine(plain);
+    await a.engine.place(A, 'audio', QUOTE);
+    await vi.waitFor(() => expect((plain.hold as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(0));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(confirmsOf(plain)).toEqual([]);
+    expect(a.last().minutes).toMatchObject({ confirmed: false });
+    a.engine.dismiss();
+    // The same call from the Ring button.
+    const node = fakeNode({ now: () => Date.now() });
+    const rung = minutesOf(node, vi.fn());
+    const b = engine(rung);
+    await b.engine.place(A, 'audio', QUOTE, true);
+    await vi.waitFor(() => expect(confirmsOf(rung)).toEqual([[A, ID, node.reservation!.reserved_msat]]));
+    await vi.waitFor(() => expect(b.last().minutes).toMatchObject({ confirmed: true }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(confirmsOf(rung)).toHaveLength(1);
+    b.engine.dismiss();
+  });
+
+  it('one action: only the two Ring buttons mark a call as placed by Ring, anywhere in the app', async () => {
+    const { readdirSync, readFileSync, statSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const files: string[] = [];
+    const walk = (dir: string) => { for (const f of readdirSync(dir)) { const p = join(dir, f); if (statSync(p).isDirectory()) walk(p); else if (/\.tsx?$/.test(f)) files.push(p); } };
+    walk(join(__dirname, '..', 'src'));
+    // Every call of the engine's place() with a fourth argument, and every other way to arm the session.
+    const marked: string[] = [];
+    const armed: string[] = [];
+    for (const file of files) {
+      for (const line of readFileSync(file, 'utf8').split('\n')) {
+        if (/\.place\([^;]*,[^;]*,[^;]*,[^;)]+\)/.test(line)) marked.push(`${file.split('/src/')[1]}: ${line.trim()}`);
+        if (/confirmWithinAgreed\s*:/.test(line) && !/^\s*(\*|\/\/)/.test(line)) armed.push(`${file.split('/src/')[1]}: ${line.trim()}`);
+      }
+    }
+    expect(marked).toEqual([
+      // The Ring button's action, named for what it is.
+      'control/Shell.tsx: placeCallByRing: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true); },',
+      // Ring on an ended call.
+      'control/Shell.tsx: callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote, true); }}',
+    ]);
+    // The session is armed in one place, and only from that mark.
+    expect(armed).toEqual(['control/call.ts: confirmWithinAgreed: pays && byRing,']);
+    // placeCallByRing, the action that carries the mark, is called only by the Ring buttons' own place().
+    const shell = readFileSync(join(__dirname, '..', 'src', 'control', 'Shell.tsx'), 'utf8');
+    expect(shell.match(/placeCallByRing\(/g)).toHaveLength(1);
+    expect(shell).not.toMatch(/\bplaceCall\b/);
+    expect(shell).toContain('const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCallByRing(props.peer, media, q); };');
+    // Ring on an ended call: its one caller is the priced call-again button.
+    const again = shell.split('\n').filter((l) => /callAgain\(/.test(l));
+    expect(again).toHaveLength(1);
+    expect(again[0]).toContain('data-call-again-confirm');
+    // And that place() runs only from the header confirm's Ring button.
+    expect(shell.match(/[^.\w]place\(m\)/g)).toHaveLength(1);
+    expect(shell).toContain('data-call-confirm={media()} disabled={off() || !priceReady()} onClick={() => { if (off() || !priceReady()) return; const m = media(); setArmed(null); place(m); }}');
+  });
+
+  it('one action: the host’s hold confirmation can never raise a Touch ID or approval prompt (it would appear while it rings)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const host = readFileSync(join(__dirname, '..', 'src-tauri', 'src', 'app.rs'), 'utf8');
+    // The command is the window check and do_call_hold, nothing else.
+    const cmd = host.slice(host.indexOf('async fn call_hold('), host.indexOf('/// `POST /messages/compose` for one call signal'));
+    expect(cmd.length).toBeLessThan(1500);
+    expect(cmd.length).toBeGreaterThan(100);
+    expect(cmd).toContain('reject_sealed_window(&window)?;');
+    expect(cmd).toContain('do_call_hold(state.inner(), &peer, &call_id, confirm_reserved_msat).await');
+    // Everything do_call_hold runs: the node's call status, the kept consent, and a hangup when refused.
+    const path = host.slice(host.indexOf('async fn hang_up_unpaid_call('), host.indexOf('async fn read_call_status('));
+    expect(path.length).toBeLessThan(40_000);
+    expect(path).toContain('async fn checked_call_hold(');
+    expect(path).toContain('async fn do_call_hold(');
+    for (const body of [cmd, path]) {
+      expect(body).not.toMatch(/local_owner|owner_approval|enclave|biometr|touch_id|presence|keychain|[a-z_]*sign[a-z_]*\(/i);
+    }
   });
 
   it('the offer carries the minutes agreed before Ring, for the host to keep; never from an owner session', async () => {
@@ -1510,8 +1701,9 @@ const paired = { state: 'paired', scopes: ['read', 'receive', 'spend'], node_id:
 
 type Reply = (args?: Record<string, unknown>) => unknown;
 
-function stubHost(opts: { quote?: CallQuote | Reply; peers?: string[]; grant?: NodeGrantSummary; offer?: Reply; block?: Reply; hold?: Reply; spendRequest?: Reply; ownerCanGrant?: boolean; minutes?: number; retireOnEnd?: boolean; endKeepsHold?: boolean; endLeavesUnresolved?: boolean; pairing?: Reply; spend?: SpendView; request?: Reply; reconcile?: Reply; dismiss?: Reply; budget?: Reply; cancel?: Reply; replies?: Record<string, Reply> } = {}) {
+function stubHost(opts: { quote?: CallQuote | Reply; peers?: string[]; grant?: NodeGrantSummary; offer?: Reply; block?: Reply; hold?: Reply; confirmFailsOnce?: boolean; spendRequest?: Reply; ownerCanGrant?: boolean; minutes?: number; retireOnEnd?: boolean; endKeepsHold?: boolean; endLeavesUnresolved?: boolean; pairing?: Reply; spend?: SpendView; request?: Reply; reconcile?: Reply; dismiss?: Reply; budget?: Reply; cancel?: Reply; replies?: Record<string, Reply> } = {}) {
   let retired = false;
+  let confirmFailed = false;
   resetContactsForTests();
   setPetname(A, 'Robin');
   const calls: { cmd: string; args?: unknown }[] = [];
@@ -1561,6 +1753,8 @@ function stubHost(opts: { quote?: CallQuote | Reply; peers?: string[]; grant?: N
     call_hold: (args) => {
       if (opts.hold) return opts.hold(args);
       const confirm = (args as { confirm_reserved_msat?: number }).confirm_reserved_msat;
+      // The app's own confirmation did not get through once: the owner's button is the way on.
+      if (opts.confirmFailsOnce && confirm !== undefined && !confirmFailed) { confirmFailed = true; throw { code: 'node_unreachable', message: 'Your box could not be reached. Nothing was paid.' }; }
       if (confirm !== undefined && confirm !== node.reservation?.reserved_msat) throw { code: 'call_hold_changed', message: 'Your node’s hold for this call is not the one you confirmed.' };
       return { ...node.status(), id: callId };
     },
@@ -2373,10 +2567,11 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
-    // The node's exact hold, shown once it rings: no minute is paid until the owner confirms it.
-    await vi.waitFor(() => expect($('[data-call-minutes-confirm]')).not.toBeNull());
-    $<HTMLButtonElement>('[data-call-minutes-confirm]')!.click();
-    await vi.waitFor(() => expect($('[data-call-minutes-confirm]')).toBeNull());
+    // One action is enough: the hold is within what Ring showed, so the app confirms the node's
+    // exact total itself. No second button is ever on screen.
+    await vi.waitFor(() => expect(host.used('call_hold').some((c) => (c.args as { confirm_reserved_msat?: number }).confirm_reserved_msat !== undefined)).toBe(true));
+    expect($('[data-call-minutes-confirm]')).toBeNull();
+    await vi.waitFor(() => expect($('[data-call-minutes="confirm"]')).toBeNull());
     const callId = host.callId();
     host.emitLive({ type: 'message', room_id: null, message: { id: 'ans', kind: 401, sender: A, recipient: OWN, timestamp: Date.now(), plaintext: JSON.stringify({ v: 1, call_id: callId, sdp: nodeRoutedSdp('answer', callId) }), payment_amount_msat: 1000 } });
     return callId;
@@ -2787,7 +2982,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
 
   it('the contact-budget line shows only once the box’s call limit is known: none before any call, then with the 10-minute limit its reservation pinned', async () => {
     const left = 50_000;
-    const host = stubHost({ minutes: 10, budget: () => ({
+    const host = stubHost({ minutes: 10, confirmFailsOnce: true, budget: () => ({
       paused: false, waiting_for_owner: false, ceiling_msat: 500_000, max_daily_msat: 100_000_000, spent_msat: 0, unsettled_msat: 0,
       preset: 'careful', presets: [{ id: 'careful', contact_msat: 50_000, room_msat: 100_000, ceiling_msat: 500_000 }],
       rows: [], autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, window_ms: 600_000,
@@ -2818,8 +3013,30 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_block')).toHaveLength(0);
   }, 15_000);
 
-  it('once it rings, the card shows the node’s exact hold under its own call limit (max_call_minutes) to confirm', async () => {
+  it('Ring is the one action: a hold within what Ring showed is confirmed with no confirm on screen, once', async () => {
     const host = stubHost({ minutes: 60 });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    let sawButton = false;
+    const watch = new MutationObserver(() => { if ($('[data-call-minutes-confirm]')) sawButton = true; });
+    watch.observe(document.body, { childList: true, subtree: true });
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    const confirms = () => host.used('call_hold').filter((c) => (c.args as { confirm_reserved_msat?: number }).confirm_reserved_msat !== undefined);
+    await vi.waitFor(() => expect(confirms()).toHaveLength(1));
+    // The node's exact total, never a figure of the app's own.
+    expect(confirms()[0].args).toEqual({ peer: A, call_id: host.callId(), confirm_reserved_msat: 60 * (BLOCK + FEE) });
+    await vi.waitFor(() => expect($('[data-call-minutes="confirm"]')).toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    watch.disconnect();
+    expect(sawButton).toBe(false);
+    expect(confirms()).toHaveLength(1);
+    // Confirming the hold pays nothing: block 0 is due only from the answer.
+    expect(host.used('call_block')).toHaveLength(0);
+  });
+
+  it('when the app’s own confirmation fails, the card shows the node’s exact hold under its call limit (max_call_minutes) to confirm', async () => {
+    const host = stubHost({ minutes: 60, confirmFailsOnce: true });
     await openShell();
     $<HTMLButtonElement>('[data-call="audio"]')!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
@@ -2828,6 +3045,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect($('[data-call-hold]')!.textContent).toBe(
       `Your node holds ${amount(60 * (BLOCK + FEE), 'up')} for this call: up to 60 minutes (its call limit) at ${amount(BLOCK, 'up')} a minute plus up to ${amount(FEE, 'up')} routing. It releases what is not used when the call ends. No minute is paid until you confirm.`);
     expect(host.used('call_block')).toHaveLength(0);
+    await vi.waitFor(() => expect($('[data-call-minutes-confirm]')).not.toBeNull());
     $<HTMLButtonElement>('[data-call-minutes-confirm]')!.click();
     await vi.waitFor(() => expect(host.used('call_hold').slice(-1)[0]?.args).toEqual({ peer: A, call_id: host.callId(), confirm_reserved_msat: 60 * (BLOCK + FEE) }));
     await vi.waitFor(() => expect($('[data-call-hold]')).toBeNull());
@@ -2838,7 +3056,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     [10, 60, 60],
     [200, 240, 40],
   ])('a call that goes on: a %i-minute hold under a %i-minute call limit says the renewal adds %i minutes', async (held, limit, adds) => {
-    const host = stubHost({ minutes: held, replies: {
+    const host = stubHost({ minutes: held, confirmFailsOnce: true, replies: {
       node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
         lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
         capabilities: ['call_hold_renew_v1'], max_call_minutes: limit }),
@@ -2872,7 +3090,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   });
 
   it('a call that goes on, with a hold already at the 4-hour ceiling: the card does not say it is extended', async () => {
-    stubHost({ minutes: 240, replies: {
+    stubHost({ minutes: 240, confirmFailsOnce: true, replies: {
       node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
         lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
         capabilities: ['call_hold_renew_v1'], max_call_minutes: 240 }),
@@ -2886,7 +3104,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   });
 
   it('next to Confirm hold, the card says the call connects only after you confirm (EN and DA); the line goes once confirmed', async () => {
-    const host = stubHost({ minutes: 60 });
+    const host = stubHost({ minutes: 60, confirmFailsOnce: true });
     await openShell();
     $<HTMLButtonElement>('[data-call="audio"]')!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
@@ -2904,7 +3122,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   });
 
   it('says the hold in Danish too, with the node’s call limit', async () => {
-    stubHost({ minutes: 60 });
+    stubHost({ minutes: 60, confirmFailsOnce: true });
     setLanguagePref('da');
     await openShell();
     $<HTMLButtonElement>('[data-call="audio"]')!.click();
@@ -2912,7 +3130,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-hold]')).not.toBeNull());
     expect($('[data-call-hold]')!.textContent).toContain('højst 60 minutter (dens opkaldsgrænse)');
-    expect($('[data-call-minutes-confirm]')!.textContent).toBe('Bekræft reservation');
+    await vi.waitFor(() => expect($('[data-call-minutes-confirm]')?.textContent).toBe('Bekræft reservation'));
   });
 
   it('a hold above the consent: the host hung up, the card ends with the reason, and no minute is paid', async () => {

@@ -17,6 +17,8 @@ const PROVEN_UNPAID = new Set([
   'call_needs_node_upgrade', 'call_admission_open', 'call_identity_changed',
   // The host refused a call minute before any request: this device sends no call audio.
   'call_uplink_silent',
+  // Refused by the host before any reservation or request for this call.
+  'call_unsupported', 'call_needs_contact',
   // The box approval ends before this call could: refused by the host before dispatch.
   'call_window_short',
   // M6 call minutes: refused by the host before paying, or by the node under its grant / not dispatched.
