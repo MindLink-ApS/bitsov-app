@@ -8402,8 +8402,8 @@ function Composer(props: {
         <p class="err-note" data-composer-note role="status">{note()}</p>
       </Show>
       {/* A draft of only 1-3 emoji shows large like a reaction, but it is a paid message: say so, with the Send price.
-          Gated, the first message's one price is in the reason already. */}
-      <Show when={mode() === 'message' && bigEmojiCount(draft()) > 0 && (shown().msat ?? 0) > 0 && !gatedFirst()}>
+          On a phone that cannot spend, the reason is the one money line: no price for a send that cannot go. */}
+      <Show when={mode() === 'message' && bigEmojiCount(draft()) > 0 && (shown().msat ?? 0) > 0 && !phoneGate()}>
         <p class="muted" data-emoji-price>{tr('emojiOnlyPrice', `${estimatedSats(shown().msat!, shown().estimate, 'up')} ${satUnit(shown().msat!, 'up')}`)}</p>
       </Show>
       <Show when={ownerExpired()}>
