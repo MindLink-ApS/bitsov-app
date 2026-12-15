@@ -4497,7 +4497,8 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // The tap's own fresh read of the price is on its way: one tap, one call.
   const [checking, setChecking] = createSignal(false);
   // Why the confirm opened after a tap on a priced button: the price rose since it was shown, or it is large for this person.
-  const [asked, setAsked] = createSignal<{ why: 'rose' | 'large'; shown: number; now: number } | null>(null);
+  // `limit`: the box's call limit is not the one the button's number was made from.
+  const [asked, setAsked] = createSignal<{ why: 'rose' | 'large' | 'limit'; words: string } | null>(null);
   /** Large for this person (`callLargeForYou`): the number the button shows, judged by limits the owner already set. */
   const large = (w: number) => {
     const book = props.actions.callBook?.() ?? null;
@@ -4521,13 +4522,14 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     const shown = shownCeiling();
     // No amount on the button: no call. It only asks.
     if (shown === null) { arm(media); return; }
-    const ask = (a: { why: 'rose' | 'large'; shown: number; now: number } | null) => {
+    const ask = (a: { why: 'rose' | 'large' | 'limit'; words: string } | null) => {
       setAsked(a);
       setArmed(media);
       queueMicrotask(() => { if (armed() === media) ringBtn?.focus(); });
     };
     const read = ++dialogRead;
     setChecking(true);
+    const shownLimit = limitNow();
     const freshLimit = props.actions.callLimitFresh ? props.actions.callLimitFresh().catch(() => null) : Promise.resolve(limitNow());
     void Promise.all([props.actions.callQuote(props.peer), freshLimit]).then(([r, limit]) => {
       setChecking(false);
@@ -4536,9 +4538,21 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
       setQuote(r.value);
       const now = wholeAt(limit);
       if (now === null || off()) { ask(null); return; }
+      // The dialog that asks shows and sends its own number (the whole consent). With the box's
+      // limit known the tap's number is another one, so the line says what changed and gives no
+      // second amount; with the limit unknown the two are the same number, and both are said.
+      const exact = firstHoldAt(limit) !== null;
+      // A limit that was known and cannot be read now: never a call on the old copy.
+      if (limit === null && shownLimit !== null) { ask({ why: 'limit', words: tr('callAskLimitUnread') }); return; }
+      // A limit so long that its first hold is not under the whole ceiling has no one-tap number: it asks.
+      if (limit !== null && !exact) { ask(limit !== shownLimit ? { why: 'limit', words: tr('callAskLimitNow', String(limit)) } : null); return; }
       // Never above what the button showed at the tap, without asking.
-      if (now > shown) { ask({ why: 'rose', shown, now }); return; }
-      if (large(now)) { ask({ why: 'large', shown, now }); return; }
+      if (now > shown) {
+        ask(limit !== shownLimit ? { why: 'limit', words: tr('callAskLimitNow', String(limit)) }
+          : { why: 'rose', words: exact ? tr('callAskPriceRosePlain') : tr('callAskPriceRose', fmtAmount(shown, 'up'), fmtAmount(now, 'up')) });
+        return;
+      }
+      if (large(now)) { ask({ why: 'large', words: exact ? tr('callAskLargePlain') : tr('callAskLarge', fmtAmount(now, 'up')) }); return; }
       placeTap(media, limit);
     });
   };
@@ -4615,7 +4629,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
               <Show when={priceReady() && cost() !== null && !(nodeRoutedAudio() && quote()?.block_msat != null && quote()?.reservation_max_msat != null)}>{' '}<span class="hint">{tr('uiUpTo105')} {fmtAmount(cost()!, 'up')}{tr('uiNothingIsPaidUntilYouPressRing')}</span></Show>
             </p>
             <Show when={asked()}>{(a) => <p class="call-cost-line" role="status" data-call-asked={a().why}>
-              {a().why === 'rose' ? tr('callAskPriceRose', fmtAmount(a().shown, 'up'), fmtAmount(a().now, 'up')) : tr('callAskLarge', fmtAmount(a().now, 'up'))}
+              {a().words}
             </p>}</Show>
             <Show when={!priceReady() || fetching()}><p class="hint" role="status" data-call-fetching={fetching() ? '' : undefined}>{why() ?? tr('callFetchingPrice')}</p></Show>
             <Show when={nodeRoutedAudio()}>

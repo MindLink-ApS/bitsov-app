@@ -3074,8 +3074,9 @@ describe('the shell: consent, running cost, stop states and summary', () => {
         const btn = await showing(shownAt(10));
         limit = 20;
         btn.click();
-        await vi.waitFor(() => expect($('[data-call-asked="rose"]')).not.toBeNull());
-        expect($('[data-call-asked]')!.textContent).toBe('The price went up: it was up to 198 sats, now up to 348 sats.');
+        await vi.waitFor(() => expect($('[data-call-asked="limit"]')).not.toBeNull());
+        // What changed, and no second amount above a dialog that shows and sends its own.
+        expect($('[data-call-asked]')!.textContent).toBe('Your box now allows calls up to 20 minutes.');
         await settle();
         expect(host.used('call_signal')).toHaveLength(0);
         expect(host.used('call_block')).toHaveLength(0);
@@ -3083,9 +3084,9 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       });
 
       it.each([
-        ['the hangup’s routing allowance', { signal_max_routing_fee_msat: QUOTE.signal_max_routing_fee_msat + 3_000 }, 'now up to 201 sats.'],
-        ['a minute’s routing allowance', { block_max_routing_fee_msat: FEE + 1_000 }, 'now up to 208 sats.'],
-      ])('the box’s fee is higher than the app’s copy (%s): the tap asks, and nothing is sent or paid', async (_what, change, words) => {
+        ['the hangup’s routing allowance', { signal_max_routing_fee_msat: QUOTE.signal_max_routing_fee_msat + 3_000 }],
+        ['a minute’s routing allowance', { block_max_routing_fee_msat: FEE + 1_000 }],
+      ])('the box’s fee is higher than the app’s copy (%s): the tap asks, and nothing is sent or paid', async (_what, change) => {
         let q: CallQuote = QUOTE;
         const host = stubHost({ minutes: 10, quote: () => q, replies: overviewAt(() => 10) });
         await openShell();
@@ -3093,7 +3094,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
         q = { ...QUOTE, ...change };
         btn.click();
         await vi.waitFor(() => expect($('[data-call-asked="rose"]')).not.toBeNull());
-        expect($('[data-call-asked]')!.textContent).toBe(`The price went up: it was up to 198 sats, ${words}`);
+        expect($('[data-call-asked]')!.textContent).toBe('The price went up since the button showed it.');
         await settle();
         expect(host.used('call_signal')).toHaveLength(0);
         expect(host.used('call_block')).toHaveLength(0);
@@ -3107,8 +3108,8 @@ describe('the shell: consent, running cost, stop states and summary', () => {
         const btn = await showing(shownAt(10));
         fail = true;
         btn.click();
-        await vi.waitFor(() => expect($('[data-call-asked="rose"]')).not.toBeNull());
-        expect($('[data-call-asked]')!.textContent).toBe('The price went up: it was up to 198 sats, now up to 3 642 sats.');
+        await vi.waitFor(() => expect($('[data-call-asked="limit"]')).not.toBeNull());
+        expect($('[data-call-asked]')!.textContent).toBe('Your box’s call limit could not be read just now.');
         await settle();
         expect(host.used('call_signal')).toHaveLength(0);
       });
@@ -3120,7 +3121,30 @@ describe('the shell: consent, running cost, stop states and summary', () => {
         const btn = await showing(shownAt(10));
         limit = null;
         btn.click();
-        await vi.waitFor(() => expect($('[data-call-asked="rose"]')).not.toBeNull());
+        await vi.waitFor(() => expect($('[data-call-asked="limit"]')).not.toBeNull());
+        await settle();
+        expect(host.used('call_signal')).toHaveLength(0);
+      });
+
+      it('a 240-minute call limit has no one-tap number (its first hold is not under the whole ceiling): the tap only asks', async () => {
+        const host = stubHost({ minutes: 240, replies: overviewAt(() => 240) });
+        await openShell();
+        const btn = await showing(2 * QUOTE.call_total_msat! + QUOTE.reservation_max_msat!);
+        btn.click();
+        await vi.waitFor(() => expect($('[data-call-confirm-box]')).not.toBeNull());
+        expect($('[data-call-asked]')).toBeNull();
+        await settle();
+        expect(host.used('call_signal')).toHaveLength(0);
+      });
+
+      it('a call limit raised to 240 minutes at the tap asks and says so', async () => {
+        let limit = 10;
+        const host = stubHost({ minutes: 240, replies: overviewAt(() => limit) });
+        await openShell();
+        const btn = await showing(shownAt(10));
+        limit = 240;
+        btn.click();
+        await vi.waitFor(() => expect($('[data-call-asked="limit"]')?.textContent).toBe('Your box now allows calls up to 240 minutes.'));
         await settle();
         expect(host.used('call_signal')).toHaveLength(0);
       });
