@@ -219,36 +219,52 @@ for failure in [errSecUserCanceled, errSecAuthFailed, errSecInteractionNotAllowe
 }
 print("PASS: entitlement selection and shared authentication context for protected reads")
 
+// Some environments (a sandbox without LocalAuthentication) cannot hold a
+// context that forbids interaction. The two groups below need one. There they
+// are skipped by name, never passed: a SKIP line is not a PASS line, and every
+// other group still runs and still fails the probe on a real defect.
+// BITSOV_TEST_NO_LACONTEXT=1 forces that path, to pin the skip itself.
+let noContextForced = ProcessInfo.processInfo.environment["BITSOV_TEST_NO_LACONTEXT"] == "1"
+let headlessHandleOrNil = noContextForced ? nil : "Storage smoke".withCString { bitsov_auth_context_create($0, 2) }
+let skipNoContext = "no LocalAuthentication context (environment)"
+
 // The packaged smoke must fail rather than display authentication UI. Exercise
 // its real context factory and the same readData query used by identity reads.
-let headlessHandle = "Storage smoke".withCString { bitsov_auth_context_create($0, 2) }!
-let headlessContext = Unmanaged<LAContext>.fromOpaque(headlessHandle).takeUnretainedValue()
-var headlessStore = signingStore
-headlessStore.copy = { query, _ in
-    let q = query as! [CFString: Any]
-    precondition(q[kSecUseAuthenticationContext] as? LAContext === headlessContext)
-    precondition(headlessContext.interactionNotAllowed)
-    return errSecInteractionNotAllowed
+if let headlessHandle = headlessHandleOrNil {
+    let headlessContext = Unmanaged<LAContext>.fromOpaque(headlessHandle).takeUnretainedValue()
+    var headlessStore = signingStore
+    headlessStore.copy = { query, _ in
+        let q = query as! [CFString: Any]
+        precondition(q[kSecUseAuthenticationContext] as? LAContext === headlessContext)
+        precondition(headlessContext.interactionNotAllowed)
+        return errSecInteractionNotAllowed
+    }
+    let (headlessStatus, headlessData) = headlessStore.readData("profile/app-client", context: headlessContext)
+    precondition(headlessStatus == errSecInteractionNotAllowed && headlessData == nil)
+    bitsov_auth_context_release(headlessHandle)
+    print("PASS: packaged storage smoke forbids authentication UI on protected identity reads")
+} else {
+    print("SKIP: packaged storage smoke: \(skipNoContext)")
 }
-let (headlessStatus, headlessData) = headlessStore.readData("profile/app-client", context: headlessContext)
-precondition(headlessStatus == errSecInteractionNotAllowed && headlessData == nil)
-bitsov_auth_context_release(headlessHandle)
-print("PASS: packaged storage smoke forbids authentication UI on protected identity reads")
 
-let publicMetadata = Data(repeating: 4, count: 65)
-let metadataStore = ClientKeychain(copy: { query, output in
-    let q = query as! [CFString: Any]
-    precondition(q[kSecReturnData] == nil && q[kSecValueData] == nil)
-    precondition(q[kSecReturnAttributes] as? Bool == true)
-    precondition((q[kSecUseAuthenticationContext] as? LAContext)?.interactionNotAllowed == true)
-    output?.pointee = [kSecAttrGeneric: publicMetadata] as CFDictionary
-    return errSecSuccess
-})
-for _ in 0..<20 {
-    let (status, publicKey) = metadataStore.metadata("profile/app-client")
-    precondition(status == errSecSuccess && publicKey == publicMetadata)
+if headlessHandleOrNil != nil {
+    let publicMetadata = Data(repeating: 4, count: 65)
+    let metadataStore = ClientKeychain(copy: { query, output in
+        let q = query as! [CFString: Any]
+        precondition(q[kSecReturnData] == nil && q[kSecValueData] == nil)
+        precondition(q[kSecReturnAttributes] as? Bool == true)
+        precondition((q[kSecUseAuthenticationContext] as? LAContext)?.interactionNotAllowed == true)
+        output?.pointee = [kSecAttrGeneric: publicMetadata] as CFDictionary
+        return errSecSuccess
+    })
+    for _ in 0..<20 {
+        let (status, publicKey) = metadataStore.metadata("profile/app-client")
+        precondition(status == errSecSuccess && publicKey == publicMetadata)
+    }
+    print("PASS: repeated metadata lookups request attributes only and forbid authentication UI")
+} else {
+    print("SKIP: repeated metadata lookups: \(skipNoContext)")
 }
-print("PASS: repeated metadata lookups request attributes only and forbid authentication UI")
 
 // No passcode: the bridge reports its own status, without prompting, so the app
 // can open Settings. Other statuses, a missing item and a cancel are unchanged.
@@ -263,3 +279,37 @@ precondition(!passcodeNotSet { error in
     error = NSError(domain: LAErrorDomain, code: LAError.biometryNotEnrolled.rawValue); return false })
 precondition(!passcodeNotSet { _ in true })
 print("PASS: a missing passcode is reported as its own status, without authentication UI")
+
+// A fresh install on a real phone: Rust names the store under /private/var/…,
+// Application Support reads /var/…, and `app-client` does not exist yet. The
+// account must still be the path relative to Application Support.
+do {
+    let fm = FileManager.default
+    let made = fm.temporaryDirectory.appendingPathComponent("bitsov-account-\(UUID().uuidString)", isDirectory: true)
+    let support = made.appendingPathComponent("Application Support", isDirectory: true)
+    try fm.createDirectory(at: support.appendingPathComponent("profile", isDirectory: true), withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: made) }
+    let short = support.resolvingSymlinksInPath().path
+    precondition(short.hasPrefix("/var/"), "the temporary folder is expected under /var: \(short)")
+    let long = "/private" + short
+    precondition(fm.fileExists(atPath: long))
+    let missing = URL(fileURLWithPath: long + "/profile/app-client", isDirectory: true)
+    // The trap itself: the missing folder keeps /private, its existing parent does not.
+    precondition(missing.standardizedFileURL.path.hasPrefix("/private/var/"))
+    precondition(!URL(fileURLWithPath: long, isDirectory: true).standardizedFileURL.path.hasPrefix("/private/"))
+    func account(_ root: String, _ directory: String) -> String? {
+        try? clientAccountName(root: URL(fileURLWithPath: root, isDirectory: true),
+            directory: URL(fileURLWithPath: directory, isDirectory: true))
+    }
+    for root in [short, long] {
+        precondition(account(root, long + "/profile/app-client") == "profile/app-client")
+        precondition(account(root, short + "/profile/app-client") == "profile/app-client")
+    }
+    try fm.createDirectory(at: missing, withIntermediateDirectories: false)
+    precondition(account(short, long + "/profile/app-client") == "profile/app-client")
+    // Still refused: another leaf, a path outside Application Support, and a way out with "..".
+    for refused in [long + "/profile/other", made.path + "/elsewhere/app-client", long + "/profile/../../app-client"] {
+        precondition(account(short, refused) == nil, refused)
+    }
+}
+print("PASS: a not-yet-created store under /private/var maps to the same account")
