@@ -3,10 +3,10 @@ import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ControlCenter, PAYMENT_RECHECK_MS } from '../src/control/Shell';
+import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import type { Artifact, PaymentReceipt } from '../src/control/types';
-import { logActivity, loggedActivity, openPaymentCards, resetActivityLog, settleCard } from '../src/control/wallet';
+import { loggedActivity, openPaymentCards, resetActivityLog, settleCard } from '../src/control/wallet';
 import { setLanguagePref } from '../src/i18n';
 
 // The chat card and the Activity row are one payment: the same outcome check moves both,
@@ -95,60 +95,48 @@ it('settleCard: forward to settled only, only for its own ledger id, never back 
   expect(openPaymentCards([card('pending'), card('settled', 'h2'), card('failed', 'h3'), card('pending', null)])).toEqual(['h1']);
 });
 
-// The re-check the card's words promise ("BitSov is checking with your box"): an interval that
-// reads the box's book only while some payment is open. Taken from setInterval and run by hand.
-const recheckTimer = (spy: { mock: { calls: unknown[][] } }) => {
-  const call = spy.mock.calls.find((c: unknown[]) => c[1] === PAYMENT_RECHECK_MS);
-  expect(call).toBeDefined();
-  return call![0] as () => void;
+// The app's book learns an open payment's outcome only when it is checked (Reconcile), never by
+// itself. So the card makes no claim that anything is checking: it carries the check instead.
+const reconcileSettles = (source: ReturnType<typeof sampleSource>) => {
+  let reconciled = false;
+  source.spendReconcile = vi.fn(async () => { reconciled = true; return 'Previous action settled. Nothing was dispatched again.'; });
+  source.paymentOutcome = vi.fn(async () => ({ status: reconciled ? 'settled' as const : 'open' as const }));
 };
+const cardCheck = () => find<HTMLButtonElement>('[data-artifact="payment"] [data-spend-reconcile]');
 
-it('an open card shows the still mark, says not known, and never says sent or paid', async () => {
+it('an open card shows the still mark, says not known, carries the check, and never says sent or paid', async () => {
   await open(() => 'open');
   const card = find('[data-pay-unknown]')!;
   expect(card.textContent).toContain('◷');
   expect(card.textContent).toContain(UNKNOWN);
+  expect(card.textContent).not.toMatch(/checking/i);
+  expect(cardCheck()?.textContent).toContain('Check pending result');
   expect(find('[data-artifact="payment"]')!.textContent).not.toMatch(/You sent|Paid/);
   expect(find('[data-pay-settled]')).toBeNull();
 });
 
-it('without a tap, the re-check moves the card and the Activity row together', async () => {
-  const spy = vi.spyOn(globalThis, 'setInterval');
-  const source = await open(() => 'settled');
-  expect(row()?.status).toBe('pending');
-  expect(find('[data-artifact="payment"]')!.getAttribute('data-status')).not.toBe('settled');
-  recheckTimer(spy)();
+it('while the book still says open, the card stays not known and nothing is paid again', async () => {
+  const source = await open(() => 'open');
+  source.spendReconcile = vi.fn(async () => 'Nothing settled yet.');
+  cardCheck()!.click();
+  await vi.waitFor(() => expect(source.spendReconcile).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(vi.mocked(source.paymentOutcome)).toHaveBeenCalledWith('h1'));
+  await new Promise((r) => setTimeout(r, 0));
+  expect(find('[data-pay-unknown]')).not.toBeNull();
+  expect(find('[data-pay-settled]')).toBeNull();
+  expect(row()!.status).toBe('pending');
+  expect(source.keysend).toHaveBeenCalledTimes(1);
+});
+
+it('the card’s check settles the book, then the card and the Activity row both say paid', async () => {
+  const source = await open(() => 'open');
+  reconcileSettles(source);
+  cardCheck()!.click();
   await vi.waitFor(() => expect(find('[data-pay-settled]')?.textContent).toContain(PAID));
   expect(find('[data-pay-unknown]')).toBeNull();
-  // One pass, one answer: the card and the row agree.
   expect(find('[data-artifact="payment"]')!.getAttribute('data-status')).toBe('settled');
   expect(row()!.status).toBe('settled');
-  expect(vi.mocked(source.paymentOutcome)).toHaveBeenCalledWith('h1');
-});
-
-it('the re-check reads nothing while no payment is open', async () => {
-  const spy = vi.spyOn(globalThis, 'setInterval');
-  const source = sampleSource({ firstLiveMs: 1e9 });
-  source.paymentOutcome = vi.fn(async () => ({ status: 'settled' as const }));
-  mount = document.createElement('div'); document.body.appendChild(mount);
-  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
-  await vi.waitFor(() => expect(find('[data-composer]')).not.toBeNull());
-  recheckTimer(spy)();
-  await new Promise((r) => setTimeout(r, 0));
-  expect(source.paymentOutcome).not.toHaveBeenCalled();
-});
-
-const tick = async (spy: { mock: { calls: unknown[][] } }) => { recheckTimer(spy)(); await new Promise((r) => setTimeout(r, 0)); await new Promise((r) => setTimeout(r, 0)); };
-
-it('the re-check only reads: no second payment, no reconcile, nothing sent', async () => {
-  const spy = vi.spyOn(globalThis, 'setInterval');
-  const source = await open(() => 'open');
-  const before = { keysend: vi.mocked(source.keysend).mock.calls.length, reconcile: vi.mocked(source.spendReconcile).mock.calls.length };
-  for (let i = 0; i < 3; i++) await tick(spy);
-  expect(vi.mocked(source.paymentOutcome).mock.calls.length).toBeGreaterThanOrEqual(3);
-  expect(vi.mocked(source.keysend).mock.calls.length).toBe(before.keysend);
-  expect(vi.mocked(source.spendReconcile).mock.calls.length).toBe(before.reconcile);
-  expect(find('[data-pay-unknown]')).not.toBeNull();
+  expect(source.keysend).toHaveBeenCalledTimes(1);
 });
 
 it('the outcome check asks the box one thing only: the payment outcome', () => {
@@ -159,57 +147,18 @@ it('the outcome check asks the box one thing only: the payment outcome', () => {
   expect(body.match(/source\.[a-zA-Z]+/g)).toEqual(['source.paymentOutcome']);
 });
 
-it('once the result is final, the re-check stops asking', async () => {
-  const spy = vi.spyOn(globalThis, 'setInterval');
-  const source = await open(() => 'settled');
-  await tick(spy);
-  await vi.waitFor(() => expect(find('[data-pay-settled]')).not.toBeNull());
-  const asked = vi.mocked(source.paymentOutcome).mock.calls.length;
-  for (let i = 0; i < 3; i++) await tick(spy);
-  expect(vi.mocked(source.paymentOutcome).mock.calls.length).toBe(asked);
-});
-
-it('when the box changes, the re-check stops asking about the old box’s payment', async () => {
-  const spy = vi.spyOn(globalThis, 'setInterval');
-  const other = sampleSource({ firstLiveMs: 1e9 });
-  other.paymentOutcome = vi.fn(async () => ({ status: 'settled' as const }));
-  const [box, setBox] = createSignal<ReturnType<typeof sampleSource> | undefined>(undefined);
-  const source = await open(() => 'open', (own) => box() ?? own);
-  await tick(spy);
-  const asked = vi.mocked(source.paymentOutcome).mock.calls.length;
-  expect(asked).toBeGreaterThanOrEqual(1);
-  setBox(other);
-  for (let i = 0; i < 3; i++) await tick(spy);
-  expect(vi.mocked(source.paymentOutcome).mock.calls.length).toBe(asked);
-  expect(other.paymentOutcome).not.toHaveBeenCalled();
-  expect(find('[data-pay-unknown]')).not.toBeNull();
-});
-
-it('the re-check asks only about payments made here, not older open rows from before', async () => {
-  const spy = vi.spyOn(globalThis, 'setInterval');
-  logActivity([{ id: 'older', at: 1, kind: 'payment', direction: 'out', msat: 5000, who: null, label: 'older', status: 'pending', pendingId: 'older-box' }]);
-  const source = await open(() => 'open');
-  for (let i = 0; i < 2; i++) await tick(spy);
-  const asked = vi.mocked(source.paymentOutcome).mock.calls.map((c) => c[0]);
-  expect(asked).toContain('h1');
-  expect(asked).not.toContain('older-box');
-});
-
 it('an answer that arrives after the box changed moves neither the card nor the row', async () => {
-  const spy = vi.spyOn(globalThis, 'setInterval');
   const other = sampleSource({ firstLiveMs: 1e9 });
   other.paymentOutcome = vi.fn(async () => ({ status: 'open' as const }));
   const [box, setBox] = createSignal<ReturnType<typeof sampleSource> | undefined>(undefined);
   let answer: ((v: { status: 'settled' }) => void) | undefined;
   const source = await open(() => 'open', (own) => box() ?? own);
   source.paymentOutcome = vi.fn(() => new Promise<{ status: 'settled' }>((r) => { answer = r; }));
-  recheckTimer(spy)();
+  cardCheck()!.click();
   await vi.waitFor(() => expect(answer).toBeDefined());
   setBox(other);
   answer!({ status: 'settled' });
   await new Promise((r) => setTimeout(r, 0)); await new Promise((r) => setTimeout(r, 0));
-  expect(find('[data-pay-unknown]')).not.toBeNull();
   expect(find('[data-pay-settled]')).toBeNull();
   expect(row()!.status).toBe('pending');
 });
-

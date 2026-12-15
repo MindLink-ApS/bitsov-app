@@ -1541,10 +1541,9 @@ export function ControlCenter(props: Props) {
   // A payment logged while not final: read its outcome from the box's book (read-only),
   // and move its row forward once that is known. Never back, never on open or unknown.
   // Only reads: source.paymentOutcome is the one call to the box here (no send, no pay, no reconcile).
-  const checkPaymentOutcomes = async (only?: ReadonlySet<string>) => {
+  const checkPaymentOutcomes = async () => {
     // A row and its chat card are one payment: whichever is still open is checked, and both move together.
-    const open = new Set([...openPayments(loggedActivity()).map((a) => a.pendingId!), ...openPaymentCards(Object.values(artifacts).flatMap((l) => l ?? []))]);
-    const ids = only ? [...open].filter((id) => only.has(id)) : [...open];
+    const ids = new Set([...openPayments(loggedActivity()).map((a) => a.pendingId!), ...openPaymentCards(Object.values(artifacts).flatMap((l) => l ?? []))]);
     const boxAtStart = sourceMemo();
     for (const id of ids) {
       if (sourceMemo() !== boxAtStart) return;
@@ -1558,14 +1557,6 @@ export function ControlCenter(props: Props) {
       }
     }
   };
-  // Ask the box's book again now and then (read-only), so an open payment's card and row learn
-  // the outcome without a tap. Only payments made here, to this box, and only while still open
-  // (a settled card and row leave the open set, so the check reads nothing for them). The list
-  // empties when the box changes.
-  const recheckIds = new Set<string>();
-  createEffect(on(sourceMemo, () => recheckIds.clear(), { defer: true }));
-  const outcomeTimer = setInterval(() => { if (recheckIds.size > 0) void checkPaymentOutcomes(recheckIds); }, PAYMENT_RECHECK_MS);
-  onCleanup(() => clearInterval(outcomeTimer));
   // The Wallet's history of payments and invoices made here (the node lists neither).
   createEffect(() => {
     const entries: LoggedActivity[] = [];
@@ -2458,7 +2449,6 @@ export function ControlCenter(props: Props) {
       void loadBudget();
       if (r.ok) {
         addArtifact(t, { type: 'payment', receipt: r.value, invoice: bolt11, at: r.value.paid_at_ms });
-        if (r.value.pending_id && r.value.status !== 'settled' && r.value.status !== 'failed') recheckIds.add(r.value.pending_id);
         void loadWallet();
       }
       if (r.ok && r.value.status === 'failed') paymentFailures++;
@@ -2470,7 +2460,6 @@ export function ControlCenter(props: Props) {
       void loadBudget();
       if (r.ok) {
         addArtifact(t, { type: 'payment', receipt: r.value, at: r.value.paid_at_ms });
-        if (r.value.pending_id && r.value.status !== 'settled' && r.value.status !== 'failed') recheckIds.add(r.value.pending_id);
         void loadWallet();
       }
       if (r.ok && r.value.status === 'failed') paymentFailures++;
@@ -5388,8 +5377,6 @@ const DELIVERY_TEXT: Record<Delivery['status'], string> = {
   get rejected() { return tr('chatRejected'); },
 };
 
-/** How often an open payment's outcome is read again from the box's book while any is open. */
-export const PAYMENT_RECHECK_MS = 15_000;
 /** A paid message still sending after this long says so (and not to send it again). A UI cue, not a result. */
 export const STILL_SENDING_MS = 10_000;
 /** When each bubble was first seen sending, by its id; an entry goes when its bubble does. */
@@ -5600,7 +5587,13 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
                   {/* Never "Paid" or "sent" while the result is open: say so, and not to pay again. */}
                   <Show
                     when={r().status === 'settled'}
-                    fallback={<span data-pay-unknown><span class="pay-open-mark" aria-hidden="true">{OPEN_MARK}</span> <span class="sats">{sats(r().amount_msat, 'up', true)}</span> {satUnit(r().amount_msat, 'up')} · {tr('chatPaymentUnknownDontPayAgain')}</span>}
+                    fallback={
+                      <span data-pay-unknown>
+                        <span class="pay-open-mark" aria-hidden="true">{OPEN_MARK}</span> <span class="sats">{sats(r().amount_msat, 'up', true)}</span> {satUnit(r().amount_msat, 'up')} · {tr('chatPaymentUnknownDontPayAgain')}
+                        {/* The app's book learns the outcome only when it is checked: the check is here, on the card. */}
+                        <Show when={props.callActions}>{(acts) => <Reconcile actions={acts()} hasPending />}</Show>
+                      </span>
+                    }
                   >
                     <Show
                       when={r().method === 'keysend'}
