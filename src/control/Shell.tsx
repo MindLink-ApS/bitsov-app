@@ -152,6 +152,7 @@ import {
   type PillStatus,
   peerName,
   peerAvatarName,
+  peerPlainName,
   claimedName,
   sentMessage,
   spendLine,
@@ -8715,9 +8716,9 @@ function Composer(props: {
         {(w) => (
           <PaidWaitingNote
             waiting={w()}
-            waitingName={props.nameOf(w().peer)}
+            waitingName={peerPlainName(w().peer)}
             here={props.track.kind === 'peer' && w().peer.toLowerCase() === target().toLowerCase()}
-            hereName={props.track.kind === 'peer' ? props.nameOf(target()) : props.name}
+            hereName={props.track.kind === 'peer' ? peerPlainName(target()) : props.name}
             blocked={props.moneyBlocked || busy()}
             onDeliver={() => { const { peer, cardId, approveMsat } = w(); setWaitShown(false); void props.actions.retryDelivery({ kind: 'peer', id: peer }, cardId, approveMsat ?? undefined); }}
           />

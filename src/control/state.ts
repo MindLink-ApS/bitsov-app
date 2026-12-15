@@ -54,6 +54,16 @@ export const peerName = (peer: Peer | undefined, id: string): string => {
 };
 
 /**
+ * The name a sentence about money uses for a contact: the owner's own name for them, else a
+ * plain "New contact". Never the contact's self-chosen name: it is the other side's text, and
+ * it must not be able to put words into a sentence that says what was paid or sent.
+ */
+export const peerPlainName = (id: string): string => {
+  contactRevision();
+  return petnameOf(id) || t('contactNew');
+};
+
+/**
  * The name the row's round avatar takes its letters from: as {@link peerName}, but the contact's
  * own name without the quotes and the mark, which would otherwise become the letters.
  */

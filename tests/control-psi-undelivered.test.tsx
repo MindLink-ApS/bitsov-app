@@ -399,6 +399,22 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       expect(host.used('message_send')).toHaveLength(1);
     });
 
+    it('a name the contact chose for themselves never appears in the sentence about the paid message', async () => {
+      const host = hostLike(true);
+      await sendUndelivered(host);
+      await retype();
+      // The chat's header may show the self-chosen name, quoted and marked. The money sentence may not.
+      const here = text('[data-paid-waiting-line]');
+      expect(here).not.toContain('Robin');
+      expect(here).not.toContain('named by themselves');
+      $<HTMLButtonElement>(`[data-track="peer:${B}"]`)!.click();
+      await vi.waitFor(() => expect($(`[data-track="peer:${B}"]`)?.getAttribute('aria-current')).toBe('true'));
+      await retype('hi Kim');
+      const other = text('[data-paid-waiting-line]');
+      for (const word of ['Robin', 'Kim', 'named by themselves']) expect(other, word).not.toContain(word);
+      expect(host.used('message_send')).toHaveLength(1);
+    });
+
     it('a send to another contact names the message that holds it, and Deliver again acts on that one', async () => {
       const host = hostLike(true);
       await sendUndelivered(host);
