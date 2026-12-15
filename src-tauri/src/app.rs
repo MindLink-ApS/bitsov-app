@@ -9394,6 +9394,12 @@ async fn do_call_block(state: &NodeState, peer: &str, call_id: &str, seq: u32) -
     let existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = async {
         let target = control::node_id(peer).map_err(ActionError::invalid)?;
+        // Before any request: a minute is not paid for a call this device is
+        // sending no audio into. The app asks again while paid time remains.
+        if call_uplink_silent(state, call_id) {
+            return Err(ActionError::new("call_uplink_silent",
+                "This device is sending no call audio, so this minute was not paid. Nothing was paid."));
+        }
         let (status, mut hold, consent) = checked_call_hold(state, &target, call_id).await?;
         let mut consent = confirm_renewed_hold(state, consent, &hold);
         consent_payable(state, &consent, hold.reserved_msat)?;
@@ -12526,9 +12532,12 @@ impl NodeState {
 
 /// One open media session: the host-owned socket task for one call id.
 struct MediaSession {
-    #[allow(dead_code)]
     call_id: String,
     uplink: Arc<control::media::FrameQueue>,
+    /// When this device last handed over a frame of its own call audio (ms),
+    /// or when the session opened. A muted call still sends frames of silence,
+    /// so this stands still only when capture or the web view has stopped.
+    uplink_at: Arc<std::sync::atomic::AtomicU64>,
     /// Frames from the node on their way to the renderer (read for its drop count only).
     downlink: Arc<control::media::FrameQueue>,
     /// Puts the renderer's uplink sends back in order before `uplink`.
@@ -12538,6 +12547,18 @@ struct MediaSession {
     stop: Arc<AtomicBool>,
     /// This session's hold on the latency-critical activity for its call.
     activity: Arc<control::call_activity::CallHold>,
+}
+
+/// How long this device may hand over no call audio before a minute of that
+/// call is refused. Frames come every 20 ms, muted or not.
+const CALL_UPLINK_SILENT_MS: u64 = 10_000;
+
+/// The host carries this call's audio, and this device has handed over none
+/// for [`CALL_UPLINK_SILENT_MS`]: its microphone capture or its web view has
+/// stopped. A call whose audio the host does not carry is never silent here.
+fn call_uplink_silent(state: &NodeState, call_id: &str) -> bool {
+    state.media.lock().unwrap().as_ref().is_some_and(|session| session.call_id == call_id
+        && now_ms().saturating_sub(session.uplink_at.load(Ordering::SeqCst)) > CALL_UPLINK_SILENT_MS)
 }
 
 /// Stop the current media session, if any. Idempotent; the socket task sees
@@ -12710,6 +12731,7 @@ fn install_media_session(
     *state.media.lock().unwrap() = Some(MediaSession {
         call_id: call_id.to_string(),
         uplink: uplink.clone(),
+        uplink_at: Arc::new(std::sync::atomic::AtomicU64::new(now_ms())),
         downlink: downlink.clone(),
         send_order: Arc::new(control::media::SendOrder::starting_at(send_base)),
         video: video.clone(),
@@ -12866,12 +12888,14 @@ async fn call_media_send(
 /// may be a newer one than the send was made for: the session's send order
 /// drops a send counted below its start.
 fn admit_media_send(state: &NodeState, order: Option<u64>, payload: Result<Vec<u8>, String>) -> Result<(), String> {
-    let session = state.media.lock().unwrap().as_ref().map(|session| (session.uplink.clone(), session.send_order.clone()));
-    let Some((uplink, send_order)) = session else {
+    let session = state.media.lock().unwrap().as_ref()
+        .map(|session| (session.uplink.clone(), session.send_order.clone(), session.uplink_at.clone()));
+    let Some((uplink, send_order, uplink_at)) = session else {
         payload?;
         return Err("no media session is open".into());
     };
     let checked = payload.as_ref().map(|_| ()).map_err(Clone::clone);
+    if checked.is_ok() { uplink_at.store(now_ms(), Ordering::SeqCst); }
     send_order.admit(order, payload.ok(), &uplink);
     checked
 }
@@ -15403,6 +15427,57 @@ mod control_act_tests {
         assert!(node.posts().iter().all(|(p, _)| p != "/messages/compose"));
         assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_none());
         assert_eq!(budget_now(&node.state).unsettled_msat, 0, "the reservation is released");
+    }
+
+    /// A minute is not paid for a call this device sends no audio into: the
+    /// host carries the call's audio and has had no frame for too long. Frames
+    /// again, and the same minute is paid. Another call's silence, or a call
+    /// whose audio the host does not carry, refuses nothing.
+    #[tokio::test]
+    async fn a_minute_is_not_paid_while_this_device_sends_no_call_audio() {
+        struct Quiet;
+        impl control::call_activity::ActivityDriver for Quiet {
+            fn begin(&self) {}
+            fn end(&self) {}
+        }
+        let (routes, paid) = minutes_routes("live", hold_json(8_000, 2_000, 60));
+        let node = minute_ready(routes).await;
+        let pays = paid.lock().unwrap().pays;
+        let activity = control::call_activity::CallActivity::new(Box::new(Quiet));
+        let open = |call: &str| { install_media_session(&node.state, call, false, None, Arc::new(activity.hold(call))); };
+        let last_frame = |ago_ms: u64| node.state.media.lock().unwrap().as_ref().unwrap()
+            .uplink_at.store(now_ms() - ago_ms, Ordering::SeqCst);
+        let before = node.seen.lock().unwrap().len();
+
+        open(CALL_ID);
+        last_frame(CALL_UPLINK_SILENT_MS + 1_000);
+        let refused = do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_err();
+        assert_eq!(refused.code, "call_uplink_silent");
+        assert_eq!(node.seen.lock().unwrap().len(), before, "refused before any request to the node");
+        assert_eq!(paid.lock().unwrap().pays, pays);
+        assert_eq!(budget_now(&node.state).unsettled_msat, 0);
+        assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_none());
+
+        // Another call's media session says nothing about this call.
+        open("ffffffffffffffffffffffffffffffff");
+        last_frame(CALL_UPLINK_SILENT_MS + 1_000);
+        assert!(!call_uplink_silent(&node.state, CALL_ID));
+        // No session at all: the host does not carry this call's audio.
+        stop_media_session(&node.state);
+        assert!(!call_uplink_silent(&node.state, CALL_ID));
+
+        // A frame arrives (a muted call sends silence): the same minute is paid.
+        open(CALL_ID);
+        last_frame(CALL_UPLINK_SILENT_MS + 1_000);
+        admit_media_send(&node.state, None, Ok(vec![0; 8])).unwrap();
+        assert!(!call_uplink_silent(&node.state, CALL_ID));
+        do_call_block(&node.state, A, CALL_ID, 0).await.unwrap();
+        assert_eq!(paid.lock().unwrap().pays, pays + 1);
+        // A send the host refuses is not audio.
+        last_frame(CALL_UPLINK_SILENT_MS + 1_000);
+        admit_media_send(&node.state, None, Err("bad frame".into())).unwrap_err();
+        assert!(call_uplink_silent(&node.state, CALL_ID));
+        stop_media_session(&node.state);
     }
 
     /// The gate lets a minute past a healthy dial: it goes out once, under one journaled

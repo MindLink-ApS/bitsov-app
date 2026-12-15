@@ -140,7 +140,8 @@ export function paidTimeUsedUp(m: MinutesView, now: number): number | null {
  * Refused before anything was paid, for a reason that passes by itself: their
  * node or this one is catching up, a rate breaker, a channel read that failed. Each attempt is a new operation, so nothing is paid twice.
  */
-const PASSING_REFUSAL = new Set(['not_ready', 'peer_not_ready', 'grant_rate_limited', 'grant_velocity', 'call_liquidity_unavailable']);
+// `call_uplink_silent`: this device hands the host no call audio right now. Audio again, and the minute is paid.
+const PASSING_REFUSAL = new Set(['not_ready', 'peer_not_ready', 'grant_rate_limited', 'grant_velocity', 'call_liquidity_unavailable', 'call_uplink_silent']);
 /** A limit the owner set: it stays reached until the owner raises it, so trying again cannot help. */
 const LIMIT_REFUSAL = new Set(['budget_exhausted', 'ceiling_exhausted']);
 

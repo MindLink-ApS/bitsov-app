@@ -314,7 +314,9 @@ describe('paying the minutes of one outgoing call', () => {
   const NOT_READY = 'Money is not ready yet. Your box will retry automatically.';
 
   it('a minute refused for a passing reason keeps the call: tried again, paid once when it clears', async () => {
-    for (const code of ['not_ready', 'peer_not_ready', 'grant_rate_limited', 'grant_velocity', 'call_liquidity_unavailable']) {
+    // `call_uplink_silent`: the host carries no audio from this device right now; audio again, and the minute is paid.
+    expect(provenUnpaid('call_uplink_silent')).toBe(true);
+    for (const code of ['not_ready', 'peer_not_ready', 'grant_rate_limited', 'grant_velocity', 'call_liquidity_unavailable', 'call_uplink_silent']) {
       const node = fakeNode({ now: () => Date.now() });
       let refusals = 8;
       const s = session(node, async (_peer, _call, seq) => {
