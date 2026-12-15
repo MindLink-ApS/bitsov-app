@@ -430,6 +430,17 @@ describe('a request in chat', () => {
     await vi.waitFor(() => expect($('[data-approval="pending"]')).not.toBeNull());
   });
 
+  it('a request card never carries a name the sender chose for themselves', async () => {
+    const host = stubHost({ messages_list: () => [msg('in-1', invoice({ purpose: 'tacos for the team' }))] });
+    setPetname(A, null);
+    host.spend.v = openView();
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')).not.toBeNull());
+    const card = $('[data-message="in-1"] [data-request-card]')!;
+    expect(card.textContent).toContain('Payment request from New contact');
+    for (const word of ['Robin', 'named by themselves']) expect(card.textContent, word).not.toContain(word);
+  });
+
   it('renders a received invoice as a request card; Pay opens the review and only confirm pays', async () => {
     const bolt11 = invoice({ purpose: 'tacos for the team' });
     const host = stubHost({ messages_list: () => [msg('in-1', bolt11)] });

@@ -1737,6 +1737,19 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(label).not.toMatch(/a day|pr\. døgn|om dagen/);
   });
 
+  it('a spending-limit row never carries a name the contact chose for themselves', async () => {
+    stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 4000 }, { target: ROOM, room: true, limit_msat: 100_000, spent_msat: 3000 }]));
+    setPetname(ROBIN, null);
+    await openShell();
+    $<HTMLButtonElement>('[data-tab="budget"]')!.click();
+    await waitFor(() => expect($(`[data-budget-row="${ROBIN}"]`)).not.toBeNull());
+    const row = text(`[data-budget-row="${ROBIN}"]`);
+    expect(row).toContain('New contact');
+    for (const word of ['Robin', 'named by themselves']) expect(row, word).not.toContain(word);
+    // A room keeps its own name: it is the owner's.
+    expect(text(`[data-budget-row="${ROOM}"]`)).toContain('Mexico build');
+  });
+
   it('shows the running tally in the context panel and pauses everything in one tap', async () => {
     // Resume is deferred: nothing may be sent until it clears.
     let release!: () => void;

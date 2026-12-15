@@ -2391,6 +2391,17 @@ describe('calls in the shell', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
+  it('in-call Pay never carries a name the contact chose for themselves', async () => {
+    payHost();
+    setPetname(A, null);
+    await liveCall();
+    enterCallAmount();
+    const panel = text('[data-in-call-pay]');
+    expect(panel).toContain('Pay New contact');
+    for (const word of ['Robin', 'named by themselves']) expect(panel, word).not.toContain(word);
+    expect($('[data-in-call-pay] [data-pay-amount]')!.closest('label, div')!.textContent).not.toContain('Robin');
+  });
+
   it('in-call Pay binds the contact, shows the fee cap, and consumes one confirm without touching the call', async () => {
     let finish!: (value: unknown) => void;
     const host = payHost({ payment_keysend: () => new Promise(resolve => { finish = resolve; }) });
@@ -4070,6 +4081,14 @@ describe('calls in the shell', () => {
     setLanguagePref('da');
     await openShell();
     await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('title')).toBe('Robin er offline, så du kan ikke ringe til dem lige nu.'));
+  });
+
+  it('the call buttons, which carry the price, never carry a name the contact chose for themselves', async () => {
+    stubHost();
+    setPetname(A, null);
+    await openShell();
+    await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('aria-label')).toBe('Call New contact, up to 42 sats'));
+    expect($('[data-call="video"]')!.getAttribute('aria-label')).toBe('Video call New contact, up to 42 sats');
   });
 
   it('puts the cost in the accessible names and lets the caller cancel before paying', async () => {

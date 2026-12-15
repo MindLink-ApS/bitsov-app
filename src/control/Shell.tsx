@@ -3995,7 +3995,7 @@ function Conversation(props: {
         sub={sub()}
         extra={
           <Show when={props.track.kind === 'peer' && props.peer ? props.track.id : null}>
-            {(peer) => <CallButtons peer={peer()} name={props.name} blocked={props.moneyBlocked} actions={props.actions} offline={props.peer?.connected === false} gateId={callGateId} />}
+            {(peer) => <CallButtons peer={peer()} name={peerPlainName(peer())} blocked={props.moneyBlocked} actions={props.actions} offline={props.peer?.connected === false} gateId={callGateId} />}
           </Show>
         }
         onContext={props.onContext}
@@ -4350,7 +4350,7 @@ function MessageView(props: {
           </div>
         }
       >
-        {(inv) => <RequestCard inv={inv()} peer={props.m.sender} name={props.nameOf(props.m.sender)} blocked={!!props.moneyBlocked} paid={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} />}
+        {(inv) => <RequestCard inv={inv()} peer={props.m.sender} name={moneyName(props.nameOf, props.m.sender)} blocked={!!props.moneyBlocked} paid={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} />}
       </Show>
       <Show when={notPayable()}>
         {(reason) => <p class="hint request-note" data-request-plain={reason()}>{NOT_PAYABLE_NOTE[reason()]}</p>}
@@ -5702,7 +5702,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
           return <article class="msg in" data-missed-call={call().id}>
             <div class="bubble">{tr('incomingMissed')}</div>
             <time class="stamp" datetime={new Date(call().at).toISOString()}>{clock(call().at)}</time>
-            <Show when={props.callActions}>{actions => <CallButtons peer={call().peer} name={props.nameOf(call().peer)}
+            <Show when={props.callActions}>{actions => <CallButtons peer={call().peer} name={peerPlainName(call().peer)}
               blocked={props.moneyBlocked} actions={actions()} callbackMedia={call().media} offline={props.offlineOf?.(call().peer) ?? false} />}</Show>
           </article>;
         }}
@@ -6167,7 +6167,7 @@ function InCallPay(props: {
       const r = await props.actions.keysend({ kind: 'peer', id: peer }, dest, value, '');
       if (r.ok) {
         setResult(r.value.status === 'settled'
-          ? { state: 'sent', text: tr('uiSentTo', fmtAmount(r.value.amount_msat, 'up'), props.nameOf(peer)) }
+          ? { state: 'sent', text: tr('uiSentTo', fmtAmount(r.value.amount_msat, 'up'), moneyName(props.nameOf, peer)) }
           : r.value.status === 'failed'
             ? { state: 'failed', text: tr('uiPaymentOfFailedNoAmountOrRoutingFee', fmtAmount(r.value.amount_msat, 'up')) }
             : { state: 'unknown', text: tr('uiPaymentInProgressSettlementIsNotConfirmedCheck') });
@@ -6187,9 +6187,9 @@ function InCallPay(props: {
       <Show when={props.pending}><p class="hint">{tr('uiCheckPendingResultBeforePaying')}</p></Show>
       <Show when={expanded()}>
         <div class="pay-flow">
-          <strong>{tr('uiPay')} {props.nameOf(peer)}</strong>
+          <strong>{tr('uiPay')} {moneyName(props.nameOf, peer)}</strong>
           <p class="hint">{tr('uiDirectPaymentToTheirNodeSReportedLightning')}</p>
-          <AmountField data="pay" label={tr('uiAmountToPay', props.nameOf(peer))} value={amount()} onInput={setAmount} cleared={amountCleared()} />
+          <AmountField data="pay" label={tr('uiAmountToPay', moneyName(props.nameOf, peer))} value={amount()} onInput={setAmount} cleared={amountCleared()} />
           <Show when={msat() !== null}>
             <dl class="pay-review">
               <dt>{tr('uiAmount')}</dt><dd>{fmtAmount(msat()!, 'up')}</dd>
@@ -6333,6 +6333,15 @@ export type PaidWaiting = {
  * answer (the same record that refuses new sends). A card restored from the operation history after a
  * restart does not hold here: the host still refuses there, and its words are a follow-up.
  */
+/**
+ * The name for a contact wherever it stands beside an amount (a payment request, a payment, a
+ * call's price, a spending limit): the owner's own name for them, else "New contact"; "You" stays
+ * "You". Never the contact's self-chosen name, which is the other side's text.
+ */
+export function moneyName(nameOf: (id: string) => string | null, id: string): string {
+  return nameOf(id) === tr('uiYou') ? tr('uiYou') : peerPlainName(id);
+}
+
 export function paidWaitingOf(all: Record<string, Artifact[] | undefined>, current: string | null): PaidWaiting | null {
   // Only the host's current record holds: a stale card (another id, or none once the host cleared it)
   // never blocks Send, so the host's own answer decides and Deliver again / Stop never name a dead id.
@@ -9571,7 +9580,7 @@ function BudgetPanel(props: {
                 return (
                   <div class="budget-row" data-budget-row={row.target}>
                     <div class="row" style={{ 'justify-content': 'space-between', gap: 'var(--s-2)' }}>
-                      <span class="who">{directPaymentName(row.target) ?? props.nameOf(row.target, row.room)}</span>
+                      <span class="who">{directPaymentName(row.target) ?? (row.room ? props.nameOf(row.target, row.room) : moneyName((id) => props.nameOf(id, false), row.target))}</span>
                       <span class="sats" data-row-tally>
                         {fmtAmount(row.spent_msat, 'up', true)}
                         <span class="unit">{row.limit_msat === null ? tr('caApprovedByHand') : `/ ${fmtAmount(row.limit_msat, 'down', true)}`}</span>
@@ -9591,7 +9600,7 @@ function BudgetPanel(props: {
                         }
                       >
                         <form class="row" onSubmit={(e) => { e.preventDefault(); void save(row); }}>
-                          <input inputmode="decimal" value={value()} onInput={(e) => setValue(e.currentTarget.value)} aria-label={tr('budgetDailySats', props.nameOf(row.target, row.room))} data-budget-input />
+                          <input inputmode="decimal" value={value()} onInput={(e) => setValue(e.currentTarget.value)} aria-label={tr('budgetDailySats', row.room ? props.nameOf(row.target, row.room) : moneyName((id) => props.nameOf(id, false), row.target))} data-budget-input />
                           <button type="submit" class="small" data-budget-save disabled={props.actions.moneyBlocked()}>{tr('budgetSave')}</button>
                           <button type="button" class="link" onClick={() => setEditing(null)}>{tr('uiCancel')}</button>
                           <span class="hint" data-budget-zero-hint>{tr('caBudgetZeroHint')}</span>
