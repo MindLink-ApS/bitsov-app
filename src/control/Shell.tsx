@@ -125,6 +125,7 @@ import {
   type ThemePref,
 } from './prefs';
 import { petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
+import { selfNameClash, setOwnNames, setSelfNames } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
   ADMISSION_MAX_MSAT,
@@ -488,6 +489,12 @@ export function ControlCenter(props: Props) {
     setReadinessRefused(true);
     setOverview((old) => old ? { ...old, money_ready: false, readiness: null } : old);
   });
+  // The owner's own public box name: a contact's self-chosen name may never pass for it (selfName.ts).
+  // Read once each time the box comes up; a box without a front door simply has none.
+  createEffect(on(live, (up) => {
+    if (!up) return;
+    void Promise.resolve().then(() => source.frontDoorMine()).then((c) => setOwnNames([c?.profile?.display_name])).catch(() => {});
+  }));
   const relationEnvelopeIdCapable = () => {
     if (!touchSendFirstEnabled()) return false;
     if (!overviewConfirmed() || !!errors.overview || !live()) return false;
@@ -514,6 +521,8 @@ export function ControlCenter(props: Props) {
   });
   onCleanup(() => setNodeStun(null));
   const [peers, setPeers] = createSignal<Peer[]>([]);
+  // Self-chosen names are read from the peer list, wherever a name is shown (selfName.ts).
+  createEffect(() => setSelfNames(peers()));
   const [peersLoaded, setPeersLoaded] = createSignal(false);
   const [rooms, setRooms] = createSignal<Room[]>([]);
   const [recentCallPeers, setRecentCallPeers] = createSignal<string[]>([]);
@@ -3516,7 +3525,8 @@ function Rail(props: {
           }>
             {(p) =>
               item({ kind: 'peer', id: p.node_id.toLowerCase() }, () => peerName(p, p.node_id), <span class={`dot ${p.connected ? 'ok' : ''}`} title={p.connected ? tr('uiConnected') : tr('uiOffline')} />,
-                () => !petnameOf(p.node_id) && claimedName(p) ? tr('contactCallsThemselves', claimedName(p)!) : null)
+                // The self-chosen name is the title now (quoted, marked); a hidden one says why here.
+                () => !petnameOf(p.node_id) && selfNameClash(p.node_id, p.label) ? tr('contactSelfNameHidden') : null)
             }
           </For>
         </Show>
@@ -3901,7 +3911,7 @@ function Conversation(props: {
                 {(c) => (
                   <p data-claimed-name>
                     {tr('contactCallsThemselves', c())}{' '}
-                    <Show when={!petnameTakenByOther(p().node_id, c())} fallback={<span class="hint" style={{ color: "var(--warn)" }} data-claimed-clash role="note">{tr('contactNameClash')}</span>}>
+                    <Show when={!petnameTakenByOther(p().node_id, c()) && !selfNameClash(p().node_id, p().label)} fallback={<span class="hint" style={{ color: "var(--warn)" }} data-claimed-clash role="note">{tr('contactNameClash')}</span>}>
                       <button type="button" class="link" data-use-claimed onClick={() => setPetname(p().node_id, c())}>{tr('contactUseThisName')}</button>
                     </Show>
                   </p>
@@ -5476,7 +5486,7 @@ function DeliveryMark(props: { d: Delivery }) {
  * button that would admit, add or pay.
  */
 /** The name a call notification shows: the owner's own name for them, else none, so it reads "Someone". */
-export const callNotifyName = (id: string) => { const p = callPersonName(id); return p.known ? p.name : ''; };
+export const callNotifyName = (id: string) => { const p = callPersonName(id); return p.known || p.selfNamed ? p.name : ''; };
 
 function DoorView(props: { card: DoorCard; at: number; nameOf: (id: string) => string }) {
   const c = props.card;

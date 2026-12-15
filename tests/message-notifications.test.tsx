@@ -507,3 +507,28 @@ it('a muted person: no notification for their messages, their call still rings, 
     again.dispose();
   } finally { setPersonMuted('peer', false); }
 });
+
+// D7, 15 Dec: a contact's self-chosen name travels quoted and marked into every notification.
+it.each([
+  ['en', '“gbox1” · named by themselves sent you a message', '“gbox1” · named by themselves'],
+  ['da', '“gbox1” · selvvalgt navn har sendt dig en besked', '“gbox1” · selvvalgt navn'],
+] as const)('a self-named contact is quoted and marked in message and call notifications (%s)', async (lang, body, marked) => {
+  const { peerName } = await import('../src/control/state');
+  const { callNotifyName } = await import('../src/control/Shell');
+  const { resetSelfNamesForTests, setSelfNames } = await import('../src/control/selfName');
+  const { resetContactsForTests } = await import('../src/control/petnames');
+  resetContactsForTests();
+  setLanguagePref(lang);
+  const id = 'b'.repeat(64);
+  setSelfNames([{ node_id: id, label: 'gbox1' }]);
+  const n = createMessageNotifications();
+  n.message({ ...message, id: `m-${lang}`, sender: id }, 'me', peerName({ node_id: id, addr: null, label: 'gbox1', connected: true, fingerprint: null }, id));
+  n.call(`call-${lang}`, callNotifyName(id));
+  await flush();
+  const bodies = native.sendNotification.mock.calls.map((c) => (c[0] as { body: string }).body);
+  expect(bodies).toContain(body);
+  expect(bodies.some((b) => b.startsWith(marked))).toBe(true);
+  expect(bodies.join(' ')).not.toMatch(/(^|\s)gbox1(\s|$)/);
+  n.dispose();
+  resetSelfNamesForTests();
+});

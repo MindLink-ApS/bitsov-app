@@ -415,21 +415,21 @@ describe('the call sheet in the app', () => {
     expect($('[data-call-ring-quiet]')!.textContent).toBe('Ringetonen er slået fra. Du kan stadig svare eller afvise.');
   });
 
-  it('an unknown caller is Unknown contact on the sheet and in the announcement, with their key start under Details', async () => {
+  it('an unnamed caller shows their own name quoted and marked on the sheet and in the announcement, with their key start under Details', async () => {
     const host = stubHost({}, null);
     await openShell();
     incoming(host);
     await vi.waitFor(() => expect($('[data-call-panel="incoming"]')).not.toBeNull());
     const panel = $('[data-call-panel="incoming"]')!;
-    expect(panel.querySelector('h2')!.textContent).toBe('Unknown contact');
+    expect(panel.querySelector('h2')!.textContent).toBe('“Claimed Name” · named by themselves');
     expect(panel.querySelector('[data-call-avatar="unknown"]')).not.toBeNull();
     expect(visible(panel)).not.toMatch(/aaaa/);
-    expect($('[data-incoming-announcement]')!.textContent).toBe('Unknown contact is calling');
+    expect($('[data-incoming-announcement]')!.textContent).toBe('“Claimed Name” · named by themselves is calling');
     const key16 = $('[data-call-unknown-key]')!;
     expect(key16.closest('details')!.open).toBe(false);
     expect(key16.textContent).toBe('Not in your contacts. Their key starts aaaa · aaaa · aaaa · aaaa.');
     setLanguagePref('da');
-    expect(panel.querySelector('h2')!.textContent).toBe('Ukendt kontakt');
+    expect(panel.querySelector('h2')!.textContent).toBe('“Claimed Name” · selvvalgt navn');
   });
 
   it.each([

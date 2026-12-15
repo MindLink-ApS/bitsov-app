@@ -49,9 +49,10 @@ describe('P1-3: a person, never "Unnamed contact (c1926…)"', () => {
     expect(name).not.toMatch(/[0-9a-f]{4}/);
   });
 
-  it('never uses a name the contact claims; only your own name for them', () => {
-    expect(peerName(peer(A, 'Far'), A)).toBe('New contact');
-    expect(peerName(peer(A, 'Danske Bank'), A)).toBe('New contact');
+  // D7, 15 Dec: a contact's own name is shown, but only quoted and marked, never as your name for them.
+  it('shows a name the contact claims only quoted and marked; your own name for them wins', () => {
+    expect(peerName(peer(A, 'Far'), A)).toBe('“Far” · named by themselves');
+    expect(peerName(peer(A, 'Danske Bank'), A)).toBe('“Danske Bank” · named by themselves');
     setPetname(A, 'Mor');
     expect(peerName(peer(A, 'Kim'), A)).toBe('Mor');
   });
@@ -66,14 +67,15 @@ describe('P1-3: a person, never "Unnamed contact (c1926…)"', () => {
   it.each([
     ['en', 'Calls themselves "Far"', 'Use this name'],
     ['da', 'Kalder sig "Far"', 'Brug dette navn'],
-  ] as const)('shows a claimed name only as a marked second line until you tap Use this name (%s)', async (lang, calls, use) => {
+  ] as const)('shows a claimed name quoted and marked as the title until you tap Use this name (%s)', async (lang, calls, use) => {
     setLanguagePref(lang);
-    const fresh = lang === 'en' ? 'New contact' : 'Ny kontakt';
+    const fresh = lang === 'en' ? '“Far” · named by themselves' : '“Far” · selvvalgt navn';
     await open(withClaims({ [E]: 'Far' }));
     await vi.waitFor(() => expect($(`[data-track="peer:${E}"]`)).not.toBeNull());
     const row = $(`[data-track="peer:${E}"]`)!;
     expect(row.querySelector('.name')!.firstChild!.textContent).toBe(fresh);
-    expect(row.querySelector('[data-track-claimed]')!.textContent).toBe(calls);
+    // The title carries the name now; the second line only appears when the name is hidden.
+    expect(row.querySelector('[data-track-claimed]')).toBeNull();
     row.click();
     await vi.waitFor(() => expect($('[data-claimed-name]')).not.toBeNull());
     expect($('.track-head h1')!.textContent).toBe(fresh);

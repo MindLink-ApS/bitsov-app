@@ -194,6 +194,13 @@ export function petnameOf(nodeId: string): string | null {
   return n || null;
 }
 
+/** The names the owner gave every other contact (for the self-chosen-name clash check). */
+export function petnamesOfOthers(nodeId: string): string[] {
+  contactRevision();
+  const key = normId(nodeId);
+  return Object.values(store().byId).filter((c) => c.nodeKey !== key && !!c.petname?.trim()).map((c) => c.petname!.trim());
+}
+
 /** True when a different contact already carries this name as its petname (case-insensitive). */
 export function petnameTakenByOther(nodeId: string, name: string): boolean {
   contactRevision();
