@@ -2190,3 +2190,20 @@ html[data-platform='ios'] .call-confirm {
   bottom: calc(var(--keyboard-inset) + max(12px, var(--safe-area-bottom)));
   max-height: calc(var(--visible-height, 100dvh) - max(12px, var(--safe-area-top)) - max(12px, var(--safe-area-bottom)));
 }
+
+/* Touch: a finger never hovers, so a press answers in the button itself, and only while
+   the finger is down. The look is a tint laid over the button's own fill: no transparency
+   (a disabled button is the one that fades), no change of size or place, nothing that
+   stays after release. A button that spends gets a darker fill of its own colour. */
+@media (hover: none) {
+  /* A touch screen keeps :hover on the last button tapped. On a button that spends that
+     would read as "working", so the hover looks are taken back here. Colour only, so
+     they leave the pressed tint below alone. */
+  .primary:hover:not(:disabled) { opacity: 1; }
+  .primary.money:hover:not(:disabled) { background-color: var(--money); }
+  .call-actions .call-answer:hover:not(:disabled) { background-color: var(--ok); }
+  /* !important: many buttons set their fill with the `background` shorthand, which would
+     otherwise wipe the tint on the more specific ones. No button has an image of its own. */
+  button:active:not(:disabled) { background-image: linear-gradient(color-mix(in srgb, currentColor 14%, transparent), color-mix(in srgb, currentColor 14%, transparent)) !important; }
+  .primary.money:active:not(:disabled), button.danger:active:not(:disabled) { background-image: linear-gradient(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.14)) !important; }
+}
