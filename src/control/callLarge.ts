@@ -6,9 +6,7 @@
  * every hold and every payment. No number of its own: every limit compared
  * is one the owner already set or approved.
  *
- * The amount judged is what the box will hold for the call when the app
- * knows the box's call limit (never more than the ceiling shown), else the
- * ceiling shown on the button.
+ * The amount judged is the one number the call button shows: nothing else.
  *
  * - A device with a live grant: large when the amount is above the grant's
  *   limit for one call, or more than half of what is left of the grant, or
@@ -22,8 +20,6 @@ import type { BudgetView, NodeGrantSummary } from './types';
 export type CallLargeInput = {
   /** The ceiling the call button shows. */
   ceilingMsat: number;
-  /** What the box will hold with its call limit known; null when unknown. */
-  holdMsat: number | null;
   grant: NodeGrantSummary | null;
   book: BudgetView | null;
   peer: string;
@@ -33,7 +29,7 @@ export type CallLargeInput = {
 const left = (limit: number, used: number) => Math.max(0, limit - used);
 
 export function callLargeForYou(a: CallLargeInput): boolean {
-  const amount = a.holdMsat !== null && a.holdMsat >= 0 && a.holdMsat <= a.ceilingMsat ? a.holdMsat : a.ceilingMsat;
+  const amount = a.ceilingMsat;
   if (!Number.isSafeInteger(amount)) return true;
   const peer = a.peer.toLowerCase();
   const grant = a.grant && a.grant.expires_at_ms > a.now ? a.grant : null;

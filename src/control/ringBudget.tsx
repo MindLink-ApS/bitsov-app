@@ -60,6 +60,22 @@ export function callHoldMsat(q: CallQuote | null, callLimitMinutes: number | nul
 }
 
 /**
+ * The box's first hold for a call's minutes at its call limit, as the host
+ * checks it against the consent: minutes × (per-minute price + per-minute
+ * routing allowance), plus the closing reserve the box keeps inside the hold
+ * under a grant (the hangup and its routing cap, at least the box's minimum).
+ * A consent of exactly this admits that hold and leaves no room for a
+ * renewal. Null when the limit or the per-minute price is unknown.
+ */
+export function callFirstHoldMsat(q: CallQuote | null, callLimitMinutes: number | null): number | null {
+  const minutes = knownCallLimit(callLimitMinutes);
+  if (!q || minutes === null || q.block_msat == null) return null;
+  const closing = Math.max(q.signal_msat + q.signal_max_routing_fee_msat, MIN_CLOSING_MSAT);
+  const hold = minutes * (q.block_msat + (q.block_max_routing_fee_msat ?? 0)) + closing;
+  return Number.isSafeInteger(hold) ? hold : null;
+}
+
+/**
  * The least a call can take from the budget with the node's call limit known:
  * minutes × per-minute price + the closing hangup (its price, at least the
  * node's minimum) + the offer, with no routing allowance at all (a direct

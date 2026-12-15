@@ -931,6 +931,8 @@ describe('the call engine with paid minutes', () => {
     expect(marked).toEqual([
       // The Ring button's action, named for what it is.
       'control/Shell.tsx: placeCallByRing: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true); },',
+      // The call button's one tap: the same mark, up to the box's call limit.
+      'control/Shell.tsx: placeCallByRingToLimit: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true, true); },',
       // Ring on an ended call.
       'control/Shell.tsx: callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote, true); }}',
     ]);
@@ -938,7 +940,12 @@ describe('the call engine with paid minutes', () => {
     expect(armed).toEqual(['control/call.ts: confirmWithinAgreed: pays && byRing,']);
     // placeCallByRing, the action that carries the mark, is called only by the Ring buttons' own place().
     const shell = readFileSync(join(__dirname, '..', 'src', 'control', 'Shell.tsx'), 'utf8');
-    expect(shell.match(/placeCallByRing\(/g)).toHaveLength(1);
+    expect(shell.match(/placeCallByRing\(/g)).toHaveLength(2);
+    // The one tap's own placing is the only caller of the to-limit action, and the only other caller of placeCallByRing.
+    expect(shell.match(/placeCallByRingToLimit\(/g)).toHaveLength(1);
+    expect(shell).toContain('if (h !== null) props.actions.placeCallByRingToLimit(props.peer, media, { ...q, reservation_max_msat: h });');
+    expect(shell).toContain('else props.actions.placeCallByRing(props.peer, media, q);');
+    expect(shell.match(/[^.\w]placeTap\(/g)).toHaveLength(1);
     expect(shell).not.toMatch(/\bplaceCall\b/);
     expect(shell).toContain('const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCallByRing(props.peer, media, q); };');
     // Ring on an ended call: its one caller is the priced call-again button.
@@ -2999,6 +3006,51 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       expect($('[data-call-hold-confirming]')!.getAttribute('role')).toBe('status');
       expect($('[data-call-minutes-confirm]')).toBeNull();
       expect(host.used('call_block')).toHaveLength(0);
+    });
+
+    const limited = (limit: number) => ({ node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+      lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
+      capabilities: ['call_hold_renew_v1'], max_call_minutes: limit }) });
+    // The box's first hold at a 10-minute call limit: the minutes, plus the closing reserve kept inside the hold.
+    const FIRST = 10 * (BLOCK + FEE) + QUOTE.signal_msat + QUOTE.signal_max_routing_fee_msat;
+
+    it('one number: with the box’s call limit known the button shows the first hold, and the tap sends exactly that, with no renewal', async () => {
+      const host = stubHost({ minutes: 10, replies: limited(10) });
+      await openShell();
+      await vi.waitFor(() => expect($('[data-call="audio"] [data-call-ceiling]')?.getAttribute('data-call-ceiling')).toBe(String(2 * QUOTE.call_total_msat! + FIRST)));
+      const btn = $<HTMLButtonElement>('[data-call="audio"]')!;
+      expect(btn.textContent).toBe('up to 198 sats');
+      expect(btn.getAttribute('aria-label')).toBe('Call Robin, up to 198 sats');
+      btn.click();
+      await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+      const minutes = (host.used('call_signal')[0].args as { minutes: Record<string, unknown> }).minutes;
+      expect(minutes).toEqual({ block_msat: BLOCK, block_max_routing_fee_msat: FEE, max_hold_msat: FIRST });
+      expect(minutes).not.toHaveProperty('renew_minutes');
+      // The hold fits what the button showed, so the app confirms it; the card says how long the call can last.
+      await vi.waitFor(() => expect(host.used('call_hold').some((c) => (c.args as { confirm_reserved_msat?: number }).confirm_reserved_msat === 10 * (BLOCK + FEE))).toBe(true));
+      await vi.waitFor(() => expect($('[data-call-panel] [data-call-length]')?.textContent).toBe('This call can last up to 10 minutes.'));
+      expect($('[data-call-hold-renews]')).toBeNull();
+    });
+
+    it('one number: the second target still gives the whole consent, with renewals', async () => {
+      const host = stubHost({ minutes: 10, replies: limited(10) });
+      await openShell();
+      await vi.waitFor(() => expect($('[data-call-price="audio"]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-call-price="audio"]')!.click();
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+      expect($('[data-call-cost-line]')!.getAttribute('data-call-cost-line')).toBe(String(WHOLE));
+      $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+      await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+      expect((host.used('call_signal')[0].args as { minutes: unknown }).minutes).toEqual({ block_msat: BLOCK, block_max_routing_fee_msat: FEE, max_hold_msat: QUOTE.reservation_max_msat, renew_minutes: 10 });
+    });
+
+    it('one number: "large" judges the number on the button, so a grant that holds it twice over just goes', async () => {
+      const shown = 2 * QUOTE.call_total_msat! + FIRST;
+      const host = stubHost({ minutes: 10, replies: limited(10), grant: { expires_at_ms: Date.now() + 86_400_000, budget_msat: 2 * shown, remaining_msat: 2 * shown, per_call_max_msat: shown } });
+      await openShell();
+      (await priced()).click();
+      await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+      expect($('[data-call-asked]')).toBeNull();
     });
 
     const grant = (per: number, left: number): NodeGrantSummary => ({ expires_at_ms: Date.now() + 86_400_000, budget_msat: left, remaining_msat: left, per_call_max_msat: per });

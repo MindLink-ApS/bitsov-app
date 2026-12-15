@@ -5,7 +5,7 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { MicAccessNote } from './MicAccessNote';
-import { callHoldMsat, currentCallLimit, directChannelTo, knownCallLimit, RingBudgetNote } from './ringBudget';
+import { callFirstHoldMsat, currentCallLimit, directChannelTo, knownCallLimit, RingBudgetNote } from './ringBudget';
 import { callLargeForYou } from './callLarge';
 import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
@@ -428,6 +428,8 @@ export type Actions = {
    * call (an assistant, a link, a notification) must not use this action.
    */
   placeCallByRing: (peer: string, media: CallMedia, quote: CallQuote) => void;
+  /** The one tap on the call button: a call up to the box's call limit. `quote` carries the first hold as its most held; no renewal is agreed. */
+  placeCallByRingToLimit: (peer: string, media: CallMedia, quote: CallQuote) => void;
   callActive: () => boolean;
   /** Read-only, display only: the current node grant for the call confirm's contact-budget line; null when unknown or stale. */
   callGrant?: () => NodeGrantSummary | null;
@@ -2121,6 +2123,7 @@ export function ControlCenter(props: Props) {
     moneyBlocked,
     callQuote: (peer) => act(() => source.callQuote(peer)),
     placeCallByRing: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true); },
+    placeCallByRingToLimit: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true, true); },
     callView,
     callActive: () => !['idle', 'ended'].includes(callView().phase) || meetingOn(),
     callLimitMinutes,
@@ -4453,8 +4456,28 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     const q = quote();
     const c = cost();
     if (!q || c === null) return null;
-    const w = q.reservation_max_msat != null ? c + q.reservation_max_msat : c;
+    const most = firstHold() ?? q.reservation_max_msat ?? null;
+    const w = most !== null ? c + most : c;
     return Number.isSafeInteger(w) ? w : null;
+  };
+  /**
+   * One number: with the box's call limit known, the one tap is a call up to that limit. The
+   * box's first hold is what the button shows (with the ring), what "large" judges, and the
+   * most held that is sent. Null while the limit is unknown, or when that hold would not be
+   * under the quote's own most held: then the whole ceiling is the one number, as in the dialog.
+   */
+  const firstHold = () => {
+    const q = quote();
+    const h = callFirstHoldMsat(q, props.actions.callLimitMinutes?.() ?? null);
+    return h !== null && q?.reservation_max_msat != null && h < q.reservation_max_msat ? h : null;
+  };
+  /** The one tap's own placing: exactly the number the button showed. */
+  const placeTap = (media: CallMedia) => {
+    const q = quote();
+    if (!q || off() || !priceReady()) return;
+    const h = firstHold();
+    if (h !== null) props.actions.placeCallByRingToLimit(props.peer, media, { ...q, reservation_max_msat: h });
+    else props.actions.placeCallByRing(props.peer, media, q);
   };
   /** The ceiling the call button shows right now; null while no amount is on it. */
   const shownCeiling = () => (nodeRoutedAudio() && !fetching() && priceReady() && !off() ? whole() : null);
@@ -4463,11 +4486,11 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const [checking, setChecking] = createSignal(false);
   // Why the confirm opened after a tap on a priced button: the price rose since it was shown, or it is large for this person.
   const [asked, setAsked] = createSignal<{ why: 'rose' | 'large'; shown: number; now: number } | null>(null);
-  /** Large for this person (`callLargeForYou`): judged on what the box will hold, by limits the owner already set. */
+  /** Large for this person (`callLargeForYou`): the number the button shows, judged by limits the owner already set. */
   const large = (w: number) => {
     const book = props.actions.callBook?.() ?? null;
     return callLargeForYou({
-      ceilingMsat: w, holdMsat: callHoldMsat(quote(), props.actions.callLimitMinutes?.() ?? null),
+      ceilingMsat: w,
       grant: props.actions.callGrant?.() ?? book?.node_grant ?? null, book, peer: props.peer, now: Date.now(),
     });
   };
@@ -4499,7 +4522,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
       // Never above what the button showed at the tap, without asking.
       if (now > shown) { ask({ why: 'rose', shown, now }); return; }
       if (large(now)) { ask({ why: 'large', shown, now }); return; }
-      place(media);
+      placeTap(media);
     });
   };
   createEffect(() => { if (!armed()) setAsked(null); });
@@ -5092,6 +5115,11 @@ export function CallPanel(props: {
         {/* While it rings: the ring itself is paid, answered or not. */}
         <Show when={props.routed && v().outgoing && (v().phase === 'calling' || v().phase === 'ringing')}>
           <p class="hint" data-call-ring-paid>{tr('callRingPaidEitherWay')}</p>
+        </Show>
+        {/* No renewal agreed: the call ends at the box's call limit, so its length is part of what was agreed.
+            Near the end the live card's own warning takes over (`data-call-time-warning`). */}
+        <Show when={props.routed && v().outgoing && v().phase !== 'ended' && v().minutes && !v().minutes!.renews && !v().minutes!.stop && v().minutes!.reservation && v().minutes!.blocks < v().minutes!.reservation!.max_call_minutes ? v().minutes!.reservation : null}>
+          {(h) => <p class="hint" data-call-length>{tr('callUpToMinutesApproved', String(h().max_call_minutes))}</p>}
         </Show>
         {/* Said only once nothing about this call can still be paid: every payment settled, the host closed it, and any minutes hold is settled. */}
         <Show when={nothingMore()}>

@@ -9,7 +9,7 @@ const book = (o: Partial<BudgetView> = {}): BudgetView => ({
   paused: false, autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, waiting_for_owner: false, preset: 'careful',
   ceiling_msat: 1_000_000, spent_msat: 0, unsettled_msat: 0, rows: [], presets: [], window_ms: 86_400_000, max_daily_msat: 100_000_000, node_grant: null, ...o,
 });
-const ask = (o: Partial<Parameters<typeof callLargeForYou>[0]>) => callLargeForYou({ ceilingMsat: 100_000, holdMsat: null, grant: null, book: null, peer: PEER, now: NOW, ...o });
+const ask = (o: Partial<Parameters<typeof callLargeForYou>[0]>) => callLargeForYou({ ceilingMsat: 100_000, grant: null, book: null, peer: PEER, now: NOW, ...o });
 
 describe('large for you: when the Ring tap asks first', () => {
   it('a device with a grant: above the limit for one call, or more than half of what is left', () => {
@@ -26,15 +26,6 @@ describe('large for you: when the Ring tap asks first', () => {
     // Another contact's remainder says nothing about this one.
     expect(ask({ grant: grant({ recipient_left_msat_by_recipient: { ['cd'.repeat(33)]: 1 } }) })).toBe(false);
     expect(ask({ peer: PEER.toUpperCase(), grant: grant({ recipient_left_msat_by_recipient: { [PEER]: 199_999 } }) })).toBe(true);
-  });
-
-  it('judges what the box will hold when its call limit is known, never more than the ceiling shown', () => {
-    const tight = grant({ per_call_max_msat: 50_000 });
-    expect(ask({ grant: tight })).toBe(true);
-    expect(ask({ grant: tight, holdMsat: 50_000 })).toBe(false);
-    expect(ask({ grant: tight, holdMsat: 50_001 })).toBe(true);
-    // A hold figure above the ceiling is not believed: the ceiling is judged.
-    expect(ask({ ceilingMsat: 40_000, grant: tight, holdMsat: 90_000 })).toBe(false);
   });
 
   it('an expired grant is no grant: the budget book decides', () => {

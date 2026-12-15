@@ -1602,7 +1602,7 @@ export function createCallEngine(deps: CallDeps) {
      * ceiling. Only then may the app confirm the node's hold within that ceiling by itself.
      * It is never set by an assistant, a link, a notification, a restored call or an answer.
      */
-    place: (peer: string, requested: CallMedia, q: CallQuote, byRing = false) => guarded(async (claim) => {
+    place: (peer: string, requested: CallMedia, q: CallQuote, byRing = false, toLimit = false) => guarded(async (claim) => {
       const generation = mediaGeneration;
       // M6: a node-routed call carries audio only (no camera is captured or offered), unless node-routed video is on.
       const media: CallMedia = deps.routed && !deps.routedVideo ? 'audio' : requested;
@@ -1670,7 +1670,9 @@ export function createCallEngine(deps: CallDeps) {
       // With the node's call limit known and a node that renews holds, the call goes on past its
       // first hold in renewals of that size, never past the most held shown before Ring. Only a
       // limit the node can hold (whole minutes, 1-240) is agreed; any other agrees no renewal.
-      const renews = limit !== null && Number.isSafeInteger(limit) && limit >= 1 && limit <= ASSUMED_CALL_LIMIT_MINUTES
+      // `toLimit`: the one tap agreed to the first hold only (the quote's most held is that hold),
+      // so no renewal is agreed or asked for: the call ends at the box's call limit.
+      const renews = !toLimit && limit !== null && Number.isSafeInteger(limit) && limit >= 1 && limit <= ASSUMED_CALL_LIMIT_MINUTES
         && deps.holdRenew?.() === true;
       const consent: MinutesConsent | undefined = deps.minutes && block !== null && most !== null
         ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most, ...(renews ? { renew_minutes: limit } : {}) } : undefined;
