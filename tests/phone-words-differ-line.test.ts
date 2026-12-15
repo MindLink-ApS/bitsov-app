@@ -20,3 +20,9 @@ it('both lines are an instruction, not only a statement that the words differed'
   expect(phoneCopy.en.stoppedLine).toMatch(/^Choose /);
   expect(phoneCopy.da.stoppedLine).toMatch(/^Vælg /);
 });
+
+it('the waiting computer\'s longer label starts with the same words, so the instruction fits that screen too', () => {
+  // A later rename of either label breaks this test instead of the instruction.
+  expect(onboardingEn.obWordsDifferCancel.startsWith(onboardingEn.obWordsDiffer)).toBe(true);
+  expect(onboardingDa.obWordsDifferCancel.startsWith(onboardingDa.obWordsDiffer)).toBe(true);
+});
