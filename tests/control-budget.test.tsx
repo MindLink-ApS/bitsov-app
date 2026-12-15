@@ -401,11 +401,11 @@ describe('invisible payments in the composer and the context panel', () => {
     expect($('[data-composer]')?.textContent).not.toContain('Approval needed');
     expect(host.used('budget_approve')).toHaveLength(0);
     host.emit('closed');
-    await waitFor(() => expect(mount.textContent).toContain('live updates are reconnecting'));
+    await waitFor(() => expect(mount.textContent).toContain('Connected · reconnecting'));
     host.state.budget = budgetView(); // Node revoked the grant during its restart.
     host.emit('open');
     await waitFor(() => expect($('[data-budget="off"]')).not.toBeNull(), { timeout: 500 });
-    expect(mount.textContent).not.toContain('live updates are reconnecting');
+    expect(mount.textContent).not.toContain('Connected · reconnecting');
     expect(host.used('message_send')).toHaveLength(0);
   });
 
@@ -591,7 +591,7 @@ describe('invisible payments in the composer and the context panel', () => {
     await openShell();
     $<HTMLButtonElement>('[data-tab="budget"]')!.click();
     await waitFor(() => expect($('[data-budget-scope]')).not.toBeNull());
-    expect(text('[data-budget-scope]').replace(/\s+/g, ' ').trim()).toMatchInlineSnapshot(`"App all-in · rolling 24 h Covers automatic and manual-window messages, room sends, files, app invoice payments and keysend, and admission, including their maximum network fees. Not covered: channel opening/closing, on-chain transfers and fees, owner-direct CLI/API, or background workers. Your box’s own spending approval is separate and does not refill daily. Not a wallet-wide limit.How the tally is countedPaid totals use reported principal and fees. In-flight ceilings are reserved separately; unreported fees remain unknown."`);
+    expect(text('[data-budget-scope]').replace(/\s+/g, ' ').trim()).toMatchInlineSnapshot(`"App all-in · rolling 24 h Counts everything the app pays, network fees included. Not counted: channels, on-chain moves, or anything outside this app, so it isn’t a limit on your whole wallet. Your box’s own approval is separate and doesn’t refill daily.How the tally is countedPaid totals use reported principal and fees. In-flight ceilings are reserved separately; unreported fees remain unknown."`);
     $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
     expect(text('[data-budget-payment]')).toContain('reserve principal plus the network fee ceiling');
     $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
@@ -608,24 +608,22 @@ describe('invisible payments in the composer and the context panel', () => {
   describe.each(['en', 'da'] as const)('budget panel must-see sentences are never folded (%s)', (lang) => {
     const KEEP = {
       en: [
-        'A budget can go up to the limit you approved; going higher asks you again.',
-        'If a contact with a budget asks to be let in again, your box pays that from their budget without asking; anyone else asks you once.',
+        'Going above the limit you approved asks you first.',
+        'Letting a contact with a budget back in is paid from their budget without asking.',
         'Your approval lasts at most 24 hours.',
-        'Files, invoices and keysend payments still ask you each time, and count against this limit.',
-        'Covers automatic and manual-window messages, room sends, files, app invoice payments and keysend, and admission, including their maximum network fees.',
-        'Not covered: channel opening/closing, on-chain transfers and fees, owner-direct CLI/API, or background workers.',
-        'Your box’s own spending approval is separate and does not refill daily.',
-        'Not a wallet-wide limit.',
+        'Files, invoices and direct payments ask you every time, and count here too.',
+        'Counts everything the app pays, network fees included.',
+        'Not counted: channels, on-chain moves, or anything outside this app, so it isn’t a limit on your whole wallet.',
+        'Your box’s own approval is separate and doesn’t refill daily.',
       ],
       da: [
-        'Et budget kan gå op til den grænse, du godkendte; højere kræver en ny godkendelse.',
-        'Beder en kontakt med et budget om at blive lukket ind igen, betaler din boks det fra deres budget uden at spørge; for alle andre bliver du spurgt én gang.',
+        'Over den grænse, du godkendte, bliver du spurgt først.',
+        'Lukkes en kontakt med et budget ind igen, betales det af deres budget uden at spørge.',
         'Din godkendelse gælder højst 24 timer.',
-        'Filer, fakturaer og keysend-betalinger spørger dig stadig hver gang og tæller med i denne grænse.',
-        'Dækker automatiske og manuelt godkendte beskeder, rumbeskeder, filer, fakturabetalinger og keysend i appen samt adgangsbetalinger, inklusive deres maksimale netværksgebyrer.',
-        'Dækker ikke: åbning/lukning af kanaler, overførsler og gebyrer på kæden, ejerens direkte CLI/API eller baggrundsprocesser.',
-        'Din boks’ egen udgiftsgodkendelse er separat og fyldes ikke op hver dag.',
-        'Grænsen gælder ikke hele tegnebogen.',
+        'Filer, fakturaer og direkte betalinger spørger dig hver gang og tæller også med her.',
+        'Tæller alt, appen betaler, også netværksgebyrer.',
+        'Tæller ikke: kanaler, overførsler på kæden eller noget uden for appen, så det er ikke en grænse for hele din tegnebog.',
+        'Din boks’ egen godkendelse er separat og fyldes ikke op hver dag.',
       ],
     }[lang];
     const OLDER = {
