@@ -44,8 +44,10 @@ export function foldName(name: string): string {
 }
 
 const state = createRoot(() => {
-  const [claims, setClaims] = createSignal<Record<string, string>>({});
-  const [own, setOwn] = createSignal<string[]>([]);
+  // Unchanged values must not notify: every shown contact name reads these.
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const [claims, setClaims] = createSignal<Record<string, string>>({}, { equals: same });
+  const [own, setOwn] = createSignal<string[]>([], { equals: same });
   return { claims, setClaims, own, setOwn };
 });
 

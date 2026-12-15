@@ -70,3 +70,24 @@ describe('hidden when it could pass for a name you use', () => {
     expect(foldName('ｇｂｏｘ１')).toBe(foldName('gbox1'));
   });
 });
+
+describe('quiet when nothing changed', () => {
+  it('setting the same own names or peer labels again does not re-run readers', async () => {
+    const { createEffect, createRoot } = await import('solid-js');
+    setOwnNames(['gbox2']);
+    setSelfNames([{ node_id: A, label: 'Robin' }]);
+    let runs = 0;
+    const dispose = createRoot((d) => { createEffect(() => { peerName(undefined, A); runs += 1; }); return d; });
+    await Promise.resolve();
+    const before = runs;
+    setOwnNames(['gbox2']);
+    setSelfNames([{ node_id: A, label: 'Robin' }]);
+    await Promise.resolve();
+    expect(runs).toBe(before);
+    setOwnNames(['robin']);
+    await Promise.resolve();
+    expect(runs).toBe(before + 1);
+    expect(peerName(undefined, A)).toBe('New contact');
+    dispose();
+  });
+});

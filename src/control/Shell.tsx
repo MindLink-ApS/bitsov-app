@@ -491,7 +491,9 @@ export function ControlCenter(props: Props) {
   });
   // The owner's own public box name: a contact's self-chosen name may never pass for it (selfName.ts).
   // Read once each time the box comes up; a box without a front door simply has none.
-  createEffect(on(live, (up) => {
+  // A memo, so this runs when the link comes up, not on every live tick.
+  const linkUp = createMemo(() => !!live());
+  createEffect(on(linkUp, (up) => {
     if (!up) return;
     void Promise.resolve().then(() => source.frontDoorMine()).then((c) => setOwnNames([c?.profile?.display_name])).catch(() => {});
   }));
