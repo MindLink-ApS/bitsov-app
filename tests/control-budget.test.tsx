@@ -844,6 +844,34 @@ describe('invisible payments in the composer and the context panel', () => {
     expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('hello stranger');
   });
 
+  it('a contact with a known price reads no door quote while typing (the sheet reads it)', async () => {
+    const host = stubHost(budgetView());
+    await openShell();
+    type('[data-composer] textarea', 'hello Robin');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(host.used('first_contact_quote')).toHaveLength(0);
+  });
+
+  it('a stranger whose price read fails, budget off: no door read, Send stays disabled, Retry reads the price again', async () => {
+    let reads = 0;
+    const host = stubHost(budgetView(), {
+      price_quote: (args) => {
+        if (args!.peer === NEW) { reads += 1; throw { code: 'unavailable', message: 'price read failed' }; }
+        return { kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false };
+      },
+    });
+    await openShell();
+    $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
+    type('[data-composer] textarea', 'hello stranger');
+    await waitFor(() => expect($('[data-price-retry]')).not.toBeNull());
+    expect(host.used('first_contact_quote')).toHaveLength(0);
+    expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+    const before = reads;
+    $<HTMLButtonElement>('[data-price-retry]')!.click();
+    await waitFor(() => expect(reads).toBeGreaterThan(before));
+    expect(host.used('message_send')).toHaveLength(0);
+  });
+
   it('a stranger, budget off, empty composer: no door quote is read', async () => {
     const host = stubHost(budgetView(), {
       price_quote: (args) => ({ kind: 0, own_msat: 1000, peer_msat: args!.peer === NEW ? null : 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),

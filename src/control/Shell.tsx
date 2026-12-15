@@ -6617,8 +6617,10 @@ function Composer(props: {
   // the full cap twice here. Approval, pause and grant gates still apply.
   const stand = () => budgetStand(budget(), target(), room(), mode() === 'message' && props.admissionResume ? 0 : shown().msat, readmit());
   // Message mode only: the door quote prices a chat message, not a file (a file to a
-  // stranger is priced by its own path), so a chosen file never reads it here.
-  const composed = () => mode() === 'message' && draft().trim() !== '';
+  // stranger is priced by its own path), so a chosen file never reads it here. And only
+  // when they have shared no price: a contact whose price is known keeps its flow, where
+  // the sheet reads the door quote when it opens.
+  const composed = () => mode() === 'message' && draft().trim() !== '' && props.quote?.peer_msat === null;
   createEffect(() => {
     if (props.moneyBlocked) { setDoor(null); return; }
     // A card read but not dialled (VITE_KNOCK_IN_SEND): its signed prices are
