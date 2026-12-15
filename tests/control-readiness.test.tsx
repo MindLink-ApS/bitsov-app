@@ -184,6 +184,24 @@ describe('node money readiness', () => {
     }
   });
 
+  it('a call the host refuses before it reserves or sends anything is not an unknown result', () => {
+    // Each of these returns before the reservation and before any request to the node.
+    for (const code of ['call_unsupported', 'call_needs_contact', 'price_quote_unavailable']) {
+      expect(provenUnpaid(code), code).toBe(true);
+    }
+    // A plain node error proves nothing either way; nor does a second press while
+    // the first offer of the same call is still out.
+    expect(provenUnpaid('node')).toBe(false);
+    expect(provenUnpaid('call_offer_in_flight')).toBe(false);
+    setLanguagePref('da');
+    try {
+      expect(asActionError({ code: 'price_quote_unavailable', message: 'Call price unavailable: timed out. Nothing was sent or paid.' }).message)
+        .toBe('Opkaldsprisen er ikke tilgængelig: timed out. Intet blev sendt eller betalt.');
+    } finally {
+      setLanguagePref('en');
+    }
+  });
+
   it.each([
     ['en', 'Hanging up this call would cost more than any message payment may carry, so it could not be ended. A larger per-payment limit would not change that. Nothing was sent or paid.'],
     ['da', 'At lægge på i dette opkald ville koste mere, end en beskedbetaling højst må være, så opkaldet ville ikke kunne afsluttes. En højere grænse pr. betaling ville ikke ændre det. Intet blev sendt eller betalt.'],
