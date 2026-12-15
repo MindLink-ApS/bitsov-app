@@ -351,6 +351,124 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       expect($('[data-paid-waiting]')).toBeNull();
     });
 
+    // The host can drop its record without this app's doing (another device delivered or
+    // stopped it). Deliver again and Stop then answer "no longer waiting" (retry_unavailable).
+    // That code never ends the hold by itself, because the app returns the same code without
+    // asking the host; the host's answer only starts the pending check, and its answer decides.
+    const GONE = { code: 'retry_unavailable', message: 'That message is no longer waiting for delivery. Nothing was changed.' };
+    const STILL_HELD = { code: 'undelivered_pending', message: 'Accounted: 2000 msat paid, and the message is still not delivered.', pending_id: 'rec-1' };
+    const sendsOnceThenDelivers = () => { let n = 0; return (args?: Record<string, unknown>) => {
+      n += 1; if (n === 1) throw UNDELIVERED(2000, true);
+      return { message_id: `sent-${n}`, recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+    }; };
+
+    it('Deliver again on a record the host already released: the pending check runs, then Send works', async () => {
+      const host = hostLike(true, {
+        message_send: sendsOnceThenDelivers(),
+        message_retry: () => { throw GONE; },
+        spend_reconcile: () => 'No pending spend.',
+      });
+      await sendUndelivered(host);
+      await retype('and one more');
+      expect(host.used('spend_reconcile')).toHaveLength(0);
+      $<HTMLButtonElement>('[data-paid-waiting-deliver]')!.click();
+      await vi.waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1));
+      await vi.waitFor(() => expect($('[data-paid-waiting]')).toBeNull());
+      type('[data-composer] textarea', 'and one more');
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      submit();
+      await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(2));
+      expect(host.used('message_send')[1].args!.plaintext).toBe('and one more');
+      expect(host.used('payment_pay')).toHaveLength(0);
+    });
+
+    it('the "no longer waiting" answer alone never opens Send: while the check says the record stands, the hold stays', async () => {
+      const host = hostLike(true, {
+        message_retry: () => { throw GONE; },
+        spend_reconcile: () => { throw STILL_HELD; },
+      });
+      await sendUndelivered(host);
+      await retype('and one more');
+      $<HTMLButtonElement>('[data-paid-waiting-deliver]')!.click();
+      await vi.waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1));
+      await vi.waitFor(() => expect(mount.textContent).toContain('That message is no longer waiting for delivery.'));
+      // The card can no longer retry, and the app has no other way to produce that answer here.
+      expect($('[data-paid-waiting-deliver]')).toBeNull();
+      type('[data-composer] textarea', 'and one more');
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      submit();
+      await vi.waitFor(() => expect($('[data-paid-waiting]')).not.toBeNull());
+      expect(host.used('message_send')).toHaveLength(1);
+      expect(host.used('payment_pay')).toHaveLength(0);
+      expect(host.used('spend_reconcile')).toHaveLength(1);
+    });
+
+    it('a check with no clear answer after "no longer waiting" keeps the hold too', async () => {
+      const host = hostLike(true, {
+        message_retry: () => { throw GONE; },
+        spend_reconcile: () => { throw REFUSED; },
+      });
+      await sendUndelivered(host);
+      await retype('and one more');
+      $<HTMLButtonElement>('[data-paid-waiting-deliver]')!.click();
+      await vi.waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1));
+      type('[data-composer] textarea', 'and one more');
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      submit();
+      await vi.waitFor(() => expect($('[data-paid-waiting]')).not.toBeNull());
+      expect(host.used('message_send')).toHaveLength(1);
+    });
+
+    it('while the check after "no longer waiting" has not answered, the hold stays', async () => {
+      const host = hostLike(true, {
+        message_retry: () => { throw GONE; },
+        spend_reconcile: () => new Promise<string>(() => {}),
+      });
+      await sendUndelivered(host);
+      await retype('and one more');
+      $<HTMLButtonElement>('[data-paid-waiting-deliver]')!.click();
+      await vi.waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1));
+      type('[data-composer] textarea', 'and one more');
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      submit();
+      await vi.waitFor(() => expect($('[data-paid-waiting]')).not.toBeNull());
+      expect(host.used('message_send')).toHaveLength(1);
+    });
+
+    it('Stop retrying on a record the host already released: the pending check runs, then Send works', async () => {
+      const host = hostLike(true, {
+        message_send: sendsOnceThenDelivers(),
+        spend_dismiss_undelivered: () => { throw GONE; },
+        spend_reconcile: () => 'No pending spend.',
+      });
+      await sendUndelivered(host);
+      await retype('and one more');
+      $<HTMLButtonElement>('[data-artifact="undelivered"] [data-stop-retrying]')!.click();
+      await vi.waitFor(() => expect(host.used('spend_dismiss_undelivered')).toHaveLength(1));
+      await vi.waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1));
+      await vi.waitFor(() => expect($('[data-paid-waiting]')).toBeNull());
+      type('[data-composer] textarea', 'and one more');
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      submit();
+      await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(2));
+    });
+
+    it('Stop retrying answered "no longer waiting" while the check says the record stands: the hold stays', async () => {
+      const host = hostLike(true, {
+        spend_dismiss_undelivered: () => { throw GONE; },
+        spend_reconcile: () => { throw STILL_HELD; },
+      });
+      await sendUndelivered(host);
+      await retype('and one more');
+      $<HTMLButtonElement>('[data-artifact="undelivered"] [data-stop-retrying]')!.click();
+      await vi.waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1));
+      type('[data-composer] textarea', 'and one more');
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      submit();
+      await vi.waitFor(() => expect($('[data-paid-waiting]')).not.toBeNull());
+      expect(host.used('message_send')).toHaveLength(1);
+    });
+
     it('the paid-waiting words do not follow you to another chat', async () => {
       const host = hostLike(true);
       await sendUndelivered(host);

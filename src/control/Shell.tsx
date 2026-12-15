@@ -2111,6 +2111,14 @@ export function ControlCenter(props: Props) {
       return { result, uncontested: startedAlone && revision === spendRequestRevision };
     } finally { spendRequestsInFlight -= 1; }
   };
+  // The host answered that the record to retry or stop is gone, while this app still holds
+  // sends on a paid message. The code alone never ends that hold: the app returns the same
+  // code itself, without asking the host, when a card has nothing to retry or approve. So
+  // this is called only on the host's own answer, and it only asks: the pending check ends
+  // the hold when the host says its record is cleared, and keeps it otherwise.
+  const recheckHoldWhenGone = (r: Outcome<unknown>) => {
+    if (!r.ok && r.error.code === 'retry_unavailable' && hostPending() !== null) void actions.reconcile();
+  };
   const actions: Actions = {
     remote: () => props.remote === true,
     localApproval: () => props.localApproval === true,
@@ -2512,6 +2520,7 @@ export function ControlCenter(props: Props) {
         // retry, app.rs refine_retry_fee) may have paid, so retrying from here could pay again.
         const ends = r.error.code === 'retry_unavailable' || !provenUnpaid(r.error.code);
         update({ paid: { ...withoutDue(a.paid), retry: !ends }, note: r.error.message, admission: r.error.code === 'price_cap_exceeded' ? null : a.admission });
+        recheckHoldWhenGone(r);
       }
       return r;
     },
@@ -2520,6 +2529,7 @@ export function ControlCenter(props: Props) {
       if (!pendingId) return { ok: false, error: { code: 'retry_unavailable', message: tr('caCheckThePendingResultFirst') } };
       const r = await act(() => props.source.dismissUndelivered(pendingId));
       void loadBudget();
+      recheckHoldWhenGone(r);
       if (r.ok) {
         setPendingRevision((v) => v + 1);
         setReconciled((v) => v + 1);
