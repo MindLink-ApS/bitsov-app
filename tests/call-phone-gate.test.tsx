@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
-import { ControlCenter } from '../src/control/Shell';
+import { CallPanel, ControlCenter } from '../src/control/Shell';
+import { IDLE, type CallView } from '../src/control/call';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import type { Source } from '../src/control/source';
 import type { BudgetView, LiveEvent, NodeGrantSummary } from '../src/control/types';
@@ -275,4 +276,59 @@ it('node-routed: a wallet that has not been read never holds Answer', async () =
   await ringMe(s, OWNER_MAC);
   await new Promise((r) => setTimeout(r, 30));
   expect(answerLine()).toBeNull();
+});
+
+// On a phone the header is one line, 56 px high: the reason sits under it, the full width,
+// not in that row where it pushed the call buttons off.
+it('a phone that cannot spend: the reason sits under the chat header, not in its row', async () => {
+  await openChat(source(null), PHONE);
+  await vi.waitFor(() => expect(gateLines()).toHaveLength(1));
+  const line = gateLines()[0] as HTMLElement;
+  const head = $('.track-head')!;
+  expect(head.contains(line)).toBe(false);
+  expect(line.previousElementSibling).toBe(head);
+  expect(line.classList.contains('call-gate-line')).toBe(true);
+  expect(call().getAttribute('aria-describedby')).toBe(line.id);
+  expect(line.textContent).toBe(EN);
+});
+
+// An ended call offers Call again and then Ring. On a phone that cannot spend, placing it is
+// refused before any sheet, so both wait with the same words instead of doing nothing.
+const PEER = 'ab12cd34' + '0'.repeat(48) + 'ef56ab78';
+const ENDED = (): CallView => ({ ...IDLE, phase: 'ended', state: 'ended', peer: PEER, callId: '0123456789abcdef0123456789abcdef', media: 'audio', outgoing: true,
+  close: { status: 'closed', message: null }, pendingCount: 0, unknownCount: 0 } as CallView);
+function endedCard(gate: string | null, callAgain = vi.fn()) {
+  const noop = () => {};
+  dispose = render(() => (
+    <CallPanel payment={null} panelRef={noop} approvalOpen={false} approval={null} blocked={false} view={ENDED()}
+      streams={{ local: null, remote: null }} nameOf={() => 'Robin'}
+      quote={async (peer) => ({ ok: true, value: await sampleSource().callQuote(peer) }) as never}
+      accept={noop} decline={noop} ignore={noop} hangup={noop} mute={noop} camera={noop} dismiss={noop} closeAgain={noop} endStuck={noop}
+      callAgain={callAgain} callGate={gate} />
+  ), document.body);
+  return callAgain;
+}
+const again = () => $<HTMLButtonElement>('[data-call-again]');
+const againGate = () => $('[data-call-again-gate]');
+
+it('an ended call on a phone that cannot spend: Call again waits with the words', async () => {
+  const placed = endedCard(EN);
+  await vi.waitFor(() => expect(again()).not.toBeNull());
+  expect(again()!.disabled).toBe(true);
+  expect(againGate()?.textContent).toBe(EN);
+  expect(againGate()!.getAttribute('role')).toBe('status');
+  expect(again()!.getAttribute('aria-describedby')).toBe(againGate()!.id);
+  again()!.click();
+  await new Promise((r) => setTimeout(r, 30));
+  expect($('[data-call-again-confirm]')).toBeNull();
+  expect(placed).not.toHaveBeenCalled();
+});
+
+it('an ended call with no gate: Call again offers Ring as before, with no words', async () => {
+  endedCard(null);
+  await vi.waitFor(() => expect(again()?.disabled).toBe(false));
+  expect(againGate()).toBeNull();
+  expect(again()!.hasAttribute('aria-describedby')).toBe(false);
+  again()!.click();
+  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-again-confirm]')?.disabled).toBe(false));
 });

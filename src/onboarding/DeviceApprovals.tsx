@@ -1,4 +1,5 @@
 import { t } from '../i18n';
+import { HelpLink } from '../control/HelpPage';
 import { deviceWord, isMobilePlatform } from '../platform';
 import { JoinDevice, type JoinInput, type JoinView } from './AddDevice';
 import { createSignal, Match, Show, Switch } from 'solid-js';
@@ -65,7 +66,7 @@ export function DeviceApprovals(props: {
           </Match>
           <Match when={state() === 'off'}>
             <p class="hint" data-device-off={props.device?.off_reason ?? 'off'}>
-              <strong>{mobile() ? t('obBiometricsOff') : t('obTouchIdOff')}</strong> {onboardingDiagnostic(props.device?.off_message ?? '', t('obApprovalOffHelp'))}
+              <strong>{mobile() ? t('obBiometricsOff') : t('obTouchIdOff')}</strong> {onboardingDiagnostic(props.device?.off_message ?? '', t('obApprovalOffHelp'))}<HelpLink />
             </p>
           </Match>
           <Match when={state() === 'pending' && props.device}>
@@ -86,7 +87,7 @@ export function DeviceApprovals(props: {
             </div>
           </Match>
         </Switch>
-        <Show when={error()}><SoftError message={onboardingDiagnostic(error()!, t('obDeviceSetupHelp'))} /></Show>
+        <Show when={error()}><SoftError message={onboardingDiagnostic(error()!, t('obDeviceSetupHelp'))} /><p class="hint" data-help-after-error><HelpLink /></p></Show>
       </section>
     </Show>
     </Show>

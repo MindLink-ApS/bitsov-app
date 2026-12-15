@@ -1060,6 +1060,8 @@ header > .money-notice { position: fixed; top: max(var(--s-2), env(safe-area-ins
 /* ---- calls (regtest prototype) ---- */
 .track > .call-network-note { margin: 0; max-width: none; flex: none; padding: var(--s-2) var(--s-6); font-size: var(--t-xs); color: var(--faint); border-bottom: 1px solid var(--line); }
 .call-buttons { display: flex; gap: var(--s-2); flex: none; }
+/* A phone that cannot spend: the reason sits under the header, the full width, never in its one-line row. */
+.call-gate-line { margin: 0; padding: var(--s-2) var(--s-6); border-bottom: 1px solid var(--line); flex-shrink: 0; }
 .track-head:has(.call-confirm) { position: relative; }
 /* Call / Video call ask first: a small confirm under the header buttons, with the price. */
 /* Above the stream and composer (2), below every menu, sheet and modal (avatar 6+, settings 20/21, wallet 18). */
@@ -1182,6 +1184,13 @@ button.danger { background: var(--err); color: var(--err-ink); border: none; }
 .info-card strong { font-size: var(--t-sm); color: var(--ink); font-family: var(--font-sans); font-weight: 600; }
 .info-card p { font-size: var(--t-sm); line-height: var(--lh-body); color: var(--ink); }
 .info-modal .primary { align-self: flex-end; }
+.help-page { display: flex; flex-direction: column; gap: var(--s-3); }
+.help-section h4 { font-size: var(--t-sm); font-weight: 600; margin-bottom: var(--s-1); }
+.help-overlay-card .help-page { border: none; background: none; padding: 0; }
+/* Help opens from anywhere, a call or its approval included: it sits above every panel and
+   sheet (the call's approval is 52, fullscreen video and the first-spend sheet 60-61), below
+   only the app's own interruptions: quitting and a pairing request under review. */
+.info-scrim.help-overlay { z-index: 70; }
 .payment-line .stamp { font-size: var(--t-sm); color: var(--muted); }
 .payment-line { background: transparent; border-color: transparent; padding: var(--s-1) 0; }
 
@@ -1229,6 +1238,8 @@ button.danger { background: var(--err); color: var(--err-ink); border: none; }
 .wallet-row:last-child { border-bottom: none; }
 .wallet-icon { flex: none; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: var(--raised); color: var(--muted); font-size: 15px; }
 .wallet-icon.payment, .wallet-icon.invoice { color: var(--accent); background: var(--ember); }
+/* A payment not known yet: still and muted, never animated. */
+.wallet-icon.open { color: var(--muted); background: var(--raised); animation: none; }
 .wallet-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .wallet-row-title { font-weight: 550; }
 .wallet-row-main .hint { font-size: var(--t-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1557,6 +1568,7 @@ html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc
 @media (max-width: 480px) {
   /* Chat header: the name and the call buttons; the node id lives in the contact panel. */
   .track-head { gap: var(--s-2); padding: var(--s-3) var(--s-4); }
+  .call-gate-line { padding-inline: var(--s-4); }
   .track-head .sub:not(:has(.endpoint-badge)) { display: none; }
   .track-head .call-buttons { margin-left: auto; }
   .call-button { min-width: 44px; min-height: 44px; }

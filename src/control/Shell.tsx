@@ -1,4 +1,5 @@
 import { CallCues, IncomingCallAlerts, OutgoingRingback } from './IncomingCallAlerts';
+import { HelpLink, HelpPage } from './HelpPage';
 import { createMissedCalls } from './missedCalls';
 import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab } from './PhoneShell';
 import { MediaView } from './CallMedia';
@@ -310,6 +311,9 @@ export type Actions = {
   followUpRead: () => Promise<void> | null;
   /** The contact the node last refused for having no envelope (`grant_no_envelope`). */
   noEnvelopeFor: () => string | null;
+  /** This box refused this device's own approval: it can't take one over remote access,
+   * or its device approvals are off. Held until the device status changes. */
+  deviceApprovalRefused?: () => boolean;
   /**
    * Why a send to `peer` cannot start from this phone, or null. A phone paired
    * to a box (not the owner) whose token has no `spend`, with no node grant and
@@ -635,6 +639,11 @@ export function ControlCenter(props: Props) {
   const [spend, setSpend] = createSignal<SpendView | null>(null);
   const [device, setDevice] = createSignal<DeviceView | null>(null);
   const [noEnvelopeFor, setNoEnvelopeFor] = createSignal<string | null>(null);
+  // The box refused this device's own approval for a reason another press can't change
+  // (no remote route, or its device approvals are off). Asking again would only ask for
+  // Face ID and fail the same way, so the press stops being an approval until the
+  // device status changes (a new key, a lapse, a cancel, a fresh registration).
+  const [deviceApprovalRefused, setDeviceApprovalRefused] = createSignal(false);
   const [spendCancels, setSpendCancels] = createSignal(0);
   const [budget, setBudgetValue] = createSignal<BudgetView | null>(null);
   let budgetRevision = 0;
@@ -781,7 +790,7 @@ export function ControlCenter(props: Props) {
     setIntroNotice(null);
     setTrack({ kind: 'peer', id: card.node_id.toLowerCase() });
   };
-  const [tab, setTab] = createSignal<'general' | 'body' | 'node' | 'devices' | 'wallet' | 'budget' | 'frontdoor'>('body');
+  const [tab, setTab] = createSignal<'general' | 'body' | 'node' | 'devices' | 'wallet' | 'budget' | 'frontdoor' | 'help'>('body');
   // Organism view (O1): readings the organs are drawn from, each with its age.
   const [openedAt, setOpenedAt] = createSignal(Date.now());
   const [membrane, setMembrane] = createSignal<MembraneEntry[]>([]);
@@ -814,6 +823,10 @@ export function ControlCenter(props: Props) {
   };
 
   const ownId = () => props.ownId ?? overview()?.node_id ?? '';
+  // The hold belongs to one box and one device status: another box (one key can be
+  // registered with several) or a new status asks again.
+  const deviceStatusKey = createMemo(() => `${ownId().toLowerCase()}|${device()?.state ?? ''}|${device()?.fingerprint ?? ''}`);
+  createEffect(on(deviceStatusKey, () => setDeviceApprovalRefused(false), { defer: true }));
   const missedCalls = createMissedCalls(ownId);
   const peerById = createMemo(() => new Map(peers().map((p) => [p.node_id.toLowerCase(), p])));
   const caps = createMemo(() => organismCaps(overview()), undefined, { equals: (a, b) => a.energy === b.energy && a.membrane === b.membrane });
@@ -1347,8 +1360,10 @@ export function ControlCenter(props: Props) {
     setArtifacts(key, (old) => [...(old ?? []), full]);
     return full.id;
   };
-  const dropArtifact = (t: TrackRef, id: string) =>
+  const dropArtifact = (t: TrackRef, id: string) => {
+    sendingSince.delete(id);
     setArtifacts(trackKey(t), (old) => (old ?? []).filter((x) => x.id !== id));
+  };
   /**
    * An outgoing live message that matches a bubble still sending (same track,
    * same text, the earliest pressed without a leg to that recipient yet) is that
@@ -2121,6 +2136,7 @@ export function ControlCenter(props: Props) {
       if (r.ok) setDevice(r.value);
     },
     noEnvelopeFor,
+    deviceApprovalRefused,
     sendGate,
     callGate,
     approveContact: async (peer, perActMsat) => {
@@ -2137,6 +2153,7 @@ export function ControlCenter(props: Props) {
           message: r.error.code === 'device_remote_unsupported' ? tr('relationApprovalRemoteUnsupported') : r.error.message,
         });
         if (r.error.code === 'device_invalid') void loadDevice();
+        if (r.error.code === 'device_remote_unsupported' || r.error.code === 'device_approvals_off') setDeviceApprovalRefused(true);
       }
       // The read started next is the first one after this approval returned.
       const readsFrom = budgetReadSeq + 1;
@@ -2966,10 +2983,12 @@ export function ControlCenter(props: Props) {
             <button role="tab" aria-selected={tab() === 'wallet'} data-tab="wallet" onClick={() => { setTab('wallet'); setContextOpen(true); }}>{tr('uiWallet')}</button>
             <button role="tab" aria-selected={tab() === 'budget'} data-tab="budget" onClick={() => { setTab('budget'); setContextOpen(true); }}>{tr('uiBudget')}</button>
             <button role="tab" aria-selected={tab() === 'frontdoor'} data-tab="frontdoor" onClick={() => { setTab('frontdoor'); setContextOpen(true); }}>{tr('uiProfile')}</button>
+            <button role="tab" aria-selected={tab() === 'help'} data-tab="help" onClick={() => { setTab('help'); setContextOpen(true); }}>{tr('helpTitle')}</button>
           </div>
           <button class="quiet context-toggle" data-settings-close data-ios-back="settings" onClick={() => setContextOpen(false)} aria-label={tr('uiCloseSettings')}>{tr('uiClose')}</button>
         </div>
         <Switch>
+          <Match when={tab() === 'help'}><HelpPage onDevices={() => { setTab('devices'); setContextOpen(true); }} /></Match>
           <Match when={tab() === 'general'}>
             <SettingsDisplay own={ownStun()} />
             <Show when={notifications}>{n => <NotificationSettings notifications={n()} />}</Show>
@@ -3146,7 +3165,8 @@ export function ControlCenter(props: Props) {
         dismiss={() => { closeCallApproval(); calls.dismiss(); }}
         closeAgain={() => void calls.closeAgain()}
         endStuck={() => void calls.endStuck()}
-        callAgain={(peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote); }}
+        callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote); }}
+        callGate={callGate()}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
       />
       <Show when={quitGuard.asking()}>
@@ -3803,6 +3823,7 @@ function Conversation(props: {
     ),
   );
 
+  const callGateId = createUniqueId();
   const sub = () =>
     props.track.kind === 'peer' ? (
       <span class="row" style={{ gap: 'var(--s-2)' }}>
@@ -3822,7 +3843,7 @@ function Conversation(props: {
         sub={sub()}
         extra={
           <Show when={props.track.kind === 'peer' && props.peer ? props.track.id : null}>
-            {(peer) => <CallButtons peer={peer()} name={props.name} blocked={props.moneyBlocked} actions={props.actions} offline={props.peer?.connected === false} />}
+            {(peer) => <CallButtons peer={peer()} name={props.name} blocked={props.moneyBlocked} actions={props.actions} offline={props.peer?.connected === false} gateId={callGateId} />}
           </Show>
         }
         onContext={props.onContext}
@@ -3830,6 +3851,10 @@ function Conversation(props: {
         verified={peerVerify().verified}
         keyChanged={peerVerify().keyChanged}
       />
+      {/* Under the header, not in its one-line row: on a phone the sentence would push the buttons off. */}
+      <Show when={props.track.kind === 'peer' && props.peer ? props.actions.callGate?.() ?? null : null}>
+        {(words) => <p class="hint call-gate-line" role="status" id={callGateId} data-call-phone-gate>{words()}</p>}
+      </Show>
       <Show when={props.track.kind === 'peer' && props.peer ? props.peer : null}>
         {(p) => (
           <ContactPanel
@@ -4236,7 +4261,7 @@ const callStunLabel = () => effectiveStun()
  * Call and video buttons. The price is read (never paid) first and shown on
  * the button: offer + hangup, with room for one fresh admission on recovery.
  */
-function CallButtons(props: { peer: string; name: string; blocked: boolean; actions: Actions; callbackMedia?: CallMedia; offline?: boolean }) {
+function CallButtons(props: { peer: string; name: string; blocked: boolean; actions: Actions; callbackMedia?: CallMedia; offline?: boolean; gateId?: string }) {
   const [quote, setQuote] = createSignal<CallQuote | null>(null);
   const [why, setWhy] = createSignal<string | null>(null);
   const [refreshing, setRefreshing] = createSignal(false);
@@ -4266,8 +4291,9 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   /** A phone that cannot spend: Call and Ring wait with the reason, whatever the price. */
   const phoneGate = () => props.actions.callGate?.() ?? null;
   // One visible line under the row (a phone has no hover for the title); each held button points to it.
-  const gateId = createUniqueId();
-  const gateDescribed = () => (phoneGate() !== null && !props.callbackMedia ? gateId : undefined);
+  // The thread shows the line under its header (gateId given); a missed call's Call back shows it here.
+  const gateId = props.gateId ?? createUniqueId();
+  const gateDescribed = () => (phoneGate() !== null ? gateId : undefined);
   const off = () => phoneGate() !== null || props.blocked || cost() === null || props.actions.callActive() || noMinutePrice() || noMinutesPaid();
   const title = () =>
     phoneGate() ?? why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
@@ -4397,7 +4423,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
       </Show>
     </div>
     {/* Once, under the contact's own row: the call-back button on an ended call adds none. */}
-    <Show when={!props.callbackMedia ? phoneGate() : null}>
+    <Show when={!props.gateId ? phoneGate() : null}>
       {(words) => <p class="hint" role="status" id={gateId} data-call-phone-gate>{words()}</p>}
     </Show>
     </>
@@ -4555,7 +4581,7 @@ function sealLabel(state: SealState | null) {
 }
 
 /** The call card: incoming (accept/decline with price), ringing, live (mute, camera, duration, hang up), ended. */
-function CallPanel(props: {
+export function CallPanel(props: {
   waiting?: boolean;
   answerBlocked?: boolean;
   /** A phone that cannot spend: Answer waits with these words, and Decline only stops the ring here. */
@@ -4598,6 +4624,8 @@ function CallPanel(props: {
   /** H2: end the earlier call the host still holds open to this contact. */
   endStuck: () => void;
   callAgain: (peer: string, media: CallMedia, quote: CallQuote) => void;
+  /** A phone that cannot spend: Call again and Ring wait with this sentence (placing would be refused). */
+  callGate?: string | null;
   /** M6 A2: confirm the node's hold for this outgoing call before its first minute is paid. */
   confirmMinutes?: () => void;
   /** Opens Settings → General, where the STUN server is chosen. */
@@ -4617,6 +4645,7 @@ function CallPanel(props: {
   const [again, setAgain] = createSignal<CallQuote | null>(null);
   const [againError, setAgainError] = createSignal<string | null>(null);
   createEffect(on(() => props.view.callId, () => { setAgain(null); setAgainError(null); }));
+  const againGateId = createUniqueId();
   const offerAgain = async () => {
     const call = props.view.callId;
     const peer = props.view.peer;
@@ -4913,13 +4942,14 @@ function CallPanel(props: {
               </Show>
               {/* Every ended call can be called again (same priced confirm), once nothing of it is still open or settling. */}
               <Show when={v().callId !== null && v().peer !== null && (v().outgoing ? v().close?.status === 'closed' : (v().close === null || v().close!.status === 'closed')) && !v().stuck && v().pendingCount === 0 && v().unknownCount === 0}>
-                <Show when={again()} fallback={<button type="button" class="soft" data-call-again disabled={props.blocked} onClick={() => void offerAgain()}>{tr('uiCallAgain')}</button>}>
+                <Show when={again()} fallback={<button type="button" class="soft" data-call-again disabled={props.blocked || !!props.callGate} aria-describedby={props.callGate ? againGateId : undefined} onClick={() => { if (!props.callGate) void offerAgain(); }}>{tr('uiCallAgain')}</button>}>
                   {(q) => <>
                     <Show when={props.routed && q().block_msat != null}><MinutesConsent quote={q()} /></Show>
-                    <button type="button" class="primary money" data-call-again-confirm disabled={props.blocked} onClick={() => props.callAgain(v().peer!, v().media, q())}>{tr('uiRingUpTo')} {fmtAmount(2 * callCost(q())!, 'up')}</button>
+                    <button type="button" class="primary money" data-call-again-confirm disabled={props.blocked || !!props.callGate} aria-describedby={props.callGate ? againGateId : undefined} onClick={() => props.callAgain(v().peer!, v().media, q())}>{tr('uiRingUpTo')} {fmtAmount(2 * callCost(q())!, 'up')}</button>
                   </>}
                 </Show>
                 <Show when={againError()}><p class="hint" role="status">{againError()}</p></Show>
+                <Show when={props.callGate}>{(words) => <p class="hint" role="status" id={againGateId} data-call-again-gate>{words()}</p>}</Show>
               </Show>
               <button type="button" class="soft" data-call-dismiss disabled={v().pendingCount > 0} title={v().pendingCount > 0 ? tr('uiClosesOnceThePaymentHasSettled') : undefined} onClick={() => props.dismiss()}>{tr('uiClose')}</button>
             </Match>
@@ -5386,6 +5416,13 @@ const DELIVERY_TEXT: Record<Delivery['status'], string> = {
   get rejected() { return tr('chatRejected'); },
 };
 
+/** A paid message still sending after this long says so (and not to send it again). A UI cue, not a result. */
+export const STILL_SENDING_MS = 10_000;
+/** When each bubble was first seen sending, by its id; an entry goes when its bubble does. */
+const sendingSince = new Map<string, number>();
+/** How many bubbles' send times are kept (for the pin that a finished bubble leaves none behind). */
+export const sendingSinceSize = () => sendingSince.size;
+
 /**
  * Single ✓ when acked/delivered; other states keep one short word (details in title).
  * Tapping the ✓ says it in words ("Delivered"), as a sighted user cannot read the label.
@@ -5523,12 +5560,25 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
       <Match when={props.a.type === 'sending' && props.a}>
         {(a) => {
           const m = () => a() as Extract<Artifact, { type: 'sending' }>;
+          // Still sending after STILL_SENDING_MS: say so, and not to send again. Counted from when
+          // this bubble was first seen sending (not waiting), so a re-render cannot restart it. The
+          // bubble is replaced by its result or card, which ends the count: never after a result.
+          const [still, setStill] = createSignal(false);
+          // A bubble only ever leaves waiting (never returns to it), so the line starts hidden once.
+          createEffect(on(() => [m().id, !!m().waiting] as const, ([id, waiting]) => {
+            if (waiting) return;
+            const started = sendingSince.get(id) ?? Date.now();
+            sendingSince.set(id, started);
+            const timer = setTimeout(() => setStill(true), Math.max(0, started + STILL_SENDING_MS - Date.now()));
+            onCleanup(() => clearTimeout(timer));
+          }));
           return (
             <article class="msg out sending" data-sending={m().waiting ? 'waiting' : ''} aria-busy="true">
               <div class="bubble">{m().text}</div>
               <div class="stamp">
                 <span class="sats" data-sending-cap={m().capMsat}>{m().waiting ? (m().waitWord === 'allowed' ? tr('chatSendsWhenAllowed') : tr('chatSendsWhenApproved')) : tr('chatSending')} {tr('chatUpTo')} {fmtAmount(m().capMsat, 'up', true)}</span>
               </div>
+              <Show when={still()}><p class="hint" role="status" data-still-sending>{tr('chatStillSending')}</p></Show>
             </article>
           );
         }}
@@ -6508,11 +6558,13 @@ function Composer(props: {
   const spends = () => mode() !== 'request';
   const target = () => (props.track as { id: string }).id;
   /** One contact, and this Mac approves with Touch ID. */
-  const touchable = () => spends() && !room() && props.actions.device()?.state === 'registered';
+  const touchable = () => spends() && !room() && props.actions.device()?.state === 'registered' && props.actions.deviceApprovalRefused?.() !== true;
   /** A phone that cannot spend: every send from it is refused, so Send waits with the reason. */
   // A press that would be this phone's own Face ID contact approval is not a send: the gate
   // stands aside for exactly that press, which is how a phone with no grant gets one.
   const phoneGate = () => (spends() && !room() && !needsTouch() ? props.actions.sendGate?.(target()) ?? null : null);
+  /** The first message to someone new, from a phone that cannot spend: its price is said once, inside the reason. */
+  const gatedFirst = () => phoneGate() !== null && doorWanted();
   const budget = () => props.budget ?? null;
   /** The book's rolling limits apply even when a separate spending window supplies authority. */
   const appBudgetRemaining = () => {
@@ -6616,7 +6668,9 @@ function Composer(props: {
     // Touch ID approval, the open spend window, or the first-spend sheet.
     // Otherwise the approval and the cap would be the bare message price,
     // which the admission does not fit, and the node refuses every send.
-    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null)))) return;
+    // A phone that cannot spend never reaches the sheet (the gate stops Send first), so
+    // its reason reads the quote here; reading a quote approves and pays nothing.
+    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null || phoneGate() !== null)))) return;
     const peer = target();
     if (untrack(door)?.peer === peer) return;
     const request = { peer, quote: null, loading: true };
@@ -6799,7 +6853,7 @@ function Composer(props: {
       ? null
       : priceBreakdown(props.quote, messageShown().msat);
   const priceLine = () => {
-    if (!draft().trim()) return null;
+    if (!draft().trim() || gatedFirst()) return null;
     if (paidLine()) return paidLine();
     if (priceProblem()) return priceProblem();
     const cap = messageShown().msat;
@@ -6808,7 +6862,20 @@ function Composer(props: {
     return tr('uiUpToIncludesMaxRoutingFee', fmtAmount(cap, 'up'));
   };
 
+  /** The first message's ceiling while gated, in whole sats rounded up, only from a fresh, valid quote: stale or unknown says nothing. */
+  const gatedFirstTotal = (): string | null => {
+    if (!gatedFirst() || readmitPrice() || priceProblem() || props.budgetStale) return null;
+    const q = doorQuote();
+    if (!q) return null;
+    // The tightest true ceiling, never "about": up to 6 sats already covers 5,001 msat.
+    if (denom() === 'btc') return fmtAmount(q.total_msat, 'up');
+    const whole = wholeSats(q.total_msat, 'up').sats;
+    return `${satsWhole(whole)} ${whole === 1 ? 'sat' : 'sats'}`;
+  };
+
   const firstContactCostLine = (): string | null => {
+    // Gated: no itemised line and no price problem; the reason carries the one price.
+    if (gatedFirst()) return null;
     if (!doorWanted() || (!door() && !readmitPrice())) return null;
     const q = readmitPrice() ?? doorQuote();
     if (priceProblem()) return priceProblem();
@@ -7883,7 +7950,7 @@ function Composer(props: {
     if (mode() === 'file' && !file()) return tr('uiChooseAFileFor', props.name);
     if (mode() === 'file' && cardExpired()) return tr('uiTheirCardHasExpired');
     if (mode() === 'file' && queue.blocked()) return queue.blocked();
-    if (phoneGate()) return phoneGate();
+    if (phoneGate()) return gatedFirstTotal() ? `${phoneGate()} ${tr('phoneSendFirstMessagePrice', props.name, gatedFirstTotal()!)}` : phoneGate();
     if (props.moneyBlocked) return tr('firstSpendOffline');
     if (spends() && props.budgetStale) return tr('firstSpendChecking');
     if (busy()) return tr('firstSpendBusy');
@@ -8350,8 +8417,9 @@ function Composer(props: {
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{note()}</p>
       </Show>
-      {/* A draft of only 1-3 emoji shows large like a reaction, but it is a paid message: say so, with the Send price. */}
-      <Show when={mode() === 'message' && bigEmojiCount(draft()) > 0 && (shown().msat ?? 0) > 0}>
+      {/* A draft of only 1-3 emoji shows large like a reaction, but it is a paid message: say so, with the Send price.
+          Gated, the first message's one price is in the reason already. */}
+      <Show when={mode() === 'message' && bigEmojiCount(draft()) > 0 && (shown().msat ?? 0) > 0 && !gatedFirst()}>
         <p class="muted" data-emoji-price>{tr('emojiOnlyPrice', `${estimatedSats(shown().msat!, shown().estimate, 'up')} ${satUnit(shown().msat!, 'up')}`)}</p>
       </Show>
       <Show when={ownerExpired()}>
@@ -8397,7 +8465,7 @@ function Composer(props: {
             {tr('uiThisMessageSendsAutomaticallyOnceYourNodeS')}{' '}
             <button type="button" class="link" data-contact-cancel-visible onClick={() => cancelOwner()}>{tr('uiCancel')}</button> {tr('uiStopsIt')}
           </p>}><div class="approval" data-contact-approval="pending" data-contact-request={JSON.stringify(pending().approval.request)}>
-          <p><strong>{tr('uiApproveThisContactAtYourNode')}</strong> {tr('uiRunThisCommandOnceInTheOwnerS')}</p>
+          <p><strong>{tr('uiApproveThisContactAtYourNode')}</strong> {tr('uiRunThisCommandOnceInTheOwnerS')}<HelpLink /></p>
           <p>{tr('uiTheCommandApprovesThisContactSBudgetAnd')}</p>
           <Show when={pending().approval.approval_window_secs !== undefined}>
             <p role="status" data-contact-countdown>{tr('uiWaitingForRemoteApproval')} {Math.floor(ownerCountdown() / 60)}:{String(ownerCountdown() % 60).padStart(2, '0')} {tr('uiRemaining')}</p>
@@ -8424,7 +8492,7 @@ function Composer(props: {
               room={room()}
               target={target()}
               priceMsat={shown().msat}
-              door={doorQuote()}
+              door={gatedFirst() ? null : doorQuote()}
               firstPick={firstPick()}
               onFirstPick={setFirstPick}
               error={props.budgetError ?? props.approvalError}
@@ -8448,7 +8516,7 @@ function Composer(props: {
           lapse={props.spend?.state === 'expired' ? props.spend.lapse : null}
           dailyExpired={budget()?.autopay.state === 'expired'}
           onRetry={priceProblem() && priceProblem() !== tr('uiPriceLoading') && !busy() ? retryPrice : undefined}
-          costLine={mode() === 'file' && props.filePrice
+          costLine={gatedFirst() ? null : mode() === 'file' && props.filePrice
             ? tr('firstSpendFileCost', fmtAmount(props.filePrice.principal_msat, 'up'), fmtAmount(props.filePrice.max_routing_fee_msat, 'up'), shownTotal(props.filePrice.total_msat, [props.filePrice.principal_msat, props.filePrice.max_routing_fee_msat]))
             : firstContactCostLine() ?? priceLine() ?? tr('uiPriceLoading')}
           blockedReason={disabledReason()}
@@ -8544,7 +8612,7 @@ const spendWaitDefault = () => tr('spendWaitDefault');
  */
 function NodeApprovalSteps(props: { command?: string | null }) {
   return <>
-    <p class="hint" data-approval-who>{tr('caApprovalWho')}</p>
+    <p class="hint" data-approval-who>{tr('caApprovalWho')}<HelpLink /></p>
     <Show when={props.command}>
       {(command) => <OperatorDetails>
         <ol class="approval-steps" data-approval-steps>
@@ -9701,7 +9769,7 @@ function NewTrack(props: {
               </Show>
               <Show when={ownerRequired()}>
                 <div class="approval" data-starter-owner-approval="pending">
-                  <p><strong>{tr('caApproveThisGiftAtYourNode')}</strong>{' '}{tr('caTheBoxOwnerApprovesThisGiftOnce')}</p>
+                  <p><strong>{tr('caApproveThisGiftAtYourNode')}</strong>{' '}{tr('caTheBoxOwnerApprovesThisGiftOnce')}<HelpLink /></p>
                   <Show when={ownerWait()} fallback={<p>{tr('caReviewTheRequestAndCompareTheCodeToPrepare')}</p>}>
                     {(pending) => <>
                       <OperatorDetails>

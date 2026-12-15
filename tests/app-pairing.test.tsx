@@ -301,7 +301,7 @@ describe('app shell pairing wiring', () => {
     press('I wrote it down');
     await vi.waitFor(() => expect(ceremony.querySelectorAll('[data-backup]')).toHaveLength(3));
     ceremony.querySelectorAll<HTMLInputElement>('[data-backup]').forEach((input, i) => { input.value = ['one', 'two', 'three'][i]; });
-    press('Confirm backup');
+    press('Confirm recovery phrase');
     // Finalised: the box restarts, and the ceremony polls it.
     await vi.waitFor(() => expect(ceremony.textContent).toContain('Keep this app open while the box restarts'));
     // During the restart a transport cooldown: the offline card shows, the steps are hidden.
@@ -506,13 +506,13 @@ describe('app shell pairing wiring', () => {
     const text = mount.textContent ?? '';
     if (bootstrap) {
       expect(mount.querySelector('[data-restore-open]')).not.toBeNull();
-      expect(text).toContain('Restore an existing identity');
+      expect(text).toContain('Restore from your recovery phrase');
       expect(text).not.toContain('restore it now');
       expect(text).toContain('Restore your existing identity on this Mac');
       expect(text).not.toContain('waiting on a genome release');
       expect(text).not.toContain('I understand — continue');
     } else {
-      expect(mount.querySelector('[data-restore-open]')?.textContent).toContain('Restore an existing identity');
+      expect(mount.querySelector('[data-restore-open]')?.textContent).toContain('Restore from your recovery phrase');
       expect(text).toContain('restore it now');
     }
   });
