@@ -377,3 +377,40 @@ describe.each(PHONES)('%s trusted receive panel', (_name, platform) => {
     expect(receive().querySelector('.funded')).toBeNull();
   });
 });
+
+// A real phone whose first-launch secure setup could not finish: the host answers
+// status reads only, with an error and no phone route. That was an empty page.
+describe.each(['iPhone', 'Android'])('%s with secure setup held', platform => {
+  const held = (state: { done: boolean; refuse: boolean }): Extra => ({
+    node_status: () => state.done
+      ? { phone_setup: true, locked: false, ready: false, node_id: null, error: 'Pair this phone with your box to continue.' }
+      : { locked: false, ready: false, node_id: null, error: 'Unlock this device and return to BitSov to finish secure setup.' },
+    secure_setup_retry: () => { if (state.refuse) throw new Error('Secure setup could not finish.'); state.done = true; },
+  });
+  it('says so with a retry, and leaves the screen only when the host finishes setup', async () => {
+    const state = { done: false, refuse: true };
+    const { invoke } = mount(platform, false, false, undefined, { link: false, extra: held(state) });
+    await tick();
+    const screen = () => document.querySelector('[data-secure-setup-held]');
+    expect(screen()).not.toBeNull();
+    expect(screen()!.querySelector('[role="alert"]')!.textContent).toContain('Unlock this phone, then try again.');
+    expect(document.querySelector('[data-first-run]')).toBeNull();
+    expect(document.querySelector('[data-phone-onboarding]')).toBeNull();
+    button('Try again').click(); await tick();
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'secure_setup_retry').map(([, args]) => args)).toEqual([{}]);
+    expect(screen()).not.toBeNull();
+    state.refuse = false;
+    button('Try again').click(); await tick();
+    expect(screen()).toBeNull();
+    expect(document.querySelector('[data-phone-onboarding]')).not.toBeNull();
+  });
+  it('is not shown while the route is unknown without an error, or once it is known', async () => {
+    mount(platform, false, false, undefined, { link: false, extra: { node_status: () => ({ locked: false, ready: false, node_id: null, error: null }) } });
+    await tick();
+    expect(document.querySelector('[data-secure-setup-held]')).toBeNull();
+    dispose?.(); dispose = undefined; document.body.innerHTML = '';
+    mount(platform, false, false, undefined, { link: false, extra: { node_status: () => ({ phone_setup: true, locked: false, ready: false, node_id: null, error: 'Pair this phone with your box to continue.' }) } });
+    await tick();
+    expect(document.querySelector('[data-secure-setup-held]')).toBeNull();
+  });
+});

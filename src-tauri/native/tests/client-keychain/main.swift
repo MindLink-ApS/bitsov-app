@@ -263,3 +263,37 @@ precondition(!passcodeNotSet { error in
     error = NSError(domain: LAErrorDomain, code: LAError.biometryNotEnrolled.rawValue); return false })
 precondition(!passcodeNotSet { _ in true })
 print("PASS: a missing passcode is reported as its own status, without authentication UI")
+
+// A fresh install on a real phone: Rust names the store under /private/var/…,
+// Application Support reads /var/…, and `app-client` does not exist yet. The
+// account must still be the path relative to Application Support.
+do {
+    let fm = FileManager.default
+    let made = fm.temporaryDirectory.appendingPathComponent("bitsov-account-\(UUID().uuidString)", isDirectory: true)
+    let support = made.appendingPathComponent("Application Support", isDirectory: true)
+    try fm.createDirectory(at: support.appendingPathComponent("profile", isDirectory: true), withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: made) }
+    let short = support.resolvingSymlinksInPath().path
+    precondition(short.hasPrefix("/var/"), "the temporary folder is expected under /var: \(short)")
+    let long = "/private" + short
+    precondition(fm.fileExists(atPath: long))
+    let missing = URL(fileURLWithPath: long + "/profile/app-client", isDirectory: true)
+    // The trap itself: the missing folder keeps /private, its existing parent does not.
+    precondition(missing.standardizedFileURL.path.hasPrefix("/private/var/"))
+    precondition(!URL(fileURLWithPath: long, isDirectory: true).standardizedFileURL.path.hasPrefix("/private/"))
+    func account(_ root: String, _ directory: String) -> String? {
+        try? clientAccountName(root: URL(fileURLWithPath: root, isDirectory: true),
+            directory: URL(fileURLWithPath: directory, isDirectory: true))
+    }
+    for root in [short, long] {
+        precondition(account(root, long + "/profile/app-client") == "profile/app-client")
+        precondition(account(root, short + "/profile/app-client") == "profile/app-client")
+    }
+    try fm.createDirectory(at: missing, withIntermediateDirectories: false)
+    precondition(account(short, long + "/profile/app-client") == "profile/app-client")
+    // Still refused: another leaf, a path outside Application Support, and a way out with "..".
+    for refused in [long + "/profile/other", made.path + "/elsewhere/app-client", long + "/profile/../../app-client"] {
+        precondition(account(short, refused) == nil, refused)
+    }
+}
+print("PASS: a not-yet-created store under /private/var maps to the same account")
