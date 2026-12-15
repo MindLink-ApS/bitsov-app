@@ -2538,19 +2538,14 @@ async fn serve_connection(
         write_proxy_error(&mut local, "503 Service Unavailable", "node_locked", "Node is locked after restart").await;
         return Ok(());
     }
-    if let Err(error) = finalize_authenticated_pairing(
+    finalize_authenticated_pairing(
         &descriptor,
         &config_path,
         &pairing_store,
         &key,
         client_id,
         scopes,
-    ) {
-        // Still before the tunnel: say so, instead of closing with no reply,
-        // which the caller could only read as an unknown outcome.
-        write_connection_error(&mut local, &error).await;
-        return Err(error);
-    }
+    )?;
     // Established streams may close normally (HTTP keep-alive expiry or a
     // cancelled local consumer). Only failed connection/authentication attempts
     // incur the shared retry debt; the next handshake detects an actual outage.
