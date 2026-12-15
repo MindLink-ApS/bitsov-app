@@ -668,6 +668,8 @@ export type BudgetView = BudgetAccounting & {
   max_daily_msat: number;
   /** The live G1 node grant (`GET /pair/grant`) bounding this session's approvals. */
   node_grant: NodeGrantSummary | null;
+  /** Too many unresolved sends to track another: the host refuses every paid send. Absent on older hosts. */
+  ledger_full?: boolean;
 };
 
 /** What the node reports about its budget grant. No credentials or authority. */

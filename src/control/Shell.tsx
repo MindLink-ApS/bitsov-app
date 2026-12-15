@@ -89,7 +89,8 @@ import { createCallAudio } from './callAudio';
 import { admitRoom, leaveRoom, localRoom, localRooms, newRoom, rememberRoom, ROOM_CAPABILITY, ROOM_PAGE, roomOf, sameRoom, sendRoom, type LegPlan, type LocalRoom } from './room';
 import { NewRoomPanel, RoomThread, type RoomSend, type ThreadRead } from './RoomPanel';
 import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileNameOf, isVoiceNote, type Recording, startRecording, VOICE_MAX_MS } from './voice';
-import { EMOJIS, bigEmojiCount, insertEmoji } from './emoji';
+import { EMOJIS, bigEmojiCount, insertEmoji, loadRecent, nextRecent, saveRecent } from './emoji';
+import { initials, lastLine } from './trackPreview';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import type { PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
@@ -135,6 +136,7 @@ import {
   peerNotReadyMessage,
   admissionCopy,
   undeliveredCopy,
+  appRoomLeft,
   budgetStand,
   costToSend,
   deliveryFromReceipt,
@@ -438,6 +440,8 @@ let artifactSeq = 0;
 /** An artifact before it has an id; `at` defaults to now. Distributes over the union. */
 type NewArtifact = Artifact extends infer A ? (A extends Artifact ? Omit<A, 'id' | 'at'> & { at?: number } : never) : never;
 
+/** Chat list previews start this long after the contacts load (startup reads go first). */
+const PREVIEW_DELAY_MS = 1500;
 /** A price request their box refused for asking too often (HTTP 429) says when to ask
  *  again: that wait in ms, at most 30 s (10 s when it names none). Anything else: null. */
 export const quoteRetryAfterMs = (error: unknown): number | null => {
@@ -1138,6 +1142,37 @@ export function ControlCenter(props: Props) {
       setMembraneReadAt(read.read_at);
     }) : Promise.resolve();
 
+  // Chat list previews for contacts not opened yet (after a restart, say): one history read each,
+  // kept apart from the threads so nothing is claimed, merged or counted as unread. They are the
+  // lowest priority: they wait until startup is done, go one at a time, and stay out of the two
+  // shared read slots, so they never delay a price, budget or thread read.
+  const [previews, setPreviews] = createStore<Record<string, { text: string; at: number } | null>>({});
+  const previewAsked = new Set<string>();
+  // Threads whose history has been read. A thread made only by live traffic (a file, a call
+  // receipt, a room envelope) on a chat never opened is partial, so its preview is still read.
+  const historyRead = new Set<string>();
+  /** The newest text line of what is known: the thread here, or the preview read for a chat not opened yet. */
+  const newestLine = (key: string) => {
+    const thread = threads.t[key] ? lastLine(threads.t[key]) : null;
+    const preview = previews[key] ?? null;
+    return !thread ? preview : !preview ? thread : preview.at > thread.at ? preview : thread;
+  };
+  let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  const readPreviews = async () => {
+    for (const p of untrack(peers)) {
+      const id = p.node_id.toLowerCase();
+      const key = trackKey({ kind: 'peer', id });
+      if (previewAsked.has(key) || historyRead.has(key) || !untrack(live)) continue;
+      previewAsked.add(key);
+      try { setPreviews(key, lastLine(await props.source.messages(id))); }
+      catch { previewAsked.delete(key); }
+    }
+  };
+  createEffect(on(peers, () => {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => void readPreviews(), PREVIEW_DELAY_MS);
+  }));
+  onCleanup(() => clearTimeout(previewTimer));
   const loadThread = (t: TrackRef) => {
     if (t.kind === 'bound') {
       // The node's room thread: both directions, our copies of one message as one entry.
@@ -1148,6 +1183,7 @@ export function ControlCenter(props: Props) {
     const key = trackKey(t);
     void readThread(key, () => source.messages(t.id), (page) => {
       // History can already hold a message still sending here: its bubble claims it, as for the live echo.
+      historyRead.add(key);
       for (const m of page) claimEcho(m, t.kind === 'room' ? t.id : null);
       setThreads('t', key, (old) => mergeMessages(old ?? [], page));
       if (t.kind === 'peer') {
@@ -2715,6 +2751,7 @@ export function ControlCenter(props: Props) {
         onNewRoom={() => setRoomPlan(true)}
         knocks={knocks()}
         nameOf={nameOf}
+        lastOf={newestLine}
         unread={Object.entries(missedCalls.unread()).reduce((all, [key, count]) => ({ ...all, [key]: (all[key] ?? 0) + count }), { ...threads.unread })}
         openKey={openKey()}
         ownId={ownId()}
@@ -3449,6 +3486,8 @@ function Rail(props: {
   onProfile: () => void;
   onWallet: () => void;
   balanceMsat: number | null;
+  /** A contact row's newest text line and its time (text only, never an amount). */
+  lastOf?: (key: string) => { text: string; at: number } | null;
   /** Owner approvals this device may give, waiting now (0 hides the badge and the menu entry). */
   approvalsWaiting?: number;
   onApprovals?: () => void;
@@ -3476,18 +3515,30 @@ function Rail(props: {
     const key = props.openKey ?? '';
     if (advanced && (key === 'ai' || key === 'discover' || key === 'porch' || key.startsWith('assistant:'))) advanced.open = true;
   });
-  const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null) => {
+  // Today: the time; earlier: the day, as other messengers' chat lists do.
+  const when = (at: number) => (new Date(at).toDateString() === new Date().toDateString() ? clock(at) : day(at));
+  const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null, row?: boolean) => {
     const key = trackKey(t);
+    const shown = () => (typeof name === 'function' ? name() : name);
+    const last = () => (row ? props.lastOf?.(key) ?? null : null);
     return (
       <button
         class="track-link"
+        classList={{ 'track-row': !!row }}
         data-track={key}
         aria-current={props.openKey === key}
         disabled={!props.active}
         onClick={() => props.onOpen(t)}
       >
-        <span class="name">{typeof name === 'function' ? name() : name}<Show when={sub?.()}>{(s) => <span class="track-claimed" data-track-claimed>{s()}</span>}</Show></span>
-        <Show when={t.kind === 'peer' && isPersonMuted(t.id)}><span class="track-muted hint" data-track-muted>{tr('caMutedPerson')}</span></Show>
+        <Show when={row}><span class="track-avatar" aria-hidden="true" data-track-avatar>{initials(shown())}</span></Show>
+        <span class="track-text">
+          <span class="name">{shown()}<Show when={sub?.()}>{(s) => <span class="track-claimed" data-track-claimed>{s()}</span>}</Show></span>
+          <Show when={t.kind === 'peer' && isPersonMuted(t.id)}><span class="track-muted hint" data-track-muted>{tr('caMutedPerson')}</span></Show>
+          <Show when={last()}>{(l) => <span class="track-last" data-track-last>
+            <span class="track-last-text">{l().text}</span>
+            <time class="track-last-time" data-track-last-time>{when(l().at)}</time>
+          </span>}</Show>
+        </span>
         <Show when={(props.unread[key] ?? 0) > 0} fallback={meta}>
           <span class="badge" aria-label={tr('uiNew', props.unread[key])}>{props.unread[key]}</span>
         </Show>
@@ -3528,7 +3579,7 @@ function Rail(props: {
             {(p) =>
               item({ kind: 'peer', id: p.node_id.toLowerCase() }, () => peerName(p, p.node_id), <span class={`dot ${p.connected ? 'ok' : ''}`} title={p.connected ? tr('uiConnected') : tr('uiOffline')} />,
                 // The self-chosen name is the title now (quoted, marked); a hidden one says why here.
-                () => !petnameOf(p.node_id) && selfNameClash(p.node_id, p.label) ? tr('contactSelfNameHidden') : null)
+                () => !petnameOf(p.node_id) && selfNameClash(p.node_id, p.label) ? tr('contactSelfNameHidden') : null, true)
             }
           </For>
         </Show>
@@ -6265,6 +6316,8 @@ function Composer(props: {
   let fileInput: HTMLInputElement | undefined;
   let draftInput: HTMLTextAreaElement | undefined;
   const [emojiOpen, setEmojiOpen] = createSignal(false);
+  // Recently picked emoji, kept only on this device.
+  const [recentEmoji, setRecentEmoji] = createSignal<string[]>(loadRecent());
   let plusBtn: HTMLButtonElement | undefined;
   let plusMenu: HTMLDivElement | undefined;
   let emojiBtn: HTMLButtonElement | undefined;
@@ -6276,7 +6329,45 @@ function Composer(props: {
     // it without scrolling, since the picker is already placed where it can be seen.
     queueMicrotask(() => emojiPicker?.querySelector<HTMLElement>('[data-emoji-pick]')?.focus({ preventScroll: true }));
     onCleanup(onEscape(() => { setEmojiOpen(false); emojiBtn?.focus(); }));
+    // The picker stays open for several picks; a tap anywhere else (the draft, Send) closes it.
+    const outside = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && (emojiPicker?.contains(target) || emojiBtn?.contains(target))) return;
+      setEmojiOpen(false);
+    };
+    document.addEventListener('pointerdown', outside, true);
+    onCleanup(() => document.removeEventListener('pointerdown', outside, true));
   });
+  // Where the next pick goes while focus is in the picker. Set on the draft only once it has
+  // focus again: WebKit moves focus into a textarea on setSelectionRange, which would pull
+  // focus out of the picker after every pick.
+  let pendingCaret: number | null = null;
+  const pickEmoji = (e: string, from: 'recent' | 'grid') => {
+    const el = draftInput;
+    const start = pendingCaret ?? el?.selectionStart ?? draft().length;
+    const end = pendingCaret ?? el?.selectionEnd ?? start;
+    const { next, caret } = insertEmoji(draft(), e, start, end);
+    composerRevision++;
+    setDraft(next);
+    pendingCaret = caret;
+    const recent = nextRecent(recentEmoji(), e);
+    setRecentEmoji(recent);
+    saveRecent(recent);
+    // Focus stays in the picker for the next pick. Reordering the recent row can move the
+    // pressed button out of the document and blur it, so focus goes back to that emoji's
+    // button where it now is.
+    const attr = from === 'recent' ? 'data-emoji-recent' : 'data-emoji-pick';
+    queueMicrotask(() => {
+      if (!emojiPicker || emojiPicker.contains(document.activeElement)) return;
+      emojiPicker.querySelector<HTMLElement>(`[${attr}="${e}"]`)?.focus({ preventScroll: true });
+    });
+  };
+  const placePendingCaret = (el: HTMLTextAreaElement) => {
+    if (pendingCaret === null) return;
+    const at = Math.min(pendingCaret, el.value.length);
+    pendingCaret = null;
+    el.setSelectionRange(at, at);
+  };
   // voice note: recorded here, then sent exactly like a chosen file
   const [recording, setRecording] = createSignal<{ rec: Recording; startedAt: number } | null>(null);
   const [recordedMs, setRecordedMs] = createSignal(0);
@@ -8275,25 +8366,20 @@ function Composer(props: {
         </button>
       <Show when={emojiOpen()}>
         <div ref={(el) => { emojiPicker = el; }} class="emoji-picker" data-emoji-picker role="group" aria-label={tr('uiEmoji')}>
+          <Show when={recentEmoji().length > 0}>
+            <div class="emoji-recent" data-emoji-recent-row role="group" aria-label={tr('uiEmojiRecent')}>
+              <For each={recentEmoji()}>
+                {(e) => <button type="button" class="emoji-pick" data-emoji-recent={e} onClick={() => pickEmoji(e, 'recent')}>{e}</button>}
+              </For>
+            </div>
+          </Show>
           <For each={[...EMOJIS]}>
             {(e) => (
               <button
                 type="button"
                 class="emoji-pick"
                 data-emoji-pick={e}
-                onClick={() => {
-                  const el = draftInput;
-                  const start = el?.selectionStart ?? draft().length;
-                  const end = el?.selectionEnd ?? start;
-                  const { next, caret } = insertEmoji(draft(), e, start, end);
-                  composerRevision++;
-                  setDraft(next);
-                  setEmojiOpen(false);
-                  queueMicrotask(() => {
-                    el?.focus();
-                    el?.setSelectionRange(caret, caret);
-                  });
-                }}
+                onClick={() => pickEmoji(e, 'grid')}
               >
                 {e}
               </button>
@@ -8304,6 +8390,10 @@ function Composer(props: {
         </div>
         <textarea
           ref={(el) => { draftInput = el; }}
+          // Back from the picker by keyboard, the caret goes after the last pick. A mouse or touch
+          // press chooses its own place: it comes before focus, so it drops the pending caret first.
+          onPointerDown={() => { pendingCaret = null; }}
+          onFocus={(e) => placePendingCaret(e.currentTarget)}
           rows={1}
           placeholder={tr('uiMessage', props.name)}
           value={draft()}
@@ -9235,6 +9325,17 @@ function BudgetPanel(props: {
       <Show when={props.budget} fallback={<Show when={!props.error} fallback={<p class="err-note">{props.error}</p>}><DelayedSpinner /></Show>}>
         {(b) => (
           <>
+            <Show when={appRoomLeft(b(), props.now)}>
+              {(r) => (
+                <p class="left-today" data-left-today={(() => { const v = r(); return v.kind === 'left' ? String(v.leftMsat) : v.why; })()}>
+                  {(() => {
+                    const v = r();
+                    if (v.kind === 'blocked') return tr(({ paused: 'appPaysNothingNow', ledger_full: 'appPaysNothingLedger', grant_ended: 'appPaysNothingGrant', breaker: 'appPaysNothingBreaker' } as const)[v.why]);
+                    return tr(v.asks ? 'appCanStillPayAsks' : 'appCanStillPay', fmtAmount(v.leftMsat, 'down'), fmtAmount(v.ceilingMsat, 'down'));
+                  })()}
+                </p>
+              )}
+            </Show>
             <div class="tally" data-tally>
               <span class="label">{tr('caKnownPaidInTheLast24Hours')}</span>
               <span class="sats big" data-tally-total>
