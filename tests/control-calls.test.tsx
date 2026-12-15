@@ -4068,6 +4068,28 @@ describe('calls in the shell', () => {
     expect($('[data-stun-input]')).not.toBeNull();
   });
 
+  it.each([
+    ['a phone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)', 'Keep BitSov open. Leaving the app or locking the phone ends the call.'],
+    ['a computer', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', null],
+  ] as const)('a live call on %s says up front whether the app must stay open', async (_name, agent, words) => {
+    const host = stubHost({ messages_list: () => [] });
+    await openShell();
+    // The card asks the platform when it draws the call, so the shell itself opens as it always does here.
+    const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent);
+    try {
+      host.emitLive({ type: 'message', room_id: null, message: { id: 'o', kind: 400, sender: A, recipient: OWN, timestamp: Date.now(), plaintext: JSON.stringify({ v: 1, call_id: ID, media: 'audio', sdp: 'v=0 offer' }), payment_amount_msat: 10_000 } });
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-accept]')?.disabled).toBe(false));
+      $<HTMLButtonElement>('[data-call-accept]')!.click();
+      await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+      FakePc.made[0].connect();
+      await vi.waitFor(() => expect($('[data-call-panel="live"]')).not.toBeNull());
+      if (words === null) expect($('[data-call-keep-open]')).toBeNull();
+      else expect(text('[data-call-keep-open]')).toBe(words);
+    } finally {
+      ua.mockRestore();
+    }
+  });
+
   it('offline during a live call shows an offline note in the call panel (display only); online removes it', async () => {
     const host = stubHost({ messages_list: () => [] });
     await openShell();
