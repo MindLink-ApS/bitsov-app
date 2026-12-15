@@ -97,7 +97,11 @@ describe('node money readiness', () => {
   it('shows local health, retry and age, blocks every composer mode, then recovers without replay', async () => {
     vi.useFakeTimers();
     const { source, status } = await start(false);
-    expect(mount.querySelector('.node-pill')?.textContent).toContain('Money not ready yet');
+    expect(mount.querySelector('.node-pill')?.textContent).toContain('Payments paused');
+    // A greyed call button says why at the button (owner, 15 Dec).
+    const call = mount.querySelector('[data-call="audio"]') as HTMLButtonElement | null;
+    expect(call?.disabled).toBe(true);
+    expect(call?.getAttribute('title')).toBe('Calls wait until payments are ready again.');
     expect(mount.querySelector('[data-panel="body"]')?.textContent).toContain('Local OK');
     expect(mount.querySelector('[data-readiness]')?.textContent).toContain('Retrying');
     expect(mount.querySelector('[data-readiness]')?.textContent).toContain('2 min');
@@ -175,6 +179,24 @@ describe('node money readiness', () => {
       const error = asActionError({ code: 'call_hangup_unpayable', message: 'host words in English' });
       expect(error).toEqual({ code: 'call_hangup_unpayable', message: words });
       expect(provenUnpaid(error.code)).toBe(true);
+    } finally {
+      setLanguagePref('en');
+    }
+  });
+
+  it('a call the host refuses before it reserves or sends anything is not an unknown result', () => {
+    // Each of these returns before the reservation and before any request to the node.
+    for (const code of ['call_unsupported', 'call_needs_contact', 'price_quote_unavailable']) {
+      expect(provenUnpaid(code), code).toBe(true);
+    }
+    // A plain node error proves nothing either way; nor does a second press while
+    // the first offer of the same call is still out.
+    expect(provenUnpaid('node')).toBe(false);
+    expect(provenUnpaid('call_offer_in_flight')).toBe(false);
+    setLanguagePref('da');
+    try {
+      expect(asActionError({ code: 'price_quote_unavailable', message: 'Call price unavailable: timed out. Nothing was sent or paid.' }).message)
+        .toBe('Opkaldsprisen er ikke tilgængelig: timed out. Intet blev sendt eller betalt.');
     } finally {
       setLanguagePref('en');
     }

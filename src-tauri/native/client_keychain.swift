@@ -199,16 +199,40 @@ struct ClientKeychain {
     }
 }
 
+// A path's deepest existing folder with its symlinks resolved, then the rest
+// appended as written. `standardizedFileURL` drops a leading `/private` only when
+// the whole path exists, so on a phone a not-yet-created `app-client` kept
+// `/private/var/…` while Application Support read `/var/…`, and a fresh install
+// could never pass the check below.
+func resolvedFromExistingAncestor(_ url: URL) -> URL {
+    var base = url.standardizedFileURL
+    var missing: [String] = []
+    while base.path != "/", !FileManager.default.fileExists(atPath: base.path) {
+        missing.insert(base.lastPathComponent, at: 0)
+        base.deleteLastPathComponent()
+    }
+    var resolved = base.resolvingSymlinksInPath()
+    for component in missing { resolved.appendPathComponent(component, isDirectory: true) }
+    return resolved
+}
+
 // Container UUIDs may change after an app update. Scope by the path relative to
 // Application Support, including the app/profile identifier, never that UUID.
-func clientAccount(_ path: UnsafePointer<CChar>) throws -> String {
-    let root = try FileManager.default.url(for: .applicationSupportDirectory,
-        in: .userDomainMask, appropriateFor: nil, create: false).standardizedFileURL
-    let directory = URL(fileURLWithPath: String(cString: path), isDirectory: true).standardizedFileURL
+func clientAccountName(root: URL, directory: URL) throws -> String {
+    let root = resolvedFromExistingAncestor(root)
+    let directory = resolvedFromExistingAncestor(directory)
     let prefix = root.path + "/"
     guard directory.path.hasPrefix(prefix), directory.lastPathComponent == "app-client" else {
         throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecParam))
     }
+    return String(directory.path.dropFirst(prefix.count))
+}
+
+func clientAccount(_ path: UnsafePointer<CChar>) throws -> String {
+    let root = try FileManager.default.url(for: .applicationSupportDirectory,
+        in: .userDomainMask, appropriateFor: nil, create: false)
+    let directory = URL(fileURLWithPath: String(cString: path), isDirectory: true)
+    let account = try clientAccountName(root: root, directory: directory)
     // Covers wrapped device blobs, pairing records and remote descriptors. These
     // are device-specific and must not be restored onto a different phone.
     #if os(iOS)
@@ -217,7 +241,7 @@ func clientAccount(_ path: UnsafePointer<CChar>) throws -> String {
     values.isExcludedFromBackup = true
     try appDirectory.setResourceValues(values)
     #endif
-    return String(directory.path.dropFirst(prefix.count))
+    return account
 }
 
 /// No passcode means no user-presence items and no Face ID / Touch ID. Report

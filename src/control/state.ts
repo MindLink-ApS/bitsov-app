@@ -1,7 +1,7 @@
 import { hostText } from './hostCopy';
 import { t as tr } from '../i18n';
 import { t, possessive } from '../i18n';
-import { isChainUnavailable, MONEY_NOT_READY, readinessLine } from './readiness';
+import { isChainUnavailable, MONEY_NOT_READY } from './readiness';
 import { feeCeiling } from './format';
 // Control-center state as pure functions over plain data, so the rules are
 // testable without a window: which track a live message belongs to, how history
@@ -611,7 +611,8 @@ export function nodePill(input: {
   if (input.statusChecked ? overviewAge > STALE_OVERVIEW_NOT_ANSWERING_MS : freshness(input.overview.read_at, input.nowMs).stale) {
     return { tone: 'warn', text: t('uiNodeNotAnswering'), live: false, stuck: true };
   }
-  if (input.overview.money_ready === false) return { tone: 'warn', text: readinessLine(input.overview, input.nowMs)!, live: input.link === 'open' };
+  // One short line that says what it means for him; the detail (retries, times) stays in the panel (UX-RT 281).
+  if (input.overview.money_ready === false) return { tone: 'warn', text: input.overview.readiness?.state === 'synchronizing' ? t('pillWaitingForNextBlock') : t('pillPaymentsPaused'), live: input.link === 'open' };
   if (input.overview.money_ready === true && input.link === 'open') return { tone: 'ok', text: t('uiLocalOKMoneyReady'), live: true };
   if (input.link === 'open') return { tone: 'ok', text: t('uiConnectedToYourNode'), live: true };
   return { tone: 'warn', text: t('uiNodeUpLiveFeedReconnecting'), live: false };
