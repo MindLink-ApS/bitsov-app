@@ -4998,6 +4998,10 @@ export function CallPanel(props: {
         <Show when={v().offline && v().phase !== 'ended' && v().phase !== 'idle'}>
           <p class="hint" role="status" data-call-offline>{tr('uiYouAreOfflineTheCallReconnectsByItself')}</p>
         </Show>
+        {/* Phones: a call lives only while the app is in view. Said up front; the countdown below replaces it. */}
+        <Show when={isMobilePlatform() && !v().stopped && (v().phase === 'connecting' || v().phase === 'live' || v().phase === 'reconnecting')}>
+          <p class="hint" data-call-keep-open>{tr('caCallKeepOpenHint')}</p>
+        </Show>
         {/* Phones: the call is out of view or its microphone is silenced, and ends unless that clears; or it ended for that. */}
         <Show when={v().stopped}>
           {(stop) => (
