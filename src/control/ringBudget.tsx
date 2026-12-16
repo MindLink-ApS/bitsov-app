@@ -56,7 +56,8 @@ export function callHoldMsat(q: CallQuote | null, callLimitMinutes: number | nul
   const minutes = knownCallLimit(callLimitMinutes);
   if (!q || minutes === null || q.block_msat == null || q.offer_msat == null) return null;
   const closing = Math.max(q.signal_msat + q.signal_max_routing_fee_msat, MIN_CLOSING_MSAT);
-  return minutes * (q.block_msat + (q.block_max_routing_fee_msat ?? 0)) + q.offer_msat + q.offer_max_routing_fee_msat + closing;
+  const hold = minutes * (q.block_msat + (q.block_max_routing_fee_msat ?? 0)) + q.offer_msat + q.offer_max_routing_fee_msat + closing;
+  return Number.isSafeInteger(hold) ? hold : null;
 }
 
 /**

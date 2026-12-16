@@ -69,6 +69,10 @@ describe('the contact-budget line before Ring', () => {
     expect(callHoldMsat(cheap, LIMIT)).toBe(LIMIT * (BLOCK + FEE) + 15_000 + 1_000);
   });
 
+  it('an aggregate beyond safe integer precision is unknown, even when each quote field is safe', () => {
+    expect(callHoldMsat({ ...QUOTE, offer_msat: Number.MAX_SAFE_INTEGER - 16_000, offer_max_routing_fee_msat: 10_000, block_max_routing_fee_msat: 10_000, call_total_msat: Number.MAX_SAFE_INTEGER, reservation_max_msat: 4_800_000 }, LIMIT)).toBeNull();
+  });
+
   it('only a limit a node could pin counts as known', () => {
     expect(knownCallLimit(10)).toBe(10);
     expect(knownCallLimit(240)).toBe(240);

@@ -968,11 +968,16 @@ export function ControlCenter(props: Props) {
       setErrors(area, asActionError(e).code === 'not_ready' ? undefined : typeof e === 'string' ? e : asActionError(e).message);
     }
   };
-  const loadOverview = () => {
+  // Every overview consumer shares the same request-start revision and node identity.
+  // In particular, a tap must not publish an older snapshot over a newer poll.
+  const readOverview = async (): Promise<NodeOverview | null> => {
     const revision = ++overviewRevision;
-    const expectedNode = touchSendFirstEnabled() ? (props.ownId?.toLowerCase() ?? '') : '';
-    return attempt('overview', () => source.nodeOverview(), (value) => {
-      if (revision !== overviewRevision) return;
+    const expectedNode = ownId().toLowerCase();
+    try {
+      const value = await source.nodeOverview();
+      const currentNode = ownId().toLowerCase();
+      if (revision !== overviewRevision || expectedNode !== currentNode
+        || (expectedNode && value.node_id.toLowerCase() !== expectedNode)) return null;
       const recovering = (readinessRefused() || overview()?.money_ready === false) && value.money_ready !== false;
       watchOverviewAt = Date.now();
       setOverview(value);
@@ -988,10 +993,13 @@ export function ControlCenter(props: Props) {
         const currentNode = props.ownId?.toLowerCase() ?? '';
         setOverviewConfirmed(!!value.node_id && !!currentNode && value.node_id.toLowerCase() === expectedNode && value.node_id.toLowerCase() === currentNode);
       }
-    }, () => {
+      return value;
+    } catch (error) {
       if (touchSendFirstEnabled() && revision === overviewRevision) setOverviewConfirmed(false);
-    });
+      throw error;
+    }
   };
+  const loadOverview = () => attempt('overview', readOverview, () => {});
   const loadPeers = () => attempt('peers', () => source.peers(), (value) => {
     setPeers(value);
     setPeersLoaded(true);
@@ -2208,14 +2216,9 @@ export function ControlCenter(props: Props) {
     callContinuity: () => callContinuity(overview()?.capabilities),
     callBook: () => budget(),
     callLimitFresh: async () => {
-      const own = ownId();
-      const now = await source.nodeOverview();
-      if (!own || now.node_id !== own) return null;
-      // The read is kept before the tap goes on, so every later check of this call (the engine's
-      // own included) works from the limit the tap's number was made from, not an older copy.
-      overviewRevision++;
-      setOverview(now);
-      return knownCallLimit(now.max_call_minutes);
+      if (!ownId()) return null;
+      const now = await readOverview();
+      return now ? knownCallLimit(now.max_call_minutes) : null;
     },
     callGrant: () => callBudgetUnknown() ? null : budget()?.node_grant ?? null,
     callBudgetUnknown,
@@ -3344,9 +3347,9 @@ export function ControlCenter(props: Props) {
         dismiss={() => { closeCallApproval(); calls.dismiss(); }}
         closeAgain={() => void calls.closeAgain()}
         endStuck={() => void calls.endStuck()}
-        callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote, true); }}
+        callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null && (!routedCalls || !callBudgetUnknown())) void calls.place(peer, media, quote, true); }}
         writeInstead={(peer) => { closeCallApproval(); calls.dismiss(); setWalletTab(null); setContextOpen(false); if (phoneShell()) setPhoneTab('chats'); openPeerKeepingDraft(track(), peer, setTrack); queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-message-draft]:not(:disabled)')?.focus()); }}
-        callGate={callGate()}
+        callGate={callGate() ?? (routedCalls && callBudgetUnknown() ? tr('callAskBudgetChecking') : null)}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
       />
       <Show when={quitGuard.asking()}>
@@ -5368,8 +5371,8 @@ export function CallPanel(props: {
               <Show when={v().callId !== null && v().peer !== null && (v().outgoing ? v().close?.status === 'closed' : (v().close === null || v().close!.status === 'closed')) && !v().stuck && v().pendingCount === 0 && v().unknownCount === 0}>
                 <Show when={again()} fallback={<button type="button" class="soft" data-call-again disabled={props.blocked || !!props.callGate} aria-describedby={props.callGate ? againGateId : undefined} onClick={() => { if (!props.callGate) void offerAgain(); }}>{tr('uiCallAgain')}</button>}>
                   {(q) => <>
-                    <Show when={props.routed && q().block_msat != null}><MinutesConsent quote={q()} /></Show>
-                    <button type="button" class="primary money" data-call-again-confirm disabled={props.blocked || !!props.callGate} aria-describedby={props.callGate ? againGateId : undefined} onClick={() => props.callAgain(v().peer!, v().media, q())}>{tr('uiRingUpTo')} {fmtAmount(2 * callCost(q())!, 'up')}</button>
+                    <Show when={props.routed && q().block_msat != null}><MinutesConsent quote={q()} ringMsat={2 * callCost(q())!} /></Show>
+                    <button type="button" class="primary money" data-call-again-confirm disabled={props.blocked || !!props.callGate} aria-describedby={props.callGate ? againGateId : undefined} onClick={() => { if (!props.blocked && !props.callGate) props.callAgain(v().peer!, v().media, q()); }}>{props.routed ? tr('uiRing') : `${tr('uiRingUpTo')} ${fmtAmount(2 * callCost(q())!, 'up')}`}</button>
                   </>}
                 </Show>
                 <Show when={againError()}><p class="hint" role="status">{againError()}</p></Show>

@@ -18,7 +18,7 @@ import { provenUnpaid } from './paymentOutcome';
 import { asActionError, messagePerPaymentMax } from './state';
 import { amount } from './format';
 import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
-import { callHoldMsat, callMinHoldMsat } from './ringBudget';
+import { callHoldMsat, callMinHoldMsat, knownCallLimit } from './ringBudget';
 import { SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
 import type { AudioCodecName, CallAudioDiagnostics } from './callAudio';
 import type { ActionError, CallQuote, CallReceipt, CallStatus, Message, MinutesConsent, NodeGrantSummary, OpView } from './types';
@@ -1652,7 +1652,15 @@ export function createCallEngine(deps: CallDeps) {
       // that read. The kept copy here can be older than that read, so the amount checked is the
       // tap's number (the routed bound), never one worked out again from the kept copy.
       const tapHold = toLimit && deps.minutes ? q.reservation_max_msat ?? null : null;
-      const hold = tapHold ?? (deps.minutes ? callHoldMsat(q, limit) : null);
+      // The first hold already contains closing; add only the offer and its routing
+      // allowance, as callHoldMsat does. Counting call_total here would add closing twice.
+      const hold = tapHold !== null ? tapHold + q.offer_msat + q.offer_max_routing_fee_msat
+        : (deps.minutes ? callHoldMsat(q, limit) : null);
+      if (deps.minutes && ((hold !== null && !Number.isSafeInteger(hold))
+        || (knownCallLimit(limit) !== null && q.block_msat != null && hold === null))) {
+        set({ ...IDLE, phase: 'ended', peer, error: tr('caMinutesNoPrice'), endWords: () => tr('caMinutesNoPrice') });
+        return;
+      }
       const least = tapHold === null && deps.minutes && deps.directChannel?.(peer, q) === true ? callMinHoldMsat(q, limit) : null;
       const needed = Math.max(q.call_total_msat, hold ?? 0);
       const grant = deps.grant?.();

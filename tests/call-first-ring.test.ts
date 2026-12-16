@@ -78,6 +78,23 @@ const idleMinutes = (): MinutesDeps => ({ status: vi.fn(async () => ok(ringing('
 afterEach(() => { setLanguagePref('en'); vi.useRealTimers(); });
 
 describe('the first Ring: the hold the node will make is checked against the grant before anything is sent', () => {
+  it.each([156_000, 170_999, 171_000])('the one-tap engine preflight includes the offer alongside the hold at %i', async left => {
+    const e = engine({ minutes: idleMinutes(), grant: grantOf(left), limit: 10 });
+    await e.engine.place(A, 'audio', { ...QUOTE, reservation_max_msat: 156_000 }, true, true);
+    expect(e.signals).toEqual(left < 171_000 ? [] : [400]);
+    if (left < 171_000) expect(e.budgetNeeded[e.budgetNeeded.length - 1]).toBe(171_000);
+    await e.engine.hangup();
+  });
+
+  it.each([false, true])('an unrepresentable aggregate hold cannot place a call (toLimit %s)', async toLimit => {
+    const q = { ...QUOTE, offer_msat: Number.MAX_SAFE_INTEGER - 16_000, offer_max_routing_fee_msat: 10_000,
+      call_total_msat: Number.MAX_SAFE_INTEGER, block_max_routing_fee_msat: 10_000, reservation_max_msat: toLimit ? 206_000 : 4_800_000 };
+    const e = engine({ minutes: idleMinutes(), limit: 10 });
+    await e.engine.place(A, 'audio', q, true, toLimit);
+    expect(e.signals).toEqual([]);
+    await e.engine.hangup();
+  });
+
   it('the hold under a known call limit is the amount this check uses', () => {
     expect(callHoldMsat(QUOTE, LIMIT)).toBe(HOLD);
   });
