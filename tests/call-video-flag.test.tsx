@@ -58,7 +58,10 @@ function stubHost() {
     payments_overview: () => ({ balance_msat: 1_000_000, lightning_outbound_msat: 500_000, channels: [] }),
     fund_state: () => null,
     spend_status: () => spending,
-    budget_status: () => null,
+    // A successful budget read has the host's object shape, even without a device grant.
+    budget_status: () => ({ paused: false, autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null },
+      waiting_for_owner: false, preset: 'careful', ceiling_msat: 100_000_000, spent_msat: 0,
+      unsettled_msat: 0, rows: [], presets: [], window_ms: 86_400_000, max_daily_msat: 100_000_000, node_grant: null }),
     call_quote: () => heldQuote ?? QUOTE,
     call_signal: (args) => ({ message_id: 'sig', kind: (args as { kind: number }).kind, amount_msat: 10_000, total_msat: 15_000, max_routing_fee_msat: 5000, delivered: true, accepted: true, sent_at_ms: Date.now() }),
     call_status: (args) => status(args),
@@ -192,7 +195,7 @@ describe('call video flag', () => {
     await openShell();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
     expect($('[data-call="video"]')).toBeNull();
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     $<HTMLButtonElement>('[data-call-confirm="audio"]')?.click();
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
@@ -264,7 +267,7 @@ describe('call video flag', () => {
       const host = stubHost();
       await openShell();
       await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
-      $<HTMLButtonElement>('[data-call="audio"]')!.click();
+      ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
       await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
       $<HTMLButtonElement>('[data-call-confirm="audio"]')?.click();
       await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());

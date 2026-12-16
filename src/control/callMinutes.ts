@@ -197,6 +197,8 @@ export type MinutesView = {
    * at Ring, so the Ring tap already was the consent. No button is shown meanwhile.
    */
   autoConfirming?: boolean;
+  /** That confirm has been out for a while: the card says so, and that no minute is paid meanwhile. */
+  autoConfirmSlow?: boolean;
   /** Why the last confirmation did not go through (the hold changed, or the host could not be reached). */
   holdError: string | null;
   /** End of the last paid minute (node clock, Unix ms), as of the last status read. */
@@ -262,6 +264,11 @@ export function theirBoxRefused(error: Pick<ActionError, 'message'> & { reason?:
   return error.reason === 'call_block_unpayable' || /callee refused the call block invoice/i.test(error.message);
 }
 
+/** How long the app's own hold confirm may be out before the card says it is slow. */
+const AUTO_CONFIRM_SLOW_MS = 8_000;
+/** How long the app waits for its own hold confirm before it gives the button back with the reason. */
+const AUTO_CONFIRM_DEADLINE_MS = 20_000;
+
 export function createCallMinutes(opts: {
   peer: string;
   callId: string;
@@ -285,6 +292,10 @@ export function createCallMinutes(opts: {
    * higher minute price, or a failed confirmation always asks.
    */
   confirmWithinAgreed?: boolean;
+  /** After this long the waiting line says the confirm is slow (tests shorten it). */
+  autoConfirmSlowMs?: number;
+  /** After this long the app stops waiting for its own confirm: the button is back, with the reason (tests shorten it). */
+  autoConfirmDeadlineMs?: number;
 }): CallMinutes {
   const { peer, callId, deps, now } = opts;
   let view: MinutesView = {
@@ -348,10 +359,19 @@ export function createCallMinutes(opts: {
     const total = hold.reserved_msat;
     // Off until this one is known to have gone through: a failure, or a call that ended meanwhile, leaves it off.
     autoOff = true;
-    emit({ autoConfirming: true });
+    emit({ autoConfirming: true, autoConfirmSlow: false });
+    const slow = setTimeout(() => { if (!disposed && view.autoConfirming) emit({ autoConfirmSlow: true }); }, opts.autoConfirmSlowMs ?? AUTO_CONFIRM_SLOW_MS);
+    // The wait always ends: past the deadline the owner's button is back with the reason. The app
+    // confirms nothing more for this call by itself; an answer that still arrives is applied as it is.
+    const deadline = setTimeout(() => {
+      if (disposed || !view.autoConfirming) return;
+      emit({ autoConfirming: false, autoConfirmSlow: false, confirming: false, holdError: tr('callHoldConfirmTimedOut') });
+    }, opts.autoConfirmDeadlineMs ?? AUTO_CONFIRM_DEADLINE_MS);
     void confirm().finally(() => {
+      clearTimeout(deadline);
       if (view.confirmed && view.reservation?.reserved_msat === total) { autoConfirmedMsat = sum; autoOff = false; }
-      if (!disposed && view.autoConfirming) emit({ autoConfirming: false });
+      clearTimeout(slow);
+      if (!disposed && view.autoConfirming) emit({ autoConfirming: false, autoConfirmSlow: false });
     });
   };
   /**
@@ -495,19 +515,32 @@ export function createCallMinutes(opts: {
     if (attempt + 1 < MAX_ATTEMPTS && !running) await new Promise((resolve) => setTimeout(resolve, RETRY_MS)).then(() => checkHold(attempt + 1));
   };
 
+  // The deadline on the app's own confirm gives the button back while that confirm is still out,
+  // so two confirms can be out at once. Each has a number; only the newest one's answer may change
+  // what is shown or stop the call. A success from an older one still counts, once: the hold is
+  // confirmed and the minute loop starts once, and whatever answers after that changes nothing.
+  let confirmNo = 0;
   const confirm = async (): Promise<void> => {
     const hold = view.reservation;
     if (disposed || settling || stopped || !opts.pays || !hold || view.confirmed || view.confirming) return;
+    const no = ++confirmNo;
     emit({ confirming: true, holdError: null });
     let r: Outcome<CallStatus>;
     try { r = await deps.hold(peer, callId, hold.reserved_msat); } catch (error) { r = { ok: false, error: asActionError(error) }; }
     if (disposed || settling || stopped) return;
+    // Already confirmed by the other one: nothing more to do, whatever this answer is.
+    if (view.confirmed) return;
+    const stale = no !== confirmNo;
     if (r.ok) {
+      // An older confirm's success is for the hold it confirmed, not for one that replaced it.
+      if (stale && view.reservation?.reserved_msat !== hold.reserved_msat) return;
       apply(r.value);
-      emit({ confirming: false, confirmed: true });
+      emit({ confirming: false, confirmed: true, holdError: null });
       if (running) { clearTimeout(timer); timer = undefined; void tick(); }
       return;
     }
+    // An older confirm's failure says nothing about the newer one that is out or has answered.
+    if (stale) return;
     emit({ confirming: false, holdError: r.error.message });
     if (HOLD_REFUSED.has(r.error.code)) stopWith('hold_refused', r.error.message, undefined, undefined, r.error.code === PAST_HOLD);
     else if (r.error.code === 'call_hold_changed') void checkHold(0);

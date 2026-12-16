@@ -2211,3 +2211,26 @@ html[data-platform='ios'] .call-confirm {
   bottom: calc(var(--keyboard-inset) + max(12px, var(--safe-area-bottom)));
   max-height: calc(var(--visible-height, 100dvh) - max(12px, var(--safe-area-top)) - max(12px, var(--safe-area-bottom)));
 }
+
+/* One action: the call button that shows its ceiling is a pill with two targets.
+   The first (icon and amount) places the call; the narrow second one opens the breakdown. */
+.call-pill { display: inline-flex; align-items: center; }
+.call-pill.priced { border: 1px solid var(--line); border-radius: 22px; }
+.call-pill.priced > .call-button { border: none; background: transparent; }
+.call-button.priced { width: auto; padding: 0 6px 0 10px; border-radius: 22px 0 0 22px; display: inline-flex; align-items: center; gap: 6px; color: var(--ink); }
+.call-button.call-details { width: 28px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 0 22px 22px 0; color: var(--muted); }
+.call-button.call-details:hover:not(:disabled) { background: var(--surface); color: var(--ink); }
+.call-ceiling { font-size: var(--t-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A phone header cannot hold the name and the pill with its amount side by side (at 320px the name
+   was cut to two letters and the last button left the screen). So the name and settings keep the
+   first row, and the call buttons take a row of their own under it. */
+@media (max-width: 480px) {
+  .track-head:has(.call-pill.priced) { flex-wrap: wrap; row-gap: var(--s-1); }
+  .track-head:has(.call-pill.priced) > :is(.track-title-btn, h1) { flex: 1 1 0; }
+  .track-head:has(.call-pill.priced) > .call-buttons { order: 2; flex: 0 0 100%; justify-content: flex-end; }
+}
+/* Touch: each target is at least 44px, whatever the device calls itself. */
+@media (pointer: coarse) {
+  .call-button.priced { min-height: 44px; }
+  .call-button.call-details { width: 44px; height: 44px; }
+}

@@ -18,7 +18,7 @@ import { provenUnpaid } from './paymentOutcome';
 import { asActionError, messagePerPaymentMax } from './state';
 import { amount } from './format';
 import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
-import { callHoldMsat, callMinHoldMsat } from './ringBudget';
+import { callHoldMsat, callMinHoldMsat, knownCallLimit } from './ringBudget';
 import { SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
 import type { AudioCodecName, CallAudioDiagnostics } from './callAudio';
 import type { ActionError, CallQuote, CallReceipt, CallStatus, Message, MinutesConsent, NodeGrantSummary, OpView } from './types';
@@ -1625,7 +1625,7 @@ export function createCallEngine(deps: CallDeps) {
      * ceiling. Only then may the app confirm the node's hold within that ceiling by itself.
      * It is never set by an assistant, a link, a notification, a restored call or an answer.
      */
-    place: (peer: string, requested: CallMedia, q: CallQuote, byRing = false) => guarded(async (claim) => {
+    place: (peer: string, requested: CallMedia, q: CallQuote, byRing = false, toLimit = false) => guarded(async (claim) => {
       const generation = mediaGeneration;
       // M6: a node-routed call carries audio only (no camera is captured or offered), unless node-routed video is on.
       const media: CallMedia = deps.routed && !deps.routedVideo ? 'audio' : requested;
@@ -1648,8 +1648,20 @@ export function createCallEngine(deps: CallDeps) {
       // route. An unknown limit leaves the node the authority for the minutes, and the offer and
       // hangup are checked, as before.
       const limit = deps.minutes ? deps.callLimitMinutes?.() ?? null : null;
-      const hold = deps.minutes ? callHoldMsat(q, limit) : null;
-      const least = deps.minutes && deps.directChannel?.(peer, q) === true ? callMinHoldMsat(q, limit) : null;
+      // `toLimit`: the tap read the box's call limit itself and made the quote's most held from
+      // that read. The kept copy here can be older than that read, so the amount checked is the
+      // tap's number (the routed bound), never one worked out again from the kept copy.
+      const tapHold = toLimit && deps.minutes ? q.reservation_max_msat ?? null : null;
+      // The first hold already contains closing; add only the offer and its routing
+      // allowance, as callHoldMsat does. Counting call_total here would add closing twice.
+      const hold = tapHold !== null ? tapHold + q.offer_msat + q.offer_max_routing_fee_msat
+        : (deps.minutes ? callHoldMsat(q, limit) : null);
+      if (deps.minutes && ((hold !== null && !Number.isSafeInteger(hold))
+        || (knownCallLimit(limit) !== null && q.block_msat != null && hold === null))) {
+        set({ ...IDLE, phase: 'ended', peer, error: tr('caMinutesNoPrice'), endWords: () => tr('caMinutesNoPrice') });
+        return;
+      }
+      const least = tapHold === null && deps.minutes && deps.directChannel?.(peer, q) === true ? callMinHoldMsat(q, limit) : null;
       const needed = Math.max(q.call_total_msat, hold ?? 0);
       const grant = deps.grant?.();
       if (grant && Math.max(q.call_total_msat, least ?? hold ?? 0) > grant.remaining_msat) {
@@ -1693,7 +1705,9 @@ export function createCallEngine(deps: CallDeps) {
       // With the node's call limit known and a node that renews holds, the call goes on past its
       // first hold in renewals of that size, never past the most held shown before Ring. Only a
       // limit the node can hold (whole minutes, 1-240) is agreed; any other agrees no renewal.
-      const renews = limit !== null && Number.isSafeInteger(limit) && limit >= 1 && limit <= ASSUMED_CALL_LIMIT_MINUTES
+      // `toLimit`: the one tap agreed to the first hold only (the quote's most held is that hold),
+      // so no renewal is agreed or asked for: the call ends at the box's call limit.
+      const renews = !toLimit && limit !== null && Number.isSafeInteger(limit) && limit >= 1 && limit <= ASSUMED_CALL_LIMIT_MINUTES
         && deps.holdRenew?.() === true;
       const consent: MinutesConsent | undefined = deps.minutes && block !== null && most !== null
         ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most, ...(renews ? { renew_minutes: limit } : {}) } : undefined;
