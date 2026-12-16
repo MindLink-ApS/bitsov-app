@@ -1851,12 +1851,13 @@ function stubHost(opts: { quote?: CallQuote | Reply; peers?: string[]; grant?: N
         pending: { op_id: 'ab12', expires_at_ms: Date.now() + 600_000, owner_action: 'konsensus grant --op ab12', owner_can_grant: opts.ownerCanGrant ?? true } };
     }),
     spend_cancel: opts.cancel ?? (() => spending),
-    budget_status: opts.budget ?? (() => opts.grant ? {
+    // A successful host reply is always a budget object, even without a device grant.
+    budget_status: opts.budget ?? (() => ({
       paused: false, autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null },
       waiting_for_owner: false, preset: 'careful', ceiling_msat: 500_000, spent_msat: 0,
       unsettled_msat: 0, rows: [], presets: [], window_ms: 86_400_000, max_daily_msat: 100_000_000,
-      node_grant: opts.grant,
-    } : null),
+      node_grant: opts.grant ?? null,
+    })),
     call_quote: (args) => typeof opts.quote === 'function' ? opts.quote(args) : opts.quote ?? QUOTE,
     call_signal: (args) => {
       const kind = (args as { kind: number }).kind;
@@ -3267,6 +3268,72 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       expect(host.used('call_signal')).toHaveLength(0);
       expect(host.used('call_block')).toHaveLength(0);
       expect(host.used('call_hold')).toHaveLength(0);
+    });
+
+    it.each([
+      ['the read failed for another reason than the grant', () => { throw { code: 'node_unreachable', message: 'The box did not answer' }; }],
+      ['the first read has not landed yet', () => new Promise(() => {})],
+    ] as const)('what this device may spend was never read (%s): the tap asks and says so, and nothing is sent', async (_name, budget) => {
+      const host = stubHost({ budget });
+      await openShell();
+      const btn = await priced();
+      btn.click();
+      await vi.waitFor(() => expect($('[data-call-asked="budget"]')).not.toBeNull());
+      expect($('[data-call-asked]')!.textContent).toBe('We’re checking how much this device may spend.');
+      expect($('[data-call-confirm-box]')).not.toBeNull();
+      await settle();
+      expect(host.used('call_signal')).toHaveLength(0);
+      expect(host.used('call_block')).toHaveLength(0);
+      expect(host.used('call_hold')).toHaveLength(0);
+    });
+
+    it('a tap still waiting for its price read does not lock the next person’s call button', async () => {
+      const other = 'b'.repeat(64);
+      // The tap's own read for Robin never answers; every other read does.
+      let hang = false;
+      const host = stubHost({ peers: [A, other], grant: grant(100_000_000, 100_000_000),
+        quote: (args) => (hang && (args as { peer?: string })?.peer === A ? new Promise(() => {}) : QUOTE) });
+      await openShell();
+      const btn = await priced();
+      hang = true;
+      btn.click();
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(true));
+      // She goes to someone else while that read is still out.
+      $<HTMLButtonElement>(`[data-track="peer:${other}"]`)!.click();
+      await vi.waitFor(() => expect($(`[data-track="peer:${other}"]`)?.getAttribute('aria-current')).toBe('true'));
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
+      // And that button works: one tap, one call, to the person now on screen.
+      (await priced()).click();
+      await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+      expect((host.used('call_signal')[0].args as { peer: string }).peer).toBe(other);
+    });
+
+    it('an earlier contact’s late tap answer cannot clear the current contact’s pending tap', async () => {
+      const other = 'b'.repeat(64);
+      let pending = false;
+      const replies = new Map<string, (quote: CallQuote) => void>();
+      const host = stubHost({ peers: [A, other], grant: grant(100_000_000, 100_000_000),
+        quote: (args) => pending ? new Promise<CallQuote>((resolve) => replies.set(String(args?.peer), resolve)) : QUOTE });
+      await openShell();
+      const first = await priced();
+      pending = true;
+      first.click();
+      await vi.waitFor(() => expect(replies.has(A)).toBe(true));
+      pending = false;
+      $<HTMLButtonElement>(`[data-track="peer:${other}"]`)!.click();
+      await vi.waitFor(() => expect($(`[data-track="peer:${other}"]`)?.getAttribute('aria-current')).toBe('true'));
+      const second = await priced();
+      await vi.waitFor(() => expect(second.disabled).toBe(false));
+      pending = true;
+      second.click();
+      await vi.waitFor(() => expect(replies.has(other)).toBe(true));
+      replies.get(A)!(QUOTE);
+      await settle();
+      expect(second.disabled).toBe(true);
+      expect(host.used('call_signal')).toHaveLength(0);
+      replies.get(other)!(QUOTE);
+      await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+      expect((host.used('call_signal')[0].args as { peer: string }).peer).toBe(other);
     });
 
     it('large for this device asks first: above the grant’s limit for one call', async () => {

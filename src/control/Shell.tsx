@@ -2120,6 +2120,12 @@ export function ControlCenter(props: Props) {
       return { result, uncontested: startedAlone && revision === spendRequestRevision };
     } finally { spendRequestsInFlight -= 1; }
   };
+  /**
+   * What this device may spend on a call is known only from a budget read that has landed and still
+   * stands. Before the first read lands, or after one failed for any reason, there is no budget at
+   * all: that is unknown, not "no limit", so the call button asks instead of going.
+   */
+  const callBudgetUnknown = () => grantUnknown() || !budgetConfirmed() || !!errors.budgetPoll;
   const actions: Actions = {
     remote: () => props.remote === true,
     localApproval: () => props.localApproval === true,
@@ -2143,8 +2149,8 @@ export function ControlCenter(props: Props) {
       setOverview(now);
       return knownCallLimit(now.max_call_minutes);
     },
-    callGrant: () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) ? null : budget()?.node_grant ?? null,
-    callBudgetUnknown: () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)),
+    callGrant: () => callBudgetUnknown() ? null : budget()?.node_grant ?? null,
+    callBudgetUnknown,
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
     planMeeting: (peer) => {
       if (meetingOn() || routedCalls) return;
@@ -4387,10 +4393,15 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const [refreshing, setRefreshing] = createSignal(false);
   // Only the latest read counts: one begun while they were offline can answer after the one begun when they came back.
   let dialogRead = 0;
+  // The tap whose read is on its way. An older tap's answer must not end a newer tap's wait.
+  let tapRead = 0;
   // An unconnected contact's node gives no live call price: read it again when they are back.
   createEffect(on([() => props.peer, () => props.offline], ([peer]) => {
     const read = ++dialogRead;
     onCleanup(() => { dialogRead++; });
+    // A tap still waiting for its read belonged to the person before: these buttons are theirs no longer.
+    tapRead++;
+    setChecking(false);
     setRefreshing(false);
     setQuote(null);
     setWhy(null);
@@ -4536,11 +4547,12 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
       queueMicrotask(() => { if (armed() === media) ringBtn?.focus(); });
     };
     const read = ++dialogRead;
+    const mine = ++tapRead;
     setChecking(true);
     const shownLimit = limitNow();
     const freshLimit = props.actions.callLimitFresh ? props.actions.callLimitFresh().catch(() => null) : Promise.resolve(limitNow());
     void Promise.all([props.actions.callQuote(props.peer), freshLimit]).then(([r, limit]) => {
-      setChecking(false);
+      if (mine === tapRead) setChecking(false);
       if (read !== dialogRead) return;
       if (!r.ok) { setWhy(r.error.message || tr('caCallPriceUnreadNothingPaid')); ask(null); return; }
       setQuote(r.value);
