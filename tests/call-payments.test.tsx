@@ -425,7 +425,9 @@ describe('paying the minutes of one outgoing call', () => {
   const NOT_READY = 'Money is not ready yet. Your box will retry automatically.';
 
   it('a minute refused for a passing reason keeps the call: tried again, paid once when it clears', async () => {
-    for (const code of ['not_ready', 'peer_not_ready', 'grant_rate_limited', 'grant_velocity', 'call_liquidity_unavailable']) {
+    // `call_uplink_silent`: the host carries no audio from this device right now; audio again, and the minute is paid.
+    expect(provenUnpaid('call_uplink_silent')).toBe(true);
+    for (const code of ['not_ready', 'peer_not_ready', 'grant_rate_limited', 'grant_velocity', 'call_liquidity_unavailable', 'call_uplink_silent']) {
       const node = fakeNode({ now: () => Date.now() });
       let refusals = 8;
       const s = session(node, async (_peer, _call, seq) => {
@@ -443,6 +445,29 @@ describe('paying the minutes of one outgoing call', () => {
       expect(s.last().receiptsMsat, code).toBe(BLOCK + FEE);
       s.minutes.dispose();
     }
+  });
+
+  it('a paid minute starts the count of passing refusals again', async () => {
+    // Silent for a while before each of two minutes: more refusals in all than one minute may have in a row.
+    const node = fakeNode({ now: () => Date.now() });
+    const each = PASSING_MAX_ATTEMPTS - 5;
+    let refusals = each;
+    const s = session(node, async (_peer, _call, seq) => {
+      if (refusals-- > 0) return fail('call_uplink_silent', 'This device is sending no call audio, so this minute was not paid. Nothing was paid.');
+      node.settle(seq);
+      return ok(receipt(seq));
+    });
+    await s.confirmed();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(RETRY_MS * each + 1);
+    expect(node.seq).toBe(1);
+    refusals = each;
+    await vi.advanceTimersByTimeAsync(40_000 + RETRY_MS * each + 1);
+    expect(each * 2).toBeGreaterThan(PASSING_MAX_ATTEMPTS);
+    expect(s.stops).toEqual([]);
+    expect(node.seq).toBe(2);
+    expect(s.deps.pay).toHaveBeenCalledTimes(each * 2 + 2);
+    s.minutes.dispose();
   });
 
   it('a passing refusal is tried again only while paid time and grace remain', async () => {
