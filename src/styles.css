@@ -975,6 +975,8 @@ button.small:not(.primary) { font-size: var(--t-xs); padding: 4px 10px; backgrou
   .rail .track-group { flex-direction: row; flex: none; }
   .rail .track-link { width: max-content; }
   .rail .track-link .name { flex: none; overflow: visible; text-overflow: clip; }
+  /* The name sits inside .track-text now: that wrapper must not shrink either, or the name collapses. */
+  .rail .track-text { flex: none; }
   .rail .skeleton-rows { flex-direction: row; }
   .rail .sk-lines { display: none; }
   .rail .track-group h2, .rail .track-link .meta, .rail .track-last, .rail .track-avatar, .rail-foot .mode-tag, .avatar-label { display: none; }

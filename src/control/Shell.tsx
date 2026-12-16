@@ -294,6 +294,8 @@ export type Actions = {
   localApproval?: () => boolean;
   spendScoped?: () => boolean;
   moneyBlocked: () => boolean;
+  /** The box is not reachable right now: what is held waits for the connection, not for payments. */
+  linkDown?: () => boolean;
   /** The request was made (open, or pending at the node), with the host's ids for it (#227). */
   approve: (callPeerOrBudget?: string | number) => Promise<ApprovalResult>;
   lock: () => Promise<void>;
@@ -1168,19 +1170,45 @@ export function ControlCenter(props: Props) {
     return !thread ? preview : !preview ? thread : preview.at > thread.at ? preview : thread;
   };
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  // One sweep at a time: a contact list refresh during a sweep asks the running one to go
+  // round again, so the reads stay one after another.
+  let sweeping = false;
+  let sweepAgain = false;
   const readPreviews = async () => {
-    for (const p of untrack(peers)) {
-      const id = p.node_id.toLowerCase();
-      const key = trackKey({ kind: 'peer', id });
-      if (previewAsked.has(key) || historyRead.has(key) || !untrack(live)) continue;
-      previewAsked.add(key);
-      try { setPreviews(key, lastLine(await props.source.messages(id))); }
-      catch { previewAsked.delete(key); }
-    }
+    if (sweeping) { sweepAgain = true; return; }
+    sweeping = true;
+    try {
+      do {
+        sweepAgain = false;
+        for (const p of untrack(peers)) {
+          const id = p.node_id.toLowerCase();
+          const key = trackKey({ kind: 'peer', id });
+          if (previewAsked.has(key) || historyRead.has(key) || !untrack(live)) continue;
+          previewAsked.add(key);
+          try { setPreviews(key, lastLine(await props.source.messages(id))); }
+          catch { previewAsked.delete(key); }
+        }
+      } while (sweepAgain);
+    } finally { sweeping = false; }
   };
-  createEffect(on(peers, () => {
+  const schedulePreviews = () => {
     clearTimeout(previewTimer);
     previewTimer = setTimeout(() => void readPreviews(), PREVIEW_DELAY_MS);
+  };
+  createEffect(on(peers, schedulePreviews));
+  // Back after a gap: messages may have arrived meanwhile, and only the open chat reloads
+  // itself. What was read before the gap no longer counts as read, so every other row asks again.
+  // Two kinds of gap end here: the node becoming ready again, and the live socket opening again
+  // while the node stayed ready (the link handler below calls this for that one).
+  const previewsAfterGap = () => {
+    previewAsked.clear();
+    historyRead.clear();
+    schedulePreviews();
+  };
+  const previewLink = createMemo(() => !!live());
+  createEffect(on(previewLink, (up, was) => {
+    if (!up || was !== false) return;
+    previewsAfterGap();
   }));
   onCleanup(() => clearTimeout(previewTimer));
   const loadThread = (t: TrackRef) => {
@@ -1306,6 +1334,9 @@ export function ControlCenter(props: Props) {
               }
               // Back after a gap: re-read the open track so nothing is missed.
               if (event.state === 'open' && live() && track()) loadThread(track()!);
+              // The other rows: a message that came while the socket was down reached no live event.
+              // A first open counts too: the first preview read can be older than the socket.
+              if (event.state === 'open' && prevLink !== 'open' && live()) previewsAfterGap();
               if (event.state === 'open' && live() && caps().membrane) void loadMembrane();
               return;
             }
@@ -2137,6 +2168,7 @@ export function ControlCenter(props: Props) {
     localApproval: () => props.localApproval === true,
     spendScoped: () => props.spendScoped === true,
     moneyBlocked,
+    linkDown: () => !live(),
     callQuote: (peer) => act(() => source.callQuote(peer)),
     placeCallByRing: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true); },
     callView,
@@ -4418,7 +4450,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const gateDescribed = () => (phoneGate() !== null ? gateId : undefined);
   const off = () => phoneGate() !== null || props.blocked || cost() === null || props.actions.callActive() || noMinutePrice() || noMinutesPaid();
   const title = () =>
-    phoneGate() ?? (props.blocked ? tr('callWaitsForPayments') : null) ?? why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
+    phoneGate() ?? (props.blocked ? tr(props.actions.linkDown?.() ? 'callWaitsForConnection' : 'callWaitsForPayments') : null) ?? why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
       ? tr('uiUpToToRingTheirCallPricePlus', fmtAmount(cost()!, 'up'), fmtAmount(quote()!.offer_msat! + quote()!.offer_max_routing_fee_msat, 'up'), feeCeiling(quote()!.offer_max_routing_fee_msat), fmtAmount(signalCost(quote()!), 'up'), fmtAmount(callCost(quote()!)!, 'up'), callStunLabel())
       : tr('uiReadingTheirCallPrice'));
   const priceReady = () => !refreshing() && why() === null;
