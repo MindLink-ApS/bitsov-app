@@ -8913,6 +8913,18 @@ async fn offer_within_consent(
             return Err(ActionError::new("call_price_changed",
                 "Their per-minute price is no longer the one you agreed to. Nothing was sent or paid; check the price and call again."));
         }
+        if consent.closing_allowance_msat != 0 {
+            // Bind one quoted closure, including the actual offer fee cap;
+            // a supplied wider block allowance cannot enlarge this reserve.
+            let quote = read_call_quote(state, &target).await.ok().filter(|q| q.offer_msat.is_some());
+            let closing = quote.and_then(|q| control::advert_closing_allowance_msat(
+                table.as_ref(), q.offer_max_routing_fee_msat.min(consent.block_max_routing_fee_msat),
+            ));
+            if closing != Some(consent.closing_allowance_msat) {
+                sent = false;
+                return Err(ActionError::new("call_price_changed", "The closing price changed. Review the call price again. Nothing was sent or paid."));
+            }
+        }
         do_call_signal_bounded(state, &target, act::KIND_CALL_OFFER, plaintext, max_msat, None, Some(&consent), shown_hangup).await
     }.await;
     {
@@ -9718,7 +9730,9 @@ async fn do_call_signal_bounded(
         // The node refuses (`not_dispatched`, nothing held or paid) a live
         // per-minute price or a computed hold above what the owner agreed to.
         body["max_block_msat"] = serde_json::json!(minutes.block_msat);
-        body["max_hold_msat"] = serde_json::json!(minutes.max_hold_msat);
+        // Legacy nodes reject the new field before dispatch. Never retry without it.
+        body["max_hold_msat"] = serde_json::json!(minutes.max_hold_msat - minutes.closing_allowance_msat);
+        body["max_total_hold_msat"] = serde_json::json!(minutes.max_hold_msat);
     }
     let charge = Charge {
         target: target.clone(),
@@ -19749,7 +19763,7 @@ mod control_act_tests {
     }
 
     /// The consent the Ring confirm shows for a 10,000 msat minute plus 5,000 routing.
-    const MINUTES: control::MinutesConsent = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
+    const MINUTES: control::MinutesConsent = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, closing_allowance_msat: 0, renew_minutes: None };
 
     fn compose_kinds(node: &Fake) -> Vec<u64> {
         compose_bodies(node).iter().map(|b| b["kind"].as_u64().unwrap()).collect()
@@ -20113,7 +20127,7 @@ mod control_act_tests {
     /// Two minutes held, 10,000 + 5,000 a minute agreed, at most 81,000 held
     /// (eight minutes at the node's pinned 10,000), renewed two at a time.
     const RENEWING: control::MinutesConsent = control::MinutesConsent {
-        block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 81_000, renew_minutes: Some(2),
+        block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 81_000, closing_allowance_msat: 0, renew_minutes: Some(2),
     };
 
     async fn renewing_call(routes: Routes, consent: control::MinutesConsent) -> Fake {
@@ -20743,7 +20757,7 @@ mod control_act_tests {
         let inner = signal_price_routes(Arc::new(AtomicU64::new(2_000)));
         let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
             if p == format!("/pricing/peers/{A}") {
-                return (200, serde_json::json!({"peer_id": A, "prices": {"kind:404": 10_000}, "age_secs": 5, "stale": false}).to_string());
+                return (200, serde_json::json!({"peer_id": A, "prices": {"kind:404": 10_000, "kind:403": 50}, "age_secs": 5, "stale": false}).to_string());
             }
             inner(m, p, b)
         }));
@@ -22830,7 +22844,7 @@ mod control_act_tests {
         let (routes, paid) = minutes_routes("ringing", reservation);
         (Arc::new(move |m, p, b| {
             if p == format!("/pricing/peers/{A}") {
-                return (200, serde_json::json!({"peer_id": A, "prices": {"kind:404": advert_block}, "age_secs": 1, "stale": false}).to_string());
+                return (200, serde_json::json!({"peer_id": A, "prices": {"kind:404": advert_block, "kind:403": 50}, "age_secs": 1, "stale": false}).to_string());
             }
             routes(m, p, b)
         }), paid)
@@ -22884,7 +22898,7 @@ mod control_act_tests {
     async fn a2_the_offer_binds_the_agreed_routing_allowance_and_admits_a_hold_within_it() {
         // Agreed: up to 4,000 routing a minute. The offer's routing ceiling (which the node
         // applies to every block of the hold) is never wider than that.
-        let agreed = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 4_000, max_hold_msat: 240 * 14_000, renew_minutes: None };
+        let agreed = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 4_000, max_hold_msat: 240 * 14_000, closing_allowance_msat: 0, renew_minutes: None };
         let (routes, _) = offer_routes(10_000, hold_json(10_000, 4_000, 60));
         let node = fake(AuthMode::Local, routes);
         approve_calls(&node).await;
@@ -23346,6 +23360,93 @@ mod control_act_tests {
         assert_eq!(do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_err().code, "call_not_live");
         assert_eq!(compose_kinds(&node), sent, "the rebinds sent nothing; no minute");
         assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().consent, MINUTES);
+    }
+
+    #[tokio::test]
+    async fn a_changed_closing_advert_refuses_before_dispatch() {
+        for (advert, fee, allowance, total) in [
+            (2_000, 5_000, 6_000, 3_606_000), // price rose
+            (1_000, 5_000, 12_000, 3_612_000), // a doubled allowance
+            (1_000, 10_000, 11_000, 4_811_000), // forged fee exceeds the live offer cap
+            (0, 5_000, 6_000, 3_606_000), // price fell: review the changed quote
+        ] {
+            let (routes, paid) = offer_routes(10_000, hold_json(10_000, 5_000, 240));
+            let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+                if p == format!("/pricing/peers/{A}") {
+                    return (200, serde_json::json!({"peer_id": A, "prices": {"kind:404": 10_000, "kind:403": advert}, "age_secs": 1, "stale": false}).to_string());
+                }
+                routes(m, p, b)
+            }));
+            approve_calls(&node).await;
+            let consent = control::MinutesConsent { block_max_routing_fee_msat: fee, max_hold_msat: total, closing_allowance_msat: allowance, ..MINUTES };
+            assert_eq!(offer_within_consent(&node.state, A, OFFER, 15_000, consent, Some(SHOWN_HANGUP)).await.unwrap_err().code, "call_price_changed");
+            assert!(compose_kinds(&node).is_empty());
+            assert_eq!(paid.lock().unwrap().pays, 0);
+            assert!(!call_consent(&node.state, A, CALL_ID).unwrap().pinned());
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_inclusive_consent_rings_at_239_and_240_and_refuses_a_larger_live_hold() {
+        // The transport fixture uses the node's separate minutes and total ceilings.
+        // A missing total ceiling deliberately falls back to legacy admission, so
+        // dropping that field cannot turn the refusal assertion into a false green.
+        for (minutes, fee, closing, allowance, subtotal_cap, total_cap, accepted) in [
+            (239, 5_000, 6_000, 6_000, 3_600_000, 3_606_000, true),
+            (240, 5_000, 6_000, 6_000, 3_600_000, 3_606_000, true),
+            // Live kind403 price 1,001 plus fee 4,000 stays below the separate
+            // 6,000 message cap, but exceeds this exact total consent by one.
+            (240, 4_000, 5_001, 5_000, 3_360_000, 3_365_000, false),
+        ] {
+            let subtotal = minutes * (10_000 + fee);
+            let reserved = subtotal + closing;
+            let mut hold = hold_json(10_000, fee, minutes);
+            hold["reserved_msat"] = reserved.into();
+            hold["remaining_msat"] = reserved.into();
+            let (routes, paid) = offer_routes(10_000, hold);
+            let admitted = Arc::new(AtomicBool::new(false));
+            let admission = admitted.clone();
+            let first: Routes = Arc::new(move |m, p, b| {
+                if p.starts_with("/pair/") { return (0, String::new()); }
+                if p == format!("/pricing/peers/{A}") {
+                    return (200, serde_json::json!({"peer_id": A, "prices": {"kind:404": 10_000, "kind:403": 1_000}, "age_secs": 1, "stale": false}).to_string());
+                }
+                if p.starts_with("/calls?") && !admission.load(Ordering::SeqCst) { return (200, "[]".into()); }
+                if p == "/messages/compose" {
+                    let body: serde_json::Value = serde_json::from_str(b).unwrap();
+                    if body["kind"] == 400 {
+                        if body["max_hold_msat"].as_u64().is_some_and(|cap| subtotal > cap)
+                            || body["max_total_hold_msat"].as_u64().is_some_and(|cap| reserved > cap) {
+                            return (400, serde_json::json!({"error":"above consent", "code":"not_dispatched", "reason":"call_hold_above_consent"}).to_string());
+                        }
+                        admission.store(true, Ordering::SeqCst);
+                    }
+                }
+                routes(m, p, b)
+            });
+            let (node, _dir, grant) = g1_node_with(&["read", "receive", "spend"], Some(first));
+            *grant.grant.lock().unwrap() = g1_grant(86_400, 10_000_000, 10_000_000);
+            approve_calls(&node).await;
+            let consent: control::MinutesConsent = serde_json::from_value(serde_json::json!({
+                "block_msat": 10_000, "block_max_routing_fee_msat": fee,
+                "max_hold_msat": total_cap, "closing_allowance_msat": allowance,
+            })).unwrap();
+            let result = do_call_offer_with_minutes(&node.state, A, OFFER, 15_000, consent, Some(SHOWN_HANGUP)).await;
+            if accepted {
+                result.unwrap();
+                assert_eq!(consent_phase(&node), ConsentPhase::Admitted);
+                let status = do_call_hold(&node.state, A, CALL_ID, Some(reserved)).await.unwrap();
+                assert_eq!(status.reservation.unwrap().reserved_msat, reserved);
+                assert_eq!(paid.lock().unwrap().pays, 1);
+            } else {
+                assert_eq!(paid.lock().unwrap().pays, 0);
+                assert_eq!(result.unwrap_err().code, "call_offer_hold_above_consent");
+                assert!(!admitted.load(Ordering::SeqCst));
+            }
+            let offer = &compose_bodies(&node)[0];
+            assert_eq!(offer["max_hold_msat"], subtotal_cap);
+            assert_eq!(offer["max_total_hold_msat"], total_cap);
+        }
     }
 
     #[tokio::test]
@@ -25893,7 +25994,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let mut grant = g1_grant(3600, 400_000, 400_000);
         grant["per_call_max_msat"] = 21_000.into();
         *g1.grant.lock().unwrap() = grant;
-        let minute = control::MinutesConsent { block_msat: 22_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 27_000, renew_minutes: None };
+        let minute = control::MinutesConsent { block_msat: 22_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 27_000, closing_allowance_msat: 0, renew_minutes: None };
         let error = do_call_signal_bounded(&node.state, A, 400, OFFER, 15_000, None, Some(&minute), None).await.unwrap_err();
         assert_eq!(error.code, "grant_per_call");
         assert!(error.message.contains("22 sats per payment"), "{}", error.message);
@@ -25947,7 +26048,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             grant["call_per_payment_max_msat"] = 10_000.into();
             grant["message_per_payment_max_msat"] = grant::MESSAGING_PER_CALL_MAX_MSAT.into();
             *g1.grant.lock().unwrap() = grant;
-            let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
+            let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, closing_allowance_msat: 0, renew_minutes: None };
             let result = do_call_signal_bounded(&node.state, A, 400, OFFER, offer, None, Some(&minute), None).await;
             if sent {
                 assert_eq!(composes(&node), 1, "{secs}: {:?}", result.err());
@@ -26002,7 +26103,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 read_call_quote(&node.state, A).await.unwrap()
             });
             *g1.grant.lock().unwrap() = call_window_grant(86_400);
-            let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
+            let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, closing_allowance_msat: 0, renew_minutes: None };
             let state = &node.state;
             let (arrived, release) = pause_points::arm(&state.api_base, "after_lock");
             let result = std::thread::scope(|s| {
@@ -26055,7 +26156,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 let quote = read_call_quote(&node.state, A).await.unwrap();
                 // One minute left on the box approval.
                 *g1.grant.lock().unwrap() = call_window_grant(60);
-                let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
+                let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, closing_allowance_msat: 0, renew_minutes: None };
                 let result = if kind == act::KIND_CALL_OFFER {
                     let offer = quote.offer_msat.unwrap() + quote.offer_max_routing_fee_msat;
                     do_call_signal_bounded(&node.state, A, kind, OFFER, offer, None, Some(&minute), None).await
@@ -26702,7 +26803,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             grant["message_per_payment_max_msat"] = grant::MESSAGING_PER_CALL_MAX_MSAT.into();
             *g1.grant.lock().unwrap() = grant;
             // The routing allowance stays in the hold; only the price meets the limit.
-            let minute = control::MinutesConsent { block_msat: block, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * (block + 5_000), renew_minutes: None };
+            let minute = control::MinutesConsent { block_msat: block, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * (block + 5_000), closing_allowance_msat: 0, renew_minutes: None };
             let result = do_call_signal_bounded(&node.state, A, 400, OFFER, offer, None, Some(&minute), None).await;
             if posts {
                 assert_eq!(composes(&node), 1, "{block}: {:?}", result.err());
@@ -32127,7 +32228,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let routes = call_routes(Some(10_000));
         let first: Routes = Arc::new(move |m, p, b| {
             if p == format!("/pricing/peers/{A}") {
-                return (200, serde_json::json!({"peer_id": A, "prices": {"kind:404": block}, "age_secs": 1, "stale": false}).to_string());
+                return (200, serde_json::json!({"peer_id": A, "prices": {"kind:404": block, "kind:403": 50}, "age_secs": 1, "stale": false}).to_string());
             }
             if p == format!("/pricing/peers/{A}/call") || p == "/payments/price/401" {
                 return routes(m, p, b);
@@ -32162,16 +32263,16 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let (_, _, _, body) = seen.iter().find(|(method, path, _, _)|
             method == "POST" && path == "/api/v1/pair/elevation-request").unwrap();
         let asked: serde_json::Value = serde_json::from_str(body).unwrap();
-        assert_eq!(asked["budget"], serde_json::json!({"budget_msat": 3_621_000, "ttl_secs": 86_400}));
+        assert_eq!(asked["budget"], serde_json::json!({"budget_msat": 3_627_000, "ttl_secs": 86_400}));
         assert!(!seen.iter().any(|(method, path, _, _)| method == "POST" && path.contains("/messages/")));
     }
 
     #[tokio::test]
     async fn call_budget_proposal_covers_the_reservation_and_signals() {
         for (block, ceiling, expected) in [
-            (1_000, 500_000, 1_461_000),
-            (10_000, 500_000, 3_621_000),
-            (20_000, 500_000, 6_021_000),
+            (1_000, 500_000, 1_467_000),
+            (10_000, 500_000, 3_627_000),
+            (20_000, 500_000, 6_027_000),
             (10_000, 8_000_000, 8_000_000),
         ] {
             let (node, _dir, _g1) = call_budget_node(Some(block));
@@ -32202,14 +32303,14 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(view.state, act::SpendState::Pending, "no window opened over the smaller grant");
         assert_eq!(view.request_id.as_deref(), Some("ab12"));
         assert_eq!(node.posts(), vec![("/pair/elevation-request".into(), serde_json::json!({
-            "scopes": ["spend"], "budget": {"budget_msat": 3_621_000, "ttl_secs": 86_400},
+            "scopes": ["spend"], "budget": {"budget_msat": 3_627_000, "ttl_secs": 86_400},
         }))]);
         assert_eq!(*g1.grant.lock().unwrap(), older);
         assert!(node.state.node_grant.lock().unwrap().is_none(), "the smaller grant was not taken up");
 
         // A grant that covers the minimum still opens at once, asking nothing.
         let (node, _dir, g1) = call_budget_node_as(Some(10_000), &["read", "receive", "spend"]);
-        *g1.grant.lock().unwrap() = g1_grant(3600, 3_621_000, 3_621_000);
+        *g1.grant.lock().unwrap() = g1_grant(3600, 3_627_000, 3_627_000);
         let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
         assert_eq!(view.state, act::SpendState::Open);
         assert!(node.posts().is_empty());
@@ -32263,7 +32364,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 wait.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
             }
             if p == format!("/pricing/peers/{A}") {
-                return (200, serde_json::json!({"peer_id": A, "prices": {"kind:404": 10_000}, "age_secs": 1, "stale": false}).to_string());
+                return (200, serde_json::json!({"peer_id": A, "prices": {"kind:404": 10_000, "kind:403": 50}, "age_secs": 1, "stale": false}).to_string());
             }
             calls(m, p, b)
         });

@@ -24,6 +24,18 @@ import type { CallQuote, Channel, NodeGrantSummary } from './types';
 /** The node's minimum closing reserve: a hold always funds at least this for its hangup. */
 const MIN_CLOSING_MSAT = 1_000;
 
+// Only older quotes without either explicit field use the legacy signal fallback.
+// A new quote with missing/invalid closure data cannot become priced via kind 401.
+function closingBounds(q: CallQuote): { minimum: number; maximum: number } | null {
+  const explicit = q.closing_allowance_msat !== undefined || q.closing_min_msat !== undefined;
+  const minimum = explicit ? q.closing_min_msat : Math.max(q.signal_msat, MIN_CLOSING_MSAT);
+  const maximum = explicit ? q.closing_allowance_msat : Math.max(q.signal_msat + q.signal_max_routing_fee_msat, MIN_CLOSING_MSAT);
+  if (typeof minimum !== 'number' || typeof maximum !== 'number'
+      || !Number.isSafeInteger(minimum) || !Number.isSafeInteger(maximum)
+      || minimum < MIN_CLOSING_MSAT || maximum < minimum) return null;
+  return { minimum, maximum };
+}
+
 export type RingBudgetShort = { leftMsat: number; holdMsat: number };
 
 /** A node call limit the node could pin (1-240 whole minutes); anything else is unknown. */
@@ -55,8 +67,10 @@ export function currentCallLimit(
 export function callHoldMsat(q: CallQuote | null, callLimitMinutes: number | null): number | null {
   const minutes = knownCallLimit(callLimitMinutes);
   if (!q || minutes === null || q.block_msat == null || q.offer_msat == null) return null;
-  const closing = Math.max(q.signal_msat + q.signal_max_routing_fee_msat, MIN_CLOSING_MSAT);
-  return minutes * (q.block_msat + (q.block_max_routing_fee_msat ?? 0)) + q.offer_msat + q.offer_max_routing_fee_msat + closing;
+  const closing = closingBounds(q);
+  if (!closing) return null;
+  const total = minutes * (q.block_msat + (q.block_max_routing_fee_msat ?? 0)) + q.offer_msat + q.offer_max_routing_fee_msat + closing.maximum;
+  return Number.isSafeInteger(total) ? total : null;
 }
 
 /**
@@ -70,7 +84,10 @@ export function callHoldMsat(q: CallQuote | null, callLimitMinutes: number | nul
 export function callMinHoldMsat(q: CallQuote | null, callLimitMinutes: number | null): number | null {
   const minutes = knownCallLimit(callLimitMinutes);
   if (!q || minutes === null || q.block_msat == null || q.offer_msat == null) return null;
-  return minutes * q.block_msat + Math.max(q.signal_msat, MIN_CLOSING_MSAT) + q.offer_msat;
+  const closing = closingBounds(q);
+  if (!closing) return null;
+  const total = minutes * q.block_msat + closing.minimum + q.offer_msat;
+  return Number.isSafeInteger(total) ? total : null;
 }
 
 /**
@@ -88,7 +105,11 @@ export function directChannelTo(
 ): boolean | null {
   const key = peer?.ln_pubkey?.toLowerCase();
   if (!key || !channels || !q || q.offer_msat == null || q.block_msat == null) return null;
-  const need = q.offer_msat + q.block_msat;
+  const explicit = q.closing_min_msat !== undefined || q.closing_allowance_msat !== undefined;
+  const closing = explicit ? closingBounds(q) : null;
+  if (explicit && !closing) return null;
+  const need = Math.max(q.offer_msat + q.block_msat, closing?.minimum ?? 0);
+  if (!Number.isSafeInteger(need)) return null;
   return channels.some((c) => c.active && c.peer_pubkey.toLowerCase() === key && c.local_balance_msat >= need);
 }
 

@@ -71,6 +71,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ["This call's offer was already sent to your node. Nothing more was paid.", 'Opkaldets tilbud er allerede sendt til din boks. Intet mere blev betalt.'],
   ['Their node now asks more per minute than you agreed to, so your node did not place the call. Nothing was sent, held or paid. Check the price and call again.', 'Deres boks beder nu om mere pr. minut, end du har accepteret, så din boks ringede ikke op. Intet blev sendt, reserveret eller betalt. Tjek prisen, og ring igen.'],
   ['Their node now asks more per minute than this call reserved. Nothing more was paid.', 'Deres boks beder nu om mere pr. minut, end dette opkald har reserveret. Intet mere blev betalt.'],
+  ['The closing price changed. Review the call price again. Nothing was sent or paid.', 'Prisen for at afslutte opkaldet er ændret. Tjek opkaldets pris igen. Intet blev sendt eller betalt.'],
   ['Their per-minute price is no longer the one you agreed to. Nothing was sent or paid; check the price and call again.', 'Deres minutpris er ikke længere den, du accepterede. Intet blev sendt eller betalt; tjek prisen, og ring igen.'],
   ["Your node has closed this call's reservation. Nothing more was paid.", 'Din boks har lukket reservationen til dette opkald. Intet mere blev betalt.'],
   ['Their node does not take calls yet (no call price advertised). Nothing was paid.', 'Deres boks tager ikke imod opkald endnu (den oplyser ingen opkaldspris). Intet blev betalt.'],
