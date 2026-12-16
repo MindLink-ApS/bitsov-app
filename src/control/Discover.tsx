@@ -1,3 +1,4 @@
+import { setOwnNames } from './selfName';
 import { knockInSendEnabled } from './knockInSend';
 import { HelpLink } from './HelpPage';
 import { t as tr } from '../i18n';
@@ -385,6 +386,7 @@ export function FrontDoorEditor(props: { source: Source; now: number }) {
         if (revision !== loadRevision) return;
         setMine(c);
         setName(c.profile.display_name);
+        setOwnNames([c.profile.display_name]);
         setTagline(c.profile.tagline);
         setAbout(c.profile.about);
         setWebsite(c.links.find((l) => l.label.toLowerCase() === 'website')?.url ?? c.links[0]?.url ?? '');
@@ -564,6 +566,8 @@ export function FrontDoorEditor(props: { source: Source; now: number }) {
       }
       const c = await props.source.frontDoorPublish(fields);
       setMine(c);
+      // The name just published is the owner's own from now on: a contact must not show up under it.
+      setOwnNames([c.profile.display_name]);
     } catch (e) {
       setErr(asActionError(e).message);
     } finally {

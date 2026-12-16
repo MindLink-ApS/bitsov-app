@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { render } from 'solid-js/web';
+import { createSignal } from 'solid-js';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { nodePill, peerName } from '../src/control/state';
 import { attachmentOf, fileNameOf } from '../src/control/voice';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
+import { resetSelfNamesForTests, selfNameClash } from '../src/control/selfName';
 import { newRoom, rememberRoom, resetRooms } from '../src/control/room';
 import { setLanguagePref } from '../src/i18n';
 import type { Message, NodeOverview, Peer } from '../src/control/types';
@@ -49,9 +53,10 @@ describe('P1-3: a person, never "Unnamed contact (c1926…)"', () => {
     expect(name).not.toMatch(/[0-9a-f]{4}/);
   });
 
-  it('never uses a name the contact claims; only your own name for them', () => {
-    expect(peerName(peer(A, 'Far'), A)).toBe('New contact');
-    expect(peerName(peer(A, 'Danske Bank'), A)).toBe('New contact');
+  // D7, 15 Dec: a contact's own name is shown, but only quoted and marked, never as your name for them.
+  it('shows a name the contact claims only quoted and marked; your own name for them wins', () => {
+    expect(peerName(peer(A, 'Far'), A)).toBe('“Far” · named by themselves');
+    expect(peerName(peer(A, 'Danske Bank'), A)).toBe('“Danske Bank” · named by themselves');
     setPetname(A, 'Mor');
     expect(peerName(peer(A, 'Kim'), A)).toBe('Mor');
   });
@@ -66,14 +71,25 @@ describe('P1-3: a person, never "Unnamed contact (c1926…)"', () => {
   it.each([
     ['en', 'Calls themselves "Far"', 'Use this name'],
     ['da', 'Kalder sig "Far"', 'Brug dette navn'],
-  ] as const)('shows a claimed name only as a marked second line until you tap Use this name (%s)', async (lang, calls, use) => {
+  ] as const)('shows a claimed name quoted and marked as the title until you tap Use this name (%s)', async (lang, calls, use) => {
     setLanguagePref(lang);
-    const fresh = lang === 'en' ? 'New contact' : 'Ny kontakt';
+    const fresh = lang === 'en' ? '“Far” · named by themselves' : '“Far” · selvvalgt navn';
     await open(withClaims({ [E]: 'Far' }));
     await vi.waitFor(() => expect($(`[data-track="peer:${E}"]`)).not.toBeNull());
     const row = $(`[data-track="peer:${E}"]`)!;
-    expect(row.querySelector('.name')!.firstChild!.textContent).toBe(fresh);
-    expect(row.querySelector('[data-track-claimed]')!.textContent).toBe(calls);
+    // In the list the mark is its own element, a sibling BEFORE the name and outside the name's
+    // ellipsis, so a narrow list or a long name can never cut it off. The name itself stays quoted.
+    const name = row.querySelector('.name')!;
+    const mark = row.querySelector('[data-track-self-mark]')!;
+    expect(name.firstChild!.textContent).toBe('“Far”');
+    expect(mark.textContent).toBe(lang === 'en' ? 'Named by themselves' : 'Selvvalgt navn');
+    expect(name.contains(mark)).toBe(false);
+    expect(mark.parentElement).toBe(name.parentElement);
+    expect(mark.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The round avatar takes its letters from the name itself, not from the quote marks.
+    expect(row.querySelector('[data-track-avatar]')!.textContent).toBe('FA');
+    // The title carries the name now; the second line only appears when the name is hidden.
+    expect(row.querySelector('[data-track-claimed]')).toBeNull();
     row.click();
     await vi.waitFor(() => expect($('[data-claimed-name]')).not.toBeNull());
     expect($('.track-head h1')!.textContent).toBe(fresh);
@@ -85,7 +101,42 @@ describe('P1-3: a person, never "Unnamed contact (c1926…)"', () => {
     await vi.waitFor(() => expect($('.track-head h1')!.textContent).toBe('Far'));
     expect($(`[data-track="peer:${E}"] .name`)!.textContent).toBe('Far');
     expect($(`[data-track="peer:${E}"] [data-track-claimed]`)).toBeNull();
+    // Named by the owner: no mark is left.
+    expect($(`[data-track="peer:${E}"] [data-track-self-mark]`)).toBeNull();
     expect($('[data-add-name]')).toBeNull();
+  });
+
+  it('the quoted name alone is used in one place only, and that place also shows the mark', () => {
+    // Ratchet: "“Far”" without "named by themselves" must never appear by itself. Whoever adds a
+    // second use of the bare quoted form has to add the mark beside it and raise this count.
+    const dir = join(process.cwd(), 'src');
+    const files = (readdirSync(dir, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && !f.endsWith('appCopy.ts'));
+    const uses = files.filter((f) => readFileSync(join(dir, f), 'utf8').includes("'contactSelfQuoted'"));
+    expect(uses).toEqual([join('control', 'Shell.tsx')]);
+    const shell = readFileSync(join(dir, 'control', 'Shell.tsx'), 'utf8');
+    expect(shell.split("'contactSelfQuoted'").length - 1).toBe(1);
+    expect(shell.split("'contactSelfMark'").length - 1).toBe(1);
+  });
+
+  it('your own box name is protected for that box only: another box without a public profile leaves none', async () => {
+    resetSelfNamesForTests();
+    const source = sampleSource({ firstLiveMs: 1e9 });
+    let onSecondBox = false;
+    source.frontDoorMine = async () => {
+      if (onSecondBox) throw new Error('no front door on this box');
+      return { profile: { display_name: 'Kestrel Nine' } } as Awaited<ReturnType<Source['frontDoorMine']>>;
+    };
+    const [own, setOwn] = createSignal(SAMPLE_OWN_ID);
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={own()} firstRun={<span />} />, mount);
+    await vi.waitFor(() => expect($('[data-composer] textarea')).not.toBeNull());
+    await vi.waitFor(() => expect(selfNameClash(E, 'Kestrel Nine')).toBe(true));
+    // The app now talks to another box, and that box's profile read fails.
+    onSecondBox = true;
+    setOwn('9'.repeat(64));
+    await vi.waitFor(() => expect(selfNameClash(E, 'Kestrel Nine')).toBe(false));
+    resetSelfNamesForTests();
   });
 
   it('warns instead of offering the name when it copies a name you gave someone else', async () => {

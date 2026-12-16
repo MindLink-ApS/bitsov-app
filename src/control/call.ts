@@ -1122,20 +1122,40 @@ export function createCallEngine(deps: CallDeps) {
     // unknown (count + cap). Never cleared by ending the call.
     const counted = view.callId === callId;
     if (counted && !owed) set({ pendingCount: view.pendingCount + 1, pendingMsat: view.pendingMsat + maxMsat });
-    const tally = (outcome: Outcome<CallReceipt> | null, code: string) => {
-      if (!counted || view.callId !== callId) return;
+    /** Where one settled signal goes: paid (how much), unknown, or nothing (proven unpaid). */
+    const place = (outcome: Outcome<CallReceipt> | null, code: string): { paid: number; unknown: boolean } =>
+      outcome?.ok ? { paid: outcome.value.total_msat, unknown: false }
+        : code === 'payment_settled_undelivered' || code === 'failed_paid' ? { paid: maxMsat, unknown: false }
+        : { paid: 0, unknown: !(deps.provenUnpaid ?? provenUnpaid)(code) };
+    /** True when this signal was counted as unknown on this call's own totals. */
+    const tally = (outcome: Outcome<CallReceipt> | null, code: string): boolean => {
+      if (!counted || view.callId !== callId) return false;
+      const to = place(outcome, code);
       const next: Partial<CallView> = { pendingCount: view.pendingCount - 1, pendingMsat: view.pendingMsat - maxMsat };
-      if (outcome?.ok) next.paidMsat = view.paidMsat + outcome.value.total_msat;
-      else if (code === 'payment_settled_undelivered' || code === 'failed_paid') next.paidMsat = view.paidMsat + maxMsat;
-      else if (!(deps.provenUnpaid ?? provenUnpaid)(code)) {
+      if (to.paid) next.paidMsat = view.paidMsat + to.paid;
+      if (to.unknown) {
         next.unknownCount = view.unknownCount + 1;
         next.unknownMsat = view.unknownMsat + maxMsat;
       }
       set(next);
+      return to.unknown;
+    };
+    /**
+     * The host's own answer to a signal the wait gave up on. It was counted
+     * unknown then, which was true; this moves that one count, once, to where
+     * the answer puts it. Only on the call it belongs to (by call id): a card
+     * that was closed or replaced by another call gets nothing.
+     */
+    const settleLate = (outcome: Outcome<CallReceipt>) => {
+      if (view.callId !== callId) return;
+      const to = place(outcome, outcome.ok ? '' : outcome.error.code);
+      if (to.unknown) return;
+      set({ unknownCount: view.unknownCount - 1, unknownMsat: view.unknownMsat - maxMsat, paidMsat: view.paidMsat + to.paid });
     };
     let r: Outcome<CallReceipt>;
+    let signal: Promise<Outcome<CallReceipt>> | undefined;
     try {
-      const signal = Promise.resolve().then(() => deps.signal(peer!, kind,
+      signal = Promise.resolve().then(() => deps.signal(peer!, kind,
         JSON.stringify({ v: 1, call_id: targetId!, ...body }), maxMsat, minutes, maxHangupMsat))
         .catch((error): Outcome<CallReceipt> => ({ ok: false, error: asActionError(error) })).then(result => {
         const operationId = result.ok ? result.value.operation_id
@@ -1162,7 +1182,10 @@ export function createCallEngine(deps: CallDeps) {
       tally(null, asActionError(error).code);
       throw error;
     } finally { clearTimeout(timer); }
-    tally(r, r.ok ? '' : r.error.code);
+    const unknown = tally(r, r.ok ? '' : r.error.code);
+    // Counted unknown: the host may still answer (the wait above can end first).
+    // Its own answer, when it is the same unknown, changes nothing.
+    if (unknown) void signal.then(settleLate, () => {});
     return r;
   };
 

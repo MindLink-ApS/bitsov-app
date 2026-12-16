@@ -15,6 +15,7 @@ import {
   MAX_MEMBERS, newMsgId, planLegs, planTotal, roomChatText, roomRefusalWords, roomThread,
   type LegOutcome, type LegPlan, type LocalRoom, type MemberInfo, type RoomEntry,
 } from './room';
+import { peerPlainName } from './state';
 import { createMessageEntrance } from './messageEntrance';
 import { bigEmojiCount } from './emoji';
 import { DelayedSpinner } from './DelayedSpinner';
@@ -278,7 +279,7 @@ export function RoomThread(props: {
                             <For each={refusals()}>
                               {(r) => (
                                 <p class="hint" data-room-refused={r.peer}>
-                                  {props.nameOf(r.peer)}: {r.words} {t('roomPaidNoRetry')}
+                                  {peerPlainName(r.peer)}: {r.words} {t('roomPaidNoRetry')}
                                 </p>
                               )}
                             </For>

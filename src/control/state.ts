@@ -1,3 +1,4 @@
+import { cleanSelfName, shownSelfName } from './selfName';
 import { hostText } from './hostCopy';
 import { t as tr } from '../i18n';
 import { t, possessive } from '../i18n';
@@ -38,13 +39,37 @@ export const trackKey = (t: TrackRef): string =>
   t.kind === 'peer' || t.kind === 'room' || t.kind === 'bound' || t.kind === 'assistant' ? `${t.kind}:${t.id.toLowerCase()}` : t.kind;
 
 /**
- * Display name for a contact: the owner's local petname, else a plain "New contact".
- * Never the node id (that stays under the contact's Technical details), and never
- * a name the contact claims: that is shown apart, marked, in {@link claimedName}.
+ * Display name for a contact: the owner's local petname; else the contact's own name, always
+ * quoted and marked "named by themselves" so it travels marked everywhere it appears alone
+ * (lists, headers, call cards, notifications; D7, 15 Dec); else a plain "New contact".
+ * A self-chosen name that could pass for one the owner uses is hidden ({@link shownSelfName}).
+ * Never the node id (that stays under the contact's Technical details).
  */
-export const peerName = (_peer: Peer | undefined, id: string): string => {
+export const peerName = (peer: Peer | undefined, id: string): string => {
   contactRevision();
-  return petnameOf(id) ?? t('contactNew');
+  const own = petnameOf(id);
+  if (own) return own;
+  const self = shownSelfName(id, peer ? peer.label : undefined);
+  return self ? t('contactSelfNamed', self) : t('contactNew');
+};
+
+/**
+ * The name a sentence about money uses for a contact: the owner's own name for them, else a
+ * plain "New contact". Never the contact's self-chosen name: it is the other side's text, and
+ * it must not be able to put words into a sentence that says what was paid or sent.
+ */
+export const peerPlainName = (id: string): string => {
+  contactRevision();
+  return petnameOf(id) || t('contactNew');
+};
+
+/**
+ * The name the row's round avatar takes its letters from: as {@link peerName}, but the contact's
+ * own name without the quotes and the mark, which would otherwise become the letters.
+ */
+export const peerAvatarName = (peer: Peer | undefined, id: string): string => {
+  contactRevision();
+  return petnameOf(id) || shownSelfName(id, peer ? peer.label : undefined) || t('contactNew');
 };
 
 /**
@@ -57,11 +82,8 @@ export const strangerName = (id: string): string => {
   return petnameOf(id) ?? t('strangerSomeoneNew');
 };
 
-/** Remote-supplied name (peer label / profile card). Suggestion only — never truth. */
-export const claimedName = (peer: Peer | undefined): string | null => {
-  const n = peer?.label?.trim();
-  return n || null;
-};
+/** Remote-supplied name (peer label / profile card), cleaned. Suggestion only, never truth. */
+export const claimedName = (peer: Peer | undefined): string | null => cleanSelfName(peer?.label);
 
 /** History + live, deduplicated by id, oldest first. */
 export function mergeMessages(existing: Message[], incoming: Message[]): Message[] {

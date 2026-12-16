@@ -20,7 +20,7 @@ export const OVER_BUDGET: Record<string, number> = {
   obLocalTrustShort: 25,
   obMacNodeHint: 20,
   obMacOnlyHint: 14,
-  obOlderBoxShort: 15,
+  obOlderBoxShort: 14,
   obOwnerRestoreHint: 17,
   obOwnerRestoreNote: 24,
   obRefusedHow: 30,

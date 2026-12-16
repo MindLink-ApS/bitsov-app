@@ -256,6 +256,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 
 .track-link:hover:not(:disabled) { background: var(--surface); color: var(--ink); }
 .track-link[aria-current='true'] { background: var(--raised); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
 .track-link .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-sans); font-size: var(--t-md); }
+/* The mark on a self-chosen name: its own line, never shrunk and never cut. */
+.track-link .track-self-mark { display: block; flex: none; white-space: nowrap; overflow: visible; font-size: var(--t-xs); color: var(--muted); }
 .track-link .badge { font-size: var(--t-xs); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--bg); background: var(--ink); border-radius: var(--r-chip); padding: 0 6px; min-width: 18px; text-align: center; }
 .track-link .meta { font-family: var(--font-mono); font-size: var(--t-xs); color: var(--faint); }
 /* A contact row: initials, name over the newest text line, and its time. */
@@ -975,6 +977,8 @@ button.small:not(.primary) { font-size: var(--t-xs); padding: 4px 10px; backgrou
   .rail .track-group { flex-direction: row; flex: none; }
   .rail .track-link { width: max-content; }
   .rail .track-link .name { flex: none; overflow: visible; text-overflow: clip; }
+  /* The name sits inside .track-text now: that wrapper must not shrink either, or the name collapses. */
+  .rail .track-text { flex: none; }
   .rail .skeleton-rows { flex-direction: row; }
   .rail .sk-lines { display: none; }
   .rail .track-group h2, .rail .track-link .meta, .rail .track-last, .rail .track-avatar, .rail-foot .mode-tag, .avatar-label { display: none; }
@@ -1743,6 +1747,23 @@ html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc
   /* The message stamp row is 44 px tall so its cost toggle is a full target inside it. */
   .stamp { min-height: 44px; }
   .stamp .cost-toggle { min-height: 44px; min-width: 44px; justify-content: center; }
+}
+
+/* Touch: a finger never hovers, so a press answers in the button itself, and only while
+   the finger is down. The look is a tint laid over the button's own fill: no transparency
+   (a disabled button is the one that fades), no change of size or place, nothing that
+   stays after release. A button that spends gets a darker fill of its own colour. */
+@media (hover: none) {
+  /* A touch screen keeps :hover on the last button tapped. On a button that spends that
+     would read as "working", so the hover looks are taken back here. Colour only, so
+     they leave the pressed tint below alone. */
+  .primary:hover:not(:disabled) { opacity: 1; }
+  .primary.money:hover:not(:disabled) { background-color: var(--money); }
+  .call-actions .call-answer:hover:not(:disabled) { background-color: var(--ok); }
+  /* !important: many buttons set their fill with the `background` shorthand, which would
+     otherwise wipe the tint on the more specific ones. No button has an image of its own. */
+  button:active:not(:disabled) { background-image: linear-gradient(color-mix(in srgb, currentColor 14%, transparent), color-mix(in srgb, currentColor 14%, transparent)) !important; }
+  .primary.money:active:not(:disabled), button.danger:active:not(:disabled) { background-image: linear-gradient(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.14)) !important; }
 }
 
 /* Mobile WKWebView draws edge to edge with viewport-fit=cover. The shell

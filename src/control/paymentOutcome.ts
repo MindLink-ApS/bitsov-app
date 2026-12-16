@@ -15,6 +15,8 @@ const PROVEN_UNPAID = new Set([
   'grant_velocity', 'grant_ledger', 'grant_refused', 'grant_first_contact', 'grant_readmission', 'grant_no_envelope', 'grant_unknown', 'grant_messaging',
   'spend_locked', 'spend_expired', 'budget_needed', 'budget_paused', 'budget_exhausted', 'ceiling_exhausted', 'budget_ledger_full', 'first_contact',
   'call_needs_node_upgrade', 'call_admission_open', 'call_identity_changed',
+  // The host refused a call minute before its payment request left: this device sends no call audio.
+  'call_uplink_silent',
   // Refused by the host before any reservation or request for this call.
   'call_unsupported', 'call_needs_contact',
   // The box approval ends before this call could: refused by the host before dispatch.

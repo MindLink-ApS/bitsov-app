@@ -303,6 +303,64 @@ it('on a phone, nothing is shown while the app is in the foreground', async () =
   n.dispose();
 });
 
+it.each(['en', 'da'] as const)('on a phone (%s), a call about to end for leaving the app is said once per countdown, without a name', async lang => {
+  setLanguagePref(lang);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  const n = createMessageNotifications({ mobile: true });
+  n.callStopping('peer:c1:1000'); n.callStopping('peer:c1:1000'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov',
+    body: lang === 'en' ? 'Your call is about to end. Open BitSov to keep it.' : 'Dit opkald er ved at slutte. Åbn BitSov for at fortsætte.' });
+  // No number of seconds: it would be less by the time it is read.
+  expect(JSON.stringify(native.sendNotification.mock.calls)).not.toMatch(/\d/);
+  // Leaving again later in the same call is a new countdown, so it is said again.
+  n.callStopping('peer:c1:9000'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(2);
+  n.dispose();
+});
+
+it.each(['the call ended', 'the countdown ran out'] as const)('on a phone, when %s while the permission answer was awaited, nothing is sent', async () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  // The phone takes its time to answer about permission.
+  let answer!: (granted: boolean) => void;
+  native.isPermissionGranted.mockReturnValue(new Promise<boolean>(resolve => { answer = resolve; }));
+  const n = createMessageNotifications({ mobile: true });
+  let live = true;
+  n.callStopping('peer:c1:1000', () => live);
+  await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  // Meanwhile the call ends, or its countdown runs out. Then permission is answered: yes.
+  live = false;
+  answer(true); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  // Not said late either: the same countdown is never raised twice.
+  live = true; n.callStopping('peer:c1:1000', () => live); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  n.dispose();
+});
+
+it('on a phone, a countdown still running after the permission answer is said', async () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  let answer!: (granted: boolean) => void;
+  native.isPermissionGranted.mockReturnValue(new Promise<boolean>(resolve => { answer = resolve; }));
+  const n = createMessageNotifications({ mobile: true });
+  n.callStopping('peer:c1:1000', () => true);
+  await flush(); answer(true); await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(1);
+  n.dispose();
+});
+
+it('the leaving-the-app alert is for phones only, and never shows while the app is in view', async () => {
+  const mac = createMessageNotifications();
+  mac.callStopping('peer:c1:1000'); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  mac.dispose();
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  const phone = createMessageNotifications({ mobile: true });
+  phone.callStopping('peer:c2:1000'); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  phone.dispose();
+});
+
 it('on a phone, one contact gets at most one message notification per 30 s', async () => {
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
   let clock = 1_000_000;
@@ -506,4 +564,29 @@ it('a muted person: no notification for their messages, their call still rings, 
     expect(native.sendNotification).toHaveBeenLastCalledWith(expect.objectContaining({ body: 'Robin sent you a message' }));
     again.dispose();
   } finally { setPersonMuted('peer', false); }
+});
+
+// D7, 15 Dec: a contact's self-chosen name travels quoted and marked into every notification.
+it.each([
+  ['en', '“gbox1” · named by themselves sent you a message', '“gbox1” · named by themselves'],
+  ['da', '“gbox1” · selvvalgt navn har sendt dig en besked', '“gbox1” · selvvalgt navn'],
+] as const)('a self-named contact is quoted and marked in message and call notifications (%s)', async (lang, body, marked) => {
+  const { peerName } = await import('../src/control/state');
+  const { callNotifyName } = await import('../src/control/Shell');
+  const { resetSelfNamesForTests, setSelfNames } = await import('../src/control/selfName');
+  const { resetContactsForTests } = await import('../src/control/petnames');
+  resetContactsForTests();
+  setLanguagePref(lang);
+  const id = 'b'.repeat(64);
+  setSelfNames([{ node_id: id, label: 'gbox1' }]);
+  const n = createMessageNotifications();
+  n.message({ ...message, id: `m-${lang}`, sender: id }, 'me', peerName({ node_id: id, addr: null, label: 'gbox1', connected: true, fingerprint: null }, id));
+  n.call(`call-${lang}`, callNotifyName(id));
+  await flush();
+  const bodies = native.sendNotification.mock.calls.map((c) => (c[0] as { body: string }).body);
+  expect(bodies).toContain(body);
+  expect(bodies.some((b) => b.startsWith(marked))).toBe(true);
+  expect(bodies.join(' ')).not.toMatch(/(^|\s)gbox1(\s|$)/);
+  n.dispose();
+  resetSelfNamesForTests();
 });

@@ -430,6 +430,34 @@ describe('a request in chat', () => {
     await vi.waitFor(() => expect($('[data-approval="pending"]')).not.toBeNull());
   });
 
+  it('a request card never carries a name the sender chose for themselves', async () => {
+    const host = stubHost({ messages_list: () => [msg('in-1', invoice({ purpose: 'tacos for the team' }))] });
+    setPetname(A, null);
+    host.spend.v = openView();
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')).not.toBeNull());
+    const card = $('[data-message="in-1"] [data-request-card]')!;
+    expect(card.textContent).toContain('Payment request from New contact');
+    for (const word of ['Robin', 'named by themselves']) expect(card.textContent, word).not.toContain(word);
+  });
+
+  it('the composer\'s Request and Pay panels never carry a name the contact chose for themselves', async () => {
+    const host = stubHost();
+    setPetname(A, null);
+    host.spend.v = openView();
+    await openShell();
+    const clean = (where: string) => { for (const word of ['Robin', 'named by themselves']) expect(text('[data-composer]'), `${where}: ${word}`).not.toContain(word); };
+    clean('message');
+    $<HTMLButtonElement>('[data-composer-mode="request"]')!.click();
+    expect(text('[data-composer]')).toContain('Request from New contact');
+    expect(text('[data-request-hint]')).toContain('Send it in chat so New contact can pay it');
+    clean('request');
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    expect(text('[data-composer]')).toContain('Pay New contact');
+    expect($<HTMLTextAreaElement>('[data-pay-invoice]')!.placeholder).toBe('Paste an invoice from New contact');
+    clean('pay');
+  });
+
   it('renders a received invoice as a request card; Pay opens the review and only confirm pays', async () => {
     const bolt11 = invoice({ purpose: 'tacos for the team' });
     const host = stubHost({ messages_list: () => [msg('in-1', bolt11)] });

@@ -181,6 +181,111 @@ describe('control center shell', () => {
     await waitFor(() => expect(last()).toBe('running late'));
   });
 
+  it('after a connection gap, a chat not opened asks for its last line again', async () => {
+    let ready = true;
+    const line = (id: string, text: string, at: number) => ({ id, kind: 0, sender: B, recipient: OWN, timestamp: at, plaintext: text, payment_amount_msat: 2000 });
+    let fromB = [line('b1', 'see you at noon', 1_725_000_000_000)];
+    stubHost({
+      node_status: () => ({ ready, node_id: OWN, error: null }),
+      messages_list: (args) => args?.peer === B ? fromB
+        : args?.peer === A ? [{ id: 'm1', kind: 0, sender: A, recipient: OWN, timestamp: 1_725_000_000_000, plaintext: 'hello from Robin', payment_amount_msat: 2000 }] : [],
+    });
+    await openChat();
+    await vi.advanceTimersByTimeAsync(2000);
+    const last = () => mount.querySelector(`[data-track="peer:${B}"] [data-track-last] .track-last-text`)?.textContent;
+    await waitFor(() => expect(last()).toBe('see you at noon'));
+    // The link drops; a message arrives that no live event will ever carry here.
+    ready = false;
+    await vi.advanceTimersByTimeAsync(4000);
+    fromB = [...fromB, line('b2', 'changed to one o\'clock', 1_725_000_100_000)];
+    ready = true;
+    await vi.advanceTimersByTimeAsync(6000);
+    await waitFor(() => expect(last()).toBe('changed to one o\'clock'));
+  });
+
+  it('after a socket gap with the node still ready, a chat not opened asks for its last line again', async () => {
+    const line = (id: string, text: string, at: number) => ({ id, kind: 0, sender: B, recipient: OWN, timestamp: at, plaintext: text, payment_amount_msat: 2000 });
+    let fromB = [line('b1', 'see you at noon', 1_725_000_000_000)];
+    const { emitLive } = stubHost({
+      messages_list: (args) => args?.peer === B ? fromB
+        : args?.peer === A ? [{ id: 'm1', kind: 0, sender: A, recipient: OWN, timestamp: 1_725_000_000_000, plaintext: 'hello from Robin', payment_amount_msat: 2000 }] : [],
+    });
+    await openChat();
+    emitLive({ type: 'link', state: 'open', detail: null });
+    await vi.advanceTimersByTimeAsync(2000);
+    const last = () => mount.querySelector(`[data-track="peer:${B}"] [data-track-last] .track-last-text`)?.textContent;
+    await waitFor(() => expect(last()).toBe('see you at noon'));
+    // Only the socket drops; node_status keeps saying ready. A message arrives meanwhile.
+    emitLive({ type: 'link', state: 'closed', detail: null });
+    await vi.advanceTimersByTimeAsync(4000);
+    fromB = [...fromB, line('b2', 'changed to one o\'clock', 1_725_000_100_000)];
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(last()).toBe('see you at noon');
+    emitLive({ type: 'link', state: 'open', detail: null });
+    await vi.advanceTimersByTimeAsync(2000);
+    await waitFor(() => expect(last()).toBe('changed to one o\'clock'));
+  });
+
+  it('a history read asked before a socket gap that answers after it does not stop the row asking again', async () => {
+    const line = (id: string, text: string, at: number) => ({ id, kind: 0, sender: B, recipient: OWN, timestamp: at, plaintext: text, payment_amount_msat: 2000 });
+    let fromB = [line('b1', 'see you at noon', 1_725_000_000_000)];
+    let hold = false;
+    let release: (v: unknown[]) => void = () => {};
+    const { emitLive } = stubHost({
+      messages_list: (args) => {
+        if (args?.peer === B) return hold ? new Promise<unknown[]>((resolve) => { release = resolve; hold = false; }) : fromB;
+        return args?.peer === A ? [{ id: 'm1', kind: 0, sender: A, recipient: OWN, timestamp: 1_725_000_000_000, plaintext: 'hello from Robin', payment_amount_msat: 2000 }] : [];
+      },
+    });
+    await openChat();
+    emitLive({ type: 'link', state: 'open', detail: null });
+    await vi.advanceTimersByTimeAsync(2000);
+    const last = () => mount.querySelector(`[data-track="peer:${B}"] [data-track-last] .track-last-text`)?.textContent;
+    await waitFor(() => expect(last()).toBe('see you at noon'));
+    // B is opened: its history read goes out and stays out. Then back to A.
+    hold = true;
+    const old = [...fromB];
+    mount.querySelector<HTMLButtonElement>(`[data-track="peer:${B}"]`)!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hold).toBe(false);
+    mount.querySelector<HTMLButtonElement>(`[data-track="peer:${A}"]`)!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    // The socket drops, a message arrives meanwhile, the socket comes back.
+    emitLive({ type: 'link', state: 'closed', detail: null });
+    await vi.advanceTimersByTimeAsync(4000);
+    fromB = [...fromB, line('b2', 'changed to one o\'clock', 1_725_000_100_000)];
+    emitLive({ type: 'link', state: 'open', detail: null });
+    // The read from before the gap answers now, with what was true before the gap.
+    release(old);
+    await vi.advanceTimersByTimeAsync(4000);
+    await waitFor(() => expect(last()).toBe('changed to one o\'clock'));
+  });
+
+  it('reads chat list previews one at a time, also when the contact list refreshes during a read', async () => {
+    const C = 'c'.repeat(64);
+    let release: (v: unknown[]) => void = () => {};
+    const slow = new Promise<unknown[]>((resolve) => { release = resolve; });
+    const { calls } = stubHost({
+      peers_list: () => [
+        { node_id: A, addr: '127.0.0.1:9735', label: 'Robin', connected: true, fingerprint: 'aaaaaaaa' },
+        { node_id: B, addr: '127.0.0.1:9736', label: null, connected: false, fingerprint: 'bbbbbbbb' },
+        { node_id: C, addr: '127.0.0.1:9737', label: null, connected: false, fingerprint: 'cccccccc' },
+      ],
+      messages_list: (args) => args?.peer === B ? slow
+        : args?.peer === A ? [{ id: 'm1', kind: 0, sender: A, recipient: OWN, timestamp: 1_725_000_000_000, plaintext: 'hello from Robin', payment_amount_msat: 2000 }] : [],
+    });
+    const asked = (peer: string) => calls.filter((c) => c.cmd === 'messages_list' && c.args?.peer === peer).length;
+    await openChat();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(asked(B)).toBe(1);
+    // B's read is still out. The contact list refreshes (every 15 s) and would start a second sweep.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(asked(C)).toBe(0);
+    release([]);
+    await waitFor(() => expect(asked(C)).toBe(1));
+    expect(asked(B)).toBe(1);
+  });
+
   it('keeps Porch request, response and manifest history and live events out of chat and unread counts', async () => {
     const chat = { id: 'm1', kind: 0, sender: A, recipient: OWN, timestamp: 1, plaintext: '{"kind":500,"text":"ordinary chat"}', payment_amount_msat: 2000 };
     const porch = [500, 501, 510].flatMap((kind) => [
@@ -1386,7 +1491,7 @@ describe('control center shell', () => {
         }
         continue;
       }
-      expect(cmd).toMatch(/^(node_status|pairing_status|trust_acknowledge|node_overview|peers_list|rooms_list|room_members|messages_list|price_quote|payments_overview|fund_state|spend_status|device_key_status|budget_status|file_price|call_quote|room_quote|op_list|live_link|plugin:event\|(un)?listen)$/);
+      expect(cmd).toMatch(/^(front_door_mine|node_status|pairing_status|trust_acknowledge|node_overview|peers_list|rooms_list|room_members|messages_list|price_quote|payments_overview|fund_state|spend_status|device_key_status|budget_status|file_price|call_quote|room_quote|op_list|live_link|plugin:event\|(un)?listen)$/);
     }
     expect(calls.find((c) => c.cmd === 'plugin:event|listen')?.args?.event).toBe('node-live');
 

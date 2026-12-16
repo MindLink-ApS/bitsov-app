@@ -326,6 +326,56 @@ describe('call unknown outcomes', () => {
     expect(last()).toMatchObject({ phase: 'ended', paidMsat: 15_000, unknownCount: 1, unknownMsat: 6_000, pendingCount: 0, pendingMsat: 0 });
   });
 
+  // A hangup the host answers only after the 30 s wait: `late` settles it.
+  const lateHangup = (over: Partial<CallDeps> = {}) => {
+    let late!: (r: Awaited<ReturnType<CallDeps['signal']>>) => void;
+    const made = engine({ signal: (_peer, kind) => {
+      if (kind === 403) return new Promise((resolve) => { late = resolve; });
+      return Promise.resolve({ ok: true as const, value: { message_id: 'm', kind, amount_msat: 10_000, total_msat: 15_000, max_routing_fee_msat: 5_000, delivered: true, accepted: true, sent_at_ms: 0 } });
+    }, ...over });
+    const giveUp = async () => {
+      await made.e.place(A, 'audio', QUOTE);
+      await made.e.receive(msg(401, { sdp: 'v=0 answer' }), OWN);
+      FakePc.made[0].connect();
+      const hanging = made.e.hangup();
+      await vi.advanceTimersByTimeAsync(30_001);
+      await hanging;
+      expect(made.last()).toMatchObject({ phase: 'ended', paidMsat: 15_000, unknownCount: 1, unknownMsat: 6_000, pendingCount: 0, pendingMsat: 0 });
+    };
+    return { ...made, giveUp, land: async (r: Awaited<ReturnType<CallDeps['signal']>>) => { late(r); await vi.advanceTimersByTimeAsync(0); } };
+  };
+  const hangupReceipt = { ok: true as const, value: { message_id: 'h', kind: 403, amount_msat: 1_000, total_msat: 1_200, max_routing_fee_msat: 5_000, delivered: true, accepted: true, sent_at_ms: 0 } };
+
+  it('a signal counted unknown by the 30 s wait is corrected once when its node answers late: paid', async () => {
+    const t = lateHangup();
+    await t.giveUp();
+    await t.land(hangupReceipt);
+    expect(t.last()).toMatchObject({ phase: 'ended', paidMsat: 16_200, unknownCount: 0, unknownMsat: 0, pendingCount: 0, pendingMsat: 0 });
+  });
+
+  it.each([
+    ['proven unpaid: nothing is left unknown or paid', { code: 'spend_refused', message: 'refused' }, { paidMsat: 15_000, unknownCount: 0, unknownMsat: 0 }],
+    ['paid for certain without a receipt: its cap is paid', { code: 'failed_paid', message: 'paid' }, { paidMsat: 21_000, unknownCount: 0, unknownMsat: 0 }],
+    ['still not proven either way: it stays one unknown', { code: 'node', message: 'connection lost' }, { paidMsat: 15_000, unknownCount: 1, unknownMsat: 6_000 }],
+    ['itself unknown: it stays one unknown', { code: 'spend_unknown', message: 'unknown' }, { paidMsat: 15_000, unknownCount: 1, unknownMsat: 6_000 }],
+  ])('a late answer that is %s', async (_name, error, want) => {
+    const t = lateHangup({ provenUnpaid: (code) => code === 'spend_refused' });
+    await t.giveUp();
+    await t.land({ ok: false, error: error as never });
+    expect(t.last()).toMatchObject({ phase: 'ended', pendingCount: 0, pendingMsat: 0, ...want });
+  });
+
+  it('a late answer never reaches another call\'s totals', async () => {
+    const t = lateHangup();
+    await t.giveUp();
+    const old = t.e.view().callId;
+    await t.e.place(A, 'audio', QUOTE);
+    expect(t.e.view().callId).not.toBe(old);
+    const before = { ...t.e.view() };
+    await t.land(hangupReceipt);
+    expect(t.e.view()).toMatchObject({ callId: before.callId, paidMsat: before.paidMsat, unknownCount: before.unknownCount, unknownMsat: before.unknownMsat, pendingCount: before.pendingCount, pendingMsat: before.pendingMsat });
+  });
+
   it('a hangup whose signal rejects after dispatch is counted as unknown, and the rejection still reaches the caller', async () => {
     const { e, last } = engine({ signal: async (_peer, kind) => {
       if (kind === 403) throw new Error('connection lost');
@@ -2341,6 +2391,17 @@ describe('calls in the shell', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
+  it('in-call Pay never carries a name the contact chose for themselves', async () => {
+    payHost();
+    setPetname(A, null);
+    await liveCall();
+    enterCallAmount();
+    const panel = text('[data-in-call-pay]');
+    expect(panel).toContain('Pay New contact');
+    for (const word of ['Robin', 'named by themselves']) expect(panel, word).not.toContain(word);
+    expect($('[data-in-call-pay] [data-pay-amount]')!.closest('label, div')!.textContent).not.toContain('Robin');
+  });
+
   it('in-call Pay binds the contact, shows the fee cap, and consumes one confirm without touching the call', async () => {
     let finish!: (value: unknown) => void;
     const host = payHost({ payment_keysend: () => new Promise(resolve => { finish = resolve; }) });
@@ -4022,6 +4083,14 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('title')).toBe('Robin er offline, så du kan ikke ringe til dem lige nu.'));
   });
 
+  it('the call buttons, which carry the price, never carry a name the contact chose for themselves', async () => {
+    stubHost();
+    setPetname(A, null);
+    await openShell();
+    await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('aria-label')).toBe('Call New contact, up to 42 sats'));
+    expect($('[data-call="video"]')!.getAttribute('aria-label')).toBe('Video call New contact, up to 42 sats');
+  });
+
   it('puts the cost in the accessible names and lets the caller cancel before paying', async () => {
     const host = stubHost();
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: () => new Promise<MediaStream>(() => {}) } });
@@ -4066,6 +4135,28 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect($('[data-settings]')?.classList.contains('open')).toBe(true));
     expect($('[data-tab="general"]')!.getAttribute('aria-selected')).toBe('true');
     expect($('[data-stun-input]')).not.toBeNull();
+  });
+
+  it.each([
+    ['a phone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)', 'Keep BitSov open. Leaving the app or locking the phone ends the call.'],
+    ['a computer', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', null],
+  ] as const)('a live call on %s says up front whether the app must stay open', async (_name, agent, words) => {
+    const host = stubHost({ messages_list: () => [] });
+    await openShell();
+    // The card asks the platform when it draws the call, so the shell itself opens as it always does here.
+    const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent);
+    try {
+      host.emitLive({ type: 'message', room_id: null, message: { id: 'o', kind: 400, sender: A, recipient: OWN, timestamp: Date.now(), plaintext: JSON.stringify({ v: 1, call_id: ID, media: 'audio', sdp: 'v=0 offer' }), payment_amount_msat: 10_000 } });
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-accept]')?.disabled).toBe(false));
+      $<HTMLButtonElement>('[data-call-accept]')!.click();
+      await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+      FakePc.made[0].connect();
+      await vi.waitFor(() => expect($('[data-call-panel="live"]')).not.toBeNull());
+      if (words === null) expect($('[data-call-keep-open]')).toBeNull();
+      else expect(text('[data-call-keep-open]')).toBe(words);
+    } finally {
+      ua.mockRestore();
+    }
   });
 
   it('offline during a live call shows an offline note in the call panel (display only); online removes it', async () => {

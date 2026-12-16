@@ -52,4 +52,27 @@ assert(partial == [true, false, false, true], "A failed rollback is cleaned befo
 try rollbackFailure.setLive(false)
 assert(partial == [true, false, false, true, false])
 
-print("call audio lifecycle: 7 scenarios passed")
+// The screen is held on for exactly the active session, and let go before a
+// release is tried, so a release that fails cannot leave it on.
+var order: [String] = []
+var releaseFails = true
+let awake = CallAudioLifecycle(setAwake: { order.append($0 ? "awake" : "sleep") }) { live in
+    order.append(live ? "session on" : "session off")
+    if !live && releaseFails { releaseFails = false; throw Failure.unavailable }
+}
+try awake.setLive(false)
+assert(order.isEmpty, "Idle never touches the screen")
+try awake.setLive(true)
+try awake.setLive(true)
+assert(order == ["session on", "awake"], "The screen is held on once the session is active")
+do { try awake.setLive(false); assertionFailure("Release should fail") } catch {}
+assert(order == ["session on", "awake", "sleep", "session off"], "The screen is let go before a release that fails")
+awake.terminate()
+assert(order == ["session on", "awake", "sleep", "session off", "session off"], "The retried release does not touch the screen again")
+
+var screen: [Bool] = []
+let refused = CallAudioLifecycle(setAwake: { screen.append($0) }) { live in if live { throw Failure.unavailable } }
+do { try refused.setLive(true); assertionFailure("Activation should fail") } catch {}
+assert(screen.isEmpty, "A session that never became active never holds the screen on")
+
+print("call audio lifecycle: 9 scenarios passed")

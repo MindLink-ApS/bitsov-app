@@ -539,7 +539,9 @@ describe('paying the minutes of one outgoing call', () => {
   const NOT_READY = 'Money is not ready yet. Your box will retry automatically.';
 
   it('a minute refused for a passing reason keeps the call: tried again, paid once when it clears', async () => {
-    for (const code of ['not_ready', 'peer_not_ready', 'grant_rate_limited', 'grant_velocity', 'call_liquidity_unavailable']) {
+    // `call_uplink_silent`: the host carries no audio from this device right now; audio again, and the minute is paid.
+    expect(provenUnpaid('call_uplink_silent')).toBe(true);
+    for (const code of ['not_ready', 'peer_not_ready', 'grant_rate_limited', 'grant_velocity', 'call_liquidity_unavailable', 'call_uplink_silent']) {
       const node = fakeNode({ now: () => Date.now() });
       let refusals = 8;
       const s = session(node, async (_peer, _call, seq) => {
@@ -557,6 +559,29 @@ describe('paying the minutes of one outgoing call', () => {
       expect(s.last().receiptsMsat, code).toBe(BLOCK + FEE);
       s.minutes.dispose();
     }
+  });
+
+  it('a paid minute starts the count of passing refusals again', async () => {
+    // Silent for a while before each of two minutes: more refusals in all than one minute may have in a row.
+    const node = fakeNode({ now: () => Date.now() });
+    const each = PASSING_MAX_ATTEMPTS - 5;
+    let refusals = each;
+    const s = session(node, async (_peer, _call, seq) => {
+      if (refusals-- > 0) return fail('call_uplink_silent', 'This device is sending no call audio, so this minute was not paid. Nothing was paid.');
+      node.settle(seq);
+      return ok(receipt(seq));
+    });
+    await s.confirmed();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(RETRY_MS * each + 1);
+    expect(node.seq).toBe(1);
+    refusals = each;
+    await vi.advanceTimersByTimeAsync(40_000 + RETRY_MS * each + 1);
+    expect(each * 2).toBeGreaterThan(PASSING_MAX_ATTEMPTS);
+    expect(s.stops).toEqual([]);
+    expect(node.seq).toBe(2);
+    expect(s.deps.pay).toHaveBeenCalledTimes(each * 2 + 2);
+    s.minutes.dispose();
   });
 
   it('a passing refusal is tried again only while paid time and grace remain', async () => {
@@ -1015,14 +1040,14 @@ describe('the call engine with paid minutes', () => {
     expect(shell.match(/[^.\w]placeTap\(/g)).toHaveLength(1);
     expect(shell).toContain('placeTap(media, limit);');
     expect(shell).not.toMatch(/\bplaceCall\b/);
-    expect(shell).toContain('const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCallByRing(props.peer, media, q); };');
+    expect(shell).toContain('const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady() && !budgetWait()) props.actions.placeCallByRing(props.peer, media, q); };');
     // Ring on an ended call: its one caller is the priced call-again button.
     const again = shell.split('\n').filter((l) => /callAgain\(/.test(l));
     expect(again).toHaveLength(1);
     expect(again[0]).toContain('data-call-again-confirm');
     // And that place() runs only from the header confirm's Ring button.
     expect(shell.match(/[^.\w]place\(m\)/g)).toHaveLength(1);
-    expect(shell).toContain('data-call-confirm={media()} disabled={off() || !priceReady()} onClick={() => { if (off() || !priceReady()) return; const m = media(); setArmed(null); place(m); }}');
+    expect(shell).toContain('data-call-confirm={media()} disabled={off() || !priceReady() || budgetWait()} onClick={() => { if (off() || !priceReady() || budgetWait()) return; const m = media(); setArmed(null); place(m); }}');
   });
 
   it('one action: the host’s hold confirmation can never raise a Touch ID or approval prompt (it would appear while it rings)', async () => {
@@ -2914,6 +2939,26 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_signal')[0].args).toMatchObject({ minutes: { max_hold_msat: whole - ring } });
   });
 
+  it.each([
+    ['a phone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)', true],
+    ['a computer', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', false],
+  ] as const)('before Ring on %s, the dialog says whether leaving the app ends the call', async (_name, agent, said) => {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    stubHost({ quote: () => QUOTE });
+    await openShell();
+    // The dialog asks the platform when it draws, so the shell itself opens as it always does here.
+    const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent);
+    try {
+      ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
+      await vi.waitFor(() => expect($('[data-call-cost-line]')).not.toBeNull());
+      const note = $('[data-call-leave-note="before"]');
+      if (!said) expect(note).toBeNull();
+      else expect(note!.textContent).toBe('Leaving BitSov or locking the phone ends the call. Money set aside for the call and not used is freed again, usually within a minute or two. Minutes already paid stay paid.');
+    } finally {
+      ua.mockRestore();
+    }
+  });
+
   it('a minute with no routing allowance says the minute price alone', async () => {
     vi.stubEnv('VITE_CALL_VIDEO', 'node');
     stubHost({ quote: () => ({ ...QUOTE, block_max_routing_fee_msat: 0, reservation_max_msat: 240 * BLOCK }) });
@@ -3053,6 +3098,29 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       expect(host.used('call_signal')).toHaveLength(0);
     });
 
+    it('missed video callback asks before sending and carries no one-tap ceiling', async () => {
+      vi.stubEnv('VITE_CALL_VIDEO', 'node');
+      const host = stubHost({});
+      await openShell();
+      host.emitLive({ type: 'message', room_id: null, message: { id: 'review-incoming-video', kind: 400, sender: A, recipient: OWN,
+        timestamp: Date.now(), plaintext: JSON.stringify({ v: 1, call_id: ID, media: 'video', sdp: nodeRoutedSdp('offer', ID) }), payment_amount_msat: 10_000 } });
+      await vi.waitFor(() => expect($('[data-call-panel="incoming"]')).not.toBeNull());
+      host.emitLive({ type: 'message', room_id: null, message: { id: 'review-hangup-video', kind: 403, sender: A, recipient: OWN,
+        timestamp: Date.now(), plaintext: JSON.stringify({ v: 1, call_id: ID, reason: 'hangup' }), payment_amount_msat: 1_000 } });
+      await vi.waitFor(() => expect($('[data-missed-call] [data-call-back][data-call="video"]')).not.toBeNull());
+      const btn = $<HTMLButtonElement>('[data-missed-call] [data-call-back]')!;
+      await vi.waitFor(() => expect(btn.disabled).toBe(false));
+      await settle();
+      btn.click();
+      await vi.waitFor(() => expect($('[data-call-confirm="video"]') !== null || host.used('call_signal').length > 0).toBe(true));
+      expect(host.used('call_signal')).toHaveLength(0);
+      expect($('[data-call-confirm="video"]')).not.toBeNull();
+      expect(btn.querySelector('[data-call-ceiling]')).toBeNull();
+      expect(btn.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(host.used('call_block')).toHaveLength(0);
+      expect(host.used('call_hold')).toHaveLength(0);
+    });
+
     it('video carries no amount, so it always asks', async () => {
       vi.stubEnv('VITE_CALL_VIDEO', 'node');
       const host = stubHost({});
@@ -3082,6 +3150,63 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       capabilities: ['call_hold_renew_v1'], max_call_minutes: limit }) });
     // The box's first hold at a 10-minute call limit: the minutes, plus the closing reserve kept inside the hold.
     const FIRST = 10 * (BLOCK + FEE) + QUOTE.signal_msat + QUOTE.signal_max_routing_fee_msat;
+
+    it.each(['pending', 'failed'].flatMap(state => ['unchanged', 'price', 'limit'].map(change => [state, change])))('unknown budget cannot Ring a larger dialog ceiling (%s, %s)', async (state, change) => {
+      let limit = 10;
+      let quote = QUOTE;
+      const host = stubHost({ minutes: 10, grant: grant(100_000_000, 100_000_000),
+        budget: () => state === 'pending' ? new Promise(() => {}) : Promise.reject({ code: 'node_unreachable', message: 'The box did not answer' }),
+        quote: () => quote,
+        replies: { node_overview: () => limited(limit).node_overview() } });
+      await openShell();
+      const btn = await priced();
+      await vi.waitFor(() => expect(btn.querySelector('[data-call-ceiling]')?.getAttribute('data-call-ceiling')).toBe(String(2 * QUOTE.call_total_msat! + FIRST)));
+      if (change === 'limit') limit = 20;
+      if (change === 'price') quote = { ...QUOTE, block_msat: 2 * BLOCK, reservation_max_msat: 240 * (2 * BLOCK + FEE) };
+      btn.click();
+      await vi.waitFor(() => expect($('[data-call-asked="budget"]')).not.toBeNull());
+      const ring = $<HTMLButtonElement>('[data-call-confirm="audio"]')!;
+      ring.click();
+      // Even a dispatched event cannot bypass the handler's unknown-budget guard.
+      ring.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await settle();
+      expect(host.used('call_signal')).toHaveLength(0);
+      expect(host.used('call_block')).toHaveLength(0);
+      expect(host.used('call_hold')).toHaveLength(0);
+      expect(ring.disabled).toBe(true);
+      expect($('[data-call-confirm-box]')).not.toBeNull();
+    });
+
+    it('budget recovery requires Ring on the visible full ceiling after a changed quote and limit', async () => {
+      let finish!: (budget: unknown) => void;
+      let limit = 10;
+      let quote = QUOTE;
+      const host = stubHost({ minutes: 20,
+        budget: () => new Promise(resolve => { finish = resolve; }),
+        quote: () => quote, replies: { node_overview: () => limited(limit).node_overview() } });
+      await openShell();
+      const btn = await priced();
+      await vi.waitFor(() => expect(btn.querySelector('[data-call-ceiling]')?.getAttribute('data-call-ceiling')).toBe(String(2 * QUOTE.call_total_msat! + FIRST)));
+      limit = 20;
+      quote = { ...QUOTE, block_msat: 2 * BLOCK, reservation_max_msat: 240 * (2 * BLOCK + FEE) };
+      btn.click();
+      await vi.waitFor(() => expect($('[data-call-asked="budget"]')).not.toBeNull());
+      const ring = $<HTMLButtonElement>('[data-call-confirm="audio"]')!;
+      expect(ring.disabled).toBe(true);
+      const approved = quote.reservation_max_msat!;
+      expect($('[data-call-cost-line]')!.getAttribute('data-call-cost-line')).toBe(String(2 * quote.call_total_msat! + approved));
+      expect($('[data-call-reservation-max]')!.textContent).toContain(amount(approved, 'up'));
+      finish({ paused: false, autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null },
+        waiting_for_owner: false, preset: 'careful', ceiling_msat: 100_000_000, spent_msat: 0,
+        unsettled_msat: 0, rows: [], presets: [], window_ms: 86_400_000, max_daily_msat: 100_000_000,
+        node_grant: grant(100_000_000, 100_000_000) });
+      await vi.waitFor(() => expect(ring.disabled).toBe(false));
+      expect($('[data-call-asked="budget"]')).toBeNull();
+      expect(host.used('call_signal')).toHaveLength(0);
+      ring.click();
+      await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+      expect((host.used('call_signal')[0].args as { minutes: unknown }).minutes).toMatchObject({ max_hold_msat: approved, renew_minutes: 20 });
+    });
 
     it('one number: with the box’s call limit known the button shows the first hold, and the tap sends exactly that, with no renewal', async () => {
       const host = stubHost({ minutes: 10, replies: limited(10) });

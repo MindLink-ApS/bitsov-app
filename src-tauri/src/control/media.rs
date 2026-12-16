@@ -129,6 +129,20 @@ pub fn is_video_payload(payload: &[u8]) -> bool {
     matches!(payload.first(), Some(0x20..=0x2F | 0x38..=0x3F))
 }
 
+/// Whether a payload carries audio: type byte `0x01` (mu-law) or `0x02` (Opus)
+/// followed by data, as `src/control/mediaFrame.ts` writes it. A HELLO
+/// (`0x00`) is not audio: the app repeats it on a timer of its own until the
+/// other side answers, whether or not anything is captured.
+///
+/// A new audio payload type must be added here: the host refuses to pay a
+/// call minute while it has seen no audio from this device, so a type missing
+/// here makes every minute of such a call unpaid. The uplink carries these
+/// types as the app wrote them; sealing happens after this, at the socket.
+/// `tests/media-audio-types.test.ts` fails when the app gains a payload type.
+pub fn is_audio_payload(payload: &[u8]) -> bool {
+    payload.len() > 1 && matches!(payload[0], 0x01 | 0x02)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaFrame {
     pub seq: u32,
@@ -393,24 +407,26 @@ impl SendOrder {
     /// Take one send: `order` is its count (none from a renderer that does not
     /// send one, which goes straight on), `payload` the frame, or none when the
     /// send failed its checks. Every frame now in order goes onto `queue`.
-    pub fn admit(&self, order: Option<u64>, payload: Option<Vec<u8>>, queue: &FrameQueue) {
+    /// Answers whether the send has a place in this session: false for one
+    /// dropped as counted below the next expected, or after the last count.
+    pub fn admit(&self, order: Option<u64>, payload: Option<Vec<u8>>, queue: &FrameQueue) -> bool {
         // Held across the pushes, so frames enter the queue in the order released.
         let mut state = self.state.lock().unwrap();
         let Some(order) = order else {
             if let Some(payload) = payload {
                 queue.push(payload);
             }
-            return;
+            return true;
         };
         let next = *state.next.get_or_insert(order);
         if order < next || state.finished {
             // Its place was given up, or it belongs to an earlier session:
             // dropped, so nothing leaves out of capture order.
-            return;
+            return false;
         }
         state.held.insert(order, payload);
         if order > next && state.held.len() <= SEND_ORDER_HOLD {
-            return;
+            return true;
         }
         let mut next = if order == next {
             next
@@ -442,6 +458,7 @@ impl SendOrder {
             }
         }
         state.next = Some(next);
+        true
     }
 
     /// Frames waiting for an earlier one.
@@ -1544,6 +1561,20 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         queue.push(vec![9]);
         assert_eq!(tokio::time::timeout(Duration::from_secs(1), waiter).await.unwrap().unwrap(), vec![9]);
+    }
+
+    #[test]
+    fn only_mu_law_and_opus_with_data_are_audio() {
+        for kind in 0x00u8..=0xFF {
+            let audio = matches!(kind, 0x01 | 0x02);
+            assert_eq!(is_audio_payload(&[kind, 1, 2, 3]), audio, "{kind:#x} with data");
+            assert!(!is_audio_payload(&[kind]), "{kind:#x} alone carries nothing");
+        }
+        assert!(!is_audio_payload(&[]));
+        // No payload is both: the audio and the video paths never share a type.
+        for kind in 0x00u8..=0xFF {
+            assert!(!(is_audio_payload(&[kind, 1]) && is_video_payload(&[kind, 1])), "{kind:#x}");
+        }
     }
 
     #[test]

@@ -29,11 +29,11 @@ afterEach(() => {
 });
 
 describe('petnames', () => {
-  it('stores a local petname and never uses peer.label as the display name', () => {
+  it('stores a local petname; a peer.label shows only quoted and marked until you name them', () => {
     const peerWithoutLabel: Peer = { node_id: A, addr: null, label: null, connected: true, fingerprint: 'aaaaaaaa' };
     expect(peerName(peerWithoutLabel, A)).toBe('New contact');
     const peer: Peer = { node_id: A, addr: null, label: 'RemoteClaim', connected: true, fingerprint: 'aaaaaaaa' };
-    expect(peerName(peer, A)).toBe('New contact');
+    expect(peerName(peer, A)).toBe('“RemoteClaim” · named by themselves');
     expect(claimedName(peer)).toBe('RemoteClaim');
     setPetname(A, '  Robin  ');
     expect(petnameOf(A)).toBe('Robin');
