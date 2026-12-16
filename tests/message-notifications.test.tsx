@@ -318,6 +318,37 @@ it.each(['en', 'da'] as const)('on a phone (%s), a call about to end for leaving
   n.dispose();
 });
 
+it.each(['the call ended', 'the countdown ran out'] as const)('on a phone, when %s while the permission answer was awaited, nothing is sent', async () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  // The phone takes its time to answer about permission.
+  let answer!: (granted: boolean) => void;
+  native.isPermissionGranted.mockReturnValue(new Promise<boolean>(resolve => { answer = resolve; }));
+  const n = createMessageNotifications({ mobile: true });
+  let live = true;
+  n.callStopping('peer:c1:1000', () => live);
+  await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  // Meanwhile the call ends, or its countdown runs out. Then permission is answered: yes.
+  live = false;
+  answer(true); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  // Not said late either: the same countdown is never raised twice.
+  live = true; n.callStopping('peer:c1:1000', () => live); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  n.dispose();
+});
+
+it('on a phone, a countdown still running after the permission answer is said', async () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  let answer!: (granted: boolean) => void;
+  native.isPermissionGranted.mockReturnValue(new Promise<boolean>(resolve => { answer = resolve; }));
+  const n = createMessageNotifications({ mobile: true });
+  n.callStopping('peer:c1:1000', () => true);
+  await flush(); answer(true); await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(1);
+  n.dispose();
+});
+
 it('the leaving-the-app alert is for phones only, and never shows while the app is in view', async () => {
   const mac = createMessageNotifications();
   mac.callStopping('peer:c1:1000'); await flush();

@@ -2019,7 +2019,7 @@ export function ControlCenter(props: Props) {
       setCallView(view);
       // Phones: the countdown for leaving the app is said where the owner now is, once per countdown.
       const stopping = callStoppingId(view);
-      if (stopping) notifications?.callStopping(stopping);
+      if (stopping) notifications?.callStopping(stopping, () => callStoppingLive(callView(), stopping, Date.now()));
       if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!));
     },
     onMissed: call => {
@@ -4708,6 +4708,11 @@ export function callLeaveNote(v: CallView, phone: boolean): string | null {
 export function callStoppingId(v: CallView): string | null {
   const s = v.stopped;
   return s && s.cause === 'background' && s.endsAt !== null && v.callId && v.peer ? `${v.peer}:${v.callId}:${s.endsAt}` : null;
+}
+
+/** Whether countdown `id` is still the one running at `nowMs`: the same call, the same leaving, and time left. */
+export function callStoppingLive(v: CallView, id: string, nowMs: number): boolean {
+  return callStoppingId(v) === id && v.stopped!.endsAt! > nowMs;
 }
 
 function sealLabel(state: SealState | null) {

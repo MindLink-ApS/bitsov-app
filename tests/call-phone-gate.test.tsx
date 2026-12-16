@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
-import { CallPanel, ControlCenter, callLeaveNote, callStoppingId } from '../src/control/Shell';
+import { CallPanel, ControlCenter, callLeaveNote, callStoppingId, callStoppingLive } from '../src/control/Shell';
 import { IDLE, type CallView } from '../src/control/call';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import type { Source } from '../src/control/source';
@@ -447,5 +447,20 @@ it('the shell hands each leaving countdown to the notification, in one place onl
   const shell = readFileSync(join(__dirname, '..', 'src', 'control', 'Shell.tsx'), 'utf8');
   // Deleting this line makes the countdown silent again; doubling it says it twice.
   expect(shell.split('notifications?.callStopping(').length - 1).toBe(1);
-  expect(shell).toContain("const stopping = callStoppingId(view);\n      if (stopping) notifications?.callStopping(stopping);");
+  // The alert is handed a check that is asked again just before it is sent.
+  expect(shell).toContain("const stopping = callStoppingId(view);\n      if (stopping) notifications?.callStopping(stopping, () => callStoppingLive(callView(), stopping, Date.now()));");
+});
+
+it('a countdown is live only while it is the same call, the same leaving, and has time left', () => {
+  const running = LIVE({ stopped: { cause: 'background', endsAt: 5000 } });
+  const id = callStoppingId(running)!;
+  expect(callStoppingLive(running, id, 4999)).toBe(true);
+  // Ran out, to the millisecond.
+  expect(callStoppingLive(running, id, 5000)).toBe(false);
+  // She came back (the countdown cleared), the call ended for it, or it ended altogether.
+  expect(callStoppingLive(LIVE(), id, 1000)).toBe(false);
+  expect(callStoppingLive(LIVE({ stopped: { cause: 'background', endsAt: null } }), id, 1000)).toBe(false);
+  expect(callStoppingLive({ ...running, phase: 'ended', callId: null }, id, 1000)).toBe(false);
+  // A later leaving in the same call is another countdown.
+  expect(callStoppingLive(LIVE({ stopped: { cause: 'background', endsAt: 9000 } }), id, 1000)).toBe(false);
 });

@@ -103,7 +103,8 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
     if (muted() || !enabled) return false;
     try {
       if (mobile) {
-        if (foreground() || !await isPermissionGranted() || disposed || muted() || foreground()) return false;
+        // The permission answer can take a while: whatever the alert is about may be over by then.
+        if (foreground() || !await isPermissionGranted() || disposed || muted() || foreground() || !current()) return false;
         await invoke('plugin:notification|notify', { options: { title: t('notificationApp'), body, ...(ios ? { sound: PHONE_SOUND } : {}) } });
         return true;
       }
@@ -187,9 +188,11 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
      * Phones: the call's own countdown has started because the app left the screen. Said where
      * the owner is looking, without a name (the lock screen is public) and without a number of
      * seconds, which would be less by the time it is read. Not under the per-minute cap: it is
-     * about a call that is being paid for. It never ends or keeps a call.
+     * about a call that is being paid for. It never ends or keeps a call. `current` is asked
+     * again just before sending: a call that ended, or a countdown that ran out, while the phone
+     * was answering about permission gets no alert at all.
      */
-    callStopping(id: string) { if (mobile) void notify(`call-stopping:${id}`, t('notificationCallStopping')); },
+    callStopping(id: string, current?: () => boolean) { if (mobile) void notify(`call-stopping:${id}`, t('notificationCallStopping'), current); },
     dispose() { disposed = true; seen.clear(); callActions.clear(); void listener?.then(l => l.unregister()).catch(() => {}); },
   };
 }
