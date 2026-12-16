@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
-import { CallPanel, ControlCenter } from '../src/control/Shell';
+import { CallPanel, ControlCenter, callLeaveNote, callStoppingId, callStoppingLive } from '../src/control/Shell';
 import { IDLE, type CallView } from '../src/control/call';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import type { Source } from '../src/control/source';
@@ -331,4 +332,135 @@ it('an ended call with no gate: Call again offers Ring as before, with no words'
   expect(again()!.hasAttribute('aria-describedby')).toBe(false);
   again()!.click();
   await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-again-confirm]')?.disabled).toBe(false));
+});
+
+// Phones: leaving the app ends the call. The app says so before and during a call, not first
+// when the countdown is running; and it never says the money comes back "at once".
+const LIVE = (extra: Partial<CallView> = {}): CallView => ({ ...IDLE, phase: 'live', state: 'live', peer: PEER,
+  callId: '0123456789abcdef0123456789abcdef', media: 'audio', outgoing: true, ...extra } as CallView);
+const HELD = { reservation: null, reservationMaxMsat: 240_000 } as unknown as CallView['minutes'];
+
+it('asks to keep the app open while a call rings, on a phone only, and leaves the answered call to the sheet\'s own hint', () => {
+  setLanguagePref('en');
+  // While it rings, leaving does not end the call by the 20-second rule, so the line only asks.
+  for (const phase of ['incoming', 'calling', 'ringing'] as const) {
+    expect(callLeaveNote(LIVE({ phase }), true), phase).toBe('Keep BitSov open during the call.');
+    expect(callLeaveNote(LIVE({ phase, minutes: HELD }), true), phase).toBe('Keep BitSov open during the call.');
+    expect(callLeaveNote(LIVE({ phase }), false), phase).toBeNull();
+  }
+  // From the answer on, the sheet's keep-open hint says that leaving ends the call; with no
+  // money set aside this line has nothing to add, so the same thing is never said twice.
+  for (const phase of ['connecting', 'live', 'reconnecting'] as const) {
+    expect(callLeaveNote(LIVE({ phase }), true), phase).toBeNull();
+    expect(callLeaveNote(LIVE({ phase, minutes: HELD }), false), phase).toBeNull();
+  }
+  expect(callLeaveNote(LIVE({ phase: 'ended' }), true)).toBeNull();
+  expect(callLeaveNote({ ...IDLE } as CallView, true)).toBeNull();
+  // The countdown has its own line: the two are never shown together.
+  expect(callLeaveNote(LIVE({ stopped: { cause: 'background', endsAt: 5 } }), true)).toBeNull();
+});
+
+it.each(['en', 'da'] as const)('with money set aside (%s) it says what happens to it, and never "at once"', lang => {
+  setLanguagePref(lang);
+  const text = callLeaveNote(LIVE({ minutes: HELD }), true)!;
+  expect(text).toBe(lang === 'en'
+    ? 'If the call ends this way, money set aside for it and not used is freed again, usually within a minute or two. Minutes already paid stay paid.'
+    : 'Slutter opkaldet på den måde, frigives penge, der er sat til side til det og ikke brugt, igen, som regel inden for et minut eller to. Minutter, der allerede er betalt, forbliver betalt.');
+  // It does not repeat that the call ends: the sheet's own hint says that.
+  expect(text).not.toMatch(/ends the call|slutter opkaldet/);
+  for (const never of ['at once', 'immediately', 'instantly', 'straks', 'med det samme', 'refund', 'refunder']) expect(text.toLowerCase()).not.toContain(never);
+  // A call with nothing set aside makes no claim about money.
+  expect(callLeaveNote(LIVE(), true)).toBeNull();
+});
+
+it('draws the line on the call sheet of a phone, and not on a computer', () => {
+  setLanguagePref('en');
+  // The phone flag is test-only. The app never passes it (pinned below): there the line follows the same platform
+  // check as the keep-open hint, so the money sentence is never shown without the line it points back to.
+  const shell = readFileSync('src/control/Shell.tsx', 'utf8');
+  for (const part of shell.split('<CallPanel').slice(1)) {
+    // Each call sheet the shell draws, up to the prop every one of them ends its list with.
+    const props = part.slice(0, part.indexOf('callAgain={'));
+    expect(props.length).toBeGreaterThan(0);
+    expect(props).not.toMatch(/\sphone=/);
+  }
+  expect(shell.split('<CallPanel').length).toBe(3);
+  const noop = () => {};
+  const sheet = (phone: boolean) => {
+    dispose?.(); document.body.replaceChildren();
+    dispose = render(() => (
+      <CallPanel phone={phone} payment={null} panelRef={noop} approvalOpen={false} approval={null} blocked={false} view={LIVE({ minutes: HELD })}
+        streams={{ local: null, remote: null }} nameOf={() => 'Robin'}
+        quote={async (peer) => ({ ok: true, value: await sampleSource().callQuote(peer) }) as never}
+        accept={noop} decline={noop} ignore={noop} hangup={noop} mute={noop} camera={noop} dismiss={noop} closeAgain={noop} endStuck={noop}
+        callAgain={noop} callGate={null} />
+    ), document.body);
+  };
+  sheet(true);
+  expect($('[data-call-leave-note]')?.textContent).toBe('If the call ends this way, money set aside for it and not used is freed again, usually within a minute or two. Minutes already paid stay paid.');
+  sheet(false);
+  expect($('[data-call-leave-note]')).toBeNull();
+});
+
+it('on a phone the answered call shows both lines, the keep-open hint first and the money sentence right under it', () => {
+  setLanguagePref('en');
+  const noop = () => {};
+  const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)');
+  // The app reads its platform from its own runtime: the phone app's webview, here.
+  const g = globalThis as Record<string, unknown>;
+  const hadTauri = '__TAURI_INTERNALS__' in g;
+  if (!hadTauri) g.__TAURI_INTERNALS__ = {};
+  try {
+    dispose = render(() => (
+      <CallPanel payment={null} panelRef={noop} approvalOpen={false} approval={null} blocked={false} view={LIVE({ minutes: HELD })}
+        streams={{ local: null, remote: null }} nameOf={() => 'Robin'}
+        quote={async (peer) => ({ ok: true, value: await sampleSource().callQuote(peer) }) as never}
+        accept={noop} decline={noop} ignore={noop} hangup={noop} mute={noop} camera={noop} dismiss={noop} closeAgain={noop} endStuck={noop}
+        callAgain={noop} callGate={null} />
+    ), document.body);
+    const keep = $('[data-call-keep-open]')!;
+    const money = $('[data-call-leave-note]')!;
+    expect(keep.textContent).toBe('Keep BitSov open. Leaving the app or locking the phone ends the call.');
+    expect(money.textContent).toBe('If the call ends this way, money set aside for it and not used is freed again, usually within a minute or two. Minutes already paid stay paid.');
+    // "This way" needs the line it points back to: directly above, nothing between them.
+    expect(keep.nextElementSibling).toBe(money);
+  } finally {
+    ua.mockRestore();
+    if (!hadTauri) delete g.__TAURI_INTERNALS__;
+  }
+});
+
+it('names one countdown for leaving the app, and nothing for any other stop', () => {
+  const id = callStoppingId(LIVE({ stopped: { cause: 'background', endsAt: 5000 } }));
+  expect(id).toBe(`${PEER}:0123456789abcdef0123456789abcdef:5000`);
+  // Leaving again later is a new countdown: a new id, so it is said again.
+  expect(callStoppingId(LIVE({ stopped: { cause: 'background', endsAt: 9000 } }))).not.toBe(id);
+  // A silenced microphone has its own line in the app; already stopped (no end time) is not a countdown.
+  expect(callStoppingId(LIVE({ stopped: { cause: 'microphone', endsAt: 5000 } }))).toBeNull();
+  expect(callStoppingId(LIVE({ stopped: { cause: 'background', endsAt: null } }))).toBeNull();
+  expect(callStoppingId(LIVE())).toBeNull();
+});
+
+it('the shell hands each leaving countdown to the notification, in one place only', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const shell = readFileSync(join(__dirname, '..', 'src', 'control', 'Shell.tsx'), 'utf8');
+  // Deleting this line makes the countdown silent again; doubling it says it twice.
+  expect(shell.split('notifications?.callStopping(').length - 1).toBe(1);
+  // The alert is handed a check that is asked again just before it is sent.
+  expect(shell).toContain("const stopping = callStoppingId(view);\n      if (stopping) notifications?.callStopping(stopping, () => callStoppingLive(callView(), stopping, Date.now()));");
+});
+
+it('a countdown is live only while it is the same call, the same leaving, and has time left', () => {
+  const running = LIVE({ stopped: { cause: 'background', endsAt: 5000 } });
+  const id = callStoppingId(running)!;
+  expect(callStoppingLive(running, id, 4999)).toBe(true);
+  // Ran out, to the millisecond.
+  expect(callStoppingLive(running, id, 5000)).toBe(false);
+  // She came back (the countdown cleared), the call ended for it, or it ended altogether.
+  expect(callStoppingLive(LIVE(), id, 1000)).toBe(false);
+  expect(callStoppingLive(LIVE({ stopped: { cause: 'background', endsAt: null } }), id, 1000)).toBe(false);
+  expect(callStoppingLive({ ...running, phase: 'ended', callId: null }, id, 1000)).toBe(false);
+  // A later leaving in the same call is another countdown.
+  expect(callStoppingLive(LIVE({ stopped: { cause: 'background', endsAt: 9000 } }), id, 1000)).toBe(false);
 });

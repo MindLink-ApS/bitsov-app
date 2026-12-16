@@ -2814,6 +2814,26 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_signal')[0].args).toMatchObject({ minutes: { max_hold_msat: whole - ring } });
   });
 
+  it.each([
+    ['a phone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)', true],
+    ['a computer', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', false],
+  ] as const)('before Ring on %s, the dialog says whether leaving the app ends the call', async (_name, agent, said) => {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    stubHost({ quote: () => QUOTE });
+    await openShell();
+    // The dialog asks the platform when it draws, so the shell itself opens as it always does here.
+    const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent);
+    try {
+      ($<HTMLButtonElement>('[data-call-price="audio"]') ?? $<HTMLButtonElement>('[data-call="audio"]'))!.click();
+      await vi.waitFor(() => expect($('[data-call-cost-line]')).not.toBeNull());
+      const note = $('[data-call-leave-note="before"]');
+      if (!said) expect(note).toBeNull();
+      else expect(note!.textContent).toBe('Leaving BitSov or locking the phone ends the call. Money set aside for the call and not used is freed again, usually within a minute or two. Minutes already paid stay paid.');
+    } finally {
+      ua.mockRestore();
+    }
+  });
+
   it('a minute with no routing allowance says the minute price alone', async () => {
     vi.stubEnv('VITE_CALL_VIDEO', 'node');
     stubHost({ quote: () => ({ ...QUOTE, block_max_routing_fee_msat: 0, reservation_max_msat: 240 * BLOCK }) });
