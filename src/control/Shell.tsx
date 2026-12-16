@@ -1765,6 +1765,7 @@ export function ControlCenter(props: Props) {
   const roomSend = async (room: LocalRoom, legs: LegPlan[], plaintext: string, text: string) => {
     const outcomes = await sendRoom(legs, plaintext, async (peer, body, maxMsat) => {
       const t: TrackRef = { kind: 'peer', id: peer };
+      paymentGeneration++;
       const r = await act(() => source.send(peer, false, body, maxMsat));
       void loadBudget();
       if (r.ok) sentOne(t, r.value, body);
@@ -2469,6 +2470,7 @@ export function ControlCenter(props: Props) {
       const memberCaps = pressed?.type === 'sending' && pressed.memberCaps
         ? pressed.memberCaps
         : Object.fromEntries((roomQuote()?.members ?? []).map((m) => [m.node_id, m.msat]));
+      paymentGeneration++;
       const settled = await act(() => source.send(t.id, t.kind === 'room', text, maxMsat, t.kind === 'room' ? memberCaps : undefined, firstContactMsat));
       const r = settled;
       noteUnknownTo(t, r);
@@ -2642,6 +2644,7 @@ export function ControlCenter(props: Props) {
       if (t.kind !== 'peer') return { ok: false, error: { code: 'invalid', message: tr('caFilesGoToOnePeerAtATime') } };
       const data = await readBase64(file).catch(() => null);
       if (data === null) return { ok: false, error: { code: 'invalid', message: tr('caTheFileCouldNotBeRead') } };
+      paymentGeneration++;
       const r = await act(() => source.fileSend(t.id, file.name, file.type, data, maxMsat, firstContactMsat));
       void loadBudget();
       void loadWallet();

@@ -148,3 +148,79 @@ it.each(['paid', 'settled'] as const)('keeps the host answer when a failed card 
   expect(source.spendReconcile).toHaveBeenCalledExactlyOnceWith();
   expect(source.send).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  ['message', 'card'], ['message', 'composer'],
+  ['file', 'card'], ['file', 'composer'],
+] as const)('a delayed %s check from the %s cannot release a newer unknown dispatch', async (kind, late) => {
+  const source = await open();
+  await loseSend();
+  const answers: Array<(answer: string) => void> = [];
+  source.spendReconcile = vi.fn(() => new Promise<string>(resolve => answers.push(resolve)));
+  source.fileSend = vi.fn(async () => { throw { code: 'payment_unknown', message: 'New file result unknown.', operation_id: 'op-new-file' }; });
+  vi.mocked(source.send).mockImplementation(async () => { throw { code: 'payment_unknown', message: 'New message result unknown.', operation_id: 'op-new-message' }; });
+  const checks = {
+    card: cardCheck()!,
+    composer: find<HTMLButtonElement>('[data-composer] [data-spend-reconcile]')!,
+  };
+  expect(checks.card).not.toBeNull();
+  expect(checks.composer).not.toBeNull();
+  // Two independent controls each start one check of the old payment.
+  checks[late].click();
+  checks[late === 'card' ? 'composer' : 'card'].click();
+  await vi.waitFor(() => expect(source.spendReconcile).toHaveBeenCalledTimes(2));
+  answers[1]('The first payment settled.');
+  await vi.waitFor(() => expect(find('[data-reconciliation]')?.textContent).toBe('The first payment settled.'));
+  if (kind === 'message') {
+    type('A new message.');
+    find<HTMLButtonElement>('[data-send]')!.click();
+    await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(2));
+  } else {
+    find<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = find<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hello'], 'brief.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(find<HTMLButtonElement>('[data-send]')?.disabled).toBe(false));
+    find<HTMLButtonElement>('[data-send]')!.click();
+    await vi.waitFor(() => expect(source.fileSend).toHaveBeenCalledTimes(1));
+  }
+  await vi.waitFor(() => expect(mount.querySelectorAll('[data-artifact="failed"]')).toHaveLength(2));
+  answers[0]('An older check also says settled.');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  if (kind === 'file') find<HTMLButtonElement>('[data-composer-close]')!.click();
+  type('Must stay held.');
+  find('[data-composer]')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  // Drain this queued submission: this asserts the app dispatch boundary, not a duplicate host payment.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(source.send).toHaveBeenCalledTimes(kind === 'message' ? 2 : 1);
+  expect(source.fileSend).toHaveBeenCalledTimes(kind === 'file' ? 1 : 0);
+  expect(source.spendReconcile).toHaveBeenCalledTimes(2);
+});
+
+it('a failed local file read keeps a deferred check valid without dispatch', async () => {
+  const source = await open();
+  await loseSend();
+  const answers: Array<(answer: string) => void> = [];
+  source.spendReconcile = vi.fn(() => new Promise<string>(resolve => answers.push(resolve)));
+  source.fileSend = vi.fn();
+  cardCheck()!.click();
+  find<HTMLButtonElement>('[data-composer] [data-spend-reconcile]')!.click();
+  await vi.waitFor(() => expect(source.spendReconcile).toHaveBeenCalledTimes(2));
+  answers[1]('The first payment settled.');
+  await vi.waitFor(() => expect(find('[data-reconciliation]')?.textContent).toBe('The first payment settled.'));
+  find<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+  const input = find<HTMLInputElement>('[data-file-input]')!;
+  Object.defineProperty(input, 'files', { configurable: true, value: [new File(['hello'], 'brief.txt', { type: 'text/plain' })] });
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+  const read = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(() => { throw new Error('Local read failed.'); });
+  await vi.waitFor(() => expect(find<HTMLButtonElement>('[data-send]')?.disabled).toBe(false));
+  find<HTMLButtonElement>('[data-send]')!.click();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(find<HTMLButtonElement>('[data-send]')?.disabled).toBe(false));
+  expect(source.fileSend).not.toHaveBeenCalled();
+  answers[0]('The older check is still valid.');
+  await vi.waitFor(() => expect(find('[data-artifact="failed"] [data-reconciliation]')?.textContent).toBe('The older check is still valid.'));
+  expect(source.send).toHaveBeenCalledTimes(1);
+  expect(source.fileSend).not.toHaveBeenCalled();
+  expect(source.spendReconcile).toHaveBeenCalledTimes(2);
+});
