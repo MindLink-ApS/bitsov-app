@@ -126,7 +126,7 @@ import {
   type ThemePref,
 } from './prefs';
 import { petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
-import { selfNameClash, setOwnNames, setSelfNames } from './selfName';
+import { selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
   ADMISSION_MAX_MSAT,
@@ -506,9 +506,15 @@ export function ControlCenter(props: Props) {
   // Read once each time the box comes up; a box without a front door simply has none.
   // A memo, so this runs when the link comes up, not on every live tick.
   const linkUp = createMemo(() => !!live());
-  createEffect(on(linkUp, (up) => {
+  // The name belongs to one box. When the link comes up on ANOTHER box, the old box's name is cleared
+  // before the read, so a read that fails (a box with no front door) leaves none, not the old one.
+  // On the same box it stays until the read answers: a reconnect must not open a gap.
+  let ownNamesBox = '';
+  createEffect(on([linkUp, () => ownId()], ([up, id]) => {
     if (!up) return;
-    void Promise.resolve().then(() => source.frontDoorMine()).then((c) => setOwnNames([c?.profile?.display_name])).catch(() => {});
+    const box = id.toLowerCase();
+    if (box !== ownNamesBox) { setOwnNames([]); ownNamesBox = box; }
+    void Promise.resolve().then(() => source.frontDoorMine()).then((c) => { if (ownNamesBox === box) setOwnNames([c?.profile?.display_name]); }).catch(() => {});
   }));
   const relationEnvelopeIdCapable = () => {
     if (!touchSendFirstEnabled()) return false;
@@ -2705,6 +2711,9 @@ export function ControlCenter(props: Props) {
     if (kind === 'bound') return boundName(id ?? '');
     return kind === 'room' ? rooms().find((r) => r.id.toLowerCase() === id)?.name ?? tr('caRoom') : nameOf(id ?? key);
   };
+  // The overview panel says what was paid, spent and refused: every name in it is the plain money name.
+  const moneyNameOf = (id: string) => moneyName(nameOf, id);
+  const moneyTrackKeyName = (key: string) => (key.startsWith('peer:') ? moneyNameOf(key.slice(5)) : trackKeyName(key));
   const roomContacts = () => peers().map((p) => ({
     id: p.node_id.toLowerCase(), name: peerName(p, p.node_id),
     contact: true, connected: p.connected, rooms: p.rooms === true, session: p.session === true,
@@ -3150,8 +3159,8 @@ export function ControlCenter(props: Props) {
               homeostasis={homeostasis(budget())}
               budgetReadAt={budgetReadAt()}
               nucleus={nucleus(props.ownId, overview())}
-              nameOfTrack={trackKeyName}
-              nameOf={nameOf}
+              nameOfTrack={moneyTrackKeyName}
+              nameOf={moneyNameOf}
               onSetpoints={() => setTab('budget')}
               onPauseAll={() => void actions.pauseAll()}
               resumeBlocked={moneyBlocked()}
@@ -3585,7 +3594,7 @@ function Rail(props: {
   });
   // Today: the time; earlier: the day, as other messengers' chat lists do.
   const when = (at: number) => (new Date(at).toDateString() === new Date().toDateString() ? clock(at) : day(at));
-  const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null, row?: boolean, avatar?: () => string) => {
+  const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null, row?: boolean, avatar?: () => string, mark?: () => string | null) => {
     const key = trackKey(t);
     const shown = () => (typeof name === 'function' ? name() : name);
     const last = () => (row ? props.lastOf?.(key) ?? null : null);
@@ -3600,6 +3609,9 @@ function Rail(props: {
       >
         <Show when={row}><span class="track-avatar" aria-hidden="true" data-track-avatar>{initials(avatar ? avatar() : shown())}</span></Show>
         <span class="track-text">
+          {/* The mark on a self-chosen name is its own element, before the name and outside the name's
+              ellipsis, so a narrow list or a long name can never cut it off. */}
+          <Show when={mark?.()}>{(m) => <span class="track-self-mark" data-track-self-mark>{m()}</span>}</Show>
           <span class="name">{shown()}<Show when={sub?.()}>{(s) => <span class="track-claimed" data-track-claimed>{s()}</span>}</Show></span>
           <Show when={t.kind === 'peer' && isPersonMuted(t.id)}><span class="track-muted hint" data-track-muted>{tr('caMutedPerson')}</span></Show>
           <Show when={last()}>{(l) => <span class="track-last" data-track-last>
@@ -3645,9 +3657,10 @@ function Rail(props: {
             }><p class="track-empty">{tr('uiNoContactsYet')}</p></Show>
           }>
             {(p) =>
-              item({ kind: 'peer', id: p.node_id.toLowerCase() }, () => peerName(p, p.node_id), <span class={`dot ${p.connected ? 'ok' : ''}`} title={p.connected ? tr('uiConnected') : tr('uiOffline')} />,
+              item({ kind: 'peer', id: p.node_id.toLowerCase() }, () => { const self = shownSelfName(p.node_id, p.label); return self ? tr('contactSelfQuoted', self) : peerName(p, p.node_id); }, <span class={`dot ${p.connected ? 'ok' : ''}`} title={p.connected ? tr('uiConnected') : tr('uiOffline')} />,
                 // The self-chosen name is the title now (quoted, marked); a hidden one says why here.
-                () => !petnameOf(p.node_id) && selfNameClash(p.node_id, p.label) ? tr('contactSelfNameHidden') : null, true, () => peerAvatarName(p, p.node_id))
+                () => !petnameOf(p.node_id) && selfNameClash(p.node_id, p.label) ? tr('contactSelfNameHidden') : null, true, () => peerAvatarName(p, p.node_id),
+                () => (shownSelfName(p.node_id, p.label) ? tr('contactSelfMark') : null))
             }
           </For>
         </Show>
@@ -3925,6 +3938,8 @@ function Conversation(props: {
   onContext: () => void;
 }) {
   /** We have a budget line for them: we paid them before. The only contact status said in an empty chat. */
+  // The name the lines about prices use: the name you gave the contact, else a plain "New contact".
+  const moneyWho = () => (props.track.kind === 'peer' ? peerPlainName(props.track.id) : props.name);
   const knownContact = () => {
     const t = props.track;
     return t.kind === 'peer' && (props.budget?.rows ?? []).some((r) => !r.room && r.target.toLowerCase() === t.id.toLowerCase());
@@ -3955,7 +3970,7 @@ function Conversation(props: {
   });
   const cost = () =>
     costToSend(props.track, props.quote, {
-      name: props.track.kind === 'peer' ? props.name : undefined,
+      name: props.track.kind === 'peer' ? moneyWho() : undefined,
       room: props.roomQuote,
       nowMs: props.now,
     });
@@ -3999,7 +4014,7 @@ function Conversation(props: {
         sub={sub()}
         extra={
           <Show when={props.track.kind === 'peer' && props.peer ? props.track.id : null}>
-            {(peer) => <CallButtons peer={peer()} name={props.name} blocked={props.moneyBlocked} actions={props.actions} offline={props.peer?.connected === false} gateId={callGateId} />}
+            {(peer) => <CallButtons peer={peer()} name={peerPlainName(peer())} blocked={props.moneyBlocked} actions={props.actions} offline={props.peer?.connected === false} gateId={callGateId} />}
           </Show>
         }
         onContext={props.onContext}
@@ -4049,7 +4064,7 @@ function Conversation(props: {
         <Show when={props.introduced}>
           {(c) => (
             <p class="day" data-introduced={c().node_id}>
-              {tr('chatIntroduction', props.name, fmtAmount(allIn(c().admission_msat), 'up'), feeCeiling(routingFee(c().admission_msat)), fmtAmount(allIn(c().message_msat), 'up'), feeCeiling(routingFee(c().message_msat)))}
+              {tr('chatIntroduction', moneyWho(), fmtAmount(allIn(c().admission_msat), 'up'), feeCeiling(routingFee(c().admission_msat)), fmtAmount(allIn(c().message_msat), 'up'), feeCeiling(routingFee(c().message_msat)))}
             </p>
           )}
         </Show>
@@ -4060,7 +4075,7 @@ function Conversation(props: {
                 <strong class="doorstep-name" data-doorstep-name>{tr('doorstepNameOnCard', c().display_name!)}</strong>{' '}
                 <code>{shortId(c().node_id)}</code>{' '}
               </Show>
-              {tr('chatDoorstep', props.name, fmtAmount(allIn(c().admission_msat), 'up'), fmtAmount(allIn(c().message_msat), 'up'))}
+              {tr('chatDoorstep', moneyWho(), fmtAmount(allIn(c().admission_msat), 'up'), fmtAmount(allIn(c().message_msat), 'up'))}
             </p>
           )}
         </Show>
@@ -4087,7 +4102,7 @@ function Conversation(props: {
                 {/* Only a budget line (we have paid them before) is said; whether they would need a first
                     contact is the node's to say, on the door card, never guessed here. */}
                 <Show when={props.track.kind === 'peer' && knownContact()}>
-                  <p class="hint">{tr('chatEachMessage', props.name)}</p>
+                  <p class="hint">{tr('chatEachMessage', moneyWho())}</p>
                 </Show>
               </div>
             </Show>
@@ -4354,7 +4369,7 @@ function MessageView(props: {
           </div>
         }
       >
-        {(inv) => <RequestCard inv={inv()} peer={props.m.sender} name={props.nameOf(props.m.sender)} blocked={!!props.moneyBlocked} paid={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} />}
+        {(inv) => <RequestCard inv={inv()} peer={props.m.sender} name={moneyName(props.nameOf, props.m.sender)} blocked={!!props.moneyBlocked} paid={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} />}
       </Show>
       <Show when={notPayable()}>
         {(reason) => <p class="hint request-note" data-request-plain={reason()}>{NOT_PAYABLE_NOTE[reason()]}</p>}
@@ -5779,7 +5794,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
           return <article class="msg in" data-missed-call={call().id}>
             <div class="bubble">{tr('incomingMissed')}</div>
             <time class="stamp" datetime={new Date(call().at).toISOString()}>{clock(call().at)}</time>
-            <Show when={props.callActions}>{actions => <CallButtons peer={call().peer} name={props.nameOf(call().peer)}
+            <Show when={props.callActions}>{actions => <CallButtons peer={call().peer} name={peerPlainName(call().peer)}
               blocked={props.moneyBlocked} actions={actions()} callbackMedia={call().media} offline={props.offlineOf?.(call().peer) ?? false} />}</Show>
           </article>;
         }}
@@ -6244,7 +6259,7 @@ function InCallPay(props: {
       const r = await props.actions.keysend({ kind: 'peer', id: peer }, dest, value, '');
       if (r.ok) {
         setResult(r.value.status === 'settled'
-          ? { state: 'sent', text: tr('uiSentTo', fmtAmount(r.value.amount_msat, 'up'), props.nameOf(peer)) }
+          ? { state: 'sent', text: tr('uiSentTo', fmtAmount(r.value.amount_msat, 'up'), moneyName(props.nameOf, peer)) }
           : r.value.status === 'failed'
             ? { state: 'failed', text: tr('uiPaymentOfFailedNoAmountOrRoutingFee', fmtAmount(r.value.amount_msat, 'up')) }
             : { state: 'unknown', text: tr('uiPaymentInProgressSettlementIsNotConfirmedCheck') });
@@ -6264,9 +6279,9 @@ function InCallPay(props: {
       <Show when={props.pending}><p class="hint">{tr('uiCheckPendingResultBeforePaying')}</p></Show>
       <Show when={expanded()}>
         <div class="pay-flow">
-          <strong>{tr('uiPay')} {props.nameOf(peer)}</strong>
+          <strong>{tr('uiPay')} {moneyName(props.nameOf, peer)}</strong>
           <p class="hint">{tr('uiDirectPaymentToTheirNodeSReportedLightning')}</p>
-          <AmountField data="pay" label={tr('uiAmountToPay', props.nameOf(peer))} value={amount()} onInput={setAmount} cleared={amountCleared()} />
+          <AmountField data="pay" label={tr('uiAmountToPay', moneyName(props.nameOf, peer))} value={amount()} onInput={setAmount} cleared={amountCleared()} />
           <Show when={msat() !== null}>
             <dl class="pay-review">
               <dt>{tr('uiAmount')}</dt><dd>{fmtAmount(msat()!, 'up')}</dd>
@@ -6410,6 +6425,15 @@ export type PaidWaiting = {
  * answer (the same record that refuses new sends). A card restored from the operation history after a
  * restart does not hold here: the host still refuses there, and its words are a follow-up.
  */
+/**
+ * The name for a contact wherever it stands beside an amount (a payment request, a payment, a
+ * call's price, a spending limit): the owner's own name for them, else "New contact"; "You" stays
+ * "You". Never the contact's self-chosen name, which is the other side's text.
+ */
+export function moneyName(nameOf: (id: string) => string | null, id: string): string {
+  return nameOf(id) === tr('uiYou') ? tr('uiYou') : peerPlainName(id);
+}
+
 export function paidWaitingOf(all: Record<string, Artifact[] | undefined>, current: string | null): PaidWaiting | null {
   // Only the host's current record holds: a stale card (another id, or none once the host cleared it)
   // never blocks Send, so the host's own answer decides and Deliver again / Stop never name a dead id.
@@ -6947,6 +6971,9 @@ function Composer(props: {
   const line = () => spendLine(props.spend, props.now);
   const spends = () => mode() !== 'request';
   const target = () => (props.track as { id: string }).id;
+  // The name every sentence about money in the composer uses: the name you gave the contact, else a plain
+  // "New contact"; never the contact's self-chosen name. A room keeps its room name.
+  const moneyWho = () => (props.track.kind === 'peer' ? peerPlainName(target()) : props.name);
   /** One contact, and this Mac approves with Touch ID. */
   const touchable = () => spends() && !room() && props.actions.device()?.state === 'registered' && props.actions.deviceApprovalRefused?.() !== true;
   /** A phone that cannot spend: every send from it is refused, so Send waits with the reason. */
@@ -7224,14 +7251,14 @@ function Composer(props: {
       if (cardExpired()) return tr('uiTheirCardHasExpired');
       if (props.quoteError) return props.quoteError;
       if (!props.quote) return tr('uiPriceLoading');
-      if (props.quote.send_unavailable) return isChainUnavailable(props.quote.send_unavailable) ? tr('chainUnavailable') : peerNotReadyMessage(props.quote.send_unavailable, props.name) ?? tr('uiPriceUnavailable', props.quote.send_unavailable);
+      if (props.quote.send_unavailable) return isChainUnavailable(props.quote.send_unavailable) ? tr('chainUnavailable') : peerNotReadyMessage(props.quote.send_unavailable, moneyWho()) ?? tr('uiPriceUnavailable', props.quote.send_unavailable);
     }
     if (readmitPrice()) return Number.isSafeInteger(readmitPrice()!.total_msat) && readmitPrice()!.total_msat > 0 ? null : tr('uiPriceUnavailableInvalidPrice');
     if (room()) return props.cost ? null : tr('uiPriceLoading');
     if (doorWanted() && door()) {
       const d = door()!;
       if (d.loading) return tr('uiPriceLoading');
-      if (!d.quote) return isChainUnavailable(d.error) ? tr('chainUnavailable') : peerNotReadyMessage(d.error, props.name) ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
+      if (!d.quote) return isChainUnavailable(d.error) ? tr('chainUnavailable') : peerNotReadyMessage(d.error, moneyWho()) ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
       if (!Number.isSafeInteger(d.quote.total_msat) || d.quote.total_msat <= 0) return tr('uiPriceUnavailableInvalidPrice');
       if (d.quote.expires_at * 1000 <= props.now) return tr('uiPriceUnavailableFirstContactQuoteExpired');
       const refused = refusedFor(target());
@@ -7322,7 +7349,7 @@ function Composer(props: {
       return {
         msat: again.total_msat,
         estimate: false,
-        basis: tr('uiAsksForAdmissionAgainThenForThisMessage', props.name, sats(again.admission_msat, 'up'), satUnit(again.admission_msat, 'up'), fmtAmount(again.message_msat, 'up'), feeCeiling(again.max_routing_fee_msat ?? 0)),
+        basis: tr('uiAsksForAdmissionAgainThenForThisMessage', moneyWho(), sats(again.admission_msat, 'up'), satUnit(again.admission_msat, 'up'), fmtAmount(again.message_msat, 'up'), feeCeiling(again.max_routing_fee_msat ?? 0)),
       };
     }
     const q = doorWanted() ? doorQuote() : null;
@@ -7330,7 +7357,7 @@ function Composer(props: {
       return {
         msat: q.total_msat,
         estimate: false,
-        basis: tr('uiSOwnQuoteToOpenTheirDoorThen', props.name, fmtAmount(q.admission_msat, 'up'), fmtAmount(q.message_msat, 'up'), feeCeiling(q.max_routing_fee_msat ?? 0)),
+        basis: tr('uiSOwnQuoteToOpenTheirDoorThen', moneyWho(), fmtAmount(q.admission_msat, 'up'), fmtAmount(q.message_msat, 'up'), feeCeiling(q.max_routing_fee_msat ?? 0)),
       };
     }
     const c = props.cost;
@@ -8369,7 +8396,7 @@ function Composer(props: {
     if (mode() === 'file' && !file()) return tr('uiChooseAFileFor', props.name);
     if (mode() === 'file' && cardExpired()) return tr('uiTheirCardHasExpired');
     if (mode() === 'file' && queue.blocked()) return queue.blocked();
-    if (phoneGate()) return gatedFirstTotal() ? `${phoneGate()} ${tr('phoneSendFirstMessagePrice', props.name, gatedFirstTotal()!)}` : phoneGate();
+    if (phoneGate()) return gatedFirstTotal() ? `${phoneGate()} ${tr('phoneSendFirstMessagePrice', moneyWho(), gatedFirstTotal()!)}` : phoneGate();
     if (props.moneyBlocked) return tr('firstSpendOffline');
     if (spends() && props.budgetStale) return tr('firstSpendChecking');
     if (busy()) return tr('firstSpendBusy');
@@ -8479,7 +8506,7 @@ function Composer(props: {
         <Match when={mode() === 'pay'}>
           <div class="fields pay-flow composer-panel" data-composer-panel="pay">
             <div class="panel-head">
-              <strong>{tr('uiPay')} {props.name}</strong>
+              <strong>{tr('uiPay')} {moneyWho()}</strong>
               <button type="button" class="link" data-composer-close aria-label={tr('uiDone')} onClick={closePanel}>{tr('uiDone')}</button>
             </div>
             <div class="modes soft small" role="tablist" aria-label={tr('uiHowToPay')}>
@@ -8500,7 +8527,7 @@ function Composer(props: {
                 <span class="amount-value">{invoiceMsat() === null ? '0' : sats(invoiceMsat()!, 'up')}</span>
                 <span class="amount-unit">{invoiceMsat() === null ? unitName() : satUnit(invoiceMsat()!, 'up')}</span>
               </div>
-              <textarea data-pay-invoice rows={2} placeholder={tr('uiPasteAnInvoiceFrom', props.name)} value={bolt11()} onInput={(e) => setBolt11(e.currentTarget.value)} aria-label={tr('uiLightningInvoice')} />
+              <textarea data-pay-invoice rows={2} placeholder={tr('uiPasteAnInvoiceFrom', moneyWho())} value={bolt11()} onInput={(e) => setBolt11(e.currentTarget.value)} aria-label={tr('uiLightningInvoice')} />
             </Show>
             <Show
               when={review()}
@@ -8530,13 +8557,13 @@ function Composer(props: {
                       <>
                         {/* A typed pubkey is not bound to this chat's contact either. */}
                         <p class="pay-review-title">{tr('uiPayALightningNodeDirectly')}</p>
-                        <PayeeLine payee={(rv() as { pubkey: string }).pubkey.toLowerCase()} peer={target()} name={props.name} />
+                        <PayeeLine payee={(rv() as { pubkey: string }).pubkey.toLowerCase()} peer={target()} name={moneyWho()} />
                       </>
                     }
                   >
                     {/* Whoever sent or pasted the invoice need not be who it pays. */}
                     <p class="pay-review-title">{tr('uiPayThisLightningInvoice')}</p>
-                    <PayeeLine payee={(rv() as { payee: string }).payee} peer={target()} name={props.name} />
+                    <PayeeLine payee={(rv() as { payee: string }).payee} peer={target()} name={moneyWho()} />
                   </Show>
                   <dl>
                     <dt>{tr('uiAmount')}</dt>
@@ -8565,14 +8592,14 @@ function Composer(props: {
         <Match when={mode() === 'request'}>
           <div class="fields pay-flow composer-panel" data-composer-panel="request">
             <div class="panel-head">
-              <strong>{tr('uiRequestFrom', props.name)}</strong>
+              <strong>{tr('uiRequestFrom', moneyWho())}</strong>
               <button type="button" class="link" data-composer-close aria-label={tr('uiDone')} onClick={closePanel}>{tr('uiDone')}</button>
             </div>
             <AmountField data="request" label={tr('uiAmountToRequest')} value={amount()} onInput={setAmount} cleared={amountCleared()} />
             <input data-request-note placeholder={tr('uiWhatForEGDinner')} value={memo()} onInput={(e) => setMemo(e.currentTarget.value)} aria-label={tr('uiWhatItIsFor')} />
             <div class="composer-bar">
               <div class="cost" data-cost>
-                <span class="basis" data-request-hint>{tr('uiMakesAnInvoiceAndQRHereSendIt')} {props.name} {tr('uiCanPayItReceivingIsFree')}</span>
+                <span class="basis" data-request-hint>{tr('uiMakesAnInvoiceAndQRHereSendIt')} {moneyWho()} {tr('uiCanPayItReceivingIsFree')}</span>
               </div>
               <button type="submit" class="primary soft money" disabled={disabled()} data-send>
                 {label()}
@@ -8582,7 +8609,7 @@ function Composer(props: {
               {(inv) => (
                 <div class="composer-bar" data-request-created>
                   <span class="basis">
-                    {tr('uiInvoiceFor')} <AmountWithExact msat={inv().amount_msat} round="down" /> {tr('uiIsReadySendItTo')} {props.name} {tr('uiAsAChatMessageItPaysLikeAny')}
+                    {tr('uiInvoiceFor')} <AmountWithExact msat={inv().amount_msat} round="down" /> {tr('uiIsReadySendItTo')} {moneyWho()} {tr('uiAsAChatMessageItPaysLikeAny')}
                   </span>
                   <button type="button" class="primary soft money" data-send-in-chat disabled={props.moneyBlocked || busy() || contactWaiting()} onClick={() => void sendInChat()}>
                     {tr('uiSendInChat')}{chatPrice()}
@@ -8596,7 +8623,7 @@ function Composer(props: {
 
       {/* Above the capsule: the terms read before Send, which is the Touch ID tap. */}
       <Show when={needsTouch() && !props.budgetStale}>
-        <TouchApproval peer={target()} name={props.name} priceMsat={shown().msat} actions={props.actions} door={doorWanted() ? doorQuote() : null} />
+        <TouchApproval peer={target()} name={moneyWho()} priceMsat={shown().msat} actions={props.actions} door={doorWanted() ? doorQuote() : null} />
       </Show>
       <div class="composer-main signal-bar" data-composer-bar>
         <div class="composer-emoji-wrap">
@@ -8774,7 +8801,7 @@ function Composer(props: {
           {(b) => (
             <>
               <dl class="price-breakdown" data-price-breakdown>
-                <dt>{tr('uiNamedPrice', possessive(props.name))}</dt>
+                <dt>{tr('uiNamedPrice', possessive(moneyWho()))}</dt>
                 {/* Exact amounts in this breakdown, so the parts visibly add up to the ceiling. */}
                 <dd>{exactAmount(b().priceMsat)}</dd>
                 <dt>{tr('uiRoutingFeeAtMost')}</dt>
@@ -8816,7 +8843,7 @@ function Composer(props: {
         {(p) => (
           <>
             <p class="hint" data-readmission-quote>
-              {props.name} {tr('uiAsksForAdmissionAgain')} {sats(p().admission_msat, 'up')} {satUnit(p().admission_msat, 'up')}{tr('uiNothingWasPaidSendAgain')} {sats(p().total_msat, 'up')} {satUnit(p().total_msat, 'up')} {tr('uiInAll')}
+              {moneyWho()} {tr('uiAsksForAdmissionAgain')} {sats(p().admission_msat, 'up')} {satUnit(p().admission_msat, 'up')}{tr('uiNothingWasPaidSendAgain')} {sats(p().total_msat, 'up')} {satUnit(p().total_msat, 'up')} {tr('uiInAll')}
             </p>
             <details class="quiet-detail" data-readmission-detail>
               <summary>{tr('uiDetails')}</summary>
@@ -8842,7 +8869,7 @@ function Composer(props: {
             waiting={w()}
             waitingName={peerPlainName(w().peer)}
             here={props.track.kind === 'peer' && w().peer.toLowerCase() === target().toLowerCase()}
-            hereName={props.track.kind === 'peer' ? peerPlainName(target()) : props.name}
+            hereName={moneyWho()}
             blocked={props.moneyBlocked || busy()}
             onDeliver={() => { const { peer, cardId, approveMsat } = w(); setWaitShown(false); void props.actions.retryDelivery({ kind: 'peer', id: peer }, cardId, approveMsat ?? undefined); }}
           />
@@ -8919,7 +8946,7 @@ function Composer(props: {
               stand={stand()}
               budget={budget()!}
               spend={props.spend}
-              name={props.name}
+              name={moneyWho()}
               room={room()}
               target={target()}
               priceMsat={shown().msat}
@@ -9649,7 +9676,7 @@ function BudgetPanel(props: {
                 return (
                   <div class="budget-row" data-budget-row={row.target}>
                     <div class="row" style={{ 'justify-content': 'space-between', gap: 'var(--s-2)' }}>
-                      <span class="who">{directPaymentName(row.target) ?? props.nameOf(row.target, row.room)}</span>
+                      <span class="who">{directPaymentName(row.target) ?? (row.room ? props.nameOf(row.target, row.room) : moneyName((id) => props.nameOf(id, false), row.target))}</span>
                       <span class="sats" data-row-tally>
                         {fmtAmount(row.spent_msat, 'up', true)}
                         <span class="unit">{row.limit_msat === null ? tr('caApprovedByHand') : `/ ${fmtAmount(row.limit_msat, 'down', true)}`}</span>
@@ -9669,7 +9696,7 @@ function BudgetPanel(props: {
                         }
                       >
                         <form class="row" onSubmit={(e) => { e.preventDefault(); void save(row); }}>
-                          <input inputmode="decimal" value={value()} onInput={(e) => setValue(e.currentTarget.value)} aria-label={tr('budgetDailySats', props.nameOf(row.target, row.room))} data-budget-input />
+                          <input inputmode="decimal" value={value()} onInput={(e) => setValue(e.currentTarget.value)} aria-label={tr('budgetDailySats', row.room ? props.nameOf(row.target, row.room) : moneyName((id) => props.nameOf(id, false), row.target))} data-budget-input />
                           <button type="submit" class="small" data-budget-save disabled={props.actions.moneyBlocked()}>{tr('budgetSave')}</button>
                           <button type="button" class="link" onClick={() => setEditing(null)}>{tr('uiCancel')}</button>
                           <span class="hint" data-budget-zero-hint>{tr('caBudgetZeroHint')}</span>

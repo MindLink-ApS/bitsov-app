@@ -569,6 +569,17 @@ describe('the AI track', () => {
     for (const cmd of ['message_send', 'payment_pay', 'payment_keysend', 'spend_request']) expect(host.used(cmd)).toHaveLength(0);
   });
 
+  it('the payments card never carries a name the contact chose for themselves', async () => {
+    stubHost();
+    setPetname(A, null);
+    await openAi();
+    ask('What did I spend this week?');
+    await vi.waitFor(() => expect($('[data-ai-card="payments"]')).not.toBeNull());
+    const card = $('[data-ai-card="payments"]')!.textContent!;
+    expect(card).toContain('New contact');
+    for (const word of ['Robin', 'named by themselves']) expect(card, word).not.toContain(word);
+  });
+
   it('answers locally from the broker read with source and freshness, and sends nothing', async () => {
     const host = stubHost();
     await openAi();
