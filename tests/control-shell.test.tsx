@@ -226,6 +226,41 @@ describe('control center shell', () => {
     await waitFor(() => expect(last()).toBe('changed to one o\'clock'));
   });
 
+  it('a history read asked before a socket gap that answers after it does not stop the row asking again', async () => {
+    const line = (id: string, text: string, at: number) => ({ id, kind: 0, sender: B, recipient: OWN, timestamp: at, plaintext: text, payment_amount_msat: 2000 });
+    let fromB = [line('b1', 'see you at noon', 1_725_000_000_000)];
+    let hold = false;
+    let release: (v: unknown[]) => void = () => {};
+    const { emitLive } = stubHost({
+      messages_list: (args) => {
+        if (args?.peer === B) return hold ? new Promise<unknown[]>((resolve) => { release = resolve; hold = false; }) : fromB;
+        return args?.peer === A ? [{ id: 'm1', kind: 0, sender: A, recipient: OWN, timestamp: 1_725_000_000_000, plaintext: 'hello from Robin', payment_amount_msat: 2000 }] : [];
+      },
+    });
+    await openChat();
+    emitLive({ type: 'link', state: 'open', detail: null });
+    await vi.advanceTimersByTimeAsync(2000);
+    const last = () => mount.querySelector(`[data-track="peer:${B}"] [data-track-last] .track-last-text`)?.textContent;
+    await waitFor(() => expect(last()).toBe('see you at noon'));
+    // B is opened: its history read goes out and stays out. Then back to A.
+    hold = true;
+    const old = [...fromB];
+    mount.querySelector<HTMLButtonElement>(`[data-track="peer:${B}"]`)!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hold).toBe(false);
+    mount.querySelector<HTMLButtonElement>(`[data-track="peer:${A}"]`)!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    // The socket drops, a message arrives meanwhile, the socket comes back.
+    emitLive({ type: 'link', state: 'closed', detail: null });
+    await vi.advanceTimersByTimeAsync(4000);
+    fromB = [...fromB, line('b2', 'changed to one o\'clock', 1_725_000_100_000)];
+    emitLive({ type: 'link', state: 'open', detail: null });
+    // The read from before the gap answers now, with what was true before the gap.
+    release(old);
+    await vi.advanceTimersByTimeAsync(4000);
+    await waitFor(() => expect(last()).toBe('changed to one o\'clock'));
+  });
+
   it('reads chat list previews one at a time, also when the contact list refreshes during a read', async () => {
     const C = 'c'.repeat(64);
     let release: (v: unknown[]) => void = () => {};

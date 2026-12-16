@@ -1206,7 +1206,11 @@ export function ControlCenter(props: Props) {
   // itself. What was read before the gap no longer counts as read, so every other row asks again.
   // Two kinds of gap end here: the node becoming ready again, and the live socket opening again
   // while the node stayed ready (the link handler below calls this for that one).
+  // Counts the gaps. A history read asked before the latest gap may answer after it: what it
+  // brings is from before the gap, so it must not mark its chat as read again (see loadThread).
+  let gaps = 0;
   const previewsAfterGap = () => {
+    gaps += 1;
     previewAsked.clear();
     historyRead.clear();
     schedulePreviews();
@@ -1225,9 +1229,11 @@ export function ControlCenter(props: Props) {
     }
     if (t.kind !== 'peer' && t.kind !== 'room') return;
     const key = trackKey(t);
+    const askedInGap = gaps;
     void readThread(key, () => source.messages(t.id), (page) => {
       // History can already hold a message still sending here: its bubble claims it, as for the live echo.
-      historyRead.add(key);
+      // Read only counts if no gap came between asking and the answer: otherwise the row asks again.
+      if (askedInGap === gaps) historyRead.add(key); else schedulePreviews();
       for (const m of page) claimEcho(m, t.kind === 'room' ? t.id : null);
       setThreads('t', key, (old) => mergeMessages(old ?? [], page));
       if (t.kind === 'peer') {
