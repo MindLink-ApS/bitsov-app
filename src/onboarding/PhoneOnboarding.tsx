@@ -413,6 +413,11 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
         <button type="submit" class="phone-secondary" disabled={busy()}>{c().useLink}</button>
       </form></Show>
     </section>
+    {/* Someone helping her over the phone is the common way in: one tap from the screens where she
+        needs it, not folded inside Other options. */}
+    <Show when={['start', 'scanner', 'words', 'error'].includes(screen())}>
+      <details class="phone-assisted" data-phone-assisted><summary>{c().assisted}</summary><p>{c().assistedLine}</p></details>
+    </Show>
     <details class="phone-options" open={options()} onToggle={e => setOptions(e.currentTarget.open)}>
       <summary>{c().options}</summary>
       <Show when={screen() === 'scanner'}><button type="button" disabled={cancellingScan()} onClick={() => {
@@ -424,7 +429,6 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
           finally { if (alive && turn === generation) { setCancellingScan(false); setBusy(false); setScreen('start'); } }
         })();
       }}>{c().cancel}</button></Show>
-      <details><summary>{c().assisted}</summary><p>{c().assistedLine}</p></details>
       <details><summary>{c().help}</summary><p>{c().helpLine}</p></details>
       <details><summary>{c().details}</summary><dl>
         <dt>{c().fingerprint}</dt><dd>{preview()?.node_id_fingerprint ?? props.status().node_id ?? '—'}</dd>
@@ -434,8 +438,9 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       </dl><Show when={error()?.detail}><p>{hostDetail(error()!.detail) ?? onboardingDiagnostic(error()!.detail, c().helpLine)}</p></Show>
       </details>
       {/* Forgetting drops the saved box: one plain confirmation, never behind the help sections. */}
-      {/* Only when there is a box to forget. */}
+      {/* Only when there is a box to forget. Its own group, set apart from the help above it. */}
       <Show when={hasBox()}>
+      <div class="phone-leave" data-phone-leave>
       <Show when={confirmForget()} fallback={
         <button type="button" data-phone-forget disabled={busy()} onClick={askForget}>{c().forget}</button>
       }>
@@ -446,6 +451,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
           <button type="button" class="phone-danger" disabled={busy()} onClick={() => { setConfirmForget(false); void run(reset); }}>{c().forgetYes}</button>
         </div>
       </Show>
+      </div>
       </Show>
       {/* Cancelling drops a saved box too, so it asks the same one question first. */}
       <Show when={!confirmForget() && ['connecting', 'words', 'fingerprint'].includes(screen())}><button type="button" disabled={busy()} onClick={() => { if (savedBox()) askForget(); else void run(reset); }}>{c().cancel}</button></Show>

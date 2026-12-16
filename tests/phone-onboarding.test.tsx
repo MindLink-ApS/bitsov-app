@@ -104,7 +104,8 @@ it('ships Danish copy while preserving the protocol words', () => {
   mount({ locale: 'da-DK' });
   expect(document.querySelector('h1')?.textContent).toBe('Forbind til din boks');
   expect(button('Scan koden med kameraet')).toBeTruthy();
-  expect(document.querySelector('summary')?.textContent).toBe('Andre muligheder');
+  expect(document.querySelector('.phone-options > summary')?.textContent).toBe('Andre muligheder');
+  expect(document.querySelector('[data-phone-assisted] > summary')?.textContent).toBe('Jeg får hjælp');
 });
 it('only reaches Done after the host reports completion', async () => {
   vi.useFakeTimers();
@@ -897,10 +898,33 @@ it('asks once before forgetting the box, and Keep it changes nothing', async () 
   button('Yes, forget it').click(); await tick();
   expect(props.forget).toHaveBeenCalledOnce();
 });
-it('keeps Forget this box outside the help sections', async () => {
+it('keeps Forget this box outside the help sections, in a group of its own after them', async () => {
   mount({ pairing: () => ({ ...INITIAL_PAIRING, remote: true }) }); await tick();
   const forget = button('Forget this box');
-  expect(forget.parentElement?.matches('.phone-options')).toBe(true);
+  const leave = forget.parentElement!;
+  expect(leave.matches('.phone-leave')).toBe(true);
+  expect(leave.parentElement?.matches('.phone-options')).toBe(true);
+  expect(forget.closest('.phone-options details')).toBeNull();
+  // Every help fold comes before it; nothing of help is inside it.
+  const folds = [...document.querySelectorAll('.phone-options > details')];
+  expect(folds.length).toBeGreaterThan(0);
+  for (const fold of folds) expect(fold.compareDocumentPosition(leave) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(leave.querySelector('details')).toBeNull();
+});
+it.each([['start', true], ['connecting', false]] as const)('the helper path is one tap from the %s screen: %s', async (where, shown) => {
+  if (where === 'start') mount();
+  else { mount({ connect: vi.fn(() => new Promise<never>(() => {})) }); button('Scan the code with the camera').click(); await tick();
+    await vi.waitFor(() => expect(document.querySelector('[data-phone-onboarding]')?.getAttribute('data-phone-onboarding')).toBe('connecting')); }
+  await tick();
+  const fold = document.querySelector<HTMLDetailsElement>('[data-phone-assisted]');
+  if (!shown) { expect(fold).toBeNull(); return; }
+  expect(fold).not.toBeNull();
+  // Not inside Other options, closed until she taps it, and it holds the two sentences.
+  expect(fold!.closest('.phone-options')).toBeNull();
+  expect(fold!.open).toBe(false);
+  expect(fold!.querySelector('summary')?.textContent).toBe('Someone is helping me');
+  expect(fold!.querySelector('p')?.textContent).toContain('read them aloud');
+  expect(document.querySelector('.phone-options')?.textContent).not.toContain('Someone is helping me');
 });
 it('names the computer on the Danish compare screen', async () => {
   const words = ['alpha', 'beta', 'gamma', 'delta'];
