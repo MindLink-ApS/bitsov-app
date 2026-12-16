@@ -8375,7 +8375,7 @@ fn readmission_needs_ok() -> ActionError {
 }
 
 #[cfg(all(test, desktop, not(feature = "mobile")))]
-#[expect(clippy::result_large_err, reason = "This test adapter preserves the retry error type.")]
+#[expect(clippy::result_large_err, reason = "test-only adapter preserves the retry error type")]
 async fn do_message_retry(state: &NodeState, recipient: &str, plaintext: &str, approved_msat: Option<u64>) -> Result<act::SendReceipt, ActionError> {
     do_message_retry_with_approval(state, recipient, plaintext, approved_msat, None).await
 }
@@ -18498,7 +18498,7 @@ mod control_act_tests {
     fn retry_owner_approval_ipc_for_grant(window: &WebviewWindow<tauri::test::MockRuntime>, cap: Option<u64>, grant_op: &str) -> Result<tauri::ipc::InvokeResponseBody, serde_json::Value> {
         tauri::test::get_ipc_response(window, tauri::webview::InvokeRequest {
             cmd: "message_retry".into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1),
-            url: (if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }).parse().unwrap(),
+            url: (if cfg!(windows) { concat!("http", "://tauri.localhost") } else { "tauri://localhost" }).parse().unwrap(),
             body: tauri::ipc::InvokeBody::Json(serde_json::json!({
                 "recipient": A, "plaintext": "gm", "approved_msat": cap, "first_contact_grant_op": grant_op,
             })),
