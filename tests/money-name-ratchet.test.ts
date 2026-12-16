@@ -89,13 +89,20 @@ describe('money sentences name a contact by the plain name', () => {
     for (const c of ['PayeeLine', 'RequestCard', 'TouchApproval', 'BudgetBar', 'CallButtons']) expect(seen, c).toContain(c);
   });
 
-  it('the overview panel and the room\'s paid-refusal line get the plain name', () => {
+  it('the overview panel, the payments card and the room\'s paid-refusal line get the plain name', () => {
     const shell = readFileSync(join(DIR, 'Shell.tsx'), 'utf8');
     // The overview panel says what was paid, spent and refused on lines that span several source lines,
     // so it is given plain-name lookups whole.
     expect(shell).toContain('nameOfTrack={moneyTrackKeyName}');
     expect(shell).toContain('nameOf={moneyNameOf}');
     expect(shell).not.toContain('nameOfTrack={trackKeyName}');
+    // The assistant's payments card lists who, when and how much on separate lines: its cards get the plain name.
+    const ai = readFileSync(join(DIR, 'AiTrack.tsx'), 'utf8');
+    expect(ai).toContain('const moneyNameOf = (id: string) => peerPlainName(id);');
+    expect(ai).toContain('cardText(c, moneyNameOf)');
+    expect(ai).toContain('nameOf={moneyNameOf}');
+    expect(ai).not.toContain('nameOf={nameOf}');
+    expect(ai).not.toContain('cardText(c, nameOf)');
     const room = readFileSync(join(DIR, 'RoomPanel.tsx'), 'utf8');
     const paid = room.split('\n').filter((l) => l.includes("t('roomPaidNoRetry')"));
     expect(paid.length).toBe(1);

@@ -42,7 +42,7 @@ import { deviceWord } from '../platform';
 const providerLabel = (p: { kind: string; label: string }) =>
   p.kind === 'local' && p.label === 'On this computer' ? tr('caOnThis', displayDeviceWord()) : p.label;
 import type { Source } from './source';
-import { asActionError, peerName } from './state';
+import { asActionError, peerName, peerPlainName } from './state';
 import type {
   AiFreshness,
   AiTopic,
@@ -160,7 +160,7 @@ export function AiTrack(props: {
     const t = session.turns.find(t => t.id === id);
     if (!t || t.saved || ['reading', 'preview', 'sending'].includes(t.state)) return;
     const answer = t.modelTurn?.output.kind === 'proposal' ? modelProposalText(t.modelTurn.output.proposal) : t.remote?.text ?? (t.answer
-      ? [t.answer.text, ...t.answer.cards.map(c => cardText(c, nameOf))].join('\n')
+      ? [t.answer.text, ...t.answer.cards.map(c => cardText(c, moneyNameOf))].join('\n')
       : t.noRead ? noReadText(t.noRead) : t.error ?? tr('caNothingWasSent'));
     setThreadBusy(true);
     try {
@@ -216,6 +216,8 @@ export function AiTrack(props: {
   }
 
   const nameOf = (id: string) => peerName(props.peers.find((p) => p.node_id.toLowerCase() === id.toLowerCase()), id);
+  // The payments card puts a name beside an amount: there the name is the one you gave, else "New contact".
+  const moneyNameOf = (id: string) => peerPlainName(id);
   const provider = () => session.providers?.find((p) => p.kind === session.provider) ?? null;
   /** Turns whose preview is on screen or being sent: bytes held for a remote. */
   const pending = () => session.turns.filter((t) => t.disclosure && (t.state === 'preview' || t.state === 'sending'));
@@ -605,7 +607,7 @@ export function AiTrack(props: {
                   <TurnView
                     turn={t}
                     now={props.now}
-                    nameOf={nameOf}
+                    nameOf={moneyNameOf}
                     onPreset={(p) => void disclose(t.id, p)}
                     onSend={() => void send(t.id)}
                     onDontSend={() => dontSend(t.id)}
