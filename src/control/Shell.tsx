@@ -5938,6 +5938,8 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
       <Match when={props.a.type === 'failed' && props.a}>
         {(a) => {
           const f = () => a() as Extract<Artifact, { type: 'failed' }>;
+          const unknown = () => !provenUnpaid(f().error.code) && f().error.code !== 'payment_settled_undelivered' && f().error.code !== 'failed_paid' && !f().confirmedBy && (!f().op || OPEN_OP.has(f().op!.state));
+          const needsCheck = () => (f().text !== undefined && unknown()) || (!f().confirmedBy && !!f().op && ['paid', 'paid_undelivered'].includes(f().op!.state));
           return (
             <div class="artifact out failed" data-artifact="failed" data-code={f().error.code}>
               <span class="kind">{f().action}</span>
@@ -5945,13 +5947,15 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
               <Show when={f().text !== undefined}>
                 {/* The whole message stays readable here; no resend while the payment result is open. */}
                 <blockquote class="failed-text" data-failed-text>{f().text}</blockquote>
-                <Show when={!provenUnpaid(f().error.code) && f().error.code !== 'payment_settled_undelivered' && f().error.code !== 'failed_paid' && !f().confirmedBy && (!f().op || OPEN_OP.has(f().op!.state))}>
+                <Show when={unknown()}>
                   <span class="hint" data-failed-check>{tr('chatCheckPendingResultBeforeSendingItAgain')}</span>
                 </Show>
               </Show>
               <Show when={!f().confirmedBy && f().op && !OPEN_OP.has(f().op!.state) && f().op}>
                 {(op) => <span class="hint" data-failed-op={op().state}>{opStateText(op(), tr('chatThisAppSRecordOfThePaymentNamed'))}</span>}
               </Show>
+              {/* Keep the answer mounted when the host settles this card's operation. */}
+              <Show when={props.callActions} keyed>{(actions) => <Reconcile actions={actions} hasPending={needsCheck()} />}</Show>
               <Show when={f().confirmedBy}>
                 <span class="hint" data-failed-confirmed={f().confirmedBy}>{tr('chatThePaymentNamedHereNowHasAReceipt')}</span>
               </Show>
@@ -5967,6 +5971,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
               <span class="kind">{tr('chatMessageSentBeforeThisAppRestarted')}</span>
               <span>{tr('uiUpTo105')} {sats(op().cap_msat, 'up')} {satUnit(op().cap_msat, 'up')}{tr('chatThisAppKeepsNoCopyOfTheWords')}</span>
               <span class="hint" data-restored-state>{opStateText(op())}</span>
+              <Show when={props.callActions} keyed>{(actions) => <Reconcile actions={actions} hasPending={['dispatching', 'unknown', 'paid', 'paid_undelivered'].includes(op().state)} />}</Show>
             </div>
           );
         }}

@@ -12,6 +12,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
+import { sourceRelativePath } from './fixtures/sourceRelativePath';
 import App from '../src/App';
 import { setLanguagePref, t as tr } from '../src/i18n';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
@@ -896,14 +897,15 @@ describe('the call engine with paid minutes', () => {
     const { join } = await import('node:path');
     const files: string[] = [];
     const walk = (dir: string) => { for (const f of readdirSync(dir)) { const p = join(dir, f); if (statSync(p).isDirectory()) walk(p); else if (/\.tsx?$/.test(f)) files.push(p); } };
-    walk(join(__dirname, '..', 'src'));
+    const sourceRoot = join(__dirname, '..', 'src');
+    walk(sourceRoot);
     // Every call of the engine's place() with a fourth argument, and every other way to arm the session.
     const marked: string[] = [];
     const armed: string[] = [];
     for (const file of files) {
       for (const line of readFileSync(file, 'utf8').split('\n')) {
-        if (/\.place\([^;]*,[^;]*,[^;]*,[^;)]+\)/.test(line)) marked.push(`${file.split('/src/')[1]}: ${line.trim()}`);
-        if (/confirmWithinAgreed\s*:/.test(line) && !/^\s*(\*|\/\/)/.test(line)) armed.push(`${file.split('/src/')[1]}: ${line.trim()}`);
+        if (/\.place\([^;]*,[^;]*,[^;]*,[^;)]+\)/.test(line)) marked.push(`${sourceRelativePath(sourceRoot, file)}: ${line.trim()}`);
+        if (/confirmWithinAgreed\s*:/.test(line) && !/^\s*(\*|\/\/)/.test(line)) armed.push(`${sourceRelativePath(sourceRoot, file)}: ${line.trim()}`);
       }
     }
     expect(marked).toEqual([
