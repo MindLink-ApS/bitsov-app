@@ -3254,7 +3254,7 @@ export function ControlCenter(props: Props) {
         closeAgain={() => void calls.closeAgain()}
         endStuck={() => void calls.endStuck()}
         callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote, true); }}
-        writeInstead={(peer) => { closeCallApproval(); calls.dismiss(); setWalletTab(null); setContextOpen(false); if (phoneShell()) setPhoneTab('chats'); setTrack({ kind: 'peer', id: peer.toLowerCase() }); queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-message-draft]:not(:disabled)')?.focus()); }}
+        writeInstead={(peer) => { closeCallApproval(); calls.dismiss(); setWalletTab(null); setContextOpen(false); if (phoneShell()) setPhoneTab('chats'); openPeerKeepingDraft(track(), peer, setTrack); queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-message-draft]:not(:disabled)')?.focus()); }}
         callGate={callGate()}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
       />
@@ -4697,8 +4697,34 @@ function sealLabel(state: SealState | null) {
  * of the call is still settling or unknown (the card's money line is read first), and not for a call the box is still closing.
  */
 export function callWriteInstead(v: CallView): boolean {
-  return v.phase === 'ended' && v.outgoing && v.liveAt === null && v.peer !== null && v.callId !== null
-    && !v.stuck && v.pendingCount === 0 && v.unknownCount === 0;
+  return v.phase === 'ended' && v.outgoing && v.liveAt === null && v.peer !== null && v.callId !== null && callCardSettled(v);
+}
+
+/**
+ * Nothing of this call is still open: no payment settling or of unknown result, no call still open at the node,
+ * the node's end confirmed (or never needed), no minute still being paid (`minutes.paying`), no minute payment
+ * still unknown (`lostMinute` or `undeliveredMinute`, including after settle has cleared the hold), no hold
+ * confirmation still with the host (`minutes.confirming`), and no hold still open or with money left in it
+ * (`remaining_msat`, including once the node has marked the hold closed).
+ */
+export function callCardSettled(c: CallView): boolean {
+  if (c.pendingCount > 0 || c.unknownCount > 0 || c.stuck) return false;
+  if (c.close && c.close.status !== 'closed') return false;
+  const minutes = c.minutes;
+  if (minutes?.paying || minutes?.lostMinute || minutes?.undeliveredMinute || minutes?.confirming) return false;
+  const hold = minutes?.reservation;
+  if (hold && (!hold.closed || hold.remaining_msat > 0)) return false;
+  return true;
+}
+
+/**
+ * Goes to a person's chat. A chat that is already the one open is left as it is: opening it anew would build
+ * its message field again and drop what she had typed there.
+ */
+export function openPeerKeepingDraft(current: TrackRef | null, peer: string, open: (next: TrackRef) => void): void {
+  const id = peer.toLowerCase();
+  if (current?.kind === 'peer' && current.id.toLowerCase() === id) return;
+  open({ kind: 'peer', id });
 }
 
 export function CallPanel(props: {
@@ -4817,16 +4843,7 @@ export function CallPanel(props: {
    * and no hold still open or with money left in it (`remaining_msat`, including once the node has marked the hold closed).
    * Otherwise only Close or End that call.
    */
-  const escapeMayClose = () => {
-    const c = v();
-    if (c.pendingCount > 0 || c.unknownCount > 0 || c.stuck) return false;
-    if (c.close && c.close.status !== 'closed') return false;
-    const minutes = c.minutes;
-    if (minutes?.paying || minutes?.lostMinute || minutes?.undeliveredMinute || minutes?.confirming) return false;
-    const hold = minutes?.reservation;
-    if (hold && (!hold.closed || hold.remaining_msat > 0)) return false;
-    return true;
-  };
+  const escapeMayClose = () => callCardSettled(v());
   // Escape on the main card: a ringing call goes quiet (the card stays, both buttons still work);
   // an ended card closes once it is fully settled. Calling, connecting and live calls ignore it.
   createEffect(() => {

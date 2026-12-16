@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
-import { CallPanel, callWriteInstead } from '../src/control/Shell';
+import { CallPanel, callCardSettled, callWriteInstead, openPeerKeepingDraft } from '../src/control/Shell';
 import { IDLE, type CallView } from '../src/control/call';
 import { sampleSource } from '../src/control/sample';
 import { setLanguagePref } from '../src/i18n';
@@ -103,7 +103,9 @@ describe('what the shell does on a press', () => {
     // The same two steps as the card's own Close, and the person comes from the card, not from a second read of the call.
     expect(handler).toContain('writeInstead={(peer) => { closeCallApproval(); calls.dismiss(); ');
     expect(handler).not.toContain('callView()');
-    expect(handler).toContain("setTrack({ kind: 'peer', id: peer.toLowerCase() })");
+    // A chat that is already open is left alone (her unsent words stay); any other is opened.
+    expect(handler).toContain('openPeerKeepingDraft(track(), peer, setTrack)');
+    expect(handler).not.toContain('setTrack({');
     expect(handler).toContain("querySelector<HTMLTextAreaElement>('[data-message-draft]:not(:disabled)')?.focus()");
     expect(shell.split('data-message-draft\n').length).toBe(2);
   });
@@ -130,3 +132,51 @@ describe('what the shell does on a press', () => {
     expect(css).toContain('  --s-2: min(.470588rem, 12px);');
   });
 });
+
+describe('the chat that is already open is not opened again', () => {
+  it('opens another person’s chat, and leaves the open one as it is whatever the case of the id', () => {
+    const open = vi.fn();
+    openPeerKeepingDraft({ kind: 'peer', id: PEER }, PEER.toUpperCase(), open);
+    expect(open).not.toHaveBeenCalled();
+    openPeerKeepingDraft({ kind: 'peer', id: 'cd'.repeat(32) }, PEER.toUpperCase(), open);
+    openPeerKeepingDraft({ kind: 'wallet' }, PEER, open);
+    openPeerKeepingDraft(null, PEER, open);
+    expect(open.mock.calls).toEqual([[{ kind: 'peer', id: PEER }], [{ kind: 'peer', id: PEER }], [{ kind: 'peer', id: PEER }]]);
+  });
+});
+
+describe('not offered while anything of the call is still open at the box', () => {
+  const hold = (over: Record<string, unknown> = {}) => ({ reserved_msat: 60_000, spent_msat: 0, remaining_msat: 0, per_block_msat: 10_000, per_block_fee_msat: 5_000, max_call_minutes: 4, released_msat: 60_000, closed: true, ...over });
+  const minutes = (over: Record<string, unknown> = {}) => ({ paying: false, lostMinute: false, undeliveredMinute: false, confirming: false, reservation: hold(), ...over });
+  const withMinutes = (m: Record<string, unknown>) => unanswered({ minutes: m } as unknown as Partial<CallView>);
+
+  it('a settled card offers it: the box confirmed the end and the hold is closed with nothing left in it', () => {
+    expect(callWriteInstead(withMinutes(minutes()))).toBe(true);
+    expect(callWriteInstead(unanswered({ close: null } as unknown as Partial<CallView>))).toBe(true);
+  });
+
+  it.each([
+    ['the box is still closing the call', unanswered({ close: { status: 'closing', message: null } } as unknown as Partial<CallView>)],
+    ['the box refused to close and the card offers a retry', unanswered({ close: { status: 'refused', message: 'no' } } as unknown as Partial<CallView>)],
+    ['a minute is being paid', withMinutes(minutes({ paying: true }))],
+    ['a minute payment is lost', withMinutes(minutes({ lostMinute: true }))],
+    ['a minute payment did not arrive', withMinutes(minutes({ undeliveredMinute: true }))],
+    ['the hold is still being confirmed', withMinutes(minutes({ confirming: true }))],
+    ['the hold is still open', withMinutes(minutes({ reservation: hold({ closed: false, remaining_msat: 60_000, released_msat: 0 }) }))],
+    ['a closed hold still has money in it', withMinutes(minutes({ reservation: hold({ remaining_msat: 1 }) }))],
+  ])('%s: no button, and Escape may not close it either', (_name, view) => {
+    expect(callCardSettled(view)).toBe(false);
+    expect(callWriteInstead(view)).toBe(false);
+    card(view, vi.fn());
+    expect(button()).toBeNull();
+    // Close itself is still there: this change does not touch it.
+    expect($('[data-call-dismiss]')).not.toBeNull();
+  });
+
+  it('Escape and Write instead read the same check, in one place', () => {
+    const shell = readFileSync('src/control/Shell.tsx', 'utf8');
+    expect(shell).toContain('const escapeMayClose = () => callCardSettled(v());');
+    expect(shell).toContain("v.peer !== null && v.callId !== null && callCardSettled(v);");
+  });
+});
+

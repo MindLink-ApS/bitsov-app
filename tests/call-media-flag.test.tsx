@@ -43,7 +43,8 @@ function stubHost() {
   const status = (args: Record<string, unknown> | undefined) => ({
     id: args!.call_id, state: ended ? 'ended' : 'live', direction: 'outgoing', paid_until_ms: Date.now() + 60_000, next_block_seq: 1,
     next_block_due_ms: Date.now() + 40_000,
-    reservation: { reserved_msat: 3_600_000, spent_msat: 15_000, remaining_msat: 3_585_000, per_block_msat: 10_000, per_block_fee_msat: 5_000, max_call_minutes: 240, released_msat: 0, closed: ended },
+    // As the box reports it: closing releases what was not used, so nothing is left in a closed hold.
+    reservation: { reserved_msat: 3_600_000, spent_msat: 15_000, remaining_msat: ended ? 0 : 3_585_000, per_block_msat: 10_000, per_block_fee_msat: 5_000, max_call_minutes: 240, released_msat: ended ? 3_585_000 : 0, closed: ended },
   });
   const REPLIES: Record<string, Reply> = {
     node_status: () => ({ ready: true, node_id: OWN, error: null }),
@@ -299,6 +300,31 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     await vi.waitFor(() => expect(host.used('call_media_close').length).toBeGreaterThan(0));
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
     await vi.waitFor(() => expect(callAudio.closed).toBe(true));
+  });
+
+  it('Write instead, pressed in the chat she is already in, keeps the message she had typed and puts the cursor in it', async () => {
+    stubHost();
+    await openShell();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
+    // Half a message, typed and not sent.
+    const field = () => $<HTMLTextAreaElement>('[data-message-draft]')!;
+    const typedInto = field();
+    typedInto.value = 'Are you home on Sunday';
+    typedInto.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    // She calls instead, and gives up before anyone answers.
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')?.click();
+    await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect($('[data-call-write-instead]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-write-instead]')!.click();
+    await vi.waitFor(() => expect($('[data-call-write-instead]')).toBeNull());
+    await new Promise((r) => setTimeout(r, 20));
+    // The same field, not a new one, with her words in it and the cursor there.
+    expect(field()).toBe(typedInto);
+    expect(field().value).toBe('Are you home on Sunday');
+    expect(document.activeElement).toBe(field());
   });
 
   it('with sealing off, no seal command runs and the label and the offer are as they were', async () => {
