@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { render } from 'solid-js/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { custodyBadge, CustodyBadgeView } from '../src/control/custody';
@@ -36,7 +38,7 @@ describe('custody badge (node REMOTE-SIGNER.md §2)', () => {
   it('on a phone or tablet, says where the keys are instead of “hosted”, with who can spend still in view', () => {
     for (const platform of ['ios', 'android'] as const) {
       const badge = custodyBadge('hosted_custody', platform)!;
-      expect(badge).toMatchObject({ label: 'Keys are on the box, not this device', tone: 'plain', note: 'Whoever can reach the box can spend its bitcoin.' });
+      expect(badge).toMatchObject({ label: 'Keys are on the box, not this device', tone: 'warn', note: 'Whoever can reach the box can spend its bitcoin.' });
       expect(badge.label).not.toMatch(/your|own|host|phone/i);
       // The warning is the desktop one, unchanged: never weaker.
       expect(badge.title).toBe(custodyBadge('hosted_custody', 'desktop')!.title);
@@ -45,7 +47,7 @@ describe('custody badge (node REMOTE-SIGNER.md §2)', () => {
     // The desktop keeps the warning badge, and no other mode changes on a phone.
     expect(custodyBadge('hosted_custody', 'desktop')).toMatchObject({ label: 'Hosted custody', tone: 'warn' });
     expect(custodyBadge('hosted_custody', 'desktop')!.note).toBeUndefined();
-    for (const mode of ['encrypted_seed', 'money_signer', 'remote_signer'] as const) {
+    for (const mode of ['local_seed', 'encrypted_seed', 'money_signer', 'remote_signer'] as const) {
       expect(custodyBadge(mode, 'ios')).toEqual(custodyBadge(mode, 'desktop'));
     }
   });
@@ -59,6 +61,8 @@ describe('custody badge (node REMOTE-SIGNER.md §2)', () => {
     expect(note.textContent).toBe('Whoever can reach the box can spend its bitcoin.');
     expect(note.closest('details')).toBeNull();
     expect((more as HTMLDetailsElement).open).toBe(false);
+    expect(more.querySelector('summary')?.classList.contains('warn')).toBe(true);
+    expect(note.classList.contains('custody-note')).toBe(true);
     expect(more.querySelector('[data-custody-detail]')?.textContent).toBe(custodyBadge('hosted_custody', 'desktop')!.title);
     dispose(); mount.remove();
     dispose = render(() => <CustodyBadgeView mode="hosted_custody" platform="desktop" />, mountIn());
@@ -67,15 +71,61 @@ describe('custody badge (node REMOTE-SIGNER.md §2)', () => {
     expect(mount.querySelector('span[data-custody="hosted_custody"]')?.getAttribute('title')).toContain('Whoever can reach');
   });
 
-  it('says the same in Danish: the line in view and the whole warning on a tap', async () => {
+  it('opens the whole warning when the summary is tapped', () => {
+    dispose = render(() => <CustodyBadgeView mode="hosted_custody" platform="ios" />, mountIn());
+    const more = mount.querySelector<HTMLDetailsElement>('details[data-custody-more]')!;
+    const detail = more.querySelector('[data-custody-detail]')!;
+    expect(more.open).toBe(false);
+    more.querySelector('summary')!.click();
+    expect(more.open).toBe(true);
+    expect(detail.closest('details')).toBe(more);
+    expect(detail.textContent).toContain('Whoever can reach that computer or server can spend its bitcoin and read its messages.');
+  });
+
+  it('says the same in Danish, on screen: the line in view and the whole warning on a tap', async () => {
     const { setLanguagePref } = await import('../src/i18n');
     setLanguagePref('da');
     try {
       const badge = custodyBadge('hosted_custody', 'ios')!;
       expect(badge.label).toBe('Nøglerne ligger på boksen, ikke på denne enhed');
-      expect(badge.note).toBe('Den, der kan nå boksen, kan bruge dens bitcoin.');
+      expect(badge.note).toBe('Den, der har adgang til boksen, kan bruge dens bitcoin.');
+      expect(badge.tone).toBe('warn');
       expect(badge.title).toContain('Den, der har adgang til den computer eller server, kan bruge dens bitcoin og læse dens beskeder.');
+      dispose = render(() => <CustodyBadgeView mode="hosted_custody" platform="ios" />, mountIn());
+      expect(mount.querySelector('summary[data-custody="hosted_custody"]')?.textContent).toBe(badge.label);
+      expect(mount.querySelector('[data-custody-note]')?.textContent).toBe(badge.note);
+      mount.querySelector('summary')!.click();
+      expect(mount.querySelector<HTMLDetailsElement>('details[data-custody-more]')!.open).toBe(true);
+      expect(mount.querySelector('[data-custody-detail]')?.textContent).toBe(badge.title);
     } finally { setLanguagePref('en'); }
+  });
+
+  it('places wrapping phone custody lines in the iOS wallet hero', () => {
+    const root = document.documentElement;
+    const previous = root.dataset.platform;
+    root.dataset.platform = 'ios';
+    try {
+      const hero = document.createElement('section');
+      hero.className = 'wallet-hero';
+      mount = document.createElement('div');
+      mount.appendChild(hero);
+      document.body.appendChild(mount);
+      dispose = render(() => <CustodyBadgeView mode="hosted_custody" platform="ios" />, hero);
+      const more = hero.querySelector('.custody-more');
+      const note = hero.querySelector('.custody-note');
+      expect(more?.parentElement).toBe(hero);
+      expect(note?.parentElement).toBe(hero);
+      expect(more?.querySelector('summary.contact-pill.warn')).not.toBeNull();
+      expect(note?.classList.contains('hint')).toBe(true);
+      expect(root.dataset.platform).toBe('ios');
+      const css = readFileSync(join(__dirname, '../src/styles.css'), 'utf8');
+      expect(css).toMatch(/\.wallet-hero > \.custody-more,\s*\n\.wallet-hero > \.custody-note \{[^}]*align-self:\s*stretch[^}]*min-width:\s*0/);
+      expect(css).toMatch(/\.custody-more > summary \{[^}]*white-space:\s*normal[^}]*overflow-wrap:\s*anywhere[^}]*height:\s*auto/);
+      expect(css).toMatch(/\.custody-note \{[^}]*color:\s*var\(--warn\)[^}]*overflow-wrap:\s*anywhere/);
+    } finally {
+      if (previous === undefined) delete root.dataset.platform;
+      else root.dataset.platform = previous;
+    }
   });
 
   it('claims nothing for an older node or an unknown value', () => {

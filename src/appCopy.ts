@@ -1994,7 +1994,7 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "extraYourRecoveryPhraseIsEncryptedOnThisMachine": "Din gendannelsessætning er krypteret på denne computer i den node, appen startede. Noden låser den op, mens den kører.",
   "extraHostedCustody": "Opbevaring hos vært",
   "extraKeysOnBoxNotDevice": "Nøglerne ligger på boksen, ikke på denne enhed",
-  "extraWhoeverCanReachTheBoxCanSpend": "Den, der kan nå boksen, kan bruge dens bitcoin.",
+  "extraWhoeverCanReachTheBoxCanSpend": "Den, der har adgang til boksen, kan bruge dens bitcoin.",
   "extraSeedOnAnotherComputerOrServerOrThis": "Gendannelsessætningen er på en anden computer eller server, eller forbindelsen er ikke bekræftet lokal. Den, der har adgang til den computer eller server, kan bruge dens bitcoin og læse dens beskeder.",
   "extraMoneyOnYourDevice": "Penge på din enhed",
   "extraLightningAndOnChainKeysAndOwnerApprovals": "Lightning- og kædenøgler samt ejergodkendelser bliver på din enhed. NodeId-chatidentitetens private nøgle bliver på serveren. Beskeder gemmes på serveren.",

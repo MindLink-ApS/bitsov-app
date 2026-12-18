@@ -31,7 +31,7 @@ export function custodyBadge(mode: CustodyMode | null | undefined, platform: App
       if (platform !== 'desktop') {
         return {
           label: t('extraKeysOnBoxNotDevice'),
-          tone: 'plain',
+          tone: 'warn',
           title: t('extraSeedOnAnotherComputerOrServerOrThis'),
           note: t('extraWhoeverCanReachTheBoxCanSpend'),
         };

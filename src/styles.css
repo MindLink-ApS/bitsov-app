@@ -672,6 +672,7 @@ html[data-theme='light'] .contact-pill.ok,
 html[data-theme='light'] .target-badge.ok { color: #146338; }
 html[data-theme='light'] .contact-pill.warn,
 html[data-theme='light'] .target-badge.honest { color: #6b4c00; }
+html[data-theme='light'] .custody-note { color: #6b4c00; }
 .target-badge.hosted-by { max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .target-badge.coming-soon { background: var(--sunk); color: var(--muted); border: 1px solid var(--line); font-size: var(--t-xs); text-transform: uppercase; letter-spacing: 0.04em; }
 .node-target-card:disabled, .node-target-card.disabled { opacity: 0.55; cursor: not-allowed; }
@@ -2185,11 +2186,18 @@ html[data-platform='ios'] .call-confirm {
   max-height: calc(var(--visible-height, 100dvh) - max(12px, var(--safe-area-top)) - max(12px, var(--safe-area-bottom)));
 }
 
-/* The custody badge on a phone opens its explanation on a tap (no hover there). */
-.custody-more { display: block; }
-.custody-more > summary { display: inline-flex; align-items: center; min-height: 44px; cursor: pointer; list-style: none; }
+/* The custody badge on a phone opens its explanation on a tap (no hover there).
+   In the wallet the badge and spend line are centered flex children, so they
+   must stretch and wrap instead of taking their unwrapped max-content width. */
+.wallet-hero > .custody-more,
+.wallet-hero > .custody-note { align-self: stretch; width: 100%; max-width: 100%; min-width: 0; }
+.facts > dd > .custody-more,
+.facts > dd > .custody-note { max-width: 100%; min-width: 0; }
+.custody-more { display: block; max-width: 100%; min-width: 0; }
+.custody-more > summary { display: inline-flex; align-items: center; min-height: 44px; cursor: pointer; list-style: none; max-width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; height: auto; }
 .custody-more > summary::-webkit-details-marker { display: none; }
-.custody-more > summary::after { content: '›'; margin-left: var(--s-1); color: var(--faint); }
+.custody-more > summary::after { content: '›'; margin-left: var(--s-1); color: var(--faint); flex: none; }
 .custody-more[open] > summary::after { content: '⌄'; }
-.custody-more > .hint { margin: var(--s-1) 0 0; text-align: left; }
-.custody-note { margin: 0; text-align: center; }
+.wallet-hero > .custody-more > summary { justify-content: center; }
+.custody-more > .hint { margin: var(--s-1) 0 0; text-align: left; max-width: min(60ch, 100%); min-width: 0; overflow-wrap: anywhere; }
+.custody-note { margin: 0; text-align: center; color: var(--warn); max-width: 100%; overflow-wrap: anywhere; }
