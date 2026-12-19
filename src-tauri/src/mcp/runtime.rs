@@ -1497,7 +1497,7 @@ mod tests {
             let challenge: [u8; 32] = hex::decode(reply["challenge"].as_str().unwrap()).unwrap().try_into().unwrap();
             let signature = json!({"signature": hex::encode(sign(&secret, &id, &challenge))}).to_string();
             host.on_frame(&mut conn, signature.as_bytes(), 11, &Quiet);
-            host.on_frame(&mut conn, br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_node"}}"#, 12, &Quiet);
+            host.on_frame(&mut conn, br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bitsov_status"}}"#, 12, &Quiet);
         }
         rt.revoke(&id).unwrap();
         assert_eq!(hello(&rt, &id, 13)["error"], "unknown client");
@@ -1509,14 +1509,14 @@ mod tests {
             (None, HANDSHAKE_AUDIT_TOOL, "not_authorised"),
             (Some("Desk".to_owned()), HANDSHAKE_AUDIT_TOOL, "not_authorised"),
             (Some("Desk".to_owned()), REMOVED_AUDIT_TOOL, "removed"),
-            (Some("Desk".to_owned()), "read_node", "read"),
+            (Some("Desk".to_owned()), "bitsov_status", "read"),
         ], "newest first; a removed client keeps its name");
         assert_eq!(page.unreadable, 0);
 
         {
             let mut host = rt.host().lock().unwrap();
             for at in 100..400 {
-                host.push_audit(AuditRow { at_ms: at, client: id.clone(), tool: "read_node".into(), arguments: String::new(), outcome: Outcome::Read });
+                host.push_audit(AuditRow { at_ms: at, client: id.clone(), tool: "bitsov_status".into(), arguments: String::new(), outcome: Outcome::Read });
             }
         }
         let page = rt.audit(500).unwrap();
@@ -1722,7 +1722,7 @@ mod tests {
         let held = Arc::new(Held { entered: Mutex::new(entered_tx), open: (Mutex::new(false), Condvar::new()) });
         let (host, source) = (rt.host().clone(), held.clone());
         let call = std::thread::spawn(move || {
-            let frame = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_node"}}"#;
+            let frame = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bitsov_status"}}"#;
             super::super::runner::handle_frame(&host, source.as_ref(), &mut conn, frame, 12).unwrap();
         });
         entered.recv_timeout(Duration::from_secs(10)).expect("the read started");
@@ -1735,7 +1735,7 @@ mod tests {
         assert!(rt.host().lock().unwrap().audit_rows().is_empty(), "no row waits in memory after the switch-off");
         assert_eq!(audit_file.lines(), written + 1, "the read's row is in the audit file");
         let page = rt.audit(14).unwrap();
-        assert_eq!((page.rows[0].tool.as_str(), page.rows[0].outcome), ("read_node", "read"));
+        assert_eq!((page.rows[0].tool.as_str(), page.rows[0].outcome), ("bitsov_status", "read"));
     }
 
     #[test]

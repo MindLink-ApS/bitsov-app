@@ -21,13 +21,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bitsov_mcp_wire::{clean_name, read_frame, MAX_FRAME_BYTES};
+use bitsov_mcp_wire::{clean_name, read_frame, MAX_FRAME_BYTES, NOT_PAIRED, PAIR_TOOL, READ_TOOLS};
 use serde_json::{json, Value};
 
 use super::{ask_pair, refused_for_window, wait_pair, ClientKey, PairOutcome};
 
 /// The one tool offered before pairing.
-pub const TOOL: &str = "pair_with_bitsov";
+pub const TOOL: &str = PAIR_TOOL;
 /// The protocol version answered when the client names none.
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// The name used when neither the call nor the AI app gives one.
@@ -126,6 +126,15 @@ impl Server {
                 let (text, failed) = self.call(name);
                 result(id, json!({ "content": [{ "type": "text", "text": text }], "isError": failed }))
             }
+            // A read tool before pairing: refused here, and the app is never asked.
+            Some("tools/call") if params["name"].as_str().is_some_and(|name| READ_TOOLS.contains(&name)) => result(id, json!({
+                "content": [{ "type": "text", "text": json!({
+                    "v": bitsov_mcp_wire::RESULT_VERSION,
+                    "error": NOT_PAIRED,
+                    "message": format!("Not paired with BitSov yet. Use the {TOOL} tool first."),
+                }).to_string() }],
+                "isError": true,
+            })),
             Some("tools/call") => error_reply(id, -32602, "unknown tool"),
             _ => error_reply(id, -32601, "method not found"),
         })
@@ -209,8 +218,8 @@ impl Server {
 const UNREACHABLE: &str = "BitSov is not reachable. Open BitSov, turn on AI apps, press 'Add an AI app', then try again.";
 const WINDOW_CLOSED: &str = "Open 'Add an AI app' in BitSov first, then try again.";
 const APPROVED: &str = "Approved. BitSov is paired with this AI app. Restart this tool (or close and reopen your AI app) to start using BitSov.";
-const NOT_APPROVED: &str = "BitSov did not approve this request (it was denied, or it ended). To try again, press 'Add an AI app' in BitSov, then call pair_with_bitsov again.";
-const EXPIRED: &str = "The request expired before it was approved. To try again, press 'Add an AI app' in BitSov, then call pair_with_bitsov again.";
+const NOT_APPROVED: &str = "BitSov did not approve this request (it was denied, or it ended). To try again, press 'Add an AI app' in BitSov, then call bitsov_pair again.";
+const EXPIRED: &str = "The request expired before it was approved. To try again, press 'Add an AI app' in BitSov, then call bitsov_pair again.";
 
 fn waiting_text(words: &[&'static str; 6]) -> String {
     format!("Still waiting for your answer in BitSov. Compare these six words with the request BitSov is showing now, and approve it there only if they are the same:\n\n    {}\n\nThen call {TOOL} again.", words.join(" "))
@@ -382,6 +391,24 @@ mod tests {
     }
 
     #[test]
+    fn with_no_key_every_read_tool_is_refused_not_paired_and_the_app_is_never_asked() {
+        let Fixture { mut server, sent, saved } = fixture(Vec::new(), None, true);
+        for (n, name) in READ_TOOLS.iter().enumerate() {
+            let reply = server.handle(&json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": name } })).unwrap();
+            assert_eq!(reply["result"]["isError"], true, "{name}");
+            let body: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(body["error"], NOT_PAIRED, "{name}");
+            assert_eq!(body["v"], 1, "{name}");
+        }
+        assert!(sent.0.lock().unwrap().is_empty(), "nothing was sent to the app");
+        assert!(saved.lock().unwrap().is_empty());
+        // Still listed: only the pairing tool.
+        let list = server.handle(&json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" })).unwrap();
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(list["result"]["tools"][0]["name"], PAIR_TOOL);
+    }
+
+    #[test]
     fn with_no_key_the_server_offers_one_pairing_tool() {
         let Fixture { server, .. } = fixture(Vec::new(), None, true);
         let input = [
@@ -390,7 +417,7 @@ mod tests {
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
             json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }),
             json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list" }),
-            json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "read_node" } }),
+            json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "bitsov_send_message" } }),
         ].iter().map(|v| v.to_string() + "\n").collect::<String>() + "not json\n";
         let mut output = Vec::new();
         server.serve(Cursor::new(input.into_bytes()), &mut output).unwrap();
