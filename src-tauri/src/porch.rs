@@ -27,6 +27,12 @@ pub const ROUTE: &str = "/browse/fetch";
 pub const CARDS_ROUTE: &str = "/browse/cards";
 /// The owner's published card, served even when their site is off.
 pub const CARD_PATH: &str = "/front-door.json";
+/// Mesh surf v0 (genome `docs/design/MESH-SURF-V0.md`): a contact's whole
+/// static site in one paid read. Their node serves it to contacts only.
+pub const SURF_PATH: &str = "/surf.json";
+/// Genome `MAX_SURF_PAGES` and `MAX_SURF_TITLE_BYTES`.
+pub const MAX_SURF_PAGES: usize = 32;
+pub const MAX_SURF_TITLE_BYTES: usize = 80;
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
 pub const MAX_PATH_LEN: usize = 128;
 /// `KIND_PAGE_REQUEST`: what a read pays for.
@@ -55,7 +61,7 @@ pub fn is_site_page(path: &str) -> bool {
 pub fn porch_path(input: &str) -> Result<String, ActionError> {
     let trimmed = input.trim();
     let path = if trimmed.starts_with('/') { trimmed.to_string() } else { format!("/{trimmed}") };
-    if path == CARD_PATH || is_site_page(&path) {
+    if path == CARD_PATH || path == SURF_PATH || is_site_page(&path) {
         Ok(path)
     } else {
         Err(refused("porch_path_invalid"))
@@ -94,9 +100,11 @@ pub fn quote(text: &str, peer: &str, path: &str) -> Result<PaymentQuote, ActionE
         if reply.amount_msat.is_some() || reply.max_total_msat != 0 || reply.max_routing_fee_msat != 0 {
             return Err(invalid());
         }
-        return Err(refused(match reply.status.as_str() {
-            "NotFound" => "porch_not_found",
-            "Forbidden" => "porch_knock_first",
+        return Err(refused(match (reply.status.as_str(), path == SURF_PATH) {
+            ("NotFound", _) => "porch_not_found",
+            ("Forbidden", true) => "surf_contacts_only",
+            ("PayloadTooLarge", true) => "surf_too_large",
+            ("Forbidden", false) => "porch_knock_first",
             _ => "porch_unavailable",
         }));
     }
@@ -146,6 +154,8 @@ pub fn refused(code: &'static str) -> ActionError {
         "porch_room" => "Porch reads are only available for individual contacts, not rooms.",
         "porch_needs_contact" => "Porch reads go to contacts you have already paid. Knock or send them a message first.",
         "porch_readmission" => "Their node asks yours to pay admission again (after a reconnect or a restart), and a porch read never pays admission. Send them a message first, then read.",
+        "surf_contacts_only" => "Their node shows its pages to its own contacts only, and it has not added you. Ask them to add you as a contact.",
+        "surf_too_large" => "Their pages are larger than one read can carry. Ask them to make their site smaller.",
         _ => "Your node refused this read.",
     };
     ActionError::new(code, format!("{text} Nothing was paid."))
@@ -182,6 +192,8 @@ pub fn answer(status: u16, body: &str) -> Option<Answer> {
         (409, "porch_quote_unavailable") => Some("porch_quote_unavailable"),
         (409, "porch_quote_invalid") => Some("porch_quote_invalid"),
         (400, "porch_room") => Some("porch_room"),
+        (403, "surf_contacts_only") => Some("surf_contacts_only"),
+        (409, "surf_too_large") => Some("surf_too_large"),
         (400 | 409, _) => REFUSALS.iter().find(|c| **c == reason).copied(),
         _ => None,
     };
@@ -260,7 +272,7 @@ pub struct PorchRead {
     pub path: String,
     /// `ok`, `not_found`, or `unavailable` (their node could not serve it).
     pub status: &'static str,
-    /// `card`, `markdown`, `text`, or `none`.
+    /// `card`, `markdown`, `text`, `surf` (a checked bundle as JSON), or `none`.
     pub kind: &'static str,
     pub body: String,
     pub card: Option<PorchCard>,
@@ -309,6 +321,7 @@ pub fn project(text: &str, peer: &str, path: &str, total_msat: u64, now_unix: u6
         _ => "unavailable",
     };
     let (kind, body, card) = match (status, path == CARD_PATH) {
+        ("ok", false) if path == SURF_PATH => ("surf", surf_bundle(&reply.body)?, None),
         ("ok", true) => {
             let view = reply.card.ok_or("the node sent no verified card")?;
             ("card", String::new(), Some(verified(view, Some(peer), now_unix, false)?))
@@ -330,6 +343,59 @@ pub fn project(text: &str, peer: &str, path: &str, total_msat: u64, now_unix: u6
         total_msat,
         message_id: reply.message_id,
     })
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SurfPage {
+    path: String,
+    content_type: String,
+    body: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SurfBundle {
+    v: u32,
+    #[serde(default)]
+    title: String,
+    pages: Vec<SurfPage>,
+}
+
+/// A surf bundle checked against every genome limit, with each page and the
+/// title cleaned as text, re-encoded for the renderer. Pages are markdown or
+/// plain text only, named as flat pages, `/index.md` first, each path once.
+pub fn surf_bundle(body: &str) -> Result<String, String> {
+    if body.len() > MAX_BODY_BYTES {
+        return Err("the pages are larger than one read carries".into());
+    }
+    let mut bundle: SurfBundle = serde_json::from_str(body).map_err(|e| format!("the pages are not a surf bundle ({e})"))?;
+    if bundle.v != 0 {
+        return Err(format!("unknown surf bundle version {}", bundle.v));
+    }
+    if bundle.title.len() > MAX_SURF_TITLE_BYTES || bundle.pages.len() > MAX_SURF_PAGES {
+        return Err("the bundle is over its limits".into());
+    }
+    if bundle.pages.first().map(|p| p.path.as_str()) != Some("/index.md") {
+        return Err("the bundle has no /index.md first".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for page in &mut bundle.pages {
+        let implied = match (is_site_page(&page.path), page.path.ends_with(".md")) {
+            (false, _) => return Err("a page is not a flat .md or .txt name".into()),
+            (true, true) => "text/markdown",
+            (true, false) => "text/plain",
+        };
+        if page.content_type != implied {
+            return Err("a page has a content type other than markdown or plain text".into());
+        }
+        if !seen.insert(page.path.clone()) {
+            return Err("a page appears twice".into());
+        }
+        page.body = clean_text(&page.body);
+    }
+    bundle.title = clean_text(&bundle.title).replace('\n', " ");
+    serde_json::to_string(&bundle).map_err(|e| e.to_string())
 }
 
 /// `GET /browse/cards`: every held card that verifies here, marked cached.
@@ -410,9 +476,66 @@ mod tests {
         }
     }
 
+    fn surf(pages: serde_json::Value) -> String {
+        serde_json::json!({"v": 0, "title": "Robin\u{202E}", "pages": pages}).to_string()
+    }
+
+    #[test]
+    fn a_surf_read_shows_a_checked_bundle_with_cleaned_pages() {
+        let body = surf(serde_json::json!([
+            {"path": "/index.md", "content_type": "text/markdown", "body": "# Home\u{200B}\n[about](/about.txt)"},
+            {"path": "/about.txt", "content_type": "text/plain", "body": "plain"},
+        ]));
+        let read = project(&reply(None, SURF_PATH, "Ok", "application/json", &body, "aa"), "aa", SURF_PATH, 2000, NOW).unwrap();
+        assert_eq!((read.kind, read.status), ("surf", "ok"));
+        let shown: serde_json::Value = serde_json::from_str(&read.body).unwrap();
+        assert_eq!(shown["title"], "Robin");
+        assert_eq!(shown["pages"][0]["body"], "# Home\n[about](/about.txt)");
+        assert_eq!(shown["pages"][1]["path"], "/about.txt");
+    }
+
+    #[test]
+    fn a_surf_bundle_with_active_or_unknown_content_is_not_shown() {
+        let index = serde_json::json!({"path": "/index.md", "content_type": "text/markdown", "body": "x"});
+        for (why, pages) in [
+            ("html type", serde_json::json!([{"path": "/index.md", "content_type": "text/html", "body": "<script>"}])),
+            ("script name", serde_json::json!([index.clone(), {"path": "/app.js", "content_type": "text/plain", "body": "x"}])),
+            ("subdirectory", serde_json::json!([index.clone(), {"path": "/a/b.md", "content_type": "text/markdown", "body": "x"}])),
+            ("no index", serde_json::json!([{"path": "/about.md", "content_type": "text/markdown", "body": "x"}])),
+            ("twice", serde_json::json!([index.clone(), index.clone()])),
+            ("extra field", serde_json::json!([{"path": "/index.md", "content_type": "text/markdown", "body": "x", "script": "x"}])),
+        ] {
+            assert!(surf_bundle(&surf(pages)).is_err(), "{why}");
+        }
+        let many: Vec<_> = std::iter::once(index.clone())
+            .chain((0..MAX_SURF_PAGES).map(|i| serde_json::json!({"path": format!("/p{i}.md"), "content_type": "text/markdown", "body": "x"})))
+            .collect();
+        assert!(surf_bundle(&surf(serde_json::Value::Array(many))).is_err(), "too many pages");
+        assert!(surf_bundle(&"x".repeat(MAX_BODY_BYTES + 1)).is_err(), "oversize");
+        assert!(project(&reply(None, SURF_PATH, "Ok", "application/json", "{}", "aa"), "aa", SURF_PATH, 2000, NOW).is_err());
+    }
+
+    #[test]
+    fn surf_refusals_before_paying_say_why_and_that_nothing_was_paid() {
+        for (status, code) in [("Forbidden", "surf_contacts_only"), ("PayloadTooLarge", "surf_too_large"), ("NotFound", "porch_not_found")] {
+            let q = serde_json::json!({"node_id": "a", "path": SURF_PATH, "status": status, "amount_msat": null, "max_routing_fee_msat": 0, "max_total_msat": 0});
+            let e = quote(&q.to_string(), "a", SURF_PATH).unwrap_err();
+            assert_eq!(e.code, code, "{status}");
+            assert!(e.message.ends_with("Nothing was paid."), "{}", e.message);
+        }
+        // A page (not the bundle) that is Forbidden still means: Knock first.
+        let q = serde_json::json!({"node_id": "a", "path": "/x.md", "status": "Forbidden", "amount_msat": null, "max_routing_fee_msat": 0, "max_total_msat": 0});
+        assert_eq!(quote(&q.to_string(), "a", "/x.md").unwrap_err().code, "porch_knock_first");
+        for (status, reason) in [(403, "surf_contacts_only"), (409, "surf_too_large")] {
+            let body = serde_json::json!({"reason": reason, "error": "x"}).to_string();
+            assert!(matches!(answer(status, &body), Some(Answer::Refused(e)) if e.code == reason), "{reason}");
+        }
+    }
+
     #[test]
     fn paths_are_the_card_and_flat_visible_pages() {
         assert_eq!(porch_path("/front-door.json").unwrap(), CARD_PATH);
+        assert_eq!(porch_path("surf.json").unwrap(), SURF_PATH);
         assert_eq!(porch_path(" index.md ").unwrap(), "/index.md");
         assert_eq!(porch_path("/notes.txt").unwrap(), "/notes.txt");
         for bad in ["/page.html", "/blog/post.md", "/../x.md", "/.draft.md", "/a%2fb.md", "/x\u{0}.md", "", "/", "/front-door.seq"] {
