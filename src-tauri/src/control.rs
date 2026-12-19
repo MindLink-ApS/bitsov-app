@@ -831,11 +831,16 @@ pub struct CallQuote {
     pub block_max_routing_fee_msat: u64,
     /// The most the caller's node can hold for the call's minutes when it
     /// sends the offer: 240 blocks (the node's hard cap on `max_call_minutes`),
-    /// each at `block_msat` plus its routing allowance. The node's own limit
+    /// each at `block_msat` plus its routing allowance, plus one closing
+    /// allowance. The node's own limit
     /// is only visible on its reservation once the offer is out, so this is
     /// the ceiling the owner agrees to before Ring; the host refuses to pay
     /// any minute of a reservation above it and hangs up.
     pub reservation_max_msat: Option<u64>,
+    /// One kind-403 closing reserve, including its routing allowance.
+    pub closing_allowance_msat: Option<u64>,
+    /// Closing reserve with no routing fee (the direct-channel minimum).
+    pub closing_min_msat: Option<u64>,
     /// Whether the caller's node keeps a call reservation for this session
     /// (genome N3: only a paired app spending under a grant). Without one the
     /// host pays no minutes, so a node-routed call is not placed at all.
@@ -856,12 +861,16 @@ pub fn with_call_blocks(mut quote: CallQuote, table: Option<&PeerPrice>) -> Call
     let fee = quote.offer_max_routing_fee_msat;
     // A ceiling the renderer cannot hold exactly (a JS number) or that
     // overflows is no ceiling: such a quote places no node-routed call.
+    let closing = advert_closing_allowance_msat(table, fee);
     let max = block.and_then(|price| price.checked_add(fee))
         .and_then(|per_block| per_block.checked_mul(CALL_MAX_BLOCKS))
+        .and_then(|minutes| minutes.checked_add(closing?))
         .filter(|max| *max <= MAX_SAFE_MSAT);
     quote.block_msat = block.filter(|_| max.is_some());
     quote.block_max_routing_fee_msat = if quote.block_msat.is_some() { fee } else { 0 };
     quote.reservation_max_msat = if quote.block_msat.is_some() { max } else { None };
+    quote.closing_allowance_msat = closing.filter(|_| max.is_some());
+    quote.closing_min_msat = advert_closing_allowance_msat(table, 0).filter(|_| max.is_some());
     quote
 }
 
@@ -873,6 +882,16 @@ pub fn advert_block_msat(table: Option<&PeerPrice>) -> Option<u64> {
         .and_then(|t| t.prices.get(CALL_BLOCK_PRICE_KEY).or_else(|| t.prices.get(CATEGORY_REALTIME)).copied())
         .filter(|price| *price > 0)
         .map(|price| price.max(crate::act::MIN_PAYMENT_MSAT))
+}
+
+/// The closing reserve uses kind 403, not the independently overridable
+/// answer price. The node pins at most the offer's fee cap (zero on a direct
+/// channel); it enforces the final live total before any offer payment.
+pub fn advert_closing_allowance_msat(table: Option<&PeerPrice>, fee_cap: u64) -> Option<u64> {
+    let price = table.filter(|t| !t.stale)?;
+    let price = *price.prices.get("kind:403").or_else(|| price.prices.get(CATEGORY_REALTIME))?;
+    let price = if price == 0 { 0 } else { price.max(crate::act::MIN_PAYMENT_MSAT) };
+    price.checked_add(if price == 0 { 0 } else { fee_cap }).map(|total| total.max(1_000))
 }
 
 /// The largest amount the renderer holds exactly (`Number.MAX_SAFE_INTEGER`).
@@ -889,6 +908,10 @@ pub struct MinutesConsent {
     pub block_max_routing_fee_msat: u64,
     /// The most the node may hold for the minutes, as shown (`reservation_max_msat`).
     pub max_hold_msat: u64,
+    /// Exactly one closing allowance shown with this consent. Older callers
+    /// retain their original total ceiling and provide no extra allowance.
+    #[serde(default)]
+    pub closing_allowance_msat: u64,
     /// `call_hold_renew_v1`: the owner agreed before Ring that the call goes on
     /// past this hold, renewed this many minutes at a time at the same
     /// per-minute price and routing allowance, while the node's limits allow.
@@ -899,12 +922,17 @@ pub struct MinutesConsent {
 
 impl MinutesConsent {
     /// Only a consent the quote could have shown: a payable per-minute price,
-    /// and a total no larger than 240 minutes at that price plus allowance.
+    /// and a total no larger than 240 minutes at that price and routing
+    /// allowance, plus the single explicit closing allowance.
     pub fn validated(self) -> Result<Self, String> {
         let per_block = self.block_msat.checked_add(self.block_max_routing_fee_msat)
             .ok_or("the agreed per-minute price is out of range")?;
-        let most = per_block.checked_mul(CALL_MAX_BLOCKS).ok_or("the agreed hold is out of range")?;
-        if self.block_msat < crate::act::MIN_PAYMENT_MSAT || self.max_hold_msat < per_block
+        let most = per_block.checked_mul(CALL_MAX_BLOCKS)
+            .and_then(|minutes| minutes.checked_add(self.closing_allowance_msat))
+            .ok_or("the agreed hold is out of range")?;
+        let least = per_block.checked_add(self.closing_allowance_msat)
+            .ok_or("the agreed hold is out of range")?;
+        if self.block_msat < crate::act::MIN_PAYMENT_MSAT || self.max_hold_msat < least
             || self.max_hold_msat > most || self.max_hold_msat > MAX_SAFE_MSAT {
             return Err("the agreed per-minute price or hold is out of range".into());
         }
@@ -993,6 +1021,8 @@ pub fn call_quote(live: Option<&PeerCallPrice>, own_signal_msat: u64) -> CallQuo
         block_msat: None,
         block_max_routing_fee_msat: 0,
         reservation_max_msat: None,
+        closing_allowance_msat: None,
+        closing_min_msat: None,
         minutes_payable: false,
     }
 }
@@ -1455,7 +1485,7 @@ mod tests {
 
     #[test]
     fn a_consent_holds_only_what_the_quote_showed_and_covers_only_holds_within_it() {
-        let shown = MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
+        let shown = MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, closing_allowance_msat: 0, renew_minutes: None };
         assert_eq!(shown.validated(), Ok(shown));
         for renew in [1, 10, 240] {
             let renews = MinutesConsent { renew_minutes: Some(renew), ..shown };
@@ -1466,7 +1496,7 @@ mod tests {
             MinutesConsent { max_hold_msat: 14_999, ..shown },
             MinutesConsent { block_msat: 999, ..shown },
             MinutesConsent { block_msat: u64::MAX, ..shown },
-            MinutesConsent { block_msat: MAX_SAFE_MSAT, block_max_routing_fee_msat: 0, max_hold_msat: MAX_SAFE_MSAT + 1, renew_minutes: None },
+            MinutesConsent { block_msat: MAX_SAFE_MSAT, block_max_routing_fee_msat: 0, max_hold_msat: MAX_SAFE_MSAT + 1, closing_allowance_msat: 0, renew_minutes: None },
             MinutesConsent { renew_minutes: Some(0), ..shown },
             MinutesConsent { renew_minutes: Some(241), ..shown },
             MinutesConsent { renew_minutes: Some(u16::MAX), ..shown },
@@ -1487,6 +1517,67 @@ mod tests {
     }
 
     #[test]
+    fn the_call_quote_includes_exactly_one_closing_allowance() {
+        let live = PeerCallPrice { offer_msat: 10_000, signal_msat: 1_000 };
+        let table = PeerPrice { peer_id: A.into(), prices: [(CALL_BLOCK_PRICE_KEY.into(), 10_000), ("kind:403".into(), 1_000)].into(), age_secs: 1, stale: false };
+        let quote = with_call_blocks(call_quote(Some(&live), 1_000), Some(&table));
+        // 240 * (10,000 + 5,000) plus one (1,000 + 5,000) closure.
+        assert_eq!(quote.reservation_max_msat, Some(3_606_000));
+    }
+
+    #[test]
+    fn closing_inclusive_consent_checks_the_exact_boundary_and_overflow() {
+        let consent = |hold, closing| serde_json::from_value::<MinutesConsent>(serde_json::json!({
+            "block_msat": 10_000, "block_max_routing_fee_msat": 5_000,
+            "max_hold_msat": hold, "closing_allowance_msat": closing,
+        })).unwrap();
+        assert!(consent(3_606_000u64, 6_000u64).validated().is_ok());
+        assert!(consent(3_606_001u64, 6_000u64).validated().is_err());
+        assert!(consent(3_615_000u64, 6_000u64).validated().is_err(), "no extra minute");
+        assert!(consent(MAX_SAFE_MSAT + 1, 6_000u64).validated().is_err());
+        assert!(consent(u64::MAX, u64::MAX).validated().is_err());
+        // A previous caller supplies no closing authority: its original bound stays put.
+        assert!(consent(3_600_000u64, 0u64).validated().is_ok());
+        assert!(consent(3_600_001u64, 0u64).validated().is_err());
+        for (price, fee, renewal) in [(999u64, 5_000u64, 1u64), (u64::MAX, 1, 1), (10_000, 5_000, 0), (10_000, 5_000, 241)] {
+            let bad: MinutesConsent = serde_json::from_value(serde_json::json!({
+                "block_msat": price, "block_max_routing_fee_msat": fee,
+                "max_hold_msat": 3_606_000, "closing_allowance_msat": 6_000, "renew_minutes": renewal,
+            })).unwrap();
+            assert!(bad.validated().is_err());
+        }
+    }
+
+    #[test]
+    fn closing_quotes_use_hangup_overrides_and_the_closing_minimum() {
+        let live = PeerCallPrice { offer_msat: 10_000, signal_msat: 90_000 };
+        for (closing, expected, minimum) in [(0, 3_601_000, 1_000), (1, 3_606_000, 1_000), (1_000, 3_606_000, 1_000), (2_000, 3_607_000, 2_000)] {
+            let table = PeerPrice { peer_id: A.into(), prices: [
+                (CALL_BLOCK_PRICE_KEY.into(), 10_000), ("kind:401".into(), 90_000),
+                ("kind:403".into(), closing), (CATEGORY_REALTIME.into(), 30_000),
+            ].into(), age_secs: 1, stale: false };
+            let quote = with_call_blocks(call_quote(Some(&live), 1_000), Some(&table));
+            assert_eq!(quote.reservation_max_msat, Some(expected), "closing {closing}");
+            assert_eq!(quote.closing_min_msat, Some(minimum));
+            assert!(quote.closing_min_msat <= quote.closing_allowance_msat);
+        }
+        let mut table = PeerPrice { peer_id: A.into(), prices: [
+            (CALL_BLOCK_PRICE_KEY.into(), 10_000), (CATEGORY_REALTIME.into(), 2_000),
+        ].into(), age_secs: 1, stale: false };
+        assert_eq!(with_call_blocks(call_quote(Some(&live), 1_000), Some(&table)).reservation_max_msat, Some(3_607_000));
+        table.prices.remove(CATEGORY_REALTIME);
+        assert_eq!(with_call_blocks(call_quote(Some(&live), 1_000), Some(&table)).reservation_max_msat, None);
+        table.prices.insert("kind:403".into(), 1_000);
+        table.stale = true;
+        assert_eq!(with_call_blocks(call_quote(Some(&live), 1_000), Some(&table)).reservation_max_msat, None);
+        table.stale = false;
+        for overflow in [MAX_SAFE_MSAT, u64::MAX] {
+            table.prices.insert("kind:403".into(), overflow);
+            assert_eq!(with_call_blocks(call_quote(Some(&live), 1_000), Some(&table)).reservation_max_msat, None);
+        }
+    }
+
+    #[test]
     fn a_minute_costs_the_callees_advertised_block_price_and_the_reservation_is_bounded() {
         let live = PeerCallPrice { offer_msat: 10_000, signal_msat: 50 };
         let table = |prices: &[(&str, u64)], stale: bool| PeerPrice {
@@ -1494,7 +1585,7 @@ mod tests {
         };
         let q = with_call_blocks(call_quote(Some(&live), 50), Some(&table(&[(CALL_BLOCK_PRICE_KEY, 10_000), (CATEGORY_REALTIME, 50)], false)));
         assert_eq!((q.block_msat, q.block_max_routing_fee_msat), (Some(10_000), 5_000));
-        assert_eq!(q.reservation_max_msat, Some(240 * 15_000));
+        assert_eq!(q.reservation_max_msat, Some(240 * 15_000 + 6_000));
         // Equal to the realtime tariff: the advert omits the per-kind key.
         let realtime = with_call_blocks(call_quote(Some(&live), 50), Some(&table(&[(CATEGORY_REALTIME, 2_000)], false)));
         assert_eq!(realtime.block_msat, Some(2_000));
@@ -1507,9 +1598,9 @@ mod tests {
             assert_eq!((q.block_msat, q.reservation_max_msat, q.block_max_routing_fee_msat), (None, None, 0));
         }
         // A maximum the renderer cannot hold exactly is no ceiling: no minute price, no call.
-        let huge = with_call_blocks(call_quote(Some(&live), 50), Some(&table(&[(CALL_BLOCK_PRICE_KEY, MAX_SAFE_MSAT / 200)], false)));
+        let huge = with_call_blocks(call_quote(Some(&live), 50), Some(&table(&[(CALL_BLOCK_PRICE_KEY, MAX_SAFE_MSAT / 200), ("kind:403", 1_000)], false)));
         assert_eq!((huge.block_msat, huge.reservation_max_msat, huge.block_max_routing_fee_msat), (None, None, 0));
-        let overflow = with_call_blocks(call_quote(Some(&live), 50), Some(&table(&[(CALL_BLOCK_PRICE_KEY, u64::MAX)], false)));
+        let overflow = with_call_blocks(call_quote(Some(&live), 50), Some(&table(&[(CALL_BLOCK_PRICE_KEY, u64::MAX), ("kind:403", 1_000)], false)));
         assert_eq!((overflow.block_msat, overflow.reservation_max_msat), (None, None));
         assert!(!q.minutes_payable, "the host sets it from the session, never the quote");
     }

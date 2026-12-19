@@ -282,6 +282,11 @@ describe('whether the callee is a direct channel peer', () => {
   const chan = (over: Partial<{ peer_pubkey: string; active: boolean; local_balance_msat: number }> = {}) => ({
     channel_id: 'c1', peer_pubkey: LN, capacity_msat: 500_000_000, local_balance_msat: 400_000_000, remote_balance_msat: 100_000_000, active: true, ...over,
   });
+  it('checks the explicit closing minimum before treating the whole call as direct', () => {
+    const quote = { ...QUOTE, closing_allowance_msat: 35_000, closing_min_msat: 30_000 };
+    expect(directChannelTo({ ln_pubkey: LN }, [chan({ local_balance_msat: 29_999 })], quote)).toBe(false);
+    expect(directChannelTo({ ln_pubkey: LN }, [chan({ local_balance_msat: 30_000 })], quote)).toBe(true);
+  });
   it('true only with the peer’s Lightning key from the node and an active channel to it that carries the offer and one minute', () => {
     expect(directChannelTo({ ln_pubkey: LN }, [chan()], QUOTE)).toBe(true);
     expect(directChannelTo({ ln_pubkey: LN.toUpperCase() }, [chan()], QUOTE)).toBe(true);

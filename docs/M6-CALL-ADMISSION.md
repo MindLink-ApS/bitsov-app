@@ -173,3 +173,46 @@ npx vitest run --configLoader runner --maxWorkers=4
 npm run build
 npm run authority
 ```
+
+## Closing-inclusive consent compatibility
+
+Call quotes include one explicit kind-403 closing allowance in the displayed
+reservation ceiling: 240 minutes at the quoted block price and routing cap,
+plus `closing_allowance_msat`. A fresh hangup advert overrides the realtime
+category; the independently overridable kind-401 answer price is not a closing
+quote. A zero hangup price reserves the node's 1,000-msat minimum. Positive
+prices use the payable floor and at most the offer's routing cap. A direct
+channel may need less. Missing or stale closing prices disable the quote.
+
+The host sends `max_hold_msat` for the minutes subtotal and
+`max_total_hold_msat` for the entire reservation. The node must enforce the
+latter before reserving or paying admission, including changes in the live
+closing quote and previously pinned holds. The app still verifies the returned
+whole hold before admitting any minute. Price, routing, renewal, exact-number,
+and overflow limits remain enforced. The closing allowance does not buy an
+extra minute or multiply on renewal.
+
+Merge and release require the node total-hold contract in
+[BitSov-bitsov#811](https://github.com/MindLink-ApS/BitSov-bitsov/pull/811).
+Older nodes reject the unknown total-hold field during request parsing, before
+this request can pay. They cannot place these calls; update the node first.
+The app never retries by stripping the ceiling. Existing uncertain-operation
+fences remain intact, so an older-node rejection may still show an unknown
+result until normal reconciliation. This does not prove that an earlier
+attempt was unpaid. Old app consent payloads with no explicit closing allowance
+retain their original total ceiling; they receive no automatic increase.
+
+This change covers reservation and grant-hold calculations, including the
+separate `closing_min_msat` used for a direct channel. Ordinary answer, ICE,
+and hangup payment quoting keeps its existing signal-price behavior; the
+closing reserve is not itself a signal payment quote. Distinct signal-kind
+prices can therefore still cause a conservative signal-preflight refusal.
+If combined with other call-button or first-hold changes, rebase and revalidate
+the combined consent display, grant preflight, and request ceilings before
+release.
+
+For new explicit closing consent, the host rechecks equality with the fresh
+closing quote and the actual offer routing cap. A changed quote, including a
+falling price, requires review before Ring. A supplied larger block fee cannot
+inflate the single closing allowance. This conservative reconfirmation leaves
+legacy consent amounts unchanged.

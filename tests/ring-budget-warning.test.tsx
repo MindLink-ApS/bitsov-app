@@ -9,7 +9,7 @@ import { render } from 'solid-js/web';
 import { setLanguagePref } from '../src/i18n';
 import { callRefusal } from '../src/control/call';
 import { amount } from '../src/control/format';
-import { callHoldMsat, knownCallLimit, ringBudgetShort, RingBudgetNote } from '../src/control/ringBudget';
+import { callHoldMsat, callMinHoldMsat, knownCallLimit, ringBudgetShort, RingBudgetNote } from '../src/control/ringBudget';
 import type { ActionError, CallQuote, NodeGrantSummary } from '../src/control/types';
 
 const A = 'a'.repeat(64);
@@ -48,6 +48,28 @@ function note(g: NodeGrantSummary | null, limit: number | null = LIMIT, quote: C
 }
 
 describe('the contact-budget line before Ring', () => {
+  it('uses explicit closing bounds for routed and direct grants instead of the answer price', () => {
+    const quote = { ...QUOTE, signal_msat: 90_000, closing_allowance_msat: 7_000, closing_min_msat: 2_000 };
+    expect(callHoldMsat(quote, 240)).toBe(3_622_000);
+    expect(callMinHoldMsat(quote, 240)).toBe(2_412_000);
+    const free = { ...quote, closing_allowance_msat: 1_000, closing_min_msat: 1_000 };
+    expect(callHoldMsat(free, 239)).toBe(3_601_000);
+    expect(callMinHoldMsat(free, 239)).toBe(2_401_000);
+  });
+
+  it('refuses explicit invalid closing bounds instead of falling back to the answer quote', () => {
+    for (const bounds of [
+      { closing_allowance_msat: null, closing_min_msat: null },
+      { closing_allowance_msat: 1_000, closing_min_msat: 2_000 },
+      { closing_allowance_msat: 0, closing_min_msat: 0 },
+      { closing_allowance_msat: Number.MAX_SAFE_INTEGER + 1, closing_min_msat: 1_000 },
+    ]) {
+      expect(callHoldMsat({ ...QUOTE, ...bounds }, 240)).toBeNull();
+      expect(callMinHoldMsat({ ...QUOTE, ...bounds }, 240)).toBeNull();
+    }
+    expect(callHoldMsat({ ...QUOTE, block_msat: Number.MAX_SAFE_INTEGER, closing_allowance_msat: 6_000, closing_min_msat: 1_000 }, 240)).toBeNull();
+  });
+
   it('the hold is the known call limit × (price + routing allowance) plus the offer and the closing hangup, each with its routing cap', () => {
     expect(callHoldMsat(QUOTE, LIMIT)).toBe(LIMIT * (BLOCK + FEE) + 10_000 + 5_000 + 1_000 + 5_000);
     expect(callHoldMsat(QUOTE, LIMIT)).toBe(HOLD);

@@ -1696,7 +1696,7 @@ export function createCallEngine(deps: CallDeps) {
       const renews = limit !== null && Number.isSafeInteger(limit) && limit >= 1 && limit <= ASSUMED_CALL_LIMIT_MINUTES
         && deps.holdRenew?.() === true;
       const consent: MinutesConsent | undefined = deps.minutes && block !== null && most !== null
-        ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most, ...(renews ? { renew_minutes: limit } : {}) } : undefined;
+        ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most, ...(q.closing_allowance_msat != null ? { closing_allowance_msat: q.closing_allowance_msat } : {}), ...(renews ? { renew_minutes: limit } : {}) } : undefined;
       if (deps.authorize && !await deps.authorize(peer)) return;
       if (generation !== mediaGeneration || active() || deps.busy?.()) return;
       quote = q;

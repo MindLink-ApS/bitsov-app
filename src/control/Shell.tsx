@@ -4640,7 +4640,7 @@ function videoStatusLine(status: VideoStatus | null | undefined): string | null 
 /** How long the hold lasts, read from the hold itself: the most held divided by one minute's ceiling (price and routing). */
 function holdLength(q: CallQuote): string {
   const minute = (q.block_msat ?? 0) + (q.block_max_routing_fee_msat ?? 0);
-  const minutes = minute > 0 ? Math.floor((q.reservation_max_msat ?? 0) / minute) : 0;
+  const minutes = minute > 0 ? Math.floor(((q.reservation_max_msat ?? 0) - (q.closing_allowance_msat ?? 0)) / minute) : 0;
   if (minutes > 0 && minutes % 60 === 0) return minutes === 60 ? tr('callLimitHour') : tr('callLimitHours', String(minutes / 60));
   return tr('callLimitMinutes', String(minutes));
 }
