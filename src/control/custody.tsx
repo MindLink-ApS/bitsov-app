@@ -9,7 +9,7 @@ import type { CustodyMode } from './types';
 
 export type CustodyBadge = { label: string; tone: 'ok' | 'warn' | 'plain'; title: string; note?: string };
 
-export function custodyBadge(mode: CustodyMode | null | undefined, platform: AppPlatform = appPlatform()): CustodyBadge | null {
+export function custodyBadge(mode: CustodyMode | null | undefined, platform: AppPlatform = appPlatform(), reportedMode?: CustodyMode | null): CustodyBadge | null {
   switch (mode) {
     case 'local_seed':
       return {
@@ -28,9 +28,11 @@ export function custodyBadge(mode: CustodyMode | null | undefined, platform: App
       // phone or tablet, say what is known: the keys are not on it. One line
       // stays visible without a tap (who can spend), true whether or not the
       // box is hosted; the full warning stays in the title, word for word.
+      // An explicit hosted report keeps its label. Other reports never prove
+      // local custody and cannot weaken the effective mode or warning tone.
       if (platform !== 'desktop') {
         return {
-          label: t('extraKeysOnBoxNotDevice'),
+          label: t(reportedMode === 'hosted_custody' ? 'extraHostedCustody' : 'extraKeysOnBoxNotDevice'),
           tone: 'warn',
           title: t('extraSeedOnAnotherComputerOrServerOrThis'),
           note: t('extraWhoeverCanReachTheBoxCanSpend'),
@@ -58,9 +60,9 @@ export function custodyBadge(mode: CustodyMode | null | undefined, platform: App
   }
 }
 
-export function CustodyBadgeView(props: { mode: CustodyMode | null | undefined; platform?: AppPlatform }) {
+export function CustodyBadgeView(props: { mode: CustodyMode | null | undefined; platform?: AppPlatform; reportedMode?: CustodyMode | null }) {
   const platform = () => props.platform ?? appPlatform();
-  const badge = () => custodyBadge(props.mode, platform());
+  const badge = () => custodyBadge(props.mode, platform(), props.reportedMode);
   // A phone has no hover, so a `title` is never read there: the badge opens
   // its explanation on a tap instead.
   return (

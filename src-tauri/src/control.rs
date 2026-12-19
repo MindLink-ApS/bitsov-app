@@ -631,6 +631,10 @@ pub struct NodeOverview {
     /// Where the seed lives, as the badge shows it: see [`custody_mode`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custody_mode: Option<&'static str>,
+    /// Allowlisted report before host provenance strengthens the display mode.
+    /// Display context only; it does not prove local custody or grant authority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reported_custody_mode: Option<&'static str>,
     /// The node's call limit in minutes (1-240), so the app knows before Ring
     /// what a call will hold. Display and pre-Ring checks only; the node's
     /// reservation stays the authority. Absent when unknown or out of range.
@@ -744,6 +748,7 @@ impl NodeOverview {
             network: status.network.as_deref().and_then(ldk_network_name).map(str::to_string),
             // Provenance is applied by the caller (`verified_local_node`); raw
             // report only, so tests can project both sides.
+            reported_custody_mode: custody_mode(status.custody_mode.as_deref(), true),
             custody_mode: match status.custody_mode.as_deref() {
                 Some("local_seed") => Some("local_seed"),
                 Some("encrypted_seed") => Some("encrypted_seed"),
@@ -2032,6 +2037,27 @@ mod tests {
         }
         assert_eq!(custody_mode(Some("remote_signer"), false), Some("remote_signer"));
         assert_eq!(custody_mode(Some("money_signer"), false), Some("money_signer"));
+    }
+
+    #[test]
+    fn custody_report_survives_host_projection_without_proving_local_custody() {
+        for reported in [None, Some("local_seed"), Some("encrypted_seed"), Some("hosted_custody"), Some("money_signer"), Some("remote_signer"), Some("unknown")] {
+            let status: NodeStatusResponse = serde_json::from_value(serde_json::json!({
+                "status": "ok", "node_id": "x", "custody_mode": reported,
+            })).unwrap();
+            let mut overview = NodeOverview::from_status(status, 1);
+            overview.custody_mode = custody_mode(overview.custody_mode, false);
+            let serialized = serde_json::to_value(overview).unwrap();
+            let known = reported.filter(|m| *m != "unknown");
+            assert_eq!(serialized.get("reported_custody_mode").and_then(|v| v.as_str()), known);
+            assert_eq!(serialized["custody_mode"], match reported {
+                Some("money_signer") => "money_signer",
+                Some("remote_signer") => "remote_signer",
+                _ => "hosted_custody",
+            });
+        }
+        let old: NodeStatusResponse = serde_json::from_str(r#"{"status":"ok","node_id":"x"}"#).unwrap();
+        assert!(serde_json::to_value(NodeOverview::from_status(old, 1)).unwrap().get("reported_custody_mode").is_none());
     }
 
     #[test]
