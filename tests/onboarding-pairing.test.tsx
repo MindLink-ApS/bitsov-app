@@ -142,8 +142,13 @@ describe('phone onboarding has no local-node step', () => {
         <Onboarding status={() => booting} pairing={() => starting} trustAck={() => false} onRetry={() => {}} phone={phone} />
       ), mount);
       const details = [...mount.querySelectorAll('details')];
-      // Neither device may hide the home-node choice behind a disclosure.
-      expect(mount.querySelector('[data-target="network"]')!.closest('details')).toBeNull();
+      // A phone keeps its only path on the open screen. A Mac keeps This Mac open and the home box under Advanced.
+      const home = mount.querySelector('[data-target="network"]')!;
+      if (phone) expect(home.closest('details')).toBeNull();
+      else {
+        expect(home.closest('details.node-target-advanced')).not.toBeNull();
+        expect(mount.querySelector('[data-target="local"]')!.closest('details')).toBeNull();
+      }
       for (const d of details) {
         const summary = d.querySelector(':scope > summary');
         expect(summary, d.outerHTML.slice(0, 80)).not.toBeNull();
@@ -462,9 +467,10 @@ describe('pairing panel', () => {
     expect(el.textContent).toContain('restore an existing identity');
   });
 
-  it('a fresh computer shows "Joining from another device?" without opening Advanced; it opens the scan-or-paste form', () => {
+  it('a fresh computer keeps "Joining from another device?" under Advanced; it opens the scan-or-paste form', () => {
     const el = show(starting, booting);
     const join = el.querySelector('[data-join-from-device]')!;
+    expect(join.closest('details.node-target-advanced')).not.toBeNull();
     expect(join.textContent).toBe('Joining from another device? Scan or paste its ticket');
     expect(el.querySelector('[data-remote-access]')).toBeNull();
     el.querySelector<HTMLButtonElement>('[data-join-open]')!.click();
@@ -528,12 +534,14 @@ describe('pairing panel', () => {
     expect(mount.querySelector('[data-remote-access]')).not.toBeNull();
   });
 
-  it('a computer offers both node locations without an Advanced disclosure', () => {
+  it('a computer keeps This Mac open and a box at home under Advanced', () => {
     const el = show(starting, booting);
     expect(el.querySelector('[data-target="local"]')).not.toBeNull();
+    expect(el.querySelector('[data-target="local"]')!.closest('details')).toBeNull();
     expect(el.querySelector('h1')!.textContent).toBe('Where should your box run?');
     expect(el.querySelector('[data-target="network"] strong')!.textContent).toBe('A box at home');
-    expect(el.querySelector('[data-target="network"]')!.closest('details')).toBeNull();
+    expect(el.querySelector('[data-target="network"]')!.closest('details.node-target-advanced')).not.toBeNull();
+    expect(el.querySelector('.node-target-advanced > summary')!.textContent).toBe('Advanced');
   });
 
   it('an iPhone (phone set, no Android mobile flag) never shows the "Joining from another device?" link', () => {
@@ -558,8 +566,8 @@ describe('pairing panel', () => {
     // Said at the fork: a node on this Mac is for this Mac only (no box or sticker assumed).
     expect(local.querySelector('[data-local-only]')!.textContent).toBe('Only this Mac can use it. A phone needs a box that stays on.');
     const home = el.querySelector<HTMLButtonElement>('[data-target="network"]')!;
-    expect(home.parentElement).toBe(local.parentElement);
-    expect(home.closest('details')).toBeNull();
+    expect(home.closest('details.node-target-advanced')).not.toBeNull();
+    expect(local.closest('details')).toBeNull();
     expect(el.querySelector('[data-target="cloud"]')).toBeNull();
     expect(el.querySelector('[data-remote-access]')).toBeNull();
     home.click();

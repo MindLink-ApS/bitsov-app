@@ -24,7 +24,7 @@ export function LocalNodeSetup(props: {
     catch (e) { props.onIntent?.(null); setError(String(e)); }
     finally { setBusy(false); }
   };
-  return <div class="panel" data-local-setup aria-busy={busy()}>
+  return <div class="panel" data-local-setup data-create-or-restore aria-busy={busy()}>
     <h2>{t('obSetUpMacTitle')}</h2>
     <p>{t('obSetUpMacShort')}</p>
     <details class="node-details" data-setup-details>

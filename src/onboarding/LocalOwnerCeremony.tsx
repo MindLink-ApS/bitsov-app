@@ -136,8 +136,10 @@ export function LocalOwnerCeremony(props: {
     ceremonyId = undefined;
     if (alive) { disarmExpiry(); setStep('start'); setError(t('obLocalSetupCancelled')); }
   });
-  const finalize = () => run(async () => {
-    const disclosureShown = step() === 'backup' && showTrustDisclosure();
+  const finalize = (skipTouchId = false) => run(async () => {
+    // Skip does not treat the press as the Touch ID reading of the disclosure.
+    // The words are still confirmed. Gate G6 stays on the trust page.
+    const disclosureShown = step() === 'backup' && showTrustDisclosure() && !skipTouchId;
     const nodeId = pendingNodeId;
     const trustNodeId = disclosureShown && !expired ? nodeId : undefined;
     const submitted = words.map(w => w.trim().toLowerCase());
@@ -219,17 +221,26 @@ export function LocalOwnerCeremony(props: {
       </Show>
       <For each={indices()}>{(index, i) => <div>
         <label for={`backup-${i()}`}>{t('obBackupWord', index + 1)}</label>
-        <input id={`backup-${i()}`} type="password" autocomplete="off" autocapitalize="none" spellcheck={false}
-          onInput={e => { words[i()] = e.currentTarget.value; }} disabled={busy()} />
+        {/* Visible on purpose: the owner checks the words they typed. The full phrase is already cleared. */}
+        <input id={`backup-${i()}`} data-backup-word type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck={false}
+          onInput={e => { words[i()] = (e.target as HTMLInputElement).value; }} disabled={busy()} />
       </div>}</For>
-      <Show when={showTrustDisclosure()}>
+      <Show when={showTrustDisclosure()} fallback={<p data-custody-sentence>{t('obLocalTrustShort')}</p>}>
         <LocalTrustDisclosure data-gate="g6-local-trust-in-setup">
           <p>{t('obLocalTrustInSetup')}</p>
         </LocalTrustDisclosure>
       </Show>
-      {/* The Touch ID sheet's own words, shown before the press, so the sheet shows nothing new. */}
-      <Show when={touchId()}><p data-backup-sheet-text>{t('obBackupTouchIdAsks', BACKUP_TOUCH_ID_REASON)}</p></Show>
-      <button disabled={busy()} onClick={finalize}>{touchId() ? t('obConfirmBackupTouchId') : t('obConfirmBackup')}</button>
+      <Show when={touchId()} fallback={<button type="button" data-backup-confirm disabled={busy()} onClick={() => finalize(false)}>{t('obConfirmBackup')}</button>}>
+        {/* One offer. The sheet's own words are on this screen, so the sheet is not a second decision. Skip confirms the words and does not add another offer. */}
+        <div data-touch-id-offer>
+          <p data-backup-sheet-text>{t('obBackupTouchIdAsks', BACKUP_TOUCH_ID_REASON)}</p>
+          <p data-touch-id-once>{t('obTouchIdOnce')}</p>
+          <div class="form-actions">
+            <button type="button" data-backup-confirm disabled={busy()} onClick={() => finalize(false)}>{t('obConfirmBackupTouchId')}</button>
+            <button type="button" class="quiet" data-touch-id-skip disabled={busy()} onClick={() => finalize(true)}>{t('obTouchIdSkip')}</button>
+          </div>
+        </div>
+      </Show>
     </Show>
     <Show when={step() === 'uncertain'}>
       <p>{t('obLocalSetupUncertain')}</p>
