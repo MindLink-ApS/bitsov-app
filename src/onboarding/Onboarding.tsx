@@ -34,6 +34,93 @@ export type NodeTarget = 'local' | 'network' | 'cloud';
 export type Stage = 'node' | 'identity' | 'fund';
 const STEP_LABEL = { node: 'obYourNode', pair: 'obPairApp', identity: 'obYourIdentity', fund: 'obAddSats' } as const;
 
+/** A home box or an internal test node. Rendered once, either on the open screen or under Advanced. */
+function ExtraTargets(props: {
+  networkSelected: boolean;
+  onNetwork: () => void;
+  networkTitle: string;
+  networkBody: string;
+  hostedBy: string | null;
+  showCloud: boolean;
+  cloudSelected: boolean;
+  onCloud: () => void;
+}) {
+  return <>
+    <button
+      type="button"
+      class="node-target-card"
+      classList={{ selected: props.networkSelected }}
+      role="radio"
+      aria-checked={props.networkSelected}
+      onClick={props.onNetwork}
+      data-target="network"
+    >
+      <div class="target-icon">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="2" width="20" height="8" rx="2" />
+          <rect x="2" y="14" width="20" height="8" rx="2" />
+          <line x1="6" y1="6" x2="6.01" y2="6" />
+          <line x1="6" y1="18" x2="6.01" y2="18" />
+        </svg>
+      </div>
+      <div class="target-info">
+        <div class="target-head">
+          <strong>{props.networkTitle}</strong>
+          <div class="row" style={{ width: 'auto', gap: 'var(--s-2)' }}>
+            <Show when={props.hostedBy} fallback={<span class="target-badge">{t('obPairingLink')}</span>}>
+              {(label) => (
+                <span class="target-badge hosted-by" data-hosted-by title={t('obHostedByName', label())}>
+                  {t('obHostedBy')}{' '}<bdi>{label()}</bdi>
+                </span>
+              )}
+            </Show>
+            <span class="target-radio-indicator" aria-hidden="true">✓</span>
+          </div>
+        </div>
+        <p>{props.networkBody}</p>
+      </div>
+    </button>
+    <Show when={props.showCloud}>
+      <button
+        type="button"
+        class="node-target-card"
+        classList={{ selected: props.cloudSelected }}
+        role="radio"
+        aria-checked={props.cloudSelected}
+        onClick={props.onCloud}
+        data-target="cloud"
+      >
+        <div class="target-icon">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+          </svg>
+        </div>
+        <div class="target-info">
+          <div class="target-head">
+            <strong>{t('obInternalTestNode')}</strong>
+            <div class="row" style={{ width: 'auto', gap: 'var(--s-2)' }}>
+              <span class="target-badge">{t('obPairingLink')}</span>
+              <span class="target-radio-indicator" aria-hidden="true">✓</span>
+            </div>
+          </div>
+          <p>{t('obTestNodeWarning')}</p>
+        </div>
+      </button>
+    </Show>
+  </>;
+}
+
+function ChoiceDetails(props: { localAvailable: boolean }) {
+  return <details class="node-details" data-choice-details>
+    <summary>{t('obChoiceDetails')}</summary>
+    <p>{t('obPaymentsNeedHome')}</p>
+    <Show when={props.localAvailable}>
+      <p>{t('obMacNodeHint')}</p>
+    </Show>
+    <p>{t('obHomeComputerHint')}</p>
+  </details>;
+}
+
 export function onboardingStage(steps: { id: string; status: string }[]): Stage {
   const by = (id: string) => steps.find((s) => s.id === id)?.status;
   const settled = (st?: string) => st === 'done' || st === 'skipped';
@@ -92,6 +179,8 @@ export function Onboarding(props: {
     phone() || props.pairing().remote || props.initialPairingLink !== undefined ? 'network' : 'local',
   );
   const localUnavailable = () => props.status().network_refusal === 'local_unavailable';
+  // This Mac is the default. A home box stays available under Advanced, so the first screen's choice is create or restore.
+  const foldHome = () => !phone() && !localUnavailable() && stage() === 'node';
   const target = () => localUnavailable() ? 'network' : props.selectedTarget ?? internalTarget();
   const setTarget = (t: NodeTarget) => {
     setInternalTarget(t);
@@ -262,7 +351,7 @@ export function Onboarding(props: {
       >
         <header class="ob-head" data-ob-head="node">
           <Show when={target() !== 'local'}><BoxIllustration /></Show>
-          <h1>{phone() ? t('obConnectDevice', device()) : t('obWhereNode')}</h1>
+          <h1>{phone() ? t('obConnectDevice', device()) : props.status().local_setup_needed && target() === 'local' ? t('obSetUpMacTitle') : t('obWhereNode')}</h1>
           <p class="lede">{phone()
             ? t('obDevicePayments', device())
             : t('obPaymentsShort')}</p>
@@ -305,90 +394,48 @@ export function Onboarding(props: {
           </button>
           </Show>
 
-          {/* A home node uses a remote pairing link. */}
-          <button
-            type="button"
-            class="node-target-card"
-            classList={{ selected: target() === 'network' }}
-            role="radio"
-            aria-checked={target() === 'network'}
-            onClick={() => setTarget('network')}
-            data-target="network"
-          >
-            <div class="target-icon">
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="2" y="2" width="20" height="8" rx="2" />
-                <rect x="2" y="14" width="20" height="8" rx="2" />
-                <line x1="6" y1="6" x2="6.01" y2="6" />
-                <line x1="6" y1="18" x2="6.01" y2="18" />
-              </svg>
-            </div>
-            <div class="target-info">
-              <div class="target-head">
-                <strong>{localUnavailable() ? t('obBetaConnectSignet') : phone() ? t('obYourNode') : t('obComputerAtHome')}</strong>
-                <div class="row" style={{ width: 'auto', gap: 'var(--s-2)' }}>
-                  <Show when={hostedBy()} fallback={<span class="target-badge">{t('obPairingLink')}</span>}>
-                    {(label) => (
-                      <span class="target-badge hosted-by" data-hosted-by title={t('obHostedByName', label())}>
-                        {t('obHostedBy')}{' '}<bdi>{label()}</bdi>
-                      </span>
-                    )}
-                  </Show>
-                  <span class="target-radio-indicator" aria-hidden="true">✓</span>
-                </div>
-              </div>
-              <p>{phone()
+          {/* A phone's only path stays on the open screen. On a Mac the home box is under Advanced, so This Mac is not a second decision. */}
+          <Show when={!foldHome()}>
+            <ExtraTargets
+              networkSelected={target() === 'network'}
+              onNetwork={() => setTarget('network')}
+              networkTitle={localUnavailable() ? t('obBetaConnectSignet') : phone() ? t('obYourNode') : t('obComputerAtHome')}
+              networkBody={phone()
                 ? t('obHomeNodeConnect', props.onScanRemote ? t('obScanOrPaste') : t('obPaste'), device())
-                : t('obHomeComputerShort')}</p>
-            </div>
-          </button>
-
-          <Show when={testNodes}>
-          {/* Internal testing only; not a product path. */}
-          <button
-            type="button"
-            class="node-target-card"
-            classList={{ selected: target() === 'cloud' }}
-            role="radio"
-            aria-checked={target() === 'cloud'}
-            onClick={() => setTarget('cloud')}
-            data-target="cloud"
-          >
-            <div class="target-icon">
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
-              </svg>
-            </div>
-            <div class="target-info">
-              <div class="target-head">
-                <strong>{t('obInternalTestNode')}</strong>
-                <div class="row" style={{ width: 'auto', gap: 'var(--s-2)' }}>
-                  <span class="target-badge">{t('obPairingLink')}</span>
-                  <span class="target-radio-indicator" aria-hidden="true">✓</span>
-                </div>
-              </div>
-              <p>{t('obTestNodeWarning')}</p>
-            </div>
-          </button>
+                : t('obHomeComputerShort')}
+              hostedBy={hostedBy()}
+              showCloud={testNodes}
+              cloudSelected={target() === 'cloud'}
+              onCloud={() => setTarget('cloud')}
+            />
           </Show>
         </div>
-        {/* The full card texts, unchanged, one tap away: the cards above say the short version. */}
-        <Show when={!phone() && stage() === 'node'}>
-          <details class="node-details" data-choice-details>
-            <summary>{t('obChoiceDetails')}</summary>
-            <p>{t('obPaymentsNeedHome')}</p>
-            <Show when={!localUnavailable()}>
-              <p>{t('obMacNodeHint')}</p>
+        <Show when={foldHome()}>
+          <details class="node-details node-target-advanced" data-setup-advanced>
+            <summary>{t('obSetupAdvanced')}</summary>
+            <div class="node-target-grid" role="radiogroup" aria-label={t('obChooseLocation')}>
+              <ExtraTargets
+                networkSelected={target() === 'network'}
+                onNetwork={() => setTarget('network')}
+                networkTitle={t('obComputerAtHome')}
+                networkBody={t('obHomeComputerShort')}
+                hostedBy={hostedBy()}
+                showCloud={testNodes}
+                cloudSelected={target() === 'cloud'}
+                onCloud={() => setTarget('cloud')}
+              />
+            </div>
+            <ChoiceDetails localAvailable />
+            <Show when={target() === 'local'}>
+              <p class="hint" data-join-from-device>
+                {t('obJoiningAnotherDevice')}{' '}
+                <button type="button" class="link" data-join-open onClick={() => setTarget('network')}>{t('obScanPasteTicket')}</button>
+              </p>
             </Show>
-            <p>{t('obHomeComputerHint')}</p>
           </details>
         </Show>
-        {/* Joining from another owner device is a first-run path of its own: directly accessible. */}
-        <Show when={!phone() && stage() === 'node' && target() === 'local'}>
-          <p class="hint" data-join-from-device>
-            {t('obJoiningAnotherDevice')}{' '}
-            <button type="button" class="link" data-join-open onClick={() => setTarget('network')}>{t('obScanPasteTicket')}</button>
-          </p>
+        <Show when={!foldHome() && !phone() && stage() === 'node'}>
+          <ChoiceDetails localAvailable={!localUnavailable()} />
         </Show>
 
         <p class="hint connect-line">

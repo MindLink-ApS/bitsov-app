@@ -57,7 +57,8 @@ it.each(['en', 'da'] as const)('shows honest, equal node choices in %s', lang =>
   expect(local.textContent).toContain(lang === 'en' ? 'Only this Mac can use it' : 'Kun denne Mac kan bruge den');
   expect(local.textContent).toContain(lang === 'en' ? 'A phone needs a box that stays on' : 'En telefon skal bruge en boks, der altid er tændt');
   expect(home.textContent).toContain(lang === 'en' ? 'A box at home' : 'En boks derhjemme');
-  expect(home.closest('details')).toBeNull();
+  expect(home.closest('details.node-target-advanced')).not.toBeNull();
+  expect(root.querySelector('.node-target-advanced > summary')!.textContent).toBe(lang === 'en' ? 'Advanced' : 'Avanceret');
   home.click();
   expect(home.getAttribute('aria-checked')).toBe('true');
   expect(root.querySelector('[data-remote-access]')).not.toBeNull();
