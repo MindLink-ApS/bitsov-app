@@ -26251,11 +26251,9 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(late.unwrap_err().code, "call_not_started");
         nothing_started(&node);
 
-        // Only a new call's offer has a start limit: a hangup is never refused by it.
+        // No time at all: refused, and still nothing sent.
         limit(0);
         assert_eq!(do_call_signal(&node.state, A, 400, OFFER, 15_000).await.unwrap_err().code, "call_not_started");
-        let hangup = r#"{"v":1,"call_id":"0123456789abcdef0123456789abcdef"}"#;
-        assert_ne!(do_call_signal(&node.state, A, 403, hangup, 6_000).await.map(|_| "").unwrap_or_else(|e| e.code), "call_not_started");
         nothing_started(&node);
 
         // Within the limit the same offer is sent and paid once.
@@ -26263,6 +26261,12 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let receipt = do_call_signal(&node.state, A, 400, OFFER, 15_000).await.unwrap();
         assert_eq!(receipt.total_msat, 15_000);
         assert_eq!(composes(&node), 1);
+
+        // Only a new call's offer has a start limit: ending that call goes out with no time left.
+        limit(0);
+        let hangup = r#"{"v":1,"call_id":"0123456789abcdef0123456789abcdef"}"#;
+        assert_ne!(do_call_signal(&node.state, A, 403, hangup, 6_000).await.map(|_| "").unwrap_or_else(|e| e.code), "call_not_started");
+        assert_eq!(composes(&node), 2, "the hangup reached the node");
     }
 
     #[tokio::test]
