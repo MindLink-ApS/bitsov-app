@@ -824,7 +824,7 @@ describe('acting from the track', () => {
     expect(card.querySelector('.kind')!.textContent).toBe('Not sure this message was sent');
     expect(card.querySelector('[data-failed-text]')!.textContent).toBe('my words');
     expect(card.querySelector('[data-failed-check]')!.textContent).toBe('Check the pending result before sending it again.');
-    const check = card.querySelector<HTMLButtonElement>('[data-failed-reconcile] [data-spend-reconcile]')!;
+    const check = card.querySelector<HTMLButtonElement>('[data-spend-reconcile]')!;
     expect(check.textContent!.trim()).toBe('Check pending result');
     expect([...card.querySelectorAll('button')].map((b) => b.textContent!.trim())).toEqual(['Check pending result']);
     expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
@@ -843,7 +843,7 @@ describe('acting from the track', () => {
     const card = $('[data-artifact="failed"]');
     if (card) {
       expect(card.querySelector('.kind')!.textContent).toBe('Message not sent');
-      expect(card.querySelector('[data-failed-reconcile]')).toBeNull();
+      expect(card.querySelector('[data-spend-reconcile]')).toBeNull();
     }
     expect(document.body.textContent).not.toContain('Not sure this message was sent');
   });
@@ -1104,7 +1104,7 @@ describe('acting from the track', () => {
     await payOnce();
     await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
     // The way out is on the payment card itself.
-    expect($('[data-artifact="failed"] [data-failed-reconcile] [data-spend-reconcile]')).not.toBeNull();
+    expect($('[data-artifact="failed"] [data-spend-reconcile]')).not.toBeNull();
     type('[data-pay-invoice]', 'lntb10n1second');
     await waitFor(() => expect(text('[data-send-disabled-reason]')).toBe(HOLD[locale]));
     expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
@@ -1163,7 +1163,7 @@ describe('acting from the track', () => {
     type('[data-pay-invoice]', 'lntb10n1second');
     await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
     expect(text('[data-send-disabled-reason]')).not.toBe(HOLD.en);
-    expect($('[data-artifact="failed"] [data-failed-reconcile]')).toBeNull();
+    expect($('[data-artifact="failed"] [data-spend-reconcile]')).toBeNull();
   });
 
   it('a Pay review open in a chat is withdrawn when a payment elsewhere goes unknown, and its confirm pays nothing', async () => {
@@ -1205,10 +1205,10 @@ describe('acting from the track', () => {
     await openShell();
     $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
     await payOnce();
-    await waitFor(() => expect($('[data-artifact="failed"] [data-failed-reconcile] [data-spend-reconcile]')).not.toBeNull());
+    await waitFor(() => expect($('[data-artifact="failed"] [data-spend-reconcile]')).not.toBeNull());
     type('[data-pay-invoice]', 'lntb10n1second');
     await waitFor(() => expect(text('[data-send-disabled-reason]')).toBe(HOLD.en));
-    $<HTMLButtonElement>('[data-artifact="failed"] [data-failed-reconcile] [data-spend-reconcile]')!.click();
+    $<HTMLButtonElement>('[data-artifact="failed"] [data-spend-reconcile]')!.click();
     await waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1));
     type('[data-pay-invoice]', 'lntb10n1second');
     // Held before the check; after it, Pay opens again.
