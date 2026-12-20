@@ -127,15 +127,6 @@ if [ -n "$NOTARY_PROFILE" ] && [ "$SIGNING_IDENTITY" = - ]; then
   echo "BITSOV_MAC_NOTARY_PROFILE requires a Developer ID signing identity." >&2
   exit 2
 fi
-SIGN_ARGS=(--force --sign "$SIGNING_IDENTITY")
-if [ "$SIGNING_IDENTITY" != - ]; then
-  SIGN_ARGS+=(--options runtime --timestamp)
-fi
-APP_SIGN_ARGS=("${SIGN_ARGS[@]}")
-if [ "$SIGNING_IDENTITY" != - ]; then
-  APP_SIGN_ARGS+=(--entitlements "${BITSOV_MAC_ENTITLEMENTS:-src-tauri/Entitlements.plist}")
-fi
-
 echo "== 1. sidecar =="
 if [ "$REMOTE_ONLY" = 1 ]; then
   echo "→ remote-only profile: no sidecar"
@@ -219,72 +210,15 @@ bash scripts/check-mac-bundle.sh "${CHECK_ARGS[@]}"
 
 # This byte-for-byte comparison must precede signing: codesign changes the
 # bundled sidecar, but must never change the authenticated source in bin/.
-echo "== 4. final signing (inside out) =="
-# Do not use --deep to sign. Visit real files/directories deepest first;
-# framework symlinks are deliberately not followed or signed twice.
-while IFS= read -r -d '' code; do
-  if [ -f "$code" ] && [ ! -L "$code" ]; then
-    if file -b "$code" | grep -q 'Mach-O'; then
-      # The main executable is signed with its containing app below.
-      if [ "$code" != "$APP/Contents/MacOS/bitsov-app" ]; then
-        codesign "${SIGN_ARGS[@]}" "$code"
-      fi
-    fi
-  elif [ -d "$code" ] && [ ! -L "$code" ]; then
-    case "$code" in
-      *.framework|*.app|*.xpc|*.appex|*.bundle)
-        codesign "${SIGN_ARGS[@]}" "$code" ;;
-    esac
-  fi
-done < <(find "$APP/Contents" -depth -print0)
-codesign "${APP_SIGN_ARGS[@]}" "$APP"
-
-if [ "$SIGNING_IDENTITY" != - ]; then
-  # Read the actual signing team, then seal a private Keychain access group.
-  # No team identifiers or machine-specific signing settings live in source.
-  TEAM_ID="$(codesign -dv --verbose=4 "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
-  BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw -o - "$APP/Contents/Info.plist")"
-  KEYCHAIN_ENTITLEMENTS="$TARGET_DIR/mac-keychain-entitlements.plist"
-  PROFILE_PLIST="$TARGET_DIR/mac-provision-profile.plist"
-  security cms -D -i "$PROVISION_PROFILE" -o "$PROFILE_PLIST"
-  CERTIFICATE_PREFIX="$TARGET_DIR/mac-signing-certificate-"
-  rm -f "${CERTIFICATE_PREFIX}0"
-  codesign --display --extract-certificates "$CERTIFICATE_PREFIX" "$APP"
-  python3 scripts/mac-keychain-entitlements.py \
-    "${BITSOV_MAC_ENTITLEMENTS:-src-tauri/Entitlements.plist}" \
-    "$KEYCHAIN_ENTITLEMENTS" "$TEAM_ID" "$BUNDLE_ID" "$PROFILE_PLIST" "${CERTIFICATE_PREFIX}0"
-  cp "$PROVISION_PROFILE" "$APP/Contents/embedded.provisionprofile"
-  codesign "${SIGN_ARGS[@]}" --entitlements "$KEYCHAIN_ENTITLEMENTS" "$APP"
+echo "== 4. sign, verify and image =="
+SIGN_APP_ARGS=(--app "$APP" --work-dir "$TARGET_DIR")
+if [ "$WANT_DMG" = 1 ]; then
+  VERSION="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+  SIGN_APP_ARGS+=(--dmg "$DMG_DIR/BitSov_${VERSION}_${DMG_ARCH}.dmg")
 fi
+bash scripts/sign-mac-app.sh "${SIGN_APP_ARGS[@]}"
 
-verify_app() {
-  # A linker signature on a standalone executable is not a bundle seal.
-  test -s "$APP/Contents/_CodeSignature/CodeResources"
-  codesign --verify --deep --strict --verbose=2 "$APP"
-}
-
-echo "== 5. signature verification =="
-verify_app
-# Optional future release path. Submit a zip, then staple the app BEFORE DMG
-# creation, so both app.zip and the image can carry the notarization ticket.
-if [ -n "$NOTARY_PROFILE" ]; then
-  NOTARY_ZIP="$TARGET_DIR/BitSov-notary.zip"
-  rm -f "$NOTARY_ZIP"
-  ditto -c -k --keepParent "$APP" "$NOTARY_ZIP"
-  xcrun notarytool submit "$NOTARY_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
-  xcrun stapler staple "$APP"
-  rm -f "$NOTARY_ZIP"
-  verify_app
-fi
-# Gatekeeper trust is separate from signature integrity. Ad-hoc is expected
-# to be rejected; preserve diagnostics without making that rejection fatal.
-if spctl -a -vv -t exec "$APP"; then
-  echo "Gatekeeper assessment: accepted"
-else
-  echo "Gatekeeper assessment: rejected (informational; expected for ad-hoc builds)"
-fi
-
-echo "== 6. inspection (informational) =="
+echo "== 5. inspection (informational) =="
 if [ "$REMOTE_ONLY" = 1 ]; then
   file "$APP/Contents/MacOS/bitsov-app"
   otool -L "$APP/Contents/MacOS/bitsov-app"
@@ -296,42 +230,6 @@ else
 fi
 codesign -dvv "$APP" 2>&1 || true
 du -sh "$APP"
-
-if [ "$WANT_DMG" = 1 ]; then
-  echo "== 7. dmg from verified app =="
-  VERSION="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
-  DMG="$DMG_DIR/BitSov_${VERSION}_${DMG_ARCH}.dmg"
-  mkdir -p "$DMG_DIR"
-  # Hosted runners sometimes report a transient busy device. Retry that one
-  # error once, from a clean path; every other failure stops at once.
-  for attempt in 1 2; do
-    rm -f "$DMG"
-    if hdiutil_out="$(hdiutil create -srcfolder "$APP" -volname BitSov -format UDZO "$DMG" 2>&1)"; then
-      printf '%s\n' "$hdiutil_out"
-      break
-    else
-      hdiutil_status=$?
-    fi
-    printf '%s\n' "$hdiutil_out" >&2
-    rm -f "$DMG"
-    if [ "$attempt" = 1 ] && printf '%s' "$hdiutil_out" | grep -q 'Resource busy'; then
-      echo "hdiutil reported Resource busy; retrying once in 15 s" >&2
-      sleep 15
-      continue
-    fi
-    exit "$hdiutil_status"
-  done
-  if [ "$SIGNING_IDENTITY" != - ]; then
-    codesign --force --sign "$SIGNING_IDENTITY" --timestamp "$DMG"
-  fi
-  if [ -n "$NOTARY_PROFILE" ]; then
-    xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
-    xcrun stapler staple "$DMG"
-  fi
-  # Checksum verification of the image; does not mount it.
-  hdiutil verify "$DMG"
-  du -h "$DMG"
-fi
 
 echo
 echo 'PACKAGE: PASS (structure, source sidecar integrity and final code signature)'

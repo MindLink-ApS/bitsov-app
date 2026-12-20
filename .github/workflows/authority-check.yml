@@ -37,12 +37,13 @@ jobs:
       # by the Mac Package workflow.
       - name: Mac bundle checker tests
         run: |
-          shellcheck scripts/package-mac.sh scripts/check-mac-bundle.sh scripts/test-check-mac-bundle.sh \
+          shellcheck scripts/package-mac.sh scripts/sign-mac-app.sh scripts/check-mac-bundle.sh scripts/test-check-mac-bundle.sh \
             scripts/make-dev-external-wrapper.sh scripts/test-dev-external-wrapper.sh
           bash scripts/test-check-mac-bundle.sh
           bash scripts/test-dev-external-wrapper.sh
           python3 scripts/test-package-mac.py
           python3 scripts/test-package-mac-arch.py
+          python3 scripts/test-sign-mac-app.py
           python3 scripts/test-build-local-mac-arm64.py
 
       # Overlay and download guards only; no build, no network.

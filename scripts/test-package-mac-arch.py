@@ -132,7 +132,7 @@ class NativePackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="native package ") as tmp:
             root = Path(tmp)
             env = self.fixture.prepare(root)
-            for name in ("package-mac.sh", "check-mac-bundle.sh"):
+            for name in ("package-mac.sh", "sign-mac-app.sh", "check-mac-bundle.sh"):
                 shutil.copy2(ROOT / "scripts" / name, root / "scripts" / name)
             (root / "src-tauri/bin").mkdir(parents=True)
             shutil.copy2(ROOT / "src-tauri/tauri.conf.json", root / "src-tauri/tauri.conf.json")
@@ -422,7 +422,7 @@ class LocalIntelPackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="local intel ") as tmp:
             root = Path(tmp)
             (root / "scripts").mkdir()
-            for name in ("package-mac.sh", "check-mac-bundle.sh", "fetch-node-sidecar.sh",
+            for name in ("package-mac.sh", "sign-mac-app.sh", "check-mac-bundle.sh", "fetch-node-sidecar.sh",
                          "build-local-mac-intel.sh"):
                 source = ROOT / "scripts" / name
                 self.assertTrue(source.is_file(), f"missing local packaging entry point: {name}")
