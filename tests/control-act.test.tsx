@@ -51,7 +51,7 @@ function stubHost(overrides: Record<string, Reply> = {}) {
     room_quote: () => ({ room_id: ROOM, members: [{ node_id: A, msat: 2000, advertised: true, connected: true }], total_msat: 2000, unreachable: [], estimate: false }),
     messages_list: () => [],
     price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
-    payments_overview: () => ({ balance_msat: 1_000_000, lightning_outbound_msat: 500_000, channels: [] }),
+    payments_overview: () => ({ balance_msat: 1_000_000, lightning_outbound_msat: 500_000, channels: [{ channel_id: 'c1', peer_pubkey: `02${'c1'.repeat(32)}`, capacity_msat: 1_000_000, local_balance_msat: 500_000, remote_balance_msat: 400_000, active: true }] }),
     fund_state: () => null,
     file_price: () => ({ principal_msat: 3000, max_routing_fee_msat: 5000, total_msat: 8000 }),
     spend_status: () => spend.v,
@@ -1019,6 +1019,21 @@ describe('acting from the track', () => {
     expect(host.used('invoice_create')[0].args).toEqual({ amount_msat: 21_000, note: 'coffee', expiry_secs: null });
     expect(host.used('spend_request')).toHaveLength(0);
     expect($('[data-artifact="invoice"] svg.qr')).not.toBeNull();
+  });
+
+  it.each([['en', 'No channels yet'], ['da', 'Ingen kanaler endnu']] as const)('a request in chat from a box with no channel says so and makes no invoice nobody could pay (%s)', async (locale, words) => {
+    setLanguagePref(locale);
+    const host = stubHost({ payments_overview: () => ({ balance_msat: 1_000_000, lightning_outbound_msat: 0, channels: [] }) });
+    await openShell();
+    $<HTMLButtonElement>('[data-composer-mode="request"]')!.click();
+    type('[data-request-amount]', '21');
+    await waitFor(() => expect(text('[data-send-disabled-reason]')).toContain(words));
+    expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+    // Enter in the form reaches the handler without the button.
+    $<HTMLFormElement>('[data-composer]')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await waitFor(() => expect(text('[data-composer-note]')).toContain(words));
+    expect(host.used('invoice_create')).toHaveLength(0);
+    expect($('[data-artifact="invoice"]')).toBeNull();
   });
 
   it('a chat invoice for 1.5 sats reads about 1 sat received, exact one tap away, never about 2', async () => {
