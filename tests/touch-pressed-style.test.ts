@@ -71,6 +71,12 @@ describe('a pressed button on a touch screen', () => {
     expect(block).toContain('.primary:hover:not(:disabled) { opacity: 1; }');
     expect(block).toContain('.primary.money:hover:not(:disabled) { background-color: var(--money); }');
     expect(block).toContain('.call-actions .call-answer:hover:not(:disabled) { background-color: var(--ok); }');
+    // The wallet's Send is an outline: money-coloured words on no fill. The money fill here would hide its words,
+    // so it takes its own rule back, later than the money rule it is as specific as.
+    expect(css).toContain(".wallet-actions [data-wallet-go='send'] { background: transparent; color: var(--money);");
+    const outlined = ".wallet-actions [data-wallet-go='send']:hover:not(:disabled) { background-color: transparent; }";
+    expect(block).toContain(outlined);
+    expect(block.indexOf(outlined)).toBeGreaterThan(block.indexOf('.primary.money:hover:not(:disabled) { background-color: var(--money); }'));
     // Colour only: the `background` shorthand here would wipe the pressed tint.
     expect(block.replace(/\/\*[\s\S]*?\*\//g, '')).not.toMatch(/background:/);
     // No button has a background image of its own for the tint to replace.
