@@ -1196,7 +1196,7 @@ describe('the Wallet page', () => {
     expect(folded($('[data-wallet-channel-comes-back]'))).toBe(false);
     expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12 500 sats more are on the chain; move them into a channel to use them here.');
     expect(folded($('[data-wallet-onchain-more]'))).toBe(false);
-    expect(text('[data-wallet-coins-come-back]')).toBe('Coins on the chain come back with your recovery words.');
+    expect(text('[data-wallet-coins-come-back]')).toBe('Coins on the chain come back with your recovery phrase.');
     expect(folded($('[data-wallet-coins-come-back]'))).toBe(false);
     const cats = $<HTMLDetailsElement>('[data-wallet-categories]')!;
     expect(cats.open).toBe(false);
@@ -1252,7 +1252,7 @@ describe('the Wallet page', () => {
     await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
     expect(text('[data-wallet-spend-now]').replace(/\s/g, ' ')).toBe('Du kan bruge 4 210 sats nu fra dine kanaler.');
     expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12 500 sats mere ligger på kæden; flyt dem til en kanal for at bruge dem her.');
-    expect(text('[data-wallet-coins-come-back]')).toBe('Mønter på kæden kommer tilbage med dine gendannelsesord.');
+    expect(text('[data-wallet-coins-come-back]')).toBe('Mønter på kæden kommer tilbage med din gendannelsessætning.');
     expect(text('[data-wallet-channel-comes-back]')).toBe('Når en kanal lukkes, kommer din del selv tilbage til din wallet; det kan tage tid og et lille gebyr.');
     expect($('[data-wallet-categories] summary')!.textContent).toBe('Hvad er der i din wallet');
     expect(text('[data-wallet-balance]').toLowerCase()).not.toMatch(/med det samme|alle dine penge/);
@@ -1291,8 +1291,8 @@ describe('the Wallet page', () => {
     stubHost({ payments_overview: () => BREAKDOWN });
     await openWallet();
     await vi.waitFor(() => expect($('[data-wallet-channel-words-alone]')).not.toBeNull());
-    expect(text('[data-wallet-channel-words-alone]')).toBe(sentence5(onboardingEn as Record<string, string>, 'Channel money does not come back with the words alone.'));
-    expect(text('[data-wallet-channel-words-alone]')).toBe('Channel money does not come back with the words alone.');
+    expect(text('[data-wallet-channel-words-alone]')).toBe(sentence5(onboardingEn as Record<string, string>, 'Channel money does not come back with the phrase alone.'));
+    expect(text('[data-wallet-channel-words-alone]')).toBe('Channel money does not come back with the phrase alone.');
     expect(folded($('[data-wallet-channel-words-alone]'))).toBe(false);
     expect(folded($('[data-wallet-channel-comes-back]'))).toBe(false);
     closeWallet();
@@ -1300,8 +1300,8 @@ describe('the Wallet page', () => {
     stubHost({ payments_overview: () => BREAKDOWN });
     await openWallet();
     await vi.waitFor(() => expect($('[data-wallet-channel-words-alone]')).not.toBeNull());
-    expect(text('[data-wallet-channel-words-alone]')).toBe(sentence5(onboardingDa as Record<string, string>, 'Penge i kanaler kommer ikke tilbage med ordene alene.'));
-    expect(text('[data-wallet-channel-words-alone]')).toBe('Penge i kanaler kommer ikke tilbage med ordene alene.');
+    expect(text('[data-wallet-channel-words-alone]')).toBe(sentence5(onboardingDa as Record<string, string>, 'Penge i kanaler kommer ikke tilbage med sætningen alene.'));
+    expect(text('[data-wallet-channel-words-alone]')).toBe('Penge i kanaler kommer ikke tilbage med sætningen alene.');
     closeWallet();
     stubHost({ payments_overview: () => ({ ...BREAKDOWN, channels: [] }) });
     await openWallet();
