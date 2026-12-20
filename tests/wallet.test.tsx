@@ -771,6 +771,24 @@ describe('the Wallet page', () => {
     expect($('[data-receive-invoice] [data-wallet-qr]')).toBeNull();
   });
 
+  it.each([['en', 'No channels yet'], ['da', 'Ingen kanaler endnu']] as const)('Receive over Lightning: a box with no channel says so and makes no invoice nobody could pay (%s)', async (locale, words) => {
+    setLanguagePref(locale);
+    const host = stubHost({ payments_overview: () => ({ ...WALLET, channels: [] }) });
+    await openWallet('receive');
+    await vi.waitFor(() => expect($('[data-receive-no-channel]')).not.toBeNull());
+    expect(text('[data-receive-no-channel]')).toContain(words);
+    expect($('[data-receive-hint]')).toBeNull();
+    type('[data-receive-amount]', '2500');
+    expect($<HTMLButtonElement>('[data-receive-create]')!.disabled).toBe(true);
+    // Enter in the form reaches the handler without the button.
+    $<HTMLFormElement>('[data-wallet-receive] form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(host.used('invoice_create')).toHaveLength(0);
+    // The address still works: a deposit needs no channel.
+    click('[data-receive-how="onchain"]');
+    await vi.waitFor(() => expect($('[data-receive-address]')).not.toBeNull());
+  });
+
   it('Receive over Lightning: an invoice the node reports Expired reads as not paid', async () => {
     const host = stubHost({ invoice_status: () => nodePayment('Expired', 2_500_000) });
     await openWallet('receive');
