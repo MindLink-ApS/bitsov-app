@@ -5904,6 +5904,26 @@ impl StartDeadline {
     fn passed(&self, wall_now: u64, steady_now: u64) -> bool {
         wall_now > self.wall_ms || steady_now > self.steady_ms
     }
+    /// The time left, by whichever clock has less of it.
+    fn remaining(&self) -> Duration {
+        Duration::from_millis(self.wall_ms.saturating_sub(now_ms()).min(self.steady_ms.saturating_sub(steady_ms())))
+    }
+}
+
+/// A new call's start limit, from now. Not for an offer the node already
+/// admitted, and not for a reconnect: that call is live, and a late reconnect
+/// is not a call rung late.
+fn new_offer_deadline(state: &NodeState, kind: u16, plaintext: &str, admitted: bool) -> Option<StartDeadline> {
+    (kind == act::KIND_CALL_OFFER && !admitted && !restarts_a_call(plaintext)).then(|| StartDeadline::after(call_start_limit(state)))
+}
+
+/// Runs `work` within the start limit, if there is one. `None`: the limit
+/// passed first, and `work` was dropped where it waited.
+async fn within_start<F: std::future::Future>(start: Option<StartDeadline>, work: F) -> Option<F::Output> {
+    match start {
+        Some(deadline) => tokio::time::timeout(deadline.remaining(), work).await.ok(),
+        None => Some(work.await),
+    }
 }
 
 fn budget_dir(state: &NodeState) -> Result<(PathBuf, String), ActionError> {
@@ -8932,6 +8952,8 @@ async fn offer_within_consent(
         return Err(ActionError::new(CALL_RECOVERY_MINUTES,
             "A reconnect pays its minutes from the call it restarts, so it carries no minutes of its own. Nothing was sent or paid."));
     }
+    // The start limit runs from here: the sweep and the price read below count against it.
+    let start = new_offer_deadline(state, act::KIND_CALL_OFFER, plaintext, false);
     let consent = consent.validated().map_err(ActionError::invalid)?;
     let target = control::node_id(peer).map_err(ActionError::invalid)?;
     let call_id = serde_json::from_str::<serde_json::Value>(plaintext).ok()
@@ -8941,7 +8963,8 @@ async fn offer_within_consent(
     let node_id = state.node_id.lock().unwrap().clone()
         .ok_or_else(|| ActionError::new("app_not_ready", "No node identity."))?;
     if state.call_consents.lock().unwrap().pinned_count(&node_id) >= CALL_CONSENTS_OPEN {
-        sweep_call_consents(state).await;
+        // Nothing is registered or sent yet: past the limit, the call is simply not started.
+        within_start(start, sweep_call_consents(state)).await.ok_or_else(call_not_started)?;
     }
     {
         let mut kept = state.call_consents.lock().unwrap();
@@ -8955,14 +8978,24 @@ async fn offer_within_consent(
     }
     let mut sent = true;
     let result = async {
-        let table: Option<control::PeerPrice> = get_json(state, &format!("/pricing/peers/{target}")).await.ok();
+        let read = async {
+            if cfg!(test) { pause_points::at(&state.api_base, "call_price_read").await; }
+            get_json::<control::PeerPrice>(state, &format!("/pricing/peers/{target}")).await.ok()
+        };
+        let Some(table) = within_start(start, read).await else {
+            sent = false;
+            return Err(call_not_started());
+        };
         if control::advert_block_msat(table.as_ref()).is_none_or(|block| block > consent.block_msat) {
             sent = false;
             return Err(ActionError::new("call_price_changed",
                 "Their per-minute price is no longer the one you agreed to. Nothing was sent or paid; check the price and call again."));
         }
-        do_call_signal_bounded(state, &target, act::KIND_CALL_OFFER, plaintext, max_msat, None, Some(&consent), shown_hangup).await
+        do_call_signal_started(state, &target, act::KIND_CALL_OFFER, plaintext, max_msat, None, Some(&consent), shown_hangup, start).await
     }.await;
+    // Not started in time: given up before anything was reserved or sent, so
+    // there is no call at the node to wait for.
+    if result.as_ref().is_err_and(|e| e.code == "call_not_started") { sent = false; }
     {
         let mut kept = state.call_consents.lock().unwrap();
         if let Some(entry) = kept.find_mut(&node_id, &target, &call_id) {
@@ -9659,6 +9692,17 @@ async fn do_call_signal_bounded(
     state: &NodeState, peer: &str, kind: u16, plaintext: &str, max_msat: u64,
     admission: Option<&spend_journal::OperationRecord>, minutes: Option<&control::MinutesConsent>, shown_hangup: Option<u64>,
 ) -> Result<act::CallReceipt, ActionError> {
+    let start = new_offer_deadline(state, kind, plaintext, admission.is_some());
+    do_call_signal_started(state, peer, kind, plaintext, max_msat, admission, minutes, shown_hangup, start).await
+}
+
+/// `start`: a new call's start limit, armed by the caller where the offer began.
+#[allow(clippy::too_many_arguments)]
+async fn do_call_signal_started(
+    state: &NodeState, peer: &str, kind: u16, plaintext: &str, max_msat: u64,
+    admission: Option<&spend_journal::OperationRecord>, minutes: Option<&control::MinutesConsent>, shown_hangup: Option<u64>,
+    start: Option<StartDeadline>,
+) -> Result<act::CallReceipt, ActionError> {
     if (minutes.is_some() || shown_hangup.is_some()) && kind != act::KIND_CALL_OFFER {
         return Err(ActionError::invalid("agreed minutes and a shown hangup ceiling go with an offer only"));
     }
@@ -9673,8 +9717,7 @@ async fn do_call_signal_bounded(
     }
     let mut existing_operation = admission.map(|r| r.op_id.clone()).or_else(|| pending_operation_id(state).unwrap_or_default());
     // A new call's offer is prepared within `CALL_START_LIMIT`, or not started.
-    let start_limit = (kind == act::KIND_CALL_OFFER && admission.is_none()).then(|| call_start_limit(state));
-    let not_after_ms = start_limit.map(StartDeadline::after);
+    let not_after_ms = start;
     let result = async {
     // Everything before the locked money path: reads and checks only. Nothing
     // is reserved, journaled or sent here, so giving up here proves no send.
@@ -9825,10 +9868,7 @@ async fn do_call_signal_bounded(
     };
     // The preparation ends first, then the send begins: a preparation that
     // ran out of time is dropped and never goes on to send.
-    let (auth, body, charge, target, signal_node_id) = match start_limit {
-        Some(limit) => tokio::time::timeout(limit, prepared).await.map_err(|_| call_not_started())??,
-        None => prepared.await?,
-    };
+    let (auth, body, charge, target, signal_node_id) = within_start(start, prepared).await.ok_or_else(call_not_started)??;
     let text = money_post(state, auth, "/messages/compose", body, max_msat, Some(charge)).await?;
     let reply: act::SendReply = text.decode("/messages/compose")?;
     if kind == act::KIND_CALL_ANSWER { keep_answered_call(state, &signal_node_id, &target, plaintext, stops); }
@@ -26262,11 +26302,36 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(receipt.total_msat, 15_000);
         assert_eq!(composes(&node), 1);
 
+        // A reconnect restarts a live call: it has no start limit, so with no time
+        // left it is not refused as a call that was not started.
+        limit(0);
+        let recovery = r#"{"v":1,"call_id":"1123456789abcdef0123456789abcdef","media":"audio","sdp":"v=0\na=x-bitsov-restart-of:0123456789abcdef0123456789abcdef"}"#;
+        assert!(new_offer_deadline(&node.state, 400, recovery, false).is_none());
+        assert!(new_offer_deadline(&node.state, 400, OFFER, false).is_some());
+        assert!(new_offer_deadline(&node.state, 400, OFFER, true).is_none(), "an admitted offer has none either");
+        assert_ne!(do_call_signal(&node.state, A, 400, recovery, 15_000).await.map(|_| "").unwrap_or_else(|e| e.code), "call_not_started");
+
+        // A call with agreed minutes: the limit runs from the start of the offer,
+        // so a slow price read counts. Given up there, nothing is registered as
+        // sent and the node is not asked about a call it never got.
+        limit(40);
+        let (_reading, _held) = pause_points::arm(&node.state.api_base, "call_price_read");
+        let seen = node.seen.lock().unwrap().len();
+        let sent_before = composes(&node);
+        let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
+        let fresh = r#"{"v":1,"call_id":"2123456789abcdef0123456789abcdef","media":"audio","sdp":"v=0"}"#;
+        let error = tokio::time::timeout(Duration::from_secs(5), offer_within_consent(&node.state, A, fresh, 15_000, minute, Some(6_000))).await
+            .expect("given up at the start limit, with no call check after").unwrap_err();
+        assert_eq!(error.code, "call_not_started");
+        assert_eq!(node.seen.lock().unwrap().len(), seen, "no request to the node, not even a call check");
+        assert_eq!(composes(&node), sent_before, "nothing was sent");
+
         // Only a new call's offer has a start limit: ending that call goes out with no time left.
         limit(0);
         let hangup = r#"{"v":1,"call_id":"0123456789abcdef0123456789abcdef"}"#;
+        let before = composes(&node);
         assert_ne!(do_call_signal(&node.state, A, 403, hangup, 6_000).await.map(|_| "").unwrap_or_else(|e| e.code), "call_not_started");
-        assert_eq!(composes(&node), 2, "the hangup reached the node");
+        assert_eq!(composes(&node), before + 1, "the hangup reached the node");
     }
 
     #[tokio::test]
