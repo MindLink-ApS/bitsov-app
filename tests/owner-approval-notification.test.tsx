@@ -48,7 +48,7 @@ it.each(['en', 'da'] as const)('sends one generic %s notification per background
   n.update(['memo-secret-trip-code-500000']); await flush();
   expect(native.sendNotification).toHaveBeenCalledTimes(1);
   expect(native.sendNotification).toHaveBeenCalledWith({ id: expect.any(Number), title: 'BitSov', actionTypeId: 'bitsov-owner-approval',
-    body: lang === 'en' ? 'An app is asking for your approval' : 'En app beder om din godkendelse' });
+    body: lang === 'en' ? 'An app is waiting for your approval' : 'En app venter på din godkendelse' });
   expect(JSON.stringify(native.sendNotification.mock.calls)).not.toMatch(/secret|trip|500000/);
 });
 it('opens the clicked request and restores the window, even with multiple arrivals', async () => {
