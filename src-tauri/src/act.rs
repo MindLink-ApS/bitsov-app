@@ -1131,6 +1131,24 @@ pub fn room_result(reply: &serde_json::Value, request: &serde_json::Value, max: 
     Ok((terminal, refused))
 }
 
+/// The card for a room send no member took: proven unpaid, so it may be sent again.
+pub const ROOM_NONE_REACHED: &str = "Not sent: no member could be reached. Nothing was paid.";
+
+/// A room send that reached nobody and paid nothing: the evidence passes
+/// `room_result`, every member's outcome is a refusal (which `room_result`
+/// accepts only at zero, so the total is zero too), and the node reports no
+/// admission paid again and no routing fee paid. Anything else, or evidence
+/// that does not check out, is not this: it keeps `room_result`'s answer.
+pub fn room_none_reached(reply: &serde_json::Value, request: &serde_json::Value, max: u64) -> bool {
+    let zero_or_absent = |v: &serde_json::Value| v.is_null() || v.as_u64() == Some(0);
+    room_result(reply, request, max).is_ok()
+        && reply["member_outcomes"].as_array()
+            .is_some_and(|rows| rows.iter().all(|row| row["status"].as_str() == Some("refused")))
+        && reply["amount_msat"].as_u64() == Some(0)
+        && zero_or_absent(&reply["readmission_msat"])
+        && zero_or_absent(&reply["fee_paid_msat"])
+}
+
 // ---- rooms --------------------------------------------------------------------
 
 /// One room member's share of a room message.
