@@ -66,6 +66,9 @@ export function CallSheetHead(props: { view: CallView; name: string; known: bool
         }>{callInitials(props.name)}</Show>
       </span>
       <h2 class="call-name who" id={props.nameId} data-call-name><bdi>{props.name}</bdi></h2>
+      <Show when={v().phase === 'incoming' && !props.known}>
+        <p class="call-status" data-call-unknown-contact>{tr('callNotInContacts')}</p>
+      </Show>
       <p class="call-status" id={props.statusId}>
         <span data-call-title data-call-ended={v().phase === 'ended' && !v().mediaDenied ? '' : undefined}>{callStatusLine(v(), props.name)}</span>
         <Show when={timed()}>

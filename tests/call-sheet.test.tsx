@@ -117,6 +117,7 @@ describe('the call sheet head', () => {
     setLanguagePref('da');
     dispose = render(() => <CallSheetHead view={view({ phase: 'incoming' })} name="Ukendt kontakt" known={false} nameId="n" statusId="s" now={0} />, root);
     expect(root.querySelector('h2')!.textContent).toBe('Ukendt kontakt');
+    expect(root.querySelector('[data-call-unknown-contact]')!.textContent).toBe('Ikke i dine kontakter.');
     expect(root.querySelector('[data-call-avatar="unknown"] svg')).not.toBeNull();
     expect(root.textContent).not.toMatch(/aaaa/);
     // The incoming alert announces a ringing call; the head stays quiet so it is not said twice.
@@ -424,12 +425,14 @@ describe('the call sheet in the app', () => {
     expect(panel.querySelector('h2')!.textContent).toBe('“Claimed Name” · named by themselves');
     expect(panel.querySelector('[data-call-avatar="unknown"]')).not.toBeNull();
     expect(visible(panel)).not.toMatch(/aaaa/);
+    expect(visible(panel)).toContain('Not in your contacts.');
     expect($('[data-incoming-announcement]')!.textContent).toBe('“Claimed Name” · named by themselves is calling');
     const key16 = $('[data-call-unknown-key]')!;
     expect(key16.closest('details')!.open).toBe(false);
     expect(key16.textContent).toBe('Not in your contacts. Their key starts aaaa · aaaa · aaaa · aaaa.');
     setLanguagePref('da');
     expect(panel.querySelector('h2')!.textContent).toBe('“Claimed Name” · selvvalgt navn');
+    expect(visible(panel)).toContain('Ikke i dine kontakter.');
   });
 
   it.each([
