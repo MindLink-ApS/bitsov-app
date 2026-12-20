@@ -22,6 +22,7 @@ on:
     # Once a day on the default branch. 05:00 UTC, clear of the 06:00 audit.
     - cron: '0 5 * * *'
   workflow_dispatch:
+  workflow_call:
   push:
     tags: ['v*']
   pull_request:
@@ -36,7 +37,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A fixed name: github.workflow is the caller's name when beta-packages.yml calls this.
+  group: mac-package-${{ github.ref }}
   # A new commit on a full-ci PR cancels the previous bundle. Adding another
   # label must not cancel an in-flight bundle (cancel-in-progress stays false
   # for `labeled`). Pushes, tags and the nightly are not cancelled.
@@ -134,6 +136,7 @@ jobs:
           ditto -c -k --keepParent "$app" \
             "$RUNNER_TEMP/out/BitSov-unsigned-macos-arm64.app.zip"
           cp src-tauri/target/release/bundle/dmg/*.dmg "$RUNNER_TEMP/out/"
+          (cd "$RUNNER_TEMP/out" && shasum -a 256 -- *.dmg *.zip > SHA256SUMS)
           ls -l "$RUNNER_TEMP/out"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

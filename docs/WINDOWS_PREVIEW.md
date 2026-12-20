@@ -94,3 +94,8 @@ The manual **Windows Package Remote** workflow
 native runner on a hosted Windows machine and uploads the installer,
 `build-info.txt` and `SHA256SUMS` as an artifact. It signs nothing and publishes
 nothing.
+
+The manual **Beta Packages** workflow (`.github/workflows/beta-packages.yml`)
+builds this installer together with the Mac, Linux and Android test packages from
+the same commit, and collects them with one `SHA256SUMS`. It also signs and
+publishes nothing.

@@ -3,12 +3,14 @@ name: Linux Package
 # Manual remote-only preview artifacts; no signing or release publishing.
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A fixed name: github.workflow is the caller's name when beta-packages.yml calls this.
+  group: linux-package-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:

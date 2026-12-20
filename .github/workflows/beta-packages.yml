@@ -1,0 +1,59 @@
+name: Beta Packages
+
+# Every unsigned signet test package from one commit, with one checksum list.
+# Manual-only, artifact only: no release, no signing, no secrets. A missing or
+# altered package fails the whole set.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-packages-${{ github.ref }}
+  cancel-in-progress: false
+
+# A called workflow sees this workflow's event, so the builds' own
+# workflow_dispatch conditions hold.
+jobs:
+  mac-arm64:
+    uses: ./.github/workflows/mac-package.yml
+  mac-intel:
+    uses: ./.github/workflows/mac-package-intel.yml
+    with:
+      profile: remote-only
+  windows:
+    uses: ./.github/workflows/windows-package-remote.yml
+  linux:
+    uses: ./.github/workflows/linux-package.yml
+  android:
+    uses: ./.github/workflows/android-preview.yml
+
+  collect:
+    name: One set, one checksum list
+    needs: [mac-arm64, mac-intel, windows, linux, android]
+    # Run even when a build failed or was skipped, so a missing package turns the run red.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the collector
+        run: python3 scripts/ci/test-collect-beta-packages.py
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/packages
+      - name: Verify and collect
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: >-
+          python3 scripts/ci/collect-beta-packages.py
+          --source-sha "$SOURCE_SHA" "$RUNNER_TEMP/packages" "$RUNNER_TEMP/beta"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bitsov-beta-packages-${{ github.sha }}
+          path: ${{ runner.temp }}/beta/
+          if-no-files-found: error
+          retention-days: 14

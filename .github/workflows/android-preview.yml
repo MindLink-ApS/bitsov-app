@@ -3,6 +3,7 @@ name: Android Preview
 # One ARM64 debug APK, no emulator, distribution signing, or repository secrets.
 on:
   workflow_dispatch:
+  workflow_call:
   pull_request:
     branches: [main]
     paths:
@@ -22,7 +23,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A fixed name: github.workflow is the caller's name when beta-packages.yml calls this.
+  group: android-preview-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -80,9 +82,10 @@ jobs:
           test "${#apks[@]}" -eq 1
           mkdir -p "$RUNNER_TEMP/preview"
           cp "${apks[0]}" "$RUNNER_TEMP/preview/BitSov-preview-android-arm64-$PREVIEW_SHA.apk"
+          (cd "$RUNNER_TEMP/preview" && sha256sum -- *.apk > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bitsov-preview-android-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/preview/*-preview-*.apk
+          path: ${{ runner.temp }}/preview/
           if-no-files-found: error
           retention-days: 3

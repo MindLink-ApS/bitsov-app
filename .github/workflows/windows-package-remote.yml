@@ -2,16 +2,19 @@ name: Windows Package Remote
 
 # Unsigned signet beta installer for Windows, remote node only (#501's
 # scripts/build-windows-remote.sh, native runner). Manual-only, artifact only:
-# no release, no signing, no secrets. The Windows app cannot save a pairing yet
-# (no protected storage on Windows), so this installer is install/UI only.
+# no release, no signing, no secrets. Pairings are sealed for the current Windows
+# user; run the app as a normal user, an elevated process is refused
+# (docs/WINDOWS_PREVIEW.md).
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A fixed name: github.workflow is the caller's name when beta-packages.yml calls this.
+  group: windows-package-remote-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
