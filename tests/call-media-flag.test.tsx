@@ -327,6 +327,53 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     expect(document.activeElement).toBe(field());
   });
 
+  /** Types half a message, calls, gives up before an answer, and stops at the card that offers Write instead. */
+  async function unansweredWithDraft() {
+    stubHost();
+    await openShell();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
+    const field = $<HTMLTextAreaElement>('[data-message-draft]')!;
+    field.value = 'Are you home on Sunday';
+    field.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect($('[data-call-write-instead]')).not.toBeNull());
+    return field;
+  }
+  async function pressWriteInstead(field: HTMLTextAreaElement) {
+    $<HTMLButtonElement>('[data-call-write-instead]')!.click();
+    await vi.waitFor(() => expect($('[data-call-write-instead]')).toBeNull());
+    await new Promise((r) => setTimeout(r, 20));
+    expect($('[data-message-draft]')).toBe(field);
+    expect(field.disabled).toBe(false);
+    expect(field.value).toBe('Are you home on Sunday');
+    expect(document.activeElement).toBe(field);
+  }
+
+  it.each(['pay', 'request', 'file'] as const)('Write instead goes back to the message she had typed when the chat is in %s', async (mode) => {
+    const field = await unansweredWithDraft();
+    $<HTMLButtonElement>(`[data-composer-mode="${mode}"]`)!.click();
+    await vi.waitFor(() => expect(field.disabled).toBe(true));
+    await pressWriteInstead(field);
+  });
+
+  it.each(['wallet', 'settings'] as const)('Write instead, pressed over %s, leaves the cursor in the message field', async (over) => {
+    const field = await unansweredWithDraft();
+    const opener = $<HTMLButtonElement>(over === 'wallet' ? '[data-profile]' : '.context-toggle')!;
+    opener.focus();
+    opener.click();
+    if (over === 'wallet') {
+      await vi.waitFor(() => expect($('[data-open-wallet]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-open-wallet]')!.click();
+    }
+    await vi.waitFor(() => expect($(over === 'wallet' ? '.wallet-page' : '[data-settings-open="true"]')).not.toBeNull());
+    expect(document.activeElement).not.toBe(field);
+    await pressWriteInstead(field);
+  });
+
   it('with sealing off, no seal command runs and the label and the offer are as they were', async () => {
     const host = stubHost();
     await routedLive(host);
