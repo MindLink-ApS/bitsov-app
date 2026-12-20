@@ -33079,13 +33079,16 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     #[tokio::test]
     async fn regression_money_timeout_overrides_short_read_timeout() {
         let routes: Routes = Arc::new(|m,p,b| {
-            if p == "/payments/keysend" { std::thread::sleep(Duration::from_millis(100)); }
+            if p == "/payments/keysend" { std::thread::sleep(Duration::from_secs(1)); }
             happy()(m,p,b)
         });
         let mut node = fake(AuthMode::Local, routes);
-        node.state.http = reqwest::Client::builder().timeout(Duration::from_millis(20)).build().unwrap();
-        spend_advance(&node.state, true).await.unwrap();
-        let receipt = do_payment_keysend(&node.state, &format!("03{}", "cd".repeat(32)), 5000, None, 10000).await.unwrap();
+        node.state.http = reqwest::Client::builder().timeout(Duration::from_millis(200)).build().unwrap();
+        spend_advance(&node.state, true).await.expect("payment setup must open the spending window");
+        let payment = do_payment_keysend(&node.state, &format!("03{}", "cd".repeat(32)), 5000, None, 10000).await;
+        assert!(node.posts().iter().any(|(path, _)| path == "/payments/keysend"),
+            "payment setup failed before keysend: {payment:?}");
+        let receipt = payment.unwrap();
         assert_eq!(receipt.status, "settled");
     }
 
