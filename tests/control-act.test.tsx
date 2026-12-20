@@ -824,7 +824,7 @@ describe('acting from the track', () => {
     const replies = [
       { state: 'acked', accepted: true, delivered: true, want: ['accepted', ''] },
       { state: 'sent', accepted: false, delivered: true, want: ['sent', 'Sent'] },
-      { state: 'paid', accepted: false, delivered: false, want: ['queued', 'Queued'] },
+      { state: 'paid', accepted: false, delivered: false, want: ['queued', 'Waiting for the recipient'] },
     ];
     let n = 0;
     const host = stubHost({
@@ -859,7 +859,9 @@ describe('acting from the track', () => {
     submit();
     await waitFor(() => expect($('[data-artifact="failed"][data-code="payment_unknown"]')).not.toBeNull());
     const card = text('[data-artifact="failed"]');
-    expect(card).toContain('Payment unknown · not resent');
+    // What is known and what the app will not do. No promise of a check by itself, and no button
+    // named in the label: the bar that holds it is not always drawn.
+    expect($('[data-artifact="failed"] .kind')!.textContent).toBe('We don’t know yet whether the payment went through. We won’t send it again.');
     expect(card).not.toContain('not sent');
     expect(card).not.toContain('Message not sent');
     $<HTMLButtonElement>('[data-spend-reconcile]')!.click();
@@ -945,7 +947,7 @@ describe('acting from the track', () => {
 
   it('labels a paid, refused-for-good send and a changed-text retry refusal', async () => {
     const codes = [
-      { code: 'failed_paid', message: 'Paid, and the recipient\'s node refused this message for good. The payment is not refundable. Do not send it again.', label: 'Paid · refused by their node' },
+      { code: 'failed_paid', message: 'Paid, and the recipient\'s node refused this message for good. The payment is not refundable. Do not send it again.', label: 'Paid · refused by their box' },
       { code: 'operation_mismatch', message: 'Your node refused this retry: its text differs from the message it retries. Nothing was paid.', label: 'Message not sent' },
     ];
     let n = 0;

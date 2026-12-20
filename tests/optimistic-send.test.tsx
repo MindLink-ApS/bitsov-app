@@ -74,10 +74,27 @@ describe('optimistic send', () => {
     await press('network hiccup');
     await vi.waitFor(() => expect(pending).toHaveLength(1));
     pending[0].fail({ code: 'not_dispatched', message: 'Your node did not send it. Nothing left the wallet.' });
-    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toBe('Not sent. Your message is back in the box; press Send to try again.'));
+    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toBe('Not sent. Your message is back in the message field; press Send to try again.'));
     expect(area().value).toBe('network hiccup');
     // Never a delivered or paid claim for it.
     expect(mount.textContent).not.toMatch(/network hiccup[\s\S]*paid/);
+  });
+
+  it('a room send no member could take gives the words back to send again, saying nothing was paid', async () => {
+    const { source, pending } = deferredSource();
+    await open(source);
+    await press('nobody home');
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    pending[0].fail({ code: 'room_none_reached', message: 'Not sent: no member could be reached. Nothing was paid.' });
+    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toBe('Not sent. Your message is back in the message field; press Send to try again.'));
+    expect(area().value).toBe('nobody home');
+    const card = $('[data-artifact="failed"][data-code="room_none_reached"]')!;
+    expect(card.querySelector('.kind')!.textContent).toBe('Room message not sent');
+    expect(card.querySelector('[data-failed-reason]')!.textContent).toContain('Not sent: no member could be reached. Nothing was paid.');
+    // Proven unpaid: no held text, no check-pending warning, and the queue is not held.
+    expect($('[data-failed-text]')).toBeNull();
+    expect($('[data-failed-check]')).toBeNull();
+    expect(mount.textContent).not.toMatch(/Check pending result before sending it again/);
   });
 
   it('a paid but undelivered message becomes its retry card, not a draft', async () => {
@@ -107,7 +124,7 @@ describe('optimistic send', () => {
     expect(area().value).toBe('something new');
     // Put back refuses to overwrite the newer message; the card stays.
     unsent()[0].querySelector<HTMLButtonElement>('[data-unsent-restore]')!.click();
-    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Send or clear the message in the box first'));
+    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('First send or delete what you’re writing now.'));
     expect(area().value).toBe('something new');
     expect(unsent()).toHaveLength(1);
     // With the box free, it goes back whole and the card ends.

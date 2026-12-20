@@ -457,6 +457,8 @@ export type ActionError = {
     // This Mac's Touch ID approvals (device key).
     | 'device_not_registered' | 'device_biometry' | 'device_cancelled' | 'device_unavailable' | 'device_invalid' | 'device_key' | 'device_unsupported' | 'device_remote_unsupported' | 'device_approvals_off'
     | 'room_unreachable'
+    // Every room member refused at zero: nothing was paid, so it may be sent again.
+    | 'room_none_reached'
     // Paid, not delivered (node 502 `payment_settled_send_incomplete`), and its retry.
     | 'payment_settled_undelivered' | 'retry_unavailable' | 'retry_needs_admission' | 'undelivered_pending'
     // Durable message operations (genome `message_operations_v1`): the node has not

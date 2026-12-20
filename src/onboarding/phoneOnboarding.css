@@ -27,6 +27,14 @@
 .phone-options summary::after { content: ''; width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg) translateY(-2px); transition: transform 0.15s ease; }
 .phone-options[open] > summary::after { transform: rotate(-135deg) translateY(-2px); }
 .phone-options details summary { justify-content: flex-start; }
+/* The helper's path: the same quiet control as Other options, one level up. */
+.phone-assisted summary { cursor: pointer; padding: 12px 0; list-style: none; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--muted); font-weight: 500; }
+.phone-assisted summary::-webkit-details-marker { display: none; }
+.phone-assisted summary::after { content: ''; width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg) translateY(-2px); }
+.phone-assisted[open] > summary::after { transform: rotate(-135deg) translateY(-2px); }
+.phone-assisted p { margin: 0 0 12px; line-height: 1.45; overflow-wrap: anywhere; }
+/* Leaving is not help: a rule and some air between the two. */
+.phone-leave { margin-top: 16px; padding-top: 8px; border-top: 1px solid var(--faint); }
 /* Progress, not an input: a spinner and a plain line (its own class: the shell's .phone-status is a status strip). */
 .phone-onboarding .phone-waiting { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 0; padding: 14px 0; color: var(--muted); background: none; border: 0; }
 .phone-spinner { width: 20px; height: 20px; border-radius: 50%; border: 2.5px solid var(--line-strong, #555); border-top-color: var(--ink, #efebe5); animation: phone-spin 0.9s linear infinite; flex: none; }

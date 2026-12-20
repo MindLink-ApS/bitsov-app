@@ -712,7 +712,7 @@ describe('invisible payments in the composer and the context panel', () => {
     await waitFor(() => expect(text('[data-send]')).toBe(kind === 'preset' ? 'Send' : 'Resume payments'));
     await submit();
     await waitFor(() => expect(host.used(cmd)).toHaveLength(1));
-    await waitFor(() => expect(text('[data-composer-note]')).toBe('Waiting for your approval at the node…'));
+    await waitFor(() => expect(text('[data-composer-note]')).toBe('Waiting for you: approve at your box.'));
     expect(mount.textContent).not.toContain('Approved. Press Send');
     // The owner approves at the node: the budget opens.
     hostRef.state.budget = open(rows);
@@ -750,12 +750,12 @@ describe('invisible payments in the composer and the context panel', () => {
     type('[data-composer] textarea', 'gm Robin');
     await waitFor(() => expect(text('[data-send]')).toBe('Send'));
     await submit();
-    await waitFor(() => expect(text('[data-composer-note]')).toBe('Waiting for your approval at the node…'));
+    await waitFor(() => expect(text('[data-composer-note]')).toBe('Waiting for you: approve at your box.'));
     // Approved at the node, but Robin's contact budget is already used up.
     hostRef.state.budget = open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 50_000 }]);
     await waitFor(() => expect($('[data-budget="contact_used"]')).not.toBeNull(), { timeout: 8000 });
     await waitFor(() => expect($('[data-composer-note]')).toBeNull());
-    expect(mount.textContent).not.toContain('Waiting for your approval at the node');
+    expect(mount.textContent).not.toContain('Waiting for you');
     expect(mount.textContent).not.toContain('Approved. Press Send');
     expect(host.used('message_send')).toHaveLength(0);
   }, 20_000);
