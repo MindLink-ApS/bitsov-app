@@ -351,6 +351,8 @@ describe('call unknown outcomes', () => {
     await t.giveUp();
     await t.land(hangupReceipt);
     expect(t.last()).toMatchObject({ phase: 'ended', paidMsat: 16_200, unknownCount: 0, unknownMsat: 0, pendingCount: 0, pendingMsat: 0 });
+    // The late receipt's price joins the certain floor too (10 + 1 sats, no fee ceilings).
+    expect(t.last().paidFloorMsat).toBe(11_000);
   });
 
   it.each([

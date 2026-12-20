@@ -241,6 +241,11 @@ export type CallView = {
   /** Sum of receipt ceilings (the host does not expose settled call fees). */
   paidMsat: number;
   /**
+   * What was paid for certain: the prices on this call's receipts, without their routing fees.
+   * A floor only ("at least"), never a total; a paid signal without a receipt adds nothing here.
+   */
+  paidFloorMsat?: number;
+  /**
    * Signals whose payment outcome is not known (spend_unknown /
    * payment_unknown, including a 30 s timeout), and the sum of their caps.
    * Never cleared by ending the call: the ended panel must say so.
@@ -1122,17 +1127,18 @@ export function createCallEngine(deps: CallDeps) {
     // unknown (count + cap). Never cleared by ending the call.
     const counted = view.callId === callId;
     if (counted && !owed) set({ pendingCount: view.pendingCount + 1, pendingMsat: view.pendingMsat + maxMsat });
-    /** Where one settled signal goes: paid (how much), unknown, or nothing (proven unpaid). */
-    const place = (outcome: Outcome<CallReceipt> | null, code: string): { paid: number; unknown: boolean } =>
-      outcome?.ok ? { paid: outcome.value.total_msat, unknown: false }
-        : code === 'payment_settled_undelivered' || code === 'failed_paid' ? { paid: maxMsat, unknown: false }
-        : { paid: 0, unknown: !(deps.provenUnpaid ?? provenUnpaid)(code) };
+    /** Where one settled signal goes: paid (how much, and the receipt's price as a floor), unknown, or nothing (proven unpaid). */
+    const place = (outcome: Outcome<CallReceipt> | null, code: string): { paid: number; floor: number; unknown: boolean } =>
+      outcome?.ok ? { paid: outcome.value.total_msat, floor: outcome.value.amount_msat, unknown: false }
+        : code === 'payment_settled_undelivered' || code === 'failed_paid' ? { paid: maxMsat, floor: 0, unknown: false }
+        : { paid: 0, floor: 0, unknown: !(deps.provenUnpaid ?? provenUnpaid)(code) };
     /** True when this signal was counted as unknown on this call's own totals. */
     const tally = (outcome: Outcome<CallReceipt> | null, code: string): boolean => {
       if (!counted || view.callId !== callId) return false;
       const to = place(outcome, code);
       const next: Partial<CallView> = { pendingCount: view.pendingCount - 1, pendingMsat: view.pendingMsat - maxMsat };
       if (to.paid) next.paidMsat = view.paidMsat + to.paid;
+      if (to.floor) next.paidFloorMsat = (view.paidFloorMsat ?? 0) + to.floor;
       if (to.unknown) {
         next.unknownCount = view.unknownCount + 1;
         next.unknownMsat = view.unknownMsat + maxMsat;
@@ -1150,7 +1156,8 @@ export function createCallEngine(deps: CallDeps) {
       if (view.callId !== callId) return;
       const to = place(outcome, outcome.ok ? '' : outcome.error.code);
       if (to.unknown) return;
-      set({ unknownCount: view.unknownCount - 1, unknownMsat: view.unknownMsat - maxMsat, paidMsat: view.paidMsat + to.paid });
+      set({ unknownCount: view.unknownCount - 1, unknownMsat: view.unknownMsat - maxMsat, paidMsat: view.paidMsat + to.paid,
+        ...(to.floor ? { paidFloorMsat: (view.paidFloorMsat ?? 0) + to.floor } : {}) });
     };
     let r: Outcome<CallReceipt>;
     let signal: Promise<Outcome<CallReceipt>> | undefined;
@@ -1753,6 +1760,8 @@ export function createCallEngine(deps: CallDeps) {
         // A refusal the app words itself stays the line; the node's own text goes under Details.
         const plain = session ? refusalWords(r.error) : null;
         if (plain) endSaying(plain, r.error.message, callRefusal(r.error));
+        // No minutes session, but the code is proven unpaid: the app's words, the host's text under Details.
+        else if (r.error.code === 'call_liquidity_insufficient') endSaying(() => tr('caCallLiquidityRefused'), r.error.message);
         else endRawly('caCallEndPlaceFailed', r.error.message);
         return;
       }

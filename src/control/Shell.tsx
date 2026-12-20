@@ -4997,6 +4997,16 @@ export function CallPanel(props: {
     const m = v().minutes;
     return !!m && (m.paying || m.lostMinute || m.undeliveredMinute || m.stop?.code === 'payment_unknown');
   };
+  /** A minute whose payment result is open (in flight, lost or unknown): the most cautious line wins over an undelivered one. */
+  const minuteOpen = () => {
+    const m = v().minutes;
+    return !!m && (m.paying || m.lostMinute || m.stop?.code === 'payment_unknown');
+  };
+  /**
+   * What was paid for certain: the receipts' prices, plus an undelivered minute's settled price when the host reported it
+   * (only a paid-not-delivered answer records it, so it stays settled money however that minute is resolved later).
+   */
+  const paidFloor = () => (v().paidFloorMsat ?? 0) + (v().minutes?.undeliveredPaidMsat ?? 0);
   const totalShown = () => v().phase === 'ended' && minutesLineEnded() && v().unknownCount === 0 && !minuteUnresolved() && callTotalMsat(v()) > 0;
   /**
    * The ended call can cost nothing more, on positive evidence only: no signal payment in flight or unknown,
@@ -5081,6 +5091,18 @@ export function CallPanel(props: {
           </Show>
         }>
           <Switch>
+            {/* A minute's payment result is not known: no cost is known. Only what is certain is said, as a floor. */}
+            <Match when={minuteOpen()}>
+              <p class="hint" data-call-paid="unknown">{paidFloor() > 0
+                ? tr('uiCallCostUnknownAtLeast', fmtAmount(paidFloor(), 'down'))
+                : tr('uiCallCostUnknown')}</p>
+            </Match>
+            {/* Only an undelivered minute is open: it was paid (known money), its delivery is not confirmed. */}
+            <Match when={minuteUnresolved()}>
+              <p class="hint" data-call-paid="undelivered">{paidFloor() > 0
+                ? tr('uiCallCostUndeliveredAtLeast', fmtAmount(paidFloor(), 'down'))
+                : tr('uiCallCostUndelivered')}</p>
+            </Match>
             {/* Something is still in flight: never "paid nothing" (or a final total) until it settles. */}
             <Match when={totalShown() && v().pendingCount > 0}>
               <p class="hint" data-call-paid="pending">{tr('uiCallTotalSettling', fmtAmount(callTotalMsat(v()), 'up'))}</p>
