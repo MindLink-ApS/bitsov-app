@@ -161,8 +161,17 @@ export function attachmentOf(plaintext: string | null): Attachment | null {
 }
 
 /** A name without any directory part, or null when the last component is empty. */
+// Characters that hide or reorder the rest of a name: controls, format characters (bidi and
+// zero-width among them), line and paragraph separators, and fillers that draw nothing.
+const HIDDEN_IN_NAME = /[\p{Cc}\p{Cf}\u2028\u2029\u034F\u115F\u1160\u3164\uFFA0\u2800]/gu;
+
+/**
+ * The last path segment of a sender's file name, as it is shown. Hidden characters become `_`
+ * and a run of spaces one space, as the host's save name does (`safe_save_name`), so the card
+ * never reads ".pdf" for a file that ends in ".exe".
+ */
 function baseName(n: string): string | null {
-  return n.trim().split(/[\\/]/).pop()?.trim() || null;
+  return n.trim().split(/[\\/]/).pop()?.replace(HIDDEN_IN_NAME, '_').replace(/\s+/g, ' ').trim() || null;
 }
 
 /** A kind-200 message whose file this app recorded as a voice note. */

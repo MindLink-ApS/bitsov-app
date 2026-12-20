@@ -4097,7 +4097,7 @@ describe('calls in the shell', () => {
     await openShell();
     await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('aria-label')).toBe('Call Robin, up to 42 sats'));
     expect($('[data-call="video"]')!.getAttribute('aria-label')).toBe('Video call Robin, up to 42 sats');
-    expect($('[data-call="audio"]')!.getAttribute('title')).toMatch(/No STUN server is set/);
+    expect($('[data-call="audio"]')!.getAttribute('title')).toMatch(/No helper for finding a way between networks \(STUN\) is chosen/);
     ring('audio');
     await vi.waitFor(() => expect($('[data-call-panel="calling"]')).not.toBeNull());
     const cancel = $<HTMLButtonElement>('[data-call-hangup]')!;
@@ -4131,6 +4131,10 @@ describe('calls in the shell', () => {
     ring('audio');
     await vi.waitFor(() => expect($('[data-call-network-note]')).not.toBeNull());
     expect(text('[data-call-network-note]')).toContain('Settings → General → Calls');
+    // Plain words: what is missing, not the name of a server type.
+    expect(text('[data-call-network-note]')).toContain('between networks');
+    expect(text('[data-call-network-note]')).not.toContain('STUN server');
+    expect(text('[data-call-network-note]')).not.toContain('STUN is turned off');
     $<HTMLButtonElement>('[data-call-settings-link]')!.click();
     await vi.waitFor(() => expect($('[data-settings]')?.classList.contains('open')).toBe(true));
     expect($('[data-tab="general"]')!.getAttribute('aria-selected')).toBe('true');
@@ -4397,7 +4401,7 @@ describe('calls in the shell', () => {
     expect(text('[data-stun-note]')).toMatch(/your own node \(stun:mynode\.example\.org:3478\).*No third party.*This is the default\./);
     expect(localStorage.getItem('bitsov.stun')).toBeNull();
     expect($('[data-stun-own]')).toBeNull();
-    // The Call button's tooltip says the same (no "No STUN server is set").
+    // The Call button's tooltip says the same (off, not "none chosen").
     expect($('[data-call="audio"]')!.getAttribute('title')).toContain(`Uses your own node (${own}) to find a route.`);
     expect($('[data-call="audio"]')!.getAttribute('title')).not.toContain('No STUN server');
     // A call uses it with no setting saved.
@@ -4409,7 +4413,7 @@ describe('calls in the shell', () => {
     $<HTMLButtonElement>('[data-stun-clear]')!.click();
     await vi.waitFor(() => expect($('[data-stun-note]')?.getAttribute('data-stun-using')).toBe('off'));
     expect(localStorage.getItem('bitsov.stun')).toBe('off');
-    expect($('[data-call="audio"]')!.getAttribute('title')).toContain('STUN is turned off');
+    expect($('[data-call="audio"]')!.getAttribute('title')).toContain('The helper that finds a way between networks (STUN) is turned off');
     $<HTMLButtonElement>('[data-call-dismiss]')?.click();
     ring('audio');
     await vi.waitFor(() => expect(FakePc.made).toHaveLength(2));
@@ -4501,7 +4505,7 @@ describe('calls in the shell', () => {
     // The host drops an unclassified URL; cover that projected shape too.
     stubHost({ node_overview: overviewWith({ stun_source: source, stun_port: 3478, stun_url: url }) });
     await openShell();
-    expect($('[data-call="audio"]')!.getAttribute('title')).toContain('No STUN server is set');
+    expect($('[data-call="audio"]')!.getAttribute('title')).toContain('No helper for finding a way between networks (STUN) is chosen');
     $<HTMLButtonElement>('[data-profile]')!.click();
     $<HTMLButtonElement>('[data-open-settings]')!.click();
     $<HTMLButtonElement>('[data-tab="general"]')!.click();

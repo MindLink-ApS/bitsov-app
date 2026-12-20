@@ -756,6 +756,8 @@ export function ControlCenter(props: Props) {
     return t.kind === 'peer' && error?.peer === t.id.toLowerCase() ? error.message : undefined;
   };
   const [contextOpen, setContextOpen] = createSignal(false);
+  /** Counts presses of "Write instead": the open chat's composer goes back to its message. */
+  const [writeSeq, setWriteSeq] = createSignal(0);
   /** The full-screen Wallet page, on this tab; null when closed. */
   const [walletTab, setWalletTab] = createSignal<WalletTab | null>(null);
   let walletReturnFocus: HTMLElement | null = null;
@@ -3077,6 +3079,7 @@ export function ControlCenter(props: Props) {
                     onReconnect={async () => { await reconnect(); await loadThread(t()); }}
                     prefill={prefill()}
                     onPrefillUsed={() => setPrefill(null)}
+                    writeSeq={writeSeq()}
                     onContext={() => setContextOpen(true)}
                   />
                 </Match>
@@ -3321,7 +3324,7 @@ export function ControlCenter(props: Props) {
         closeAgain={() => void calls.closeAgain()}
         endStuck={() => void calls.endStuck()}
         callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote, true); }}
-        writeInstead={(peer) => { closeCallApproval(); calls.dismiss(); setWalletTab(null); setContextOpen(false); if (phoneShell()) setPhoneTab('chats'); openPeerKeepingDraft(track(), peer, setTrack); queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-message-draft]:not(:disabled)')?.focus()); }}
+        writeInstead={(peer) => { closeCallApproval(); calls.dismiss(); setWalletTab(null); setContextOpen(false); if (phoneShell()) setPhoneTab('chats'); openPeerKeepingDraft(track(), peer, setTrack); setWriteSeq((n) => n + 1); queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-message-draft]:not(:disabled)')?.focus()); }}
         callGate={callGate()}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
       />
@@ -3948,6 +3951,8 @@ function Conversation(props: {
   onReconnect: () => void;
   prefill: Prefill | null;
   onPrefillUsed: () => void;
+  /** Goes up by one when the owner asks to write here instead: see the composer. */
+  writeSeq?: number;
   onContext: () => void;
 }) {
   /** We have a budget line for them: we paid them before. The only contact status said in an empty chat. */
@@ -4202,6 +4207,7 @@ function Conversation(props: {
         now={props.now}
         prefill={props.prefill}
         onPrefillUsed={props.onPrefillUsed}
+        writeSeq={props.writeSeq}
         payRequest={payRequest()}
         paidWaiting={props.paidWaiting ?? null}
         noChannel={props.noChannel}
@@ -5205,6 +5211,8 @@ export function CallPanel(props: {
                 <Show when={again()} fallback={<button type="button" class="soft" data-call-again disabled={props.blocked || !!props.callGate} aria-describedby={props.callGate ? againGateId : undefined} onClick={() => { if (!props.callGate) void offerAgain(); }}>{tr('uiCallAgain')}</button>}>
                   {(q) => <>
                     <Show when={props.routed && q().block_msat != null}><MinutesConsent quote={q()} /></Show>
+                    {/* The same words as the first call's question, before the Ring that sets the money aside. */}
+                    <Show when={(props.phone ?? isMobilePlatform()) && props.routed && q().block_msat != null && (q().reservation_max_msat ?? 0) > 0}><p class="hint" data-call-leave-note="before">{tr('callLeaveEndsHold')}</p></Show>
                     <button type="button" class="primary money" data-call-again-confirm disabled={props.blocked || !!props.callGate} aria-describedby={props.callGate ? againGateId : undefined} onClick={() => props.callAgain(v().peer!, v().media, q())}>{tr('uiRingUpTo')} {fmtAmount(2 * callCost(q())!, 'up')}</button>
                   </>}
                 </Show>
@@ -5666,7 +5674,11 @@ function VoiceNote(props: { id: string; name: string; load: (messageId: string) 
   );
 }
 
-/** A send whose money is not settled either way, named on its card. Never "not sent". */
+/**
+ * A send whose money is not settled either way, named on its card. Never "not sent".
+ * These lines name no button: the bar that holds "Check pending result" is not drawn while the
+ * budget is being checked or for a send that costs nothing, so a line pointing at it could point at nothing.
+ */
 const FAILURE_LABEL: Partial<Record<ActionError['code'], string>> = {
   get spend_unknown() { return tr('caOutcomeUnknownPending'); },
   get payment_unknown() { return tr('caPaymentUnknownNotResent'); },
@@ -6074,6 +6086,8 @@ function UndeliveredView(props: {
       <Show when={props.onStop}>
         <button type="button" class="link" data-stop-retrying disabled={busy()} onClick={() => void run(() => props.onStop!(props.a.pendingId))}>
           {tr('uiStopRetrying')}</button>
+        {/* What stopping does to the money, before the tap: the paid amount stays paid. */}
+        <p class="hint" data-stop-retrying-means>{tr('uiStopRetryingMeans', `${sats(props.a.paid.paid_msat, 'up')} ${satUnit(props.a.paid.paid_msat, 'up')}`)}</p>
       </Show>
       <Show when={props.a.ownerApproval}>
         {(approval) => <div data-retry-owner><p>{tr('caApproveAtYourNodeThenCheck')}</p><OperatorDetails><code class="address">{approval().owner_command}</code></OperatorDetails></div>}
@@ -6531,6 +6545,8 @@ function Composer(props: {
   now: number;
   prefill?: Prefill | null;
   onPrefillUsed?: () => void;
+  /** Goes up by one when the owner asks to write here instead: the message bar comes back with its words. */
+  writeSeq?: number;
   /** A request card's Pay: prefill this invoice and show its review. Never pays. */
   payRequest?: { seq: number; bolt11: string } | null;
   hasPending?: boolean;
@@ -6963,6 +6979,21 @@ function Composer(props: {
         if (p.unsentId) props.actions.discardUnsent(props.track, p.unsentId);
         props.onPrefillUsed?.();
       },
+    ),
+  );
+
+  // "Write instead" on a call nobody answered: Pay, Request or Attach closes back to the message bar, which
+  // keeps its words. Like choosing another panel in the menu, what was filled in there stays for a return.
+  createEffect(
+    on(
+      () => props.writeSeq,
+      () => {
+        if (mode() === 'message') return;
+        composerRevision++;
+        setMode('message');
+        setNote(null);
+      },
+      { defer: true },
     ),
   );
 
