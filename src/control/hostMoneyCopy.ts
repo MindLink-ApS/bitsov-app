@@ -137,6 +137,7 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['The node reports {} msat for this read, beyond the confirmed ceiling ({}). Funds may already have moved; do not retry.', 'Boksen melder {0} msat for denne læsning, ud over det bekræftede loft ({1}). Penge kan allerede være betalt; prøv ikke igen.'],
   ['A daily total is between 1 and 100,000 sats.', 'Et dagligt beløb er mellem 1 og 100.000 sats.'],
   ['That model is off on this computer. Nothing was prepared.', 'Den model er slået fra på denne computer. Intet blev gjort klar.'],
+  ["Your box can't cap what this contact costs yet. Nothing was approved. Update your box, then try again.", 'Din boks kan ikke sætte et loft over, hvad denne kontakt koster, endnu. Intet blev godkendt. Opdater din boks, og prøv så igen.'],
   ['Your node could not be read, so nothing was prepared.', 'Din boks kunne ikke læses, så intet blev gjort klar.'],
   ['That preview expired or was already used. Nothing was sent.', 'Den forhåndsvisning er udløbet eller allerede brugt. Intet blev sendt.'],
   ['Owner approval requires this device\'s Noise session.', 'Ejerens godkendelse kræver denne enheds krypterede forbindelse.'],

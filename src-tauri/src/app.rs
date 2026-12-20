@@ -452,6 +452,9 @@ struct NodeState {
     device_policy: Mutex<device_key::Policy>,
     /// The last device registration lapsed (expired or cancelled at the node).
     device_lapsed: AtomicBool,
+    /// Tests only: how many contact approvals reached the Touch ID prompt.
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
+    relation_sign_calls: std::sync::atomic::AtomicUsize,
     /// Serializes every write of the device record (status, register, cancel).
     /// Held only around a load-compare-save, never across an await.
     device_lifecycle: Mutex<()>,
@@ -1046,6 +1049,8 @@ impl NodeState {
             #[cfg(all(desktop, not(feature = "mobile")))]
             owner: local_owner::OwnerState::default(),
             device_lapsed: AtomicBool::new(false),
+            #[cfg(all(test, desktop, not(feature = "mobile")))]
+            relation_sign_calls: std::sync::atomic::AtomicUsize::new(0),
             device_lifecycle: Mutex::new(()),
             trust_write: Mutex::new(()),
             approvals_restored: AtomicBool::new(false),
@@ -10986,6 +10991,35 @@ async fn do_device_key_cancel(state: &NodeState) -> Result<device::DeviceView, A
     Ok(device_view(state, Some(&record)))
 }
 
+/// Whether one status read lists the send contract: `paid_send_caps_v1` and
+/// `first_contact_grant_v1`, the pair the overview's send-contract line
+/// checks. A missing or null list (an rc7-shaped box) is not listed.
+fn status_lists_send_contract(status: &serde_json::Value) -> bool {
+    status["api_capabilities"].as_array().is_some_and(|caps| {
+        let has = |cap: &str| caps.iter().any(|v| v.as_str() == Some(cap));
+        has("paid_send_caps_v1") && has(grant::FIRST_CONTACT_CAPABILITY)
+    })
+}
+
+/// A contact approval opens spending that only a box listing the send
+/// contract can cap. Checked from this action's own status read, before the
+/// Touch ID prompt and before anything is sent; `Some` is the refusal. A
+/// read that fails refuses too, under its own code: an unreachable box is
+/// not an out-of-date one.
+async fn relation_send_contract_refusal(state: &NodeState) -> Option<ActionError> {
+    let status: serde_json::Value = match get_json(state, "/status").await {
+        Ok(status) => status,
+        Err(reason) => return Some(ActionError::new(
+            "price_quote_unavailable",
+            format!("Your box could not be read: {reason}. Nothing was approved. Try again."),
+        )),
+    };
+    (!status_lists_send_contract(&status)).then(|| ActionError::new(
+        "price_cap_unavailable",
+        "Your box can't cap what this contact costs yet. Nothing was approved. Update your box, then try again.",
+    ))
+}
+
 /// Open (or renew) one contact's spend envelope: the owner signs the exact
 /// terms with Touch ID, the node verifies and enforces them, and the app's
 /// spend window then opens over that grant as for any node grant.
@@ -11002,9 +11036,15 @@ async fn do_relation_approve(
     if budget_paused(state)? {
         return Err(ActionError::new("budget_paused", "Payments are paused. Resume them first."));
     }
-    // Taken before the Touch ID prompt: a Lock or Pause while the owner is
-    // at the dialog, or while the node answers, opens nothing.
+    // Taken before the first await: a Lock or Pause while the box's status is
+    // read, while the owner is at the Touch ID dialog, or while the node
+    // answers, opens nothing.
     let fence = approval_fence(state);
+    // Before the device key, the binding read or any prompt: a box that
+    // cannot cap the contact approves nothing.
+    if let Some(refusal) = relation_send_contract_refusal(state).await {
+        return Err(refusal);
+    }
     let store = device_store(state)?;
     let Some((blob, record)) = local_key(state, &store)?.filter(|(_, r)| r.registered) else {
         return Err(ActionError::new("device_not_registered", if cfg!(target_os = "android") {
@@ -11032,6 +11072,8 @@ async fn do_relation_approve(
     // node's /peers label may be the peer's own claim (PR #92 keeps those
     // apart from local petnames), and petnames never leave this Mac.
     let reason = device::contact_intent_reason(&intent);
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
+    state.relation_sign_calls.fetch_add(1, Ordering::SeqCst);
     let signature = match device_sign(blob, message, reason).await {
         Ok(signature) => signature,
         Err(e) => {
@@ -30257,6 +30299,9 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 return (403, serde_json::json!({"error": "Touch ID approvals are off on this node", "code": 403, "reason": off}).to_string());
             }
             let v = match (m, path) {
+                // A current box: contact approvals need the send contract listed.
+                ("GET", "/status") => serde_json::json!({"api_capabilities": [
+                    "paid_send_caps_v1", "room_terminal_outcomes_v1", "spend_budget_grant_v1", "first_contact_grant_v1"]}),
                 ("GET", "/pair/device-keys") => serde_json::json!({"node": "fp1", "client_id": "c1", "owner_control": true, "device_approvals": off,
                     "device_keys": if registered.load(Ordering::SeqCst) { serde_json::json!([{"key_id": "k1", "fingerprint": "K1K1-0000", "name": "mac", "registered_at": 1}]) } else { serde_json::json!([]) }}),
                 ("POST", "/pair/device-key") => {
@@ -30455,8 +30500,8 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             let routes: Routes = Arc::new(move |m, path, body| {
                 if path == "/status" {
                     let caps = if advertised {
-                        vec!["spend_budget_grant_v1", "relation_envelope_id_v1"]
-                    } else { vec!["spend_budget_grant_v1"] };
+                        vec!["paid_send_caps_v1", "first_contact_grant_v1", "spend_budget_grant_v1", "relation_envelope_id_v1"]
+                    } else { vec!["paid_send_caps_v1", "first_contact_grant_v1", "spend_budget_grant_v1"] };
                     return (200, serde_json::json!({"api_capabilities": caps}).to_string());
                 }
                 let (status, text) = device_routes(m, path, body);
@@ -30484,6 +30529,141 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             assert_eq!(reply.get("envelope_id"), Some(&expected));
             assert_eq!(reply["state"], "open");
         }
+    }
+
+    /// A box answering /status with `body` (status 200 unless given).
+    fn status_only(code: u16, body: String) -> Routes {
+        Arc::new(move |_, path, _| if path == "/status" { (code, body.clone()) } else { (0, String::new()) })
+    }
+
+    /// An rc7-shaped box (no list, a null list, or a list without the send
+    /// contract) refuses a contact approval with price_cap_unavailable before
+    /// the device key, the binding read, any Touch ID prompt or any intent.
+    #[tokio::test]
+    async fn relation_approve_on_a_box_without_the_send_contract_refuses_before_any_prompt() {
+        for status in [
+            serde_json::json!({"lightning_backend": "mock"}),
+            serde_json::json!({"api_capabilities": null}),
+            serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "spend_budget_grant_v1"]}),
+            serde_json::json!({"api_capabilities": ["first_contact_grant_v1", "spend_budget_grant_v1"]}),
+        ] {
+            let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(status_only(200, status.to_string())));
+            let s = &node.state;
+            let err = do_relation_approve(s, A, None, Some(7000)).await.unwrap_err();
+            // rc7 refusal checked here
+            assert_eq!(err.code, "price_cap_unavailable", "{status}: {}", err.message);
+            assert!(err.message.contains("Nothing was approved") && err.message.contains("Update your box"), "{}", err.message);
+            assert_eq!(s.relation_sign_calls.load(Ordering::SeqCst), 0, "{status}: no Touch ID prompt");
+            assert!(node.posts().iter().all(|(p, _)| p != "/pair/relation-intent"), "{status}: no relation intent");
+            assert!(node.targets().iter().all(|t| !t.contains("/pair/device-keys")), "{status}: no binding read");
+            assert!(node.targets().iter().any(|t| t.contains("/status")), "{status}: refused from this action's own read");
+            assert!(s.node_grant.lock().unwrap().is_none(), "{status}: nothing opened");
+        }
+    }
+
+    /// A status read that fails refuses too (fail closed), under its own
+    /// code: an unreachable or garbled box is never told to update.
+    #[tokio::test]
+    async fn relation_approve_refuses_closed_when_the_status_read_fails() {
+        for (code, body) in [(500, r#"{"error":"boom"}"#), (503, ""), (200, "not json")] {
+            let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(status_only(code, body.into())));
+            let s = &node.state;
+            let err = do_relation_approve(s, A, None, Some(7000)).await.unwrap_err();
+            // failed-read refusal checked here
+            assert_eq!(err.code, "price_quote_unavailable", "HTTP {code} {body:?}: {}", err.message);
+            assert!(err.message.contains("could not be read") && err.message.contains("Nothing was approved"), "{}", err.message);
+            assert!(!err.message.contains("Update"), "a failed read is not an out-of-date box: {}", err.message);
+            assert_eq!(s.relation_sign_calls.load(Ordering::SeqCst), 0, "no Touch ID prompt");
+            assert!(node.posts().iter().all(|(p, _)| p != "/pair/relation-intent"), "no relation intent");
+            assert!(s.node_grant.lock().unwrap().is_none());
+        }
+    }
+
+    /// A current box goes on as today: the next refusal is the device's own.
+    #[tokio::test]
+    async fn relation_approve_on_a_current_box_goes_on_to_the_device_check() {
+        let caps = serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "first_contact_grant_v1"]});
+        let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(status_only(200, caps.to_string())));
+        let err = do_relation_approve(&node.state, A, None, Some(7000)).await.unwrap_err();
+        // current-box path checked here
+        assert_eq!(err.code, "device_not_registered", "{}", err.message);
+    }
+
+    /// A Lock while this action reads the box's status is not forgotten: the
+    /// approval that follows opens nothing, even after Touch ID.
+    #[cfg(all(target_os = "macos", feature = "native-test-keys"))]
+    #[tokio::test]
+    async fn a_lock_during_the_status_read_opens_nothing() {
+        let (dn, device_routes) = device_node();
+        let hold = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(AtomicBool::new(false));
+        let (h, e) = (hold.clone(), entered.clone());
+        let routes: Routes = Arc::new(move |m, path, body| {
+            if path == "/status" && h.load(Ordering::SeqCst) {
+                e.store(true, Ordering::SeqCst);
+                while h.load(Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(1)); }
+            }
+            device_routes(m, path, body)
+        });
+        let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(routes));
+        *node.state.device_policy.lock().unwrap() = device_key::Policy::NoPromptForTests;
+        let s = &node.state;
+        do_device_key_register(s).await.unwrap();
+        dn.registered.store(true, Ordering::SeqCst);
+        do_device_key_status(s).await.unwrap();
+        *g1.grant.lock().unwrap() = relation_grant(A, 7000);
+
+        hold.store(true, Ordering::SeqCst);
+        let lock = async {
+            while !entered.load(Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(1)).await; }
+            do_spend_lock(s);
+            hold.store(false, Ordering::SeqCst);
+        };
+        let (late, ()) = tokio::join!(do_relation_approve(s, A, None, Some(7000)), lock);
+        assert_eq!(late.unwrap_err().code, "budget_needed");
+        assert_eq!(serde_json::to_value(s.spend.lock().unwrap().view(now_ms())).unwrap()["state"], "locked");
+
+        // Without a Lock the same approval opens (positive control).
+        let view = do_relation_approve(s, A, None, Some(7000)).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Open);
+    }
+
+    /// A registered device on an rc7-shaped box is never prompted; the same
+    /// device on a current box signs once and opens (positive control).
+    #[cfg(all(target_os = "macos", feature = "native-test-keys"))]
+    #[tokio::test]
+    async fn a_registered_device_on_an_rc7_box_is_never_prompted_and_a_current_box_opens() {
+        let (dn, device_routes) = device_node();
+        let current = Arc::new(AtomicBool::new(true));
+        let flag = current.clone();
+        let routes: Routes = Arc::new(move |m, path, body| {
+            if path == "/status" && !flag.load(Ordering::SeqCst) {
+                return (200, serde_json::json!({"lightning_backend": "mock"}).to_string());
+            }
+            device_routes(m, path, body)
+        });
+        let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(routes));
+        *node.state.device_policy.lock().unwrap() = device_key::Policy::NoPromptForTests;
+        let s = &node.state;
+        do_device_key_register(s).await.unwrap();
+        dn.registered.store(true, Ordering::SeqCst);
+        do_device_key_status(s).await.unwrap();
+        *g1.grant.lock().unwrap() = relation_grant(A, 7000);
+
+        current.store(false, Ordering::SeqCst);
+        let err = do_relation_approve(s, A, None, Some(7000)).await.unwrap_err();
+        // registered-device refusal checked here
+        assert_eq!(err.code, "price_cap_unavailable", "{}", err.message);
+        assert_eq!(s.relation_sign_calls.load(Ordering::SeqCst), 0, "no Touch ID prompt");
+        assert!(node.posts().iter().all(|(p, _)| p != "/pair/relation-intent"));
+        assert!(dn.intents.lock().unwrap().is_empty());
+        assert_eq!(serde_json::to_value(s.spend.lock().unwrap().view(now_ms())).unwrap()["state"], "locked");
+
+        current.store(true, Ordering::SeqCst);
+        let view = do_relation_approve(s, A, None, Some(7000)).await.unwrap();
+        assert_eq!((view.state, view.basis), (act::SpendState::Open, Some(act::SpendBasis::NodeGrant)));
+        assert_eq!(s.relation_sign_calls.load(Ordering::SeqCst), 1, "one Touch ID prompt");
+        assert_eq!(dn.intents.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -30531,7 +30711,16 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     #[cfg(all(target_os = "macos", feature = "native-test-keys"))]
     #[tokio::test]
     async fn register_once_then_a_touch_id_envelope_opens_sending_to_that_contact_only() {
-        let (dn, first) = device_node();
+        let (dn, device_routes) = device_node();
+        // The approval needs a box listing the send contract. The sends below
+        // keep the box this test always had (no first_contact_grant_v1), so
+        // their no-request assertion is checked exactly as before.
+        let approving = Arc::new(AtomicBool::new(true));
+        let still_approving = approving.clone();
+        let first: Routes = Arc::new(move |m, path, body| {
+            if path == "/status" && !still_approving.load(Ordering::SeqCst) { return (0, String::new()); }
+            device_routes(m, path, body)
+        });
         let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(first));
         // Test keys sign without a prompt; production keys always need Touch ID.
         *node.state.device_policy.lock().unwrap() = device_key::Policy::NoPromptForTests;
@@ -30565,6 +30754,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!((intents[0]["peer"].as_str(), intents[0]["budget_msat"].as_u64(), intents[0]["per_act_max_msat"].as_u64(), intents[0]["level"].as_u64()),
             (Some(A), Some(200_000), Some(7000), Some(1)));
 
+        approving.store(false, Ordering::SeqCst);
         do_message_send(s, A, false, "gm", 7000, None).await.unwrap();
         // Another contact has no envelope: refused before any request to the node.
         let before = node.posts().len();
