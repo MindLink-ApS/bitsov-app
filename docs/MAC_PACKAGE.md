@@ -313,6 +313,24 @@ BITSOV_MAC_NOTARY_PROFILE='bitsov-notary' \
   app, and re-verifies it before image creation. With `--dmg`, it also submits
   and staples the signed DMG. Submission/stapling failures are fatal.
 
+`scripts/sign-mac-app.sh` does the signing for every Mac package. To sign a
+package that CI built and people tested, without building it again, give it the
+image and its published checksum. It runs on either architecture, so an Apple
+chip Mac can sign the Intel package:
+
+```bash
+BITSOV_MAC_SIGNING_IDENTITY='Developer ID Application: Example (TEAMID)' \
+BITSOV_MAC_PROVISION_PROFILE='/path/to/profile.provisionprofile' \
+BITSOV_MAC_NOTARY_PROFILE='bitsov-notary' \
+  bash scripts/sign-mac-app.sh --from-dmg BitSov.dmg --sha256 <checksum> \
+    --work-dir signing --dmg BitSov-signed.dmg
+```
+
+It refuses a wrong checksum, an image without exactly one app, and an output
+that already exists. It never changes the input. With a notary profile set,
+Gatekeeper must accept the app before the image is made. Signing changes the
+file, so publish the checksum it prints.
+
 The real Developer ID/notarization path still needs credentialed release
 validation; offline tests only cover its command flow. `APPLE_*` environment
 variables do not opt this script into signing/notarization: Tauri runs with

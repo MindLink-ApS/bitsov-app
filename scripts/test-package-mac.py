@@ -135,6 +135,9 @@ elif name == "security":
     pathlib.Path(args[args.index("-o") + 1]).write_bytes(pathlib.Path(args[args.index("-i") + 1]).read_bytes())
 elif name == "spctl":
     assert args == ["-a", "-vv", "-t", "exec", str(app)], args
+    if os.environ["BITSOV_MAC_NOTARY_PROFILE"] and scenario != "gatekeeper-fail":
+        print("accepted", file=sys.stderr)
+        sys.exit(0)
     print("rejected (ad-hoc signature)", file=sys.stderr)
     sys.exit(3)
 elif name == "ditto":
@@ -160,7 +163,7 @@ class PackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="package mac test ") as tmp:
             root = Path(tmp)
             (root / "scripts").mkdir()
-            for name in ("package-mac.sh", "check-mac-bundle.sh", "mac-keychain-entitlements.py"):
+            for name in ("package-mac.sh", "sign-mac-app.sh", "check-mac-bundle.sh", "mac-keychain-entitlements.py"):
                 shutil.copy2(ROOT / "scripts" / name, root / "scripts" / name)
             fixture_env = self.fixture.prepare(root)
             (root / "src-tauri/bin").mkdir(parents=True)
@@ -287,6 +290,14 @@ class PackagingTests(unittest.TestCase):
                     "BITSOV_MAC_SIGNING_IDENTITY": identity, "BITSOV_MAC_NOTARY_PROFILE": "test-profile"})
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertFalse(any(e[0] == "hdiutil" for e in events))
+
+    def test_gatekeeper_must_accept_a_notarized_app(self):
+        result, events, _ = self.run_package("gatekeeper-fail", signing_env={
+            "BITSOV_MAC_SIGNING_IDENTITY": "Developer ID Application: Test",
+            "BITSOV_MAC_NOTARY_PROFILE": "test-profile"})
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Gatekeeper rejected the notarized app", result.stdout)
+        self.assertFalse(any(e[0] == "hdiutil" for e in events))
 
     def test_build_environment_overrides_conflicting_caller_settings(self):
         result, events, _ = self.run_package("success")
