@@ -10,6 +10,7 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['Not sent - nothing was paid. This room\'s details did not check out at your node. Start a new room with the same people.', 'Ikke sendt – intet blev betalt. Rummets oplysninger stemte ikke på din boks. Start et nyt rum med de samme personer.'],
   ['Not sent - nothing was paid. Your node is not in this room\'s member list.', 'Ikke sendt – intet blev betalt. Din boks er ikke på rummets medlemsliste.'],
   ['Not sent - nothing was paid. They are not in this room\'s member list.', 'Ikke sendt – intet blev betalt. De er ikke på rummets medlemsliste.'],
+  ['Not sent: no member could be reached. Nothing was paid.', 'Ikke sendt: ingen medlemmer kunne nås. Intet blev betalt.'],
   ['this contact', 'denne kontakt'],
   ['this room', 'dette rum'],
   ['Not sent - nothing was paid. Network fee would exceed your limit. ({})', 'Ikke sendt – intet blev betalt. Netværksgebyret ville overstige din grænse. ({0})'],

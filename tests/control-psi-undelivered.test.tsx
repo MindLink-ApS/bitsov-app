@@ -746,6 +746,8 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       spend_dismiss_undelivered: () => 'Stopped retrying. 2000 msat was paid and the message was not delivered; nothing more will be paid for it.',
     });
     await sendUndelivered(host);
+    // Before the tap, the card says what stopping does to the money: the paid amount stays paid.
+    expect($('[data-stop-retrying-means]')!.textContent).toBe('Stop: the 2 sats are paid, the message was not delivered, and nothing more is paid for it.');
     $<HTMLButtonElement>('[data-stop-retrying]')!.click();
     await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
     expect(host.used('spend_dismiss_undelivered').map((c) => c.args)).toEqual([{ pending_id: 'rec-1' }]);
