@@ -507,7 +507,10 @@ describe('the host op list (H1 op_list, read only)', () => {
     expect(card.textContent).toContain('Message sent before this app restarted');
     expect(card.textContent).toContain('Up to about 10 sats');
     expect($('[data-restored-state]')!.textContent).toBe('This app’s record: the result is not known yet. Check pending result before sending it again.');
-    expect(card.querySelector('button')).toBeNull();
+    const check = card.querySelector<HTMLButtonElement>('[data-spend-reconcile]');
+    expect(check?.textContent).toBe('Check pending result');
+    // The check is the only action: restored words still cannot be resent.
+    expect([...card.querySelectorAll('button')]).toEqual([check]);
     // All peers: the host's pending fence is global.
     expect(source.opList).toHaveBeenCalledWith();
   });
