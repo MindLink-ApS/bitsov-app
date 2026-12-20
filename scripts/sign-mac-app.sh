@@ -13,7 +13,7 @@
 #   --from-dmg  take the app out of this image instead. FILE must match --sha256,
 #               is never changed, and needs a Developer ID identity
 #   --work-dir  directory for temporary signing files
-#   --dmg       create a plain .dmg from the verified app
+#   --dmg       create a .dmg with the verified app and a link to Applications
 #
 # Settings (docs/MAC_PACKAGE.md): BITSOV_MAC_SIGNING_IDENTITY, default ad-hoc;
 # BITSOV_MAC_PROVISION_PROFILE; BITSOV_MAC_ENTITLEMENTS; BITSOV_MAC_NOTARY_PROFILE.
@@ -114,6 +114,7 @@ if [ -n "$SOURCE_DMG" ]; then
   trap - EXIT
 fi
 
+mkdir -p "$WORK_DIR"
 SIGN_ARGS=(--force --sign "$SIGNING_IDENTITY")
 if [ "$SIGNING_IDENTITY" != - ]; then
   SIGN_ARGS+=(--options runtime --timestamp)
@@ -195,12 +196,18 @@ if [ -n "$DMG" ]; then
   echo "== dmg from verified app =="
   mkdir -p "$(dirname "$DMG")"
   # Any failure from here on removes the image: it must never look finished.
-  trap 'rm -f "$DMG"' EXIT
+  IMAGE_DIR="$WORK_DIR/mac-image"
+  trap 'rm -f "$DMG"; rm -rf "$IMAGE_DIR"' EXIT
+  # The image shows the app next to a link to Applications, to drag it across.
+  rm -rf "$IMAGE_DIR"
+  mkdir "$IMAGE_DIR"
+  ditto "$APP" "$IMAGE_DIR/$(basename "$APP")"
+  ln -s /Applications "$IMAGE_DIR/Applications"
   # Hosted runners sometimes report a transient busy device. Retry that one
   # error once, from a clean path; every other failure stops at once.
   for attempt in 1 2; do
     rm -f "$DMG"
-    if hdiutil_out="$(hdiutil create -srcfolder "$APP" -volname BitSov -format UDZO "$DMG" 2>&1)"; then
+    if hdiutil_out="$(hdiutil create -srcfolder "$IMAGE_DIR" -volname BitSov -format UDZO "$DMG" 2>&1)"; then
       printf '%s\n' "$hdiutil_out"
       break
     else
@@ -225,6 +232,7 @@ if [ -n "$DMG" ]; then
   # Checksum verification of the image; does not mount it.
   hdiutil verify "$DMG"
   trap - EXIT
+  rm -rf "$IMAGE_DIR"
   du -h "$DMG"
   # Signing and stapling change the file, so publish this checksum.
   shasum -a 256 "$DMG"
