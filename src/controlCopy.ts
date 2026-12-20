@@ -1770,7 +1770,7 @@ export const controlDa: Record<keyof typeof controlEn, string> = {
   "caNotSentNothingPaidAnEarlierMessageWasPaid": "Ikke sendt, intet betalt: en tidligere besked blev betalt, men ikke leveret. Kontrollér først det afventende resultat.",
   "caNotSentNothingPaidAnEarlierMessageWasPaid515": "Ikke sendt, intet betalt: en tidligere besked blev betalt, men afvist af deres node. Kontrollér først det afventende resultat.",
   "caNotSentYourMessageIsBackInTheBox": "Ikke sendt. Din besked er tilbage i feltet; tryk Send for at prøve igen.",
-  "caNotSentNothingWasPaidTheMessageIsKept": "Ikke sendt. Intet blev betalt. Beskeden er gemt i denne samtale: læg den tilbage i feltet for at prøve igen.",
+  "caNotSentNothingWasPaidTheMessageIsKept": "Ikke sendt. Intet blev betalt. Beskeden er gemt i denne samtale: læg den tilbage for at rette den, og prøv igen.",
   "caThePaymentResultIsNotKnownYetCheckPending": "Betalingens resultat kendes ikke endnu. Kontrollér det afventende resultat, før du sender igen.",
   "caMessageSent": "Besked sendt.",
   "caPaidNotDelivered": "Betalt, ikke leveret.",

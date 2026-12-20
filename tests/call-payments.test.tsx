@@ -1110,6 +1110,12 @@ describe('the call engine with paid minutes', () => {
     await e.engine.place(A, 'audio', QUOTE);
     expect(e.last().paidMsat).toBe(15_000);
     expect(e.last().paidFloorMsat).toBe(10_000);
+    // The next call starts from nothing: its floor is its own receipt, not added to the call before.
+    await e.engine.hangup();
+    expect(e.last().phase).toBe('ended');
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(e.last().phase).not.toBe('ended');
+    expect(e.last().paidFloorMsat).toBe(10_000);
   });
 
   it('a liquidity refusal does not only ask for capacity: a node just restarted says the same, and waiting is enough', async () => {
