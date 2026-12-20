@@ -35,12 +35,7 @@ pub fn download_name(filename: &str) -> String {
         Some(dot) if dot > 0 && last.len() - dot <= EXT_MAX_BYTES => (&last[..dot], &last[dot + 1..]),
         _ => (last, ""),
     };
-    let ext = if raw_ext.is_empty() { String::new() } else {
-        let clean = act::safe_save_name(raw_ext);
-        // "file" is also the cleaner's fallback for nothing usable: drop it then,
-        // but keep a genuine ".file" extension.
-        if clean == "file" && raw_ext.trim() != "file" { String::new() } else { format!(".{clean}") }
-    };
+    let ext = act::safe_save_ext(raw_ext);
     let stem = act::safe_save_name(raw_stem);
     let mut end = stem.len().min(MAX_BYTES - ext.len() - SUFFIX_ROOM);
     while !stem.is_char_boundary(end) { end -= 1; }
@@ -160,6 +155,15 @@ mod tests {
         assert!(super::request("a", "text/plain", "%%%").is_err());
         let big = b64(&vec![0u8; act::FILE_MAX_BYTES + 1]);
         assert_eq!(super::request("a", "text/plain", &big).unwrap_err(), act::FILE_TOO_LARGE);
+    }
+
+    /// Windows reserves the name before the first dot, not the type after it.
+    #[test]
+    fn a_type_spelled_like_a_device_name_is_kept_and_a_device_name_is_not() {
+        for (raw, want) in [("report.prn", "report.prn"), ("document.aux", "document.aux"), ("a.CON", "a.CON"),
+                            ("con.txt", "_con.txt"), ("aux.prn", "_aux.prn"), ("x.p\u{202E}n", "x.p_n")] {
+            assert_eq!(download_name(raw), want, "{raw}");
+        }
     }
 
     #[test]

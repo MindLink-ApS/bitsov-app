@@ -1770,6 +1770,23 @@ fn cap_save_name(name: &str) -> String {
 /// of spaces that pushes the real extension out of view, never a Windows device
 /// name, capped after all of that.
 pub fn safe_save_name(filename: &str) -> String {
+    let mut name = clean_save_part(filename);
+    if is_reserved_stem(&name) {
+        name = cap_save_name(&format!("_{name}"));
+    }
+    if name.is_empty() { "file".into() } else { name }
+}
+
+/// The type of a saved file, with its dot, cleaned as a name is; empty when nothing
+/// usable is left. No device-name check: Windows reserves the part before the first
+/// dot, so "report.prn" is an ordinary file and keeps its type.
+pub fn safe_save_ext(raw_ext: &str) -> String {
+    let clean = clean_save_part(raw_ext);
+    if clean.is_empty() { clean } else { format!(".{clean}") }
+}
+
+/// What a whole name and a type share: one path segment, nothing hidden, capped.
+fn clean_save_part(filename: &str) -> String {
     let base = filename
         .rsplit(['/', '\\'])
         .next()
@@ -1789,11 +1806,7 @@ pub fn safe_save_name(filename: &str) -> String {
             cleaned.push(c);
         }
     }
-    let mut name = cap_save_name(&cleaned);
-    if is_reserved_stem(&name) {
-        name = cap_save_name(&format!("_{name}"));
-    }
-    if name.is_empty() { "file".into() } else { name }
+    cap_save_name(&cleaned)
 }
 
 /// Decode base64 and write exactly to `path` (caller chose it via the save dialog).
@@ -1840,12 +1853,7 @@ pub fn save_new_file(dir: &std::path::Path, name: &str, data_b64: &str) -> Resul
         Some(dot) if dot > 0 && last.len() - dot <= SAVE_EXT_MAX_BYTES => (&last[..dot], &last[dot + 1..]),
         _ => (last, ""),
     };
-    let ext = if raw_ext.is_empty() { String::new() } else {
-        let clean = safe_save_name(raw_ext);
-        // "file" is also the cleaner's fallback for nothing usable: drop it then,
-        // but keep a genuine ".file" extension.
-        if clean == "file" && raw_ext.trim() != "file" { String::new() } else { format!(".{clean}") }
-    };
+    let ext = safe_save_ext(raw_ext);
     // File systems cap a name in bytes (255 on APFS and ext4), not characters:
     // leave room for the widest suffix, " (99)", and cut only on a character boundary.
     let stem_full = safe_save_name(raw_stem);
@@ -1985,6 +1993,17 @@ mod save_new_file_tests {
         assert_eq!(save_new_file(dir.path(), "data.file", &b64(b"4")).unwrap().file_name().unwrap(), "data.file");
         assert_eq!(save_new_file(dir.path(), "notes.\u{1}", &b64(b"5")).unwrap().file_name().unwrap(), "notes._");
         assert_eq!(byte_prefix("abc", 10), "abc");
+    }
+
+    /// Windows reserves the name before the first dot, not the type after it.
+    #[test]
+    fn a_type_spelled_like_a_device_name_is_kept_and_a_device_name_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        for (raw, want) in [("report.prn", "report.prn"), ("document.aux", "document.aux"), ("a.CON", "a.CON"),
+                            ("con.txt", "_con.txt"), ("aux.prn", "_aux.prn"), ("x.p\u{202E}n", "x.p_n")] {
+            let path = save_new_file(dir.path(), raw, &b64(b"z")).unwrap();
+            assert_eq!(path.file_name().unwrap(), want, "{raw}");
+        }
     }
 
     #[test]
