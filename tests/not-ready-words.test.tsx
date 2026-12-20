@@ -58,6 +58,16 @@ it('a box still getting ready is said in words in Box settings, not as an error,
   expect(panel().querySelector('[data-box-getting-ready]')).toBeNull();
 });
 
+it('a box that was read before drops those figures while it is getting ready again', async () => {
+  open({ overview: ['ok', notReady] });
+  await openNodePanel();
+  const panel = () => $('[data-panel="node"]')!;
+  await vi.waitFor(() => expect(panel().querySelector('dl.facts')).not.toBeNull());
+  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.waitFor(() => expect(panel().querySelector('[data-box-getting-ready]')?.textContent).toBe(EN));
+  expect(panel().querySelector('dl.facts')).toBeNull();
+});
+
 it('says it in Danish too', async () => {
   setLanguagePref('da');
   open({ overview: [notReady] });
