@@ -2814,6 +2814,23 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_signal')[0].args).toMatchObject({ minutes: { max_hold_msat: whole - ring } });
   });
 
+  it('includes one closing allowance in consent without displaying an extra minute', async () => {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    const quote = { ...QUOTE, block_msat: 1_000, reservation_max_msat: 1_446_000, closing_allowance_msat: 6_000, closing_min_msat: 1_000 };
+    const host = stubHost({ quote });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-cost-line]')).not.toBeNull());
+    expect($('[data-call-cost-line]')!.getAttribute('data-call-cost-line')).toBe('1488000');
+    expect($('[data-call-cost-line]')!.textContent).toContain('up to 4 hours');
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+    expect(host.used('call_signal')[0].args).toMatchObject({ minutes: {
+      block_msat: 1_000, block_max_routing_fee_msat: 5_000,
+      max_hold_msat: 1_446_000, closing_allowance_msat: 6_000,
+    } });
+  });
+
   it.each([
     ['a phone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)', true],
     ['a computer', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', false],

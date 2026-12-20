@@ -799,6 +799,10 @@ export type CallQuote = {
    * node's own cap shows on its reservation once it rings.
    */
   reservation_max_msat?: number | null;
+  /** One kind-403 closing allowance already included in the reservation ceiling. */
+  closing_allowance_msat?: number | null;
+  /** Closing reserve with no routing fee, for direct-channel grant preflight. */
+  closing_min_msat?: number | null;
   /** The caller's node keeps a call reservation for this session (a paired grant); without one no minutes are paid. */
   minutes_payable?: boolean;
 };
@@ -807,6 +811,7 @@ export type MinutesConsent = {
   block_msat: number;
   block_max_routing_fee_msat: number;
   max_hold_msat: number;
+  closing_allowance_msat?: number;
   /**
    * The call goes on past this hold: near its end the host asks the node to renew it this many
    * minutes at a time, at the same per-minute price and allowance (node `call_hold_renew_v1`).
