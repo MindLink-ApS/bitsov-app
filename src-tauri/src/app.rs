@@ -11030,14 +11030,15 @@ async fn do_relation_approve(
     if budget_paused(state)? {
         return Err(ActionError::new("budget_paused", "Payments are paused. Resume them first."));
     }
+    // Taken before the first await: a Lock or Pause while the box's status is
+    // read, while the owner is at the Touch ID dialog, or while the node
+    // answers, opens nothing.
+    let fence = approval_fence(state);
     // Before the device key, the binding read or any prompt: a box that
     // cannot cap the contact approves nothing.
     if let Some(refusal) = relation_send_contract_refusal(state).await {
         return Err(refusal);
     }
-    // Taken before the Touch ID prompt: a Lock or Pause while the owner is
-    // at the dialog, or while the node answers, opens nothing.
-    let fence = approval_fence(state);
     let store = device_store(state)?;
     let Some((blob, record)) = local_key(state, &store)?.filter(|(_, r)| r.registered) else {
         return Err(ActionError::new("device_not_registered", if cfg!(target_os = "android") {
@@ -30505,6 +30506,45 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let err = do_relation_approve(&node.state, A, None, Some(7000)).await.unwrap_err();
         // current-box path checked here
         assert_eq!(err.code, "device_not_registered", "{}", err.message);
+    }
+
+    /// A Lock while this action reads the box's status is not forgotten: the
+    /// approval that follows opens nothing, even after Touch ID.
+    #[cfg(all(target_os = "macos", feature = "native-test-keys"))]
+    #[tokio::test]
+    async fn a_lock_during_the_status_read_opens_nothing() {
+        let (dn, device_routes) = device_node();
+        let hold = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(AtomicBool::new(false));
+        let (h, e) = (hold.clone(), entered.clone());
+        let routes: Routes = Arc::new(move |m, path, body| {
+            if path == "/status" && h.load(Ordering::SeqCst) {
+                e.store(true, Ordering::SeqCst);
+                while h.load(Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(1)); }
+            }
+            device_routes(m, path, body)
+        });
+        let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(routes));
+        *node.state.device_policy.lock().unwrap() = device_key::Policy::NoPromptForTests;
+        let s = &node.state;
+        do_device_key_register(s).await.unwrap();
+        dn.registered.store(true, Ordering::SeqCst);
+        do_device_key_status(s).await.unwrap();
+        *g1.grant.lock().unwrap() = relation_grant(A, 7000);
+
+        hold.store(true, Ordering::SeqCst);
+        let lock = async {
+            while !entered.load(Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(1)).await; }
+            do_spend_lock(s);
+            hold.store(false, Ordering::SeqCst);
+        };
+        let (late, ()) = tokio::join!(do_relation_approve(s, A, None, Some(7000)), lock);
+        assert_eq!(late.unwrap_err().code, "budget_needed");
+        assert_eq!(serde_json::to_value(s.spend.lock().unwrap().view(now_ms())).unwrap()["state"], "locked");
+
+        // Without a Lock the same approval opens (positive control).
+        let view = do_relation_approve(s, A, None, Some(7000)).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Open);
     }
 
     /// A registered device on an rc7-shaped box is never prompted; the same
