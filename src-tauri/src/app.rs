@@ -6669,6 +6669,12 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
         if operation_id.is_some() && receipt.operation_id != operation_id {
             return Err(spend_journal::unknown("The node answered for a different operation. Nothing was dispatched again."));
         }
+        // A room that reached no one paid nothing: decided before anything is
+        // recorded or accounted, so it is released, never settled as paid.
+        if is_room && retry.is_none() && act::room_none_reached(&value, &body, max_msat) {
+            unpaid_cleanup(state, &journal, &pending)?;
+            return Err(ActionError::new("room_none_reached", act::ROOM_NONE_REACHED));
+        }
         journal.record_outcome(&pending, OpState::Paid, Some(&value))?;
         let complete = if is_room {
             let summary = act::room_result(&value, &body, max_msat)?;
@@ -16299,6 +16305,81 @@ mod control_act_tests {
         assert_eq!(node.posts()[0].1["max_total_msat"],7000);
         assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_none());
     }
+    /// A room reply in which every member refused at zero; `extra` overrides its top-level fields.
+    fn refused_room_reply(extra: serde_json::Value) -> serde_json::Value {
+        let mut reply = serde_json::json!({"max_routing_fee_msat": 0, "delivered": false, "amount_msat": 0,
+            "member_outcomes": [{"recipient": A, "status": "refused", "amount_msat": 0},
+                {"recipient": C, "status": "refused", "amount_msat": 0}]});
+        for (key, value) in extra.as_object().unwrap() { reply[key] = value.clone(); }
+        reply
+    }
+
+    /// One room send against a node that answers `reply`: its error code, and the budget
+    /// ledger's entries before and after.
+    // Test-only reads of the budget book; its closures return the host's own error type.
+    #[allow(clippy::result_large_err)]
+    async fn room_send_against(reply: serde_json::Value) -> (Fake, &'static str, usize, usize) {
+        let routes: Routes = Arc::new(move |m, p, b| {
+            if p == "/messages/compose" { return (200, reply.to_string()); }
+            happy()(m, p, b)
+        });
+        let node = fake(AuthMode::Local, routes);
+        spend_advance(&node.state, true).await.unwrap();
+        let before = with_book(&node.state, false, |book| Ok(book.ledger.len())).unwrap();
+        let code = do_message_send(&node.state, ROOM, true, "hi", 13000,
+            Some(std::collections::HashMap::from([(A.into(), 7000), (C.into(), 6000)]))).await.unwrap_err().code;
+        let after = with_book(&node.state, false, |book| Ok(book.ledger.len())).unwrap();
+        (node, code, before, after)
+    }
+
+    #[tokio::test]
+    async fn a_room_no_member_took_is_proven_unpaid_released_and_can_be_sent_again() {
+        let (node, code, before, after) = room_send_against(refused_room_reply(serde_json::json!({}))).await;
+        assert_eq!(code, "room_none_reached");
+        // Released, never settled: no budget entry is left for it, and nothing is pending.
+        assert_eq!(after, before, "the reservation is released, not settled at zero");
+        assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_none());
+        // Send again is open: the same room send goes to the node a second time.
+        let again = do_message_send(&node.state, ROOM, true, "hi", 13000,
+            Some(std::collections::HashMap::from([(A.into(), 7000), (C.into(), 6000)]))).await.unwrap_err();
+        assert_eq!(again.code, "room_none_reached");
+        assert_eq!(again.message, act::ROOM_NONE_REACHED);
+        assert_eq!(node.posts().iter().filter(|(p, _)| p == "/messages/compose").count(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_room_with_any_unresolved_member_is_unknown_not_none_reached() {
+        for status in ["unknown", "pending"] {
+            let mut reply = refused_room_reply(serde_json::json!({}));
+            reply["member_outcomes"][1]["status"] = serde_json::json!(status);
+            let (node, code, _, _) = room_send_against(reply).await;
+            assert_eq!(code, "spend_unknown", "{status}");
+            assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_some(), "{status}: the fence stays");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_room_refusal_that_paid_admission_or_a_fee_is_partial_not_none_reached() {
+        for extra in [serde_json::json!({"readmission_msat": 500}), serde_json::json!({"fee_paid_msat": 5})] {
+            let (_, code, _, _) = room_send_against(refused_room_reply(extra.clone())).await;
+            assert_eq!(code, "room_partial", "{extra}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_room_refusal_whose_evidence_does_not_check_out_is_never_none_reached() {
+        // A refusal that names an amount, a missing member, or a total that is not zero.
+        let mut with_amount = refused_room_reply(serde_json::json!({"amount_msat": 1000}));
+        with_amount["member_outcomes"][0]["amount_msat"] = serde_json::json!(1000);
+        let mut missing = refused_room_reply(serde_json::json!({}));
+        missing["member_outcomes"].as_array_mut().unwrap().pop();
+        let total = refused_room_reply(serde_json::json!({"amount_msat": 1}));
+        for (what, reply) in [("refused with an amount", with_amount), ("a missing member", missing), ("a non-zero total", total)] {
+            let (_, code, _, _) = room_send_against(reply).await;
+            assert_eq!(code, "spend_unknown", "{what}");
+        }
+    }
+
     #[tokio::test]
     async fn caps_room_unknown_cannot_be_cleared_by_one_message_or_retried() {
         for member_status in ["unknown", "pending"] {

@@ -5674,11 +5674,16 @@ function VoiceNote(props: { id: string; name: string; load: (messageId: string) 
   );
 }
 
-/** A send whose money is not settled either way, named on its card. Never "not sent". */
+/**
+ * A send whose money is not settled either way, named on its card. Never "not sent".
+ * These lines name no button: the bar that holds "Check pending result" is not drawn while the
+ * budget is being checked or for a send that costs nothing, so a line pointing at it could point at nothing.
+ */
 const FAILURE_LABEL: Partial<Record<ActionError['code'], string>> = {
   get spend_unknown() { return tr('caOutcomeUnknownPending'); },
   get payment_unknown() { return tr('caPaymentUnknownNotResent'); },
   get failed_paid() { return tr('caPaidRefusedByTheirNode649'); },
+  get room_none_reached() { return tr('caRoomNoneReached'); },
 };
 
 const DELIVERY_TEXT: Record<Delivery['status'], string> = {
@@ -6082,6 +6087,8 @@ function UndeliveredView(props: {
       <Show when={props.onStop}>
         <button type="button" class="link" data-stop-retrying disabled={busy()} onClick={() => void run(() => props.onStop!(props.a.pendingId))}>
           {tr('uiStopRetrying')}</button>
+        {/* What stopping does to the money, before the tap: the paid amount stays paid. */}
+        <p class="hint" data-stop-retrying-means>{tr('uiStopRetryingMeans', `${sats(props.a.paid.paid_msat, 'up')} ${satUnit(props.a.paid.paid_msat, 'up')}`)}</p>
       </Show>
       <Show when={props.a.ownerApproval}>
         {(approval) => <div data-retry-owner><p>{tr('caApproveAtYourNodeThenCheck')}</p><OperatorDetails><code class="address">{approval().owner_command}</code></OperatorDetails></div>}
