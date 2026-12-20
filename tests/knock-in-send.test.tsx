@@ -486,7 +486,7 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     expect(host.s.paid).toEqual([]);
     // Back in the box (not just visible: a stuck "Sending" bubble showed it too).
     expect(box.value).toBe('Hello Robin');
-    expect(mount.textContent).toContain('Your message is back in the box');
+    expect(mount.textContent).toContain('Your message is back in the message field');
   });
 
   // Each path: a failed dial never reaches send, which is what takes the "Sending"

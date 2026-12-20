@@ -2457,8 +2457,10 @@ export function ControlCenter(props: Props) {
     },
     restoreUnsent: (t, id) => {
       const a = (artifacts[trackKey(t)] ?? []).find((x) => x.id === id);
-      if (a?.type !== 'unsent') return;
-      setPrefill({ seq: ++prefillSeq, key: trackKey(t), mode: 'message', text: a.text, sats: null, unsentId: id });
+      // An Unsent card, or a failed one whose payment the host has since proven unpaid. Never an open or paid one.
+      const text = a?.type === 'unsent' ? a.text : a && restorableFailed(a) ? a.text : undefined;
+      if (text === undefined) return;
+      setPrefill({ seq: ++prefillSeq, key: trackKey(t), mode: 'message', text, sats: null, unsentId: id });
     },
     discardUnsent: (t, id) => dropArtifact(t, id),
     queue,
@@ -5967,11 +5969,18 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
                   <span class="hint" data-failed-check>{tr('chatCheckPendingResultBeforeSendingItAgain')}</span>
                 </Show>
               </Show>
-              <Show when={!f().confirmedBy && f().op && !OPEN_OP.has(f().op!.state) && f().op}>
+              <Show when={!restorableFailed(f()) && !f().confirmedBy && f().op && !OPEN_OP.has(f().op!.state) && f().op}>
                 {(op) => <span class="hint" data-failed-op={op().state}>{opStateText(op(), tr('chatThisAppSRecordOfThePaymentNamed'))}</span>}
               </Show>
               {/* Keep the answer mounted when the host settles this card's operation. */}
               <Show when={props.callActions} keyed>{(actions) => <Reconcile actions={actions} hasPending={needsCheck()} />}</Show>
+              {/* Proven unpaid since: the words may go back to the field. It never sends and pays nothing; Send asks again. */}
+              <Show when={restorableFailed(f())}>
+                <span class="hint" data-failed-unpaid>{tr('chatNotSentNothingWasPaid')}</span>
+                <div class="unsent-actions">
+                  <button type="button" class="link" data-failed-restore onClick={() => props.onRestore?.(f().id)}>{tr('chatPutBackInTheBox')}</button>
+                </div>
+              </Show>
               <Show when={f().confirmedBy}>
                 <span class="hint" data-failed-confirmed={f().confirmedBy}>{tr('chatThePaymentNamedHereNowHasAReceipt')}</span>
               </Show>
@@ -6126,6 +6135,13 @@ let composerSeq = 0;
 const ECHO_SKEW_MS = 120_000;
 /** Op states whose result the host has not established. */
 const OPEN_OP = new Set<OperationState>(['dispatching', 'unknown']);
+/**
+ * A failed message card whose words may go back to the field: its payment is proven unpaid by the host's own
+ * record (`unpaid`), no receipt names it, and its words are kept. Never while open, never once anything is paid.
+ */
+export function restorableFailed(a: Artifact): a is Extract<Artifact, { type: 'failed' }> & { text: string } {
+  return a.type === 'failed' && a.text !== undefined && !a.confirmedBy && a.op?.state === 'unpaid';
+}
 /** Op states the host still treats as unfinished: restored after a restart, each said as it is. */
 /** Operation states in which the first-contact payment went through: their door is open. */
 const DOOR_OPEN_OP = new Set<OperationState>(['paid', 'paid_undelivered', 'settled']);
@@ -6957,7 +6973,8 @@ function Composer(props: {
         setOwnerExpired(false);
         composerRevision++;
         setMode(p.mode);
-        setNote(null);
+        // Put back from a card: say where the words went, and that Send asks for the price again.
+        setNote(p.unsentId ? tr('chatBackInTheMessageField') : null);
         if (p.mode === 'message') setDraft(p.text);
         const draftAmount = p.sats === null ? '' : amountText(Math.round(p.sats * 1000), denom());
         if (p.mode === 'pay') {
