@@ -200,9 +200,12 @@ it('reactively localizes the empty chat heading and its payment explanation', as
 });
 
 import { RoomThread, type RoomSend } from '../src/control/RoomPanel';
+import { setPetname } from '../src/control/petnames';
 it('localizes the room empty state, notices, composer and payment outcomes in Danish', () => {
   const [sends, setSends] = createSignal<RoomSend[]>([]);
   setLanguagePref('da');
+  // The receipt names a member by the owner's own name for them, not by the room's name lookup ('Ada').
+  setPetname(A, 'Bo');
   mount = document.createElement('div'); document.body.append(mount);
   dispose = render(() => <RoomThread read="ok" room={{ id: 'room', roster: [SAMPLE_OWN_ID, A], salt: '00', at: 0 }}
     ownId={SAMPLE_OWN_ID} nameOf={() => 'Ada'} messages={[]} deliveries={{}} earlier loadingEarlier={false}
@@ -222,7 +225,7 @@ it('localizes the room empty state, notices, composer and payment outcomes in Da
   expect($('[data-room-cost-leg]')?.textContent).toContain('Ikke i dine kontakter. Ikke opkrævet.');
   setSends([{ at: 0, text: 'hello', outcomes: [{ peer: A, state: 'refused', paidMsat: 1000, note: null }] }]);
   expect($('[data-room-send]')?.textContent).toContain('Din rumbesked · op til 1 sat i alt');
-  expect($('[data-room-leg] strong')?.textContent).toBe('Til Ada:');
+  expect($('[data-room-leg] strong')?.textContent).toBe('Til Bo:');
   expect($('[data-room-leg-note]')?.textContent).toContain('betalt, afvist af deres node; send den ikke igen · du betalte op til 1 sat');
   setSends([]);
   setLanguagePref('en');

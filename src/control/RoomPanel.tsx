@@ -299,7 +299,7 @@ export function RoomThread(props: {
                             <For each={s().outcomes}>
                               {(o) => (
                                 <li data-room-leg={o.peer} data-leg-state={o.state}>
-                                  <strong>{t('roomToLabel', props.nameOf(o.peer))}</strong>{' '}
+                                  <strong>{t('roomToLabel', peerPlainName(o.peer))}</strong>{' '}
                                   <span class="hint" data-room-leg-note>{legOutcome(o)}</span>
                                 </li>
                               )}
@@ -330,7 +330,7 @@ export function RoomThread(props: {
                 <For each={legs()}>
                   {(l) => (
                     <li data-room-cost-leg={l.peer} data-leg-plan={l.state} data-leg-msat={l.state === 'pay' ? l.msat : ''}>
-                      <strong>{props.nameOf(l.peer)}</strong> <span class="hint">{legLine(l)}</span>
+                      <strong>{peerPlainName(l.peer)}</strong> <span class="hint">{legLine(l)}</span>
                     </li>
                   )}
                 </For>
@@ -371,7 +371,7 @@ export function RoomThread(props: {
                 <For each={rv().legs}>
                   {(l) => (
                     <>
-                      <dt>{props.nameOf(l.peer)}</dt>
+                      <dt>{peerPlainName(l.peer)}</dt>
                       <dd data-review-leg={l.peer} data-review-leg-msat={l.state === 'pay' ? l.msat : 0}>
                         {l.state === 'pay' ? t('roomAtMost', fmtAmount(l.msat, 'up')) : l.state === 'skip' ? l.reason : t('roomSkipped')}
                       </dd>
