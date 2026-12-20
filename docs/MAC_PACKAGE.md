@@ -219,10 +219,10 @@ What the script does:
 6. **Inspection.** Prints `file`, `otool -L`, the sidecar's Mach-O `minos`, and
    `codesign -dvv` diagnostics.
 7. **DMG.** With `--dmg`, creates a plain compressed image using
-   `hdiutil create -srcfolder BitSov.app -volname BitSov -format UDZO`
-   (with the full paths), then requires `hdiutil verify` to pass.
-   The image contains the **already verified** app. There is no Finder layout
-   or Applications shortcut, and no Tauri DMG generation before signing.
+   `hdiutil create -volname BitSov -format UDZO`, then requires `hdiutil verify`
+   to pass. The image contains a copy of the **already verified** app and a link
+   to Applications, so the app can be dragged into place. There is no Finder
+   layout, and no Tauri DMG generation before signing.
    Build, signing, signature verification and image failures are fatal.
 
 It prints `PACKAGE: PASS (structure, source sidecar integrity and final code signature)`.

@@ -18,7 +18,7 @@ DMG = Path("src-tauri/target/release/bundle/dmg/BitSov_0.0.1_aarch64.dmg")
 # Only external build/macOS commands are replaced. The package script, bundle
 # checker, filesystem operations, and config version lookup are real.
 STUB = r'''#!/usr/bin/env python3
-import json, os, pathlib, plistlib, sys
+import json, os, pathlib, plistlib, shutil, sys
 name = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
 scenario = os.environ["SCENARIO"]
@@ -70,7 +70,9 @@ elif name == "npm":
         sys.exit(24)
 elif name == "hdiutil":
     if args[0] == "create":
-        assert args[args.index("-srcfolder") + 1] == str(app), args
+        image = pathlib.Path(args[args.index("-srcfolder") + 1])
+        assert sorted(p.name for p in image.iterdir()) == ["Applications", app.name], args
+        assert os.readlink(image / "Applications") == "/Applications"
         assert args[args.index("-format") + 1] == "UDZO", args
         assert args[args.index("-volname") + 1] == "BitSov", args
         assert args[-1] == str(dmg), args
@@ -141,7 +143,11 @@ elif name == "spctl":
     print("rejected (ad-hoc signature)", file=sys.stderr)
     sys.exit(3)
 elif name == "ditto":
-    pathlib.Path(args[-1]).write_text("notary upload")
+    if args[0] == "-c":
+        pathlib.Path(args[-1]).write_text("notary upload")
+    else:
+        assert args[0] == str(app), args
+        shutil.copytree(args[0], args[1], symlinks=True)
 elif name == "xcrun":
     if scenario == "notary-fail":
         sys.exit(42)
@@ -247,7 +253,7 @@ class PackagingTests(unittest.TestCase):
         self.assertLess(verify, assess)
         self.assertLess(assess, create)
         self.assertIn("rejected (ad-hoc signature)", result.stdout)
-        self.assertFalse(any(e[0] in ("ditto", "xcrun") for e in events))
+        self.assertFalse(any(e[0] == "xcrun" or (e[0] == "ditto" and e[1][0] == "-c") for e in events))
 
     def test_invalid_signatures_never_reach_dmg_creation(self):
         for scenario in ("sign-fail", "signature-invalid", "missing-seal"):

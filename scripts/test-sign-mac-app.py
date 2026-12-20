@@ -37,7 +37,10 @@ if name == "hdiutil":
             shutil.rmtree(child)
     elif args[0] == "create":
         source = pathlib.Path(args[args.index("-srcfolder") + 1])
-        assert (source / "Contents/_CodeSignature/CodeResources").is_file(), "image made before signing"
+        apps = [p for p in source.iterdir() if p.suffix == ".app"]
+        assert len(apps) == 1 and len(list(source.iterdir())) == 2, "image needs one app and the link"
+        assert os.readlink(source / "Applications") == "/Applications"
+        assert (apps[0] / "Contents/_CodeSignature/CodeResources").is_file(), "image made before signing"
         pathlib.Path(args[-1]).write_text("signed image")
     elif args[0] != "verify":
         sys.exit("unexpected hdiutil operation: " + repr(args))
@@ -80,7 +83,7 @@ else:
 
 
 class SignBuiltAppTests(unittest.TestCase):
-    def run_sign(self, scenario="success", sha=None, identity=IDENTITY, notary="", output="signed.dmg", extra=()):
+    def run_sign(self, scenario="success", sha=None, identity=IDENTITY, notary="", output="signed.dmg", extra=(), direct=False):
         with tempfile.TemporaryDirectory(prefix="sign mac test ") as tmp:
             root = Path(tmp)
             (root / "scripts").mkdir()
@@ -108,9 +111,16 @@ class SignBuiltAppTests(unittest.TestCase):
                        BITSOV_MAC_PROVISION_PROFILE="p.provisionprofile")
             env.pop("BITSOV_MAC_ENTITLEMENTS", None)
             sha = hashlib.sha256(b"tested image").hexdigest() if sha is None else sha
+            source = ["--from-dmg", "tested.dmg"] + (["--sha256", sha] if sha else [])
+            if direct:
+                source = ["--app", "Built.app"]
+                (root / "Built.app/Contents/MacOS").mkdir(parents=True)
+                (root / "Built.app/Contents/MacOS/bitsov-app").write_text("code")
+                (root / "Built.app/Contents/Info.plist").write_bytes(
+                    plistlib.dumps({"CFBundleIdentifier": "org.example.client"}))
             result = subprocess.run(
-                ["bash", "scripts/sign-mac-app.sh", "--from-dmg", "tested.dmg", "--work-dir", "work"]
-                + (["--sha256", sha] if sha else []) + (["--dmg", output] if output else []) + list(extra),
+                ["bash", "scripts/sign-mac-app.sh", "--work-dir", "new/work"] + source
+                + (["--dmg", output] if output else []) + list(extra),
                 cwd=root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
             self.assertEqual(tested.read_bytes(), b"tested image", "the tested image changed")
@@ -139,6 +149,11 @@ class SignBuiltAppTests(unittest.TestCase):
         self.assertLess(steps.index(("hdiutil", "detach")), steps.index(("codesign", "--force")))
         self.assertLess(steps.index(("xcrun", "stapler")), steps.index(("hdiutil", "create")))
         self.assertEqual([e[1][-1] for e in events if e[0] == "xcrun" and e[1][0] == "stapler"][-1], "signed.dmg")
+
+    def test_signs_an_app_in_place_with_a_new_work_directory(self):
+        result, _, image = self.run_sign(direct=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(image, "signed image")
 
     def test_wrong_or_missing_checksum_is_refused_before_opening_the_image(self):
         for sha, message in (("0" * 64, "checksum mismatch"), ("", "requires --sha256"), ("ABC", "requires --sha256")):

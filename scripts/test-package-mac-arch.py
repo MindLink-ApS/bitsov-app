@@ -93,7 +93,10 @@ elif name == "cargo":
     built.chmod(0o755)
 elif name == "hdiutil":
     if args[0] == "create":
-        assert args == ["create", "-srcfolder", str(app), "-volname", "BitSov", "-format", "UDZO", str(dmg)], args
+        image = pathlib.Path(args[2])
+        assert args == ["create", "-srcfolder", str(image), "-volname", "BitSov", "-format", "UDZO", str(dmg)], args
+        assert sorted(p.name for p in image.iterdir()) == ["Applications", app.name], args
+        assert os.readlink(image / "Applications") == "/Applications"
         assert pathlib.Path("verified-app").exists()
         assert not dmg.exists(), "a stale or partial image must be removed before create"
         tries = pathlib.Path("hdiutil-creates")
@@ -111,6 +114,9 @@ elif name == "plutil":
     data = plistlib.loads(pathlib.Path(args[-1]).read_bytes())
     if args[0] == "-extract":
         print(data[args[1]])
+elif name == "ditto":
+    assert args[0] == str(app), args
+    shutil.copytree(args[0], args[1], symlinks=True)
 elif name == "spctl":
     sys.exit(3)
 elif name != "otool":
@@ -158,7 +164,7 @@ class NativePackagingTests(unittest.TestCase):
             other = root / output / "other-target/release/bundle/keep"
             other.parent.mkdir(parents=True)
             other.write_text("other build")
-            for name in ("uname", "sysctl", "npm", "file", "codesign", "hdiutil", "plutil", "spctl", "otool",
+            for name in ("uname", "sysctl", "npm", "file", "codesign", "hdiutil", "ditto", "plutil", "spctl", "otool",
                          "open", "curl", "cargo", "xcrun", "security", "sleep"):
                 tool = root / "fakebin" / name
                 tool.write_text(TOOLS)
@@ -324,7 +330,7 @@ class NativePackagingTests(unittest.TestCase):
                 self.assertNotIn("PACKAGE: PASS", result.stdout)
 
 LOCAL_TOOLS = r'''#!/usr/bin/env python3
-import json, os, pathlib, plistlib, subprocess, sys, zipfile
+import json, os, pathlib, plistlib, shutil, subprocess, sys, zipfile
 name, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
 with open(os.environ["TRACE"], "a") as trace:
     trace.write(json.dumps([name, args]) + "\n")
@@ -392,11 +398,16 @@ elif name == "codesign":
         assert (app / "Contents/_CodeSignature/CodeResources").is_file(), args
 elif name == "hdiutil":
     if args[0] == "create":
-        assert pathlib.Path(args[args.index("-srcfolder") + 1]) == app, args
+        image = pathlib.Path(args[args.index("-srcfolder") + 1])
+        assert sorted(p.name for p in image.iterdir()) == ["Applications", app.name], args
         pathlib.Path(args[-1]).write_bytes(b"verified image")
     else:
         assert args[0] == "verify" and pathlib.Path(args[-1]).read_bytes() == b"verified image", args
 elif name == "ditto":
+    if args[0] != "-c":
+        assert pathlib.Path(args[0]) == app, args
+        shutil.copytree(args[0], args[1], symlinks=True)
+        sys.exit()
     assert args[:3] == ["-c", "-k", "--keepParent"] and pathlib.Path(args[3]) == app, args
     with zipfile.ZipFile(args[4], "w") as archive:
         for item in app.rglob("*"):
