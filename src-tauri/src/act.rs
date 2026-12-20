@@ -151,6 +151,13 @@ pub struct ActionError {
     pub required_msat: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
+    /// The node's proof of whether money moved, passed through as the node said it: true, false,
+    /// null (the node said not proven), or absent (an older node that sent no field).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paid: Option<Option<bool>>,
+    /// The node's own settled amount, for the decision; shown only beside paid true. Absent when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settled_msat: Option<u64>,
 }
 
 /// Paid, not delivered, as the conversation shows it.
@@ -450,7 +457,16 @@ impl ActionError {
             remaining_msat: None,
             required_msat: None,
             operation_id: None,
+            paid: None,
+            settled_msat: None,
         }
+    }
+    /// Carry the node's own proof of payment (never inferred here).
+    pub fn with_node_paid(self, paid: Option<Option<bool>>, settled_msat: Option<i64>) -> Self {
+        // Every figure travels for the decision (a false beside a settled amount is a contradiction,
+        // so not known); the app shows a figure only beside true. Never a negative one.
+        let settled_msat = settled_msat.and_then(|m| u64::try_from(m).ok());
+        Self { paid, settled_msat, ..self }
     }
     /// Name the durable record this error is about.
     pub fn for_pending(self, id: &str) -> Self {
@@ -958,6 +974,10 @@ pub struct SendReply {
     pub payment_hash: Option<String>,
     #[serde(default)]
     pub retry_allowed: bool,
+    /// The node's proof of whether money moved (fpa d3d49490), read like `OperationError::paid`:
+    /// absent is an older node, anything but true or false is null (not proven).
+    #[serde(default, deserialize_with = "present")]
+    pub paid: Option<Option<bool>>,
 }
 
 /// The operation fields genome adds to an error body (`ApiError::Operation`)
@@ -974,6 +994,13 @@ pub struct OperationError {
     pub payment_hash: Option<String>,
     #[serde(default)]
     pub retry_allowed: bool,
+    /// The node's proof of whether money moved (fpa d3d49490). Presence-aware: `None` the field is
+    /// absent (an older node), `Some(None)` the node said null (not proven), `Some(Some(b))` proven.
+    #[serde(default, deserialize_with = "present")]
+    pub paid: Option<Option<bool>>,
+    /// The operation's stored settled amount, as the node keeps it (may understate; never inflates).
+    #[serde(default)]
+    pub settled_msat: Option<i64>,
 }
 
 /// The error body's operation fields, only when they name `operation_id`.
@@ -987,6 +1014,20 @@ pub fn operation_conflict(status: u16, body: &str) -> Option<&'static str> {
     if status != 409 { return None; }
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
     ["operation_mismatch", "payment_unresolved", "failed_paid"].into_iter().find(|c| v["code"] == *c)
+}
+
+/// A field that is present, null included, is `Some`; an absent one stays `None` (serde default).
+/// Anything but true or false (null, a string, a number) is the node's "not proven", never a
+/// parse failure: a failed parse would drop the whole error and read as an older node (absent).
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<bool>>, D::Error> {
+    <serde_json::Value as serde::Deserialize>::deserialize(d).map(|v| Some(v.as_bool()))
+}
+
+/// The node refused to mark this operation failed: its payment is still paying or unknown
+/// (D4 22feabb0). Matched on the code or the reason, never on the status: `paid` is null there.
+pub fn payment_in_flight(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .is_ok_and(|v| v["code"] == "payment_in_flight" || v["reason"] == "payment_in_flight")
 }
 
 pub const OPERATION_MISMATCH: &str = "Your box refused this retry: its text differs from the message it retries. Nothing was paid. Retry with the original text, or send it as a new message once the earlier one is resolved.";
@@ -2741,6 +2782,85 @@ mod tests {
         assert!(settled_incomplete(409, "not json").is_none());
         let no_retry = json!({"code": "session_handover", "error": "the existing payment is retained", "retry_allowed": false});
         assert!(!settled_incomplete(409, &no_retry.to_string()).unwrap().retry_safe);
+    }
+
+    #[test]
+    fn operation_error_reads_the_nodes_paid_and_absent_is_not_false() {
+        for (raw, want) in [("true", Some(Some(true))), ("false", Some(Some(false))), ("null", Some(None))] {
+            let body = format!(r#"{{"code":"payment_settled_send_incomplete","operation_id":"op1","paid":{raw},"settled_msat":0}}"#);
+            assert_eq!(operation_error(&body, "op1").unwrap().paid, want, "{raw}");
+        }
+        // Absent (an older node) is not null: the two are told apart (D7).
+        assert_eq!(operation_error(r#"{"code":"x","operation_id":"op1"}"#, "op1").unwrap().paid, None);
+        // A send reply reads the node's paid the same way.
+        let reply = |extra: &str| serde_json::from_str::<SendReply>(&format!(r#"{{"delivered":false,"amount_msat":0{extra}}}"#)).unwrap().paid;
+        assert_eq!(reply(""), None);
+        assert_eq!(reply(r#","paid":true"#), Some(Some(true)));
+        assert_eq!(reply(r#","paid":false"#), Some(Some(false)));
+        assert_eq!(reply(r#","paid":null"#), Some(None));
+        assert_eq!(reply(r#","paid":"yes""#), Some(None));
+        // A value the node should not send is "not proven", never absent: the error still parses (D7 P3).
+        for junk in [r#""yes""#, "1", "0", "{}", "[]", r#""true""#] {
+            let body = format!(r#"{{"code":"payment_settled_send_incomplete","operation_id":"op1","paid":{junk},"settled_msat":2000}}"#);
+            let e = operation_error(&body, "op1").unwrap_or_else(|| panic!("{junk}: the error must still parse"));
+            assert_eq!(e.paid, Some(None), "{junk}");
+            assert_eq!(e.settled_msat, Some(2000), "{junk}: the rest of the error is kept");
+        }
+        let wire = |p| serde_json::to_value(ActionError::undelivered(0, true).with_node_paid(p, None)).unwrap();
+        assert_eq!(wire(Some(Some(true)))["paid"], serde_json::json!(true));
+        assert_eq!(wire(Some(Some(false)))["paid"], serde_json::json!(false));
+        assert_eq!(wire(Some(None)).get("paid"), Some(&serde_json::Value::Null), "the node's null reaches the app as null");
+        assert!(wire(None).get("paid").is_none(), "an absent field stays absent, never false or null");
+        assert!(serde_json::to_value(ActionError::node("x")).unwrap().get("paid").is_none());
+        // Every settled figure travels, whatever paid says (the app decides), and never negative.
+        let s = |p, m| ActionError::undelivered(1000, true).with_node_paid(p, m).settled_msat;
+        assert_eq!(s(Some(Some(true)), Some(3000)), Some(3000));
+        assert_eq!(s(None, Some(3000)), Some(3000));
+        assert_eq!(s(Some(None), Some(3000)), Some(3000));
+        assert_eq!(s(Some(Some(false)), Some(3000)), Some(3000), "a false beside a figure must reach the app as a contradiction");
+        assert_eq!(s(Some(Some(true)), Some(-1)), None);
+        assert_eq!(s(Some(Some(false)), Some(-1)), None);
+        assert_eq!(s(Some(Some(true)), None), None);
+        let body = r#"{"code":"payment_settled_send_incomplete","operation_id":"op1","paid":true,"settled_msat":3000}"#;
+        assert_eq!(operation_error(body, "op1").unwrap().settled_msat, Some(3000));
+    }
+
+    #[test]
+    fn only_a_settled_send_incomplete_502_becomes_paid_undelivered() {
+        // Compatibility rule: an older node's 502 without paid counts as paid only under this code,
+        // whose amount the node builds after settlement. Any other code, even with an amount, maps to nothing.
+        for code in [json!("payment_unresolved"), json!("not_dispatched"), json!(502), json!("payment_in_flight")] {
+            let body = json!({"code": code, "amount_msat": 2000, "error": "payment settled but send did not complete"}).to_string();
+            assert!(settled_incomplete(502, &body).is_none(), "{code}");
+        }
+        let settled = json!({"code": "payment_settled_send_incomplete", "amount_msat": 2000, "error": "x"}).to_string();
+        assert_eq!(settled_incomplete(502, &settled).unwrap().amount_msat, 2000);
+    }
+
+    #[test]
+    fn a_payment_in_flight_409_is_never_read_as_a_handover_or_a_conflict() {
+        // D7 on cddbd4dc: the write guard's 409 says payment_in_flight (paid null). Match on the
+        // reason, never the status: it is not a handover (no amount 0 journaled) and not a conflict.
+        for body in [
+            json!({"code": "payment_in_flight", "reason": "payment_in_flight", "paid": null, "retry_allowed": false,
+                "error": "the existing payment is retained while it is in flight"}),
+            json!({"code": 409, "reason": "payment_in_flight", "paid": null,
+                "error": "the existing payment is retained while the E2EE session recovers; retry this operation"}),
+        ] {
+            assert!(settled_incomplete(409, &body.to_string()).is_none(), "{body}");
+            assert!(operation_conflict(409, &body.to_string()).is_none(), "{body}");
+            assert!(payment_in_flight(&body.to_string()), "{body}");
+        }
+        // D4's exact shape, and the handover and other 409s are not it.
+        let shape = json!({"error": "payment_in_flight", "code": "payment_in_flight", "reason": "payment_in_flight",
+            "operation_id": "op1", "state": "paying", "payment_hash": null, "accepted": false,
+            "retry_allowed": false, "settled_msat": 3000, "paid": null}).to_string();
+        assert!(payment_in_flight(&shape));
+        for other in [json!({"code": 409, "reason": "session_handover"}), json!({"code": "payment_unresolved"}),
+            json!({"code": "failed_paid", "error": "payment_in_flight"})] {
+            assert!(!payment_in_flight(&other.to_string()), "{other}");
+        }
+        assert!(!payment_in_flight("payment_in_flight"), "not json");
     }
 
     #[test]

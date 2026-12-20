@@ -226,7 +226,7 @@ it('localizes the room empty state, notices, composer and payment outcomes in Da
   setSends([{ at: 0, text: 'hello', outcomes: [{ peer: A, state: 'refused', paidMsat: 1000, note: null }] }]);
   expect($('[data-room-send]')?.textContent).toContain('Din rumbesked · op til 1 sat i alt');
   expect($('[data-room-leg] strong')?.textContent).toBe('Til Bo:');
-  expect($('[data-room-leg-note]')?.textContent).toContain('betalt, afvist af deres node; send den ikke igen · du betalte op til 1 sat');
+  expect($('[data-room-leg-note]')?.textContent).toContain('afvist af deres node; send den ikke igen · du betalte op til 1 sat');
   setSends([]);
   setLanguagePref('en');
   expect($('[data-thread-empty] h2')?.textContent).toBe('No messages here yet');

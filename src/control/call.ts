@@ -1125,7 +1125,9 @@ export function createCallEngine(deps: CallDeps) {
     /** Where one settled signal goes: paid (how much), unknown, or nothing (proven unpaid). */
     const place = (outcome: Outcome<CallReceipt> | null, code: string): { paid: number; unknown: boolean } =>
       outcome?.ok ? { paid: outcome.value.total_msat, unknown: false }
-        : code === 'payment_settled_undelivered' || code === 'failed_paid' ? { paid: maxMsat, unknown: false }
+        : code === 'payment_settled_undelivered' ? { paid: maxMsat, unknown: false }
+        // Refused for good: this answer names no amount, so it is not known whether it paid (never counted as paid).
+        : code === 'failed_paid' ? { paid: 0, unknown: true }
         : { paid: 0, unknown: !(deps.provenUnpaid ?? provenUnpaid)(code) };
     /** True when this signal was counted as unknown on this call's own totals. */
     const tally = (outcome: Outcome<CallReceipt> | null, code: string): boolean => {

@@ -3,6 +3,7 @@ import { render } from 'solid-js/web';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import type { Source } from '../src/control/source';
+import { setLanguagePref } from '../src/i18n';
 
 const A = 'a'.repeat(64);
 const B = 'b'.repeat(64);
@@ -156,8 +157,25 @@ describe('optimistic send', () => {
     await vi.waitFor(() => expect(sending()).toHaveLength(0));
     expect(area().value).toBe('');
     expect(mount.textContent).not.toMatch(/press Send to try again/);
-    await vi.waitFor(() => expect($('[data-send-live]')?.textContent).toBe('Paid, refused by their node.'));
+    // It says what its card says; a final refusal is not in Pending, so it never points there (D7).
+    await vi.waitFor(() => expect($('[data-send-live]')?.textContent).toBe('Refused by their box. The payment result isn’t shown here.'));
     expect($('[data-failed-text]')?.textContent).toBe('refused for good');
+  });
+
+  it.each([
+    [true, 2_000, 'Paid · refused by their node'],
+    [false, 0, 'Refused by their box. Nothing was paid.'],
+    [false, 2_000, 'Refused by their box. The payment result isn’t shown here.'],
+    [null, 0, 'Refused by their box. The payment result isn’t shown here.'],
+  ] as const)('refused for good with the node’s paid %s (settled %s): it says what its card says', async (paid, settled_msat, said) => {
+    const { source, pending } = deferredSource();
+    await open(source);
+    await press('refused for good');
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    pending[0].fail({ code: 'failed_paid', message: 'Paid, and the recipient’s node refused this message for good. Do not send it again.', paid, settled_msat });
+    await vi.waitFor(() => expect($('[data-send-live]')?.textContent).toBe(said));
+    expect($('[data-artifact="failed"] .kind')?.textContent).toBe(said.split('.')[0]);
+    expect($('[data-send-live]')?.textContent).not.toMatch(/pending/i);
   });
 
   it.each(['payment_unknown', 'spend_unknown', 'room_partial'])('never gives the text back or says try again after %s', async (code) => {
@@ -338,5 +356,49 @@ describe('optimistic send', () => {
     expect(live.getAttribute('aria-live')).toBe('polite');
     pending[0].settle(receipt('m1', A));
     await vi.waitFor(() => expect(live.textContent).toBe('Message sent.'));
+  });
+});
+
+// UX-RT 189 P3: a send held behind one refused for good is never said as "was paid" (no amount
+// is recorded for it), and the refused send's own outcome is not cut off: one line says both.
+describe('the held announcement behind a send refused for good', () => {
+  afterEach(() => setLanguagePref('en'));
+  const REFUSED = { code: 'failed_paid', message: 'Paid, and the recipient’s node refused this message for good. Do not send it again.' };
+  const live = () => $('[data-send-live]')?.textContent ?? '';
+  const queuedBehind = async (lang: 'en' | 'da', error: unknown) => {
+    const { source, pending } = deferredSource();
+    await open(source);
+    await press('first');
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    await press('second');
+    await vi.waitFor(() => expect(sending()).toHaveLength(2));
+    // The press helper reads the English price line, so the language is set once both are queued.
+    setLanguagePref(lang);
+    pending[0].fail(error);
+    await vi.waitFor(() => expect(unsent().map((u) => u.getAttribute('data-unsent'))).toEqual(['held']));
+    expect(source.send).toHaveBeenCalledTimes(1);
+  };
+
+  it.each([
+    ['en', 'Refused by their box. The payment result isn’t shown here. Message held: an earlier payment is not checked yet.'],
+    ['da', 'Afvist af deres boks. Betalingens resultat vises ikke her. Beskeden venter: en tidligere betaling er ikke kontrolleret endnu.'],
+  ] as const)('%s: refused for good with a send behind it: one line, its outcome and then the hold, never "paid"', async (lang, said) => {
+    await queuedBehind(lang, REFUSED);
+    await vi.waitFor(() => expect(live()).toBe(said));
+    expect(live()).not.toMatch(/\bpaid\b|betalt/i);
+  });
+
+  it.each([
+    ['en', 'The payment result is not known yet. Check pending result before sending it again. Message held: an earlier payment is not checked yet.'],
+    ['da', 'Betalingens resultat kendes ikke endnu. Kontrollér det afventende resultat, før du sender igen. Beskeden venter: en tidligere betaling er ikke kontrolleret endnu.'],
+  ] as const)('%s: "not delivered" with 0 settled and a send behind it: never "paid"', async (lang, said) => {
+    await queuedBehind(lang, { code: 'payment_settled_undelivered', message: 'Paid, not delivered.', pending_id: 'p1', undelivered: { paid_msat: 0, retry: true } });
+    await vi.waitFor(() => expect(live()).toBe(said));
+    expect(live()).not.toMatch(/\bpaid\b|betalt/i);
+  });
+
+  it('paid but not delivered with a send behind it keeps saying it was paid, in one line', async () => {
+    await queuedBehind('en', { code: 'payment_settled_undelivered', message: 'Paid, not delivered.', pending_id: 'p1', undelivered: { paid_msat: 2250, retry: true } });
+    await vi.waitFor(() => expect(live()).toBe('Paid, not delivered. Message held: an earlier message was paid but not finished.'));
   });
 });

@@ -191,7 +191,7 @@ describe('deliveryFromReceipt (exactly-once slice 3)', () => {
     expect(deliveryFromReceipt({ delivered: true, accepted: true, state: 'acked' }).status).toBe('accepted');
     expect(deliveryFromReceipt({ delivered: true, state: 'sent', accepted: false }).status).toBe('sent');
     expect(deliveryFromReceipt({ delivered: false, state: 'paid', accepted: false }).status).toBe('queued');
-    expect(deliveryFromReceipt({ delivered: false, state: 'failed_paid' })).toEqual({ status: 'rejected', reason: 'refused after payment; do not send it again' });
+    expect(deliveryFromReceipt({ delivered: false, state: 'failed_paid' })).toEqual({ status: 'rejected', reason: 'refused; do not send it again' });
     expect(deliveryFromReceipt({ delivered: true }).status).toBe('sent');
     expect(deliveryFromReceipt({ delivered: false }).status).toBe('queued');
   });

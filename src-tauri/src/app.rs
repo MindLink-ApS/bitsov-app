@@ -6572,11 +6572,20 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
                 release(state)?;
                 journal.record_outcome(&pending, OpState::FailedPaid, serde_json::from_str(&text).ok().as_ref())?;
                 journal.clear()?;
-                return Err(ActionError::new("failed_paid", act::FAILED_PAID));
+                // The node's own proof (d3d49490), never inferred: the card and its line follow it.
+                let node = operation_id.as_deref().and_then(|id| act::operation_error(&text, id));
+                return Err(ActionError::new("failed_paid", act::FAILED_PAID)
+                    .with_node_paid(node.as_ref().and_then(|e| e.paid), node.and_then(|e| e.settled_msat)));
             }
             // An earlier attempt's payment is unresolved: keep everything held.
             _ => return Err(ActionError::new("payment_unknown", act::PAYMENT_UNKNOWN).for_pending(&pending.id)),
         }
+    }
+    // The node would not mark this failed: its payment is still paying or unknown (D4 22feabb0).
+    // Matched on the code or reason, never the status. paid is null: nothing is booked or released,
+    // the record stays held, and the words are the not-known ones with no retry.
+    if operation_id.is_some() && !status.is_success() && act::payment_in_flight(&text) {
+        return Err(ActionError::new("payment_unknown", act::PAYMENT_UNKNOWN).for_pending(&pending.id));
     }
     let op_error = operation_id.as_deref().and_then(|id| act::operation_error(&text, id));
     let is_room = body["is_room"].as_bool() == Some(true);
@@ -6620,7 +6629,11 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             return Err(spend_journal::unknown(format!("The node reports {} msat settled, beyond the reserved total ({reserve_msat}). Funds may already have moved; do not retry.", incomplete.amount_msat)));
         }
         if let Some(id) = &charged { close_charge(state, id, Some(accounted), pending.target.as_ref())?; }
-        return Err(ActionError::undelivered(paid, retry_safe).with_message_due(message_due_msat).for_pending(&pending.id));
+        // The node's own paid flag, on the 502 only: the 409 handover waits for payment_in_flight.
+        let (node_paid, node_settled) = if status.as_u16() == 502 {
+            (op_error.as_ref().and_then(|e| e.paid), op_error.as_ref().and_then(|e| e.settled_msat))
+        } else { (None, None) };
+        return Err(ActionError::undelivered(paid, retry_safe).with_message_due(message_due_msat).with_node_paid(node_paid, node_settled).for_pending(&pending.id));
     }
     // A minute only: their node is catching up, and this node's own reply says the
     // attempt holds no payment. A later try is a new operation.
@@ -7288,7 +7301,8 @@ async fn reconcile_operation_with_reply(state: &NodeState, journal: &Journal, mu
         }
         Outcome::FailedPaid => {
             journal.clear()?;
-            Err(ActionError::new("failed_paid", act::FAILED_PAID))
+            // A send reply carries the node's paid but no settled figure: none is invented here.
+            Err(ActionError::new("failed_paid", act::FAILED_PAID).with_node_paid(reply.paid, None))
         }
         _ => {
             if evidence_only {
@@ -16818,6 +16832,9 @@ mod control_act_tests {
             (409, r#"{"code":"budget_exceeded","reason":"per_call"}"#, "grant_per_call", "unpaid", false),
             (409, r#"{"code":"failed_paid"}"#, "failed_paid", "failed_paid", false),
             (409, r#"{"code":"payment_unresolved"}"#, "payment_unknown", "unknown", true),
+            // D4's payment_in_flight: held and not known, never booked as 0 or failed, by code or reason, any status.
+            (409, r#"{"error":"payment_in_flight","code":"payment_in_flight","reason":"payment_in_flight","state":"paying","accepted":false,"retry_allowed":false,"settled_msat":3000,"paid":null}"#, "payment_unknown", "unknown", true),
+            (500, r#"{"code":500,"reason":"payment_in_flight","state":"payment_unknown","settled_msat":3000,"paid":null}"#, "payment_unknown", "unknown", true),
             (500, "{}", "spend_unknown", "unknown", true),
             (200, "broken", "spend_unknown", "unknown", true),
             // A call-rules refusal is proven unpaid only for a call signal.
@@ -18339,7 +18356,7 @@ mod control_act_tests {
                         "code": code, "reason": "session_handover",
                         "error": "the existing payment is retained while the E2EE session recovers; retry this operation",
                         "operation_id": body["operation_id"], "state": "rejected_retryable",
-                        "payment_hash": OP_HASH, "accepted": false, "retry_allowed": true,
+                        "payment_hash": OP_HASH, "accepted": false, "retry_allowed": true, "paid": true,
                     }).to_string());
                 }
                 routes(m, p, b)
@@ -18355,6 +18372,7 @@ mod control_act_tests {
                 assert_eq!(error.undelivered, Some(act::UndeliveredView { paid_msat: 2000, retry: true, message_due_msat: None }));
                 assert_eq!(error.pending_id, initial.pending_id);
                 assert_eq!(error.operation_id, initial.operation_id);
+                assert_eq!(error.paid, None, "the 409 handover's paid is held for payment_in_flight");
                 let saved = pending(&node).unwrap();
                 let undelivered = saved.undelivered.unwrap();
                 assert!(undelivered.retry && !undelivered.in_flight);
@@ -19004,6 +19022,93 @@ mod control_act_tests {
             assert!(do_spend_dismiss_undelivered(&node.state, &record.id).is_err());
             assert!(do_message_retry(&node.state, A, "gm", Some(14000)).await.is_err());
             assert_eq!(compose_bodies(&node).len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn psi_502_passes_the_nodes_paid_through_and_never_infers_it() {
+        for (paid, want) in [(serde_json::json!(true), Some(Some(true))), (serde_json::json!(false), Some(Some(false))), (serde_json::json!(null), Some(None))] {
+            let flag = paid.clone();
+            let routes: Routes = Arc::new(move |m: &str, p: &str, b: &str| {
+                // The node's paid rides on its operation error, so this node runs operations.
+                if p == "/status" {
+                    return (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "message_operations_v1"]}).to_string());
+                }
+                if p != "/messages/compose" { return happy()(m, p, b); }
+                let body: serde_json::Value = serde_json::from_str(b).unwrap();
+                (502, serde_json::json!({
+                    "error": format!("payment settled but send did not complete (prior admission: 0 msat; current call: 2000 msat): {PSI_TIMEOUT}"),
+                    "code": "payment_settled_send_incomplete", "amount_msat": 2000,
+                    "operation_id": body["operation_id"], "state": "paid", "payment_hash": OP_HASH,
+                    "accepted": false, "retry_allowed": true, "settled_msat": 2000, "paid": flag.clone(),
+                }).to_string())
+            });
+            let node = fake(AuthMode::Local, routes);
+            spend_advance(&node.state, true).await.unwrap();
+            let err = do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+            assert!(compose_bodies(&node).last().unwrap()["operation_id"].is_string(), "the send ran as an operation");
+            assert_eq!(err.code, "payment_settled_undelivered");
+            assert_eq!(err.paid, want, "{paid}");
+            assert_eq!(err.settled_msat, Some(2000), "every settled figure reaches the app; it shows one only beside true");
+            // Display only: the record and the reservation are what they were.
+            assert_eq!(pending(&node).unwrap().undelivered.unwrap().paid_msat, 2000);
+        }
+        // A 502 without the node's flag (an older node) stays absent: never false, never null.
+        let node = fake(AuthMode::Local, compose_script(vec![psi_502(2000, 0, 2000, PSI_TIMEOUT)]));
+        spend_advance(&node.state, true).await.unwrap();
+        assert_eq!(do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err().paid, None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_paid_409_carries_the_nodes_paid_and_settled() {
+        let cases = [(Some(serde_json::json!(true)), 3000u64, Some(Some(true))), (Some(serde_json::json!(false)), 0, Some(Some(false))),
+            (Some(serde_json::json!(null)), 0, Some(None)), (Some(serde_json::json!(1)), 0, Some(None)), (None, 0, None)];
+        for (flag, settled, want) in cases {
+            let f = flag.clone();
+            let routes: Routes = Arc::new(move |m: &str, p: &str, b: &str| {
+                if p == "/status" {
+                    return (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "message_operations_v1"]}).to_string());
+                }
+                if p != "/messages/compose" { return happy()(m, p, b); }
+                let body: serde_json::Value = serde_json::from_str(b).unwrap();
+                let mut v = serde_json::json!({"error": "failed_paid", "code": "failed_paid", "operation_id": body["operation_id"],
+                    "state": "failed_paid", "payment_hash": null, "accepted": false, "retry_allowed": false});
+                if let Some(f) = &f { v["paid"] = f.clone(); v["settled_msat"] = settled.into(); }
+                (409, v.to_string())
+            });
+            let node = fake(AuthMode::Local, routes);
+            spend_advance(&node.state, true).await.unwrap();
+            let err = do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+            assert!(compose_bodies(&node).last().unwrap()["operation_id"].is_string(), "the send ran as an operation");
+            assert_eq!(err.code, "failed_paid");
+            assert_eq!(err.paid, want, "{flag:?}");
+            assert_eq!(err.settled_msat, flag.as_ref().map(|_| settled), "{flag:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_paid_reconcile_carries_the_nodes_paid() {
+        let cases = [(Some(serde_json::json!(true)), Some(Some(true))), (Some(serde_json::json!(false)), Some(Some(false))),
+            (Some(serde_json::json!(null)), Some(None)), (Some(serde_json::json!("yes")), Some(None)), (None, None)];
+        for (flag, want) in cases {
+            let (inner, ops) = ops_node();
+            ops.lock().unwrap().script = vec![("failed_paid", true)];
+            let f = flag.clone();
+            let routes: Routes = Arc::new(move |m: &str, p: &str, b: &str| {
+                let (status, text) = inner(m, p, b);
+                if !p.starts_with("/messages/operations/") { return (status, text); }
+                let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if let Some(f) = &f { v["paid"] = f.clone(); }
+                (status, v.to_string())
+            });
+            let mut node = fake(AuthMode::Local, routes);
+            node.state.spend_timeout = Duration::from_millis(60);
+            spend_advance(&node.state, true).await.unwrap();
+            do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+            let err = do_spend_reconcile(&node.state).await.unwrap_err();
+            assert_eq!(err.code, "failed_paid", "the reconcile path ran");
+            assert_eq!(err.paid, want, "{flag:?}");
+            assert_eq!(err.settled_msat, None, "a send reply has no settled figure: none is invented");
         }
     }
 

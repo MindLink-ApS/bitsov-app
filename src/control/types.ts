@@ -519,6 +519,13 @@ export type ActionError = {
   required_msat?: number;
   /** `payment_settled_undelivered` only. */
   undelivered?: Undelivered;
+  /**
+   * The node's own proof of whether money moved (genome failed-paid-by-amount, fpa d3d49490):
+   * true settled, false proven unpaid, null or absent not proven. Absent is never false.
+   */
+  paid?: boolean | null;
+  /** With `paid`: the node's own settled amount, the only figure shown beside it. */
+  settled_msat?: number;
   /** `retry_needs_admission` / `readmission_quoted`: the price to approve, when the node could tell. */
   admission?: AdmissionPrice;
   /**
@@ -561,7 +568,12 @@ export type AdmissionPrice = { admission_msat: number; message_msat: number; max
  * retry re-sends its paid proof rather than paying again. `message_due_msat`:
  * the recipient's message price still due on a retry (principal only), when reported.
  */
-export type Undelivered = { paid_msat: number; retry: boolean; message_due_msat?: number };
+/**
+ * `paid_msat` is node-settled. `floor`: a retained-payment handover named no amount of its own,
+ * so the figure is an earlier node-settled payment and the real total may be higher.
+ */
+/** `paid`: true / false proven; null the node said not proven; absent an older node that sent no field. */
+export type Undelivered = { paid_msat: number; retry: boolean; message_due_msat?: number; floor?: boolean; paid?: boolean | null; settled_msat?: number };
 
 /** Public owner handoff only; no owner credential is exposed to the app. */
 export type OwnerContactApproval = {

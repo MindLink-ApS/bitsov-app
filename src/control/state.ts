@@ -231,7 +231,7 @@ export function asActionError(e: unknown): ActionError {
   if (e === 'not_ready:chain_unavailable') return { code: 'not_ready', reason: 'chain_unavailable', message: tr('chainUnavailable') };
   if (e === MONEY_NOT_READY) return { code: 'not_ready', message: MONEY_NOT_READY };
   if (e && typeof e === 'object' && 'code' in e && 'message' in e) {
-    const { code, message, undelivered, admission, pending_id, reason, remaining_msat, required_msat, operation_id } = e as ActionError;
+    const { code, message, undelivered, admission, pending_id, reason, remaining_msat, required_msat, operation_id, paid, settled_msat } = e as ActionError;
     // Host refusals with their own plain words, in the app's language.
     const out: ActionError = { code, message: isChainUnavailable(e) ? tr('chainUnavailable') : code === 'not_ready' ? MONEY_NOT_READY
       : code === 'grant_messaging' ? tr('caGrantMessagingPayment')
@@ -245,11 +245,20 @@ export function asActionError(e: unknown): ActionError {
     if (isChainUnavailable(e) || (typeof reason === 'string' && APPROVAL_OFF_REASONS.has(reason))) out.reason = reason;
     if (msat(remaining_msat)) out.remaining_msat = remaining_msat;
     if (msat(required_msat)) out.required_msat = required_msat;
+    // The node's proof of payment. A boolean is proof; a field that is present but null or junk is
+    // the node saying "not proven" (null); only an absent field is an older node (D7).
+    const nodePaid = paid === true || paid === false ? paid : 'paid' in e && paid !== undefined ? null : undefined;
+    if (nodePaid !== undefined) out.paid = nodePaid;
+    // Every figure is kept for the decision (Groot); a figure is shown only beside paid true.
+    if (msat(settled_msat)) out.settled_msat = settled_msat;
     if (undelivered && msat(undelivered.paid_msat)) {
       out.undelivered = {
         paid_msat: undelivered.paid_msat,
         retry: undelivered.retry === true,
         ...(msat(undelivered.message_due_msat) ? { message_due_msat: undelivered.message_due_msat } : {}),
+        ...(undelivered.floor === true ? { floor: true } : {}),
+        ...(nodePaid !== undefined ? { paid: nodePaid } : {}),
+        ...(msat(settled_msat) ? { settled_msat } : {}),
       };
     }
     if (admission && msat(admission.admission_msat) && msat(admission.message_msat) && msat(admission.total_msat)
@@ -277,10 +286,29 @@ const APPROVAL_OFF_REASONS = new Set(['seed_not_encrypted', 'seed_password_not_t
  * sent", never "send again": a second send could pay twice.
  */
 export function undeliveredCopy(u: Undelivered): { title: string; body: string; detail: string; messageDue?: string } {
-  const paid = `${sats(u.paid_msat, 'up')} ${satUnit(u.paid_msat, 'up')}`;
+  // Groot's rule. Beside the node's true, the figure is its own settled amount (may understate,
+  // never inflates). Without paid (an older node's settled 502), the reported amount, as before.
+  // Beside false there is no figure: "Nothing was paid" only when every figure is 0, else not known.
+  const settled = u.settled_msat ?? 0;
+  const figure = u.paid === true ? settled : u.paid === undefined ? u.paid_msat : 0;
+  const paid = `${sats(figure, 'up')} ${satUnit(figure, 'up')}`;
   const due = u.message_due_msat;
+  // Paid words only for an amount above zero (the host can report 0 settled): else not known.
+  // D7: the node's settled amount is the message part only. A reported total above it means an
+  // admission or an earlier payment was paid too, so the settled figure is a floor, not the total.
+  const beyond = u.paid === true && figure > 0 && u.paid_msat > figure;
+  const floor = (u.floor === true && u.paid === undefined) || beyond;
+  // A floor is a lower bound: whole sats rounded down, so "at least" is never more than was paid.
+  const floorMsat = Math.floor(figure / 1000) * 1000;
+  // Under one whole sat a floor is still a proven payment, with no upper bound: say only that.
+  // The node's false is proof only with nothing reported settled; its true with no figure says "Paid" alone.
+  const amountTitle = () => floor && floorMsat <= 0 ? t('undeliveredTitleSomePaid')
+    : floor ? t('undeliveredTitleFloor', `${sats(floorMsat, 'down')} ${satUnit(floorMsat, 'down')}`) : t('undeliveredTitle', paid);
+  const title = u.paid === false ? (u.paid_msat > 0 || settled > 0 ? t('undeliveredTitleUnknown') : t('undeliveredTitleNothingPaid'))
+    : u.paid === true ? (figure > 0 ? amountTitle() : t('undeliveredTitlePaidNoFigure'))
+    : figure > 0 ? amountTitle() : t('undeliveredTitleUnknown');
   return {
-    title: t('undeliveredTitle', paid),
+    title,
     body: t(u.retry ? 'undeliveredRetryBody' : 'undeliveredStopBody'),
     detail: t(u.retry ? 'undeliveredRetryDetail' : 'undeliveredStopDetail'),
     ...(u.retry && due !== undefined && due > 0
@@ -452,7 +480,7 @@ export type Deliveries = Record<string, Delivery>;
  */
 export const deliveryFromReceipt = (r: { delivered: boolean; accepted?: boolean; state?: string }): Delivery =>
   r.accepted || r.state === 'acked' ? { status: 'accepted', reason: null }
-    : r.state === 'failed_paid' ? { status: 'rejected', reason: tr('caRefusedAfterPaymentDoNotSendItAgain') }
+    : r.state === 'failed_paid' ? { status: 'rejected', reason: tr('caRefusedDoNotSendItAgain') }
     : r.delivered ? { status: 'sent', reason: null } : { status: 'queued', reason: null };
 
 /** Fold a `/ws` delivery event in. The recipient's node decides; its reason is shown as sent. */

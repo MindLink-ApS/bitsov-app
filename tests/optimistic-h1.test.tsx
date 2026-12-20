@@ -289,6 +289,50 @@ describe('pending results after send exceptions', () => {
     await vi.waitFor(() => expect($('[data-retry-delivery]')).toBeNull());
   });
 
+  it('refused for good: "Paid" on the card only once the op record names an amount above zero', async () => {
+    const { source, pending } = deferredSource();
+    let list = ops([]);
+    source.opList = vi.fn(async () => list) as never;
+    await open(source);
+    await press('refused words');
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    pending[0].fail({ code: 'failed_paid', message: 'Paid, and the recipient’s box refused this message for good.', operation_id: 'op-1' });
+    await vi.waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    const kind = () => $('[data-artifact="failed"] .kind')?.textContent;
+    expect(kind()).toBe('Refused by their box');
+    expect($('[data-artifact="failed"]')?.textContent).not.toMatch(/Paid, and/);
+    list = ops([op({ state: 'failed_paid', paid_msat: 5_000 })]);
+    await go(`peer:${B}`);
+    await go(`peer:${A}`);
+    await vi.waitFor(() => expect($('[data-failed-op="failed_paid"]')).not.toBeNull());
+    expect(kind()).toBe('Paid · refused by their node');
+    expect($('[data-artifact="failed"]')?.textContent).toContain('Paid, and the recipient’s box refused');
+  });
+
+  it('the card’s own line reads the node’s flag, the same source as the card', async () => {
+    for (const [flag, settled, kindWant, lineWant] of [
+      [null, 0, 'Refused by their box', 'The payment result isn’t shown here.'],
+      [true, 2_000, 'Paid · refused by their node', 'paid at least 2 sats; their node refused it.'],
+      [false, 0, 'Refused by their box', 'The payment result isn’t shown here.'],
+    ] as const) {
+      const { source, pending } = deferredSource();
+      let list = ops([]);
+      source.opList = vi.fn(async () => list) as never;
+      await open(source);
+      await press(`refused ${flag}`);
+      await vi.waitFor(() => expect(pending).toHaveLength(1));
+      pending[0].fail({ code: 'failed_paid', message: 'Paid, and the recipient’s box refused this message for good.', operation_id: 'op-1', paid: flag, settled_msat: settled });
+      await vi.waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+      list = ops([op({ state: 'failed_paid', paid_msat: 5_000 })]);
+      await go(`peer:${B}`);
+      await go(`peer:${A}`);
+      await vi.waitFor(() => expect($('[data-failed-op="failed_paid"]')).not.toBeNull());
+      expect($('[data-artifact="failed"] .kind')?.textContent, `${flag}`).toBe(kindWant);
+      expect($('[data-failed-op="failed_paid"]')?.textContent, `${flag}`).toContain(lineWant);
+      dispose?.(); mount?.remove(); dispose = undefined;
+    }
+  });
+
   it('#2 unknown → op list says unpaid → the same op later gets a receipt: the old card drops its "nothing left your wallet" claim and points at the receipt; a later settled snapshot never brings the claim back', async () => {
     const { source, pending } = deferredSource();
     let list = ops([]);

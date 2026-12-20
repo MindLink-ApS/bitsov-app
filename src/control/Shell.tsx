@@ -1603,15 +1603,21 @@ export function ControlCenter(props: Props) {
   let queueHold = false;
   // Why the queue holds, said on each message it keeps back.
   let holdWhy = tr('caNotSentNothingPaidAnEarlierPaymentSResult');
+  // The hold is said as "was paid" only when the send it waits behind is paid but not
+  // delivered. A send refused for good names no amount here, so its hold is "not checked yet".
+  let holdPaid = false;
   // Only a pending check lifts "check first"; a released undelivered record lifts the paid hold.
   createEffect(on(reconciled, () => { setCheckFirst(false); queueHold = false; }, { defer: true }));
   createEffect(on(pendingRevision, () => { queueHold = false; }, { defer: true }));
   let box: SendBox | null = null;
   const [sendLive, setSendLive] = createSignal({ text: '', seq: 0 });
   // Clear, then say it: a repeat of the same words is announced again.
+  // An outcome not yet spoken: a hold said in the same moment joins it, so neither cuts the other off.
+  let unspoken: string | null = null;
   const announce = (text: string) => {
+    unspoken = text;
     setSendLive((l) => ({ text: '', seq: l.seq + 1 }));
-    setTimeout(() => setSendLive((l) => ({ ...l, text })), 0);
+    setTimeout(() => { if (unspoken === text) unspoken = null; setSendLive((l) => ({ ...l, text })); }, 0);
   };
   const queue: SendQueue = {
     enqueue: (job) => {
@@ -1625,12 +1631,13 @@ export function ControlCenter(props: Props) {
     settled: (r, t, text, at) => {
       // Only a code proven unpaid is "refused" (words back, resend offered); anything else is held as unknown.
       const outcome = r.ok ? 'sent' : provenUnpaid(r.error.code) ? 'refused' : paidUndelivered(r) || r.error.code === 'failed_paid' ? 'paid' : 'unknown';
-      if (outcome === 'unknown') { setCheckFirst(true); holdWhy = tr('caNotSentNothingPaidAnEarlierPaymentSResult'); }
+      if (outcome === 'unknown') { setCheckFirst(true); holdWhy = tr('caNotSentNothingPaidAnEarlierPaymentSResult'); holdPaid = false; }
       if (outcome === 'paid') {
         queueHold = true;
-        if (!untrack(checkFirst)) holdWhy = paidUndelivered(r)
-          ? tr('caNotSentNothingPaidAnEarlierMessageWasPaid')
-          : tr('caNotSentNothingPaidAnEarlierMessageWasPaid515');
+        if (!untrack(checkFirst)) {
+          holdPaid = paidSome(r);
+          holdWhy = holdPaid ? tr('caNotSentNothingPaidAnEarlierMessageWasPaid') : tr('caNotSentNothingPaidAnEarlierPaymentSResult');
+        }
       }
       const here = box && box.key() === trackKey(t) ? box : null;
       if (!r.ok && outcome === 'refused') {
@@ -1644,14 +1651,16 @@ export function ControlCenter(props: Props) {
         }
       }
       if (here && outcome === 'unknown') here.setNote(tr('caThePaymentResultIsNotKnownYetCheckPending'));
-      announce(outcome === 'sent' ? tr('caMessageSent') : outcome === 'paid' ? (paidUndelivered(r) ? tr('caPaidNotDelivered') : tr('caPaidRefusedByTheirNode')) : outcome === 'unknown' ? tr('caMessagePaymentResultUnknown') : tr('caMessageNotSent'));
+      // A refusal for good says what its card says, never "Check pending" (it is not listed there).
+      announce(outcome === 'sent' ? tr('caMessageSent') : !r.ok && r.error.code === 'failed_paid' ? failedPaidSpoken(r.error) : outcome === 'paid' ? (paidSome(r) ? tr('caPaidNotDelivered') : tr('caThePaymentResultIsNotKnownYetCheckPending')) : outcome === 'unknown' ? tr('caMessagePaymentResultUnknown') : tr('caMessageNotSent'));
     },
     holdBack: (t, bubble, text) => {
       batch(() => {
         dropArtifact(t, bubble);
         addArtifact(t, { type: 'unsent', text, why: 'held', reason: untrack(checkFirst) ? tr('caNotSentNothingPaidAnEarlierPaymentSResult') : holdWhy });
       });
-      announce(untrack(checkFirst) ? tr('caMessageHeldAnEarlierPaymentIsNotCheckedYet') : tr('caMessageHeldAnEarlierMessageWasPaidButNot'));
+      const held = !untrack(checkFirst) && holdPaid ? tr('caMessageHeldAnEarlierMessageWasPaidButNot') : tr('caMessageHeldAnEarlierPaymentIsNotCheckedYet');
+      announce(unspoken && unspoken !== held ? `${unspoken} ${held}` : held);
     },
     withdraw: (t, bubble, text, reason) => {
       // Checked before anything was dispatched: nothing was paid.
@@ -5706,7 +5715,8 @@ export function failureHeading(code: ActionError['code'], notSent: string, unsur
 }
 
 const FAILURE_LABEL: Partial<Record<ActionError['code'], string>> = {
-  get failed_paid() { return tr('caPaidRefusedByTheirNode649'); },
+  // Refused for good: "Paid" only once this app's record names an amount (see `refusedPaid`).
+  get failed_paid() { return tr('caRefusedByTheirNodeLabel'); },
 };
 
 const DELIVERY_TEXT: Record<Delivery['status'], string> = {
@@ -5986,8 +5996,8 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
           const needsCheck = () => ((f().text !== undefined || f().payment === true) && unknown()) || (!f().confirmedBy && !!f().op && ['paid', 'paid_undelivered'].includes(f().op!.state));
           return (
             <div class="artifact out failed" data-artifact="failed" data-code={f().error.code}>
-              <span class="kind">{f().action}</span>
-              <FailedReason message={f().error.message} />
+              <span class="kind">{failedPaidLabel(f()) ?? f().action}</span>
+              <FailedReason message={failedPaidReason(f()) ?? f().error.message} />
               {/* A payment whose result is not proven either way: do not pay again. */}
               <Show when={f().payment && unknown()}>
                 <span class="hint" data-pay-unknown>{tr('chatPaymentUnknownDontPayAgain')}</span>
@@ -6000,7 +6010,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
                 </Show>
               </Show>
               <Show when={!f().confirmedBy && f().op && !OPEN_OP.has(f().op!.state) && f().op}>
-                {(op) => <span class="hint" data-failed-op={op().state}>{opStateText(op(), tr('chatThisAppSRecordOfThePaymentNamed'))}</span>}
+                {(op) => <span class="hint" data-failed-op={op().state}>{opStateText(op(), tr('chatThisAppSRecordOfThePaymentNamed'), { paid: f().error.paid, settled_msat: f().error.settled_msat })}</span>}
               </Show>
               {/* Keep the answer mounted when the host settles this card's operation. */}
               <Show when={props.callActions} keyed>{(actions) => <Reconcile actions={actions} hasPending={needsCheck()} />}</Show>
@@ -6151,6 +6161,8 @@ const approvalResult = (r: Outcome<SpendView | BudgetView>): ApprovalResult => r
 const CONTINUE_MS = 10 * 60_000;
 /** The draft was paid for: it now lives on the undelivered card, not in the composer. */
 const paidUndelivered = (r: Outcome<unknown>) => !r.ok && r.error.code === 'payment_settled_undelivered';
+/** Said as "paid" only with an amount the node reports settled: the host also sends this code for 0. */
+const paidSome = (r: Outcome<unknown>) => paidUndelivered(r) && !r.ok && (r.error.undelivered?.paid_msat ?? 0) > 0;
 /** Outcomes where sats may have moved or the result is not known: never "try again". */
 /** Each composer instance's id: text goes back only into the instance it was typed in. */
 let composerSeq = 0;
@@ -6163,19 +6175,88 @@ const OPEN_OP = new Set<OperationState>(['dispatching', 'unknown']);
 const DOOR_OPEN_OP = new Set<OperationState>(['paid', 'paid_undelivered', 'settled']);
 const RESTORE_OP = new Set<OperationState>(['dispatching', 'unknown', 'paid', 'paid_undelivered', 'admission_resumable']);
 /**
+ * A send the node refused for good (`failed_paid`) is paid only when this app's
+ * record of it names an amount above zero. Anything else is not known here: never
+ * "Paid", and never "Nothing was paid" either, since a recorded zero is not proof
+ * (a record first kept as unpaid keeps its zero when a later attempt is refused,
+ * spend_journal.rs ensure_operation / record_outcome). "Nothing was paid" waits for
+ * the node's own proof.
+ */
+export function refusedPaid(op: OpView | null | undefined, paid?: boolean | null, settledMsat?: number): 'paid' | 'unpaid' | 'unknown' {
+  const recorded = op?.state === 'failed_paid' && op.paid_msat !== null && op.paid_msat > 0;
+  if (paid === true) return 'paid';
+  // The node's false is proof only when every figure is 0: beside any amount it contradicts itself.
+  if (paid === false) return recorded || (settledMsat ?? 0) > 0 ? 'unknown' : 'unpaid';
+  // The node's null (or a value it should not send) is "not proven": never this app's record instead.
+  if (paid === null) return 'unknown';
+  // No node flag at all (an older node): this app's own record above zero (Phase A), else not known.
+  return recorded ? 'paid' : 'unknown';
+}
+
+/** The refused-for-good card's label: "Paid" only with an amount above zero. */
+export function failedPaidLabel(f: { error: ActionError; op?: OpView }): string | null {
+  if (f.error.code !== 'failed_paid') return null;
+  return refusedPaid(f.op, f.error.paid, f.error.settled_msat) === 'paid' ? tr('caPaidRefusedByTheirNode649') : tr('caRefusedByTheirNodeLabel');
+}
+
+/**
+ * What a refused-for-good send says aloud when it settles: the card's own label and reason (one
+ * source), read before any op record arrives. Never "Check pending": a final refusal is not there.
+ */
+export function failedPaidSpoken(error: ActionError): string {
+  const label = failedPaidLabel({ error }) ?? error.message;
+  const reason = failedPaidReason({ error });
+  if (reason === null) return label;
+  return reason.startsWith(label) ? reason : `${label}. ${reason}`;
+}
+
+/** Its words: the node's own (which say "Paid") only with an amount above zero. */
+export function failedPaidReason(f: { error: ActionError; op?: OpView }): string | null {
+  if (f.error.code !== 'failed_paid') return null;
+  const r = refusedPaid(f.op, f.error.paid, f.error.settled_msat);
+  // A final refusal is not in Pending (the journal is cleared): never point there (D7).
+  return r === 'paid' ? null : r === 'unpaid' ? tr('caRefusedByTheirNodeNothingPaid') : tr('caRefusedPaymentResultNotShownHere');
+}
+
+/**
  * The host's record of an operation, in accounting terms only (`paid_msat`
  * absent: amount not known). `settled` also covers a paid message whose
  * retries were stopped, so it never says "sent" or "delivered".
  */
-export function opStateText(op: OpView, subject = tr('caThisAppSRecord')): string {
+/** The node's own proof for a refused operation, when a live card has it (never after a restart). */
+export type NodePaid = { paid?: boolean | null; settled_msat?: number };
+
+/**
+ * A refused-for-good line, by the same rule as its card (`refusedPaid`). Without the node's
+ * proof (after a restart) it claims nothing the live card may not have said (D7).
+ */
+function refusedLine(op: OpView, subject: string, node?: NodePaid): string {
+  if (!node) return tr('caTheirNodeRefusedItResultNotShownHere', subject);
+  const r = refusedPaid(op, node.paid, node.settled_msat);
+  if (r === 'unpaid') return tr('caTheirNodeRefusedItNothingPaid', subject);
+  if (r === 'unknown') return tr('caTheirNodeRefusedItResultNotShownHere', subject);
+  // A figure only from the node's settled amount beside its true, never this app's record.
+  const settled = node.paid === true ? node.settled_msat ?? 0 : 0;
+  if (settled <= 0) return tr('caPaidNoFigureTheirNodeRefusedIt', subject);
+  // It is the whole amount only when this app's record is not above it; else at least that much.
+  if (op.paid_msat !== null && op.paid_msat <= settled) return tr('caPaidTheirNodeRefusedIt', subject, `${sats(settled, 'up')} ${satUnit(settled, 'up')}`);
+  // A lower bound in whole sats only ("at least 1 sat", never "at least about"); below 1 sat, no figure.
+  const floor = Math.floor(settled / 1000) * 1000;
+  if (floor === 0) return tr('caPaidNoFigureTheirNodeRefusedIt', subject);
+  return tr('caPaidTheirNodeRefusedIt', subject, `${tr('caAtLeast')}${sats(floor, 'down')} ${satUnit(floor, 'down')}`);
+}
+
+export function opStateText(op: OpView, subject = tr('caThisAppSRecord'), node?: NodePaid): string {
   const paid = op.paid_msat === null ? tr('caAnUnknownAmount') : `${sats(op.paid_msat, 'up')} ${satUnit(op.paid_msat, 'up')}`;
   switch (op.state) {
     case 'dispatching': case 'unknown': return tr('caTheResultIsNotKnownYetCheckPendingResult', subject);
     case 'admission_resumable': return tr('caAdmissionPaidMessageNotSentSendTheSameMessage', subject, paid);
     case 'unpaid': return tr('caNotPaidNothingLeftYourWalletForIt', subject);
     case 'paid': return tr('caPaidDeliveryNotConfirmedYetCheckPendingResult', subject, paid);
-    case 'paid_undelivered': return tr('caPaidNotDeliveredCheckPendingResultToRetryDelivery', subject, paid);
-    case 'failed_paid': return tr('caPaidTheirNodeRefusedIt', subject, paid);
+    case 'paid_undelivered': return op.paid_msat !== null && op.paid_msat > 0
+      ? tr('caPaidNotDeliveredCheckPendingResultToRetryDelivery', subject, paid)
+      : tr('caTheResultIsNotKnownYetCheckPendingResult', subject);
+    case 'failed_paid': return refusedLine(op, subject, node);
     case 'settled': return tr('caPaidFinishedDeliveryIsNotConfirmedHere', subject, paid);
     case 'closed': return tr('caClosed', subject);
     default: return tr('caCouldNotBeRead', subject);

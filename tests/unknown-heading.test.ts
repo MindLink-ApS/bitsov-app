@@ -35,7 +35,7 @@ describe.each(KINDS)('the %s card heading, for every code the host can send', (_
     const h = failureHeading(code as never, NOT_SENT, UNSURE);
     if (code === 'room_partial') expect(h).toBe(NOT_SENT);
     else if (provenUnpaid(code)) expect(h).toBe(NOT_SENT);
-    else if (code === 'failed_paid') expect(h).toBe('Paid · refused by their node');
+    else if (code === 'failed_paid') expect(h).toBe('Refused by their box');
     else if (code === 'payment_settled_undelivered' || code === 'undelivered_pending') expect(h).toBe('Paid, not delivered.');
     else expect(h).toBe(UNSURE);
   });

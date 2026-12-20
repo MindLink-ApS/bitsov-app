@@ -774,7 +774,8 @@ describe('acting from the track', () => {
     type('[data-composer] textarea', 'hi');
     submit();
     await waitFor(() => expect($('[data-artifact="failed"] [data-failed-reason]')).not.toBeNull());
-    expect(text('[data-artifact="failed"] [data-failed-reason] [data-soft-summary]')).toBe('Paid 2 sats; their node refused it.');
+    // failed_paid names no amount of this app's own: it is not known whether it paid, so the node's "Paid" words are not shown.
+    expect(text('[data-artifact="failed"] [data-failed-reason] [data-soft-summary]')).toBe('The payment result isn’t shown here.');
     expect($('[data-artifact="failed"] [data-soft-detail]')).toBeNull();
   });
 
@@ -1041,7 +1042,7 @@ describe('acting from the track', () => {
 
   it('labels a paid, refused-for-good send and a changed-text retry refusal', async () => {
     const codes = [
-      { code: 'failed_paid', message: 'Paid, and the recipient\'s node refused this message for good. The payment is not refundable. Do not send it again.', label: 'Paid · refused by their node' },
+      { code: 'failed_paid', message: 'Paid, and the recipient\'s node refused this message for good. The payment is not refundable. Do not send it again.', label: 'Refused by their box' },
       { code: 'operation_mismatch', message: 'Your node refused this retry: its text differs from the message it retries. Nothing was paid.', label: 'Message not sent' },
     ];
     let n = 0;

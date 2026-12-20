@@ -388,7 +388,9 @@ export function createMeetingEngine(deps: MeetingDeps) {
       t.pendingCount -= 1;
       t.pendingMsat -= maxMsat;
       if (outcome?.ok) t.paidMsat += outcome.value.total_msat;
-      else if (code === 'payment_settled_undelivered' || code === 'failed_paid') t.paidMsat += maxMsat;
+      else if (code === 'payment_settled_undelivered') t.paidMsat += maxMsat;
+      // Refused for good: this answer names no amount, so it is not known whether it paid (never counted as paid).
+      else if (code === 'failed_paid') { t.unknownCount += 1; t.unknownMsat += maxMsat; }
       else if (outcome === null ? !deps.provenUnpaid?.(code)
         : deps.provenUnpaid ? !deps.provenUnpaid(code) : code === 'spend_unknown' || code === 'payment_unknown' || code === 'undelivered_pending') {
         t.unknownCount += 1;

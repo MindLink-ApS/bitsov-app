@@ -355,7 +355,8 @@ describe('call unknown outcomes', () => {
 
   it.each([
     ['proven unpaid: nothing is left unknown or paid', { code: 'spend_refused', message: 'refused' }, { paidMsat: 15_000, unknownCount: 0, unknownMsat: 0 }],
-    ['paid for certain without a receipt: its cap is paid', { code: 'failed_paid', message: 'paid' }, { paidMsat: 21_000, unknownCount: 0, unknownMsat: 0 }],
+    ['paid for certain without a receipt: its cap is paid', { code: 'payment_settled_undelivered', message: 'paid' }, { paidMsat: 21_000, unknownCount: 0, unknownMsat: 0 }],
+    ['refused for good with no amount: it stays one unknown', { code: 'failed_paid', message: 'refused' }, { paidMsat: 15_000, unknownCount: 1, unknownMsat: 6_000 }],
     ['still not proven either way: it stays one unknown', { code: 'node', message: 'connection lost' }, { paidMsat: 15_000, unknownCount: 1, unknownMsat: 6_000 }],
     ['itself unknown: it stays one unknown', { code: 'spend_unknown', message: 'unknown' }, { paidMsat: 15_000, unknownCount: 1, unknownMsat: 6_000 }],
   ])('a late answer that is %s', async (_name, error, want) => {
@@ -374,6 +375,17 @@ describe('call unknown outcomes', () => {
     const before = { ...t.e.view() };
     await t.land(hangupReceipt);
     expect(t.e.view()).toMatchObject({ callId: before.callId, paidMsat: before.paidMsat, unknownCount: before.unknownCount, unknownMsat: before.unknownMsat, pendingCount: before.pendingCount, pendingMsat: before.pendingMsat });
+  });
+
+  it('a hangup refused for good, with no amount in its answer, is counted as not known, never as paid', async () => {
+    const { e, last } = engine({ signal: async (_peer, kind) => kind === 403
+      ? { ok: false, error: { code: 'failed_paid', message: 'Paid; refused for good.' } }
+      : { ok: true, value: { message_id: 'm', kind, amount_msat: 10_000, total_msat: 15_000, max_routing_fee_msat: 5_000, delivered: true, accepted: true, sent_at_ms: 0 } } });
+    await e.place(A, 'audio', QUOTE);
+    await e.receive(msg(401, { sdp: 'v=0 answer' }), OWN);
+    FakePc.made[0].connect();
+    await e.hangup();
+    expect(last()).toMatchObject({ phase: 'ended', paidMsat: 15_000, unknownCount: 1, unknownMsat: 6_000, pendingCount: 0 });
   });
 
   it('a hangup whose signal rejects after dispatch is counted as unknown, and the rejection still reaches the caller', async () => {

@@ -473,6 +473,8 @@ describe('meeting engine: the tally (pending, unknown, paid)', () => {
     ['proven unpaid', { code: 'budget_exhausted' as const, message: 'used up' }, { paidMsat: 0, unknownCount: 0 }],
     ['not proven unpaid', { code: 'node' as const, message: 'connection lost' }, { paidMsat: 0, unknownCount: 1, unknownMsat: 15_000 }],
     ['paid without a receipt', { code: 'payment_settled_undelivered' as const, message: 'paid, not delivered' }, { paidMsat: 15_000, unknownCount: 0 }],
+    // Refused for good with no amount in the answer: not known whether it paid, never counted as paid.
+    ['refused for good', { code: 'failed_paid' as const, message: 'Paid; refused for good.' }, { paidMsat: 0, unknownCount: 1, unknownMsat: 15_000 }],
   ])('with the shell classification, a %s offer failure is counted that way', async (_name, error, tally) => {
     const { e, last } = engine({ signal: async () => ({ ok: false, error }), provenUnpaid: (code) => code === 'budget_exhausted' });
     await e.invite([A], 'audio', SHOWN);

@@ -393,7 +393,8 @@ export async function sendRoom(
     }
     const e = r.error;
     if (e.code === 'failed_paid') {
-      // Paid, then refused by their node: only this member, and never resent.
+      // Refused for good by their node: only this member, and never resent. Its answer names
+      // no amount, so, like an unknown leg, it is counted at the cap ("up to"), never said paid.
       // The node reports what reached them, not the routing fee: the bound is the confirmed all-in cap.
       out.push({ peer: leg.peer, state: 'refused', paidMsat: leg.msat, principalMsat: e.undelivered?.paid_msat, note: e.message, error: e });
       continue;
