@@ -1,0 +1,113 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { render } from 'solid-js/web';
+import { ControlCenter } from '../src/control/Shell';
+import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
+import { MONEY_NOT_READY } from '../src/control/readiness';
+import { setLanguagePref } from '../src/i18n';
+
+// A box still getting ready answers reads with `not_ready`. That is said in plain
+// words instead of a spinner that never ends, never as an error, and with no money
+// figure from an older read. A read that succeeds clears the words; any other
+// error replaces them.
+
+let dispose: (() => void) | undefined;
+let mount: HTMLElement;
+afterEach(() => { dispose?.(); mount?.remove(); setLanguagePref('en'); vi.useRealTimers(); vi.restoreAllMocks(); });
+const $ = <T extends Element = HTMLElement>(sel: string) => mount.querySelector<T>(sel);
+const click = (sel: string) => $<HTMLElement>(sel)!.click();
+
+const EN = 'Your box is still getting ready. This can take a few minutes; nothing needs doing.';
+const DA = 'Din boks er ved at gøre sig klar. Det kan tage et par minutter; du behøver ikke gøre noget.';
+const notReady = { code: 'not_ready', message: MONEY_NOT_READY };
+
+/** Each read answers from `script` in turn: an object to throw, or 'ok' for the sample's own answer. */
+function open(script: { overview?: unknown[]; wallet?: unknown[] }) {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  mount = document.createElement('div');
+  document.body.appendChild(mount);
+  const source = sampleSource({ firstLiveMs: 1e9 });
+  const scripted = <T,>(steps: unknown[] | undefined, real: () => Promise<T>) => async (): Promise<T> => {
+    const step = steps && steps.length > 1 ? steps.shift() : steps?.[0];
+    if (step === undefined || step === 'ok') return real();
+    throw step;
+  };
+  const overview = source.nodeOverview.bind(source);
+  const wallet = source.wallet.bind(source);
+  source.nodeOverview = scripted(script.overview, overview);
+  source.wallet = scripted(script.wallet, wallet);
+  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+}
+
+async function openNodePanel() {
+  await vi.waitFor(() => expect($('.rail .node-pill')).not.toBeNull());
+  click('.rail .node-pill');
+  await vi.waitFor(() => expect($('[data-panel="node"]')).not.toBeNull());
+}
+
+it('a box still getting ready is said in words in Box settings, not as an error, and a good read clears them', async () => {
+  open({ overview: [notReady, 'ok'] });
+  await openNodePanel();
+  const panel = () => $('[data-panel="node"]')!;
+  await vi.waitFor(() => expect(panel().querySelector('[data-box-getting-ready]')?.textContent).toBe(EN));
+  expect(panel().querySelector('[data-box-getting-ready]')!.getAttribute('role')).toBe('status');
+  expect(panel().querySelector('.err-note, [data-soft-summary], .spinner, [data-delayed-spinner]')).toBeNull();
+  expect(panel().querySelector('dl.facts')).toBeNull();
+  // The next read succeeds: the words go and the facts come.
+  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.waitFor(() => expect(panel().querySelector('dl.facts')).not.toBeNull());
+  expect(panel().querySelector('[data-box-getting-ready]')).toBeNull();
+});
+
+it('says it in Danish too', async () => {
+  setLanguagePref('da');
+  open({ overview: [notReady] });
+  await openNodePanel();
+  await vi.waitFor(() => expect($('[data-panel="node"] [data-box-getting-ready]')?.textContent).toBe(DA));
+});
+
+it('shows no money figure from an older read while the box is getting ready', async () => {
+  open({ wallet: ['ok', notReady] });
+  await vi.waitFor(() => expect($('[data-tab="wallet"]')).not.toBeNull());
+  click('[data-tab="wallet"]');
+  const panel = () => $('[data-panel="wallet"]')!;
+  await vi.waitFor(() => expect(panel().querySelector('.big-balance')).not.toBeNull());
+  // Not ready: the figure goes, the wallet's own readiness words come, and nothing reads as an error.
+  await vi.advanceTimersByTimeAsync(20_000);
+  await vi.waitFor(() => expect(panel().querySelector('[data-money-not-ready]')?.textContent).toBe(MONEY_NOT_READY));
+  expect(panel().querySelector('.big-balance')).toBeNull();
+  expect(panel().querySelector('.err-note, [data-soft-summary], [data-delayed-spinner]')).toBeNull();
+});
+
+it('on the wallet page: words while not ready, no older figure (hero or channels), and another error replaces the words', async () => {
+  // The mount reads a figure; opening the page reads again and finds the box not ready.
+  open({ wallet: ['ok', notReady, { code: 'spend_unknown', message: 'The wallet read failed.' }] });
+  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-profile]')?.disabled).toBe(false));
+  click('[data-profile]');
+  await vi.waitFor(() => expect($('[data-open-wallet]')).not.toBeNull());
+  click('[data-open-wallet]');
+  await vi.waitFor(() => expect($('[data-wallet-page]')).not.toBeNull());
+  const hero = () => $('[data-wallet-balance]')!;
+  await vi.waitFor(() => expect(hero().querySelector('[data-money-not-ready]')?.textContent).toBe(MONEY_NOT_READY));
+  expect(hero().querySelector('[data-balance-total]')).toBeNull();
+  expect(hero().querySelector('[data-soft-summary]')).toBeNull();
+  click('[data-wallet-tab="channels"]');
+  await vi.waitFor(() => expect($('[data-wallet-channels] [data-money-not-ready]')?.textContent).toBe(MONEY_NOT_READY));
+  expect($('[data-channels-summary]')).toBeNull();
+  await vi.advanceTimersByTimeAsync(20_000);
+  await vi.waitFor(() => expect($('[data-wallet-channels] [data-money-not-ready]')).toBeNull());
+  expect(hero().querySelector('[data-money-not-ready]')).toBeNull();
+  // The other error ends the not-ready state entirely: the page is back to main's error
+  // behaviour, which keeps the last figure read, as before this change.
+  expect(hero().querySelector('[data-balance-total]')).not.toBeNull();
+});
+
+it('drops the header balance when a later read finds the box not ready', async () => {
+  open({ wallet: ['ok', notReady] });
+  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-profile]')?.disabled).toBe(false));
+  click('[data-profile]');
+  await vi.waitFor(() => expect($('[data-avatar-balance]')).not.toBeNull());
+  // The next wallet read finds the box getting ready: the old balance is not shown meanwhile.
+  await vi.advanceTimersByTimeAsync(20_000);
+  await vi.waitFor(() => expect($('[data-avatar-balance]')).toBeNull());
+  expect($('[data-avatar-menu]')).not.toBeNull();
+});

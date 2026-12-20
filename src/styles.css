@@ -1321,6 +1321,8 @@ button.danger { background: var(--err); color: var(--err-ink); border: none; }
 .welcome-cards button { margin-top: auto; align-self: flex-start; }
 .soft-error .quiet-detail p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .spinner { display: inline-block; flex-shrink: 0; }
+/* A wait said in words: the spinner beside a line naming what is awaited. */
+.spinner-words { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
 
 .composer-meta { width: min(var(--chat-max), 100%); display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-1) var(--s-2); }
 .send-price { margin: 0; text-align: right; color: var(--muted); font-size: var(--t-xs); line-height: 1.4; }
