@@ -41,6 +41,8 @@ if name == "hdiutil":
         pathlib.Path(args[-1]).write_text("signed image")
     elif args[0] != "verify":
         sys.exit("unexpected hdiutil operation: " + repr(args))
+    elif scenario == "verify-fail":
+        sys.exit(32)
 elif name == "ditto":
     if args[0] == "-c":
         pathlib.Path(args[-1]).write_text("notary upload")
@@ -56,6 +58,8 @@ elif name == "security":
 elif name == "codesign":
     target = pathlib.Path(args[-1])
     if "--sign" in args:
+        if target.suffix == ".dmg" and scenario == "image-sign-fail":
+            sys.exit(40)
         assert "mount" not in target.parts, "signed inside the tested image"
         if target.suffix == ".app":
             (target / "Contents/_CodeSignature").mkdir(exist_ok=True)
@@ -66,7 +70,11 @@ elif name == "codesign":
         pathlib.Path(args[args.index("--extract-certificates") + 1] + "0").write_bytes(b"synthetic certificate")
 elif name == "spctl":
     sys.exit(0 if os.environ["BITSOV_MAC_NOTARY_PROFILE"] else 3)
-elif name != "xcrun":
+elif name == "xcrun":
+    if args[-1].endswith(".dmg") and scenario == "image-staple-fail" or \
+            args[0] == "notarytool" and args[2].endswith(".dmg") and scenario == "image-notary-fail":
+        sys.exit(42)
+else:
     sys.exit("forbidden command: " + name)
 '''
 
@@ -143,6 +151,15 @@ class SignBuiltAppTests(unittest.TestCase):
             with self.subTest(scenario=scenario):
                 events = self.assert_refused(found, scenario=scenario)
                 self.assertEqual(events[-1][1][0], "detach")
+
+    def test_a_late_failure_leaves_no_image_that_looks_finished(self):
+        for scenario in ("image-sign-fail", "image-notary-fail", "image-staple-fail", "verify-fail"):
+            with self.subTest(scenario=scenario):
+                result, events, image = self.run_sign(scenario, notary="test-profile")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertTrue(any(e[0] == "hdiutil" and e[1][0] == "create" for e in events), events)
+                self.assertNotIn("SIGN: PASS", result.stdout)
+                self.assertIsNone(image)
 
     def test_needs_an_identity_and_a_new_output(self):
         self.assert_refused("requires a Developer ID", identity="-")

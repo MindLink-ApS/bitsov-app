@@ -194,6 +194,8 @@ fi
 if [ -n "$DMG" ]; then
   echo "== dmg from verified app =="
   mkdir -p "$(dirname "$DMG")"
+  # Any failure from here on removes the image: it must never look finished.
+  trap 'rm -f "$DMG"' EXIT
   # Hosted runners sometimes report a transient busy device. Retry that one
   # error once, from a clean path; every other failure stops at once.
   for attempt in 1 2; do
@@ -222,6 +224,7 @@ if [ -n "$DMG" ]; then
   fi
   # Checksum verification of the image; does not mount it.
   hdiutil verify "$DMG"
+  trap - EXIT
   du -h "$DMG"
   # Signing and stapling change the file, so publish this checksum.
   shasum -a 256 "$DMG"
