@@ -493,6 +493,33 @@ describe('rooms in the shell', { timeout: 20_000 }, () => {
     expect(host.used('spend_reconcile')).toHaveLength(1);
   });
 
+  it('prices, the final review and the receipt never carry a name a member chose for themselves', async () => {
+    setPetname(A, null);
+    setPetname(D, null);
+    stubHost({ peers_list: () => [peer(A, 'Robin'), peer(B, 'Own label'), peer(D, 'Ana', { session: false })] });
+    await openShell();
+    rememberRoom(ABD);
+    await vi.waitFor(() => expect($(`[data-track="bound:${ABD.id}"]`)).not.toBeNull());
+    click(`[data-track="bound:${ABD.id}"]`);
+    await vi.waitFor(() => expect($('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('6000'));
+    const plain = (selector: string) => {
+      const said = text(selector)!;
+      expect(said, selector).toContain('New contact');
+      expect(said, selector).toContain('Jon');
+      for (const word of ['Robin', 'Own label', 'Ana', 'named by themselves']) expect(said, `${selector}: ${word}`).not.toContain(word);
+    };
+    plain('[data-room-cost]');
+    typeDraft('hello room');
+    click('[data-send]');
+    await vi.waitFor(() => expect($('[data-room-review]')).not.toBeNull());
+    plain('[data-room-review]');
+    click('[data-room-confirm]');
+    await vi.waitFor(() => expect($('[data-room-send]')).not.toBeNull());
+    plain('[data-room-send]');
+    // The line that only says who wrote or got a message keeps the marked name.
+    await vi.waitFor(() => expect(text('[data-room-stream] .msg.out [data-room-to]')).toContain('named by themselves'));
+  });
+
   it('Send opens a review and pays nothing; its one confirm sends each leg at its shown price, once', async () => {
     const host = stubHost({ peers_list: () => [peer(A, 'Robin'), peer(B, 'Jon'), peer(D, 'Ana', { session: false })] });
     await openShell();

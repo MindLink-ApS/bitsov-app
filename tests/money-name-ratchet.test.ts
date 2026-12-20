@@ -107,6 +107,10 @@ describe('money sentences name a contact by the plain name', () => {
     const paid = room.split('\n').filter((l) => l.includes("t('roomPaidNoRetry')"));
     expect(paid.length).toBe(1);
     expect(paid[0]).toContain('{peerPlainName(r.peer)}');
+    // The room's prices, review and receipt put the name and the amount on different source lines, so the
+    // lookup that may return a self-chosen name is allowed only on the lines that say no money.
+    const NO_MONEY = ['const title = ', 'class="who"', 'data-room-to>', 'nameOf: (id: string) => string;'];
+    expect(room.split('\n').filter((l) => /\bnameOf\b/.test(l) && !NO_MONEY.some((ok) => l.includes(ok)))).toEqual([]);
   });
 
   it('the composer and the conversation use their own name only where no money is said', () => {
