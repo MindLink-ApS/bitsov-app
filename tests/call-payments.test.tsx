@@ -630,6 +630,23 @@ describe('paying the minutes of one outgoing call', () => {
     }
   });
 
+  it('an undelivered minute keeps its settled price only when the host reported it; never a ceiling', async () => {
+    for (const [undelivered, price] of [[{ paid_msat: 10_000, retry: true }, 10_000], [undefined, undefined], [{ paid_msat: 0, retry: true }, undefined]] as const) {
+      const node = fakeNode({ now: () => Date.now() });
+      let answer: (r: Outcome<CallReceipt>) => void = () => {};
+      const s = session(node, () => new Promise((resolve) => { answer = resolve; }));
+      await s.confirmed();
+      s.minutes.start();
+      await vi.advanceTimersByTimeAsync(0);
+      s.minutes.finish();
+      answer({ ok: false, error: { code: 'payment_settled_undelivered', message: 'Paid, not delivered.', ...(undelivered ? { undelivered } : {}) } });
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(s.last().undeliveredMinute).toBe(true);
+      expect(s.last().undeliveredPaidMsat).toBe(price);
+      s.minutes.dispose();
+    }
+  });
+
   it('an unknown minute while the call runs ends it through End, which checks that minute itself', async () => {
     const node = fakeNode({ now: () => Date.now() });
     const s = session(node, async () => fail('spend_unknown', 'The node did not return a complete response.'));
@@ -1068,6 +1085,37 @@ describe('the call engine with paid minutes', () => {
       expect(e.last().error).toContain(message);
       expect(e.last().paidMsat).toBe(0);
     }
+  });
+
+  it('without a minutes session a liquidity refusal is the app’s own line (EN/DA), the host’s text only under Details', async () => {
+    const host = 'Your node’s channel cannot hold this call’s reservation right now. Nothing was paid. Add outbound capacity, then call again.';
+    for (const [language, line, nothing] of [
+      ['en', 'Your box’s channel can’t carry this call right now. Nothing was paid. If your box just restarted, wait a minute and call again.', 'Nothing was paid'],
+      ['da', 'Din boks’ kanal kan ikke bære dette opkald lige nu. Intet blev betalt. Hvis din boks lige er genstartet, så vent et minut og ring igen.', 'Intet blev betalt'],
+    ] as const) {
+      setLanguagePref(language);
+      const e = engine(undefined as unknown as MinutesDeps, async () => fail('call_liquidity_insufficient', host));
+      await e.engine.place(A, 'audio', QUOTE);
+      expect(e.last().phase).toBe('ended');
+      expect(e.last().error).toBe(line);
+      expect(e.last().error).toContain(nothing);
+      expect(e.last().endRaw).toBe(host);
+      expect(e.last().paidMsat).toBe(0);
+    }
+    setLanguagePref('system');
+  });
+
+  it('what was paid for certain is the receipts’ price only; the fee ceilings stay out of the floor', async () => {
+    const e = engine(undefined as unknown as MinutesDeps, async () => ok({ operation_id: 'op', message_id: 'm', kind: 400, amount_msat: 10_000, total_msat: 15_000, max_routing_fee_msat: 5_000, delivered: true, accepted: true, sent_at_ms: 0 }));
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(e.last().paidMsat).toBe(15_000);
+    expect(e.last().paidFloorMsat).toBe(10_000);
+    // The next call starts from nothing: its floor is its own receipt, not added to the call before.
+    await e.engine.hangup();
+    expect(e.last().phase).toBe('ended');
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(e.last().phase).not.toBe('ended');
+    expect(e.last().paidFloorMsat).toBe(10_000);
   });
 
   it('a liquidity refusal does not only ask for capacity: a node just restarted says the same, and waiting is enough', async () => {
@@ -3797,7 +3845,9 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     // No single "up to" figure that leaves that minute out: the signals and the minutes are said apart.
     const panel = $('[data-call-panel]')!.textContent!;
     expect(panel).not.toMatch(/in all, minutes included/);
-    expect($('[data-call-paid="settled"]')!.textContent).toMatch(/The minutes are counted separately\.$/);
+    // Nor a settled signal figure: with that minute unknown the cost is not known; only the receipts' price is said, as a floor.
+    expect($('[data-call-paid="settled"]')).toBeNull();
+    expect($('[data-call-paid="unknown"]')!.textContent).toMatch(/^Not sure yet what this call cost: at least \S+ sats? was paid, and a minute’s payment result is not known yet\./);
     expect($('[data-call-minutes]')).not.toBeNull();
   }, 15_000);
 

@@ -289,6 +289,56 @@ describe('pending results after send exceptions', () => {
     await vi.waitFor(() => expect($('[data-retry-delivery]')).toBeNull());
   });
 
+  it('#2a proven unpaid since: "Put back to edit" puts the words in the field, and sends and pays nothing', async () => {
+    const { source, pending } = deferredSource();
+    let list = ops([]);
+    source.opList = vi.fn(async () => list) as never;
+    await open(source);
+    await press('kept words');
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    pending[0].fail({ code: 'payment_unknown', message: 'Outcome unknown.', operation_id: 'op-1' });
+    await vi.waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    // Open: no way back for the words, only the check.
+    expect($('[data-failed-restore]')).toBeNull();
+    list = ops([op({ state: 'unpaid', paid_msat: 0 })]);
+    await go(`peer:${B}`);
+    await go(`peer:${A}`);
+    await vi.waitFor(() => expect($('[data-failed-restore]')).not.toBeNull());
+    expect($('[data-failed-unpaid]')!.textContent).toBe('Not sent. Nothing was paid.');
+    expect($('[data-failed-restore]')!.textContent).toBe('Put back to edit');
+    expect($('[data-failed-op]')).toBeNull();
+    const reconciles = vi.mocked(source.spendReconcile).mock.calls.length;
+    $<HTMLButtonElement>('[data-failed-restore]')!.click();
+    await vi.waitFor(() => expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('kept words'));
+    expect($('[data-composer-note]')!.textContent).toBe('Your message is back in the message field. Send asks for the price again.');
+    expect($('[data-artifact="failed"]')).toBeNull();
+    // The tap itself sends nothing and pays nothing.
+    await settleTick();
+    expect(pending).toHaveLength(1);
+    expect(source.send).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(source.spendReconcile).mock.calls.length).toBe(reconciles);
+  });
+
+  it.each(['unknown', 'dispatching', 'paid', 'paid_undelivered', 'failed_paid', 'settled', 'admission_resumable'] as const)(
+    '#2b a failed card whose payment is %s never offers to put the words back', async (state) => {
+    const { source, pending } = deferredSource();
+    let list = ops([]);
+    source.opList = vi.fn(async () => list) as never;
+    await open(source);
+    await press('held words');
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    pending[0].fail({ code: 'payment_unknown', message: 'Outcome unknown.', operation_id: 'op-1' });
+    await vi.waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    list = ops([op({ state, paid_msat: state === 'unknown' || state === 'dispatching' ? null : 2250 })]);
+    await go(`peer:${B}`);
+    await go(`peer:${A}`);
+    await vi.waitFor(() => expect(vi.mocked(source.opList).mock.calls.length).toBeGreaterThanOrEqual(2));
+    await settleTick();
+    expect($('[data-failed-restore]')).toBeNull();
+    expect($('[data-failed-unpaid]')).toBeNull();
+    expect($('[data-failed-text]')!.textContent).toBe('held words');
+  });
+
   it('#2 unknown → op list says unpaid → the same op later gets a receipt: the old card drops its "nothing left your wallet" claim and points at the receipt; a later settled snapshot never brings the claim back', async () => {
     const { source, pending } = deferredSource();
     let list = ops([]);
@@ -301,7 +351,7 @@ describe('pending results after send exceptions', () => {
     list = ops([op({ state: 'unpaid' })]);
     await go(`peer:${B}`);
     await go(`peer:${A}`);
-    await vi.waitFor(() => expect($('[data-failed-op="unpaid"]')).not.toBeNull());
+    await vi.waitFor(() => expect($('[data-failed-unpaid]')).not.toBeNull());
     $<HTMLButtonElement>('[data-spend-reconcile]')!.click();
     await vi.waitFor(() => expect(source.spendReconcile).toHaveBeenCalled());
     // The resend reuses op-1 and succeeds.
@@ -466,11 +516,13 @@ describe('the host op list (H1 op_list, read only)', () => {
     list = ops([op({ state: 'unpaid' })]);
     await go(`peer:${B}`);
     await go(`peer:${A}`);
-    await vi.waitFor(() => expect($('[data-failed-op="unpaid"]')).not.toBeNull());
-    expect($('[data-failed-op]')!.textContent).toBe('This app’s record of the payment named here: not paid. Nothing left your wallet for it.');
+    await vi.waitFor(() => expect($('[data-failed-unpaid]')).not.toBeNull());
+    expect($('[data-failed-unpaid]')!.textContent).toBe('Not sent. Nothing was paid.');
     expect($('[data-failed-check]')).toBeNull();
-    // The words are still there, and no resend is offered.
+    // The words are still there. No resend: only a way to put them back in the field (it sends nothing).
     expect($('[data-failed-text]')!.textContent).toBe('check me');
+    expect($('[data-failed-restore]')!.textContent).toBe('Put back to edit');
+    expect($('[data-send-again], [data-resend]')).toBeNull();
   });
 
   it('an op still open stays "check pending result" (unknown stays unknown)', async () => {
