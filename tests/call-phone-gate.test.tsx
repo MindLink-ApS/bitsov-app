@@ -334,6 +334,27 @@ it('an ended call with no gate: Call again offers Ring as before, with no words'
   await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-again-confirm]')?.disabled).toBe(false));
 });
 
+it.each([true, false])('Call again says before Ring what leaving the app does to money set aside, on a phone only (phone: %s)', async (phone) => {
+  setLanguagePref('en');
+  const noop = () => {};
+  dispose = render(() => (
+    <CallPanel payment={null} panelRef={noop} approvalOpen={false} approval={null} blocked={false} view={ENDED()} routed phone={phone}
+      streams={{ local: null, remote: null }} nameOf={() => 'Robin'}
+      quote={async (peer) => ({ ok: true, value: { ...await sampleSource().callQuote(peer), block_msat: 10_000, block_max_routing_fee_msat: 5_000, reservation_max_msat: 240_000, minutes_payable: true } }) as never}
+      accept={noop} decline={noop} ignore={noop} hangup={noop} mute={noop} camera={noop} dismiss={noop} closeAgain={noop} endStuck={noop}
+      callAgain={noop} callGate={null} />
+  ), document.body);
+  await vi.waitFor(() => expect(again()?.disabled).toBe(false));
+  expect($('[data-call-leave-note]')).toBeNull();
+  again()!.click();
+  await vi.waitFor(() => expect($('[data-call-again-confirm]')).not.toBeNull());
+  const notes = document.querySelectorAll('[data-call-leave-note="before"]');
+  expect(notes).toHaveLength(phone ? 1 : 0);
+  if (!phone) return;
+  expect(notes[0].textContent).toContain('Leaving BitSov or locking the phone ends the call. Money set aside');
+  expect(notes[0].compareDocumentPosition($('[data-call-again-confirm]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 // Phones: leaving the app ends the call. The app says so before and during a call, not first
 // when the countdown is running; and it never says the money comes back "at once".
 const LIVE = (extra: Partial<CallView> = {}): CallView => ({ ...IDLE, phase: 'live', state: 'live', peer: PEER,
