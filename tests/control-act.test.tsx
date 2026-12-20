@@ -1105,6 +1105,8 @@ describe('acting from the track', () => {
     await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
     // The way out is on the payment card itself.
     expect($('[data-artifact="failed"] [data-spend-reconcile]')).not.toBeNull();
+    // And the card says not to pay again, in the reader's language.
+    expect(text('[data-artifact="failed"] [data-pay-unknown]')).toContain(locale === 'da' ? 'Betal ikke igen' : 'Don’t pay again');
     type('[data-pay-invoice]', 'lntb10n1second');
     await waitFor(() => expect(text('[data-send-disabled-reason]')).toBe(HOLD[locale]));
     expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
@@ -1164,6 +1166,8 @@ describe('acting from the track', () => {
     await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
     expect(text('[data-send-disabled-reason]')).not.toBe(HOLD.en);
     expect($('[data-artifact="failed"] [data-spend-reconcile]')).toBeNull();
+    // Nothing is open, so no card warns against paying again.
+    expect($('[data-artifact] [data-pay-unknown]')).toBeNull();
   });
 
   it('a Pay review open in a chat is withdrawn when a payment elsewhere goes unknown, and its confirm pays nothing', async () => {
