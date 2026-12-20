@@ -10,12 +10,18 @@ on:
         type: choice
         options: [full, remote-only]
         default: full
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A fixed name: github.workflow is the caller's name when beta-packages.yml calls this.
+  group: mac-package-intel-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:

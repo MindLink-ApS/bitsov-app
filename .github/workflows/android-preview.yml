@@ -3,6 +3,7 @@ name: Android Preview
 # One ARM64 debug APK, no emulator, distribution signing, or repository secrets.
 on:
   workflow_dispatch:
+  workflow_call:
   pull_request:
     branches: [main]
     paths:
@@ -22,7 +23,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A fixed name: github.workflow is the caller's name when beta-packages.yml calls this.
+  group: android-preview-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

@@ -22,6 +22,7 @@ on:
     # Once a day on the default branch. 05:00 UTC, clear of the 06:00 audit.
     - cron: '0 5 * * *'
   workflow_dispatch:
+  workflow_call:
   push:
     tags: ['v*']
   pull_request:
@@ -36,7 +37,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A fixed name: github.workflow is the caller's name when beta-packages.yml calls this.
+  group: mac-package-${{ github.ref }}
   # A new commit on a full-ci PR cancels the previous bundle. Adding another
   # label must not cancel an in-flight bundle (cancel-in-progress stays false
   # for `labeled`). Pushes, tags and the nightly are not cancelled.
