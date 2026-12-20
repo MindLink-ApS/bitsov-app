@@ -106,9 +106,38 @@ it('on the wallet page: words while not ready, no older figure (hero or channels
   await vi.advanceTimersByTimeAsync(20_000);
   await vi.waitFor(() => expect($('[data-wallet-channels] [data-money-not-ready]')).toBeNull());
   expect(hero().querySelector('[data-money-not-ready]')).toBeNull();
-  // The other error ends the not-ready state entirely: the page is back to main's error
-  // behaviour, which keeps the last figure read, as before this change.
-  expect(hero().querySelector('[data-balance-total]')).not.toBeNull();
+  // The other error ends the words, but brings back no figure: the last good read was before
+  // the box got ready again, so nothing is known to show.
+  expect(hero().querySelector('[data-balance-total]')).toBeNull();
+});
+
+it('an older wallet read that answers after a newer not-ready one puts no figure back', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  mount = document.createElement('div');
+  document.body.appendChild(mount);
+  const source = sampleSource({ firstLiveMs: 1e9 });
+  const real = source.wallet.bind(source);
+  let release: (() => void) | undefined;
+  let reads = 0;
+  source.wallet = async () => {
+    reads += 1;
+    if (reads === 1) { const value = await real(); await new Promise<void>(r => { release = r; }); return value; }
+    throw notReady;
+  };
+  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+  await vi.waitFor(() => expect(release).toBeDefined());
+  await vi.waitFor(() => expect($('[data-tab="wallet"]')).not.toBeNull());
+  click('[data-tab="wallet"]');
+  const panel = () => $('[data-panel="wallet"]')!;
+  // A newer read finds the box getting ready while the first is still out.
+  await vi.waitFor(async () => { await vi.advanceTimersByTimeAsync(5_000); expect(reads).toBeGreaterThan(1); });
+  await vi.waitFor(() => expect(panel().querySelector('[data-money-not-ready]')?.textContent).toBe(MONEY_NOT_READY));
+  // The first read now answers with figures: they are older than what the box said last.
+  release!();
+  await vi.advanceTimersByTimeAsync(0);
+  await Promise.resolve();
+  expect(panel().querySelector('[data-money-not-ready]')?.textContent).toBe(MONEY_NOT_READY);
+  expect(panel().querySelector('.big-balance')).toBeNull();
 });
 
 it('drops the header balance when a later read finds the box not ready', async () => {

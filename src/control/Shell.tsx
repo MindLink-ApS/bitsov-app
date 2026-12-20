@@ -954,12 +954,16 @@ export function ControlCenter(props: Props) {
     }).finally(() => setRoomPages(id, 'loading', false));
   };
 
-  const attempt = async <T,>(area: string, run: () => Promise<T>, apply: (v: T) => void, onError?: () => void) => {
+  // `current`: false once a newer read of the same area has started; then this one changes nothing.
+  const attempt = async <T,>(area: string, run: () => Promise<T>, apply: (v: T) => void, onError?: () => void, current?: () => boolean) => {
     try {
-      apply(await run());
+      const value = await run();
+      if (current && !current()) return;
+      apply(value);
       setErrors(area, undefined);
       setWaiting(area, undefined);
     } catch (e) {
+      if (current && !current()) return;
       onError?.();
       // A box still getting ready is not a failure: it is said in words until a read succeeds.
       // Any other error replaces those words.
@@ -1023,11 +1027,18 @@ export function ControlCenter(props: Props) {
   const [walletKnown, setWalletKnown] = createSignal(false);
   // A box still getting ready drops the last figures read: no reader (the header balance,
   // direct-channel checks, the wallet views, the watch) can show an older balance meanwhile.
-  const loadWallet = () => attempt('wallet', () => source.wallet().catch((e: unknown) => {
-    if (asActionError(e).code === 'not_ready') setWallet(null);
-    throw e;
-  }), value => { watchWalletAt = Date.now(); setWallet(value); setWalletKnown(true); },
-    () => setWalletKnown(false));
+  // Only the newest wallet read counts: an older one that answers late, after a newer one found
+  // the box getting ready, cannot put its figures back.
+  let walletRevision = 0;
+  const loadWallet = () => {
+    const revision = ++walletRevision;
+    const current = () => revision === walletRevision;
+    return attempt('wallet', () => source.wallet().catch((e: unknown) => {
+      if (current() && asActionError(e).code === 'not_ready') setWallet(null);
+      throw e;
+    }), value => { watchWalletAt = Date.now(); setWallet(value); setWalletKnown(true); },
+      () => setWalletKnown(false), current);
+  };
   // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
   // replacement before the handoff names it, and a waiting message would take that for another request.
   let weeklyOpening = 0;
