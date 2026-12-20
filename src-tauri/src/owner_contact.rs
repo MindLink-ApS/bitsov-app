@@ -255,6 +255,11 @@ impl Pending {
         Ok((pending, view))
     }
 
+    /// The local guard of an observed device-path approval, rather than a waiting handoff.
+    pub fn device_guard_id(&self) -> Option<&str> {
+        self.device_approval.then_some(self.view.id.as_str())
+    }
+
     pub fn remote_path(&self) -> Option<String> {
         if self.device_approval {
             return device_path(&self.view.request.grant_op_id, &self.view.request.recipient).ok().map(|(path, _)| path);

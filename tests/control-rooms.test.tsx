@@ -451,6 +451,48 @@ describe('rooms in the shell', { timeout: 20_000 }, () => {
     expect(host.used('message_send')).toHaveLength(0);
   });
 
+  it('a room leg invalidates a deferred check without changing its confirmed cap', async () => {
+    let answer!: (text: string) => void;
+    const host = stubHost({
+      spend_reconcile: () => new Promise<string>(resolve => { answer = resolve; }),
+      message_send: () => { throw { code: 'payment_unknown', message: 'Message result unknown.' }; },
+    });
+    await openShell();
+    const draft = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+    draft.value = 'An older unknown message.';
+    draft.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')?.disabled).toBe(false));
+    click('[data-send]');
+    await vi.waitFor(() => expect($('[data-artifact="failed"] [data-spend-reconcile]')).not.toBeNull());
+    click('[data-artifact="failed"] [data-spend-reconcile]');
+    await vi.waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1));
+    rememberRoom(AB);
+    await vi.waitFor(() => expect($(`[data-track="bound:${AB.id}"]`)).not.toBeNull());
+    click(`[data-track="bound:${AB.id}"]`);
+    await vi.waitFor(() => expect($('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('6000'));
+    typeDraft('A newer room message.');
+    click('[data-send]');
+    await vi.waitFor(() => expect($('[data-room-review]')).not.toBeNull());
+    expect($('[data-room-review]')!.getAttribute('data-review-msat')).toBe('6000');
+    click('[data-room-confirm]');
+    await vi.waitFor(() => expect($('[data-room-send]')).not.toBeNull());
+    expect(host.used('message_send').map(c => [c.args!.recipient, c.args!.is_room, c.args!.max_msat])).toEqual([[A, false, 2500], [A, false, 2500]]);
+    expect($(`[data-room-leg="${A}"]`)!.getAttribute('data-leg-state')).toBe('unknown');
+    expect($(`[data-room-leg="${B}"]`)!.getAttribute('data-leg-state')).toBe('stopped');
+    answer('An older payment settled.');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    click(`[data-track="peer:${A}"]`);
+    await vi.waitFor(() => expect($('[data-composer] textarea')).not.toBeNull());
+    const next = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+    next.value = 'Must remain held.';
+    next.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')?.disabled).toBe(false));
+    $('[data-composer]')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(host.used('message_send')).toHaveLength(2);
+    expect(host.used('spend_reconcile')).toHaveLength(1);
+  });
+
   it('Send opens a review and pays nothing; its one confirm sends each leg at its shown price, once', async () => {
     const host = stubHost({ peers_list: () => [peer(A, 'Robin'), peer(B, 'Jon'), peer(D, 'Ana', { session: false })] });
     await openShell();

@@ -1765,6 +1765,7 @@ export function ControlCenter(props: Props) {
   const roomSend = async (room: LocalRoom, legs: LegPlan[], plaintext: string, text: string) => {
     const outcomes = await sendRoom(legs, plaintext, async (peer, body, maxMsat) => {
       const t: TrackRef = { kind: 'peer', id: peer };
+      paymentGeneration++;
       const r = await act(() => source.send(peer, false, body, maxMsat));
       void loadBudget();
       if (r.ok) sentOne(t, r.value, body);
@@ -2469,6 +2470,7 @@ export function ControlCenter(props: Props) {
       const memberCaps = pressed?.type === 'sending' && pressed.memberCaps
         ? pressed.memberCaps
         : Object.fromEntries((roomQuote()?.members ?? []).map((m) => [m.node_id, m.msat]));
+      paymentGeneration++;
       const settled = await act(() => source.send(t.id, t.kind === 'room', text, maxMsat, t.kind === 'room' ? memberCaps : undefined, firstContactMsat));
       const r = settled;
       noteUnknownTo(t, r);
@@ -2642,6 +2644,7 @@ export function ControlCenter(props: Props) {
       if (t.kind !== 'peer') return { ok: false, error: { code: 'invalid', message: tr('caFilesGoToOnePeerAtATime') } };
       const data = await readBase64(file).catch(() => null);
       if (data === null) return { ok: false, error: { code: 'invalid', message: tr('caTheFileCouldNotBeRead') } };
+      paymentGeneration++;
       const r = await act(() => source.fileSend(t.id, file.name, file.type, data, maxMsat, firstContactMsat));
       void loadBudget();
       void loadWallet();
@@ -5939,6 +5942,8 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
       <Match when={props.a.type === 'failed' && props.a}>
         {(a) => {
           const f = () => a() as Extract<Artifact, { type: 'failed' }>;
+          const unknown = () => !provenUnpaid(f().error.code) && f().error.code !== 'payment_settled_undelivered' && f().error.code !== 'failed_paid' && !f().confirmedBy && (!f().op || OPEN_OP.has(f().op!.state));
+          const needsCheck = () => (f().text !== undefined && unknown()) || (!f().confirmedBy && !!f().op && ['paid', 'paid_undelivered'].includes(f().op!.state));
           return (
             <div class="artifact out failed" data-artifact="failed" data-code={f().error.code}>
               <span class="kind">{f().action}</span>
@@ -5946,13 +5951,15 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
               <Show when={f().text !== undefined}>
                 {/* The whole message stays readable here; no resend while the payment result is open. */}
                 <blockquote class="failed-text" data-failed-text>{f().text}</blockquote>
-                <Show when={!provenUnpaid(f().error.code) && f().error.code !== 'payment_settled_undelivered' && f().error.code !== 'failed_paid' && !f().confirmedBy && (!f().op || OPEN_OP.has(f().op!.state))}>
+                <Show when={unknown()}>
                   <span class="hint" data-failed-check>{tr('chatCheckPendingResultBeforeSendingItAgain')}</span>
                 </Show>
               </Show>
               <Show when={!f().confirmedBy && f().op && !OPEN_OP.has(f().op!.state) && f().op}>
                 {(op) => <span class="hint" data-failed-op={op().state}>{opStateText(op(), tr('chatThisAppSRecordOfThePaymentNamed'))}</span>}
               </Show>
+              {/* Keep the answer mounted when the host settles this card's operation. */}
+              <Show when={props.callActions} keyed>{(actions) => <Reconcile actions={actions} hasPending={needsCheck()} />}</Show>
               <Show when={f().confirmedBy}>
                 <span class="hint" data-failed-confirmed={f().confirmedBy}>{tr('chatThePaymentNamedHereNowHasAReceipt')}</span>
               </Show>
@@ -5968,6 +5975,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
               <span class="kind">{tr('chatMessageSentBeforeThisAppRestarted')}</span>
               <span>{tr('uiUpTo105')} {sats(op().cap_msat, 'up')} {satUnit(op().cap_msat, 'up')}{tr('chatThisAppKeepsNoCopyOfTheWords')}</span>
               <span class="hint" data-restored-state>{opStateText(op())}</span>
+              <Show when={props.callActions} keyed>{(actions) => <Reconcile actions={actions} hasPending={['dispatching', 'unknown', 'paid', 'paid_undelivered'].includes(op().state)} />}</Show>
             </div>
           );
         }}
