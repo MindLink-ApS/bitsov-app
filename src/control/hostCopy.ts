@@ -115,6 +115,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ["This contact reconnected and asks to be admitted again. Your node's budget does not cover them yet, so it needs your OK once. Nothing was sent.", 'Denne kontakt har forbundet igen og beder om adgang igen. Din boks’ budget dækker dem ikke endnu, så den skal have dit OK én gang. Intet blev sendt.'],
   ["Your node's budget for this recipient has {} left, less than this costs. Nothing was sent.", 'Din boks’ budget til denne modtager har {0} tilbage, mindre end dette koster. Intet blev sendt.'],
   ['Your node refused this under its spend budget. Nothing was sent.', 'Din boks afviste dette under sit forbrugsbudget. Intet blev sendt.'],
+  ['Your box could not be read: {}. Nothing was approved. Try again.', 'Din boks kunne ikke læses: {0}. Intet blev godkendt. Prøv igen.'],
   ["Your node's spend budget could not be read. Nothing was sent or opened.", 'Din boks’ forbrugsbudget kunne ikke læses. Intet blev sendt eller åbnet.'],
   ["Your node can't pay this from a budget: its price isn't known before paying (an invoice without an amount, or a first contact). Nothing was sent.", 'Din boks kan ikke betale dette fra et budget: prisen kendes ikke før betalingen (en faktura uden beløb eller en første kontakt). Intet blev sendt.'],
   ['Spending is too fast for this grant. Nothing was sent. Wait before trying again.', 'Forbruget går for hurtigt for dette budget. Intet blev sendt. Vent, før du prøver igen.'],

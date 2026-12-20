@@ -22,6 +22,7 @@ const desktopOnly: Record<string, string> = {};
 const mobileOnly: Record<string, string> = {
   'allow-pairing-link-take': 'reads the pairing link the phone was opened with; a computer has none',
   'allow-open-app-settings': "opens the phone's own settings page for this app",
+  'allow-secure-setup-retry': 'finishes secure setup after a fresh install, when the phone held it back',
   'allow-open-tailscale': 'opens the Tailscale app on the phone to reach the box',
 };
 

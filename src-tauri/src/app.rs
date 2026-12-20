@@ -11005,7 +11005,7 @@ async fn relation_send_contract_refusal(state: &NodeState) -> Option<ActionError
         Ok(status) => status,
         Err(reason) => return Some(ActionError::new(
             "price_quote_unavailable",
-            format!("Your box's capabilities could not be read: {reason}. Nothing was approved. Try again."),
+            format!("Your box could not be read: {reason}. Nothing was approved. Try again."),
         )),
     };
     (!status_lists_send_contract(&status)).then(|| ActionError::new(
