@@ -4,8 +4,7 @@
 Usage: collect-beta-packages.py --source-sha <40-hex> <artifacts-dir> <new-out-dir>
 
 <artifacts-dir> holds one folder per packaging artifact. Each package must be
-present exactly once, and every checksum list that came with a package must
-still match. Anything missing, extra or altered stops the run.
+present exactly once, and the checksum list each build wrote must still match. Anything missing, extra or altered stops the run.
 """
 import argparse
 import hashlib
@@ -15,14 +14,14 @@ import re
 import shutil
 import sys
 
-# platform, artifact folder, package pattern, published name, carries its own SHA256SUMS
+# platform, artifact folder, package pattern, published name
 PACKAGES = [
-    ("macos-arm64", "bitsov-unsigned-macos-arm64-{sha}", "*.dmg", "BitSov-beta-signet-macos-arm64-{short}.dmg", False),
-    ("macos-x86_64", "bitsov-unsigned-macos-x86_64-remote-only-{sha}", "*.dmg", "BitSov-beta-signet-macos-x86_64-{short}.dmg", True),
-    ("windows-x64", "bitsov-unsigned-windows-x64-remote-only-{sha}", "*-setup.exe", "BitSov-beta-signet-windows-x64-{short}-setup.exe", True),
-    ("linux-x86_64-appimage", "bitsov-preview-linux-x86_64-{sha}", "*.AppImage", "BitSov-beta-signet-linux-x86_64-{short}.AppImage", True),
-    ("linux-x86_64-deb", "bitsov-preview-linux-x86_64-{sha}", "*.deb", "BitSov-beta-signet-linux-x86_64-{short}.deb", True),
-    ("android-arm64", "bitsov-preview-android-arm64-{sha}", "*.apk", "BitSov-beta-signet-android-arm64-{short}.apk", False),
+    ("macos-arm64", "bitsov-unsigned-macos-arm64-{sha}", "*.dmg", "BitSov-beta-signet-macos-arm64-{short}.dmg"),
+    ("macos-x86_64", "bitsov-unsigned-macos-x86_64-remote-only-{sha}", "*.dmg", "BitSov-beta-signet-macos-x86_64-{short}.dmg"),
+    ("windows-x64", "bitsov-unsigned-windows-x64-remote-only-{sha}", "*-setup.exe", "BitSov-beta-signet-windows-x64-{short}-setup.exe"),
+    ("linux-x86_64-appimage", "bitsov-preview-linux-x86_64-{sha}", "*.AppImage", "BitSov-beta-signet-linux-x86_64-{short}.AppImage"),
+    ("linux-x86_64-deb", "bitsov-preview-linux-x86_64-{sha}", "*.deb", "BitSov-beta-signet-linux-x86_64-{short}.deb"),
+    ("android-arm64", "bitsov-preview-android-arm64-{sha}", "*.apk", "BitSov-beta-signet-android-arm64-{short}.apk"),
 ]
 
 
@@ -52,14 +51,13 @@ def collect(source_sha, artifacts, out):
         sys.exit("--source-sha needs 40 hex characters")
     out.mkdir()
     rows = []
-    for platform, folder_name, pattern, name, has_list in PACKAGES:
+    for platform, folder_name, pattern, name in PACKAGES:
         folder = artifacts / folder_name.format(sha=source_sha)
         if not folder.is_dir():
             sys.exit(f"{platform}: no artifact {folder.name}")
-        if has_list:
-            if not (folder / "SHA256SUMS").is_file():
-                sys.exit(f"{platform}: its checksum list is missing")
-            check_list(folder)
+        if not (folder / "SHA256SUMS").is_file():
+            sys.exit(f"{platform}: its checksum list is missing")
+        check_list(folder)
         found = sorted(folder.glob(pattern))
         if len(found) != 1:
             sys.exit(f"{platform}: expected one {pattern}, found {len(found)}")

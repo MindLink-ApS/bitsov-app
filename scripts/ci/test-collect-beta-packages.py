@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,11 +12,11 @@ import unittest
 SCRIPT = Path(__file__).with_name("collect-beta-packages.py")
 SHA = "ab" * 20
 FILES = {
-    f"bitsov-unsigned-macos-arm64-{SHA}": (["BitSov_1_arm64.dmg", "BitSov-unsigned-macos-arm64.app.zip"], False),
-    f"bitsov-unsigned-macos-x86_64-remote-only-{SHA}": (["BitSov_1_x86_64.dmg", "a.app.zip", "build-info.txt"], True),
-    f"bitsov-unsigned-windows-x64-remote-only-{SHA}": (["BitSov-setup.exe", "build-info.txt"], True),
-    f"bitsov-preview-linux-x86_64-{SHA}": (["BitSov.AppImage", "bitsov.deb"], True),
-    f"bitsov-preview-android-arm64-{SHA}": (["BitSov-preview.apk"], False),
+    f"bitsov-unsigned-macos-arm64-{SHA}": ["BitSov_1_arm64.dmg", "BitSov-unsigned-macos-arm64.app.zip"],
+    f"bitsov-unsigned-macos-x86_64-remote-only-{SHA}": ["BitSov_1_x86_64.dmg", "a.app.zip", "build-info.txt"],
+    f"bitsov-unsigned-windows-x64-remote-only-{SHA}": ["BitSov-setup.exe", "build-info.txt"],
+    f"bitsov-preview-linux-x86_64-{SHA}": ["BitSov.AppImage", "bitsov.deb"],
+    f"bitsov-preview-android-arm64-{SHA}": ["BitSov-preview.apk"],
 }
 
 
@@ -24,13 +25,12 @@ class Collect(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root, self.out = Path(temp.name, "in"), Path(temp.name, "out")
-        for folder, (names, has_list) in FILES.items():
+        for folder, names in FILES.items():
             path = self.root / folder
             path.mkdir(parents=True)
             for name in names:
                 (path / name).write_text(f"{folder}/{name}")
-            if has_list:
-                self.relist(path)
+            self.relist(path)
 
     def relist(self, path, prefix=""):
         names = sorted(p.name for p in path.iterdir() if p.name != "SHA256SUMS")
@@ -62,23 +62,31 @@ class Collect(unittest.TestCase):
         self.assertEqual((manifest["source_sha"], manifest["signed"], len(manifest["packages"])), (SHA, False, 6))
 
     def test_an_altered_package_is_refused(self):
-        (self.folder("windows") / "BitSov-setup.exe").write_text("altered")
-        self.refused("does not match its checksum")
+        for part, name in (("windows", "BitSov-setup.exe"), ("macos-arm64", "BitSov_1_arm64.dmg"), ("android", "BitSov-preview.apk")):
+            with self.subTest(part):
+                path = self.folder(part) / name
+                original = path.read_text()
+                path.write_text("altered")
+                self.refused("does not match its checksum")
+                path.write_text(original)
+                shutil.rmtree(self.out)
 
     def test_an_unlisted_file_is_refused(self):
         (self.folder("linux") / "extra.txt").write_text("extra")
         self.refused("not in its checksum list")
 
     def test_a_missing_checksum_list_is_refused(self):
-        (self.folder("windows") / "SHA256SUMS").unlink()
+        (self.folder("android") / "SHA256SUMS").unlink()
         self.refused("its checksum list is missing")
 
     def test_a_missing_package_is_refused(self):
         (self.folder("android") / "BitSov-preview.apk").unlink()
+        self.relist(self.folder("android"))
         self.refused("expected one *.apk, found 0")
 
     def test_two_packages_for_one_platform_are_refused(self):
         (self.folder("macos-arm64") / "second.dmg").write_text("second")
+        self.relist(self.folder("macos-arm64"))
         self.refused("expected one *.dmg, found 2")
 
     def test_a_package_from_another_commit_is_refused(self):
