@@ -3384,6 +3384,7 @@ export function ControlCenter(props: Props) {
             onRefresh={() => void loadWallet()}
             onReconnect={async () => { await reconnect(); await loadWallet(); }}
             custody={overview()?.custody_mode}
+            reportedCustody={overview()?.reported_custody_mode}
           />
           </PairingActivityProvider>
         )}
@@ -10523,7 +10524,7 @@ function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: bool
             <dd class="id" title={o().node_id}>{shortId(o().node_id)}</dd>
             <Show when={custodyBadge(o().custody_mode)}>
               <dt>{tr('caKeys')}</dt>
-              <dd><CustodyBadgeView mode={o().custody_mode} /></dd>
+              <dd><CustodyBadgeView mode={o().custody_mode} reportedMode={o().reported_custody_mode} /></dd>
             </Show>
             <dt>{tr('caLiveFeed')}</dt>
             <dd data-link={props.link ?? 'none'}>{linkText()}</dd>

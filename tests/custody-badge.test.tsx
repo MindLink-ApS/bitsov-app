@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { render } from 'solid-js/web';
+import * as platformModule from '../src/platform';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { custodyBadge, CustodyBadgeView } from '../src/control/custody';
 import { ControlCenter } from '../src/control/Shell';
@@ -9,7 +10,7 @@ import type { CustodyMode } from '../src/control/types';
 
 let dispose: (() => void) | undefined;
 let mount: HTMLElement;
-afterEach(() => { dispose?.(); mount?.remove(); });
+afterEach(() => { dispose?.(); mount?.remove(); vi.restoreAllMocks(); });
 
 function mountIn() {
   mount = document.createElement('div');
@@ -49,6 +50,45 @@ describe('custody badge (node REMOTE-SIGNER.md §2)', () => {
     expect(custodyBadge('hosted_custody', 'desktop')!.note).toBeUndefined();
     for (const mode of ['local_seed', 'encrypted_seed', 'money_signer', 'remote_signer'] as const) {
       expect(custodyBadge(mode, 'ios')).toEqual(custodyBadge(mode, 'desktop'));
+    }
+  });
+
+  it('keeps explicit hosted reports distinct without weakening derived or legacy warnings', () => {
+    for (const platform of ['ios', 'android'] as const) {
+      for (const reported of ['hosted_custody', 'local_seed', 'encrypted_seed', undefined, null, 'unknown'] as const) {
+        const badge = custodyBadge('hosted_custody', platform, reported as CustodyMode | null | undefined)!;
+        expect(badge.label).toBe(reported === 'hosted_custody' ? 'Hosted custody' : 'Keys are on the box, not this device');
+        expect(badge.tone).toBe('warn');
+        expect(badge.note).toBe('Whoever can reach the box can spend its bitcoin.');
+        expect(badge.title).toBe(custodyBadge('hosted_custody', 'desktop')!.title);
+        expect(custodyBadge('hosted_custody', 'desktop', reported as CustodyMode)).toEqual(custodyBadge('hosted_custody', 'desktop'));
+      }
+      for (const mode of ['local_seed', 'encrypted_seed', 'remote_signer', 'money_signer'] as const) {
+        expect(custodyBadge(mode, platform, 'hosted_custody')).toEqual(custodyBadge(mode, platform));
+      }
+    }
+  });
+
+  it.each(['hosted_custody', 'encrypted_seed'] as const)('both phone surfaces use the original %s report', async (reported) => {
+    vi.spyOn(platformModule, 'appPlatform').mockReturnValue('ios');
+    const source = sampleSource({ firstLiveMs: 1e9 });
+    const base = await source.nodeOverview();
+    source.nodeOverview = async () => ({ ...base, custody_mode: 'hosted_custody', reported_custody_mode: reported, read_at: Date.now() });
+    dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mountIn());
+    for (const tab of ['node', 'wallet']) {
+      await vi.waitFor(() => expect(mount.querySelector(`[data-tab="${tab}"]`)).not.toBeNull());
+      (mount.querySelector(`[data-tab="${tab}"]`) as HTMLButtonElement).click();
+      if (tab === 'wallet') {
+        await vi.waitFor(() => expect(mount.querySelector('[data-open-wallet-page]')).not.toBeNull());
+        (mount.querySelector('[data-open-wallet-page]') as HTMLButtonElement).click();
+      }
+      const surface = () => mount.querySelector(tab === 'wallet' ? '[data-wallet-page]' : '[data-panel="node"]');
+      await vi.waitFor(() => expect(surface()?.querySelector('[data-custody-more] summary')?.textContent).toBe(
+        reported === 'hosted_custody' ? 'Hosted custody' : 'Keys are on the box, not this device'));
+      const summary = surface()!.querySelector('[data-custody-more] summary')!;
+      expect(summary.classList.contains('warn')).toBe(true);
+      expect(surface()?.querySelector('[data-custody-note]')?.textContent).toBe('Whoever can reach the box can spend its bitcoin.');
+      expect(surface()?.querySelector('[data-custody-detail]')?.textContent).toContain('read its messages');
     }
   });
 

@@ -162,6 +162,7 @@ export function WalletPage(props: {
   onReconnect?: () => void | Promise<void>;
   /** Where the seed lives, as the node reports it; absent when not reported. */
   custody?: CustodyMode | null;
+  reportedCustody?: CustodyMode | null;
 }) {
   const split = () => (props.wallet ? splitBalance(props.wallet) : null);
   const [starterOpen, setStarterOpen] = createSignal(false);
@@ -226,7 +227,7 @@ export function WalletPage(props: {
                   style={{ '--wallet-amount-chars': String(sats(s().total, 'down').length), '--wallet-unit-chars': String(satUnit(s().total, 'down').length) }}>
                   {sats(s().total, 'down')}<span class="unit">{satUnit(s().total, 'down')}</span>
                 </span>
-                <CustodyBadgeView mode={props.custody} />
+                <CustodyBadgeView mode={props.custody} reportedMode={props.reportedCustody} />
                 <span class="hint" data-balance-pending={s().pending ?? 'unknown'}>
                   {s().pending === null ? t('uiPendingOnChainUnknown') : t('uiPending', fmtAmount(s().pending!, 'down'))}
                 </span>
