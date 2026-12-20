@@ -12,6 +12,92 @@ async fn add_device_detection_is_read_only_and_distinguishes_old_nodes_from_non_
         assert!(node.posts().is_empty());
     }
 }
+// The two steps `run` uses for a ticket, against the loopback fake box. They need no device key,
+// so the gate runs them; `run` itself signs and is only run by hand (native-test-keys).
+fn ticket_comparisons() -> (serde_json::Value, serde_json::Value) {
+    let mut older: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/fixtures/node301-pending.json")).unwrap();
+    older["expires_at"] = (now_unix() + 900).into();
+    let mut newer = older.clone();
+    newer["op_id"] = "bb".repeat(12).into();
+    newer["delegation_message"] = older["delegation_message"]
+        .as_str()
+        .unwrap()
+        .replace(&format!("op_id:{}", "aa".repeat(12)), &format!("op_id:{}", "bb".repeat(12)))
+        .into();
+    (older, newer)
+}
+fn ticket_box(fail_first_read: bool) -> (Fake, tempfile::TempDir, Arc<Mutex<Vec<serde_json::Value>>>) {
+    let listed = Arc::new(Mutex::new(Vec::new()));
+    let (l, fail) = (listed.clone(), Arc::new(AtomicBool::new(fail_first_read)));
+    let (node, dir) = paired_fake(Arc::new(move |method, path, _| {
+        assert_eq!(method, "GET");
+        assert!(path.starts_with("/pair/device-key/pending?approver_key_id="));
+        if fail.swap(false, Ordering::SeqCst) {
+            return (500, String::new());
+        }
+        (200, serde_json::json!({"pending": *l.lock().unwrap()}).to_string())
+    }));
+    node.state.remote_mode.store(true, Ordering::SeqCst);
+    (node, dir, listed)
+}
+/// (used, link) as the screen gets them.
+fn ticket_state(view: &serde_json::Value) -> (bool, &str) {
+    (view["used"].as_bool().unwrap(), view["uri"].as_str().unwrap())
+}
+fn new_ticket() -> add_device::NewTicket {
+    add_device::NewTicket {
+        uri: "node-issued-ticket".into(),
+        expires_at: now_unix() + 600,
+        node: "11".repeat(16),
+        client: "c1".into(),
+        key_id: "66".repeat(16),
+    }
+}
+#[tokio::test]
+async fn add_device_ticket_is_not_used_up_by_a_comparison_the_box_already_had() {
+    let (older, newer) = ticket_comparisons();
+    let (node, _dir, listed) = ticket_box(false);
+    let s = &node.state;
+    let mut setup = s.add_device.lock().await;
+    // The box already lists a comparison when the ticket is issued: an older ticket's.
+    *listed.lock().unwrap() = vec![older.clone()];
+    let view = serde_json::to_value(add_device::hold_ticket(s, &mut setup, new_ticket()).await).unwrap();
+    assert_eq!(ticket_state(&view), (false, "node-issued-ticket"));
+    // While it shows, the link is hidden, but the ticket is not used.
+    let view = serde_json::to_value(add_device::poll_ticket(s, &mut setup).await.unwrap()).unwrap();
+    assert_eq!(view["pending"].as_array().unwrap().len(), 1);
+    assert_eq!(ticket_state(&view), (false, ""));
+    // It goes: the link is back.
+    listed.lock().unwrap().clear();
+    let view = serde_json::to_value(add_device::poll_ticket(s, &mut setup).await.unwrap()).unwrap();
+    assert_eq!(ticket_state(&view), (false, "node-issued-ticket"));
+    // A comparison that was not there at issue may be this ticket's: used, for good.
+    *listed.lock().unwrap() = vec![newer];
+    let view = serde_json::to_value(add_device::poll_ticket(s, &mut setup).await.unwrap()).unwrap();
+    assert_eq!(ticket_state(&view), (true, ""));
+    listed.lock().unwrap().clear();
+    let view = serde_json::to_value(add_device::poll_ticket(s, &mut setup).await.unwrap()).unwrap();
+    assert_eq!(ticket_state(&view), (true, ""));
+    assert!(node.posts().is_empty());
+}
+#[tokio::test]
+async fn add_device_ticket_counts_every_comparison_when_the_list_at_issue_could_not_be_read() {
+    let (older, _) = ticket_comparisons();
+    let (node, _dir, listed) = ticket_box(true);
+    let s = &node.state;
+    let mut setup = s.add_device.lock().await;
+    *listed.lock().unwrap() = vec![older];
+    // The read at issue fails: nothing is known to be older.
+    let view = serde_json::to_value(add_device::hold_ticket(s, &mut setup, new_ticket()).await).unwrap();
+    assert_eq!(ticket_state(&view), (false, "node-issued-ticket"));
+    // So the comparison that was there all along uses the ticket up, and stays so.
+    let view = serde_json::to_value(add_device::poll_ticket(s, &mut setup).await.unwrap()).unwrap();
+    assert_eq!(ticket_state(&view), (true, ""));
+    listed.lock().unwrap().clear();
+    let view = serde_json::to_value(add_device::poll_ticket(s, &mut setup).await.unwrap()).unwrap();
+    assert_eq!(ticket_state(&view), (true, ""));
+}
 #[tokio::test]
 async fn add_device_non_owner_cannot_mint_or_approve_even_with_renderer_input() {
     let (node, _dir) = paired_fake(happy());

@@ -56,8 +56,47 @@ struct Ticket {
     client: String,
     key_id: String,
     pending: Vec<PendingDevice>,
-    /// Set once any comparison arrived; never cleared for this ticket.
+    /// Set once a comparison this ticket may have made arrived; never cleared for this ticket.
     used: bool,
+    /// Comparisons the box already had when this ticket was issued. The box does not say
+    /// which ticket a comparison came from on this path, but these cannot be this ticket's:
+    /// its link had not been shown yet. Empty when that list could not be read, and then
+    /// every comparison counts, as before.
+    before: Vec<String>,
+}
+impl Ticket {
+    /// The one place a ticket is made: it cannot exist without the list of comparisons the
+    /// box held when it was issued.
+    fn issued(new: NewTicket, before: Vec<String>) -> Self {
+        Ticket {
+            uri: Zeroizing::new(new.uri),
+            expires_at: new.expires_at,
+            node: new.node,
+            client: new.client,
+            key_id: new.key_id,
+            pending: Vec::new(),
+            used: false,
+            before,
+        }
+    }
+    /// Whether this comparison may have been made with this ticket.
+    fn may_be_own(&self, p: &PendingDevice) -> bool {
+        !self.before.iter().any(|op| *op == p.op_id)
+    }
+    /// Take the box's current comparisons. One that was already there when the ticket was
+    /// issued (an older ticket's, or the console's) does not use this ticket up; any other
+    /// does, for good. The link is hidden while any comparison shows, whoever made it
+    /// (`ticket_view`), and is dropped once the ticket is used or expired. An unused ticket
+    /// keeps its link, so it shows again when an older comparison is gone.
+    fn take_pending(&mut self, pending: Vec<PendingDevice>) {
+        if pending.iter().any(|p| self.may_be_own(p)) {
+            self.used = true;
+        }
+        self.pending = pending;
+        if self.used || expiry_deadline(self.expires_at) <= now_unix() {
+            self.uri.clear();
+        }
+    }
 }
 #[derive(Default)]
 pub struct Setup {
@@ -197,27 +236,62 @@ async fn ready(state: &NodeState) -> Result<View, ActionError> {
 struct PendingList {
     pending: Vec<PendingDevice>,
 }
-async fn pending(state: &NodeState, owner: &Owner) -> Result<Vec<PendingDevice>, ActionError> {
+/// Every comparison the box holds for this owner, confirmed by the joining device or not.
+async fn pending_all(state: &NodeState, key_id: &str) -> Result<Vec<PendingDevice>, ActionError> {
     let text = request(
         state,
         reqwest::Method::GET,
-        &format!("/pair/device-key/pending?approver_key_id={}", owner.key_id),
+        &format!("/pair/device-key/pending?approver_key_id={key_id}"),
         None,
     )
     .await?;
     let list: PendingList = decode_act("device comparison", &text)?;
+    Ok(list.pending)
+}
+async fn pending(state: &NodeState, key_id: &str, node: &str, client: &str) -> Result<Vec<PendingDevice>, ActionError> {
     let mut confirmed = Vec::new();
-    for p in list.pending {
+    for p in pending_all(state, key_id).await? {
         // The node exposes an operation while the joining device is still
         // doing its second biometric signature. Do not show approvable words yet.
         if p.delegation_message.is_none() {
             continue;
         }
-        p.validate(&owner.binding.node, &owner.binding.client_id, now_unix())
-            .map_err(invalid)?;
+        p.validate(node, client, now_unix()).map_err(invalid)?;
         confirmed.push(p);
     }
     Ok(confirmed)
+}
+/// A ticket the box just issued, after `run` checked it.
+pub(super) struct NewTicket {
+    pub uri: String,
+    pub expires_at: i64,
+    pub node: String,
+    pub client: String,
+    pub key_id: String,
+}
+/// Hold a ticket the box just issued. The box's comparisons are read here, once, before the
+/// link is shown: nothing listed now can have used this ticket. A failed read leaves the list
+/// empty, and then every comparison counts. The list is never read again for this ticket: a
+/// later read would name the ticket's own comparison as older, and it would never be used up.
+pub(super) async fn hold_ticket(state: &NodeState, setup: &mut Setup, new: NewTicket) -> View {
+    let before = pending_all(state, &new.key_id)
+        .await
+        .map(|list| list.into_iter().map(|p| p.op_id).collect())
+        .unwrap_or_default();
+    let t = Ticket::issued(new, before);
+    let view = ticket_view(&t);
+    setup.ticket = Some(t);
+    view
+}
+/// Take the box's confirmed comparisons into the held ticket.
+pub(super) async fn poll_ticket(state: &NodeState, setup: &mut Setup) -> Result<View, ActionError> {
+    let t = setup
+        .ticket
+        .as_mut()
+        .ok_or_else(|| invalid("Create a ticket first."))?;
+    let pending = pending(state, &t.key_id, &t.node, &t.client).await?;
+    t.take_pending(pending);
+    Ok(ticket_view(t))
 }
 fn ticket_view(t: &Ticket) -> View {
     View::Ticket {
@@ -245,7 +319,7 @@ fn ticket_view(t: &Ticket) -> View {
                 expires_at: expiry_deadline(p.expires_at),
             })
             .collect(),
-        used: t.used || !t.pending.is_empty(),
+        used: t.used || t.pending.iter().any(|p| t.may_be_own(p)),
     }
 }
 pub async fn run(state: &NodeState, input: Input) -> Result<View, ActionError> {
@@ -324,33 +398,17 @@ pub async fn run(state: &NodeState, input: Input) -> Result<View, ActionError> {
                     "The node returned a ticket for a different node or with an invalid expiry.",
                 ));
             }
-            let t = Ticket {
-                uri: Zeroizing::new(issued.uri),
+            let new = NewTicket {
+                uri: issued.uri,
                 expires_at: issued.expires_at,
                 node: owner.binding.node,
                 client: owner.binding.client_id,
                 key_id: owner.key_id,
-                pending: Vec::new(),
-                used: false,
             };
-            let view = ticket_view(&t);
-            setup.ticket = Some(t);
-            Ok(view)
+            Ok(hold_ticket(state, &mut setup, new).await)
         }
-        Input::Poll => {
-            let t = setup
-                .ticket
-                .as_mut()
-                .ok_or_else(|| invalid("Create a ticket first."))?;
-            t.pending = pending(state, &owner).await?;
-            if !t.pending.is_empty() {
-                t.used = true;
-            }
-            if !t.pending.is_empty() || expiry_deadline(t.expires_at) <= now_unix() {
-                t.uri.clear();
-            }
-            Ok(ticket_view(t))
-        }
+        // The ticket's node, client and key were checked against the owner above.
+        Input::Poll => poll_ticket(state, &mut setup).await,
         Input::Approve { op_id } => {
             let reviewed = setup
                 .ticket
@@ -836,6 +894,7 @@ mod tests {
             key_id: String::new(),
             pending: vec![],
             used: false,
+            before: vec![],
         };
         let view = serde_json::to_value(ticket_view(&ticket)).unwrap();
         assert_eq!(view["uri"], "node-issued-ticket");
@@ -857,6 +916,102 @@ mod tests {
         let view = serde_json::to_value(ticket_view(&ticket)).unwrap();
         assert_eq!(view["uri"], "");
         assert_eq!(view["used"], true);
+    }
+
+    // What the gate cannot run: `run` signs with the device key. This pins its wiring in the
+    // source instead. The box's list is read in one place, when a ticket is held, after the
+    // box's ticket passed its checks and before any view of it; Poll never reads that list.
+    #[test]
+    fn run_reads_the_older_comparisons_once_at_issue_and_never_at_poll() {
+        let source = include_str!("add_device.rs");
+        let code = source.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
+        let one = |needle: &str| {
+            assert_eq!(code.matches(needle).count(), 1, "exactly once: {needle}");
+            code.find(needle).unwrap()
+        };
+        // Two readers of the box's list, and no third: the Poll step's confirmed list, and the
+        // read when a ticket is held.
+        assert_eq!(code.matches("pending_all(state").count(), 3, "its definition and two calls");
+        let hold = one("pub(super) async fn hold_ticket(");
+        let poll = one("pub(super) async fn poll_ticket(");
+        let read = one("let before = pending_all(state, &new.key_id)");
+        let made = one("let t = Ticket::issued(new, before);");
+        assert!(hold < read && read < made && made < poll, "the read is in hold_ticket, before the ticket is made");
+        assert_eq!(code.matches("Ticket::issued(").count(), 1, "a ticket is made in one place");
+        assert_eq!(code.matches("used: false,").count(), 1, "a ticket starts unused in one place");
+        assert!(!code[poll..].split("\n}\n").next().unwrap().contains("before"), "Poll never touches the older list");
+        // In run: the ticket is held only after the box's ticket passed its checks,
+        let checked = one("The node returned a ticket for a different node or with an invalid expiry.");
+        let held = one("Ok(hold_ticket(state, &mut setup, new).await)");
+        assert!(checked < held);
+        // Poll is the Poll step alone. It uses the ticket's own node, client and key, and a held
+        // ticket whose values are not the owner's is dropped before any arm.
+        let same_owner = one("The owner pairing changed. Start again.");
+        assert!(same_owner < one("Input::Poll => poll_ticket(state, &mut setup).await,"));
+    }
+
+    fn comparison(op_id: &str) -> PendingDevice {
+        let mut p: PendingDevice =
+            serde_json::from_str(include_str!("../tests/fixtures/node301-pending.json")).unwrap();
+        p.op_id = op_id.into();
+        p
+    }
+    fn live_ticket(before: &[&str]) -> Ticket {
+        Ticket {
+            uri: Zeroizing::new("node-issued-ticket".into()),
+            expires_at: now_unix() + 600,
+            node: String::new(),
+            client: String::new(),
+            key_id: String::new(),
+            pending: vec![],
+            used: false,
+            before: before.iter().map(|op| op.to_string()).collect(),
+        }
+    }
+    fn used(t: &Ticket) -> serde_json::Value {
+        serde_json::to_value(ticket_view(t)).unwrap()["used"].clone()
+    }
+
+    // The box had this comparison before the ticket was issued (an older ticket's, or the
+    // console's): it cannot be this ticket's, so the ticket is still unused when it goes.
+    #[test]
+    fn a_comparison_the_box_already_had_does_not_use_up_a_new_ticket() {
+        let mut ticket = live_ticket(&["older-ticket-op"]);
+        ticket.take_pending(vec![comparison("older-ticket-op")]);
+        assert_eq!(used(&ticket), false);
+        // The link is hidden while a comparison shows, whoever made it,
+        assert_eq!(serde_json::to_value(ticket_view(&ticket)).unwrap()["uri"], "");
+        // and the unused ticket shows its link again when that comparison is gone.
+        ticket.take_pending(vec![]);
+        assert_eq!(ticket.used, false);
+        assert_eq!(serde_json::to_value(ticket_view(&ticket)).unwrap()["uri"], "node-issued-ticket");
+        ticket.expires_at = now_unix() - 30;
+        assert_eq!(used(&ticket), false, "an unused expired ticket must still be replaceable");
+    }
+
+    // A comparison that was not there when the ticket was issued may be this ticket's:
+    // it uses the ticket up, and that stays true after the comparison is gone.
+    #[test]
+    fn a_comparison_that_came_after_the_ticket_uses_it_up_for_good() {
+        let mut ticket = live_ticket(&["older-ticket-op"]);
+        ticket.take_pending(vec![comparison("older-ticket-op"), comparison("new-op")]);
+        assert_eq!(used(&ticket), true);
+        ticket.take_pending(vec![]);
+        // A used ticket's link is gone for good.
+        assert_eq!(serde_json::to_value(ticket_view(&ticket)).unwrap()["uri"], "");
+        ticket.expires_at = now_unix() - 30;
+        assert_eq!(used(&ticket), true);
+    }
+
+    // When the list at issue could not be read, nothing is known to be older: every
+    // comparison counts, as it did before.
+    #[test]
+    fn with_no_list_from_before_every_comparison_uses_the_ticket() {
+        let mut ticket = live_ticket(&[]);
+        ticket.take_pending(vec![comparison("any-op")]);
+        assert_eq!(used(&ticket), true);
+        ticket.take_pending(vec![]);
+        assert_eq!(ticket.used, true);
     }
 
     #[test]
