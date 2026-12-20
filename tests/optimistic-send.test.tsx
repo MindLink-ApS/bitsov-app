@@ -86,7 +86,7 @@ describe('optimistic send', () => {
     await press('nobody home');
     await vi.waitFor(() => expect(pending).toHaveLength(1));
     pending[0].fail({ code: 'room_none_reached', message: 'Not sent: no member could be reached. Nothing was paid.' });
-    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toBe('Not sent. Your message is back in the box; press Send to try again.'));
+    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toBe('Not sent. Your message is back in the message field; press Send to try again.'));
     expect(area().value).toBe('nobody home');
     const card = $('[data-artifact="failed"][data-code="room_none_reached"]')!;
     expect(card.querySelector('.kind')!.textContent).toBe('Room message not sent');
