@@ -13,6 +13,8 @@ concurrency:
   group: beta-packages-${{ github.ref }}
   cancel-in-progress: false
 
+# A called workflow sees this workflow's event, so the builds' own
+# workflow_dispatch conditions hold.
 jobs:
   mac-arm64:
     uses: ./.github/workflows/mac-package.yml
@@ -30,6 +32,8 @@ jobs:
   collect:
     name: One set, one checksum list
     needs: [mac-arm64, mac-intel, windows, linux, android]
+    # Run even when a build failed or was skipped, so a missing package turns the run red.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
