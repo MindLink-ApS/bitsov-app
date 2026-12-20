@@ -3048,6 +3048,7 @@ export function ControlCenter(props: Props) {
                     messages={threads.t[trackKey(t())] ?? []}
                     artifacts={[...(artifacts[trackKey(t())] ?? []), ...missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t()))]}
                     paidWaiting={paidWaitingOf(artifacts, hostPending())}
+                    noChannel={wallet()?.channels.length === 0}
                     fresh={threads.fresh}
                     seenEntrances={seenEntrances}
                     deliveries={deliveries}
@@ -3914,6 +3915,8 @@ function Conversation(props: {
   artifacts: Artifact[];
   /** A paid message (to any contact) that has not arrived: the host sends nothing new until it does or is stopped. */
   paidWaiting?: PaidWaiting | null;
+  /** The wallet was read and has no channel: nobody could pay an invoice made now. */
+  noChannel?: boolean;
   fresh: Record<string, true>;
   seenEntrances: Set<string>;
   deliveries: Deliveries;
@@ -4201,6 +4204,7 @@ function Conversation(props: {
         onPrefillUsed={props.onPrefillUsed}
         payRequest={payRequest()}
         paidWaiting={props.paidWaiting ?? null}
+        noChannel={props.noChannel}
         hasPending={
           props.artifacts.some(
             (a) =>
@@ -6531,6 +6535,8 @@ function Composer(props: {
   payRequest?: { seq: number; bolt11: string } | null;
   hasPending?: boolean;
   paidWaiting?: PaidWaiting | null;
+  /** The wallet was read and has no channel: nobody could pay an invoice made now. */
+  noChannel?: boolean;
 }) {
   const [mode, setMode] = createSignal<Mode>('message');
   // UX-RT 27 item 1: the host refuses a new paid send while a paid message has not arrived.
@@ -7414,7 +7420,7 @@ function Composer(props: {
       case 'pay':
         return payKind() === 'invoice' ? invoiceMsat() !== null : pubkey().trim().length > 0 && amountMsat() !== null;
       case 'request':
-        return amountMsat() !== null;
+        return !props.noChannel && amountMsat() !== null;
       case 'file':
         return file() !== null && props.filePrice !== null;
     }
@@ -8231,7 +8237,7 @@ function Composer(props: {
       setNote(
         mode() === 'message' && (pressed ? pressed.text : draft()).trim()
           ? tr('uiTheMessagePriceIsNotReadyYetNothing')
-          : tr('uiNothingWasSentYetFinishTheFieldsFirst'),
+          : mode() === 'request' && props.noChannel ? NO_CHANNELS() : tr('uiNothingWasSentYetFinishTheFieldsFirst'),
       );
       return;
     }
@@ -8418,6 +8424,7 @@ function Composer(props: {
     if (contactWaiting()) return tr('uiWaitingForContactApproval');
     if (mode() === 'message' && priceProblem()) return priceProblem();
     if (blocked()) return blocked();
+    if (mode() === 'request' && props.noChannel) return NO_CHANNELS();
     if (viaBudget()) {
       switch (stand().kind) {
         case 'waiting': return tr('uiWaitingForApproval');

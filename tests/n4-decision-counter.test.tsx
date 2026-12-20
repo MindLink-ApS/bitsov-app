@@ -35,7 +35,7 @@ import { INITIAL_PAIRING } from '../src/onboarding/pairing';
 import { resetContactsForTests } from '../src/control/petnames';
 import { RELATION_ENVELOPE_ID_CAPABILITY } from '../src/control/ownerApproval';
 import { resetLocalSetupCompletedForTests } from '../src/control/setupSession';
-import type { BudgetView, FrontDoor, SpendView } from '../src/control/types';
+import type { BudgetView, Channel, FrontDoor, SpendView } from '../src/control/types';
 import type { StarterStatus as StarterStatusLike } from '../src/control/starter';
 import { waitFor } from './helpers/fake-clock';
 
@@ -157,6 +157,8 @@ function freshMacHost(opts: { hub: boolean } = { hub: true }) {
     trusted: null as string | null,
     starter: { state: 'not_requested', hub_configured: opts.hub } as StarterStatusLike,
     balance_msat: 0,
+    /** A fresh box has none, and nobody can pay its Lightning invoice until it has one. */
+    channels: [] as Channel[],
     contact: false,
     paid: [] as number[],
     refused: [] as number[],
@@ -210,7 +212,7 @@ function freshMacHost(opts: { hub: boolean } = { hub: true }) {
       recipient: a!.peer as string, admission_msat: 3000, message_msat: 2000, max_routing_fee_msat: 0, total_msat: 5000,
       expires_at: Math.floor(Date.now() / 1000) + 60,
     }),
-    payments_overview: () => ({ balance_msat: s.balance_msat, lightning_outbound_msat: s.balance_msat, channels: [] }),
+    payments_overview: () => ({ balance_msat: s.balance_msat, lightning_outbound_msat: s.balance_msat, channels: s.channels }),
     fund_state: () => null,
     invoice_create: (a) => ({ bolt11: 'lntbs1outsidepayment', amount_msat: a!.amount_msat as number, note: null, expires_at_ms: Date.now() + 3_600_000 }),
     invoice_status: () => ({ state: s.balance_msat > 0 ? 'paid' : 'waiting', amount_msat: s.balance_msat > 0 ? s.balance_msat : null }),
@@ -271,9 +273,18 @@ function freshMacHost(opts: { hub: boolean } = { hub: true }) {
     s.starter = { ...s.starter, state: 'ready', verified: true, push_sats: 20_000 };
     s.balance_msat = 20_000_000;
   };
+  /** Someone outside the app opens a channel to this box, with room to receive. */
+  const outsideOpensChannel = () => {
+    s.channels = [{ channel_id: 'outside', peer_pubkey: `02${'e'.repeat(64)}`, capacity_msat: 100_000_000, local_balance_msat: 0, remote_balance_msat: 100_000_000, active: true }];
+  };
   /** Someone outside the app pays the invoice: money arrives with no action in the app. */
-  const outsidePays = (msat: number) => { s.balance_msat = msat; };
-  return { calls, s, used: (cmd: string) => calls.filter((c) => c.cmd === cmd), starterArrives, outsidePays };
+  const outsidePays = (msat: number) => {
+    const room = s.channels.reduce((sum, c) => sum + c.remote_balance_msat, 0);
+    if (room < msat) throw new Error('nobody can pay this invoice: the box has no channel with room to receive');
+    s.channels = s.channels.map((c) => ({ ...c, local_balance_msat: c.local_balance_msat + msat, remote_balance_msat: c.remote_balance_msat - msat }));
+    s.balance_msat = msat;
+  };
+  return { calls, s, used: (cmd: string) => calls.filter((c) => c.cmd === cmd), starterArrives, outsideOpensChannel, outsidePays };
 }
 
 
@@ -368,6 +379,17 @@ describe('N4: app decisions from a fresh first start to the first paid message',
         await vi.advanceTimersByTimeAsync(50);
       }
     });
+  }
+
+  /** A fresh box offers no invoice nobody could pay. The channel has to come from outside the app. */
+  async function noInvoiceWithoutChannel(host: ReturnType<typeof freshMacHost>, person: Person) {
+    const amount = () => $<HTMLInputElement>('[data-receive-amount] input, input[data-receive-amount]')!;
+    await waitFor(() => expect($('[data-receive-no-channel]')).not.toBeNull());
+    type(amount(), '20000');
+    expect($<HTMLButtonElement>('[data-receive-create]')!.disabled).toBe(true);
+    expect(host.used('invoice_create')).toHaveLength(0);
+    await person.step('OUTSIDE', 'Someone opens a channel to this box', () => host.outsideOpensChannel());
+    await waitFor(() => expect($('[data-receive-no-channel]')).toBeNull(), { timeout: 30_000 });
   }
 
   async function addContact(host: ReturnType<typeof freshMacHost>, person: Person) {
@@ -499,6 +521,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       await waitFor(() => expect($('[data-receive-create]')).not.toBeNull());
     });
     expect($('[data-starter-entry]')).toBeNull();
+    await noInvoiceWithoutChannel(host, person);
     await person.step('TYPED', 'Type an amount, "Create invoice"', async () => {
       type($<HTMLInputElement>('[data-receive-amount] input, input[data-receive-amount]')!, '20000');
       await waitFor(() => expect($<HTMLButtonElement>('[data-receive-create]')!.disabled).toBe(false));
@@ -520,6 +543,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '1 NEW "I understand — continue" (what this Mac holds, shown for the first time)',
       '1 CHOICE Start screen: "Add money" (of three)',
+      '0 OUTSIDE Someone opens a channel to this box',
       '1 TYPED Type an amount, "Create invoice"',
       '0 OUTSIDE Pay the invoice from another wallet',
       '0 WAIT The payment arrives',
@@ -576,6 +600,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       await waitFor(() => expect($('[data-receive-create]')).not.toBeNull());
     });
     expect($('[data-starter-entry]')).toBeNull();
+    await noInvoiceWithoutChannel(host, person);
     await person.step('TYPED', 'Type an amount, "Create invoice"', async () => {
       type($<HTMLInputElement>('[data-receive-amount] input, input[data-receive-amount]')!, '20000');
       await waitFor(() => expect($<HTMLButtonElement>('[data-receive-create]')!.disabled).toBe(false));
@@ -600,6 +625,7 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       '1 TYPED Type 3 of the words, "Confirm with Touch ID"',
       `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '1 CHOICE Start screen: "Add money"',
+      '0 OUTSIDE Someone opens a channel to this box',
       '1 TYPED Type an amount, "Create invoice"',
       '0 OUTSIDE Pay the invoice from another wallet',
       '0 WAIT The payment arrives',

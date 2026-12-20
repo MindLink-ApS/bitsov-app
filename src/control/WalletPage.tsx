@@ -330,7 +330,7 @@ export function WalletPage(props: {
             <ChannelsView wallet={props.wallet} nameOf={props.nameOf} error={props.walletError} onReconnect={props.onReconnect} />
           </Match>
           <Match when={props.tab === 'receive'}>
-            <ReceiveView moneyBlocked={props.moneyBlocked} actions={props.actions} reads={props.reads} now={props.now} invoiceCheck={invoiceCheck} />
+            <ReceiveView moneyBlocked={props.moneyBlocked} wallet={props.wallet} actions={props.actions} reads={props.reads} now={props.now} invoiceCheck={invoiceCheck} />
           </Match>
           <Match when={props.tab === 'send'}>
             <SendView moneyBlocked={props.moneyBlocked} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions} />
@@ -533,7 +533,7 @@ function invoiceWords(a: Activity, now: number, check: InvoiceCheck | undefined)
   return statusWords(a, now);
 }
 
-function ReceiveView(props: { moneyBlocked: boolean; actions: WalletActions; reads: WalletReads; now: number; invoiceCheck?: (bolt11: string | undefined) => InvoiceCheck | undefined }) {
+function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | null; actions: WalletActions; reads: WalletReads; now: number; invoiceCheck?: (bolt11: string | undefined) => InvoiceCheck | undefined }) {
   const [how, setHow] = createSignal<'lightning' | 'onchain'>('lightning');
   const [amount, setAmount, amountCleared] = createAmountDraft();
   const [note, setNote] = createSignal('');
@@ -545,6 +545,9 @@ function ReceiveView(props: { moneyBlocked: boolean; actions: WalletActions; rea
   const [addressError, setAddressError] = createSignal<string | null>(null);
   const [addressRetry, setAddressRetry] = createSignal(0);
   const msat = () => typedMsat(amount());
+  // Read and empty: the node would still make an invoice, but nobody could pay it.
+  // A wallet not read yet is unknown, not empty.
+  const noChannel = () => props.wallet?.channels.length === 0;
 
   // A new amount or note is a new request: the shown invoice was for the old one.
   createEffect(on([amount, note, how], () => { setInvoice(null); setError(null); }, { defer: true }));
@@ -560,7 +563,7 @@ function ReceiveView(props: { moneyBlocked: boolean; actions: WalletActions; rea
   const create = async (e: Event) => {
     e.preventDefault();
     const m = msat();
-    if (props.moneyBlocked || busy() || m === null) return;
+    if (props.moneyBlocked || noChannel() || busy() || m === null) return;
     setBusy(true);
     setError(null);
     const r = await props.actions.invoice(m, note());
@@ -629,10 +632,12 @@ function ReceiveView(props: { moneyBlocked: boolean; actions: WalletActions; rea
         <form class="wallet-form" onSubmit={create}>
           <input data-receive-memo placeholder={t('receiveWhatFor')} value={note()} onInput={(e) => setNote(e.currentTarget.value)} aria-label={t('uiWhatItIsFor')} />
           <Show when={!invoice()}>
-            <button type="submit" class="primary soft money" data-receive-create disabled={props.moneyBlocked || busy() || msat() === null}>
+            <button type="submit" class="primary soft money" data-receive-create disabled={props.moneyBlocked || noChannel() || busy() || msat() === null}>
               {busy() ? t('receiveCreating') : t('uiCreateInvoice')}
             </button>
-            <p class="hint" data-receive-hint>{t('receiveHint')}</p>
+            <Show when={noChannel()} fallback={<p class="hint" data-receive-hint>{t('receiveHint')}</p>}>
+              <p class="hint" role="status" data-receive-no-channel>{NO_CHANNELS()}</p>
+            </Show>
           </Show>
         </form>
         <Show when={invoice()}>
