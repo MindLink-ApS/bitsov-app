@@ -192,8 +192,8 @@ describe('live region', () => {
 describe('a send still going after 10 s says so, and never after its result', () => {
   const still = () => $('[data-still-sending]');
   const WORDS = {
-    en: 'Still sending: the result isn’t known yet. Don’t send it again.',
-    da: 'Sender stadig: resultatet kendes ikke endnu. Send den ikke igen.',
+    en: 'Still sending… Please wait. Don’t send it again.',
+    da: 'Sender stadig… Vent lidt. Send den ikke igen.',
   } as const;
   afterEach(() => { vi.useRealTimers(); setLanguagePref('en'); });
   const begin = async () => {
