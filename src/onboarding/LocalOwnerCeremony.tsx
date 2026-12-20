@@ -136,10 +136,8 @@ export function LocalOwnerCeremony(props: {
     ceremonyId = undefined;
     if (alive) { disarmExpiry(); setStep('start'); setError(t('obLocalSetupCancelled')); }
   });
-  const finalize = (skipTouchId = false) => run(async () => {
-    // Skip does not treat the press as the Touch ID reading of the disclosure.
-    // The words are still confirmed. Gate G6 stays on the trust page.
-    const disclosureShown = step() === 'backup' && showTrustDisclosure() && !skipTouchId;
+  const finalize = () => run(async () => {
+    const disclosureShown = step() === 'backup' && showTrustDisclosure();
     const nodeId = pendingNodeId;
     const trustNodeId = disclosureShown && !expired ? nodeId : undefined;
     const submitted = words.map(w => w.trim().toLowerCase());
@@ -230,14 +228,13 @@ export function LocalOwnerCeremony(props: {
           <p>{t('obLocalTrustInSetup')}</p>
         </LocalTrustDisclosure>
       </Show>
-      <Show when={touchId()} fallback={<button type="button" data-backup-confirm disabled={busy()} onClick={() => finalize(false)}>{t('obConfirmBackup')}</button>}>
-        {/* One offer. The sheet's own words are on this screen, so the sheet is not a second decision. Skip confirms the words and does not add another offer. */}
+      <Show when={touchId()} fallback={<button type="button" data-backup-confirm disabled={busy()} onClick={finalize}>{t('obConfirmBackup')}</button>}>
+        {/* One button. The sheet's own words are on this screen, so the sheet is not a second decision. There is no way past it here: on a Mac set up with Touch ID the host always asks. */}
         <div data-touch-id-offer>
           <p data-backup-sheet-text>{t('obBackupTouchIdAsks', BACKUP_TOUCH_ID_REASON)}</p>
           <p data-touch-id-once>{t('obTouchIdOnce')}</p>
           <div class="form-actions">
-            <button type="button" data-backup-confirm disabled={busy()} onClick={() => finalize(false)}>{t('obConfirmBackupTouchId')}</button>
-            <button type="button" class="quiet" data-touch-id-skip disabled={busy()} onClick={() => finalize(true)}>{t('obTouchIdSkip')}</button>
+            <button type="button" data-backup-confirm disabled={busy()} onClick={finalize}>{t('obConfirmBackupTouchId')}</button>
           </div>
         </div>
       </Show>

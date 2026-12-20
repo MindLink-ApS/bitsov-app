@@ -10,8 +10,7 @@ import { BACKUP_TOUCH_ID_REASON } from '../src/onboarding/backupSheet';
 // A decision is a choice, a confirmation, or an entry the user must make.
 // The three check words are one entry (one form). A preselected default the
 // user does not change is not a decision. The Touch ID system sheet is not a
-// decision when its sentence is already on the screen. Skip is the other side
-// of that one confirmation.
+// decision when its sentence is already on the screen.
 const phrase = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
 const pending = () => ({ ceremony_id: 'c'.repeat(32), node_id: 'a'.repeat(64), mnemonic: phrase, backup_check: [0, 4, 9], expires_at: 9999999999 });
 
@@ -66,9 +65,10 @@ it('a fresh Mac create reaches identity saved in at most five decisions', async 
   const offer = mount.querySelector('[data-touch-id-offer]')!;
   expect(mount.querySelectorAll('[data-touch-id-offer]')).toHaveLength(1);
   expect(offer.textContent).toContain(BACKUP_TOUCH_ID_REASON);
-  expect(offer.querySelector('[data-touch-id-skip]')!.textContent).toBe('Skip');
+  // One button: the host always asks for Touch ID here, so nothing may offer to skip it.
+  expect([...offer.querySelectorAll('button')].map(b => b.textContent)).toEqual([onboardingEn.obConfirmBackupTouchId]);
   // The sheet is not its own decision: its sentence is already in the offer.
-  decisions.push('confirmation: Touch ID or Skip');
+  decisions.push('confirmation: Touch ID');
   offer.querySelector<HTMLButtonElement>('[data-backup-confirm]')!.click();
   await tick();
   expect(api.finalize).toHaveBeenCalledTimes(1);
@@ -80,7 +80,7 @@ it('a fresh Mac create reaches identity saved in at most five decisions', async 
     'choice: Create my box on this Mac, or restore',
     'confirmation: I wrote it down',
     'entry: three check words',
-    'confirmation: Touch ID or Skip',
+    'confirmation: Touch ID',
   ]);
 });
 
@@ -122,12 +122,12 @@ it.each(['en', 'da'] as const)('the word check shows the typed words and the tru
   const offer = mount.querySelector('[data-touch-id-offer]')!;
   expect(mount.querySelectorAll('[data-touch-id-offer]')).toHaveLength(1);
   expect(offer.querySelector('[data-touch-id-once]')!.textContent).toBe(copy.obTouchIdOnce);
-  expect(offer.querySelector('[data-touch-id-skip]')!.textContent).toBe(copy.obTouchIdSkip);
+  expect(offer.querySelectorAll('button')).toHaveLength(1);
   expect(offer.querySelector('[data-backup-confirm]')!.textContent).toBe(copy.obConfirmBackupTouchId);
-  expect(`${copy.obTouchIdOnce}${copy.obTouchIdSkip}${copy.obSetupAdvanced}`).not.toMatch(/[\u2013\u2014]/);
+  expect(`${copy.obTouchIdOnce}${copy.obSetupAdvanced}`).not.toMatch(/[\u2013\u2014]/);
 });
 
-it('Skip confirms the words once and does not acknowledge trust as a Touch ID reading', async () => {
+it('the one Touch ID button confirms the words once and records the trust text it showed', async () => {
   vi.stubEnv('VITE_TRUST_IN_SETUP', '1');
   const onTrustReadInSetup = vi.fn();
   const { api, mount } = mountCeremony({}, { touchId: true, onTrustReadInSetup });
@@ -139,11 +139,11 @@ it('Skip confirms the words once and does not acknowledge trust as a Touch ID re
   expect(mount.querySelector('[data-custody-sentence]')).toBeNull();
   expect(mount.querySelector('[data-local-trust-short]')!.textContent).toBe(onboardingEn.obLocalTrustShort);
   typeWords(mount, ['abandon', 'above', 'abuse']);
-  mount.querySelector<HTMLButtonElement>('[data-touch-id-skip]')!.click();
+  mount.querySelector<HTMLButtonElement>('[data-backup-confirm]')!.click();
   await tick();
   expect(api.finalize).toHaveBeenCalledTimes(1);
   expect(finalized).toEqual(['abandon', 'above', 'abuse']);
-  expect(onTrustReadInSetup).not.toHaveBeenCalled();
+  expect(onTrustReadInSetup).toHaveBeenCalledExactlyOnceWith('a'.repeat(64));
   expect(mount.textContent).toContain('Identity saved');
   expect(mount.querySelector('[data-touch-id-offer]')).toBeNull();
 });
