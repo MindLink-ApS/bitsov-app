@@ -5486,6 +5486,8 @@ async fn node_session_with(state: &NodeState, recipient: &str) -> bool {
 /// A receipt only lets the app attempt compose; the node independently checks
 /// and consumes the actual single-use grant, under the reviewed budget.
 async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64, contact_budget_msat: u64, offered: bool) -> Result<(), ActionError> {
+    let guard = state.owner_contact.lock().unwrap().as_ref().and_then(|p| p.device_guard_id()).map(str::to_owned);
+    let result = async {
     let matching = || state.owner_contact.lock().unwrap().as_ref().filter(|p| {
         let r = &p.view.request;
         r.recipient == recipient && r.max_total_msat == max_msat && r.contact_budget_msat == contact_budget_msat
@@ -5510,6 +5512,10 @@ async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64
     }
     *pending = None;
     Ok(())
+    }.await;
+    // Discard this attempt's device guard on every return; a newer handoff keeps its own id.
+    if let Some(id) = guard { do_first_contact_cancel(state, &id); }
+    result
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -8375,6 +8381,12 @@ fn readmission_needs_ok() -> ActionError {
     )
 }
 
+#[cfg(all(test, desktop, not(feature = "mobile")))]
+#[expect(clippy::result_large_err, reason = "test-only adapter preserves the retry error type")]
+async fn do_message_retry(state: &NodeState, recipient: &str, plaintext: &str, approved_msat: Option<u64>) -> Result<act::SendReceipt, ActionError> {
+    do_message_retry_with_approval(state, recipient, plaintext, approved_msat, None).await
+}
+
 /// Retry delivery of a paid, undelivered message: the same operation (this
 /// message, this contact), through the journal record it left, never a fresh
 /// unjournaled compose.
@@ -8389,10 +8401,13 @@ fn readmission_needs_ok() -> ActionError {
 ///   gets `retry_needs_admission` with the all-in price and approves it.
 /// - `approved_msat: Some(total)`: the owner approved that all-in price under
 ///   the normal approval, as for any send; the node pays at most that.
-async fn do_message_retry(state: &NodeState, recipient: &str, plaintext: &str, approved_msat: Option<u64>) -> Result<act::SendReceipt, ActionError> {
+async fn do_message_retry_with_approval(state: &NodeState, recipient: &str, plaintext: &str, approved_msat: Option<u64>, first_contact_grant_op: Option<&str>) -> Result<act::SendReceipt, ActionError> {
     let mut existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = async {
     let target = control::node_id(recipient).map_err(ActionError::invalid)?;
+    if first_contact_grant_op.is_some() && approved_msat.is_none() {
+        return Err(ActionError::invalid("A contact approval requires the exact retry price."));
+    }
     let mut body = act::compose_body(recipient, false, plaintext)?;
     let op = spend_journal::operation(&body);
     let unavailable = || ActionError::new("retry_unavailable", "There is no paid, undelivered message to retry for this contact. Check the pending result; do not send the message again.");
@@ -8415,6 +8430,12 @@ async fn do_message_retry(state: &NodeState, recipient: &str, plaintext: &str, a
         // A paired first-contact authorization is single-use, including when
         // the previous paid send failed. Renew it for this exact peer and cap.
         let contact_budget = retry_contact_budget(state, &target, cap).await?;
+        if let Some(id) = first_contact_grant_op {
+            let view = do_first_contact_status_for(state, id, Some(&target), Some(cap)).await?;
+            if !view.ready {
+                return Err(ActionError::new("owner_only", "Waiting for your approval at the node. Nothing was sent."));
+            }
+        }
         confirm_first_contact(state, &target, cap, contact_budget, caps.readmission_possible).await?;
     }
     // Nothing can be paid under a zero cap, re-admission included.
@@ -11275,6 +11296,8 @@ async fn message_send(
 
 /// Retry a paid, undelivered message through its own journal record. Without
 /// `approved_msat` it never pays admission; with it, at most that approved price.
+/// `first_contact_grant_op` is the same owner approval reference the composer
+/// passes to first_contact_status; it is checked again for this contact and cap.
 #[tauri::command(rename_all = "snake_case")]
 async fn message_retry(
     window: WebviewWindow<impl tauri::Runtime>,
@@ -11282,10 +11305,11 @@ async fn message_retry(
     recipient: String,
     plaintext: String,
     approved_msat: Option<u64>,
+    first_contact_grant_op: Option<String>,
 ) -> Result<act::SendReceipt, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_message_retry(state.inner(), &recipient, &plaintext, approved_msat).await
+    do_message_retry_with_approval(state.inner(), &recipient, &plaintext, approved_msat, first_contact_grant_op.as_deref()).await
 }
 
 /// The owner stops retrying a paid, undelivered message. Dispatches nothing.
@@ -18645,6 +18669,219 @@ mod control_act_tests {
             assert_eq!(compose_bodies(&node)[1]["max_total_msat"], 14000);
             assert!(pending(&node).is_none());
             assert_eq!(compose_bodies(&node)[0]["plaintext"], compose_bodies(&node)[1]["plaintext"]);
+        }
+    }
+
+    async fn retry_owner_approval_node(retry_reply: (u16, String), admitted: bool) -> (Fake, tempfile::TempDir, Arc<Mutex<serde_json::Value>>) {
+        let approval = Arc::new(Mutex::new(serde_json::json!({
+            "grant_op_id": "ab12", "recipient": A, "state": "approved", "approval_window_secs": 300,
+            "approval": {"recipient": A, "max_total_msat": 14000, "expires_at": now_unix() + 120,
+                "granted_by": "device:0123456789abcdef0123456789abcdef"},
+        })));
+        let response = approval.clone();
+        let retrying = Arc::new(AtomicBool::new(false));
+        let dispatch = retrying.clone();
+        let route: Routes = Arc::new(move |m, p, _| {
+            if p == "/sessions" {
+                return (200, if admitted { serde_json::json!([{"peer_id": A, "active": true}]).to_string() } else { "[]".into() });
+            }
+            if p == format!("/pair/first-contact-grant/ab12?recipient={A}") || p == format!("/pair/first-contact-grant/cd34?recipient={A}") {
+                assert_eq!(m, "GET");
+                return (200, response.lock().unwrap().to_string());
+            }
+            if m == "POST" && p == "/messages/compose" && dispatch.load(Ordering::SeqCst) {
+                response.lock().unwrap()["state"] = "consumed".into();
+                return retry_reply.clone();
+            }
+            (0, String::new())
+        });
+        let (node, dir, g1) = g1_node_with(&["read", "receive"], Some(route));
+        *g1.first_contact.lock().unwrap() = Some((200, serde_json::json!({
+            "recipient": A, "max_total_msat": 14000, "expires_at": now_unix() + 120,
+        })));
+        *g1.quote.lock().unwrap() = Some(serde_json::json!({"recipient": A,
+            "admission_msat": 2000, "message_msat": 2000, "max_routing_fee_msat": 10000,
+            "total_msat": 14000, "expires_at": now_unix() + 60}));
+        g1.grant.lock().unwrap()["per_recipient_msat"] = serde_json::json!({A: 100000});
+        g1_approved(&node, 500_000).await;
+        owner_approves_contact(&node, A, 14000, Some(100000)).await;
+        let (status, reply) = psi_502(2000, 0, 2000, PSI_TIMEOUT);
+        *g1.compose.lock().unwrap() = Some((status, serde_json::from_str(&reply).unwrap()));
+        assert_eq!(do_message_send_with(&node.state, A, false, "gm", 14000, None, Some(100000)).await.unwrap_err().code, "payment_settled_undelivered");
+        assert!(node.state.owner_contact.lock().unwrap().is_none());
+        retrying.store(true, Ordering::SeqCst);
+        (node, dir, approval)
+    }
+
+    fn retry_owner_approval_ledger(state: &NodeState) -> Vec<budget::Entry> {
+        let _io = state.budget_io.lock().unwrap();
+        let (dir, node_id) = budget_dir(state).unwrap();
+        budget::load(&dir, &node_id).unwrap().ledger
+    }
+
+    fn retry_owner_approval_ipc(window: &WebviewWindow<tauri::test::MockRuntime>, cap: Option<u64>) -> Result<tauri::ipc::InvokeResponseBody, serde_json::Value> {
+        retry_owner_approval_ipc_for_grant(window, cap, "ab12")
+    }
+
+    fn retry_owner_approval_ipc_for_grant(window: &WebviewWindow<tauri::test::MockRuntime>, cap: Option<u64>, grant_op: &str) -> Result<tauri::ipc::InvokeResponseBody, serde_json::Value> {
+        tauri::test::get_ipc_response(window, tauri::webview::InvokeRequest {
+            cmd: "message_retry".into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1),
+            url: (if cfg!(windows) { concat!("http", "://tauri.localhost") } else { "tauri://localhost" }).parse().unwrap(),
+            body: tauri::ipc::InvokeBody::Json(serde_json::json!({
+                "recipient": A, "plaintext": "gm", "approved_msat": cap, "first_contact_grant_op": grant_op,
+            })),
+            headers: Default::default(), invoke_key: tauri::test::INVOKE_KEY.into(),
+        })
+    }
+
+    #[test]
+    fn retry_owner_approval_delivers_with_the_composers_device_grant() {
+        let (node, _dir, approval) = tauri::async_runtime::block_on(retry_owner_approval_node(delivered("retried", 2000), false));
+        let seen = node.seen.clone();
+        let app = tauri::test::mock_builder().manage(node.state)
+            .invoke_handler(tauri::generate_handler![super::message_retry])
+            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let receipt: serde_json::Value = retry_owner_approval_ipc(&window, Some(14000)).unwrap().deserialize().unwrap();
+        assert_eq!(receipt["delivered"], true);
+        assert_eq!(receipt["message_id"], "retried");
+        assert_eq!(receipt["total_msat"], 2000);
+        let state = app.state::<NodeState>();
+        assert!(state.owner_contact.lock().unwrap().is_none());
+        assert!(spend_journal(&state).unwrap().pending().unwrap().is_none());
+        assert_eq!(approval.lock().unwrap()["state"], "consumed");
+        let seen = seen.lock().unwrap();
+        let bodies: Vec<serde_json::Value> = seen.iter().filter(|(m, p, _, _)| m == "POST" && p.ends_with("/messages/compose"))
+            .map(|(_, _, _, b)| serde_json::from_str(b).unwrap()).collect();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[1]["max_total_msat"], 14000);
+        assert_eq!(bodies[1]["recipient"], A);
+        assert_eq!(bodies[1]["plaintext"], "gm");
+    }
+
+    #[test]
+    fn retry_owner_approval_cannot_be_reused_after_another_paid_delivery_failure() {
+        let (node, _dir, _) = tauri::async_runtime::block_on(retry_owner_approval_node(psi_502(2000, 2000, 2000, PSI_TIMEOUT), false));
+        let seen = node.seen.clone();
+        let app = tauri::test::mock_builder().manage(node.state)
+            .invoke_handler(tauri::generate_handler![super::message_retry])
+            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        assert_eq!(retry_owner_approval_ipc(&window, Some(14000)).unwrap_err()["code"], "payment_settled_undelivered");
+        let state = app.state::<NodeState>();
+        let before = spend_journal(&state).unwrap().pending().unwrap().unwrap();
+        let ledger = retry_owner_approval_ledger(&state);
+        assert_eq!(retry_owner_approval_ipc(&window, Some(14000)).unwrap_err()["code"], "owner_contact_unavailable");
+        assert_eq!(spend_journal(&state).unwrap().pending().unwrap().unwrap().undelivered, before.undelivered);
+        assert_eq!(retry_owner_approval_ledger(&state), ledger);
+        assert_eq!(seen.lock().unwrap().iter().filter(|(m, p, _, _)| m == "POST" && p.ends_with("/messages/compose")).count(), 2);
+    }
+
+    #[test]
+    fn retry_owner_approval_refusals_leave_the_paid_message_and_accounting_untouched() {
+        for case in ["expired", "other_contact", "other_amount", "other_operation", "pending", "pending_admitted", "too_long", "no_cap"] {
+            let (node, _dir, approval) = tauri::async_runtime::block_on(retry_owner_approval_node(delivered("unexpected", 2000), case == "pending_admitted"));
+            let expected = match case {
+                "expired" => { approval.lock().unwrap()["approval"]["expires_at"] = (now_unix() - 1).into(); "owner_contact_expired" }
+                "other_contact" => { approval.lock().unwrap()["approval"]["recipient"] = C.into(); "owner_only" }
+                "other_amount" => { approval.lock().unwrap()["approval"]["max_total_msat"] = 13000.into(); "owner_only" }
+                "other_operation" => { approval.lock().unwrap()["grant_op_id"] = "cd34".into(); "owner_only" }
+                "pending" | "pending_admitted" => { let mut a = approval.lock().unwrap(); a["state"] = "pending".into(); a["approval"] = serde_json::Value::Null; "owner_only" }
+                "too_long" => { approval.lock().unwrap()["approval"]["expires_at"] = (now_unix() + 240).into(); "owner_only" }
+                "no_cap" => "invalid",
+                _ => unreachable!(),
+            };
+            let before = pending(&node).unwrap();
+            let accounted = book(&node);
+            let seen = node.seen.clone();
+            let app = tauri::test::mock_builder().manage(node.state)
+                .invoke_handler(tauri::generate_handler![super::message_retry])
+                .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+            let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+            let cap = (case != "no_cap").then_some(14000);
+            assert_eq!(retry_owner_approval_ipc(&window, cap).unwrap_err()["code"], expected, "{case}");
+            let state = app.state::<NodeState>();
+            let after = spend_journal(&state).unwrap().pending().unwrap().unwrap();
+            assert_eq!(after.id, before.id, "{case}");
+            assert_eq!(after.undelivered, before.undelivered, "{case}");
+            assert_eq!(retry_owner_approval_ledger(&state).into_iter().map(|e| (e.id, e.msat, e.settled)).collect::<Vec<_>>(), accounted, "{case}");
+            assert_eq!(seen.lock().unwrap().iter().filter(|(m, p, _, _)| m == "POST" && p.ends_with("/messages/compose")).count(), 1, "{case}: no payment dispatch");
+        }
+    }
+
+    #[test]
+    fn retry_owner_approval_for_another_grant_of_the_same_client_is_refused() {
+        let (node, _dir, approval) = tauri::async_runtime::block_on(retry_owner_approval_node(delivered("unexpected", 2000), false));
+        let grant = node.state.node_grant.lock().unwrap().clone().unwrap();
+        assert_eq!((grant.client_id.as_str(), grant.op_id.as_str()), ("c1", "ab12"));
+        approval.lock().unwrap()["grant_op_id"] = "cd34".into();
+        let before = pending(&node).unwrap();
+        let accounted = book(&node);
+        let seen = node.seen.clone();
+        let app = tauri::test::mock_builder().manage(node.state)
+            .invoke_handler(tauri::generate_handler![super::message_retry])
+            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        assert_eq!(retry_owner_approval_ipc_for_grant(&window, Some(14000), "cd34").unwrap_err()["code"], "owner_only");
+        let state = app.state::<NodeState>();
+        let after = spend_journal(&state).unwrap().pending().unwrap().unwrap();
+        assert_eq!(after.id, before.id);
+        assert_eq!(after.undelivered, before.undelivered);
+        assert_eq!(retry_owner_approval_ledger(&state).into_iter().map(|e| (e.id, e.msat, e.settled)).collect::<Vec<_>>(), accounted);
+        assert!(state.owner_contact.lock().unwrap().is_none());
+        assert_eq!(seen.lock().unwrap().iter().filter(|(m, p, _, _)| m == "POST" && p.ends_with("/messages/compose")).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn retry_owner_approval_guard_is_discarded_on_every_confirmation_early_exit() {
+        for case in ["admitted", "no_grant", "not_offered", "remote_no_grant", "remote_not_offered", "no_match", "not_ready", "expired"] {
+            let approved = serde_json::json!({
+                "grant_op_id": "ab12", "recipient": C, "state": "approved", "approval_window_secs": 300,
+                "approval": {"recipient": C, "max_total_msat": 10000, "expires_at": now_unix() + 120,
+                    "granted_by": "device:0123456789abcdef0123456789abcdef"},
+            });
+            let reply = Arc::new(Mutex::new(approved.clone()));
+            let response = reply.clone();
+            let admitted = Arc::new(AtomicBool::new(false));
+            let sessions = admitted.clone();
+            let route: Routes = Arc::new(move |_, p, _| {
+                if p == "/sessions" {
+                    return (200, if sessions.load(Ordering::SeqCst) { serde_json::json!([{"peer_id": C, "active": true}]).to_string() } else { "[]".into() });
+                }
+                if p == format!("/pair/first-contact-grant/ab12?recipient={C}") {
+                    return (200, response.lock().unwrap().to_string());
+                }
+                (0, String::new())
+            });
+            let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(route));
+            g1.grant.lock().unwrap()["per_recipient_msat"] = serde_json::json!({C: 50_000});
+            g1_approved(&node, 500_000).await;
+            assert!(do_first_contact_status_for(&node.state, "ab12", Some(C), Some(10000)).await.unwrap().ready);
+            let grant = node.state.node_grant.lock().unwrap().clone();
+            let budget = if matches!(case, "admitted" | "no_match") { 50_001 } else { 50_000 };
+            let offered = !matches!(case, "not_offered" | "remote_not_offered");
+            admitted.store(case == "admitted", Ordering::SeqCst);
+            if matches!(case, "no_grant" | "remote_no_grant") { *node.state.node_grant.lock().unwrap() = None; }
+            node.state.remote_mode.store(case.starts_with("remote_"), Ordering::SeqCst);
+            let expected = match case {
+                "remote_no_grant" | "remote_not_offered" => Some("owner_contact_unavailable"),
+                "no_match" => Some("owner_only"),
+                "not_ready" => { let mut r = reply.lock().unwrap(); r["state"] = "pending".into(); r["approval"] = serde_json::Value::Null; Some("owner_only") }
+                "expired" => { reply.lock().unwrap()["state"] = "expired".into(); Some("owner_contact_expired") }
+                _ => None,
+            };
+            let result = confirm_first_contact(&node.state, C, 10000, budget, offered).await;
+            match expected {
+                Some(code) => assert_eq!(result.unwrap_err().code, code, "{case}"),
+                None => result.unwrap(),
+            }
+            assert!(node.state.owner_contact.lock().unwrap().is_none(), "{case}: the stored guard must be discarded");
+            *node.state.node_grant.lock().unwrap() = grant;
+            node.state.remote_mode.store(false, Ordering::SeqCst);
+            admitted.store(false, Ordering::SeqCst);
+            *reply.lock().unwrap() = approved;
+            assert_eq!(confirm_first_contact(&node.state, C, 10000, 50_000, true).await.unwrap_err().code, "owner_only", "{case}: the guard cannot be used again");
+            assert!(compose_bodies(&node).is_empty(), "{case}: nothing paid");
         }
     }
 
