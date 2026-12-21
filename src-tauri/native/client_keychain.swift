@@ -52,9 +52,22 @@ public func bitsov_auth_context_release(_ handle: UnsafeMutableRawPointer?) {
 
 func clientAccessControlFlags() -> SecAccessControlCreateFlags { [.userPresence] }
 
-func makeClientAccessControl(_ error: UnsafeMutablePointer<Unmanaged<CFError>?>) -> SecAccessControl? {
-    SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        clientAccessControlFlags(), error)
+/// The device key blob is enclave-wrapped: only this device's enclave can use
+/// it. On a Mac it is stored like the key it wraps, this app only, this Mac
+/// only and unlocked only, with no prompt of its own (Touch ID once at
+/// pairing; the app asks Touch ID before pairing, new-client and over-ceiling
+/// signatures). The iPhone keeps owner presence on the blob.
+func deviceBlobAccessFlags() -> SecAccessControlCreateFlags {
+    #if os(macOS)
+    return []
+    #else
+    return [.userPresence]
+    #endif
+}
+
+func makeClientAccessControl(_ error: UnsafeMutablePointer<Unmanaged<CFError>?>,
+                             flags: SecAccessControlCreateFlags = clientAccessControlFlags()) -> SecAccessControl? {
+    SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, error)
 }
 
 private let clientKeychainLock = NSLock()
@@ -67,6 +80,13 @@ struct ClientKeychain {
     var legacyService: String? = "tech.mindlink.bitsov.client-ed25519.v1"
     var size = 32...32
     var publicMetadata: Data? = nil
+    var accessFlags: SecAccessControlCreateFlags = clientAccessControlFlags()
+
+    func withAccessFlags(_ flags: SecAccessControlCreateFlags) -> ClientKeychain {
+        var store = self
+        store.accessFlags = flags
+        return store
+    }
 
     func query(_ account: String, service: String? = nil) -> [CFString: Any] {
         [kSecClass: kSecClassGenericPassword,
@@ -162,7 +182,7 @@ struct ClientKeychain {
     func insertData(_ account: String, _ data: Data) -> OSStatus {
         guard size.contains(data.count) else { return errSecParam }
         var error: Unmanaged<CFError>?
-        guard let access = makeClientAccessControl(&error) else {
+        guard let access = makeClientAccessControl(&error, flags: accessFlags) else {
             error?.release()
             return errSecAuthFailed
         }
@@ -331,6 +351,7 @@ public func bitsov_app_is_backgrounded() -> Int32 {
 
 func deviceBlobStore() -> ClientKeychain {
     ClientKeychain(service: "tech.mindlink.bitsov.device-key.v1", legacyService: nil, size: 1...4096)
+        .withAccessFlags(deviceBlobAccessFlags())
 }
 
 @_cdecl("bitsov_device_blob_read")

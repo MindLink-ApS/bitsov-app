@@ -15,6 +15,7 @@ unsafe extern "C" {
     fn bitsov_client_data_protection_available() -> i32;
     fn bitsov_auth_context_create(reason: *const std::ffi::c_char, setup_finish: i32) -> *mut std::ffi::c_void;
     fn bitsov_auth_context_release(context: *mut std::ffi::c_void);
+    fn bitsov_auth_context_require_biometry(context: *mut std::ffi::c_void) -> i32;
     fn bitsov_device_blob_sign(blob: *const u8, count: usize, expected: *const u8,
         message: *const u8, message_len: usize, reason: *const std::ffi::c_char,
         signature: *mut u8, capacity: usize, length: *mut usize, context: *mut std::ffi::c_void, setup: i32) -> i32;
@@ -38,6 +39,16 @@ impl AuthenticationContext {
         // SAFETY: Swift copies the string and returns an owned, opaque context.
         let pointer = unsafe { bitsov_auth_context_create(reason.as_ptr(), mode) };
         std::ptr::NonNull::new(pointer).map(Self).ok_or_else(|| "cannot create authentication context".into())
+    }
+    /// Show the Touch ID sheet now, with this operation's reason (biometrics
+    /// only, no password fallback). The protected read and the signature that
+    /// follow on this context reuse the approval. Blocking.
+    pub fn require_biometry(&self) -> Result<(), crate::device_key::DeviceKeyError> {
+        // SAFETY: the owned context stays live for this synchronous call.
+        match unsafe { bitsov_auth_context_require_biometry(self.0.as_ptr()) } {
+            0 => Ok(()),
+            status => Err(crate::device_key::status_error(status)),
+        }
     }
     pub fn sign(&self, blob: &[u8], expected: &[u8; 65], message: &[u8], reason: &str, setup: Option<bool>) -> Result<Vec<u8>, crate::device_key::DeviceKeyError> {
         use crate::device_key::{DeviceKeyError, status_error};

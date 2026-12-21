@@ -226,3 +226,20 @@ fn prompt_free_policy_is_rejected_before_the_native_call() {
     assert_eq!(key::create(Policy::NoPromptForTests), Err(Error::Unavailable));
     NATIVE.with(|n| assert_eq!(n.borrow().calls, 0));
 }
+
+#[test]
+fn the_unlocked_mac_policy_reaches_the_enclave_as_its_own_code() {
+    // Touch ID once at pairing: production Macs create a key that signs on an
+    // unlocked Mac (policy 2), never the test-only prompt-free policy 0.
+    reset();
+    let (blob, public) = key::create(Policy::UnlockedMac).unwrap();
+    assert_eq!((blob.len(), public[0]), (32, 4));
+    NATIVE.with(|n| {
+        let n = n.borrow();
+        assert_eq!(n.policy, 2);
+        assert_eq!(n.calls, 1);
+    });
+    reset();
+    key::create(Policy::Biometry).unwrap();
+    NATIVE.with(|n| assert_eq!(n.borrow().policy, 1));
+}

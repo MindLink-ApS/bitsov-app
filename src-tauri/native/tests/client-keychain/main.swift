@@ -20,6 +20,16 @@ func checkPolicy(_ query: CFDictionary, reading: Bool) {
 }
 // Losing userPresence here would permit an unlocked-session read.
 precondition(clientAccessControlFlags() == [.userPresence])
+// The device key blob is enclave-wrapped. On a Mac it is stored like the key
+// it wraps: this app only, this Mac only, unlocked only, no prompt of its own
+// (Touch ID once at pairing). The iPhone keeps owner presence on the blob.
+#if os(macOS)
+precondition(deviceBlobAccessFlags() == [])
+#else
+precondition(deviceBlobAccessFlags() == [.userPresence])
+#endif
+precondition(deviceBlobStore().accessFlags == deviceBlobAccessFlags())
+precondition(ClientKeychain().accessFlags == [.userPresence])
 var accessError: Unmanaged<CFError>?
 precondition(makeClientAccessControl(&accessError) != nil)
 var database: Data?

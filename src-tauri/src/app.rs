@@ -115,6 +115,8 @@ mod device;
 mod add_device;
 #[path = "owner_approval.rs"]
 mod owner_approval;
+#[path = "presence.rs"]
+mod presence;
 #[path = "weekly_budget.rs"]
 mod weekly_budget;
 #[path = "owner_contact.rs"]
@@ -1052,7 +1054,7 @@ impl NodeState {
             wants: Mutex::new(Wants::default()),
             owner_contact: Mutex::new(None),
             front_door_ask: Mutex::new(None),
-            device_policy: Mutex::new(device_key::Policy::Biometry),
+            device_policy: Mutex::new(production_device_policy()),
             #[cfg(all(desktop, not(feature = "mobile")))]
             owner: local_owner::OwnerState::default(),
             device_lapsed: AtomicBool::new(false),
@@ -10689,13 +10691,43 @@ fn device_store(state: &NodeState) -> Result<PathBuf, ActionError> {
 }
 
 /// Whether this Mac can approve with a device key. Test keys need no Touch
-/// ID, so tests only need the enclave.
+/// ID, so tests only need the enclave. Every other key still needs Touch ID
+/// at pairing and over the weekly ceiling.
 fn device_available(state: &NodeState) -> bool {
-    match *state.device_policy.lock().unwrap() {
-        device_key::Policy::NoPromptForTests => device_key::enclave_available(),
-        device_key::Policy::Biometry => device_key::available(),
+    if *state.device_policy.lock().unwrap() == device_key::Policy::NoPromptForTests {
+        return device_key::enclave_available();
     }
+    device_key::available()
 }
+
+/// The policy for a new owner device key. A Mac with protected Keychain
+/// storage gets a key that signs on an unlocked Mac without a prompt; the app
+/// asks Touch ID itself at pairing, for new devices and clients and over the
+/// weekly ceiling (`presence`). Without that storage the key blob would sit
+/// in a file, so those Macs, and every other device, keep Touch ID per use.
+fn production_device_policy() -> device_key::Policy {
+    #[cfg(all(not(test), target_os = "macos", not(feature = "mobile")))]
+    if bitsov_ffi::client_keychain::data_protection_available() {
+        return device_key::Policy::UnlockedMac;
+    }
+    device_key::Policy::Biometry
+}
+
+/// Whether this signature shows the Touch ID sheet before the key signs. A
+/// setup's first unlock reuses the registration's approval. Apple signer.
+#[cfg_attr(not(any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))), allow(dead_code))]
+fn needs_biometry(presence: presence::Presence, setup: Option<bool>) -> bool {
+    presence == presence::Presence::Biometric && setup != Some(true)
+}
+
+/// Where this key's 7-day tally of prompt-free approvals is kept.
+fn presence_scope(key: &DeviceSigningKey) -> presence::Scope {
+    #[cfg(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))))]
+    { presence::Scope::File(key.directory.join(presence::LEDGER_FILE)) }
+    #[cfg(not(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile"))))))]
+    { presence::Scope::Memory(blake3::hash(key).to_hex().to_string()) }
+}
+
 
 #[cfg(target_os = "android")]
 fn device_error(e: device_key::DeviceKeyError) -> ActionError {
@@ -10758,12 +10790,16 @@ fn password_device_blob(key: DeviceSigningKey) -> Vec<u8> {
 
 /// Protected storage reads and the enclave signature share one operation on
 /// the blocking pool. Polls hold only public metadata, never this context.
+/// Touch ID is decided here, from the exact bytes signed (`presence`).
 async fn device_sign(blob: DeviceSigningKey, message: String, reason: String) -> Result<String, ActionError> {
     tokio::task::spawn_blocking(move || {
+        let presence = presence::reserve(&presence_scope(&blob), &message, now_unix());
+        #[cfg(all(test, desktop, not(feature = "mobile")))]
+        presence::SIGNED.lock().unwrap().push((blob.clone(), presence));
         #[cfg(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))))]
-        { sign_stored(&blob, message.as_bytes(), &reason) }
+        { sign_stored_with(&blob, message.as_bytes(), &reason, None, presence) }
         #[cfg(not(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile"))))))]
-        { device_key::sign(&blob, message.as_bytes(), &reason).map_err(device_error) }
+        { let _ = presence; device_key::sign(&blob, message.as_bytes(), &reason).map_err(device_error) }
     })
         .await
         .map_err(|_| ActionError::new("device_key", "The biometric request stopped unexpectedly."))?
@@ -10771,14 +10807,17 @@ async fn device_sign(blob: DeviceSigningKey, message: String, reason: String) ->
 }
 
 #[cfg(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))))]
-fn sign_stored(key: &DeviceSigningKey, message: &[u8], reason: &str) -> Result<Vec<u8>, ActionError> {
-    sign_stored_with(key, message, reason, None)
-}
-
-#[cfg(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))))]
-fn sign_stored_with(key: &DeviceSigningKey, message: &[u8], reason: &str, setup: Option<bool>) -> Result<Vec<u8>, ActionError> {
+fn sign_stored_with(key: &DeviceSigningKey, message: &[u8], reason: &str, setup: Option<bool>,
+    presence: presence::Presence) -> Result<Vec<u8>, ActionError> {
     let context = bitsov_ffi::client_keychain::AuthenticationContext::new_for_operation(reason, setup == Some(true))
         .map_err(|e| ActionError::new("device_key", e))?;
+    // On a Mac the app asks Touch ID itself, before the protected read and the
+    // signature, which reuse this approved context. An older key that still
+    // asks per use is satisfied by the same approval, so it shows one sheet.
+    // The iPhone key asks Face ID on every use itself.
+    if cfg!(target_os = "macos") && needs_biometry(presence, setup) {
+        context.require_biometry().map_err(device_error)?;
+    }
     stored_signing_operation(&key.directory,
         || crate::apple_key_material::read_for_signing(&key.directory, &context),
         |blob| context.sign(blob, &key.public, message, reason, setup))
@@ -13738,6 +13777,9 @@ mod remote_test_profile_tests {
 #[allow(dead_code)]
 #[path = "../tests/support/mod.rs"]
 mod test_support;
+#[cfg(all(test, desktop, not(feature = "mobile")))]
+#[path = "presence_sign_tests.rs"]
+mod presence_sign_tests;
 
 #[cfg(test)]
 mod device_sign_error_tests {

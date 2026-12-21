@@ -55,10 +55,33 @@ public func bitsov_dk_biometry() -> Int32 {
     }
 }
 
+/// Every enclave key is usable only on this device and only while it is unlocked.
+let deviceKeyAccessibility = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+
+/// Who must approve each signature, by policy code (keep in sync with
+/// src/device_key.rs). nil: the policy is refused in this build.
+func deviceKeyAccessFlags(_ policy: Int32) -> SecAccessControlCreateFlags? {
+    switch policy {
+    case 1: return [.privateKeyUsage, .biometryCurrentSet]
+    #if os(macOS)
+    // Touch ID once at pairing: no prompt of its own. The app asks Touch ID
+    // before pairing, new-client and over-ceiling signatures
+    // (`requireBiometry`).
+    case 2: return [.privateKeyUsage]
+    #endif
+    #if BITSOV_TEST_DEVICE_KEYS && os(macOS)
+    case 0: return [.privateKeyUsage]
+    #endif
+    default: return nil
+    }
+}
+
 /// Create a new enclave key.
 ///
 /// policy 1: `.privateKeyUsage` + `.biometryCurrentSet` (Touch ID on every
 ///           signature; the key dies if the enrolled fingers change).
+/// policy 2: `.privateKeyUsage` (macOS): signs on this Mac while it is
+///           unlocked, without a prompt of its own.
 /// policy 0 is rejected except in an explicit debug-only hardware test build.
 ///
 /// Writes the device-bound blob to `out_blob` (length in `out_blob_len`) and the
@@ -85,21 +108,12 @@ private func createKey(
         return errBadArgument
     }
     outBlobLen.pointee = 0
-    let flags: SecAccessControlCreateFlags
-    switch policy {
-    case 1: flags = [.privateKeyUsage, .biometryCurrentSet]
-    #if BITSOV_TEST_DEVICE_KEYS && os(macOS)
-    case 0: flags = [.privateKeyUsage]
-    #else
-    case 0: return errBadArgument
-    #endif
-    default: return errBadArgument
-    }
+    guard let flags = deviceKeyAccessFlags(policy) else { return errBadArgument }
 
     guard SecureEnclave.isAvailable else { return errUnavailable }
     var cfError: Unmanaged<CFError>?
     guard let access = SecAccessControlCreateWithFlags(
-        nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, &cfError
+        nil, deviceKeyAccessibility, flags, &cfError
     ) else {
         cfError?.release()
         return errOther
@@ -237,6 +251,52 @@ private func statusForSigningError(_ error: Error) -> Int32 {
         return errCancelled
     }
     return errOther
+}
+
+/// The Touch ID sheet the app asks itself: pairing, new devices and clients,
+/// and anything over the weekly ceiling. Biometrics only (no password
+/// fallback), on the operation's own context, so the protected read and the
+/// signature that follow reuse this one approval. Blocking; never on the main
+/// thread. A refusal never reads as approval.
+func requireBiometry(
+    _ context: LAContext,
+    canEvaluate: ((LAPolicy, inout NSError?) -> Bool)? = nil,
+    evaluate: ((LAPolicy, String, @escaping (Bool, Error?) -> Void) -> Void)? = nil
+) -> Int32 {
+    let policy = LAPolicy.deviceOwnerAuthenticationWithBiometrics
+    let reason = context.localizedReason
+    guard !reason.isEmpty else { return errBadArgument }
+    // A context that may not show UI cannot ask.
+    guard !context.interactionNotAllowed else { return errCancelled }
+    var error: NSError?
+    let can = canEvaluate.map { $0(policy, &error) } ?? context.canEvaluatePolicy(policy, error: &error)
+    guard can else { return errBiometryUnavailable }
+    let answered = DispatchSemaphore(value: 0)
+    var status = errCancelled
+    let reply: (Bool, Error?) -> Void = { approved, error in
+        if approved {
+            status = okStatus
+        } else if let error = error {
+            let mapped = statusForSigningError(error)
+            status = mapped == errBiometryUnavailable ? mapped : errCancelled
+        }
+        answered.signal()
+    }
+    if let evaluate = evaluate {
+        evaluate(policy, reason, reply)
+    } else {
+        context.evaluatePolicy(policy, localizedReason: reason, reply: reply)
+    }
+    answered.wait()
+    return status
+}
+
+@_cdecl("bitsov_auth_context_require_biometry")
+public func bitsov_auth_context_require_biometry(_ handle: UnsafeMutableRawPointer?) -> Int32 {
+    guard let handle = handle else { return errBadArgument }
+    return autoreleasepool {
+        requireBiometry(Unmanaged<LAContext>.fromOpaque(handle).takeUnretainedValue())
+    }
 }
 
 // Restoring an enclave key can itself request authentication. A cancelled
