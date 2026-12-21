@@ -80,6 +80,8 @@ export function heldSats(wallet: WalletOverview | null | undefined): number | nu
 }
 
 export type FundingGate = {
+  /** The box this gate is for; the words button records against it. */
+  nodeId: string;
   /** False: show the words line and its button instead of any address or invoice. */
   words: boolean;
   /** The beta cap in sats, or null when this build has none. */
@@ -102,6 +104,7 @@ export function fundingGate(
   const held = heldSats(wallet);
   const full = cap !== null && (held === null || held >= cap);
   return {
+    nodeId: norm(nodeId),
     words: exempt || wordsSaved(nodeId),
     capSats: cap,
     heldSats: held,

@@ -176,8 +176,6 @@ export function WalletPage(props: {
   reportedCustody?: CustodyMode | null;
   /** Recovery words and beta cap, as the shell reads them; absent, read here for this box. */
   fundGate?: FundingGate;
-  /** The words line's one button: where the recovery words are. */
-  onWords?: () => void;
 }) {
   const split = () => (props.wallet && !props.walletWaiting ? splitBalance(props.wallet) : null);
   // A failed reload leaves an old snapshot in props.wallet: what can be spent is then not known.
@@ -372,7 +370,7 @@ export function WalletPage(props: {
           </Match>
           <Match when={props.tab === 'receive'}>
             <ReceiveView moneyBlocked={props.moneyBlocked} wallet={props.wallet} actions={props.actions} reads={props.reads} now={props.now} invoiceCheck={invoiceCheck}
-              gate={props.fundGate ?? fundingGate(props.ownId, props.wallet)} onWords={props.onWords} />
+              gate={props.fundGate ?? fundingGate(props.ownId, props.wallet)} />
           </Match>
           <Match when={props.tab === 'send'}>
             <SendView moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions} />
@@ -575,7 +573,7 @@ function invoiceWords(a: Activity, now: number, check: InvoiceCheck | undefined)
   return statusWords(a, now);
 }
 
-function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | null; actions: WalletActions; reads: WalletReads; now: number; invoiceCheck?: (bolt11: string | undefined) => InvoiceCheck | undefined; gate: FundingGate; onWords?: () => void }) {
+function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | null; actions: WalletActions; reads: WalletReads; now: number; invoiceCheck?: (bolt11: string | undefined) => InvoiceCheck | undefined; gate: FundingGate }) {
   const [how, setHow] = createSignal<'lightning' | 'onchain'>('lightning');
   const [amount, setAmount, amountCleared] = createAmountDraft();
   const [note, setNote] = createSignal('');
@@ -639,7 +637,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
 
   return (
     <section class="wallet-panel wallet-receive" data-wallet-receive={how()}>
-      <Show when={props.gate.words} fallback={<WordsFirst onWords={props.onWords} />}>
+      <Show when={props.gate.words} fallback={<WordsFirst nodeId={props.gate.nodeId} />}>
       <CapLines gate={props.gate} />
       <Show when={!props.gate.full}>
       <div class="modes soft" role="tablist" aria-label={t('receiveHow')}>

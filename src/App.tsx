@@ -626,7 +626,7 @@ function AppScreen() {
         pillStatus={pillStatus()}
         ownId={status().node_id}
         firstRun={firstRun}
-        fund={(guarded, blocked, gate, onWords) => <Fund source={guarded} moneyBlocked={blocked} ready={live} gate={gate} onWords={onWords} />}
+        fund={(guarded, blocked, gate) => <Fund source={guarded} moneyBlocked={blocked} ready={live} gate={gate} />}
       />
     </Show>
     </Show>
@@ -891,7 +891,7 @@ function IdentityGate(props: {
  * seen the funds.
  */
 /** The deposit panel. `gate`: recovery words and beta cap; while either holds, no deposit address is shown or asked for. */
-export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () => boolean; gate?: () => FundingGate; onWords?: () => void }) {
+export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () => boolean; gate?: () => FundingGate }) {
   const wordsHeld = () => props.gate?.().words === false;
   const capHeld = () => props.gate?.().full === true;
   const [fund, setFund] = createSignal<FundState | null | undefined>(undefined);
@@ -1040,7 +1040,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
 
   return (
     <div class="state ready fund">
-      <Show when={!wordsHeld()} fallback={<div class="panel"><WordsFirst onWords={props.onWords} /></div>}>
+      <Show when={!wordsHeld()} fallback={<div class="panel"><WordsFirst nodeId={props.gate?.().nodeId ?? ''} /></div>}>
       <Show when={props.gate?.()}>{(g) => <CapLines gate={g()} />}</Show>
       <Show when={!capHeld()}>
       <Show when={fund() !== undefined} fallback={<Show when={!error()}><DelayedSpinner label={t('waitFundWallet')} /></Show>}>

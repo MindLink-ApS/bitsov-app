@@ -1,13 +1,19 @@
 import { Show } from 'solid-js';
 import { t } from '../i18n';
-import { capNumber, type FundingGate } from './fundingGate';
+import { capNumber, markWordsSaved, type FundingGate } from './fundingGate';
 
-/** One plain line and one button, in place of any address or invoice. */
-export function WordsFirst(props: { onWords?: () => void }) {
+/**
+ * Only a box with no record sees this (set up before the record existed): one
+ * line, one note and one button, in place of any address or invoice. The
+ * button is the one decision: it writes the same per-box record the setup
+ * retype writes, and funding opens at once. No extra screen.
+ */
+export function WordsFirst(props: { nodeId: string }) {
   return (
     <div class="wallet-request" role="status" data-fund-words>
       <p>{t('fundWordsFirst')}</p>
-      <button type="button" class="primary soft" data-fund-words-go onClick={() => props.onWords?.()}>{t('fundWordsButton')}</button>
+      <p class="hint" data-fund-words-note>{t('fundWordsNote')}</p>
+      <button type="button" class="primary soft" data-fund-words-saved disabled={!props.nodeId} onClick={() => markWordsSaved(props.nodeId)}>{t('fundWordsButton')}</button>
     </div>
   );
 }

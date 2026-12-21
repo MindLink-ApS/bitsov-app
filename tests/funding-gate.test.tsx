@@ -3,8 +3,9 @@ import { render } from 'solid-js/web';
 import { setLanguagePref } from '../src/i18n';
 import { WalletPage } from '../src/control/WalletPage';
 import { Fund } from '../src/App';
+import { betaFundingCapFlag } from '../vite.config';
 import {
-  assumeWordsSavedForTests, betaCapSats, capInvoiceMsat, fundingGate, fundingSource, heldSats, markWordsSaved, wordsSaved,
+  assumeWordsSavedForTests, betaCapSats, wordsRecorded, capInvoiceMsat, fundingGate, fundingSource, heldSats, markWordsSaved, wordsSaved,
   BETA_CAP_REACHED, WORDS_NOT_SAVED, type FundingGate,
 } from '../src/control/fundingGate';
 import type { Source } from '../src/control/source';
@@ -14,6 +15,8 @@ const NODE = 'ab'.repeat(32);
 // The owner's line, in the app's one name for the words (D7: "gendannelsessætning", never "gendannelsesord").
 const WORDS_DA = 'Gem din gendannelsessætning først. Så kan du sætte penge ind.';
 const CAP_DA = 'Højst 50.000 sats i betaen.';
+const BUTTON_DA = 'Ja, jeg har skrevet den ned';
+const NOTE_DA = "Uden den kan pengene ikke hentes tilbage, hvis Mac'en går i stykker.";
 const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
 const walletOf = (sats: number, onchain = 0): WalletOverview => ({
   balance_msat: sats * 1000, lightning_outbound_msat: (sats - onchain) * 1000, onchain_total_sats: onchain,
@@ -25,10 +28,9 @@ let dispose: (() => void) | undefined;
 beforeEach(() => { assumeWordsSavedForTests(false); setLanguagePref('da'); });
 afterEach(() => { dispose?.(); host?.remove(); dispose = undefined; host = undefined; setLanguagePref('en'); vi.unstubAllEnvs(); });
 
-function mountReceive(gate: FundingGate, wallet: WalletOverview, how: 'lightning' | 'onchain' = 'lightning') {
+function mountReceive(gate: FundingGate | (() => FundingGate), wallet: WalletOverview, how: 'lightning' | 'onchain' = 'lightning') {
   const fundingAddress = vi.fn(async () => ({ address: 'bc1qexampleaddressxxxxxxxxxxxxxxxxxxxxxx', network: 'bitcoin', note: null }));
   const invoice = vi.fn(async (msat: number) => ({ ok: true as const, value: { bolt11: 'lnbc1example', amount_msat: msat, expires_at_ms: Date.now() + 60_000 } }));
-  const onWords = vi.fn();
   const unused = async (): Promise<never> => { throw new Error('unexpected'); };
   host = document.createElement('div'); document.body.append(host);
   dispose = render(() => <WalletPage tab="receive" onTab={() => {}} onClose={() => {}}
@@ -36,9 +38,9 @@ function mountReceive(gate: FundingGate, wallet: WalletOverview, how: 'lightning
     now={Date.now()} ownId={NODE} histories={[]} threadMessages={[]} nameOf={id => id}
     actions={{ readInvoice: unused, pay: unused, keysend: unused, invoice, approve: unused }}
     reads={{ messages: async () => [], fundingAddress, invoiceStatus: unused }} onRefresh={() => {}}
-    fundGate={gate} onWords={onWords} />, host);
+    fundGate={typeof gate === 'function' ? gate() : gate} />, host);
   if (how === 'onchain') host.querySelector<HTMLButtonElement>('[data-receive-how="onchain"]')?.click();
-  return { fundingAddress, invoice, onWords };
+  return { fundingAddress, invoice };
 }
 
 function stubSource(wallet: WalletOverview | null) {
@@ -53,17 +55,41 @@ function stubSource(wallet: WalletOverview | null) {
 }
 
 describe('recovery words gate', () => {
-  it('words not confirmed: the receive screen shows one line and one button, never an invoice form or address', async () => {
-    const { fundingAddress, onWords } = mountReceive(fundingGate(NODE, walletOf(0), false, null), walletOf(0), 'onchain');
+  it('no record (an older box): one line, one note and one button, never an invoice form or address', async () => {
+    const { fundingAddress } = mountReceive(() => fundingGate(NODE, walletOf(0), false, null), walletOf(0), 'onchain');
     await flush();
     const gate = host!.querySelector('[data-fund-words]')!;
     expect(gate.textContent).toContain(WORDS_DA);
+    expect(gate.textContent).toContain(NOTE_DA);
     expect(gate.querySelectorAll('button')).toHaveLength(1);
+    expect(gate.querySelector('button')!.textContent).toBe(BUTTON_DA);
     expect(host!.querySelector('[data-receive-address]')).toBeNull();
     expect(host!.querySelector('[data-receive-create]')).toBeNull();
     expect(fundingAddress).not.toHaveBeenCalled();
-    gate.querySelector('button')!.click();
-    expect(onWords).toHaveBeenCalledTimes(1);
+  });
+
+  it('no record: pressing the button writes the record and opens funding at once', async () => {
+    const { fundingAddress } = mountReceive(() => fundingGate(NODE, walletOf(0), false, null), walletOf(0), 'onchain');
+    await flush();
+    host!.querySelector<HTMLButtonElement>('[data-fund-words-saved]')!.click();
+    await flush();
+    expect(localStorage.getItem(`bitsov.words-saved.${NODE}`)).toBe('1');
+    expect(wordsRecorded(NODE)).toBe(true);
+    expect(host!.querySelector('[data-fund-words]')).toBeNull();
+    expect(host!.querySelector('[data-receive-create]')).not.toBeNull();
+    host!.querySelector<HTMLButtonElement>('[data-receive-how="onchain"]')!.click();
+    await flush();
+    expect(fundingAddress).toHaveBeenCalledTimes(1);
+    expect(host!.querySelector('[data-receive-address]')).not.toBeNull();
+  });
+
+  it('record present (set up after this change): no button at all', async () => {
+    markWordsSaved(NODE);
+    mountReceive(() => fundingGate(NODE, walletOf(0), false, null), walletOf(0));
+    await flush();
+    expect(host!.querySelector('[data-fund-words]')).toBeNull();
+    expect(host!.querySelector('[data-fund-words-saved]')).toBeNull();
+    expect(host!.querySelector('[data-receive-create]')).not.toBeNull();
   });
 
   it('words not confirmed: every funding call is refused before it reaches the box', async () => {
@@ -81,10 +107,9 @@ describe('recovery words gate', () => {
   it('words not confirmed: the deposit panel shows the words line instead of a deposit address', async () => {
     const fundState = vi.fn(async () => ({ current_step: 'awaiting_funding', tier: 'full', funding_address: 'bc1qfromstate', funding_amount_sats_required: 0, funding_amount_sats_received: 0, funding_evidence: null, funded: false }));
     const fundingAddress = vi.fn();
-    const onWords = vi.fn();
     host = document.createElement('div'); document.body.append(host);
     dispose = render(() => <Fund source={{ fundState, fundingAddress, fundStart: vi.fn() } as unknown as Source} ready={() => true}
-      gate={() => fundingGate(NODE, walletOf(0), false, null)} onWords={onWords} />, host);
+      gate={() => fundingGate(NODE, walletOf(0), false, null)} />, host);
     await flush();
     expect(host.querySelector('[data-fund-words]')?.textContent).toContain(WORDS_DA);
     expect(host.textContent).not.toContain('bc1qfromstate');
@@ -123,6 +148,9 @@ describe('beta funding cap', () => {
     expect(betaCapSats('50000')).toBe(50_000);
     vi.stubEnv('VITE_BETA_FUNDING_CAP_SATS', '');
     expect(betaCapSats()).toBeNull();
+    expect(betaFundingCapFlag({})).toBe('');
+    expect(betaFundingCapFlag({ VITE_BETA_FUNDING_CAP_SATS: '0' })).toBe('');
+    expect(betaFundingCapFlag({ VITE_BETA_FUNDING_CAP_SATS: ' 50000 ' })).toBe('50000');
   });
 
   it('cap off: no line, no balance read, amounts untouched', async () => {

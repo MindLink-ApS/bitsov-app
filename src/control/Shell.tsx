@@ -249,7 +249,7 @@ type Props = {
   /** First-run content shown in the centre until `active`. */
   firstRun: JSX.Element;
   /** Receive / fund UI for the Wallet panel. */
-  fund?: (source: Source, blocked: () => boolean, gate: () => FundingGate, onWords: () => void) => JSX.Element;
+  fund?: (source: Source, blocked: () => boolean, gate: () => FundingGate) => JSX.Element;
 };
 
 /** A draft the AI track prepared for one peer's composer. Applied once. */
@@ -2816,8 +2816,7 @@ export function ControlCenter(props: Props) {
   };
   const closeWallet = () => { setWalletTab(null); if (phoneShell()) setPhoneTab('chats'); };
   const fundGate = () => fundingGate(ownId(), wallet(), wordsExempt());
-  // The words line's one button: the box's own page, where the recovery words are shown.
-  const openWords = () => { setWalletTab(null); setTab('body'); setContextOpen(true); };
+
 
   // VITE_PASTE_ON_WELCOME: a link read on the start screen, handed to Browse once.
   const [welcomeLink, setWelcomeLink] = createSignal<string | null>(null);
@@ -2982,7 +2981,6 @@ export function ControlCenter(props: Props) {
                 <Match when={t().kind === 'new'}>
                   <NewTrack
                     fundGate={fundGate()}
-                    onWords={openWords}
                     nodeRooms={nodeRooms()}
                     moneyBlocked={moneyBlocked()}
                     ownId={ownId()}
@@ -3290,7 +3288,7 @@ export function ControlCenter(props: Props) {
           </Match>
           <Match when={tab() === 'wallet'}>
             <button type="button" class="primary soft" data-open-wallet-page onClick={() => openWallet()}>{tr('caOpenWallet')}</button>
-            <WalletPanel moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} waiting={waiting.wallet} onReconnect={async () => { await reconnect(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked, fundGate, openWords)} />
+            <WalletPanel moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} waiting={waiting.wallet} onReconnect={async () => { await reconnect(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked, fundGate)} />
           </Match>
           <Match when={tab() === 'budget'}>
             <BudgetPanel
@@ -3432,7 +3430,6 @@ export function ControlCenter(props: Props) {
             onTab={setWalletTab}
             onClose={closeWallet}
             fundGate={fundGate()}
-            onWords={openWords}
             embedded={phoneShell()}
             wallet={wallet()}
             starter={{ nodeId: ownId(), ...starterReadFor(ownId(), overview()),
@@ -10011,7 +10008,6 @@ export function setShowLegacyRoomsUi(enabled: boolean) {
 function NewTrack(props: {
   /** Recovery words and beta cap for the starter-bitcoin ask, a deposit from the inviter. */
   fundGate?: FundingGate;
-  onWords?: () => void;
   nodeRooms: boolean;
   moneyBlocked: boolean;
   ownId: string;
@@ -10588,7 +10584,7 @@ function NewTrack(props: {
                           when={ask()}
                           fallback={
                             <>
-                              <Show when={props.fundGate?.words !== false} fallback={<WordsFirst onWords={props.onWords} />}>
+                              <Show when={props.fundGate?.words !== false} fallback={<WordsFirst nodeId={props.fundGate?.nodeId ?? ''} />}>
                                 <span class="hint">
                                   {tr('caRequestingMakesOneInvoiceToYourOwnNodeFor')}</span>
                                 <button type="button" class="quiet" data-door-request-starter disabled={props.moneyBlocked || props.fundGate?.full === true} onClick={requestStarter}>

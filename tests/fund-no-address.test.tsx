@@ -134,9 +134,10 @@ describe('deposit panel without a deposit address', () => {
     walletTab()!.click();
     await vi.waitFor(() => expect(mount.querySelector('[data-fund-words]')?.textContent).toContain('Save your recovery phrase first. Then you can add money.'));
     expect(mount.querySelector('code.address')).toBeNull();
-    mount.querySelector<HTMLButtonElement>('[data-fund-words-go]')!.click();
-    await vi.waitFor(() => expect(mount.querySelector('[data-tab="body"]')?.getAttribute('aria-selected')).toBe('true'));
-    expect(mount.querySelector('[data-nucleus-backup]')?.textContent).toContain('not verified');
+    expect(mount.querySelector('[data-fund-words-saved]')?.textContent).toBe('Yes, I wrote it down');
+    mount.querySelector<HTMLButtonElement>('[data-fund-words-saved]')!.click();
+    await vi.waitFor(() => expect(mount.querySelector('code.address')?.textContent).toBe(address));
+    expect(mount.querySelector('[data-fund-words]')).toBeNull();
   });
 
 });
