@@ -965,6 +965,9 @@ button.small:not(.primary) { font-size: var(--t-xs); padding: 4px 10px; backgrou
 .door-card.refused .door-proof { color: var(--err); }
 .door-card.refused > p:not(.door-rule) { border-color: color-mix(in srgb, var(--err) 45%, transparent); }
 .track-link.knock .name { font-size: var(--t-sm); }
+.door-row .door-add { font-size: var(--t-sm); margin-inline-start: var(--s-3); }
+.door-row .door-add-form { flex-wrap: wrap; margin: var(--s-1) var(--s-3); }
+.door-row .door-add-form input { flex: 1 1 8rem; min-width: 0; }
 @media (prefers-reduced-motion: reduce) {
   .organ-row.hot, .organ-log.hot { background: none; font-weight: 600; }
   .organ.hot .organ-name { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
