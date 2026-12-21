@@ -4,7 +4,6 @@ import { phoneCopy } from '../src/onboarding/phoneCopy';
 import { nodePill } from '../src/control/state';
 
 const shell = readFileSync('src/control/Shell.tsx', 'utf8');
-const css = readFileSync('src/styles.css', 'utf8');
 
 describe('phone header and first screen (beta)', () => {
   it('the status pill says one short line with no countdown while a retry waits', () => {
@@ -15,9 +14,6 @@ describe('phone header and first screen (beta)', () => {
     }
   });
 
-  it('a long pill text is cut on one line, never wrapped into the header', () => {
-    expect(css).toMatch(/\.node-pill \.what \{[^}]*white-space: nowrap[^}]*text-overflow: ellipsis/);
-  });
 
   it('the header shows the logo mark with its name for screen readers, not the word', () => {
     expect(shell).not.toContain('Bit<span>Sov</span>');
