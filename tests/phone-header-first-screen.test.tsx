@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { boxGuideUrl } from '../src/onboarding/PhoneOnboarding';
+import { phoneCopy } from '../src/onboarding/phoneCopy';
 import { nodePill } from '../src/control/state';
 
 const shell = readFileSync('src/control/Shell.tsx', 'utf8');
@@ -24,12 +24,11 @@ describe('phone header and first screen (beta)', () => {
     expect(shell).toMatch(/<div class="mark" role="img" aria-label=\{tr\('uiBrandName'\)\} data-brand-mark>\s*<img src=\{brandMark\} alt=""/);
   });
 
-  it('the no-box link is hidden without a public https address and shown with one', () => {
-    expect(boxGuideUrl({})).toBe('');
-    expect(boxGuideUrl({ VITE_BOX_GUIDE_URL: '' })).toBe('');
-    expect(boxGuideUrl({ VITE_BOX_GUIDE_URL: 'http://example.org/guide' })).toBe('');
-    expect(boxGuideUrl({ VITE_BOX_GUIDE_URL: ' https://example.org/guide ' })).toBe('https://example.org/guide');
-    // A plain build sets none, so the link stays hidden.
-    expect(boxGuideUrl()).toBe('');
+  it('the phone first screen tells someone without a box what a box is, with no outside link', () => {
+    const onboarding = readFileSync('src/onboarding/PhoneOnboarding.tsx', 'utf8');
+    expect(onboarding).toMatch(/<Show when=\{screen\(\) === 'start'\}><p class="phone-hint" data-phone-no-box>\{c\(\)\.noBox\}<\/p><\/Show>/);
+    expect(onboarding).not.toMatch(/https?:\/\//);
+    expect(phoneCopy.da.noBox).toContain('Ingen boks endnu?');
+    expect(phoneCopy.en.noBox).toContain('No box yet?');
   });
 });
