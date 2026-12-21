@@ -571,8 +571,10 @@ describe('pairing panel', () => {
     expect(el.querySelector('[data-target="cloud"]')).toBeNull();
     expect(el.querySelector('[data-remote-access]')).toBeNull();
     home.click();
-    expect(home.getAttribute('aria-checked')).toBe('true');
-    expect(local.getAttribute('aria-checked')).toBe('false');
+    const chosen = el.querySelector('[data-target="network"]')!;
+    expect(chosen.getAttribute('aria-checked')).toBe('true');
+    expect(chosen.closest('details')).toBeNull();
+    expect(el.querySelector('[data-target="local"]')!.getAttribute('aria-checked')).toBe('false');
     expect(el.querySelector('[data-remote-access]')).not.toBeNull();
   });
 
