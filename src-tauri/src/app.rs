@@ -2372,11 +2372,10 @@ async fn run_local_node(
     dev_sidecar: Option<PathBuf>,
 ) {
     let _ = std::fs::create_dir_all(data_dir);
-    // Never in a Time Machine backup: a restored stale copy can lose channel money.
+    // The live stores never go in a Time Machine backup: a restored stale copy can
+    // lose channel money. backups/ (the encrypted channel backup) stays in.
     // Best effort: a refusal is logged and never stops the box.
-    if let Err(error) = backup_exclusion::exclude(data_dir) {
-        eprintln!("[box] could not exclude the data folder from Time Machine: {error}");
-    }
+    backup_exclusion::exclude_live_stores(data_dir);
 
     let owner_enabled = match local_owner::launch_enabled(
         local_owner::enabled_for(state, dev_sidecar.is_some()), config,
@@ -2407,6 +2406,8 @@ async fn run_local_node(
     if let Err(e) = wait_for_health(state).await {
         return set_error(state, e);
     }
+    // Again now the node has made its database, so it holds from the first start.
+    backup_exclusion::exclude_live_stores(data_dir);
     finish_auth(state, data_dir).await;
 }
 
