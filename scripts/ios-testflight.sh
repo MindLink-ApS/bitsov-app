@@ -42,6 +42,8 @@ objcopy="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p
 
 # Release profile, M6 node-routed calls (the default), no simulator overrides.
 export VITE_CALL_MEDIA=node
+# TestFlight is the beta: the sidebar's Advanced fold is left out.
+export VITE_RAIL_ADVANCED=off
 unset BITSOV_IOS_SIM_PREBUILT
 # Rebuild the Swift packages so an archive made before llvm-tools was installed
 # cannot be reused with its entry points still local.
