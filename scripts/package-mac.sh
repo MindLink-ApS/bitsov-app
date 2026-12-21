@@ -50,6 +50,22 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# The beta profile is signet-only. Its first-run onboarding (starter balance, paste on
+# Welcome and the rest, docs/STARTER-BALANCE.md) is on only when the build names its
+# network, so a beta package names it and refuses any other.
+if [ "$BETA" = 1 ]; then
+  case "${BITSOV_BUILD_NETWORK:-}" in
+    ""|signet) export BITSOV_BUILD_NETWORK=signet ;;
+    *) echo "--beta builds for signet only, not BITSOV_BUILD_NETWORK=$BITSOV_BUILD_NETWORK." >&2; exit 2 ;;
+  esac
+  # The starter balance also needs a starter hub (src-tauri/src/build_network.rs). With
+  # none named and no explicit choice, it stays off and the other onboarding steps stay on.
+  if [ -z "${BITSOV_STARTER_HUB_NODE_ID:-}${BITSOV_STARTER_HUB_ADDR:-}${BITSOV_STARTER_HUB_LN_PUBKEY:-}${BITSOV_STARTER_HUB_LN_ADDR:-}" ] \
+    && [ -z "${VITE_STARTER_BALANCE:-}" ]; then
+    export VITE_STARTER_BALANCE=0 VITE_STARTER_AUTO=0
+    echo "--beta: no starter hub named, so this build has no starter balance."
+  fi
+fi
 if [ "$REMOTE_ONLY" = 1 ] && { [ "$BETA" = 1 ] || [ "$USE_EXISTING" = 1 ]; }; then
   echo "--remote-only cannot be combined with --beta or existing-sidecar mode." >&2
   exit 2
