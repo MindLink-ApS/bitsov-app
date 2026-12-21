@@ -50,6 +50,15 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# The beta profile is signet-only. Its first-run onboarding (starter balance, paste on
+# Welcome and the rest, docs/STARTER-BALANCE.md) is on only when the build names its
+# network, so a beta package names it and refuses any other.
+if [ "$BETA" = 1 ]; then
+  case "${BITSOV_BUILD_NETWORK:-}" in
+    ""|signet) export BITSOV_BUILD_NETWORK=signet ;;
+    *) echo "--beta builds for signet only, not BITSOV_BUILD_NETWORK=$BITSOV_BUILD_NETWORK." >&2; exit 2 ;;
+  esac
+fi
 if [ "$REMOTE_ONLY" = 1 ] && { [ "$BETA" = 1 ] || [ "$USE_EXISTING" = 1 ]; }; then
   echo "--remote-only cannot be combined with --beta or existing-sidecar mode." >&2
   exit 2
