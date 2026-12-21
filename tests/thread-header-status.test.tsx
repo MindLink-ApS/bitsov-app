@@ -5,6 +5,7 @@ import { headChip, headStatus } from '../src/control/threadHead';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { escapeDepth } from '../src/control/escapeStack';
 import type { Source } from '../src/control/source';
+import type { Peer } from '../src/control/types';
 
 // The thread header carries the chat's meta: the price per message as a chip,
 // the contact's status as a dot and a word, and a refresh that spins while the
@@ -191,4 +192,65 @@ it('closes the ⓘ panel on Escape and on a tap outside it, and it opens again',
   expect(info().open).toBe(false);
   summary().click();
   expect(info().open).toBe(true);
+});
+
+describe('a contact whose status is not known', () => {
+  it('reads unknown, never offline, when nothing says either way', () => {
+    expect(headStatus({ linkDown: false, connected: undefined, offline: false })).toBe('unknown');
+    expect(headStatus({ linkDown: false, connected: undefined, offline: false, loading: false })).toBe('unknown');
+    // A refusal as offline still reads offline.
+    expect(headStatus({ linkDown: false, connected: undefined, offline: true })).toBe('offline');
+  });
+  it.each([
+    ['en-US', 'status unknown'],
+    ['da-DK', 'status ukendt'],
+  ])('shows a dash, and says "status unknown" to a screen reader (%s)', async (locale, words) => {
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue(locale);
+    const source = sourceForSend();
+    const peers = source.peers;
+    // The host's peer row came without a connected flag.
+    source.peers = async () => (await peers()).map((p) => (p.node_id === A ? ({ ...p, connected: undefined } as unknown as Peer) : p));
+    mount = document.createElement('div'); document.body.appendChild(mount);
+    dispose = render(() => <ControlCenter source={source} active={true} ready={true} error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+    // Opened first only when it is known to be online, so open it here.
+    await vi.waitFor(() => expect($(`[data-track="peer:${A}"]`)).not.toBeNull());
+    $(`[data-track="peer:${A}"]`).click();
+    await vi.waitFor(() => expect($(`[data-track="peer:${A}"]`).getAttribute('aria-current')).toBe('true'));
+    await vi.waitFor(() => expect(chip()).toBe('3 sats'));
+    expect(status()?.dataset.headStatus).toBe('unknown');
+    expect(status()?.textContent?.trim()).toBe('–');
+    expect(status()?.textContent).not.toMatch(/offline/);
+    expect(summary().getAttribute('aria-label')).toContain(words);
+  });
+});
+
+describe('the refresh spinner while our box is unreachable', () => {
+  it('stops after 15 s and becomes the retry mark, which tries again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const source = sourceForSend();
+      const read = vi.fn(async () => quote);
+      source.priceQuote = read;
+      mount = document.createElement('div'); document.body.appendChild(mount);
+      dispose = render(() => <ControlCenter source={source} active={true} ready={true} live={false} error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+      await vi.waitFor(() => expect(refresh()?.classList.contains('spinning')).toBe(true));
+      expect(refresh()?.hasAttribute('data-price-retry')).toBe(false);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(refresh()?.classList.contains('spinning')).toBe(true);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(refresh()?.classList.contains('spinning')).toBe(false);
+      expect(refresh()?.getAttribute('aria-busy')).toBe('false');
+      expect(refresh()?.hasAttribute('data-price-retry')).toBe(true);
+      expect(refresh()?.disabled).toBe(false);
+      // A tap tries again: the price is read again and the spinner runs for another round.
+      const calls = read.mock.calls.length;
+      refresh()!.click();
+      await vi.waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(calls));
+      expect(refresh()?.classList.contains('spinning')).toBe(true);
+      await vi.advanceTimersByTimeAsync(15_500);
+      expect(refresh()?.hasAttribute('data-price-retry')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

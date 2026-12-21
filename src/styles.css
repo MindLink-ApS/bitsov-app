@@ -2263,10 +2263,14 @@ html[data-platform='ios'] .call-confirm {
 .head-refresh.spinning svg { animation: spin 1s linear infinite; }
 .head-refresh:disabled { opacity: 1; }
 .head-refresh:disabled:not(.spinning) { opacity: .5; }
-@media (prefers-reduced-motion: reduce) { .head-refresh.spinning svg { animation-duration: 3s; } }
+/* Under reduced motion nothing travels, but a refresh that is working still says so:
+   a slow fade in place instead of the turn, the one exception to the global rule. */
+@keyframes head-refresh-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .head-refresh.spinning svg { animation: head-refresh-pulse 2.4s ease-in-out infinite !important; } }
 @media (max-width: 480px) {
   /* A phone keeps the dot and the chip; the word is in the summary's label. */
   .head-status-word { display: none; }
+  .head-status[data-head-status='unknown'] .head-status-word { display: inline; }
   .head-info > summary { border-color: transparent; background: var(--raised); }
   /* The panel spans the header, inside the screen, instead of hanging off the chip. */
   .thread-meta { gap: 0; position: static; }

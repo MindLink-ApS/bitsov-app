@@ -58,7 +58,7 @@ import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
 import { batch, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
 import { Portal } from 'solid-js/web';
-import { headChip, headStatus, headStatusWord, type HeadStatus } from './threadHead';
+import { HEAD_SPIN_TIMEOUT_MS, headChip, headStatus, headStatusShown, headStatusWord, type HeadStatus } from './threadHead';
 import { createStore, produce, reconcile } from 'solid-js/store';
 import { qrSvg } from '../qr';
 import type { Proposal } from './ai';
@@ -8687,8 +8687,25 @@ function Composer(props: {
     document.addEventListener('pointerdown', outside, true);
     onCleanup(() => document.removeEventListener('pointerdown', outside, true));
   });
-  /** The refresh spins while our box connects or the price is read; idle otherwise. */
-  const spinning = () => !!props.linkDown || headLoading();
+  /**
+   * The refresh spins while our box connects or the price is read, for at most
+   * HEAD_SPIN_TIMEOUT_MS: then it stops and is the retry mark, and a tap starts
+   * another round.
+   */
+  const wantsSpin = () => !!props.linkDown || headLoading();
+  const [spinStalled, setSpinStalled] = createSignal(false);
+  const [spinRound, setSpinRound] = createSignal(0);
+  createEffect(on([wantsSpin, spinRound], ([want]) => {
+    setSpinStalled(false);
+    if (!want) return;
+    const timer = setTimeout(() => setSpinStalled(true), HEAD_SPIN_TIMEOUT_MS);
+    onCleanup(() => clearTimeout(timer));
+  }));
+  const spinning = () => wantsSpin() && !spinStalled();
+  const refreshTap = () => {
+    if (spinStalled()) setSpinRound((n) => n + 1);
+    retryPrice();
+  };
   /** A line under the price that asks something of the owner now: it stays in sight there. */
   const priceNeedsAction = () =>
     paidLine() !== null || readmitPrice() !== null || refusedHere() !== null || (priceProblem() !== null && cardExpired()) ||
@@ -8714,8 +8731,10 @@ function Composer(props: {
         >
           <span class="head-chip" classList={{ unknown: chipMsat() === null }} data-head-chip>{chipText()}</span>
           <span class="head-status" data-head-status={status()}>
-            <span class={`dot ${status() === 'online' ? 'ok' : status() === 'connecting' ? 'warn' : ''}`} aria-hidden="true" />
-            <span class="head-status-word">{headStatusWord(status())}</span>
+            <Show when={status() !== 'unknown'}>
+              <span class={`dot ${status() === 'online' ? 'ok' : status() === 'connecting' ? 'warn' : ''}`} aria-hidden="true" />
+            </Show>
+            <span class="head-status-word">{headStatusShown(status())}</span>
           </span>
           <span class="head-info-mark" aria-hidden="true">ⓘ</span>
         </summary>
@@ -8785,12 +8804,12 @@ function Composer(props: {
         class="quiet icon-btn head-refresh"
         classList={{ spinning: spinning() }}
         data-head-refresh
-        data-price-retry={headProblem() && !cardExpired() ? '' : undefined}
+        data-price-retry={(headProblem() && !cardExpired()) || spinStalled() ? '' : undefined}
         aria-busy={spinning() ? 'true' : 'false'}
         aria-label={spinning() ? tr('headReadingPrice') : tr('headRefreshPrice')}
         title={spinning() ? tr('headReadingPrice') : tr('headRefreshPrice')}
         disabled={busy() || spinning()}
-        onClick={retryPrice}
+        onClick={refreshTap}
       >
         <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M20 11a8 8 0 1 0-2.34 5.66" />
