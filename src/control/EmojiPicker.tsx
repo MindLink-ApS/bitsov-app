@@ -75,7 +75,8 @@ export function EmojiPicker(props: {
     saveTone(n);
     setToneOpen(false);
   };
-  // From the search field, Down goes into the results and Enter picks the first one.
+  // From the search field, Down goes to the first emoji shown (a recent one when the search
+  // is empty) and Enter picks the first result.
   // The field sits inside the composer form: Enter there never reaches the form, whatever
   // the search holds (a browser would submit it, and send the draft). It only picks.
   const searchKeys = (e: KeyboardEvent) => {
@@ -87,7 +88,8 @@ export function EmojiPicker(props: {
       return;
     }
     // Handled here: the picker's own grid keys must not move it a second time.
-    if (e.key === 'ArrowDown' && first) { e.preventDefault(); e.stopPropagation(); first.focus(); }
+    const firstShown = scroller?.querySelector<HTMLButtonElement>('[data-emoji-recent], [data-emoji-pick]');
+    if (e.key === 'ArrowDown' && firstShown) { e.preventDefault(); e.stopPropagation(); firstShown.focus(); }
   };
 
   const Pick = (p: { emoji: string }) => {
@@ -113,7 +115,8 @@ export function EmojiPicker(props: {
           enterkeyhint="search"
           value={query()}
           // A search is not a draft edit: it must not reach the composer form's input handler.
-          onInput={(e) => { e.stopPropagation(); setQuery(e.currentTarget.value); if (scroller) scroller.scrollTop = 0; }}
+          // The list starts again at its top, so the first tab is the current one (no scroll event may follow).
+          onInput={(e) => { e.stopPropagation(); setQuery(e.currentTarget.value); if (scroller) scroller.scrollTop = 0; setActive(tabs()[0]); }}
           onKeyDown={searchKeys}
         />
         <button

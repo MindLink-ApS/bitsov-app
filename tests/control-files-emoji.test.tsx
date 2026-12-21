@@ -557,6 +557,36 @@ describe('received files and emoji in the thread', () => {
     expect(document.activeElement).toBe(first);
   });
 
+  it('Down from an empty search lands on the first recent emoji, not past the recents row', async () => {
+    localStorage.setItem('bitsov.emoji.recent', JSON.stringify(['🦩', '👍']));
+    stubHost();
+    await openShell();
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-search]')).not.toBeNull());
+    const search = $<HTMLInputElement>('[data-emoji-search]')!;
+    search.focus();
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe($('[data-emoji-recent="🦩"]'));
+  });
+
+  it('clearing the search marks the first tab again, as the list is back at its top', async () => {
+    localStorage.setItem('bitsov.emoji.recent', JSON.stringify(['🦩']));
+    stubHost();
+    await openShell();
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-tab="flags"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-emoji-tab="flags"]')!.click();
+    expect($('[data-emoji-tab="flags"]')!.getAttribute('aria-current')).toBe('true');
+    const search = $<HTMLInputElement>('[data-emoji-search]')!;
+    const find = (q: string) => { search.value = q; search.dispatchEvent(new Event('input', { bubbles: true })); };
+    find('heart');
+    await vi.waitFor(() => expect($('[data-emoji-tab]')).toBeNull());
+    find('');
+    await vi.waitFor(() => expect($('[data-emoji-tab]')).not.toBeNull());
+    expect($('[data-emoji-tab="recent"]')!.getAttribute('aria-current')).toBe('true');
+    expect($('[data-emoji-tab="flags"]')!.getAttribute('aria-current')).toBeNull();
+  });
+
   it('category tabs are labelled buttons, one per category, and a recent non-legacy emoji shows first', async () => {
     localStorage.setItem('bitsov.emoji.recent', JSON.stringify(['🦩']));
     stubHost();
