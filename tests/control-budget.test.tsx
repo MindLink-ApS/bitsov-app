@@ -1336,6 +1336,19 @@ describe('invisible payments in the composer and the context panel', () => {
     // Without a card the node id is still shareable.
     await waitFor(() => expect(text('[data-intro-unavailable]')).toContain('cannot sign an introduction'));
     expect(text('[data-new-track] code.address')).toBe(OWN);
+    expect(text('[data-own-id-send-to]')).toBe('Send this id to the person who invited you.');
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    $<HTMLButtonElement>('[data-own-id-copy]')!.click();
+    await waitFor(() => expect(text('[data-own-id-copied]')).toBe('Copied.'));
+    expect(writeText).toHaveBeenCalledWith(OWN);
+    writeText.mockRejectedValueOnce(new Error('denied'));
+    $<HTMLButtonElement>('[data-own-id-copy]')!.click();
+    await waitFor(() => expect(text('[data-own-id-copied]')).toBe('Could not copy. Select the id and copy it.'));
+    // No clipboard API at all (and no copy fallback in this webview): still says so, never throws silently.
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    $<HTMLButtonElement>('[data-own-id-copy]')!.click();
+    await waitFor(() => expect(text('[data-own-id-copied]')).toBe('Could not copy. Select the id and copy it.'));
     type('[data-intro-text]', 'bitsov://introduce#tampered');
     $<HTMLButtonElement>('[data-intro-open] button[type="submit"]')!.click();
     await waitFor(() => expect(text('[data-door-error]')).toContain('signature does not match'));
