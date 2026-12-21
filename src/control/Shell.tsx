@@ -167,6 +167,7 @@ import {
   priceBreakdown,
   messagePerPaymentMax,
   grantPaymentMax,
+  firstContactSend,
   strangerName,
 } from './state';
 import type {
@@ -7159,9 +7160,9 @@ function Composer(props: {
     const peer = target().toLowerCase();
     const now = Math.max(props.now, Date.now());
     const cost = shown().msat;
-    // A first contact (or a re-admission) is capped as the node caps the owner's one-time OK.
-    const row = b?.rows.find(r => r.target.toLowerCase() === peer && !r.room);
-    const firstContact = !room() && (readmit() || !row || row.limit_msat === null);
+    // A first message (or a re-admission) is capped as the node caps the owner's one-time OK;
+    // a file keeps the message cap.
+    const firstContact = firstContactSend(b, peer, room(), readmit(), mode() === 'message');
     if (props.budgetStale || !g || b?.paused || b?.waiting_for_owner || props.spend?.state === 'pending' ||
         props.actions.noEnvelopeFor()?.toLowerCase() === peer || g.expires_at_ms <= now || cost === null ||
         grantPaymentMax(g, firstContact) < cost || (g.envelopes && (g.envelopes[peer] ?? 0) <= now)) return null;
@@ -7229,7 +7230,7 @@ function Composer(props: {
   // A resume replaces a held charge. Only the host knows its fee allowance,
   // so let it check the replacement against the book rather than counting
   // the full cap twice here. Approval, pause and grant gates still apply.
-  const stand = () => budgetStand(budget(), target(), room(), mode() === 'message' && props.admissionResume ? 0 : shown().msat, readmit());
+  const stand = () => budgetStand(budget(), target(), room(), mode() === 'message' && props.admissionResume ? 0 : shown().msat, readmit(), mode() === 'message');
   // Message mode only: the door quote prices a chat message, not a file (a file to a
   // stranger is priced by its own path), so a chosen file never reads it here. And only
   // when they have shared no price: a contact whose price is known keeps its flow, where

@@ -421,7 +421,18 @@ function breakerTripped(b: NonNullable<NonNullable<BudgetView['node_grant']>['br
     || room(l.max_msat_per_10_minutes, b.reserved_msat_last_10_minutes) < MIN_PAYMENT_MSAT;
 }
 
-export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false): BudgetStand {
+/**
+ * Does this send go out under the owner's one-time first-contact OK? Only a message to one
+ * contact does: someone new, or a known contact the node asks to admit again. A room never
+ * pays one, and a file (or any other send) keeps the message cap at the host and the node.
+ */
+export const firstContactSend = (view: BudgetView | null | undefined, target: string, room: boolean, readmit: boolean, message: boolean): boolean => {
+  if (room || !message) return false;
+  const row = view?.rows.find((r) => r.target.toLowerCase() === target.toLowerCase() && !r.room);
+  return readmit || !row || row.limit_msat === null;
+};
+
+export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false, message = true): BudgetStand {
   if (!view) return { kind: 'unknown' };
   if (view.paused) return { kind: 'paused' };
   if (view.waiting_for_owner) return { kind: 'waiting' };
@@ -429,10 +440,9 @@ export function budgetStand(view: BudgetView | null, target: string, room: boole
   const cost = costMsat ?? 0;
   const grant = view.node_grant;
   const row = view.rows.find((r) => r.target === target.toLowerCase() && r.room === room);
-  // A first contact, or a known contact the node asks to admit again, goes out under the
-  // owner's one-time OK for this total; a room never pays one.
-  const firstContact = !room && (readmit || !row || row.limit_msat === null);
-  const perPayment = grant ? grantPaymentMax(grant, firstContact) : 0;
+  // A first message, or a known contact the node asks to admit again, goes out under the
+  // owner's one-time OK for this total; a room or a file never does.
+  const perPayment = grant ? grantPaymentMax(grant, firstContactSend(view, target, room, readmit, message)) : 0;
   if (grant && (grant.remaining_msat === 0 || perPayment === 0 || cost > grant.remaining_msat || cost > perPayment)) {
     return { kind: 'grant_limited' };
   }

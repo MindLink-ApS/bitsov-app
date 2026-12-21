@@ -6411,6 +6411,9 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             let mut started = journal.begin_operation(&node_id, path, &body, max_msat, operation_id.clone().map(|id| (id, op.clone())))?;
             // Saved with the dispatch time below, before the POST.
             started.failure_final_on = failure_final_on;
+            // The first-contact cap this send was checked under, kept with its
+            // operation so a resume of this very send is checked the same way.
+            started.first_contact_msat = first_contact;
             started
         }
     };
@@ -8205,7 +8208,15 @@ async fn resume_admission_send(state: &NodeState, pending_id: &str, peer: &str, 
     ensure_fresh_token(state).await;
     let token = state.ordinary_token().map_err(|e| ActionError::new("app_not_ready", &e))?
         .ok_or_else(|| ActionError::new("app_not_ready", "Not authenticated."))?;
-    check_node_grant(state, "/messages/compose", &body, max_msat).await?;
+    // An admission paid under the owner's single-use first-contact approval
+    // resumes under the cap saved with this operation, for the same contact
+    // and total only. Any other record keeps the message cap.
+    let cap = match pending.first_contact_msat {
+        Some(total) if total == max_msat && pending.max_msat == max_msat && pending.peer.as_deref() == Some(peer) =>
+            grant::PaymentCap::FirstContact(total),
+        _ => grant::PaymentCap::Grant,
+    };
+    check_node_grant_with_envelope_ids(state, "/messages/compose", &body, max_msat, None, cap).await?;
     // Restore the original reservation in place. The whole-operation answer
     // settles this same entry, including its already-paid admission.
     let reserved = pending.evidence_reservation_msat.unwrap();
@@ -31771,6 +31782,82 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         do_first_contact_cancel(&node.state, &ok.id);
         assert_eq!(do_first_contact_request(&node.state, C, 100_001, Some(200_000)).await.unwrap_err().code, "grant_per_call");
         assert!(!node.posts().iter().any(|(p, _)| p == "/messages/compose"));
+    }
+
+    /// An approved 12-sat first contact whose admission was paid before the
+    /// message went out resumes under the cap it was approved for, not the
+    /// 6-sat message cap: the same operation, contact and total only. A record
+    /// that does not carry that cap keeps the message cap.
+    #[tokio::test]
+    async fn g1_a_paid_first_contact_admission_resumes_under_its_approved_cap() {
+        for legacy in [false, true] {
+            let answered = Arc::new(AtomicBool::new(false));
+            let answer = answered.clone();
+            let ops: Routes = Arc::new(move |_m: &str, path: &str, b: &str| {
+                if path == "/status" {
+                    return (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "room_terminal_outcomes_v1",
+                        "spend_budget_grant_v1", "first_contact_grant_v1", "message_operations_v1"]}).to_string());
+                }
+                if path == "/messages/compose" {
+                    // Admission settled, then a crash before message dispatch.
+                    if !answer.load(Ordering::SeqCst) { return (500, "{}".into()); }
+                    let body: serde_json::Value = serde_json::from_str(b).unwrap();
+                    let mut reply: serde_json::Value = serde_json::from_str(&op_reply(body["operation_id"].as_str().unwrap(), "acked")).unwrap();
+                    reply["amount_msat"] = serde_json::json!(12000);
+                    return (200, reply.to_string());
+                }
+                if let Some(id) = path.strip_prefix("/messages/operations/") {
+                    let mut reply: serde_json::Value = serde_json::from_str(&op_reply(id, "prepared")).unwrap();
+                    reply["amount_msat"] = serde_json::json!(2000);
+                    reply["message_id"] = serde_json::json!("");
+                    return (200, reply.to_string());
+                }
+                (0, String::new())
+            });
+            let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(ops));
+            // The in-app weekly grant: 700 sats per payment, the 6-sat message cap.
+            let mut weekly = g1_grant(3600, 400_000, 400_000);
+            weekly["per_call_max_msat"] = 700_000.into();
+            weekly["message_per_payment_max_msat"] = grant::MESSAGING_PER_CALL_MAX_MSAT.into();
+            *g1.grant.lock().unwrap() = weekly;
+            *g1.first_contact.lock().unwrap() =
+                Some((200, serde_json::json!({"recipient": C, "max_total_msat": 12000, "expires_at": now_unix() + 120})));
+            g1_approved(&node, 500_000).await;
+            owner_approves_contact(&node, C, 12000, Some(50_000)).await;
+            let err = do_message_send_with(&node.state, C, false, "hello stranger", 12000, None, Some(50_000)).await.unwrap_err();
+            assert_eq!(err.code, "spend_unknown", "{legacy}: {}", err.message);
+            let id = pending(&node).unwrap().operation_id.unwrap();
+            if legacy {
+                // A record written before the cap was saved with it.
+                let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(journal_file(&node)).unwrap()).unwrap();
+                assert!(value.as_object_mut().unwrap().remove("first_contact_msat").is_some(), "the cap is saved with the operation");
+                std::fs::write(journal_file(&node), value.to_string()).unwrap();
+            }
+            do_spend_reconcile(&node.state).await.unwrap();
+            assert!(pending(&node).unwrap().admission_resume, "{legacy}");
+            let posts = compose_bodies(&node).len();
+            // Another contact, another total, or another message never resumes it.
+            const D: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+            for (peer, text, cap) in [(D, "hello stranger", 12000), (C, "hello stranger", 13000), (C, "other", 12000)] {
+                assert!(do_message_send(&node.state, peer, false, text, cap, None).await.is_err(), "{legacy}: {peer} {text} {cap}");
+            }
+            assert_eq!(compose_bodies(&node).len(), posts, "{legacy}: mismatched requests never POST");
+            answered.store(true, Ordering::SeqCst);
+            let resumed = do_message_send(&node.state, C, false, "hello stranger", 12000, None).await;
+            if legacy {
+                let err = resumed.unwrap_err();
+                assert_eq!(err.code, "grant_per_call", "{}", err.message);
+                assert!(err.message.contains("6 sats"), "{}", err.message);
+                assert_eq!(compose_bodies(&node).len(), posts, "refused before any send");
+                assert!(pending(&node).unwrap().admission_resume, "the permission stays");
+            } else {
+                let receipt = resumed.unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+                assert_eq!(receipt.operation_id.as_deref(), Some(id.as_str()));
+                assert_eq!(compose_bodies(&node).len(), posts + 1, "exactly one resume POST");
+                assert_eq!(compose_bodies(&node).last().unwrap()["operation_id"], id.as_str(), "under the same operation");
+                assert!(pending(&node).is_none());
+            }
+        }
     }
 
     #[tokio::test]

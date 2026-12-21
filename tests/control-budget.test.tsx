@@ -7,7 +7,7 @@ import type { PairingView } from '../src/onboarding/pairing';
 import { sampleSource, SAMPLE_PEERS, SAMPLE_PRESETS } from '../src/control/sample';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { setShowLegacyIntroductionUi, setShowLegacyRoomsUi } from '../src/control/Shell';
-import { appRoomLeft, budgetStand, messagesWorth } from '../src/control/state';
+import { appRoomLeft, budgetStand, firstContactSend, messagesWorth } from '../src/control/state';
 import type { BudgetRow, BudgetView, SpendView } from '../src/control/types';
 
 // B2, invisible payments: inside the owner's budget a message just goes. The
@@ -2568,6 +2568,28 @@ describe('budget rules', () => {
     // A relation grant's envelope maximum is not reported here: the message cap stands.
     const relation = open([], { node_grant: { ...weekly(700_000)!, envelopes: { [NEW]: T + DAY } } });
     expect(budgetStand(relation, NEW, false, 12_000).kind).toBe('grant_limited');
+  });
+
+  it('keeps the message cap for a file to a new contact: only a message goes out under the one-time OK', () => {
+    const grant: BudgetView['node_grant'] = {
+      expires_at_ms: T + DAY, budget_msat: 17_500_000, remaining_msat: 17_500_000, per_call_max_msat: 700_000,
+      message_per_payment_max_msat: 6_000, call_per_payment_max_msat: 700_000,
+    };
+    const view = open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }], { node_grant: grant });
+    // A 12-sat file to someone new, or to a contact the node asks to admit again: the host keeps 6 sats.
+    expect(budgetStand(view, NEW, false, 12_000, false, false).kind).toBe('grant_limited');
+    expect(budgetStand(view, ROBIN, false, 12_000, true, false).kind).toBe('grant_limited');
+    expect(budgetStand(view, NEW, false, 6_001, false, false).kind).toBe('grant_limited');
+    expect(budgetStand(view, NEW, false, 6_000, false, false).kind).toBe('first');
+    // The same 12 sats as a message still fits.
+    expect(budgetStand(view, NEW, false, 12_000, false, true).kind).toBe('first');
+    // The composer's own grant check reads the same rule.
+    expect(firstContactSend(view, NEW, false, false, true)).toBe(true);
+    expect(firstContactSend(view, NEW, false, false, false)).toBe(false);
+    expect(firstContactSend(view, ROBIN, false, true, false)).toBe(false);
+    expect(firstContactSend(view, ROBIN, false, true, true)).toBe(true);
+    expect(firstContactSend(view, ROBIN, false, false, true)).toBe(false);
+    expect(firstContactSend(view, ROOM, true, false, true)).toBe(false);
   });
 
 });
