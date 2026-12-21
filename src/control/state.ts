@@ -535,15 +535,34 @@ export type Deliveries = Record<string, Delivery>;
  */
 export const deliveryFromReceipt = (r: { delivered: boolean; accepted?: boolean; state?: string }): Delivery =>
   r.accepted || r.state === 'acked' ? { status: 'accepted', reason: null }
-    : r.state === 'failed_paid' ? { status: 'rejected', reason: tr('caRefusedAfterPaymentDoNotSendItAgain') }
+    : r.state === 'failed_paid' ? { status: 'rejected', reason: null, paid: true }
     : r.delivered ? { status: 'sent', reason: null } : { status: 'queued', reason: null };
 
-/** Fold a `/ws` delivery event in. The recipient's node decides; its reason is shown as sent. */
-export function applyDelivery(deliveries: Deliveries, event: LiveEvent): Deliveries {
+/**
+ * Fold a delivery event in. The recipient's node decides; its reason is kept as sent, for
+ * Details only. `provenPaid`: the event came from the box's own `failed_paid` operation state
+ * (the delivery poll). Proof already held for this message is never dropped by a later event.
+ */
+export function applyDelivery(deliveries: Deliveries, event: LiveEvent, provenPaid = false): Deliveries {
   if (event.type !== 'delivery') return deliveries;
   const status = event.status === 'delivered' ? 'delivered' : event.status === 'rejected' ? 'rejected' : null;
   if (!status) return deliveries;
-  return { ...deliveries, [event.message_id]: { status, reason: status === 'rejected' ? event.reason ?? tr('caNoReasonGiven') : null } };
+  if (status !== 'rejected') return { ...deliveries, [event.message_id]: { status, reason: null } };
+  const paid = provenPaid || deliveries[event.message_id]?.paid === true;
+  return { ...deliveries, [event.message_id]: { status, reason: event.reason ?? tr('caNoReasonGiven'), ...(paid ? { paid: true as const } : {}) } };
+}
+
+/**
+ * The one line under a message their box refused after it was paid. Said only when the payment
+ * is proven: this send's own receipt amount, or the box's `failed_paid` state. Otherwise null,
+ * and the bubble keeps its plain "Rejected". The name is the owner's own (`peerPlainName`).
+ * "Does not come back" is true while the box makes no refund; it lives in one copy key.
+ */
+export function paidRefusedLine(d: Delivery | undefined, paidMsat: number | undefined, peer: string | null): string | null {
+  if (!d || d.status !== 'rejected' || !peer) return null;
+  const receiptPaid = typeof paidMsat === 'number' && Number.isSafeInteger(paidMsat) && paidMsat > 0;
+  if (d.paid !== true && !receiptPaid) return null;
+  return `${tr('chatPaidButNotAccepted', peerPlainName(peer))} ${tr('chatMoneyDoesNotComeBack')} ${tr('chatDoNotSendItAgain')}`;
 }
 
 /** The message a send just produced, shown until `/ws` echoes the real one. */
