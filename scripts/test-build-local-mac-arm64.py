@@ -188,6 +188,12 @@ class LocalArmBuild(unittest.TestCase):
             self.assertEqual(gate, command[0] not in ("ditto", "codesign"))
             self.assertEqual(env["CARGO_BUILD_JOBS"], "2")
             self.assertEqual(env["CARGO_TARGET_DIR"], str(target))
+            # A signet test archive: the onboarding flags are on (AK5 on test builds only).
+            self.assertEqual(env["BITSOV_BUILD_NETWORK"], "signet")
+            # Only the two starter flags are named, both off: no hub in a remote-only archive.
+            self.assertEqual({k: v for k, v in env.items() if k.startswith("VITE_")},
+                             {"VITE_STARTER_BALANCE": "0", "VITE_STARTER_AUTO": "0"})
+            self.assertFalse(any(name.startswith("BITSOV_STARTER_HUB_") for name in env))
             self.assertLessEqual(deadline, time.monotonic() + 3600)
             if command[:3] == ["npm", "run", "tauri"]:
                 app = target / "aarch64-apple-darwin/release/bundle/macos/BitSov Remote Test.app"
@@ -232,6 +238,20 @@ class LocalArmBuild(unittest.TestCase):
             digest, filename = line.split("  ")
             self.assertEqual(hashlib.sha256((output / filename).read_bytes()).hexdigest(), digest)
         self.assertEqual(json.loads((output / "build.json").read_text())["commit"], "a" * 40)
+        self.assertEqual(json.loads((output / "build.json").read_text())["network"], "signet")
+        self.assertEqual(json.loads((output / "build.json").read_text())["flags_off"],
+                         ["VITE_STARTER_AUTO", "VITE_STARTER_BALANCE"])
+
+    def test_build_environment_is_signet_whatever_the_caller_set(self):
+        inherited = {"BITSOV_BUILD_NETWORK": "mainnet", "VITE_TOUCH_SEND_FIRST": "0", "VITE_STARTER_BALANCE": "1",
+                     "BITSOV_STARTER_HUB_NODE_ID": "ab" * 32, "PATH": "/usr/bin"}
+        with patch.dict(os.environ, inherited, clear=True):
+            env = self.builder.build_environment(self.root / "target")
+        self.assertEqual(env["BITSOV_BUILD_NETWORK"], "signet")
+        self.assertNotIn("VITE_TOUCH_SEND_FIRST", env)
+        self.assertEqual(env["VITE_STARTER_BALANCE"], "0")
+        self.assertNotIn("BITSOV_STARTER_HUB_NODE_ID", env)
+        self.assertEqual(env["PATH"], "/usr/bin")
 
     def test_a_bundle_that_does_not_verify_strictly_is_never_archived(self):
         app = self.root / "BitSov Remote Test.app"

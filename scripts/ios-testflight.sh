@@ -42,6 +42,16 @@ objcopy="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p
 
 # Release profile, M6 node-routed calls (the default), no simulator overrides.
 export VITE_CALL_MEDIA=node
+# A signet test build for internal TestFlight (owner, 14 Dec): AK5 without a
+# starter hub is the default on test builds. Naming the network turns the
+# onboarding flags on (vite.config.ts n4Flag, src-tauri/build.rs). The app
+# creates no box with a starter hub, so the two starter flags are off, and any
+# hub named in the calling shell is dropped. Each flag still acts only against
+# a node that reports signet or regtest (src/control/testNetwork.ts), so this
+# archive pointed at a mainnet node keeps them off. An App Store or mainnet
+# build must not come from this script.
+export BITSOV_BUILD_NETWORK=signet VITE_STARTER_BALANCE=0 VITE_STARTER_AUTO=0
+unset BITSOV_STARTER_HUB_NODE_ID BITSOV_STARTER_HUB_ADDR BITSOV_STARTER_HUB_LN_PUBKEY BITSOV_STARTER_HUB_LN_ADDR
 unset BITSOV_IOS_SIM_PREBUILT
 # Rebuild the Swift packages so an archive made before llvm-tools was installed
 # cannot be reused with its entry points still local.
@@ -50,6 +60,7 @@ clean=(cargo clean --manifest-path src-tauri/Cargo.toml --release --target aarch
 command=(npx tauri ios build --export-method app-store-connect
   --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"$number\"}}}" "$@")
 printf 'BitSov %s (build %s)\n' "$version" "$number"
+printf '  network %s, starter balance %s, automatic starter %s\n' "$BITSOV_BUILD_NETWORK" "$VITE_STARTER_BALANCE" "$VITE_STARTER_AUTO"
 printf '  '; printf '%q ' "${clean[@]}"; printf '\n'
 printf '  '; printf '%q ' "${command[@]}"; printf '\n'
 if [[ $dry_run == 1 ]]; then exit 0; fi
