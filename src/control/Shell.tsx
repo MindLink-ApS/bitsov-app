@@ -8831,9 +8831,12 @@ function Composer(props: {
           value={draft()}
           disabled={mode() !== 'message'}
           onInput={(e) => setDraft(e.currentTarget.value)}
+          // A phone keyboard has no Shift+Return: Return is a new line there and only Send sends,
+          // so a stray key never spends.
+          enterkeyhint={isMobilePlatform() ? 'enter' : 'send'}
           onKeyDown={(e) => {
-            // Signal-like: Enter sends, Shift+Enter is a new line.
-            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+            // Signal-like on a computer: Enter sends, Shift+Enter is a new line.
+            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isMobilePlatform()) {
               e.preventDefault();
               // A first message to a card just read pays their entry fee: only the button sends it.
               if (!e.repeat && !pendingDoor()) void submit();
