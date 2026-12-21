@@ -31735,6 +31735,41 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(compose_bodies(&node).is_empty());
     }
 
+    /// A Mac that runs its own box talks to it locally (paired, not remote).
+    /// It never holds an owner device key there: enrolling one is remote-only
+    /// here and the node takes it only over a Noise session. The node marks a
+    /// first contact for self approval only for the pairing that holds the
+    /// box's only owner device key, and takes the approval only over Noise, so
+    /// it never asks this Mac to approve its own first contact and Send cannot
+    /// loop on a refused self approval. Even if a node did mark one, Send here
+    /// reads no key, signs and posts nothing, and sends nothing.
+    #[tokio::test]
+    async fn first_contact_self_never_runs_on_a_local_owner_mac() {
+        let (node, _dir, approved) = fc_self_node(true, &[FC_KEY]);
+        g1_approved(&node, 500_000).await;
+        assert!(!node.state.remote_mode.load(Ordering::SeqCst));
+        assert!(matches!(*node.state.auth.lock().unwrap(), AuthMode::Paired(_)));
+        // No owner device key can be enrolled from here.
+        for input in [add_device::JoinInput::StartSecond {}, add_device::JoinInput::Status] {
+            assert!(add_device::join(&node.state, input).await.is_err());
+        }
+        assert!(!node.targets().iter().any(|t| t.contains("/pair/device-key")), "nothing enrolled or read");
+        // A node that marked it anyway: one press, refused before any key, signature or post.
+        let view = owner_approval::create(&node.state, fc_request()).await.unwrap();
+        assert_eq!(view["self_approval"], true);
+        let shown = view["approval_message"].as_str().unwrap().to_owned();
+        let before = node.targets().len();
+        let press = first_contact_self::SendPress::for_test();
+        let production = first_contact_self::self_approve;
+        let e = production(&node.state, Some(&press), FC_OP, &shown, fc_asked()).await.unwrap_err();
+        assert_eq!(e.code, "approval_forbidden");
+        assert_eq!(node.targets().len(), before, "nothing read or posted");
+        assert!(!approved.load(Ordering::SeqCst));
+        assert_eq!(fc_approve_posts(&node), 0);
+        assert_eq!(do_message_send_with(&node.state, C, false, "hello", 10000, None, Some(50_000)).await.unwrap_err().code, "owner_only");
+        assert!(compose_bodies(&node).is_empty());
+    }
+
     /// Without a Send press nothing is read, signed or posted, even with the
     /// capability and the only owner device; a window other than the main one
     /// never makes a press.
