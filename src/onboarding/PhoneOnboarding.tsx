@@ -214,11 +214,19 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
   };
   const paste = async () => {
     // A retiring attempt no longer blocks a new link: connect waits for it to end.
-    if (!alive || busy() || (!retiring && (waiting() || joinStarted))) return;
+    // On a stale screen (a comparison that timed out, say) the old attempt may still be held:
+    // the tap ends it, so the pasted link can start the next one.
+    const fromStale = rescanScreen();
+    if (!alive || busy() || (!retiring && !fromStale && (waiting() || joinStarted))) return;
+    // Read in the tap itself (iOS allows the clipboard only inside the gesture), before any wait.
+    let read: Promise<string>;
+    try { read = navigator.clipboard.readText(); } catch (e) { read = Promise.reject(e); }
+    read.catch(() => {}); // Answered below; a refusal is never left unhandled while the old attempt ends.
+    if (fromStale) { rescanTurn++; if (!retiring && (waiting() || joinStarted)) void retireAttempt(); }
     const turn = generation;
     setToast('');
     try {
-      const link = await navigator.clipboard.readText();
+      const link = await read;
       if (!alive || turn !== generation) return;
       // Nothing came back (the paste prompt was dismissed): offer the field instead of a dead end.
       if (!link.trim()) { setManualPaste(true); setToast(''); return; }
@@ -256,14 +264,19 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     }
   };
   // A new scan ends the old attempt but keeps the saved box: the new link replaces it only once it is saved.
+  // Each Scan again, Cancel or Paste on a stale screen takes a new turn: a Scan again still
+  // ending the old attempt opens the scanner only if nothing else was pressed meanwhile.
+  let rescanTurn = 0;
   const rescan = async () => {
+    const mine = ++rescanTurn;
     await retireAttempt();
-    if (!alive) return;
+    if (!alive || mine !== rescanTurn) return;
     clearManualPaste(); setToast(''); setError(undefined); setBusy(false);
     await scan();
   };
   // Leave a stale screen for the start, keeping the saved box.
   const leave = () => {
+    rescanTurn++;
     clearManualPaste(); setToast('');
     void retireAttempt();
     setError(undefined); setScreen('start');

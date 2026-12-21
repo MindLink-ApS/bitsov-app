@@ -147,3 +147,49 @@ it.each(['en', 'da'] as const)('the clock line is said on stale screens only (%s
   expect(line()).toBeUndefined();
   expect(document.body.textContent).not.toContain(CLOCK[locale]);
 });
+
+/** The four words were shown and their time ran out: the phone still holds that started enrolment. */
+async function timedOutComparison(join: PhoneOnboardingProps['join'] = vi.fn().mockResolvedValue({ state: 'idle', second_device: true })) {
+  vi.useFakeTimers();
+  const props = mount({
+    status: () => ({ ready: true, node_id: 'box', error: null }),
+    pairing: () => ({ ...INITIAL_PAIRING, remote: true, state: 'paired' }),
+    device: () => ({ available: true, delegation_supported: true, state: 'none', fingerprint: null, owner_action: null, expires_at_ms: null }), join,
+    beginJoin: vi.fn().mockResolvedValue({ state: 'waiting', words: ['alpha', 'beta', 'gamma', 'delta'], expires_at: Date.now()/1000 - 1 }),
+  });
+  await tick();
+  expect(screen()).toBe('words');
+  await vi.advanceTimersByTimeAsync(1600);
+  expect(primaries()).toEqual(['Scan the new code']);
+  return props;
+}
+
+it('after a timed-out comparison, Paste new link ends that attempt and reads the new link', async () => {
+  const readText = vi.fn().mockResolvedValue('bitsov://pair/pasted');
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { readText } });
+  const props = await timedOutComparison();
+  button('Paste new link')!.click(); await tick();
+  // The clipboard is read in the tap itself.
+  expect(readText).toHaveBeenCalledOnce();
+  expect(props.join).toHaveBeenCalledWith({ action: 'cancel' });
+  await tick();
+  expect(props.preview).toHaveBeenCalledWith('bitsov://pair/pasted');
+  expect(props.forget).not.toHaveBeenCalled();
+});
+
+it('Cancel pressed while Scan again is still ending the old attempt does not open the scanner', async () => {
+  let release!: () => void;
+  const join = vi.fn((input: { action: string }) => input.action === 'cancel'
+    ? new Promise<{ state: 'idle' }>(r => { release = () => r({ state: 'idle' }); })
+    : Promise.resolve({ state: 'idle' as const, second_device: true }));
+  const props = await timedOutComparison(join);
+  button('Scan the new code')!.click(); await tick();
+  expect(join).toHaveBeenCalledWith({ action: 'cancel' });
+  // The old attempt is still ending; Cancel leaves for the start.
+  const cancel = [...document.querySelectorAll('button')].find(b => b.textContent === 'Cancel' && !b.closest('details'))!;
+  cancel.click(); await tick();
+  expect(screen()).toBe('start');
+  release(); await tick();
+  expect(props.scan).not.toHaveBeenCalled();
+  expect(screen()).toBe('start');
+});
