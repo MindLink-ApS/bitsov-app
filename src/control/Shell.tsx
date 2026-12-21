@@ -61,7 +61,7 @@ import { createStore, produce, reconcile } from 'solid-js/store';
 import { qrSvg } from '../qr';
 import type { Proposal } from './ai';
 import { AiTrack, createAiSession } from './AiTrack';
-import { amount as fmtAmount, shownTotal, estimatedSats, exactAmount, wholeSats, paidAmount, budgetNote, allIn, clock, day, feeCeiling, routingFee, sats, satsWhole, satUnit, shortId, uptime, type Rounding } from './format';
+import { amount as fmtAmount, shownTotal, estimatedSats, exactAmount, wholeSats, paidAmount, paidLineAfterRefusal, budgetNote, allIn, clock, day, feeCeiling, routingFee, sats, satsWhole, satUnit, shortId, uptime, type Rounding } from './format';
 import { ambiguousThousands, amountText, inPaymentBounds, MAX_PAYMENT_MSAT, MIN_PAYMENT_MSAT, parseAmount } from './amountInput';
 import { Organism } from './BodyPanel';
 import { SoftError } from './SoftError';
@@ -75,7 +75,7 @@ import { custodyBadge, CustodyBadgeView } from './custody';
 import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
-import { artifactActivity, logActivity, loggedActivity, openPaymentCards, openPayments, settleCard, updatePayment, type LoggedActivity } from './wallet';
+import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, updatePayment, type LoggedActivity } from './wallet';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -157,6 +157,7 @@ import {
   peerKnownName,
   peerAvatarName,
   peerPlainName,
+  paidRefusedLine,
   claimedName,
   sentMessage,
   spendLine,
@@ -1285,8 +1286,10 @@ export function ControlCenter(props: Props) {
     read: (operationId, messageId) => source.messageDelivery(operationId, messageId),
     connected: () => link() === 'open',
     active: live,
+    // The host's read answers "rejected" only for the box's own `failed_paid` state: paid,
+    // then refused for good (`read_message_delivery`). That is proof of payment.
     apply: event => {
-      const next = applyDelivery(deliveries, event);
+      const next = applyDelivery(deliveries, event, event.status === 'rejected');
       if (next !== deliveries) setDeliveries(event.message_id, next[event.message_id]);
     },
   });
@@ -2895,7 +2898,7 @@ export function ControlCenter(props: Props) {
           setContextOpen(true);
         }}
         onWallet={() => openWallet()}
-        balanceMsat={wallet()?.balance_msat ?? null}
+        spendableSats={menuSpendNow(wallet() ?? null, moneyBlocked() || !!errors.wallet, !!queue.blocked())}
         approvalsWaiting={approvalsWaiting()}
         onApprovals={() => { setTab('node'); setContextOpen(true); }}
         behind={walletTab() !== null || contextOpen()}
@@ -3626,7 +3629,8 @@ function Rail(props: {
   onNode?: () => void;
   onProfile: () => void;
   onWallet: () => void;
-  balanceMsat: number | null;
+  /** The Wallet page headline's spendable sats, or null: never the node's legacy total. */
+  spendableSats: number | null;
   /** A contact row's newest text line and its time (text only, never an amount). */
   lastOf?: (key: string) => { text: string; at: number } | null;
   /** Owner approvals this device may give, waiting now (0 hides the badge and the menu entry). */
@@ -3832,8 +3836,8 @@ function Rail(props: {
             <div class="avatar-menu" role="menu" aria-label={tr('uiYou')} data-avatar-menu>
               <button type="button" role="menuitem" class="avatar-menu-item wallet" data-open-wallet onClick={() => choose(props.onWallet)}>
                 <span class="name">{tr('uiWallet')}</span>
-                <Show when={props.balanceMsat !== null}>
-                  <span class="meta sats" data-avatar-balance>{fmtAmount(props.balanceMsat!, 'down', true)}</span>
+                <Show when={props.spendableSats !== null}>
+                  <span class="meta sats" data-avatar-balance>{fmtAmount(props.spendableSats! * 1000, 'down', true)}</span>
                 </Show>
               </button>
               <Show when={(props.approvalsWaiting ?? 0) > 0 && props.onApprovals}>
@@ -4486,6 +4490,9 @@ function MessageView(props: {
           <DeliveryMark d={props.delivery!} />
         </Show>
       </div>
+      <Show when={props.out}>
+        <RefusedNote d={props.delivery} paidMsat={props.paid} peer={props.room ? null : props.m.recipient} />
+      </Show>
     </article>
   );
 }
@@ -5798,16 +5805,14 @@ const sendingSince = new Map<string, number>();
 export const sendingSinceSize = () => sendingSince.size;
 
 /**
- * Single ✓ when acked/delivered; other states keep one short word (details in title).
+ * Single ✓ when acked/delivered; other states keep one short word. The recipient box's own
+ * text is never part of it: {@link RefusedNote} keeps that behind Details.
  * Tapping the ✓ says it in words ("Delivered"), as a sighted user cannot read the label.
  */
 function DeliveryMark(props: { d: Delivery }) {
   const tick = () => props.d.status === 'accepted' || props.d.status === 'delivered';
   const [said, setSaid] = createSignal(false);
-  const label = () => {
-    const base = DELIVERY_TEXT[props.d.status];
-    return props.d.reason ? `${base}: ${props.d.reason}` : base;
-  };
+  const label = () => DELIVERY_TEXT[props.d.status];
   const toggle = (e: Event) => { if (!tick()) return; e.stopPropagation(); setSaid((v) => !v); };
   return (
     <span class="delivery" data-delivery={props.d.status} title={label()} aria-label={label()}
@@ -5815,11 +5820,31 @@ function DeliveryMark(props: { d: Delivery }) {
       onClick={toggle}
       onKeyDown={(e) => { if (tick() && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(e); } }}>
       <Show when={tick() && said()}><span class="delivery-word" data-delivery-word>{label()}</span></Show>
-      <Show when={!tick()}>
-        {DELIVERY_TEXT[props.d.status]}
-        <Show when={props.d.reason}>: {props.d.reason}</Show>
-      </Show>
+      <Show when={!tick()}>{label()}</Show>
     </span>
+  );
+}
+
+/**
+ * Under a message their box refused: one plain line when the payment is proven
+ * ({@link paidRefusedLine}), and the box's own text only behind Details.
+ */
+function RefusedNote(props: { d: Delivery | undefined; paidMsat: number | undefined; peer: string | null }) {
+  const line = () => paidRefusedLine(props.d, props.paidMsat, props.peer);
+  return (
+    <Show when={props.d?.status === 'rejected' && (line() || props.d.reason)}>
+      <div class="hint delivery-refused" data-delivery-refused={line() ? 'paid' : 'unproven'}>
+        <Show when={line()}>{(l) => <span data-paid-refused>{l()}</span>}</Show>
+        <Show when={props.d?.reason}>
+          {(reason) => (
+            <details class="quiet-detail" data-refused-detail>
+              <summary>{tr('uiDetails')}</summary>
+              <p class="hint">{reason()}</p>
+            </details>
+          )}
+        </Show>
+      </div>
+    </Show>
   );
 }
 
@@ -6045,6 +6070,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
                   <DeliveryMark d={props.delivery!} />
                 </Show>
               </span>
+              <RefusedNote d={props.delivery} paidMsat={r().amount_msat} peer={r().recipient} />
             </div>
           );
         }}
@@ -7466,8 +7492,8 @@ function Composer(props: {
   };
   const paymentResult = (result: Outcome<unknown>) => {
     if (!result.ok) {
-      if (['spend_unknown', 'payment_unknown', 'failed_paid', 'payment_settled_undelivered'].includes(result.error.code))
-        setPaidLine(tr('uiPaidAmountUnknownCheckPaymentResult'));
+      const line = paidLineAfterRefusal(result.error);
+      if (line) setPaidLine(line);
       return;
     }
     const receipt = result.value as SendReceipt;

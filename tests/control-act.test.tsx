@@ -702,7 +702,13 @@ describe('acting from the track', () => {
     await waitFor(() => expect(text('[data-send]')).toBe('Send'));
   }, 10_000);
 
-  it('shows a rejection with the recipient node’s own reason', async () => {
+  // Paid, then refused by their box: one plain line that says the money is gone and not to send
+  // it again. The box's own text sits behind Details, never in the line.
+  it.each([
+    ['en', 'Rejected', 'Paid, but Robin did not accept it. The money does not come back. Do not send it again.'],
+    ['da', 'Afvist', 'Betalt, men Robin tog ikke imod den. Pengene kommer ikke tilbage. Send den ikke igen.'],
+  ] as const)('%s: a paid message refused live says so in one line; their text is behind Details', async (locale, word, line) => {
+    setLanguagePref(locale);
     const host = stubHost();
     host.spend.v = openView();
     await openShell();
@@ -710,8 +716,66 @@ describe('acting from the track', () => {
     await waitFor(() => expect($('[data-spend="open"]')).not.toBeNull());
     submit();
     await waitFor(() => expect($('[data-message="sent-1"]')).not.toBeNull());
-    host.emitLive({ type: 'delivery', message_id: 'sent-1', status: 'rejected', reason: 'insufficient payment: required 3000 msat, got 2000 msat' });
-    await waitFor(() => expect(text('[data-message="sent-1"] [data-delivery]')).toBe('Rejected: insufficient payment: required 3000 msat, got 2000 msat'));
+    const reason = 'insufficient payment: required 3000 msat, got 2000 msat';
+    host.emitLive({ type: 'delivery', message_id: 'sent-1', status: 'rejected', reason });
+    await waitFor(() => expect(text('[data-message="sent-1"] [data-paid-refused]')).toBe(line));
+    expect(text('[data-message="sent-1"] [data-delivery]')).toBe(word);
+    expect($('[data-message="sent-1"] [data-delivery]')!.getAttribute('title')).toBe(word);
+    const details = $<HTMLDetailsElement>('[data-message="sent-1"] [data-refused-detail]')!;
+    expect(details.open).toBe(false);
+    expect(details.querySelector('p')!.textContent).toBe(reason);
+    expect(text('[data-message="sent-1"]').replace(details.textContent!, '')).not.toContain('insufficient');
+  });
+
+  it('a refusal the poll reads (their box’s failed_paid state) says paid even with no receipt amount', async () => {
+    const OP = '3f2b8c1e-5a6d-4e7f-9a0b-1c2d3e4f5a6b';
+    const host = stubHost({
+      message_send: (args) => ({ message_id: 'sent-1', recipient: args!.recipient, is_room: false, delivered: true, state: 'sent', operation_id: OP, amount_msat: 0, sent_at_ms: Date.now() }),
+      message_delivery: () => ({ type: 'delivery', message_id: 'sent-1', status: 'rejected', reason: null }),
+    });
+    host.spend.v = openView();
+    await openShell();
+    type('[data-composer] textarea', 'hello');
+    await waitFor(() => expect($('[data-spend="open"]')).not.toBeNull());
+    submit();
+    await waitFor(() => expect(text('[data-message="sent-1"] [data-paid-refused]')).toBe('Paid, but Robin did not accept it. The money does not come back. Do not send it again.'), { timeout: 3000 });
+    expect(host.used('message_delivery').length).toBeGreaterThan(0);
+  });
+
+  it('a refusal with no proof of payment says only "Rejected", never "Paid"; their text is behind Details', async () => {
+    const host = stubHost({
+      messages_list: (args) => (args!.peer === A ? [{ id: 'old-1', kind: 0, sender: OWN, recipient: A, timestamp: Date.now() - 60_000, plaintext: 'earlier', payment_amount_msat: null }] : []),
+    });
+    await openShell();
+    await waitFor(() => expect($('[data-message="old-1"]')).not.toBeNull());
+    host.emitLive({ type: 'delivery', message_id: 'old-1', status: 'rejected', reason: 'not accepted here' });
+    await waitFor(() => expect(text('[data-message="old-1"] [data-delivery]')).toBe('Rejected'));
+    expect($('[data-message="old-1"] [data-paid-refused]')).toBeNull();
+    expect(text('[data-message="old-1"]')).not.toMatch(/Paid/);
+    expect(text('[data-message="old-1"] [data-refused-detail] p')).toBe('not accepted here');
+  });
+
+  it('the avatar menu shows the spendable figure, and none while sends are held', async () => {
+    const host = stubHost({
+      message_send: () => { throw { code: 'spend_unknown', message: 'Outcome unknown; do not retry.' }; },
+      spend_reconcile: () => 'Previous action settled. Nothing was dispatched again.',
+      payments_overview: () => ({ balance_msat: 1_000_000_000, lightning_outbound_msat: 500_000, channels: [], lightning_spendable_sats: 4210 }),
+    });
+    host.spend.v = openView();
+    await openShell();
+    $<HTMLButtonElement>('[data-profile]')!.click();
+    await waitFor(() => expect(text('[data-avatar-balance]')).toBe('4\u2009210 sats'));
+    $<HTMLButtonElement>('[data-profile]')!.click();
+    type('[data-composer] textarea', 'hi');
+    submit();
+    await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    if (!$('[data-avatar-menu]')) $<HTMLButtonElement>('[data-profile]')!.click();
+    await waitFor(() => expect($('[data-open-wallet]')).not.toBeNull());
+    expect($('[data-avatar-balance]')).toBeNull();
+    $<HTMLButtonElement>('[data-open-wallet]')!.click();
+    await waitFor(() => expect($('[data-wallet-spend-held]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-wallet-page] [data-spend-reconcile]')!.click();
+    await waitFor(() => expect($('[data-wallet-spend-now]')?.getAttribute('data-wallet-spend-now')).toBe('4210'));
   });
 
   it('an expired approval re-prompts, records no failure, and keeps the draft', async () => {

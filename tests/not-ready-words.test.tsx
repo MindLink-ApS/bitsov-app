@@ -33,7 +33,9 @@ function open(script: { overview?: unknown[]; wallet?: unknown[] }) {
     throw step;
   };
   const overview = source.nodeOverview.bind(source);
-  const wallet = source.wallet.bind(source);
+  // The sample reports no spendable figure; a real box does, and the avatar menu shows only that.
+  const sampleWallet = source.wallet.bind(source);
+  const wallet = async () => ({ ...(await sampleWallet()), lightning_spendable_sats: 4210 });
   source.nodeOverview = scripted(script.overview, overview);
   source.wallet = scripted(script.wallet, wallet);
   dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
