@@ -1110,9 +1110,10 @@ pub(super) fn write_bootstrap_config_for_network(config: &Path, network: &str) -
     write_bootstrap_config_with_hub(config, network, build_starter_hub().as_ref())
 }
 
-/// The box's first config. On signet, a build's starter hub is the box's only
-/// whitelisted peer to start with and its Lightning liquidity provider, so the
-/// box can ask it for a starter channel; mainnet never gets one.
+/// The box's first config. On signet the box opens its door with a price, and a
+/// build's starter hub is its only listed peer to start with and its Lightning
+/// liquidity provider, so the box can ask it for a starter channel; mainnet gets
+/// neither.
 pub(super) fn write_bootstrap_config_with_hub(
     config: &Path,
     network: &str,
@@ -1160,6 +1161,14 @@ pub(super) fn write_bootstrap_config_with_hub(
         }
     });
     let mut value = value;
+    // A signet box opens its door with a price: a node the box has not listed may
+    // connect, and gets nothing until it has paid the box's own first-contact
+    // price. The node starts in this mode only with settlement checking on (set
+    // above). Mainnet leaves the key out and keeps the node's default, listed
+    // contacts only.
+    if network == "signet" {
+        value["admission_mode"] = "price_open".into();
+    }
     if let (Some(hub), "signet") = (hub, network) {
         value["starter"] = serde_json::json!({"enabled": true, "allow_mainnet": false, "hub_node_id": hub.node_id});
         value["peers"] = serde_json::json!([{

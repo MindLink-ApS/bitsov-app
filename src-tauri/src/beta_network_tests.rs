@@ -560,6 +560,27 @@ fn a_mainnet_box_is_never_given_a_starter_hub() {
     assert!(value["lightning"].get("liquidity").is_none());
 }
 
+/// A new signet box opens its door with a price: anyone holding its card can
+/// reach it by paying its own first-contact price, with no contact list on both
+/// sides. The node admits such a stranger only on a settled payment, so the
+/// config must keep settlement checking on or the node refuses to start.
+#[test]
+fn a_signet_box_opens_its_door_with_a_price() {
+    for hub in [None, Some(&TEST_HUB)] {
+        let value = bootstrap_value("signet", hub);
+        assert_eq!(value.get("admission_mode").and_then(|v| v.as_str()), Some("price_open"), "hub: {}", hub.is_some());
+        assert_eq!(value["payment_gate"]["verify_lightning_settlement"].as_bool(), Some(true));
+    }
+}
+
+/// Mainnet keeps the node's own default (contacts only) until that is decided.
+#[test]
+fn a_mainnet_box_keeps_the_nodes_closed_door() {
+    for hub in [None, Some(&TEST_HUB)] {
+        assert!(bootstrap_value("bitcoin", hub).get("admission_mode").is_none());
+    }
+}
+
 /// The config the node-default drift guard compares (no hub) is what a box of this build gets,
 /// apart from the hub's own sections. Holds in a build with a hub and in one without.
 #[test]
