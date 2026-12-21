@@ -154,7 +154,7 @@ if [ "$SIGNING_IDENTITY" != - ]; then
   security cms -D -i "$PROVISION_PROFILE" -o "$PROFILE_PLIST"
   CERTIFICATE_PREFIX="$WORK_DIR/mac-signing-certificate-"
   rm -f "${CERTIFICATE_PREFIX}0"
-  codesign --display --extract-certificates "$CERTIFICATE_PREFIX" "$APP"
+  codesign --display --extract-certificates="$CERTIFICATE_PREFIX" "$APP"
   python3 "$ROOT/scripts/mac-keychain-entitlements.py" \
     "$ENTITLEMENTS" \
     "$KEYCHAIN_ENTITLEMENTS" "$TEAM_ID" "$BUNDLE_ID" "$PROFILE_PLIST" "${CERTIFICATE_PREFIX}0"

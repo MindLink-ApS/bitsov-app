@@ -113,8 +113,12 @@ elif name == "codesign":
                 f.write(b"signature")
     elif args == ["-dv", "--verbose=4", str(app)]:
         print("TeamIdentifier=ABCDE12345", file=sys.stderr)
-    elif "--extract-certificates" in args:
-        prefix = args[args.index("--extract-certificates") + 1]
+    elif any(a.startswith("--extract-certificates") for a in args):
+        # Real codesign takes the prefix only as --extract-certificates=PREFIX; a
+        # separate word is read as the file to display and fails.
+        if "--extract-certificates" in args:
+            sys.exit(1)
+        prefix = next(a for a in args if a.startswith("--extract-certificates=")).split("=", 1)[1]
         pathlib.Path(prefix + "0").write_bytes(b"synthetic certificate")
     elif "--verify" in args:
         assert "--deep" in args and "--strict" in args, args
