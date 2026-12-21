@@ -107,6 +107,8 @@ export function RoomThread(props: {
   earlierFailed?: boolean;
   room: LocalRoom;
   ownId: string;
+  /** The room's name, as the room list shows it. */
+  name: string;
   nameOf: (id: string) => string;
   /** This room's chats (every member's copy of ours included). */
   messages: Message[];
@@ -137,7 +139,7 @@ export function RoomThread(props: {
 }) {
   const own = () => props.ownId.toLowerCase();
   const others = () => props.room.roster.filter((p) => p !== own());
-  const title = () => others().map(props.nameOf).join(', ');
+  const title = () => props.name;
 
   // The shown prices, read afresh when the room opens and after each send.
   // `undefined`: still reading; `null`: no price.

@@ -436,6 +436,32 @@ describe('rooms in the shell', { timeout: 20_000 }, () => {
     expect($(`[data-track="bound:${localRooms()[0].id}"]`)).not.toBeNull();
   });
 
+  it('a room of two unnamed members is not titled "New contact, New contact": the title and the sidebar row count them', async () => {
+    setPetname(A, null);
+    setPetname(B, null);
+    stubHost({ peers_list: () => [peer(A, ''), peer(B, '')] });
+    await openShell();
+    rememberRoom(AB);
+    await vi.waitFor(() => expect($(`[data-track="bound:${AB.id}"]`)).not.toBeNull());
+    expect(text(`[data-track="bound:${AB.id}"]`)).toContain('Room with 2 new contacts');
+    expect(text(`[data-track="bound:${AB.id}"]`)).not.toContain('New contact, New contact');
+    click(`[data-track="bound:${AB.id}"]`);
+    await vi.waitFor(() => expect(text('[data-room-title]')).toBe('Room with 2 new contacts'));
+    setLanguagePref('da');
+    await vi.waitFor(() => expect(text('[data-room-title]')).toBe('Rum med 2 nye kontakter'));
+    expect(text(`[data-track="bound:${AB.id}"]`)).toContain('Rum med 2 nye kontakter');
+  });
+
+  it('a room names at most two members, then counts the rest', async () => {
+    stubHost();
+    await openShell();
+    rememberRoom(ABD);
+    await vi.waitFor(() => expect($(`[data-track="bound:${ABD.id}"]`)).not.toBeNull());
+    click(`[data-track="bound:${ABD.id}"]`);
+    await vi.waitFor(() => expect(text('[data-room-title]')).toBe('Robin, Jon and 1 more'));
+    expect(text(`[data-track="bound:${ABD.id}"]`)).toContain('Robin, Jon and 1 more');
+  });
+
   it('the cost before Send is each member’s shown price, added up; the one confirm sends each leg capped at it, and skips (not charges) a member without a session', async () => {
     // Ana has no session (any more): skipped, not charged.
     const host = stubHost({ peers_list: () => [peer(A, 'Robin'), peer(B, 'Jon'), peer(D, 'Ana', { session: false })] });
@@ -639,7 +665,7 @@ describe('rooms in the shell', { timeout: 20_000 }, () => {
     const plaintext = roomChatText(AB, MSG, 'hi all');
     host.emitLive({ type: 'message', room_id: null, message: { id: 'in1', kind: 0, sender: A, recipient: OWN, timestamp: Date.now(), plaintext, payment_amount_msat: 2000 } });
     await vi.waitFor(() => expect($(`[data-track="bound:${AB.id}"] .badge`)?.textContent).toBe('1'));
-    expect(text(`[data-track="bound:${AB.id}"]`)).toMatch(/Robin, Jon/);
+    expect(text(`[data-track="bound:${AB.id}"]`)).toMatch(/Robin and Jon/);
     expect(mount.textContent).not.toMatch(/hi all/);
     click(`[data-track="bound:${AB.id}"]`);
     await vi.waitFor(() => expect(text('[data-room-stream] .msg.in .bubble')).toBe('hi all'));
@@ -741,13 +767,13 @@ describe('rooms in the shell', { timeout: 20_000 }, () => {
     expect(text('[data-room-earlier-failed]')).toMatch(/Earlier messages could not be read/);
     // Another room with its own Earlier control does not show this room's failure.
     click(`[data-track="bound:${ABD.id}"]`);
-    await vi.waitFor(() => expect(text('[data-room-title]')).toMatch(/Ana/));
+    await vi.waitFor(() => expect(text('[data-room-title]')).toMatch(/and 1 more/));
     await vi.waitFor(() => expect($('[data-room-earlier]')).not.toBeNull());
     expect($('[data-room-earlier-failed]')).toBeNull();
     // Back in the first room, its re-read succeeds: the failure is gone.
     earlierFails = false;
     click(`[data-track="bound:${AB.id}"]`);
-    await vi.waitFor(() => expect(text('[data-room-title]')).not.toMatch(/Ana/));
+    await vi.waitFor(() => expect(text('[data-room-title]')).not.toMatch(/and 1 more/));
     await vi.waitFor(() => expect($('[data-room-earlier]')).not.toBeNull());
     await vi.waitFor(() => expect($('[data-room-earlier-failed]')).toBeNull());
   });
