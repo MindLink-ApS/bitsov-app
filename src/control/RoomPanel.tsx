@@ -125,6 +125,8 @@ export function RoomThread(props: {
   /** A budget or window rule would refuse this member before paying: why, or null. */
   budgetSkip?: (peer: string, msat: number) => string | null;
   moneyBlocked: boolean;
+  /** Why paid sends wait: a payment of this app whose result is still open. Nothing is sent meanwhile. */
+  hold?: string | null;
   /** A budget or the spending window lets this app pay now. */
   canSpend: boolean;
   /** The one tap that opens spending, shown while it is closed. */
@@ -166,16 +168,16 @@ export function RoomThread(props: {
   const [leaving, setLeaving] = createSignal(false);
   // Any change to what would be sent, or to whether it may be paid, withdraws the review.
   createEffect(on([draft, () => props.room.id], () => setReview(null), { defer: true }));
-  createEffect(() => { if (props.moneyBlocked || !props.canSpend) setReview(null); });
+  createEffect(() => { if (props.moneyBlocked || !props.canSpend || props.hold) setReview(null); });
 
-  const ready = () => !props.moneyBlocked && props.canSpend && !busy() && draft().trim().length > 0 && total() !== null;
+  const ready = () => !props.moneyBlocked && !props.hold && props.canSpend && !busy() && draft().trim().length > 0 && total() !== null;
   const openReview = () => {
     if (!ready()) return;
     setReview({ legs: legs(), total: total()!, text: draft() });
   };
   const confirm = async () => {
     const rv = review();
-    if (!rv || busy() || props.moneyBlocked || !props.canSpend) return;
+    if (!rv || busy() || props.moneyBlocked || props.hold || !props.canSpend) return;
     // Consumed at dispatch: one review sends at most once.
     setReview(null);
     setBusy(true);
@@ -384,7 +386,7 @@ export function RoomThread(props: {
               <div class="composer-bar">
                 <button type="button" class="link" data-room-back disabled={busy()} onClick={() => setReview(null)}>{t('uiBack')}</button>
                 <span class="basis">{t('roomReviewHint')}</span>
-                <button type="button" class="primary soft money" data-room-confirm disabled={busy() || props.moneyBlocked || !props.canSpend} onClick={() => void confirm()}>
+                <button type="button" class="primary soft money" data-room-confirm disabled={busy() || props.moneyBlocked || !!props.hold || !props.canSpend} onClick={() => void confirm()}>
                   {t('roomConfirmSend')}
                 </button>
               </div>
@@ -392,6 +394,7 @@ export function RoomThread(props: {
           )}
         </Show>
         <Show when={props.moneyBlocked}><p class="hint" data-room-blocked>{t('roomBlocked')}</p></Show>
+        <Show when={!props.moneyBlocked && props.hold}><p class="hint" data-room-hold>{props.hold}</p></Show>
         <Show when={!props.moneyBlocked && !props.canSpend}>{props.spendGate}</Show>
       </form>
     </>

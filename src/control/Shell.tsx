@@ -1794,6 +1794,8 @@ export function ControlCenter(props: Props) {
       paymentGeneration++;
       const r = await act(() => source.send(peer, false, body, maxMsat));
       void loadBudget();
+      // A leg whose payment is not known either way holds every further paid send, as a message's does.
+      if (!r.ok && !provenUnpaid(r.error.code) && !paidUndelivered(r) && r.error.code !== 'failed_paid') setCheckFirst(true);
       if (r.ok) sentOne(t, r.value, body);
       else if (r.error.code === 'payment_settled_undelivered' && r.error.undelivered) {
         addArtifact(t, { type: 'undelivered', text: body, paid: r.error.undelivered, note: null, admission: null, pendingId: r.error.pending_id ?? null });
@@ -3045,6 +3047,7 @@ export function ControlCenter(props: Props) {
                       quote={(peer) => source.priceQuote(peer).catch(() => null)}
                       budgetSkip={roomBudgetSkip}
                       moneyBlocked={moneyBlocked()}
+                      hold={queue.blocked()}
                       // A phone that cannot spend is refused on every leg: Send waits with the phone gate's words,
                       // not an approval this phone cannot give.
                       canSpend={roomCanSpend() && sendGate() === null}

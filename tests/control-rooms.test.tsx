@@ -323,6 +323,26 @@ describe('rooms in the shell', { timeout: 20_000 }, () => {
     t.dispatchEvent(new InputEvent('input', { bubbles: true }));
   };
 
+  it('a room leg whose payment is unknown holds the next room send, and says why', async () => {
+    const host = stubHost({ price_quote: () => quote(5500), message_send: () => { throw { code: 'node', message: 'The node did not answer.' }; } });
+    await openShell();
+    await openRoom(A, B);
+    await vi.waitFor(() => expect($('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('12000'));
+    typeDraft('first');
+    $<HTMLFormElement>('[data-room-composer]')!.requestSubmit();
+    await vi.waitFor(() => expect($('[data-room-review]')).not.toBeNull());
+    click('[data-room-confirm]');
+    // The first leg's payment is unknown, so the room send stops there: the second member is not paid.
+    await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+    await vi.waitFor(() => expect($('[data-room-hold]')).not.toBeNull());
+    expect(text('[data-room-hold]')).toMatch(/not known yet/i);
+    typeDraft('second');
+    $<HTMLFormElement>('[data-room-composer]')!.requestSubmit();
+    await new Promise((r) => setTimeout(r, 50));
+    expect($('[data-room-review]')).toBeNull();
+    expect(host.used('message_send')).toHaveLength(1);
+  });
+
   it('Enter opens the same confirmation as Send; Shift, composition and repeats never dispatch', async () => {
     const host = stubHost({ price_quote: () => quote(5500) });
     await openShell();
