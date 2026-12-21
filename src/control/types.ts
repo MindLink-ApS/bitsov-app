@@ -858,8 +858,11 @@ export type VoiceBlob = { filename: string; mime_type: string; size_bytes: numbe
 /** `file_save`: wrote only if the owner confirmed the native save dialog. */
 export type FileSaveResult = { saved: boolean; filename: string; mime_type: string; size_bytes: number };
 
-/** Delivery of one sent message, from the send reply and then `/ws`. */
-export type Delivery = { status: 'accepted' | 'sent' | 'queued' | 'delivered' | 'rejected'; reason: string | null };
+/**
+ * Delivery of one sent message, from the send reply and then `/ws`. `paid`: the box's own
+ * `failed_paid` state proved this refusal came after payment (a live event alone does not).
+ */
+export type Delivery = { status: 'accepted' | 'sent' | 'queued' | 'delivered' | 'rejected'; reason: string | null; paid?: true };
 
 /** A local, inline artifact in a track: the result of an action taken there. */
 export type Artifact =

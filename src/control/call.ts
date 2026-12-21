@@ -296,6 +296,11 @@ export type CallView = {
    * hold's end); the minutes paid. Set when the call ends, from the minutes view as it was then.
    */
   timeUsedUp?: number | null;
+  /**
+   * Display only: while our paid-minutes call rings, the most its Cancel can cost: the hangup
+   * ceiling sent with the offer (the host saves no higher one for End). Null when not known.
+   */
+  hangupMaxMsat?: number | null;
   /** Display only: this call has used its one recovery attempt (a restart offer, or a restart request or answer). */
   recoveryUsed: boolean;
   /** Display only: the one recovery was already used when this drop began, so none is tried this time. */
@@ -414,7 +419,7 @@ export const IDLE: CallView = {
   phase: 'idle', state: 'idle', peer: null, callId: null, media: 'audio', outgoing: false,
   liveAt: null, muted: false, camera: false, paidMsat: 0, unknownCount: 0, unknownMsat: 0, pendingCount: 0, pendingMsat: 0, connection: null, audio: null, reason: null, error: null, interruptedUntil: null, errorKey: null, endWords: null, endRaw: null, timeUsedUp: null, offline: false,
   close: null, stuck: null, dropAt: null, recoveryUsed: false, recoveryUsedBefore: false, recoveryError: null, minutes: null,
-  stopped: null, mediaDenied: false, freeDecline: null, budgetEnded: false, hangupUnsent: false, paidFloorMsat: 0,
+  stopped: null, mediaDenied: false, freeDecline: null, budgetEnded: false, hangupUnsent: false, paidFloorMsat: 0, hangupMaxMsat: null,
 };
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
@@ -1797,7 +1802,7 @@ export function createCallEngine(deps: CallDeps) {
       // against the consent (hanging up if it is above it) and the card shows it to confirm.
       if (session) void session.refresh();
       if (view.phase === 'calling' && !negotiated && !answerInFlight) {
-        set({ phase: 'ringing' });
+        set({ phase: 'ringing', hangupMaxMsat: signalCost(q) });
         // An answer can arrive before our offer's receipt; never regress it.
         ringTimer = setTimeout(() => { if (view.callId === callId && view.phase === 'ringing') end('timeout'); }, RING_MS);
         if (session) watchRinging(peer, callId);
