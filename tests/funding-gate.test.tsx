@@ -15,9 +15,9 @@ import { logActivity, resetActivityLog, type LoggedActivity } from '../src/contr
 const NODE = 'ab'.repeat(32);
 // The owner's line, in the app's one name for the words (D7: "gendannelsessætning", never "gendannelsesord").
 const WORDS_DA = 'Gem din gendannelsessætning først. Så kan du sætte penge ind.';
-const CAP_DA = 'Højst 50.000 sats i betaen.';
+const CAP_DA = 'Højst 50.000 sats i boksen. Det er loftet.';
 const BUTTON_DA = 'Ja, jeg har skrevet den ned';
-const NOTE_DA = "Uden den kan pengene ikke hentes tilbage, hvis Mac'en går i stykker.";
+const NOTE_DA = 'Uden sætningen kan pengene ikke hentes tilbage, hvis boksen går tabt.';
 const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
 const walletOf = (sats: number, onchain = 0): WalletOverview => ({
   balance_msat: sats * 1000, lightning_outbound_msat: (sats - onchain) * 1000, onchain_total_sats: onchain,
@@ -216,11 +216,38 @@ describe('beta funding cap', () => {
     expect(fundingAddress).toHaveBeenCalledTimes(1);
     expect(host!.querySelector('[data-receive-address]')).not.toBeNull();
     expect(host!.querySelector('[data-fund-cap]')!.textContent).toBe(CAP_DA);
-    expect(host!.querySelector('[data-fund-cap-onchain]')).not.toBeNull();
+    expect(host!.querySelector('[data-fund-cap-onchain]')!.textContent).toBe('En adresse kan tage imod mere end loftet. Send højst 49.000 sats.');
     dispose!(); host!.remove();
     mountReceive(fundingGate(NODE, walletOf(60_000), false, 50_000), walletOf(60_000), 'onchain');
     await flush();
-    expect(host!.querySelector('[data-fund-cap-over]')).not.toBeNull();
+    expect(host!.querySelector('[data-fund-cap-reached]')!.textContent).toBe('Din boks har nået loftet. Sæt ikke mere ind.');
+    expect(host!.querySelector('[data-fund-cap-over]')!.textContent).toBe('Din boks er over loftet.');
     expect(host!.textContent).not.toMatch(/blok|afvis.*betaling/i);
+  });
+
+  it('cap words: one ceiling word ("loftet"), no beta, no unproven money promise, no Mac', async () => {
+    const { t } = await import('../src/i18n');
+    const keys = ['fundWordsNote', 'fundCapLine', 'fundCapReached', 'fundCapOver', 'fundCapClamp', 'fundCapLowered', 'fundCapOnchain'] as const;
+    setLanguagePref('da');
+    const da = keys.map((k) => t(k, '1.000')).join(' ');
+    expect(da).not.toMatch(/beta|grænse|stadig dine|Mac|Faktura/i);
+    expect(t('fundCapClamp', '20.000')).toBe('Beløbet sættes ned til højst 20.000 sats på grund af loftet.');
+    expect(t('fundCapLowered', '20.000')).toBe('Sat ned til 20.000 sats på grund af loftet.');
+    setLanguagePref('en');
+    const en = keys.map((k) => t(k, '1,000')).join(' ');
+    expect(en).not.toMatch(/beta|still yours|Mac|invoice asks/i);
+  });
+
+  it('a typed amount above what is left says it is lowered, before the invoice is made', async () => {
+    markWordsSaved(NODE);
+    const wallet = walletOf(30_000, 10_000);
+    mountReceive(fundingGate(NODE, wallet, false, 50_000), wallet);
+    await flush();
+    const input = host!.querySelector<HTMLInputElement>('[data-receive-amount], input[inputmode]');
+    expect(input).not.toBeNull();
+    input!.value = '45000';
+    input!.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    expect(host!.querySelector('[data-fund-cap-clamp]')!.textContent).toBe('Beløbet sættes ned til højst 20.000 sats på grund af loftet.');
   });
 });

@@ -863,7 +863,7 @@ describe('a request in chat under the funding guards', () => {
     await vi.waitFor(() => expect(host.used('invoice_create')).toHaveLength(1));
     // 1,000 sats held: 49,000 left under the ceiling.
     expect(host.used('invoice_create')[0].args!.amount_msat).toBe(49_000_000);
-    await vi.waitFor(() => expect(text('[data-fund-cap-lowered]')).toBe('Lowered to 49,000 sats: the beta ceiling.'));
+    await vi.waitFor(() => expect(text('[data-fund-cap-lowered]')).toBe('Lowered to 49,000 sats because of the ceiling.'));
   });
 
   it('cap on: a request under what is left says nothing about the ceiling', async () => {
