@@ -1,6 +1,6 @@
 import { render } from 'solid-js/web';
 import { createSignal } from 'solid-js';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PhoneOnboarding, type PhoneOnboardingProps } from '../src/onboarding/PhoneOnboarding';
 import { INITIAL_PAIRING, type ConnectionError, type NodeStatus } from '../src/onboarding/pairing';
 
@@ -191,5 +191,47 @@ it('Cancel pressed while Scan again is still ending the old attempt does not ope
   expect(screen()).toBe('start');
   release(); await tick();
   expect(props.scan).not.toHaveBeenCalled();
+  expect(screen()).toBe('start');
+});
+
+describe('Cancel while Paste new link is still waiting', () => {
+  // The old attempt is still ending (its cancel at the box is out) when Cancel is pressed.
+  async function pasteThenCancel(clipboardFirst: boolean) {
+    let releaseRetire!: () => void;
+    const join = vi.fn((input: { action: string }) => input.action === 'cancel'
+      ? new Promise<{ state: 'idle' }>(r => { releaseRetire = () => r({ state: 'idle' }); })
+      : Promise.resolve({ state: 'idle' as const, second_device: true }));
+    let releaseClipboard!: () => void;
+    const clip = new Promise<string>(r => { releaseClipboard = () => r('bitsov://pair/pasted'); });
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { readText: vi.fn(() => clip) } });
+    const props = await timedOutComparison(join);
+    button('Paste new link')!.click(); await tick();
+    expect(join).toHaveBeenCalledWith({ action: 'cancel' });
+    // (a) the clipboard has not answered yet, or (b) it has, and the link waits for the old attempt.
+    if (!clipboardFirst) { releaseClipboard(); await tick(); }
+    const cancel = [...document.querySelectorAll('button')].find(b => b.textContent === 'Cancel' && !b.closest('details'))!;
+    cancel.click(); await tick();
+    expect(screen()).toBe('start');
+    releaseClipboard(); releaseRetire(); await tick(); await vi.advanceTimersByTimeAsync(2000); await tick();
+    return props;
+  }
+
+  it.each([['the clipboard', true], ['the old attempt ending', false]] as const)('while waiting on %s: no link is read and the start screen stays', async (_what, clipboardFirst) => {
+    const props = await pasteThenCancel(clipboardFirst);
+    expect(props.preview).not.toHaveBeenCalled();
+    expect(props.connect).not.toHaveBeenCalled();
+    expect(screen()).toBe('start');
+  });
+});
+
+it('Cancel on the scanner: a link the camera returns afterwards is not read', async () => {
+  let give!: (link: string) => void;
+  const props = mount({ scan: () => new Promise<string>(r => { give = r; }), cancelScan: vi.fn().mockResolvedValue(undefined) });
+  button('Scan the code with the camera')!.click(); await tick();
+  expect(screen()).toBe('scanner');
+  [...document.querySelectorAll('button')].find(b => b.textContent === 'Cancel' && !b.closest('details'))!.click(); await tick();
+  expect(screen()).toBe('start');
+  give('bitsov://pair/late'); await tick();
+  expect(props.preview).not.toHaveBeenCalled();
   expect(screen()).toBe('start');
 });

@@ -110,6 +110,13 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
   // and saved, or the owner forgets it: no error, typed or not, drops it. The
   // host itself stops redialling after a refusal.
   let retiring: Promise<void> | undefined;
+  // One token for what the person last started or stopped: a scan, a paste, a link, a
+  // comparison, Cancel. Each start takes a new one and every Cancel does too, so whatever an
+  // older start was still waiting on (the camera, the clipboard, an old attempt ending, the
+  // preview) ends there and never resumes pairing after Cancel.
+  let flow = 0;
+  const newFlow = () => ++flow;
+  const current = (mine: number) => alive && mine === flow;
   const retireAttempt = () => {
     if (retiring) return retiring;
     // Cleared only once assigned: the body can finish before this line returns.
@@ -158,12 +165,12 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     } catch (e) { if (alive && turn === generation && joinTurn === joinGeneration) fail(e); }
     finally { joining = false; }
   };
-  const connect = async (input: string) => {
-    if (!alive || busy() || (!retiring && (waiting() || joinStarted)) || ['words', 'fingerprint', 'connecting'].includes(screen())) return;
+  const connect = async (input: string, mine = newFlow()) => {
+    if (!current(mine) || busy() || (!retiring && (waiting() || joinStarted)) || ['words', 'fingerprint', 'connecting'].includes(screen())) return;
     let link: string;
     try { link = normalizePairingLink(input); } catch { setToast(input.trim() ? c().notLink : c().empty); return; }
-    // A new link starts only after the old attempt has ended.
-    if (retiring) { await retiring; if (!alive || busy()) return; }
+    // A new link starts only after the old attempt has ended, and only if nothing was pressed meanwhile.
+    if (retiring) { await retiring; if (!current(mine) || busy()) return; }
     resumeSaved = false; pendingLink = ''; compared = false;
     clearManualPaste();
     setBusy(true); setToast(''); setError(undefined); setOptions(false); setScreen('connecting');
@@ -173,7 +180,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       let view: RemotePreviewView;
       // The preview only reads the link and dials nothing, so a generic refusal means the link itself is bad.
       try { view = await props.preview(link); } catch (e) { const f = failure(e); throw f.kind === 'other' ? { kind: 'bad_link', detail: f.detail } : e; }
-      if (!alive || turn !== generation) return;
+      if (!current(mine) || turn !== generation) return;
       if (view.first_run) { fail({ kind: 'unclaimed' }); return; }
       setPreview(view);
       if (view.second_device !== true) {
@@ -189,22 +196,22 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     if (!alive || busy() || screen() !== 'fingerprint') return;
     if (!pendingLink) { setScreen('done'); return; } // A previously saved legacy pairing.
     let link = pendingLink; pendingLink = ''; compared = true;
-    const turn = generation;
+    const turn = generation, mine = newFlow();
     setBusy(true); setScreen('connecting');
     try { await props.connect(link); }
-    catch (e) { if (alive && turn === generation) fail(e); }
-    finally { link = ''; if (alive && turn === generation) { setBusy(false); void progressJoin(); } }
+    catch (e) { if (current(mine) && turn === generation) fail(e); }
+    finally { link = ''; if (current(mine) && turn === generation) { setBusy(false); void progressJoin(); } }
   };
-  const scan = async () => {
-    if (!alive || busy() || !props.scan) return;
+  const scan = async (mine = newFlow()) => {
+    if (!current(mine) || busy() || !props.scan) return;
     clearManualPaste();
     setBusy(true); setOptions(false); setToast(''); setScreen('scanner');
     const turn = ++generation;
     try {
       const link = await props.scan();
-      if (!alive || turn !== generation) return;
+      if (!current(mine) || turn !== generation) return;
       setBusy(false); setScreen('start');
-      await connect(link);
+      await connect(link, mine);
     } catch (e) {
       if (alive && turn === generation) {
         if (failure(e).kind === 'camera') fail({ kind: 'camera' });
@@ -222,17 +229,18 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     let read: Promise<string>;
     try { read = navigator.clipboard.readText(); } catch (e) { read = Promise.reject(e); }
     read.catch(() => {}); // Answered below; a refusal is never left unhandled while the old attempt ends.
-    if (fromStale) { rescanTurn++; if (!retiring && (waiting() || joinStarted)) void retireAttempt(); }
+    const mine = newFlow();
+    if (fromStale && !retiring && (waiting() || joinStarted)) void retireAttempt();
     const turn = generation;
     setToast('');
     try {
       const link = await read;
-      if (!alive || turn !== generation) return;
+      if (!current(mine) || turn !== generation) return;
       // Nothing came back (the paste prompt was dismissed): offer the field instead of a dead end.
       if (!link.trim()) { setManualPaste(true); setToast(''); return; }
-      await connect(link);
+      await connect(link, mine);
     }
-    catch { if (alive && turn === generation) { setManualPaste(true); setToast(''); } }
+    catch { if (current(mine) && turn === generation) { setManualPaste(true); setToast(''); } }
   };
   const run = async (action: () => Promise<unknown>) => {
     if (busy()) return;
@@ -249,6 +257,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     queueMicrotask(() => confirmBox?.scrollIntoView?.({ block: 'nearest' }));
   };
   const reset = async () => {
+    newFlow();
     clearManualPaste();
     generation++; resumeSaved = false; pendingLink = ''; compared = false;
     if (joinStarted || waiting() || props.device()?.state === 'pending') await props.join({ action: 'cancel' });
@@ -257,26 +266,25 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     generation++; joinStarted = false; setWaiting(undefined); setPreview(undefined); setError(undefined); setScreen('start'); setOptions(false);
   };
   const retry = async () => {
+    const mine = flow;
     await props.retry();
-    if (alive) {
+    if (current(mine)) {
       if (props.status().connection_error) fail(props.status().connection_error);
       else { setError(undefined); setScreen('connecting'); joinStarted = false; }
     }
   };
   // A new scan ends the old attempt but keeps the saved box: the new link replaces it only once it is saved.
-  // Each Scan again, Cancel or Paste on a stale screen takes a new turn: a Scan again still
-  // ending the old attempt opens the scanner only if nothing else was pressed meanwhile.
-  let rescanTurn = 0;
+  // A Scan again still ending the old attempt opens the scanner only if nothing else was pressed meanwhile.
   const rescan = async () => {
-    const mine = ++rescanTurn;
+    const mine = newFlow();
     await retireAttempt();
-    if (!alive || mine !== rescanTurn) return;
+    if (!current(mine)) return;
     clearManualPaste(); setToast(''); setError(undefined); setBusy(false);
-    await scan();
+    await scan(mine);
   };
   // Leave a stale screen for the start, keeping the saved box.
   const leave = () => {
-    rescanTurn++;
+    newFlow();
     clearManualPaste(); setToast('');
     void retireAttempt();
     setError(undefined); setScreen('start');
@@ -284,6 +292,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
   const cancelScanner = () => {
     if (cancellingScan()) return;
     setCancellingScan(true);
+    newFlow();
     const turn = ++generation;
     void (async () => {
       try { await props.cancelScan?.(); } catch { /* Native diagnostics stay private. */ }
