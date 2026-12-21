@@ -19,6 +19,8 @@ const ROBIN = 'a'.repeat(64);
 const NEW = 'e'.repeat(64);
 const ROOM = '0f8e2b7a-1c3d-4e5f-8a9b-0c1d2e3f4a5b';
 const DAY = 86_400_000;
+/** Captured before any test fakes timers. */
+const realSetTimeout = globalThis.setTimeout;
 
 const paired: PairingView = { state: 'paired', scopes: ['read', 'receive'], short_code: 'ABCD-EFGH', code_from_node: true, reason: null, remote: false, bootstrap: null };
 // A #227 host: closed views name no grant and no arming request.
@@ -2682,6 +2684,103 @@ describe('invisible payments in the composer and the context panel', () => {
       sendOnly();
       await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
       expect(host.used('message_send')[0].args).toMatchObject({ recipient: NEW, max_msat: 3000 });
+    });
+
+    it('a refreshed quote below the price shown is not sent at another ceiling either: it waits for a fresh press', async () => {
+      let reads = 0;
+      const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]), {
+        first_contact_quote: (args) => {
+          reads++;
+          return { recipient: args!.peer, admission_msat: 1000, message_msat: reads === 1 ? 2000 : 1000, max_routing_fee_msat: 0, total_msat: reads === 1 ? 3000 : 2000,
+            expires_at: Math.floor(Date.now() / 1000) + (reads === 1 ? -5 : 60) };
+        },
+      });
+      await openShell();
+      await chooseNew();
+      type('[data-composer] textarea', 'hello Nadia');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(reads).toBe(2));
+      await waitFor(() => expect(text('[data-send-price]')).toBe('up to 2 sats · includes max routing fee'));
+      await vi.advanceTimersByTimeAsync(300);
+      expect(host.used('message_send')).toHaveLength(0);
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      expect(host.used('message_send')[0].args).toMatchObject({ recipient: NEW, max_msat: 2000 });
+    });
+
+    // The re-read is awaited between the press and the send. Whatever the owner
+    // does meanwhile, only the very operation they pressed Send on may go, at the
+    // ceiling shown at that press; anything else stops the press quietly.
+    describe('while the re-read is out', () => {
+      async function pressOnExpired() {
+        let reads = 0;
+        const pending: (() => void)[] = [];
+        const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]), {
+          first_contact_quote: (args) => {
+            reads++;
+            const q = { recipient: args!.peer, admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 0, total_msat: 2000,
+              expires_at: Math.floor(Date.now() / 1000) + (reads === 1 ? -5 : 600) };
+            return reads === 1 ? q : new Promise((resolve) => { pending.push(() => resolve(q)); });
+          },
+        });
+        await openShell();
+        await chooseNew();
+        type('[data-composer] textarea', 'hello Nadia');
+        await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+        sendOnly();
+        await waitFor(() => expect(pending.length).toBe(1));
+        // Every read still out lands (a mode switch may start one of its own).
+        const settle = async () => { pending.splice(0).forEach((f) => f()); await vi.advanceTimersByTimeAsync(500); };
+        return { host, settle, sends: () => host.used('message_send').length + host.used('file_send').length };
+      }
+
+      it('nothing changed: it sends exactly the pressed message at the pressed ceiling', async () => {
+        const { host, settle } = await pressOnExpired();
+        expect(host.used('message_send')).toHaveLength(0);
+        await settle();
+        await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+        expect(host.used('message_send')[0].args).toMatchObject({ recipient: NEW, plaintext: 'hello Nadia', max_msat: 2000 });
+      });
+
+      it('the text was edited: nothing is sent, and the edit stays', async () => {
+        const { settle, sends } = await pressOnExpired();
+        type('[data-composer] textarea', 'something else');
+        await settle();
+        expect(sends()).toBe(0);
+        expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('something else');
+      });
+
+      it('switched to Attach and picked a file: nothing is sent', async () => {
+        const { settle, sends } = await pressOnExpired();
+        $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+        const input = $<HTMLInputElement>('[data-composer] input[type="file"]')!;
+        Object.defineProperty(input, 'files', { value: [new File(['x'], 'a.txt', { type: 'text/plain' })] });
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        await vi.advanceTimersByTimeAsync(100);
+        await settle();
+        // Reading a file takes a few real turns: give a wrongly continued press time to send it.
+        // (Happy DOM's FileReader runs on real time.)
+        for (let i = 0; i < 10; i++) { await new Promise((r) => realSetTimeout(r, 30)); await vi.advanceTimersByTimeAsync(50); }
+        expect(sends()).toBe(0);
+      });
+
+      it('switched to another contact: nothing is sent', async () => {
+        const { settle, sends } = await pressOnExpired();
+        $<HTMLButtonElement>(`[data-track="peer:${ROBIN}"]`)!.click();
+        await waitFor(() => expect($(`[data-track="peer:${ROBIN}"]`)?.getAttribute('aria-current')).toBe('true'));
+        type('[data-composer] textarea', 'hello Nadia');
+        await settle();
+        expect(sends()).toBe(0);
+      });
+
+      it('the view went away: nothing is sent and nothing throws', async () => {
+        const { settle, sends } = await pressOnExpired();
+        dispose!();
+        dispose = undefined;
+        await settle();
+        expect(sends()).toBe(0);
+      });
     });
   });
 

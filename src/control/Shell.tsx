@@ -6877,6 +6877,9 @@ function Composer(props: {
   // Inputs and navigation remain usable during a send. Only the submitted
   // revision may be cleared by its completion (including track A -> B -> A).
   let composerRevision = 0;
+  /** False once this composer is gone: an awaited step after a press never acts on a disposed view. */
+  let alive = true;
+  onCleanup(() => { alive = false; });
   // Optimistic messages go out one after another, in the order pressed: a
   // second Send while the first is in flight queues behind it instead of
   // being ignored. Each keeps the ceiling it was pressed on.
@@ -8141,11 +8144,19 @@ function Composer(props: {
     if (props.moneyBlocked || (spends() && props.budgetStale) || busy() || contactWaiting()) return;
     if (mode() === 'message' && !readmitPrice() && doorLapsed(Math.max(Date.now(), props.now))) {
       // Their quote expired: read it again, quietly, before anything is approved
-      // or paid. At or below the price on the pressed button this press goes on
-      // at the new quote; above it, nothing is sent and the risen price waits
-      // for a fresh press.
+      // or paid. This press goes on only as the very operation it was pressed
+      // on (same contact, mode, words, file, approval and composer revision) and
+      // only at the same ceiling it showed. Anything else stops it quietly: the
+      // composer keeps what the owner has now, and a new price (higher or lower)
+      // waits for a fresh press.
       const before = door()!;
       const seen = before.quote!.total_msat;
+      const atPress = untrack(() => ({
+        revision: composerRevision, approvalRevision, track: trackKey(props.track), mode: mode(), text: pressed ? pressed.text : draft(), file: file(),
+      }));
+      const samePress = () => alive && untrack(() => composerRevision === atPress.revision && approvalRevision === atPress.approvalRevision
+        && trackKey(props.track) === atPress.track && mode() === atPress.mode && file() === atPress.file
+        && (pressed ? pressed.text : draft()) === atPress.text);
       setBusy(true);
       let fresh: FirstContactQuote | null = null;
       let error: unknown;
@@ -8154,6 +8165,7 @@ function Composer(props: {
       } catch (e) {
         error = e;
       }
+      if (!alive) return;
       setBusy(false);
       // The chat moved on, or another read replaced this quote: this press stops here.
       if (untrack(door) !== before || untrack(target) !== before.peer) return;
@@ -8161,7 +8173,11 @@ function Composer(props: {
       setDoor({ peer: before.peer, quote: fresh, error });
       if (!fresh || fresh.expires_at * 1000 <= Date.now()) return;
       if (!Number.isSafeInteger(fresh.total_msat) || fresh.total_msat > seen) { setRaisedFrom(seen); return; }
-      return submit(shownMsat === seen ? fresh.total_msat : shownMsat, pressed, budgetChoice);
+      // Another ceiling than the one pressed (lower too): shown, and it waits for a fresh press.
+      if (fresh.total_msat !== seen) return;
+      // Edited, switched, another file or mode, or gone: not what was pressed.
+      if (!samePress()) return;
+      return submit(shownMsat, pressed, budgetChoice);
     }
     if (mode() === 'message' && priceProblem()) { setNote(priceProblem()); return; }
     // An unknown payment result: the text stays in the box until it is checked.
