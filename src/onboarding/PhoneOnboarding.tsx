@@ -117,6 +117,10 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
   let flow = 0;
   const newFlow = () => ++flow;
   const current = (mine: number) => alive && mine === flow;
+  // The one test for "an attempt is still held": started here, showing words, or left pending
+  // at the box (a timed-out comparison). Ending, cancelling and starting all use it, so a scan,
+  // a paste, a link and Cancel cannot disagree on whether the old attempt needs ending.
+  const attemptHeld = () => joinStarted || !!waiting() || props.device()?.state === 'pending';
   const retireAttempt = () => {
     if (retiring) return retiring;
     // Cleared only once assigned: the body can finish before this line returns.
@@ -127,7 +131,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     // A bumped generation skips the in-flight connect's own cleanup, so clear its busy state here.
     generation++; setBusy(false); resumeSaved = false; pendingLink = ''; compared = false;
     try {
-      if (joinStarted || waiting() || props.device()?.state === 'pending') await props.join({ action: 'cancel' });
+      if (attemptHeld()) await props.join({ action: 'cancel' });
     } catch { /* The message and its one action still stand. */ }
     finally { joinStarted = false; setWaiting(undefined); setPreview(undefined); }
   };
@@ -170,6 +174,8 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     let link: string;
     try { link = normalizePairingLink(input); } catch { setToast(input.trim() ? c().notLink : c().empty); return; }
     // A new link starts only after the old attempt has ended, and only if nothing was pressed meanwhile.
+    // One the box still holds as pending (no words here any more) is ended first.
+    if (!retiring && attemptHeld()) void retireAttempt();
     if (retiring) { await retiring; if (!current(mine) || busy()) return; }
     resumeSaved = false; pendingLink = ''; compared = false;
     clearManualPaste();
@@ -230,7 +236,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     try { read = navigator.clipboard.readText(); } catch (e) { read = Promise.reject(e); }
     read.catch(() => {}); // Answered below; a refusal is never left unhandled while the old attempt ends.
     const mine = newFlow();
-    if (fromStale && !retiring && (waiting() || joinStarted)) void retireAttempt();
+    if (fromStale && !retiring && attemptHeld()) void retireAttempt();
     const turn = generation;
     setToast('');
     try {
@@ -260,7 +266,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     newFlow();
     clearManualPaste();
     generation++; resumeSaved = false; pendingLink = ''; compared = false;
-    if (joinStarted || waiting() || props.device()?.state === 'pending') await props.join({ action: 'cancel' });
+    if (attemptHeld()) await props.join({ action: 'cancel' });
     await props.forget();
     if (!alive) return;
     generation++; joinStarted = false; setWaiting(undefined); setPreview(undefined); setError(undefined); setScreen('start'); setOptions(false);

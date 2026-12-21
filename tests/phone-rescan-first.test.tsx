@@ -89,6 +89,27 @@ it('a timed-out comparison scans the new code without forgetting the box', async
   expect(props.forget).not.toHaveBeenCalled();
 });
 
+it('a timed-out comparison the box still holds as pending: Paste new link ends it before the link is read', async () => {
+  const order: string[] = [];
+  const join = vi.fn(async (input: { action: string }) => {
+    order.push(input.action);
+    if (order.length === 1) throw { code: 'enrollment_restart', message: 'x' };
+    return { state: 'idle' as const, second_device: true };
+  });
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { readText: vi.fn().mockResolvedValue('bitsov://pair/pasted') } });
+  const props = mount({
+    status: () => ({ ready: true, node_id: 'box', error: null }),
+    pairing: () => ({ ...INITIAL_PAIRING, remote: true, state: 'paired' }),
+    device: () => ({ available: true, delegation_supported: true, state: 'pending', fingerprint: null, owner_action: null, expires_at_ms: null }), join,
+  });
+  vi.mocked(props.preview).mockImplementation(async () => { order.push('preview'); return new Promise(() => {}); });
+  await tick();
+  expect(primaries()).toEqual(['Scan the new code']);
+  button('Paste new link')!.click(); await tick(); await tick();
+  expect(order.slice(1)).toEqual(['cancel', 'preview']);
+  expect(props.forget).not.toHaveBeenCalled();
+});
+
 it.each([['en', 'Cancel'], ['da', 'Annuller']] as const)('Cancel is in plain view on the scanner, while connecting, on the words and on a stale screen (%s)', async (locale, cancel) => {
   const visibleCancel = () => [...document.querySelectorAll('button')].filter(b => b.textContent === cancel && !b.closest('details'));
   // Scanner.
