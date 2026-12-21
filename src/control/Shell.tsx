@@ -4500,7 +4500,8 @@ function MessageView(props: {
         </Show>
       </div>
       <Show when={props.out}>
-        <RefusedNote d={props.delivery} paidMsat={props.paid} peer={props.room ? null : props.m.recipient} />
+        {/* The same payment the cost toggle counts: this session's receipt, else the box's history record. */}
+        <RefusedNote d={props.delivery} paidMsat={props.paid ?? props.m.payment_amount_msat ?? undefined} peer={props.room ? null : props.m.recipient} />
       </Show>
     </article>
   );

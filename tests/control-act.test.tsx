@@ -742,6 +742,19 @@ describe('acting from the track', () => {
     expect(host.used('message_delivery').length).toBeGreaterThan(0);
   });
 
+  it('a message from history whose payment the box recorded says paid when refused, as its cost does', async () => {
+    const host = stubHost({
+      messages_list: (args) => (args!.peer === A ? [{ id: 'old-2', kind: 0, sender: OWN, recipient: A, timestamp: Date.now() - 60_000, plaintext: 'earlier', payment_amount_msat: 2000 }] : []),
+    });
+    await openShell();
+    await waitFor(() => expect($('[data-message="old-2"]')).not.toBeNull());
+    // The bubble already counts this payment (its cost toggle).
+    expect($('[data-message="old-2"] [data-message-cost]')).not.toBeNull();
+    host.emitLive({ type: 'delivery', message_id: 'old-2', status: 'rejected', reason: 'not accepted here' });
+    await waitFor(() => expect(text('[data-message="old-2"] [data-delivery]')).toBe('Rejected'));
+    await waitFor(() => expect(text('[data-message="old-2"] [data-paid-refused]')).toBe('Paid, but Robin did not accept it. The money does not come back. Do not send it again.'));
+  });
+
   it('a refusal with no proof of payment says only "Rejected", never "Paid"; their text is behind Details', async () => {
     const host = stubHost({
       messages_list: (args) => (args!.peer === A ? [{ id: 'old-1', kind: 0, sender: OWN, recipient: A, timestamp: Date.now() - 60_000, plaintext: 'earlier', payment_amount_msat: null }] : []),
