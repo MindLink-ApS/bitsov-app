@@ -219,17 +219,25 @@ export function LocalOwnerCeremony(props: {
       </Show>
       <For each={indices()}>{(index, i) => <div>
         <label for={`backup-${i()}`}>{t('obBackupWord', index + 1)}</label>
-        <input id={`backup-${i()}`} type="password" autocomplete="off" autocapitalize="none" spellcheck={false}
-          onInput={e => { words[i()] = e.currentTarget.value; }} disabled={busy()} />
+        {/* Visible on purpose: the owner checks the words they typed. The full phrase is already cleared. */}
+        <input id={`backup-${i()}`} data-backup-word type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck={false}
+          onInput={e => { words[i()] = (e.target as HTMLInputElement).value; }} disabled={busy()} />
       </div>}</For>
-      <Show when={showTrustDisclosure()}>
+      <Show when={showTrustDisclosure()} fallback={<p data-custody-sentence>{t('obLocalTrustShort')}</p>}>
         <LocalTrustDisclosure data-gate="g6-local-trust-in-setup">
           <p>{t('obLocalTrustInSetup')}</p>
         </LocalTrustDisclosure>
       </Show>
-      {/* The Touch ID sheet's own words, shown before the press, so the sheet shows nothing new. */}
-      <Show when={touchId()}><p data-backup-sheet-text>{t('obBackupTouchIdAsks', BACKUP_TOUCH_ID_REASON)}</p></Show>
-      <button disabled={busy()} onClick={finalize}>{touchId() ? t('obConfirmBackupTouchId') : t('obConfirmBackup')}</button>
+      <Show when={touchId()} fallback={<button type="button" data-backup-confirm disabled={busy()} onClick={finalize}>{t('obConfirmBackup')}</button>}>
+        {/* One button. The sheet's own words are on this screen, so the sheet is not a second decision. There is no way past it here: on a Mac set up with Touch ID the host always asks. */}
+        <div data-touch-id-offer>
+          <p data-backup-sheet-text>{t('obBackupTouchIdAsks', BACKUP_TOUCH_ID_REASON)}</p>
+          <p data-touch-id-once>{t('obTouchIdOnce')}</p>
+          <div class="form-actions">
+            <button type="button" data-backup-confirm disabled={busy()} onClick={finalize}>{t('obConfirmBackupTouchId')}</button>
+          </div>
+        </div>
+      </Show>
     </Show>
     <Show when={step() === 'uncertain'}>
       <p>{t('obLocalSetupUncertain')}</p>
