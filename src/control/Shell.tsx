@@ -17,7 +17,7 @@ import { createAmountDraft } from './amountDraft';
 import { t as tr, possessive, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
 import { CallRepairs } from './CallRepairs';
 import { checkFacts, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
-import { hostText } from './hostCopy';
+import { hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
 import { AddDevice } from '../onboarding/AddDevice';
 import { PairWords } from '../onboarding/PairWords';
 import { CALL_STATE_WORD, OnCallPill } from './OnCallPill';
@@ -136,6 +136,7 @@ import {
   applyLive,
   asActionError,
   peerNotReadyMessage,
+  quoteProblemMessage,
   admissionCopy,
   undeliveredCopy,
   appRoomLeft,
@@ -674,7 +675,7 @@ export function ControlCenter(props: Props) {
       const q = await source.priceQuote((t as { id: string }).id);
       if (read === quoteRead && track() && trackKey(track()!) === trackKey(t)) setQuote(q);
     } catch (error) {
-      if (read === quoteRead && track() && trackKey(track()!) === trackKey(t)) setQuoteError(isChainUnavailable(error) ? tr('chainUnavailable') : peerNotReadyMessage(error, t.kind === 'peer' ? nameOf(t.id) : tr('caThisPeer')) ?? tr('caPriceUnavailableCouldNotReadPeerPrice'));
+      if (read === quoteRead && track() && trackKey(track()!) === trackKey(t)) setQuoteError(quoteProblemMessage(error, t.kind === 'peer' ? nameOf(t.id) : tr('caThisPeer')) ?? tr('caPriceUnavailableCouldNotReadPeerPrice'));
     }
   };
   const [roomQuote, setRoomQuote] = createSignal<RoomQuote | null>(null);
@@ -4006,6 +4007,19 @@ function Conversation(props: {
   /** We have a budget line for them: we paid them before. The only contact status said in an empty chat. */
   // The name the lines about prices use: the name you gave the contact, else a plain "New contact".
   const moneyWho = () => (props.track.kind === 'peer' ? peerPlainName(props.track.id) : props.name);
+  // Why the composer offers "Check pending result": cards here whose payment
+  // result is open, an approval waiting, or amounts the node still holds as
+  // unsettled. The host's check reads only the app's own pending record, so it
+  // can answer "No pending spend" while any of these still stands.
+  const pendingCards = () => props.artifacts.filter(
+    (a) =>
+      a.type === 'undelivered' ||
+      (a.type === 'restored' && ['dispatching', 'unknown', 'paid', 'paid_undelivered'].includes(a.op.state)) ||
+      (a.type === 'failed' &&
+        ['spend_unknown', 'payment_unknown', 'failed_paid', 'payment_settled_undelivered'].includes(a.error.code))
+  );
+  /** Changes whenever anything behind that offer changes: a folded check comes back for anything new. */
+  const pendingKey = () => JSON.stringify([pendingCards().map((a) => a.id), props.spend?.pending?.op_id ?? Boolean(props.spend?.pending), props.budget?.unsettled_msat ?? 0]);
   const knownContact = () => {
     const t = props.track;
     return t.kind === 'peer' && (props.budget?.rows ?? []).some((r) => !r.room && r.target.toLowerCase() === t.id.toLowerCase());
@@ -4259,17 +4273,8 @@ function Conversation(props: {
         payRequest={payRequest()}
         paidWaiting={props.paidWaiting ?? null}
         noChannel={props.noChannel}
-        hasPending={
-          props.artifacts.some(
-            (a) =>
-              a.type === 'undelivered' ||
-              (a.type === 'restored' && ['dispatching', 'unknown', 'paid', 'paid_undelivered'].includes(a.op.state)) ||
-              (a.type === 'failed' &&
-                ['spend_unknown', 'payment_unknown', 'failed_paid', 'payment_settled_undelivered'].includes(a.error.code))
-          ) ||
-          Boolean(props.spend?.pending) ||
-          Boolean(props.budget && props.budget.unsettled_msat > 0)
-        }
+        hasPending={pendingCards().length > 0 || Boolean(props.spend?.pending) || Boolean(props.budget && props.budget.unsettled_msat > 0)}
+        pendingKey={pendingKey()}
       />
     </>
   );
@@ -6657,6 +6662,8 @@ function Composer(props: {
   /** A request card's Pay: prefill this invoice and show its review. Never pays. */
   payRequest?: { seq: number; bolt11: string } | null;
   hasPending?: boolean;
+  /** What `hasPending` stands on: the composer's check folds away after "nothing pending" until this changes. */
+  pendingKey?: string;
   paidWaiting?: PaidWaiting | null;
   /** The wallet was read and has no channel: nobody could pay an invoice made now. */
   noChannel?: boolean;
@@ -7403,6 +7410,23 @@ function Composer(props: {
     return d && !room() && d.peer === target() ? d.quote : null;
   };
 
+  /**
+   * The conversation quote's refusal in plain words. Host text, paths and
+   * status codes never show under the composer: a refusal the app has no
+   * words for says the price can't be read, and its detail stays behind ⓘ.
+   */
+  const sendUnavailableLine = (reason: string): string => {
+    const known = quoteProblemMessage(reason, moneyWho());
+    if (known) return known;
+    if (reason === UPGRADE_FOR_ALL_IN) return tr('uiPriceUnavailable', hostText(reason));
+    return tr('caPriceCannotBeReadNow');
+  };
+  /** Only for a refusal shown as the generic line: the host's own words, folded behind ⓘ. */
+  const priceDetail = (): string | null => {
+    const reason = props.quote?.send_unavailable;
+    if (!reason || room() || cardPriced() || priceProblem() !== tr('caPriceCannotBeReadNow')) return null;
+    return reason;
+  };
   const priceProblem = (): string | null => {
     if (props.admissionResume && mode() === 'message') return null;
     if (ownerExpired()) return tr('uiContactApprovalExpiredGetAFreshQuote');
@@ -7411,14 +7435,14 @@ function Composer(props: {
       if (cardExpired()) return tr('uiTheirCardHasExpired');
       if (props.quoteError) return props.quoteError;
       if (!props.quote) return tr('uiPriceLoading');
-      if (props.quote.send_unavailable) return isChainUnavailable(props.quote.send_unavailable) ? tr('chainUnavailable') : peerNotReadyMessage(props.quote.send_unavailable, moneyWho()) ?? tr('uiPriceUnavailable', props.quote.send_unavailable);
+      if (props.quote.send_unavailable) return sendUnavailableLine(props.quote.send_unavailable);
     }
     if (readmitPrice()) return Number.isSafeInteger(readmitPrice()!.total_msat) && readmitPrice()!.total_msat > 0 ? null : tr('uiPriceUnavailableInvalidPrice');
     if (room()) return props.cost ? null : tr('uiPriceLoading');
     if (doorWanted() && door()) {
       const d = door()!;
       if (d.loading) return tr('uiPriceLoading');
-      if (!d.quote) return isChainUnavailable(d.error) ? tr('chainUnavailable') : peerNotReadyMessage(d.error, moneyWho()) ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
+      if (!d.quote) return quoteProblemMessage(d.error, moneyWho()) ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
       if (!Number.isSafeInteger(d.quote.total_msat) || d.quote.total_msat <= 0) return tr('uiPriceUnavailableInvalidPrice');
       if (d.quote.expires_at * 1000 <= props.now) return tr('uiPriceUnavailableFirstContactQuoteExpired');
       const refused = refusedFor(target());
@@ -8928,7 +8952,8 @@ function Composer(props: {
       </div>
       <Show when={disabledReason()}>
         {/* An empty box needs no telling before anyone has tried anything: only a screen reader hears why Send is off. */}
-        <p id={sendReasonId} class="hint" classList={{ 'sr-only': mode() === 'message' && !draft().trim() }} data-send-disabled-reason>{disabledReason()}</p>
+        {/* Nor said twice: a reason the price line above already shows is for a screen reader only. */}
+        <p id={sendReasonId} class="hint" classList={{ 'sr-only': mode() === 'message' && (!draft().trim() || disabledReason() === priceLine() || disabledReason() === firstContactCostLine()) }} data-send-disabled-reason>{disabledReason()}</p>
       </Show>
       <Show when={mode() === 'message' && liveGrantRemaining() !== null}>
         <p class="hint" data-send-budget>{tr(budget()?.autopay.state === 'open' ? 'sendBudgetRemaining' : 'caNodeGrantSeparateLimits', fmtAmount(liveGrantRemaining()!, 'down'))}</p>
@@ -8942,7 +8967,7 @@ function Composer(props: {
       <Show when={mode() === 'message'}>
         <div class="send-price" classList={{ priced: !priceProblem() && (paidLine() !== null || messageShown().msat !== null) }}>
           <span data-send-price aria-live="polite">{priceLine()}</span>
-          <Show when={firstContactCostLine()}><span class="first-contact-cost" data-first-contact-cost>{firstContactCostLine()}</span></Show>
+          <Show when={firstContactCostLine() && firstContactCostLine() !== priceLine()}><span class="first-contact-cost" data-first-contact-cost>{firstContactCostLine()}</span></Show>
           <Show when={refusedHere()}>
             {(r) => (
               <span class="door-try-again" data-door-try-again>
@@ -8962,6 +8987,7 @@ function Composer(props: {
       </Show>
       <details class="composer-info" data-composer-info>
         <summary aria-label={tr('uiCostAndRules')} title={tr('uiCostAndRules')}><span aria-hidden="true">ⓘ</span></summary>
+        <Show when={mode() === 'message' && priceDetail()}>{(detail) => <p class="hint" data-price-detail>{detail()}</p>}</Show>
         <Show when={breakdown()}>
           {(b) => (
             <>
@@ -9105,7 +9131,7 @@ function Composer(props: {
         <Show when={!props.budgetStale} fallback={<p class="spend-line" data-budget-stale>{tr('uiSpendGrantStaleCheckingYourNodeAutoPay')}</p>}>
           <Show
             when={viaBudget()}
-            fallback={<SpendBar spend={props.spend} error={props.approvalError ?? props.spendError} now={props.now} actions={props.actions} hasPending={props.hasPending} stays={mode() === 'message' ? (consent() ? tr('uiYourMessageWaitsInItsBubbleAndSends') : tr('uiYourDraftIsKeptNothingIsSentUntil')) : undefined} />}
+            fallback={<SpendBar spend={props.spend} error={props.approvalError ?? props.spendError} now={props.now} actions={props.actions} hasPending={props.hasPending} pendingKey={props.pendingKey} foldWhenClear stays={mode() === 'message' ? (consent() ? tr('uiYourMessageWaitsInItsBubbleAndSends') : tr('uiYourDraftIsKeptNothingIsSentUntil')) : undefined} />}
           >
             <BudgetBar
               stand={stand()}
@@ -9122,6 +9148,7 @@ function Composer(props: {
               now={props.now}
               actions={props.actions}
               hasPending={props.hasPending}
+              pendingKey={props.pendingKey}
               waitingSend={consent() !== null}
             />
           </Show>
@@ -9253,7 +9280,7 @@ function NodeApprovalSteps(props: { command?: string | null }) {
 }
 
 
-function SpendBar(props: { spend: SpendView | null; error: string | undefined; now: number; actions: Actions; hasPending?: boolean; stays?: string; requestBudgetMsat?: number }) {
+function SpendBar(props: { spend: SpendView | null; error: string | undefined; now: number; actions: Actions; hasPending?: boolean; pendingKey?: string; foldWhenClear?: boolean; stays?: string; requestBudgetMsat?: number }) {
   const line = () => spendLine(props.spend, props.now);
   const stays = () => line().open ? tr('spendWaitReplacement') : props.stays ?? spendWaitDefault();
   const minutes = (ms: number) => Math.max(1, Math.ceil((ms - props.now) / 60_000));
@@ -9358,7 +9385,7 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
       <Show when={(props.actions.remote?.() || props.actions.device()?.state === 'off') && touchIdOffersShown() === 0}>
         <DeviceSetup device={props.actions.device()} now={props.now} actions={props.actions} />
       </Show>
-      <Reconcile actions={props.actions} hasPending={props.hasPending || Boolean(props.spend?.pending)} />
+      <Reconcile actions={props.actions} hasPending={props.hasPending || Boolean(props.spend?.pending)} pendingKey={props.pendingKey} foldWhenClear={props.foldWhenClear} />
       <Show when={props.error}>
         <p class="err-note">{props.error}</p>
       </Show>
@@ -9465,8 +9492,20 @@ export function TouchApproval(props: { peer: string; name: string; priceMsat: nu
 }
 
 /** Read-only: match an unknown outcome to the node's own records. Never re-sends. */
-function Reconcile(props: { actions: Actions; hasPending?: boolean; onChecked?: (text: string) => void; onGone?: (text: string) => void; stopId?: string | null }) {
+function Reconcile(props: {
+  actions: Actions; hasPending?: boolean; onChecked?: (text: string) => void; onGone?: (text: string) => void; stopId?: string | null;
+  /**
+   * Under the composer: once the check finds nothing pending, the link and its
+   * answer fold away instead of staying stacked there. They come back as soon
+   * as `pendingKey` (what `hasPending` stands on) or the pending record changes,
+   * so an unknown result that is new always gets its check. Cards keep their own.
+   */
+  foldWhenClear?: boolean; pendingKey?: string;
+}) {
   const [result, setResult] = createSignal<string | null>(null);
+  // The `pendingKey` a "No pending spend" answer was given for; undefined when not folded.
+  const [clearFor, setClearFor] = createSignal<string | null | undefined>(undefined);
+  const folded = () => props.foldWhenClear === true && clearFor() !== undefined && clearFor() === (props.pendingKey ?? null);
   const [checking, setChecking] = createSignal(false);
   usePairingActivity(checking);
   // Paid, not delivered: the owner may stop retrying (it dispatches nothing).
@@ -9476,16 +9515,36 @@ function Reconcile(props: { actions: Actions; hasPending?: boolean; onChecked?: 
   createEffect(on(props.actions.pendingRevision, () => {
     setUndelivered(null);
     setResult(null);
+    setClearFor(undefined);
+  }, { defer: true }));
+  // A "nothing waiting" answer holds only for the `pendingKey` it was given for. Once that
+  // changes (a settle, a new card, a new amount, even back to an old value), the answer
+  // is dropped, not hidden, so it can neither reappear nor re-fold a later check.
+  createEffect(on(() => props.pendingKey ?? null, (key) => {
+    if (clearFor() !== undefined && clearFor() !== key) {
+      setClearFor(undefined);
+      setResult(null);
+    }
   }, { defer: true }));
   const reconcile = async () => {
     if (checking()) return;
     setChecking(true);
     try {
       const revision = props.actions.pendingRevision();
+      const asked = props.pendingKey ?? null;
       const outcome = await props.actions.reconcile();
       if (revision !== props.actions.pendingRevision()) return;
+      const clear = outcome.ok && /^no pending spend\.?$/i.test(outcome.value.trim());
+      // Answered for a key that has since changed: say nothing rather than "nothing waiting".
+      if (clear && asked !== (props.pendingKey ?? null)) {
+        setClearFor(undefined);
+        setResult(null);
+        props.onChecked?.(outcome.value);
+        return;
+      }
+      setClearFor(clear ? asked : undefined);
       // "No pending spend" reads as a dead end beside an approval that is still waiting.
-      setResult(outcome.ok ? (/^no pending spend\.?$/i.test(outcome.value.trim()) ? tr('caNoPaymentWaiting') : outcome.value) : outcome.error.message);
+      setResult(outcome.ok ? (clear ? tr('caNoPaymentWaiting') : outcome.value) : outcome.error.message);
       setUndelivered(!outcome.ok && outcome.error.code === 'undelivered_pending' ? outcome.error.pending_id ?? null : null);
       if (outcome.ok) props.onChecked?.(outcome.value);
     } finally { setChecking(false); }
@@ -9503,7 +9562,7 @@ function Reconcile(props: { actions: Actions; hasPending?: boolean; onChecked?: 
   };
   return (
     <>
-      <Show when={props.hasPending}>
+      <Show when={props.hasPending && !folded()}>
         <button type="button" class="link" data-spend-reconcile disabled={checking()} onClick={() => void reconcile()}>
           {tr('uiCheckPendingResult390')}
         </button>
@@ -9513,7 +9572,7 @@ function Reconcile(props: { actions: Actions; hasPending?: boolean; onChecked?: 
           {tr('uiStopRetrying')}
         </button>
       </Show>
-      <Show when={result()}><p class="hint" data-reconciliation>{result()}</p></Show>
+      <Show when={result() && !folded()}><p class="hint" data-reconciliation>{result()}</p></Show>
     </>
   );
 }
@@ -9553,6 +9612,7 @@ function BudgetBar(props: {
   now: number;
   actions: Actions;
   hasPending?: boolean;
+  pendingKey?: string;
 }) {
   const worth = (msat: number) => messagesWorth(msat, props.priceMsat);
   const who = () => (props.room ? tr('uiThisRoom') : props.name);
@@ -9704,7 +9764,7 @@ function BudgetBar(props: {
           )}
         </Match>
       </Switch>
-      <Reconcile actions={props.actions} hasPending={props.hasPending} />
+      <Reconcile actions={props.actions} hasPending={props.hasPending} pendingKey={props.pendingKey} foldWhenClear />
       <Show when={props.error}>
         <p class="err-note" data-budget-error role="alert">{props.error}</p>
       </Show>

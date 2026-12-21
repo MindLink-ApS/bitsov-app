@@ -226,6 +226,29 @@ export function peerNotReadyMessage(error: unknown, name: string): string | null
     : null;
 }
 
+/**
+ * The recipient's node is offline. The host passes the node's refusal on as
+ * `<path> failed (<status>): Recipient is offline. ...` (a quote read may add
+ * a `Quote unavailable: ` prefix); the node's own text starts with
+ * "Recipient is offline", the same text the host's send path matches on.
+ */
+export function recipientOffline(error: unknown): boolean {
+  const text = typeof error === 'string' ? error
+    : error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message : '';
+  return /(?:^|\bfailed \(\d{3}\): )Recipient is offline\b/.test(text);
+}
+
+/**
+ * A failed price read in plain words, in the app's language: the chain, the
+ * peer's readiness or an offline recipient. Null for anything else, so the
+ * caller says its own generic line; host text never reaches the composer.
+ */
+export function quoteProblemMessage(error: unknown, name: string): string | null {
+  if (isChainUnavailable(error)) return tr('chainUnavailable');
+  if (recipientOffline(error)) return t('caContactOfflineTryWhenOnline', name);
+  return peerNotReadyMessage(error, name);
+}
+
 /** Any rejection from the host, as an action error. */
 export function asActionError(e: unknown): ActionError {
   if (e === 'not_ready:chain_unavailable') return { code: 'not_ready', reason: 'chain_unavailable', message: tr('chainUnavailable') };
