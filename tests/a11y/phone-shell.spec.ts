@@ -528,3 +528,41 @@ test('a banner above the chat never sits under the back chevron', async ({ page 
   expect(r.backBottom).toBeLessThanOrEqual(r.headBottom + 0.5);
   expect(r.bannerTop).toBeGreaterThanOrEqual(r.headBottom - 0.5);
 });
+
+
+// Tapping the subtitle opens the price panel: each of its lines is really on screen and on top
+// (hit-tested, not only measured), with a touch and with a mouse; closed again, Call takes its own tap.
+for (const touch of [true, false]) {
+  test.describe(touch ? 'touch' : 'mouse', () => {
+    test.use({ hasTouch: touch, isMobile: touch });
+    test(`the price panel opened from the subtitle is visible and on top (${touch ? 'touch' : 'mouse'})`, async ({ page }) => {
+      await page.goto(`${preview}?scene=list&lang=en`);
+      await page.locator('[data-phone-list] [data-track^="peer:"]').first().click();
+      const summary = page.locator('section.track > .track-head .head-info > summary');
+      await expect(summary).toBeVisible();
+      if (touch) await summary.tap(); else await summary.click();
+      await expect(page.locator('section.track > .track-head .head-info')).toHaveAttribute('open', '');
+      const lines = await page.evaluate(() => {
+        const panel = document.querySelector<HTMLElement>('section.track > .track-head .head-panel')!;
+        return [...panel.querySelectorAll<HTMLElement>('p, dt, dd')].filter((e) => e.getBoundingClientRect().height > 0).map((e) => {
+          const r = e.getBoundingClientRect();
+          const x = r.left + Math.min(r.width / 2, 20), y = r.top + r.height / 2;
+          const top = document.elementFromPoint(x, y);
+          return { text: e.textContent, inView: y > 0 && y < window.innerHeight && x > 0 && x < window.innerWidth, onTop: !!top && panel.contains(top) };
+        });
+      });
+      expect(lines.length, 'the panel has lines').toBeGreaterThan(0);
+      for (const l of lines) expect(l, String(l.text)).toMatchObject({ inView: true, onTop: true });
+      await page.keyboard.press('Escape');
+      await expect(page.locator('section.track > .track-head .head-info')).not.toHaveAttribute('open', '');
+      const callHit = await page.evaluate(() => {
+        const call = document.querySelector<HTMLElement>('section.track > .track-head .call-buttons button');
+        if (!call) return null;
+        const r = call.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!top && call.contains(top);
+      });
+      expect(callHit, 'Call takes its own tap').toBe(true);
+    });
+  });
+}
