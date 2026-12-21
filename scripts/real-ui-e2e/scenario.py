@@ -88,7 +88,8 @@ def run(r, fixture, capacities):
         r.ui('wait', selector='[data-door-quote]', timeoutMs=20000)
         total = int(r.ui('attrs',selector='[data-cost-msat]',names=['data-cost-msat'])[0]['data-cost-msat'])
         s.need('all-in quote is 14002 msat', total == 14002, total)
-        r.ui('click', selector='[data-first-budget="100000"]')
+        # No picker: the first Send gives the default contact budget (100 sats a day).
+        r.ui('wait', selector='[data-first-default="100000"]', timeoutMs=20000)
         first = f'REAL-UI-E2E first contact {time.time_ns()}'
         send(first)
         r.ui('wait',selector='[data-contact-approval="pending"]',timeoutMs=20000)

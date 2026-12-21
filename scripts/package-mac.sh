@@ -58,6 +58,8 @@ if [ "$BETA" = 1 ]; then
     ""|signet) export BITSOV_BUILD_NETWORK=signet ;;
     *) echo "--beta builds for signet only, not BITSOV_BUILD_NETWORK=$BITSOV_BUILD_NETWORK." >&2; exit 2 ;;
   esac
+  # Beta builds leave the sidebar's Advanced fold out; "Add someone" stays under Contacts.
+  export VITE_RAIL_ADVANCED=off
   # The starter balance also needs a starter hub (src-tauri/src/build_network.rs). With
   # none named and no explicit choice, it stays off and the other onboarding steps stay on.
   if [ -z "${BITSOV_STARTER_HUB_NODE_ID:-}${BITSOV_STARTER_HUB_ADDR:-}${BITSOV_STARTER_HUB_LN_PUBKEY:-}${BITSOV_STARTER_HUB_LN_ADDR:-}" ] \
@@ -191,6 +193,9 @@ if [ "$TARGETED" = 1 ]; then
 fi
 if [ "$BETA" = 1 ]; then
   BUILD_ARGS+=(--config src-tauri/tauri.beta.conf.json)
+  # Beta builds offer video on node-routed calls (docs/CALLS.md: both nodes can
+  # read the video and the call card says so). A sealed build keeps video off.
+  export VITE_CALL_VIDEO=node
 fi
 if [ "$REMOTE_ONLY" = 1 ]; then
   BUILD_ARGS+=(--config src-tauri/tauri.remote-only.conf.json)

@@ -278,6 +278,42 @@ for (const lang of ['en', 'da']) {
     await expect(tabs).toBeVisible();
   });
 }
+for (const lang of ['en', 'da']) {
+  for (const size of ['default', 'ax5']) {
+    test(`${lang} ${size} 390: the Discover card sits inside the screen, its text inside the card, and its end can be reached`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`${preview}?scene=list&lang=${lang}`);
+      await page.locator('[data-phone-tabs]').waitFor();
+      if (size === 'ax5') await page.evaluate(() => document.documentElement.style.fontSize = '53px');
+      // The Explore row is not shown on the phone; its click opens the same panel.
+      await page.locator('[data-track="discover"]').first().evaluate((el: HTMLElement) => el.click());
+      const panel = page.locator('[data-panel="discover"]');
+      await panel.waitFor();
+      await expect.poll(() => panel.evaluate((el) => getComputedStyle(el.parentElement!).transform)).toBe('none');
+      const geometry = await panel.evaluate((el) => {
+        const card = el.getBoundingClientRect();
+        const paragraphs = [...el.querySelectorAll('p')].map((p) => {
+          const r = p.getBoundingClientRect();
+          return { fits: p.scrollWidth <= p.clientWidth, left: r.left, right: r.right };
+        });
+        el.scrollTop = el.scrollHeight;
+        const end = el.querySelector('[data-discover-read]')!.getBoundingClientRect();
+        const tabs = document.querySelector('[data-phone-tabs]')!.getBoundingClientRect();
+        return { width: window.innerWidth, left: card.left, right: card.right, fits: el.scrollWidth <= el.clientWidth, paragraphs, endBottom: end.bottom, tabsTop: tabs.top };
+      });
+      expect(geometry.left).toBeGreaterThan(0);
+      expect(geometry.right).toBeLessThan(geometry.width);
+      expect(geometry.fits).toBe(true);
+      expect(geometry.paragraphs.length).toBeGreaterThan(0);
+      for (const p of geometry.paragraphs) {
+        expect(p.fits).toBe(true);
+        expect(p.left).toBeGreaterThanOrEqual(geometry.left);
+        expect(p.right).toBeLessThanOrEqual(geometry.right);
+      }
+      expect(geometry.endBottom).toBeLessThanOrEqual(geometry.tabsTop);
+    });
+  }
+}
 test('AX5-equivalent text keeps phone labels inside the viewport', async ({ page }) => {
   for (const scene of ['list', 'chat', 'wallet', 'you', 'first-spend']) {
     await page.goto(`${preview}?scene=${scene}&lang=da`);

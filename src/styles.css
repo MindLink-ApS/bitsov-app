@@ -1082,6 +1082,9 @@ header > .money-notice { position: fixed; top: max(var(--s-2), env(safe-area-ins
 .media-strip img, .media-strip .thumb-ph { display: block; width: 72px; height: 72px; object-fit: cover; background: var(--surface); font-size: var(--t-xs); }
 .media-strip figcaption { font-size: var(--t-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .discover textarea, [data-panel="front-door"] textarea { width: 100%; }
+/* Discover sits straight in the track, without the stream's inset and scroll: give it both, and keep its text inside the card on a phone. */
+.track > .discover { margin: var(--s-4); min-width: 0; min-height: 0; flex: 0 1 auto; overflow-y: auto; }
+.discover .hint, .discover .field { max-width: min(60ch, 100%); min-width: 0; overflow-wrap: anywhere; }
 [data-fd-link] { display: block; word-break: break-all; font-size: var(--t-xs); margin-top: var(--s-2); }
 
 /* Porch reads */

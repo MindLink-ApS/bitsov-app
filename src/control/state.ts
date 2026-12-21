@@ -45,12 +45,15 @@ export const trackKey = (t: TrackRef): string =>
  * A self-chosen name that could pass for one the owner uses is hidden ({@link shownSelfName}).
  * Never the node id (that stays under the contact's Technical details).
  */
-export const peerName = (peer: Peer | undefined, id: string): string => {
+export const peerName = (peer: Peer | undefined, id: string): string => peerKnownName(peer, id) ?? t('contactNew');
+
+/** As {@link peerName}, but null for a contact with no name at all, so a list can count them instead. */
+export const peerKnownName = (peer: Peer | undefined, id: string): string | null => {
   contactRevision();
   const own = petnameOf(id);
   if (own) return own;
   const self = shownSelfName(id, peer ? peer.label : undefined);
-  return self ? t('contactSelfNamed', self) : t('contactNew');
+  return self ? t('contactSelfNamed', self) : null;
 };
 
 /**
@@ -224,6 +227,29 @@ export function peerNotReadyMessage(error: unknown, name: string): string | null
   return reason === 'chain_unavailable' || reason === 'not_synced'
     ? t('extraSNodeIsnTReadyToReceiveYet', possessive(name))
     : null;
+}
+
+/**
+ * The recipient's node is offline. The host passes the node's refusal on as
+ * `<path> failed (<status>): Recipient is offline. ...` (a quote read may add
+ * a `Quote unavailable: ` prefix); the node's own text starts with
+ * "Recipient is offline", the same text the host's send path matches on.
+ */
+export function recipientOffline(error: unknown): boolean {
+  const text = typeof error === 'string' ? error
+    : error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message : '';
+  return /(?:^|\bfailed \(\d{3}\): )Recipient is offline\b/.test(text);
+}
+
+/**
+ * A failed price read in plain words, in the app's language: the chain, the
+ * peer's readiness or an offline recipient. Null for anything else, so the
+ * caller says its own generic line; host text never reaches the composer.
+ */
+export function quoteProblemMessage(error: unknown, name: string): string | null {
+  if (isChainUnavailable(error)) return tr('chainUnavailable');
+  if (recipientOffline(error)) return t('caContactOfflineTryWhenOnline', name);
+  return peerNotReadyMessage(error, name);
 }
 
 /** Any rejection from the host, as an action error. */
@@ -406,6 +432,18 @@ function breakerTripped(b: NonNullable<NonNullable<BudgetView['node_grant']>['br
     || room(l.max_msat_per_10_minutes, b.reserved_msat_last_10_minutes) < MIN_PAYMENT_MSAT;
 }
 
+/**
+ * The node's 10-minute spending window (`max_msat_per_10_minutes` minus what it
+ * reserved in it, as `breakerTripped` reads it) cannot take `needMsat`: the node
+ * would refuse it as `velocity_limit`. A call reserves its whole hold at once, so
+ * a call is checked against its own hold, not against one message's sat. False
+ * when the grant carries no breaker state: the node stays the authority.
+ */
+export function velocityShort(b: NonNullable<BudgetView['node_grant']>['breakers'] | null | undefined, needMsat: number): boolean {
+  if (!b) return false;
+  return Math.max(0, b.limits.max_msat_per_10_minutes - b.reserved_msat_last_10_minutes) < needMsat;
+}
+
 export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false): BudgetStand {
   if (!view) return { kind: 'unknown' };
   if (view.paused) return { kind: 'paused' };
@@ -435,6 +473,22 @@ export function budgetStand(view: BudgetView | null, target: string, room: boole
     return { kind: 'total_used', ceiling, spent: view.spent_msat, raiseTo: want > ceiling ? want : null };
   }
   return { kind: 'ok', limit: row.limit_msat, spent: row.spent_msat, ceiling, totalSpent: view.spent_msat };
+}
+
+/** The daily budget a first Send gives a new contact or room (100 sats), unless that very message costs more. */
+export const FIRST_CONTACT_DEFAULT_MSAT = 100_000;
+
+/**
+ * The budget a first Send gives a new contact (or room), with no picker:
+ * 100 sats a day, or this first message's all-in cost when that is more (the
+ * price shown before Send, covering exactly that one message). Never above the
+ * app all-in limit (`ceiling`) or the node grant's total. A contact admitted
+ * again keeps the budget they already have. The host clamps it to its own
+ * all-in limit again, and every per-payment cap still applies.
+ */
+export function firstBudgetDefault(st: Extract<BudgetStand, { kind: 'first' }>, view: Pick<BudgetView, 'node_grant'> | null, costMsat: number | null): number {
+  if (st.again) return st.suggest;
+  return Math.min(Math.max(FIRST_CONTACT_DEFAULT_MSAT, costMsat ?? 0), st.ceiling, view?.node_grant?.budget_msat ?? Infinity);
 }
 
 /** A budget in the recipient's own price as the unit: "about 25 messages". */
