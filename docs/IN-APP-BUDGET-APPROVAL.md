@@ -409,7 +409,9 @@ All four items are decided.
    `per_call_max_msat`. At the standard price of 1 / 5 / 2 sats (message / offer
    / minute) it covers the call payments: the offer, 10 sats all-in (5 plus its
    5-sat routing allowance), and each minute, 7. A box still pricing at 10 / 10
-   needs 15, and 700 fits an offer or a minute priced up to 695 sats. It does not
+   needs 15. A price fits when it plus its quoted routing allowance stays within
+   700; at this size the allowance is 1%, so the largest whole-sat price that
+   fits is 693 (699.93 all-in). It does not
    cover messages: they keep the node's own 6-sat cap, which the app mirrors, and
    a 1-sat message is 6 all-in. The closing hangup stays under that cap too. The
    hold at Ring is not one payment; the budget bounds it. `{cap}` in the prompt
