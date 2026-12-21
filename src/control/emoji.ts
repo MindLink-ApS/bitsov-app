@@ -13,7 +13,12 @@ export const EMOJI_CATEGORIES: readonly { id: EmojiCategoryId; emoji: readonly s
 /** Every emoji the picker offers, in display order (skin-tone forms are built with withTone). */
 export const EMOJIS: readonly string[] = EMOJI_CATEGORIES.flatMap((c) => c.emoji);
 
-const ROWS = new Map<string, EmojiRow>(EMOJI_DATA.flatMap((c) => c.emoji.map((r) => [r[0], r] as const)));
+type Row = { name: string; da: string; words: string; tone: boolean };
+const parse = (r: EmojiRow): Row => {
+  const [name = '', da = '', words = ''] = r[1].split('\t');
+  return { name, da, words, tone: r[2] === 1 };
+};
+const ROWS = new Map<string, Row>(EMOJI_DATA.flatMap((c) => c.emoji.map((r) => [r[0], parse(r)] as const)));
 
 /** Skin-tone modifiers, light to dark; tone 0 is the default yellow. */
 const TONES = ['\u{1F3FB}', '\u{1F3FC}', '\u{1F3FD}', '\u{1F3FE}', '\u{1F3FF}'] as const;
@@ -21,7 +26,7 @@ export const TONE_COUNT = TONES.length;
 
 /** Whether `emoji` takes one skin tone (one person or one hand). */
 export function takesTone(emoji: string): boolean {
-  return ROWS.get(emoji)?.[4] === 1;
+  return ROWS.get(emoji)?.tone === true;
 }
 
 /**
@@ -48,7 +53,7 @@ export function emojiName(emoji: string, lang: 'en' | 'da'): string {
     row = bare ? (ROWS.get(bare) ?? ROWS.get([...bare][0] + '\uFE0F' + [...bare].slice(1).join(''))) : undefined;
   }
   if (!row) return emoji;
-  return lang === 'da' && row[2] ? row[2] : row[1];
+  return lang === 'da' && row.da ? row.da : row.name;
 }
 
 let index: { emoji: string; names: string; words: string[] }[] | null = null;
@@ -60,9 +65,10 @@ let index: { emoji: string; names: string; words: string[] }[] | null = null;
 export function searchEmoji(query: string): string[] {
   const terms = query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
   if (terms.length === 0) return [];
-  index ??= EMOJI_DATA.flatMap((c) => c.emoji.map((r) => {
-    const words = [r[1].toLowerCase(), r[2].toLowerCase(), ...(r[3] ? r[3].split('|') : [])].filter(Boolean);
-    return { emoji: r[0], names: words.join('\n'), words };
+  index ??= EMOJI_DATA.flatMap((c) => c.emoji.map((e) => {
+    const r = parse(e);
+    const words = [r.name.toLowerCase(), r.da.toLowerCase(), ...(r.words ? r.words.split('|') : [])].filter(Boolean);
+    return { emoji: e[0], names: words.join('\n'), words };
   }));
   const hits: { emoji: string; rank: number; at: number }[] = [];
   index.forEach((row, at) => {
