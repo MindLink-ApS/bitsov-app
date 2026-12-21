@@ -75,7 +75,8 @@ import { custodyBadge, CustodyBadgeView } from './custody';
 import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
-import { artifactActivity, logActivity, loggedActivity, openPaymentCards, openPayments, settleCard, updatePayment, type LoggedActivity } from './wallet';
+import { artifactActivity, logActivity, loggedActivity, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
+import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -3105,6 +3106,7 @@ export function ControlCenter(props: Props) {
                     artifacts={[...(artifacts[trackKey(t())] ?? []), ...missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t()))]}
                     paidWaiting={paidWaitingOf(artifacts, hostPending())}
                     noChannel={wallet()?.channels.length === 0}
+                    spendableSats={spendNow(wallet(), moneyBlocked() || !!errors.wallet)}
                     fresh={threads.fresh}
                     seenEntrances={seenEntrances}
                     deliveries={deliveries}
@@ -3437,6 +3439,7 @@ export function ControlCenter(props: Props) {
             paymentOpen={!!queue.blocked() || (budget()?.unsettled_msat ?? 0) > 0}
             spendHeld={!!queue.blocked()}
             spend={spend()}
+            budget={budget()}
             spendGate={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}
             now={now()}
             ownId={ownId()}
@@ -3982,6 +3985,8 @@ function Conversation(props: {
   paidWaiting?: PaidWaiting | null;
   /** The wallet was read and has no channel: nobody could pay an invoice made now. */
   noChannel?: boolean;
+  /** Lightning spendable now, whole sats; null when not known. The pay card checks it before its review. */
+  spendableSats?: number | null;
   fresh: Record<string, true>;
   seenEntrances: Set<string>;
   deliveries: Deliveries;
@@ -4286,6 +4291,7 @@ function Conversation(props: {
         payRequest={payRequest()}
         paidWaiting={props.paidWaiting ?? null}
         noChannel={props.noChannel}
+        spendableSats={props.spendableSats ?? null}
         hasPending={pendingCards().length > 0 || Boolean(props.spend?.pending) || Boolean(props.budget && props.budget.unsettled_msat > 0)}
         pendingKey={pendingKey()}
       />
@@ -6699,6 +6705,8 @@ function Composer(props: {
   paidWaiting?: PaidWaiting | null;
   /** The wallet was read and has no channel: nobody could pay an invoice made now. */
   noChannel?: boolean;
+  /** Lightning spendable now, whole sats; null when not known. The pay card checks it before its review. */
+  spendableSats?: number | null;
 }) {
   const [mode, setMode] = createSignal<Mode>('message');
   // UX-RT 27 item 1: the host refuses a new paid send while a paid message has not arrived.
@@ -7633,7 +7641,7 @@ function Composer(props: {
       case 'message':
         return (text ?? draft()).trim().length > 0 && messageShown().msat !== null;
       case 'pay':
-        return payKind() === 'invoice' ? invoiceMsat() !== null : pubkey().trim().length > 0 && amountMsat() !== null;
+        return (payKind() === 'invoice' ? invoiceMsat() !== null : pubkey().trim().length > 0 && amountMsat() !== null) && payPrecheck() === null;
       case 'request':
         return !props.noChannel && amountMsat() !== null;
       case 'file':
@@ -8605,7 +8613,7 @@ function Composer(props: {
   /** The confirm tap: pays exactly the reviewed amount through the same host command. */
   const confirmPay = async () => {
     const rv = review();
-    if (!rv || props.moneyBlocked || props.budgetStale || busy() || !line().open || queue.blocked()) return;
+    if (!rv || props.moneyBlocked || props.budgetStale || busy() || !line().open || queue.blocked() || payPrecheck() !== null) return;
     // Consumed at dispatch: a review pays at most once, whatever happens to
     // the draft while the host answers. Paying again needs a new review.
     setReview(null);
@@ -8647,6 +8655,32 @@ function Composer(props: {
     const c = messageShown();
     return c.msat === null ? '' : ` · ${estimatedSats(c.msat, c.estimate, 'up')} ${satUnit(c.msat, 'up')}`;
   };
+
+  /**
+   * Every limit the app already knows, checked before the review and again on
+   * its Confirm: the first that fails says why, and nothing is pressed into a
+   * refusal the app could have known.
+   */
+  const payPrecheck = () => {
+    if (mode() !== 'pay') return null;
+    const rv = review();
+    const kind = rv?.kind ?? payKind();
+    const msat = rv ? rv.msat : kind === 'invoice' ? invoiceMsat() : pubkey().trim() ? amountMsat() : null;
+    if (msat === null) return null;
+    const inv = invoiceRead();
+    return sendPrecheck({
+      ready: !props.moneyBlocked && !queue.blocked(),
+      cooldown: false,
+      allInMsat: allIn(msat),
+      spendableSats: props.spendableSats ?? null,
+      budget: props.budget ?? null,
+      target: kind === 'invoice' ? INVOICE_PAYMENTS_TARGET : KEYSEND_PAYMENTS_TARGET,
+      nowMs: props.now,
+      invoiceOk: kind !== 'invoice' || !inv || inv.expires_at_ms > props.now,
+    });
+  };
+  // Not ready and an unknown result already have their own words.
+  const payPrecheckLine = () => { const p = payPrecheck(); return p && p.code !== 'not_ready' ? p : null; };
 
   // A closed spending window, money going offline or an open payment result withdraws the review.
   createEffect(() => { if (props.moneyBlocked || props.budgetStale || !line().open || queue.blocked()) setReview(null); });
@@ -8860,13 +8894,14 @@ function Composer(props: {
                   <div class="composer-bar">
                     <button type="button" class="link" data-pay-back disabled={busy()} onClick={() => setReview(null)}>{tr('uiBack')}</button>
                     <span class="basis">{tr('uiYouPayTheRealFeeNeverAboveThis')}</span>
-                    <button type="button" class="primary soft money" data-pay-confirm disabled={busy() || props.moneyBlocked} onClick={() => void confirmPay()}>
+                    <button type="button" class="primary soft money" data-pay-confirm disabled={busy() || props.moneyBlocked || payPrecheck() !== null} onClick={() => void confirmPay()}>
                       {tr('uiConfirmAndPay')}
                     </button>
                   </div>
                 </div>
               )}
             </Show>
+            <Show when={payPrecheckLine()}>{(p) => <p class="err-note" role="status" data-pay-precheck={p().code}>{p().line}</p>}</Show>
           </div>
         </Match>
         <Match when={mode() === 'request'}>

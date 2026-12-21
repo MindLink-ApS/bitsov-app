@@ -998,6 +998,39 @@ describe('the Wallet page', () => {
     expect(host.used('payment_pay')).toHaveLength(0);
   });
 
+  it('a payment the box cannot make is said before Review, and Review stays off', async () => {
+    const host = stubHost({ spend_status: () => open(), payments_overview: () => ({ ...WALLET, lightning_spendable_sats: 5 }) });
+    await openWallet('send');
+    await vi.waitFor(() => expect($('[data-send-amount]')).not.toBeNull());
+    type('[data-send-amount]', '1');
+    type('[data-send-to]', PAYEE);
+    await vi.waitFor(() => expect(text('[data-send-precheck]')).toBe('Your box can send at most 5 sats now.'));
+    expect($('[data-send-precheck]')!.getAttribute('data-send-precheck')).toBe('spendable');
+    expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(true);
+    click('[data-send-review]');
+    expect($('[data-wallet-review]')).toBeNull();
+    expect(moneyCalls(host)).toHaveLength(0);
+  });
+
+  it('a payment above the signed per-payment limit is said before Review, never after Confirm', async () => {
+    const grant = { expires_at_ms: Date.now() + 86_400_000, budget_msat: 17_500_000, remaining_msat: 17_500_000, per_call_max_msat: 700_000 };
+    const host = stubHost({ spend_status: () => open(), budget_status: () => ({ ...budget(), ceiling_msat: 25_000_000, node_grant: grant }) });
+    await openWallet('send');
+    await vi.waitFor(() => expect($('[data-send-amount]')).not.toBeNull());
+    type('[data-send-amount]', '5000');
+    type('[data-send-to]', PAYEE);
+    await vi.waitFor(() => expect(text('[data-send-precheck]')).toBe('One payment can be at most 700 sats.'));
+    expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(true);
+    // Within the limit, Review and Confirm work as before.
+    type('[data-send-amount]', '600');
+    await vi.waitFor(() => expect($('[data-send-precheck]')).toBeNull());
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(false));
+    click('[data-send-review]');
+    await vi.waitFor(() => expect($('[data-wallet-confirm]')).not.toBeNull());
+    expect($<HTMLButtonElement>('[data-wallet-confirm]')!.disabled).toBe(false);
+    expect(moneyCalls(host)).toHaveLength(0);
+  });
+
   it('a failed payment says why, and nothing else is tried', async () => {
     const host = stubHost({
       spend_status: () => open(),
@@ -1260,8 +1293,10 @@ describe('the Wallet page', () => {
 
   it('the review total is the cap in the pay request, rounded up, never the sum of its rounded parts', async () => {
     // 600.5 sats + a 6.005-sat fee: the cap is 606,505 msat, so 607 sats; the parts round to 601 + 7 = 608.
+    // The app all-in limit must hold 607 sats, or the check before Confirm says it is used up (as the host would).
     const host = stubHost({
       spend_status: () => open(),
+      budget_status: () => ({ ...budget(), ceiling_msat: 1_000_000 }),
       invoice_amount: (args) => ({ amount_msat: 600_500, network: 'signet', payee: PAYEE, expires_at_ms: Date.now() + 3_600_000,
         bolt11: String(args!.bolt11).toLowerCase(), payment_hash: '00'.repeat(32), description: null }),
     });

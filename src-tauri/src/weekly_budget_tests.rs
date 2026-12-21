@@ -127,8 +127,13 @@ fn a_self_approval_signs_only_the_terms_this_app_asked_for() {
     // The renderer and the host state the same numbers.
     let ts = include_str!("../../src/control/ownerApproval.ts");
     assert!(ts.contains(
-        "WEEKLY_BUDGET_TERMS = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 }"
+        "WEEKLY_BUDGET_TERMS_STANDARD = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 }"
     ));
+    assert!(ts.contains(
+        "WEEKLY_BUDGET_TERMS_BETA = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 2_500_000, days: 7 }"
+    ));
+    // The test build has VITE_BETA_SPEND_LIMITS off: the card asks what it always asked.
+    assert_eq!(ASKED, STANDARD);
     let v = view(true);
     assert_eq!(*checked_view(&v).unwrap().terms(), ASKED);
     // A node view whose bytes match its own fields, but whose numbers are not
@@ -608,4 +613,20 @@ fn the_allowance_is_read_strictly_and_its_absence_is_none() {
     assert_eq!((a.weekly_msat, a.weekly_remaining_msat, a.until), (Some(10_000_000), Some(9_000_000), 5));
     assert_eq!(grant::parse_allowance(r#"{"allowance":{"daily_msat":"x"}}"#).unwrap_err().code, "grant_unknown");
     assert_eq!(grant::parse_allowance("[]").unwrap_err().code, "grant_unknown");
+}
+
+#[test]
+fn beta_terms_are_the_beta_figures_as_far_as_the_node_signs_them() {
+    assert_eq!(STANDARD, Terms { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 });
+    assert_eq!(asked(false), STANDARD);
+    assert_eq!(asked(true), BETA);
+    // The node's weekly-budget bounds: daily at most 2,500 sats, per payment
+    // at most the daily cap, the week at most the daily cap times the days.
+    assert!(BETA.daily_msat <= NODE_WEEKLY_MAX_DAILY_MSAT);
+    assert!(BETA.per_call_max_msat <= BETA.daily_msat);
+    assert!(BETA.weekly_msat <= BETA.daily_msat * u64::from(BETA.days));
+    assert_eq!(BETA.per_call_max_msat, crate::budget::BETA_PER_PAYMENT_MSAT.min(NODE_WEEKLY_MAX_DAILY_MSAT));
+    assert_eq!(BETA.weekly_msat, crate::budget::BETA_WEEK_MSAT.min(NODE_WEEKLY_MAX_DAILY_MSAT * 7));
+    // Never below what the card asked before.
+    assert!(BETA.per_call_max_msat >= STANDARD.per_call_max_msat && BETA.weekly_msat >= STANDARD.weekly_msat);
 }

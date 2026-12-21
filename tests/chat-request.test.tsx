@@ -586,6 +586,33 @@ describe('a request in chat', () => {
     expect(host.used('payment_keysend')).toHaveLength(0);
   });
 
+  it('the pay card says a limit before its review, and no payment is tried', async () => {
+    const grant = { expires_at_ms: Date.now() + 86_400_000, budget_msat: 17_500_000, remaining_msat: 17_500_000, per_call_max_msat: 700_000 };
+    const budget = {
+      paused: false, waiting_for_owner: false, ceiling_msat: 25_000_000, max_daily_msat: 100_000_000, spent_msat: 0, unsettled_msat: 0,
+      preset: 'careful', presets: [{ id: 'careful', contact_msat: 50_000, room_msat: 100_000, ceiling_msat: 500_000 }], rows: [],
+      autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, window_ms: WINDOW, node_grant: grant,
+    };
+    const host = stubHost({ budget_status: () => budget });
+    host.spend.v = openView();
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <App />, mount);
+    await vi.waitFor(() => expect([...mount.querySelectorAll('button')].some((b) => b.textContent?.includes('I understand'))).toBe(true));
+    [...mount.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('I understand'))!.click();
+    await vi.waitFor(() => expect($('[data-composer-mode="pay"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    [...mount.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Direct')!.click();
+    await vi.waitFor(() => expect($('[data-pay-pubkey]')).not.toBeNull());
+    type('[data-pay-amount]', '5000');
+    type('[data-pay-pubkey]', pubOf(STRANGER_KEY));
+    await vi.waitFor(() => expect(text('[data-pay-precheck]')).toBe('One payment can be at most 700 sats.'));
+    expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+    $<HTMLButtonElement>('[data-send]')!.click();
+    expect($('[data-pay-review]')).toBeNull();
+    expect(host.used('payment_keysend')).toHaveLength(0);
+  });
+
   // After paying, the card says so and offers no second Pay.
   it('marks a paid card by payment hash, including a re-cased copy, and keeps other cards payable', async () => {
     const bolt11 = invoice();

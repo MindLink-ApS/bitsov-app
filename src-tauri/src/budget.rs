@@ -53,6 +53,32 @@ pub const BUDGET_WINDOW_MS: u64 = DAY_MS;
 /// No approval, contact or room budget may exceed 100,000 sats a day.
 pub const MAX_DAILY_MSAT: u64 = 100_000_000;
 
+/// Build flag `VITE_BETA_SPEND_LIMITS` (exact "1"; off by default), read at
+/// build time like the renderer's (src/control/betaSpendLimits.ts). On, the
+/// limits this app sets up from now on start at the beta figures; a limit
+/// already saved or approved keeps its numbers.
+pub const fn beta_spend_limits() -> bool {
+    match option_env!("VITE_BETA_SPEND_LIMITS") {
+        Some(v) => matches!(v.as_bytes(), b"1"),
+        None => false,
+    }
+}
+
+/// The beta figures: at most 6,000 sats a payment and 25,000 sats a week.
+pub const BETA_PER_PAYMENT_MSAT: u64 = 6_000_000;
+pub const BETA_WEEK_MSAT: u64 = 25_000_000;
+/// With the flag, a book this app has never saved starts with this all-in
+/// limit (rolling 24 hours), so the week, not the day, is the bound that binds.
+pub const BETA_BOOK_CEILING_MSAT: u64 = BETA_WEEK_MSAT;
+
+/// The all-in limit (rolling 24 hours) a book this app never saved starts
+/// with. Every profile's first number goes through here: with the beta flag
+/// no profile may start a book below one beta payment, so no hidden daily
+/// limit refuses what the per-payment and weekly figures allow.
+pub const fn new_book_ceiling_msat(beta: bool) -> u64 {
+    if beta { BETA_BOOK_CEILING_MSAT } else { PRESETS[0].ceiling_msat }
+}
+
 /// Past this many live entries, settled ones are compacted (never dropped),
 /// and a send that would need a new line beyond it is refused.
 pub const LEDGER_MAX: usize = 20_000;
@@ -177,12 +203,17 @@ fn in_window(entry: &Entry, now_ms: u64) -> bool {
 
 impl Book {
     pub fn new(node_id: &str) -> Self {
+        Self::new_for(node_id, beta_spend_limits())
+    }
+
+    /// A book never saved before. `beta`: start at the beta all-in limit.
+    pub fn new_for(node_id: &str, beta: bool) -> Self {
         let p = preset(PresetId::default());
         Self {
             version: BOOK_VERSION,
             node_id: node_id.to_string(),
             preset: p.id,
-            ceiling_msat: p.ceiling_msat,
+            ceiling_msat: new_book_ceiling_msat(beta),
             contacts: BTreeMap::new(),
             rooms: BTreeMap::new(),
             paused: false,
@@ -953,6 +984,38 @@ mod tests {
     }
 
     const ME: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+    /// VITE_BETA_SPEND_LIMITS: only a book this app never saved starts at the
+    /// beta limit; a saved book keeps the numbers it has, whatever the build.
+    #[test]
+    fn beta_spend_limits_start_only_a_new_book_higher() {
+        // The test build has the flag off: Book::new is unchanged.
+        assert!(!beta_spend_limits());
+        assert_eq!(Book::new(ME).ceiling_msat, preset(PresetId::Careful).ceiling_msat);
+        assert_eq!(Book::new_for(ME, false), Book::new(ME));
+        assert_eq!(BETA_BOOK_CEILING_MSAT, 25_000_000);
+        let beta = Book::new_for(ME, true);
+        assert_eq!(beta.ceiling_msat, BETA_BOOK_CEILING_MSAT);
+        assert_eq!(beta.preset, PresetId::Careful);
+        assert!(beta.ceiling_msat <= MAX_DAILY_MSAT);
+        // No hidden day limit below the beta figures: the first number of any
+        // profile's new book (a mainnet profile's too) comes from here.
+        assert_eq!(new_book_ceiling_msat(true), BETA_WEEK_MSAT);
+        assert!(new_book_ceiling_msat(true) >= BETA_PER_PAYMENT_MSAT);
+        assert_eq!(new_book_ceiling_msat(false), preset(PresetId::Careful).ceiling_msat);
+        assert_eq!(PRESETS[0].id, PresetId::default());
+        // A 5,000-sat payment (5,010 all-in) fits the beta book, not today's.
+        let ask = |b: &Book| plan(b, Ask {
+            target: INVOICE_PAYMENTS, room: false, max_msat: 5_010_000, first_contact_msat: None,
+            autopay: None, window: Ok(()), now_ms: 1,
+        });
+        assert!(ask(&beta).is_ok());
+        assert_eq!(ask(&Book::new(ME)).unwrap_err().code, "ceiling_exhausted");
+        // An existing book is loaded as saved: never raised to the beta number.
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), &Book::new_for(ME, false)).unwrap();
+        assert_eq!(load(dir.path(), ME).unwrap().ceiling_msat, preset(PresetId::Careful).ceiling_msat);
+    }
     const ROBIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const KIM: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const T: u64 = 1_790_000_000_000;

@@ -2,6 +2,15 @@ import { isMacOS } from './platform';
 
 /** Display copy for the control and assistant surfaces. Interpolated values stay verbatim. */
 export const controlEn = {
+  "precheckNotReady": "Your box is not ready to send yet.",
+  "precheckPaused": "Payments from this device are paused.",
+  "precheckCooldown": "Payments wait a while after a device change.",
+  "precheckSpendable": "Your box can send at most {0} sats now.",
+  "precheckPerPayment": "One payment can be at most {0} sats.",
+  "precheckSpeed": "Your box sends at most {0} sats per 10 minutes.",
+  "precheckWeekLeft": "At most {0} sats are left to send this week.",
+  "precheckDayLeft": "At most {0} sats are left to send today.",
+  "precheckInvoice": "The invoice does not fit this amount, or it has expired.",
   "caDirectionSent": "sent",
   "caDirectionReceived": "received",
   "caPersonKind": "person",
@@ -1334,6 +1343,15 @@ export const controlEn = {
 };
 
 export const controlDa: Record<keyof typeof controlEn, string> = {
+  "precheckNotReady": "Din boks er ikke klar til at sende endnu.",
+  "precheckPaused": "Betalinger fra dette apparat er sat på pause.",
+  "precheckCooldown": "Betalinger venter lidt efter en enhedsændring.",
+  "precheckSpendable": "Din boks kan højst sende {0} sats nu.",
+  "precheckPerPayment": "Én betaling kan højst være {0} sats.",
+  "precheckSpeed": "Din boks sender højst {0} sats pr. 10 minutter.",
+  "precheckWeekLeft": "Der er højst {0} sats tilbage at sende denne uge.",
+  "precheckDayLeft": "Der er højst {0} sats tilbage at sende i dag.",
+  "precheckInvoice": "Fakturaen passer ikke til beløbet, eller den er udløbet.",
   "caDirectionSent": "sendt",
   "caDirectionReceived": "modtaget",
   "caPersonKind": "person",
