@@ -1,6 +1,6 @@
 export const phoneCopy = {
   en: {
-    start: 'Connect to your box', startLine: 'On your computer: open BitSov → Settings → Devices → Add a device. A square code appears. Tap the button below and hold your phone up to it.',
+    start: 'Connect to your box', startLine: 'On the computer connected to your box: open BitSov → Settings → Devices → Add a device. A square code appears. Tap the button below and hold your phone up to it.',
     scan: 'Scan the code with the camera', scanning: 'Scan the code', scanLine: 'Allow the camera to scan the code.',
     connecting: 'Connecting to your box', connectingLine: 'This usually takes less than half a minute.',
     words: 'Are the same 4 words on your computer?', wordsLine: 'If they are, approve on your computer.', mismatch: "They don't match",
@@ -30,7 +30,7 @@ export const phoneCopy = {
     androidBiometry: 'Fingerprint isn’t turned on', androidBiometryLine: 'Turn on a fingerprint or a screen lock in Settings, then come back here.',
     biometryCancelled: 'Face ID was cancelled', androidBiometryCancelled: 'Fingerprint was cancelled', biometryCancelledLine: 'Nothing was added. Try again when you’re ready.',
     pasteHint: 'After Paste link, tap the small bubble that appears.',
-    noBox: 'No box yet? A phone connects to a box that stays on, such as a Pi or an Umbrel. The box inside the Mac app cannot connect to a phone yet.',
+    noBox: 'No box yet? A phone connects to a box that stays on, such as a Raspberry Pi. The box inside the Mac app cannot connect to a phone yet.',
     notLink: 'What you copied is not a BitSov link. Copy the link on your computer, then tap Paste link again.',
     badLink: 'This link doesn’t work', badLinkLine: 'It is not a whole BitSov link. Copy it again on your computer, and paste it here.',
     pasteInstead: 'Paste a link instead',
@@ -44,7 +44,7 @@ export const phoneCopy = {
     trustKeysStay: 'Your keys stay in the node. This phone never shows your recovery phrase and keeps no copy of it.',
   },
   da: {
-    start: 'Forbind til din boks', startLine: 'På computeren: åbn BitSov → Indstillinger → Enheder → Tilføj en enhed. Der vises en firkantet kode. Tryk på knappen herunder, og hold telefonen op foran koden.',
+    start: 'Forbind til din boks', startLine: 'På computeren, der er forbundet til din boks: åbn BitSov → Indstillinger → Enheder → Tilføj en enhed. Der vises en firkantet kode. Tryk på knappen herunder, og hold telefonen op foran koden.',
     scan: 'Scan koden med kameraet', scanning: 'Scan koden', scanLine: 'Tillad kameraet for at scanne.',
     connecting: 'Forbinder til din boks', connectingLine: 'Det tager normalt under et halvt minut.',
     words: 'Står de samme 4 ord på din computer?', wordsLine: 'Hvis de gør, så godkend på computeren.', mismatch: 'De er ikke ens',
@@ -74,7 +74,7 @@ export const phoneCopy = {
     androidBiometry: 'Fingeraftryk er ikke slået til', androidBiometryLine: 'Slå fingeraftryk eller skærmlås til i Indstillinger, og kom så tilbage hertil.',
     biometryCancelled: 'Face ID blev annulleret', androidBiometryCancelled: 'Fingeraftryk blev annulleret', biometryCancelledLine: 'Intet blev tilføjet. Prøv igen, når du er klar.',
     pasteHint: 'Efter Indsæt link: tryk på den lille boble, der dukker op.',
-    noBox: 'Ingen boks endnu? En telefon forbindes til en boks, der står tændt, fx en Pi eller en Umbrel. Boksen i Mac-appen kan endnu ikke forbindes til en telefon.',
+    noBox: 'Ingen boks endnu? En telefon forbindes til en boks, der står tændt, fx en Raspberry Pi. Boksen i Mac-appen kan endnu ikke forbindes til en telefon.',
     notLink: 'Det, du har kopieret, er ikke et BitSov-link. Kopiér linket på computeren, og tryk på Indsæt link igen.',
     badLink: 'Linket virker ikke', badLinkLine: 'Det er ikke et helt BitSov-link. Kopiér det igen på computeren, og indsæt det her.',
     pasteInstead: 'Indsæt et link i stedet',
