@@ -6322,7 +6322,8 @@ function InCallPay(props: {
     const parsed = parseAmount(amount(), denom());
     return parsed !== null && inPaymentBounds(parsed) ? parsed : null;
   };
-  const blocked = () => props.blocked || props.pending || busy() || result()?.state === 'unknown';
+  // A payment of this app whose result is still open holds this one too, as it holds every paid send.
+  const blocked = () => props.blocked || props.pending || busy() || result()?.state === 'unknown' || props.actions.queue.blocked() !== null;
   // A successful check from wallet/chat has the same authority as this card's
   // check. Only a new check clears an existing unknown; old checks cannot clear
   // a later payment, and a failed check never changes this signal.

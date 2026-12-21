@@ -2393,6 +2393,26 @@ describe('calls in the shell', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
+  it('a payment whose result is open holds in-call Pay in the next call too', async () => {
+    const host = payHost({ payment_keysend: () => { throw { code: 'node', message: 'The node did not answer.' }; } });
+    await liveCall();
+    enterCallAmount();
+    $<HTMLButtonElement>('[data-call-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(host.used('payment_keysend')).toHaveLength(1));
+    await vi.waitFor(() => expect($('[data-call-pay-status="unknown"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-dismiss]')?.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')?.disabled).toBe(false));
+    ring('audio');
+    await vi.waitFor(() => expect(FakePc.made).toHaveLength(2));
+    FakePc.made[1].connect();
+    await vi.waitFor(() => expect($('[data-call-panel="live"]')).not.toBeNull());
+    expect($('[data-call-pay-status="unknown"]')).toBeNull();
+    expect($<HTMLButtonElement>('[data-call-pay]')!.disabled).toBe(true);
+    expect(host.used('payment_keysend')).toHaveLength(1);
+  });
+
   it('in-call Pay never carries a name the contact chose for themselves', async () => {
     payHost();
     setPetname(A, null);
