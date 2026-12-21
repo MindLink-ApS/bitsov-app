@@ -988,6 +988,9 @@ button.small:not(.primary) { font-size: var(--t-xs); padding: 4px 10px; backgrou
 .door-card.refused .door-proof { color: var(--err); }
 .door-card.refused > p:not(.door-rule) { border-color: color-mix(in srgb, var(--err) 45%, transparent); }
 .track-link.knock .name { font-size: var(--t-sm); }
+.door-row .door-add { font-size: var(--t-sm); margin-inline-start: var(--s-3); }
+.door-row .door-add-form { flex-wrap: wrap; margin: var(--s-1) var(--s-3); }
+.door-row .door-add-form input { flex: 1 1 8rem; min-width: 0; }
 @media (prefers-reduced-motion: reduce) {
   .organ-row.hot, .organ-log.hot { background: none; font-weight: 600; }
   .organ.hot .organ-name { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
@@ -1166,6 +1169,22 @@ header > .money-notice { position: fixed; top: max(var(--s-2), env(safe-area-ins
 .call-panel .call-head .call-status { margin: 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.4; overflow-wrap: anywhere; }
 /* While the call is under way the head steps back for the call itself. */
 .call-panel:is([data-call-panel="live"], [data-call-panel="reconnecting"], [data-call-panel="ended"]) .call-head .call-avatar { width: 40px; height: 40px; font-size: var(--t-lg); margin-bottom: var(--s-1, 4px); }
+/* A call that waits (sending, ringing, connecting) is alive: a soft ring grows from the avatar. */
+@keyframes call-wait-ring {
+  0% { box-shadow: inset 0 0 0 1px var(--line-strong), 0 0 0 0 color-mix(in srgb, var(--accent) 40%, transparent); }
+  100% { box-shadow: inset 0 0 0 1px var(--line-strong), 0 0 0 14px color-mix(in srgb, var(--accent) 0%, transparent); }
+}
+@keyframes call-wait-fade { 50% { opacity: 0.55; } }
+.call-panel .call-head .call-avatar[data-call-waiting] { animation: call-wait-ring 1.6s ease-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  /* Nothing travels, but a waiting call must not look frozen: a slow fade in place for this one element. */
+  .call-panel .call-head .call-avatar[data-call-waiting] {
+    animation-name: call-wait-fade !important;
+    animation-duration: 2.4s !important;
+    animation-timing-function: ease-in-out !important;
+    animation-iteration-count: infinite !important;
+  }
+}
 button.danger { background: var(--err); color: var(--err-ink); border: none; }
 .call-videos { position: relative; border-radius: 10px; overflow: hidden; background: #000; aspect-ratio: 4 / 3; }
 .call-video.remote { width: 100%; height: 100%; object-fit: cover; }
