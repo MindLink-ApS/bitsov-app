@@ -8,7 +8,7 @@ let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); document.body.innerHTML = ''; });
 const tick = async () => { await new Promise(r => setTimeout(r, 0)); };
 const click = async (text: string) => { [...document.querySelectorAll('button')].find(b => b.textContent === text)!.click(); await tick(); };
-function mount(overrides: Partial<OwnerApi> = {}, props: { start?: 'create' | 'restore' | null; touchId?: boolean; onStartUsed?: () => void } = {}) {
+function mount(overrides: Partial<OwnerApi> = {}, props: { start?: 'create' | 'restore' | null; touchId?: boolean; keychainProtected?: boolean; onStartUsed?: () => void } = {}) {
   const api: OwnerApi = { create: vi.fn(async () => pending()), cancel: vi.fn(async () => {}), finalize: vi.fn(async () => {}), reconcile: vi.fn(async () => {}), restore: vi.fn(async () => {}), ...overrides };
   dispose = render(() => <LocalOwnerCeremony api={api} onComplete={() => {}} {...props} />, document.body);
   return api;
@@ -204,4 +204,17 @@ it('never shows more than the 30-minute limit, even when the clock moves between
     await click('Create identity');
     expect(document.querySelector('[data-setup-time-left]')?.textContent).toBe('You have 30 minutes to finish this step.');
   } finally { now.mockRestore(); }
+});
+
+it('says it is an unsigned development build only when the private Keychain is not there', () => {
+  const note = 'Development preview: an unsigned app has weaker Keychain protection.';
+  mount();
+  expect(document.querySelector('[data-owner-unsigned-note]')?.textContent).toBe(note);
+  dispose!(); document.body.innerHTML = '';
+  mount({}, { keychainProtected: false });
+  expect(document.body.textContent).toContain(note);
+  dispose!(); document.body.innerHTML = '';
+  mount({}, { keychainProtected: true });
+  expect(document.querySelector('[data-owner-unsigned-note]')).toBeNull();
+  expect(document.body.textContent).not.toContain('unsigned');
 });

@@ -960,6 +960,12 @@ impl NodeState {
         #[cfg(any(mobile, feature = "mobile"))]
         let local_setup_needed = false;
         let (unlock_state, pending_device) = home_unlock::locked_view(self);
+        // A signed Mac package carries the private Keychain entitlement; an
+        // unsigned development build does not and says so in owner setup.
+        #[cfg(all(not(test), target_os = "macos", desktop, not(feature = "mobile")))]
+        let keychain_protected = bitsov_ffi::client_keychain::data_protection_available();
+        #[cfg(not(all(not(test), target_os = "macos", desktop, not(feature = "mobile"))))]
+        let keychain_protected = false;
         Status {
             phone_setup: *self.phone_setup.lock().unwrap(),
             typed_unlock_supported: cfg!(any(target_os = "android", all(target_os = "macos", desktop, not(feature = "mobile")))),
@@ -971,6 +977,7 @@ impl NodeState {
             local_owner,
             owner_warning,
             owner_no_touch_id,
+            keychain_protected,
             local_setup_needed,
             initialization_repair: *self.initialization_repair.lock().unwrap(),
             network_refusal: *self.network_refusal.lock().unwrap(),
@@ -1116,6 +1123,8 @@ struct Status {
     owner_warning: Option<String>,
     /// The owner setup runs without Touch ID: this Mac cannot approve spending.
     owner_no_touch_id: bool,
+    /// This process holds the private Keychain entitlement (a signed package).
+    keychain_protected: bool,
     /// Nothing was created yet: onboarding asks where BitSov should run.
     local_setup_needed: bool,
     initialization_repair: InitializationRepair,

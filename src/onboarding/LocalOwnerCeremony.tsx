@@ -35,6 +35,8 @@ export function LocalOwnerCeremony(props: {
   api?: OwnerApi; onComplete: () => void;
   /** False on a Mac without usable Touch ID: set up, but no spending approvals. */
   touchId?: boolean;
+  /** Only a signed package hides the unsigned-build note. */
+  keychainProtected?: boolean;
   /** Initial action chosen when setting up this Mac; read once on mount. */
   start?: 'create' | 'restore' | null;
   /** Called once on mount when a non-null `start` intent has been consumed. */
@@ -181,7 +183,7 @@ export function LocalOwnerCeremony(props: {
     <h2>{t('obSetupMacOwner')}</h2>
     <p>{touchId() ? t('obRecoveryControlsIdentity') : t('obRecoveryControlsIdentityNoTouchId')}</p>
     <Show when={!touchId()}><p role="note" data-owner-no-touch-id>{t('obOwnerNoTouchId')}</p></Show>
-    <p>{t('obUnsignedPreview')}</p>
+    <Show when={props.keychainProtected !== true}><p data-owner-unsigned-note>{t('obUnsignedPreview')}</p></Show>
     <Show when={step() === 'start'}>
       <p>{t('obCreateIdentityHint')}</p>
       <button disabled={busy()} onClick={create}>{t('obCreateIdentity')}</button>
