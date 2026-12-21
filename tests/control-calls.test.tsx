@@ -2410,6 +2410,9 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect($('[data-call-panel="live"]')).not.toBeNull());
     expect($('[data-call-pay-status="unknown"]')).toBeNull();
     expect($<HTMLButtonElement>('[data-call-pay]')!.disabled).toBe(true);
+    // The card says why, and the way out is on it, with nothing counted as unsettled.
+    expect(text('[data-in-call-pay]')).toContain('Check pending result before paying');
+    expect($('[data-in-call-pay] [data-spend-reconcile]')).not.toBeNull();
     expect(host.used('payment_keysend')).toHaveLength(1);
   });
 

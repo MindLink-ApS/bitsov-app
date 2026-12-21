@@ -3334,7 +3334,7 @@ export function ControlCenter(props: Props) {
             callId={callId} view={callView()} nameOf={nameOf} reconciliation={lastReconciliation()}
             lightningId={peerById().get(callView().peer?.toLowerCase() ?? '')?.ln_pubkey ?? null}
             blocked={moneyBlocked() || grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) || !!budget()?.paused}
-            pending={callView().pendingCount > 0 || (budget()?.unsettled_msat ?? 0) > 0}
+            pending={callView().pendingCount > 0 || (budget()?.unsettled_msat ?? 0) > 0 || queue.blocked() !== null}
             spend={spend()} spendError={errors.spend ?? errors.spendPoll} now={now()} actions={actions}
             entry={!routedCalls}
           />
