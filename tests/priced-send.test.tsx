@@ -7,7 +7,7 @@ import type { Source } from '../src/control/source';
 const A = 'a'.repeat(64);
 let dispose: (() => void) | undefined;
 let mount: HTMLElement;
-afterEach(() => { dispose?.(); mount?.remove(); vi.restoreAllMocks(); });
+afterEach(() => { dispose?.(); mount?.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => mount.querySelector<T>(s)!;
 const line = () => $('[data-send-price]')?.textContent;
 // A sent message's cost is behind one tap: reveal it, then read what the owner sees.
@@ -246,4 +246,34 @@ it('shows no breakdown when the peer price is unknown or stale', async () => {
     expect($('.send-price').classList.contains('priced')).toBe(false);
     dispose?.(); mount.remove();
   }
+});
+
+it('on a phone Return is a new line and never sends; only Send sends', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)');
+  vi.spyOn(navigator, 'maxTouchPoints', 'get').mockReturnValue(5);
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  const source = sourceForSend();
+  mount = document.createElement('div'); document.body.appendChild(mount);
+  dispose = render(() => <ControlCenter source={source} active={true} ready={true} error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+  // The phone opens on the chat list; open the thread.
+  await vi.waitFor(() => expect(mount.querySelector(`[data-track="peer:${A}"]`)).not.toBeNull());
+  if (!mount.querySelector('[data-composer] textarea')) mount.querySelector<HTMLElement>(`[data-track="peer:${A}"]`)!.click();
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
+  type('gm');
+  await vi.waitFor(() => expect(line()).toBe('up to about 10 sats · includes max routing fee'));
+  const area = $<HTMLTextAreaElement>('[data-composer] textarea');
+  expect(area.getAttribute('enterkeyhint')).toBe('enter');
+  const key = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  area.dispatchEvent(key);
+  expect(key.defaultPrevented).toBe(false);
+  await Promise.resolve(); expect(source.send).not.toHaveBeenCalled();
+  $<HTMLButtonElement>('[data-send]').click();
+  await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1));
+});
+it('on a computer Return sends and the key hint says send', async () => {
+  const source = sourceForSend(); await open(source);
+  await vi.waitFor(() => expect(line()).toBe('up to about 10 sats · includes max routing fee'));
+  expect($<HTMLTextAreaElement>('[data-composer] textarea').getAttribute('enterkeyhint')).toBe('send');
+  enter();
+  await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1));
 });
