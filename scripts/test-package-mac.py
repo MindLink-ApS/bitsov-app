@@ -27,7 +27,9 @@ with open(os.environ["TRACE"], "a") as f:
                        os.environ.get("TAURI_BUNDLER_DMG_IGNORE_CI"),
                        os.environ.get("CARGO_TARGET_DIR"),
                        os.environ.get("VITE_CALL_SEAL"),
-                       os.environ.get("BITSOV_BUILD_NETWORK")]) + "\n")
+                       os.environ.get("BITSOV_BUILD_NETWORK"),
+                       os.environ.get("VITE_STARTER_BALANCE"),
+                       os.environ.get("VITE_STARTER_AUTO")]) + "\n")
 app = pathlib.Path("src-tauri/target/release/bundle/macos/BitSov.app")
 dmg = pathlib.Path("src-tauri/target/release/bundle/dmg/BitSov_0.0.1_aarch64.dmg")
 if name == "uname":
@@ -173,7 +175,7 @@ class PackagingTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.fixture.close()
 
-    def run_package(self, scenario, dmg=True, signing_env=None, call_seal=False, call_seal_env=None, beta=False, network_env=None):
+    def run_package(self, scenario, dmg=True, signing_env=None, call_seal=False, call_seal_env=None, beta=False, network_env=None, starter_env=None):
         with tempfile.TemporaryDirectory(prefix="package mac test ") as tmp:
             root = Path(tmp)
             (root / "scripts").mkdir()
@@ -219,8 +221,12 @@ class PackagingTests(unittest.TestCase):
             if call_seal_env is not None:
                 env["VITE_CALL_SEAL"] = call_seal_env
             env.pop("BITSOV_BUILD_NETWORK", None)
+            for name in ("VITE_STARTER_BALANCE", "VITE_STARTER_AUTO", "BITSOV_STARTER_HUB_NODE_ID",
+                         "BITSOV_STARTER_HUB_ADDR", "BITSOV_STARTER_HUB_LN_PUBKEY", "BITSOV_STARTER_HUB_LN_ADDR"):
+                env.pop(name, None)
             if network_env is not None:
                 env["BITSOV_BUILD_NETWORK"] = network_env
+            env.update(starter_env or {})
             env.update(signing_env or {})
             result = subprocess.run(
                 ["bash", "scripts/package-mac.sh", "--use-existing-sidecar"]
@@ -338,6 +344,16 @@ class PackagingTests(unittest.TestCase):
                 build = next(e for e in events if e[0] == "npm" and "build" in e[1])
                 self.assertIn("src-tauri/tauri.beta.conf.json", build[1])
                 self.assertEqual(build[6], "signet", result.stdout)
+                # No starter hub named: the starter balance (which needs one) stays off.
+                self.assertEqual((build[7], build[8]), ("0", "0"), result.stdout)
+        with self.subTest("hub named"):
+            result, events, _ = self.run_package("compile-fail", beta=True, starter_env={"BITSOV_STARTER_HUB_NODE_ID": "x"})
+            build = next(e for e in events if e[0] == "npm" and "build" in e[1])
+            self.assertEqual((build[6], build[7], build[8]), ("signet", None, None))
+        with self.subTest("explicit choice kept"):
+            result, events, _ = self.run_package("compile-fail", beta=True, starter_env={"VITE_STARTER_BALANCE": "1"})
+            build = next(e for e in events if e[0] == "npm" and "build" in e[1])
+            self.assertEqual((build[7], build[8]), ("1", None))
         for caller_value in ("mainnet", "regtest"):
             with self.subTest(caller_value=caller_value):
                 result, events, _ = self.run_package("success", beta=True, network_env=caller_value)
@@ -349,7 +365,7 @@ class PackagingTests(unittest.TestCase):
         result, events, _ = self.run_package("success")
         self.assertEqual(result.returncode, 0, result.stdout)
         build = next(e for e in events if e[0] == "npm" and "build" in e[1])
-        self.assertIsNone(build[6])
+        self.assertEqual((build[6], build[7], build[8]), (None, None, None))
 
     def test_call_seal_enables_both_build_flags(self):
         for dmg in (False, True):
