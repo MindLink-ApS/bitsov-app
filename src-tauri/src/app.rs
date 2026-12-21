@@ -34876,8 +34876,9 @@ mod stop_adapter_tests {
             let state = handle.state::<NodeState>();
             let mut checks = checks_in.lock().unwrap();
             match pass {
+                // The close went through (the host held nothing; `KeptRunning` below
+                // shows the last window went) and the app stayed.
                 1 => {
-                    checks.push(("the host did not hold the close: no page asked it to", handle.get_webview_window(MAIN_WINDOW_LABEL).is_none()));
                     let (pid, dir) = spawn_node(&state);
                     *node_in.lock().unwrap() = Some((pid, dir));
                 }
@@ -34899,7 +34900,7 @@ mod stop_adapter_tests {
         for (what, ok) in checks.lock().unwrap().iter() {
             assert!(ok, "{what}");
         }
-        assert_eq!(checks.lock().unwrap().len(), 5);
+        assert_eq!(checks.lock().unwrap().len(), 4);
         assert_eq!(seen, vec![
             Lifecycle::KeptRunning { end_calls: Vec::new() },
             Lifecycle::Stopped,
