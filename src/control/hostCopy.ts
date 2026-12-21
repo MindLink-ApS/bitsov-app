@@ -9,6 +9,9 @@ import { HOST_COPY_MONEY_DA } from './hostMoneyCopy';
  * guessed. English is always the host's own text.
  * `tests/host-copy.test.ts` checks this list against the host's source.
  */
+/** The host's one quote refusal with its own plain advice (control.rs, `price_cap_unavailable`). */
+export const UPGRADE_FOR_ALL_IN = 'Upgrade the node to enforce an all-in message ceiling.';
+
 export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ...HOST_COPY_MONEY_DA,
   ['A contact approval requires the exact retry price.', 'En godkendelse af kontakten kræver den præcise pris for det nye forsøg.'],
