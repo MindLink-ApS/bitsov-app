@@ -236,6 +236,17 @@ describe('answering and declining within the price shown', () => {
     expect(hangups.slice(1).every(([kind, maxHangup]) => kind !== 400 && maxHangup === undefined)).toBe(true);
   });
 
+  it('while it rings, the view holds the same hangup ceiling the offer carried (the Cancel line reads it)', async () => {
+    const ceilings: (number | undefined)[] = [];
+    const { e, last } = engine({ signal: async (_peer, kind, _plaintext, max, _minutes, maxHangup) => {
+      if (kind === 400) ceilings.push(maxHangup);
+      return { ok: true, value: { message_id: 'm', kind, amount_msat: max, total_msat: max, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: 0 } };
+    } });
+    await e.place(A, 'audio', { ...QUOTE, signal_msat: 1_500, signal_max_routing_fee_msat: 5_000 });
+    expect(last()).toMatchObject({ phase: 'ringing', hangupMaxMsat: 6_500 });
+    expect(ceilings).toEqual([6_500]);
+  });
+
   it('a waiting Accept pressed while the engine is starting another call says why nothing happened', async () => {
     let allow: (yes: boolean) => void = () => {};
     let gate = false;
