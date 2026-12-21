@@ -2221,6 +2221,12 @@ html[data-platform='ios'] .call-confirm {
    must stretch and wrap instead of taking their unwrapped max-content width. */
 .wallet-hero > .custody-more,
 .wallet-hero > .custody-note { align-self: stretch; width: 100%; max-width: 100%; min-width: 0; }
+/* The folded categories hold the total and its split. A centered flex child would take its
+   unwrapped max-content width, so it stretches like the custody line; its parts stack as before. */
+.wallet-hero > .wallet-categories { align-self: stretch; width: 100%; max-width: 100%; min-width: 0; }
+.wallet-categories > summary { min-height: 44px; cursor: pointer; overflow-wrap: anywhere; }
+.wallet-categories > :is(.label, .wallet-total, .hint) { display: block; margin-top: var(--s-2); }
+.wallet-categories > .label { font-size: var(--t-sm); color: var(--muted); letter-spacing: 0.02em; }
 .facts > dd > .custody-more,
 .facts > dd > .custody-note { max-width: 100%; min-width: 0; }
 .custody-more { display: block; max-width: 100%; min-width: 0; }

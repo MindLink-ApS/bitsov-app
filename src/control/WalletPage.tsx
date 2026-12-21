@@ -2,7 +2,7 @@ import { t as tr } from '../i18n';
 import { usePairingActivity } from '../pairingActivity';
 import { createAmountDraft } from './amountDraft';
 import { StarterBalance, type StarterBalanceProps } from './StarterBalance';
-import { activityLabel } from './wallet';
+import { activityLabel, onchainMore, spendNow } from './wallet';
 import { t } from '../i18n';
 import { SettledPayment } from './SettledPayment';
 import { SoftError } from './SoftError';
@@ -21,7 +21,7 @@ import { qrSvg } from '../qr';
 import { copyPlainText } from '../assistant/copy';
 import { deviceWord } from '../platform';
 import { AmountWithExact } from './ExactAmount';
-import { amount as fmtAmount, shownTotal, allIn, clock, day, routingFee, sats, satUnit, shortId } from './format';
+import { amount as fmtAmount, allIn, clock, day, groupDigits, routingFee, sats, satUnit, shortId } from './format';
 import { ambiguousThousands, amountText, inPaymentBounds, MAX_PAYMENT_MSAT, MIN_PAYMENT_MSAT, parseAmount } from './amountInput';
 import { denom } from './prefs';
 import type { CustodyMode, FundingAddress, InvoiceAmount, InvoiceStatus, InvoiceView, Message, PaymentReceipt, SpendView, WalletOverview } from './types';
@@ -40,8 +40,9 @@ export type WalletTab = 'activity' | 'channels' | 'receive' | 'send';
 /** The composer's own money actions, bound to the Wallet's receipts. */
 export type WalletActions = {
   readInvoice: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
-  pay: (bolt11: string, msat: number) => Promise<Outcome<PaymentReceipt>>;
-  keysend: (pubkey: string, msat: number, memo: string) => Promise<Outcome<PaymentReceipt>>;
+  /** `maxMsat` is the cap the review showed; it is sent as is. */
+  pay: (bolt11: string, msat: number, maxMsat: number) => Promise<Outcome<PaymentReceipt>>;
+  keysend: (pubkey: string, msat: number, memo: string, maxMsat: number) => Promise<Outcome<PaymentReceipt>>;
   invoice: (msat: number, note: string) => Promise<Outcome<unknown>>;
   /** The one tap that asks the node to open the ten-minute window. Pays nothing. */
   approve: () => Promise<void>;
@@ -144,6 +145,10 @@ export function WalletPage(props: {
   moneyBlocked: boolean;
   /** A payment result is not known yet: no new payment until it is checked (the reason), else null. */
   paymentHold?: string | null;
+  /** A payment's result is not known yet (check first, or unsettled in the budget): figures may change. */
+  paymentOpen?: boolean;
+  /** This app holds its paid sends until a check knows that result (check first). */
+  spendHeld?: boolean;
   spend: SpendView | null;
   /** The one tap that opens the ten-minute window (the composer's SpendBar). */
   spendGate: JSX.Element;
@@ -169,6 +174,8 @@ export function WalletPage(props: {
   reportedCustody?: CustodyMode | null;
 }) {
   const split = () => (props.wallet && !props.walletWaiting ? splitBalance(props.wallet) : null);
+  // A failed reload leaves an old snapshot in props.wallet: what can be spent is then not known.
+  const notReady = () => props.moneyBlocked || !!props.walletError;
   const [starterOpen, setStarterOpen] = createSignal(false);
 
   // Invoices we issued: read whether they were paid while this page is open.
@@ -223,15 +230,37 @@ export function WalletPage(props: {
         <Show when={!starterOpen()}>
         {props.pendingResult}
         <section class="wallet-hero" data-wallet-balance>
-          <span class="label">{t('uiNodeReportedTotal')}</span>
           <Show when={split()} fallback={<Show when={!props.walletError} fallback={<SoftError message={props.walletError!} data="wallet-read" onReconnect={props.onReconnect ?? props.onRefresh} />}><Show when={props.walletWaiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-money-not-ready>{t('moneyNotReady')}</p></Show></Show>}>
             {(s) => (
               <>
+                {/* What the person can spend now, and what comes back: never folded (fold rule 2). */}
+                {/* 0 is a known figure, so the test is null, not falsy. */}
+                {/* While this app holds its sends, nothing can be spent from it, so the figure gives way. */}
+                <Show when={!props.spendHeld} fallback={<p class="wallet-spend-now held" data-wallet-spend-held>{tr('walletSpendHeld')}</p>}>
+                <Show when={spendNow(props.wallet, notReady()) !== null} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-unknown>{tr('walletSpendUnknown')}</p>}>
+                  {(() => { const n = () => spendNow(props.wallet, notReady())!; return <p class="wallet-spend-now" data-wallet-spend-now={n()}>{n() === 1 ? tr('walletSpendNowOne') : tr('walletSpendNow', groupDigits(String(n())))}</p>; })()}
+                  {/* Unsettled elsewhere does not hold this app, but the figure is not final. */}
+                  <Show when={props.paymentOpen}><p class="hint" data-wallet-spend-may-change>{tr('walletSpendableMayChange')}</p></Show>
+                </Show>
+                </Show>
+                <Show when={(props.wallet?.channels.length ?? 0) > 0}>
+                  <p class="hint" data-wallet-channel-words-alone>{tr('walletChannelWordsAlone')}</p>
+                  <p class="hint" data-wallet-channel-comes-back>{tr('walletChannelComesBack')}</p>
+                </Show>
+                <Show when={onchainMore(props.wallet, notReady()) !== null}>
+                  {(() => { const m = onchainMore(props.wallet, notReady())!; return <>
+                    <p class="hint" data-wallet-onchain-more={m}>{m === 1 ? tr('walletOnchainMoreOne') : tr('walletOnchainMore', groupDigits(String(m)))}</p>
+                    <p class="hint" data-wallet-coins-come-back>{tr('walletCoinsComeBack')}</p>
+                  </>; })()}
+                </Show>
+                <CustodyBadgeView mode={props.custody} reportedMode={props.reportedCustody} />
+                <details class="wallet-categories" data-wallet-categories>
+                <summary>{tr('walletWhatsInside')}</summary>
+                <span class="label">{t('uiNodeReportedTotal')}</span>
                 <span class="wallet-total" data-balance-total={s().total}
                   style={{ '--wallet-amount-chars': String(sats(s().total, 'down').length), '--wallet-unit-chars': String(satUnit(s().total, 'down').length) }}>
                   {sats(s().total, 'down')}<span class="unit">{satUnit(s().total, 'down')}</span>
                 </span>
-                <CustodyBadgeView mode={props.custody} reportedMode={props.reportedCustody} />
                 <span class="hint" data-balance-pending={s().pending ?? 'unknown'}>
                   {s().pending === null ? t('uiPendingOnChainUnknown') : t('uiPending', fmtAmount(s().pending!, 'down'))}
                 </span>
@@ -262,6 +291,7 @@ export function WalletPage(props: {
                       <span class="split-name">{t('uiLightningSpendableOutboundCapacity')}</span>
                       <span class="split-amount" classList={{ unknown: s().lightning === null }}>{s().lightning === null ? t('uiUnknown') : fmtAmount(s().lightning!, 'down')}</span>
                       <span class="hint">{t('uiOutboundCapacityNotAGuaranteeAPaymentOf')}</span>
+                      <Show when={props.paymentOpen}><span class="hint" data-balance-lightning-open>{t('walletSpendableMayChange')}</span></Show>
                     </div>
                     <div class="split" data-balance-onchain-total={s().onchainTotal ?? 'unknown'}>
                       <span class="split-name">{t('uiOnChainTotal')}</span>
@@ -295,6 +325,7 @@ export function WalletPage(props: {
                     {t('uiTheseCategoriesOverlapAndDoNotAddUp')}
                   </p>
                 </Show>
+                </details>
               </>
             )}
           </Show>
@@ -673,9 +704,11 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
 
 // ---- send --------------------------------------------------------------------
 
+/** One payment as it will be sent. `maxMsat` is the cap in that request: the review shows it, and the
+ *  pay call sends it, so the two can never differ. */
 type Review =
-  | { kind: 'invoice'; bolt11: string; msat: number; payee: string }
-  | { kind: 'keysend'; pubkey: string; msat: number; memo: string };
+  | { kind: 'invoice'; bolt11: string; msat: number; maxMsat: number; payee: string }
+  | { kind: 'keysend'; pubkey: string; msat: number; maxMsat: number; memo: string };
 
 function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions }) {
   const [amount, setAmount, amountCleared] = createAmountDraft();
@@ -720,9 +753,9 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
     if (m === null) return null;
     if (r.kind === 'invoice') {
       const inv = read();
-      return inv && inv.amount_msat === m ? { kind: 'invoice', bolt11: inv.bolt11, msat: inv.amount_msat, payee: inv.payee } : null;
+      return inv && inv.amount_msat === m ? { kind: 'invoice', bolt11: inv.bolt11, msat: inv.amount_msat, maxMsat: allIn(inv.amount_msat), payee: inv.payee } : null;
     }
-    if (r.kind === 'node') return { kind: 'keysend', pubkey: r.pubkey, msat: m, memo: memo() };
+    if (r.kind === 'node') return { kind: 'keysend', pubkey: r.pubkey, msat: m, maxMsat: allIn(m), memo: memo() };
     return null;
   };
   const ready = () => !props.moneyBlocked && !props.hold && line().open && !busy() && planned() !== null;
@@ -753,7 +786,7 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
     // Consumed at dispatch: one review pays at most once.
     setReview(null);
     setBusy(true);
-    const r = await (rv.kind === 'invoice' ? props.actions.pay(rv.bolt11, rv.msat) : props.actions.keysend(rv.pubkey, rv.msat, rv.memo));
+    const r = await (rv.kind === 'invoice' ? props.actions.pay(rv.bolt11, rv.msat, rv.maxMsat) : props.actions.keysend(rv.pubkey, rv.msat, rv.memo, rv.maxMsat));
     setBusy(false);
     if (r.ok) {
       setTo('');
@@ -829,7 +862,7 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
         }
       >
         {(rv) => (
-          <div class="pay-review" data-wallet-review data-review-msat={rv().msat} data-review-max-msat={allIn(rv().msat)}>
+          <div class="pay-review" data-wallet-review data-review-msat={rv().msat} data-review-max-msat={rv().maxMsat}>
             <p class="pay-review-title">{rv().kind === 'invoice' ? t('uiPayThisLightningInvoice') : t('uiPayALightningNodeDirectly')}</p>
             <p class="hint" data-review-payee>
               {t('extraToNode95')} {shortId(rv().kind === 'invoice' ? (rv() as { payee: string }).payee : (rv() as { pubkey: string }).pubkey)}
@@ -840,7 +873,8 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
               <dt>{t('uiNetworkFee')}</dt>
               <dd data-review-fee>{t('uiUpTo178')} {fmtAmount(routingFee(rv().msat), 'up')}</dd>
               <dt>{t('uiTotalAtMost')}</dt>
-              <dd data-review-total>{shownTotal(allIn(rv().msat), [rv().msat, routingFee(rv().msat)])}</dd>
+              {/* The cap in the request, rounded up: never the sum of the rounded parts above. */}
+              <dd data-review-total>{fmtAmount(rv().maxMsat, 'up')}</dd>
               <Show when={rv().kind === 'keysend' && (rv() as { memo: string }).memo.trim()}>
                 <dt>{t('uiNote')}</dt>
                 <dd>{(rv() as { memo: string }).memo.trim()}</dd>

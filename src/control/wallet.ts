@@ -45,6 +45,24 @@ export function splitBalance(w: WalletOverview): BalanceSplit {
   };
 }
 
+/**
+ * What the person can spend now, from the host's `lightning_spendable_sats` only (whole sats,
+ * shown as is). Unknown, never 0, when the field is missing or null, or when the box is not
+ * ready for money (offline or not caught up).
+ */
+export function spendNow(w: WalletOverview | null, moneyBlocked: boolean): number | null {
+  if (!w || moneyBlocked) return null;
+  const n = w.lightning_spendable_sats;
+  return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+/** Coins on the chain that a channel could use: shown only when the host reports more than 0. */
+export function onchainMore(w: WalletOverview | null, moneyBlocked: boolean): number | null {
+  if (!w || moneyBlocked) return null;
+  const n = w.onchain_spendable_sats;
+  return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
 // ---- channels ----------------------------------------------------------------
 
 /** One channel in plain words. */

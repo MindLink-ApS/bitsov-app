@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setLanguagePref } from '../src/i18n';
+import { onboardingDa, onboardingEn } from '../src/onboarding/onboardingCopy';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import App from '../src/App';
@@ -1150,5 +1151,178 @@ describe('the Wallet page', () => {
     click('[data-activity-filter="payments"]');
     await vi.waitFor(() => expect($('[data-activity-empty]')).not.toBeNull());
     expect(text('[data-activity-scope]')).toMatch(/made in this app on this Mac/);
+  });
+
+  // What the person can spend now (UX-RT 78, red-team spec): from lightning_spendable_sats only,
+  // shown as is, unknown (never 0) when missing or when the box is not ready for money. These lines
+  // never fold; the eight categories fold under a named summary.
+  const folded = (el: Element | null) => !el || !!el.closest('[hidden], details:not([open])');
+  const closeWallet = () => { const d = dispose; dispose = undefined; d?.(); mount.remove(); vi.unstubAllGlobals(); };
+  const BREAKDOWN: WalletOverview = { ...WALLET, lightning_spendable_sats: 4210, onchain_spendable_sats: 12_500, onchain_total_sats: 13_000 };
+
+  it.each(['en', 'da'] as const)('%s: an unsettled payment alone does not hold this app: the figure stays, says it may change, and a known check clears that', async (locale) => {
+    setLanguagePref(locale);
+    const MAY = { en: 'A payment’s result is not known yet: this may still change.', da: 'Resultatet af en betaling kendes ikke endnu: tallet kan stadig ændre sig.' }[locale];
+    let unsettled = 2000;
+    const host = stubHost({
+      payments_overview: () => BREAKDOWN,
+      budget_status: () => ({ ...budget(), unsettled_msat: unsettled }),
+      spend_reconcile: () => 'Previous action settled.',
+    });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-spend-may-change]')).not.toBeNull());
+    // Sends are not held here (only a check-first result does that), so the figure is true and stays.
+    expect($('[data-wallet-spend-now]')!.getAttribute('data-wallet-spend-now')).toBe('4210');
+    expect($('[data-wallet-spend-held]')).toBeNull();
+    expect(text('[data-wallet-spend-may-change]')).toBe(MAY);
+    expect(folded($('[data-wallet-spend-may-change]'))).toBe(false);
+    expect(text('[data-balance-lightning] [data-balance-lightning-open]')).toBe(MAY);
+    unsettled = 0;
+    click('[data-wallet-page] [data-spend-reconcile]');
+    await vi.waitFor(() => expect($('[data-wallet-spend-may-change]')).toBeNull());
+    expect($('[data-balance-lightning-open]')).toBeNull();
+    expect($('[data-wallet-spend-now]')!.getAttribute('data-wallet-spend-now')).toBe('4210');
+    expect(host.used('spend_reconcile')).toHaveLength(1);
+  });
+
+  it('spend now: the host field as is, on screen; the categories fold under "What’s in your wallet"', async () => {
+    stubHost({ payments_overview: () => BREAKDOWN });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
+    expect($('[data-wallet-spend-now]')!.getAttribute('data-wallet-spend-now')).toBe('4210');
+    expect(text('[data-wallet-spend-now]').replace(/\s/g, ' ')).toBe('You can spend 4 210 sats now from your channels.');
+    expect(folded($('[data-wallet-spend-now]'))).toBe(false);
+    expect(text('[data-wallet-channel-comes-back]')).toBe('When a channel closes, your share comes back to your wallet by itself; it can take time and a small fee.');
+    expect(folded($('[data-wallet-channel-comes-back]'))).toBe(false);
+    expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12 500 sats more are on the chain; move them into a channel to use them here.');
+    expect(folded($('[data-wallet-onchain-more]'))).toBe(false);
+    expect(text('[data-wallet-coins-come-back]')).toBe('Coins on the chain come back with your recovery phrase.');
+    expect(folded($('[data-wallet-coins-come-back]'))).toBe(false);
+    const cats = $<HTMLDetailsElement>('[data-wallet-categories]')!;
+    expect(cats.open).toBe(false);
+    expect(cats.querySelector('summary')!.textContent).toBe('What’s in your wallet');
+    for (const sel of ['[data-balance-total]', '[data-balance-lightning]', '[data-balance-onchain]', '[data-wallet-basis]']) {
+      expect(cats.querySelector(sel), sel).not.toBeNull();
+    }
+    const hero = text('[data-wallet-balance]').toLowerCase();
+    expect(hero).not.toMatch(/right away|all your money/);
+  });
+
+  it('spend now: a missing field, or a box not ready for money, says unknown, never 0; a real 0 is 0', async () => {
+    stubHost({ payments_overview: () => ({ ...WALLET, lightning_spendable_sats: null, onchain_spendable_sats: 0 }) });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-spend-unknown]')).not.toBeNull());
+    expect(text('[data-wallet-spend-unknown]')).toBe('Spendable amount not known yet.');
+    expect(folded($('[data-wallet-spend-unknown]'))).toBe(false);
+    expect($('[data-wallet-spend-now]')).toBeNull();
+    expect($('[data-wallet-onchain-more]')).toBeNull();
+    closeWallet();
+
+    stubHost({
+      payments_overview: () => BREAKDOWN,
+      node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 0, e2ee_sessions: 0, pending_deliveries: 0,
+        lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), capabilities: [], money_ready: false }),
+    });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-spend-unknown]')).not.toBeNull());
+    expect($('[data-wallet-spend-now]')).toBeNull();
+    expect($('[data-wallet-onchain-more]')).toBeNull();
+    closeWallet();
+
+    stubHost({ payments_overview: () => ({ ...WALLET, lightning_spendable_sats: 0 }) });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
+    expect($('[data-wallet-spend-now]')!.getAttribute('data-wallet-spend-now')).toBe('0');
+    expect(text('[data-wallet-spend-now]')).toBe('You can spend 0 sats now from your channels.');
+  });
+
+  // A restore takes 12 or 24 words (restoreFailure.ts), so the coins line names no number, in either language.
+  it.each(['en', 'da'] as const)('the coins line names no word count (%s)', async (lang) => {
+    setLanguagePref(lang);
+    stubHost({ payments_overview: () => BREAKDOWN });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-coins-come-back]')).not.toBeNull());
+    expect(text('[data-wallet-coins-come-back]')).not.toMatch(/\d/);
+  });
+
+  it('spend now in Danish', async () => {
+    setLanguagePref('da');
+    stubHost({ payments_overview: () => BREAKDOWN });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
+    expect(text('[data-wallet-spend-now]').replace(/\s/g, ' ')).toBe('Du kan bruge 4 210 sats nu fra dine kanaler.');
+    expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12 500 sats mere ligger på kæden; flyt dem til en kanal for at bruge dem her.');
+    expect(text('[data-wallet-coins-come-back]')).toBe('Mønter på kæden kommer tilbage med din gendannelsessætning.');
+    expect(text('[data-wallet-channel-comes-back]')).toBe('Når en kanal lukkes, kommer din del selv tilbage til din wallet; det kan tage tid og et lille gebyr.');
+    expect($('[data-wallet-categories] summary')!.textContent).toBe('Hvad er der i din wallet');
+    expect(text('[data-wallet-balance]').toLowerCase()).not.toMatch(/med det samme|alle dine penge/);
+  });
+
+  it('the review total is the cap in the pay request, rounded up, never the sum of its rounded parts', async () => {
+    // 600.5 sats + a 6.005-sat fee: the cap is 606,505 msat, so 607 sats; the parts round to 601 + 7 = 608.
+    const host = stubHost({
+      spend_status: () => open(),
+      invoice_amount: (args) => ({ amount_msat: 600_500, network: 'signet', payee: PAYEE, expires_at_ms: Date.now() + 3_600_000,
+        bolt11: String(args!.bolt11).toLowerCase(), payment_hash: '00'.repeat(32), description: null }),
+    });
+    await openWallet('send');
+    await vi.waitFor(() => expect($('[data-send-amount]')).not.toBeNull());
+    type('[data-send-to]', INVOICE);
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(false));
+    click('[data-send-review]');
+    await vi.waitFor(() => expect($('[data-wallet-review]')).not.toBeNull());
+    const shownMax = Number($('[data-wallet-review]')!.getAttribute('data-review-max-msat'));
+    expect(text('[data-review-total]').replace(/\s/g, ' ')).toBe('about 607 sats');
+    expect(folded($('[data-review-total]'))).toBe(false);
+    click('[data-wallet-confirm]');
+    await vi.waitFor(() => expect(host.used('payment_pay')).toHaveLength(1));
+    const sent = host.used('payment_pay')[0].args!.max_msat as number;
+    // The figure shown is ceil(the cap sent / 1000), and that cap is the one the review held.
+    expect(sent).toBe(shownMax);
+    expect(Math.ceil(sent / 1000)).toBe(607);
+  });
+
+  // The fifth backup sentence, word for word: the wallet repeats it next to the channel figure.
+  // obBackupWhat lands with the restore-says branch; until then the literal pins below hold the same words.
+  const sentence5 = (copy: Record<string, string>, fallback: string) =>
+    copy.obBackupWhat === undefined ? fallback : copy.obBackupWhat.split(/(?<=\.)\s+/)[4];
+
+  it('next to the channel figure: channel money does not come back with the words alone, word for word from the backup screen', async () => {
+    stubHost({ payments_overview: () => BREAKDOWN });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-channel-words-alone]')).not.toBeNull());
+    expect(text('[data-wallet-channel-words-alone]')).toBe(sentence5(onboardingEn as Record<string, string>, 'Channel money does not come back with the phrase alone.'));
+    expect(text('[data-wallet-channel-words-alone]')).toBe('Channel money does not come back with the phrase alone.');
+    expect(folded($('[data-wallet-channel-words-alone]'))).toBe(false);
+    expect(folded($('[data-wallet-channel-comes-back]'))).toBe(false);
+    closeWallet();
+    setLanguagePref('da');
+    stubHost({ payments_overview: () => BREAKDOWN });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-channel-words-alone]')).not.toBeNull());
+    expect(text('[data-wallet-channel-words-alone]')).toBe(sentence5(onboardingDa as Record<string, string>, 'Penge i kanaler kommer ikke tilbage med sætningen alene.'));
+    expect(text('[data-wallet-channel-words-alone]')).toBe('Penge i kanaler kommer ikke tilbage med sætningen alene.');
+    closeWallet();
+    stubHost({ payments_overview: () => ({ ...BREAKDOWN, channels: [] }) });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
+    expect($('[data-wallet-channel-words-alone]')).toBeNull();
+  });
+
+  it('a wallet reload that fails says unknown, not the last snapshot', async () => {
+    let fail = false;
+    stubHost({ payments_overview: () => { if (fail) throw { code: 'node_unreachable', message: 'Could not reach your box.' }; return BREAKDOWN; } });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
+    expect($('[data-wallet-onchain-more]')).not.toBeNull();
+    fail = true;
+    click('[data-wallet-refresh]');
+    await vi.waitFor(() => expect($('[data-wallet-spend-unknown]')).not.toBeNull());
+    expect($('[data-wallet-spend-now]')).toBeNull();
+    expect($('[data-wallet-onchain-more]')).toBeNull();
+    expect(text('[data-wallet-balance]')).not.toContain('4 210');
+    fail = false;
+    click('[data-wallet-refresh]');
+    await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
   });
 });

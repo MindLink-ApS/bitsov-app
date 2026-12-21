@@ -52,6 +52,11 @@ setTimeout(() => {
     document.querySelector<HTMLButtonElement>('[data-profile]')!.click();
     document.querySelector<HTMLButtonElement>(scene === 'wallet' ? '[data-open-wallet]' : '[data-open-settings]')!.click();
   }
+  // The total sits under the folded categories below "You can spend": open them, so its size is measured too.
+  if (scene === 'wallet') {
+    const open = () => { const d = document.querySelector<HTMLDetailsElement>('[data-wallet-categories]'); if (d) d.open = true; else setTimeout(open, 50); };
+    open();
+  }
 }, 700);
 import { geometry } from './geometry';
 (window as any).dynamicTypeGeometry = () => geometry(scene, lang);
