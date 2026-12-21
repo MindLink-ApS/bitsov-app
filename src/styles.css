@@ -241,6 +241,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 
 .rail { display: flex; flex-direction: column; gap: var(--s-4); padding: var(--s-5) var(--s-3) var(--s-4); background: var(--sunk); border-right: 1px solid var(--line); min-height: 0; overflow-y: auto; }
 .mark { font-family: var(--font-display); font-size: var(--t-2xl); font-weight: 400; letter-spacing: -0.01em; padding: 0 var(--s-2); }
 .mark span { color: var(--accent); }
+.mark img { display: block; width: 32px; height: 32px; border-radius: 8px; }
 .node-pill { display: flex; align-items: center; gap: var(--s-2); width: 100%; text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-chip); padding: 6px 10px 6px 12px; font-size: var(--t-sm); cursor: pointer; transition: background var(--d-fast) var(--ease), border-color var(--d-fast) var(--ease); }
 .node-pill:hover:not(:disabled) { background: var(--raised); border-color: var(--line-strong); }
 .node-pill:disabled { border-color: transparent; cursor: default; }

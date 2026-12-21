@@ -1,5 +1,6 @@
 import { CallCues, IncomingCallAlerts, OutgoingRingback } from './IncomingCallAlerts';
 import { HelpLink, HelpPage } from './HelpPage';
+import brandMark from '../assets/bitsov-mark.png';
 import { createMissedCalls } from './missedCalls';
 import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab } from './PhoneShell';
 import { MediaView } from './CallMedia';
@@ -3687,8 +3688,8 @@ function Rail(props: {
     <nav class={props.phone ? 'phone-chat-list' : 'rail'} hidden={props.hidden} ref={props.listRef} tabindex={props.phone ? -1 : undefined} data-phone-list={props.phone ? '' : undefined} classList={{ 'rail-setup': !props.active }} aria-label={tr(props.phone ? 'phoneChats' : 'uiTracks')} inert={props.behind}>
       <Show when={props.phone}><h1>{tr('phoneChats')}</h1></Show>
       <Show when={!props.phone}>
-      <div class="mark">
-        Bit<span>Sov</span>
+      <div class="mark" role="img" aria-label={tr('uiBrandName')} data-brand-mark>
+        <img src={brandMark} alt="" width="32" height="32" />
       </div>
       <OnCallPill view={props.callView} onReturn={props.onReturnToCall} />
       <button class="node-pill" title={tr('uiOpenNodeSettings', props.pill.text)} aria-haspopup="dialog" data-pill={props.pill.tone} onClick={() => (props.onNode ?? props.onProfile)()} disabled={!props.active}>

@@ -1,5 +1,6 @@
 import { language, systemLanguage } from '../i18n';
 import { createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, onMount, Show, untrack } from 'solid-js';
+
 import { appPlatform, type AppPlatform } from '../platform';
 import type { DeviceView } from '../control/types';
 import type { RemoteImportView, RemotePreviewView } from '../control/source';
@@ -10,6 +11,7 @@ import { PrimaryAction } from './PrimaryAction';
 import { DelayedSpinner } from '../control/DelayedSpinner';
 import { phoneCopy } from './phoneCopy';
 import './phoneOnboarding.css';
+
 
 export type PhoneOnboardingProps = {
   status: () => NodeStatus; pairing: () => PairingView; device: () => DeviceView | null;
@@ -401,6 +403,8 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       </Show>
       {/* WebKit freezes the page while its paste bubble is up, so the hint is said before the tap. */}
       <Show when={screen() === 'start' && !manualPaste()}><p class="phone-hint" data-phone-paste-hint>{c().pasteHint}</p></Show>
+      {/* Someone who has only the phone app yet: say what a box is and where it comes from. The renderer opens no outside links. */}
+      <Show when={screen() === 'start'}><p class="phone-hint" data-phone-no-box>{c().noBox}</p></Show>
       {/* Said next to the action that caused it, not at the foot of the page. */}
       <Show when={toast()}><p class="phone-toast" role="status">{toast()}</p></Show>
       <Show when={manualPaste() && (screen() === 'start' || screen() === 'error')}><form class="phone-manual" onSubmit={e => {
