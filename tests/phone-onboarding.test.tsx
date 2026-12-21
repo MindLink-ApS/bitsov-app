@@ -653,12 +653,12 @@ it('leaves a connection that progresses alone', async () => {
   await vi.advanceTimersByTimeAsync(60_000);
   expect(document.querySelector('[data-phone-onboarding]')?.getAttribute('data-phone-onboarding')).toBe('words');
 });
-// A stale ticket (expired, used, or a code the box no longer accepts) stops at once and offers a new link.
+// A stale ticket (expired, used, or a code the box no longer accepts) stops at once and offers a new scan.
 const USED_TICKET = 'remote node refused pairing: This ticket expired, was already used, or its owner was revoked. Ask an enrolled owner device for a new ticket.';
 it.each([
-  ['en', 'This link no longer works', 'Make a new code on your computer, then paste the new link here.', 'Paste new link'],
-  ['da', 'Linket virker ikke længere', 'Lav en ny kode på computeren, og indsæt så det nye link her.', 'Indsæt nyt link'],
-])('a stale ticket the host reports offers one paste action and keeps the saved box (%s)', async (locale, heading, line, action) => {
+  ['en', 'This link no longer works', 'Make a new code on your computer, then scan it.', 'Scan again'],
+  ['da', 'Linket virker ikke længere', 'Lav en ny kode på computeren, og scan den.', 'Scan igen'],
+])('a stale ticket the host reports offers one scan action and keeps the saved box (%s)', async (locale, heading, line, action) => {
   const props = mount({ locale, status: () => ({ ready: false, node_id: null, error: null, connection_error: { kind: 'used', detail: 'x' } }) });
   await tick();
   expect(document.querySelector('h1')?.textContent).toBe(heading);
@@ -695,9 +695,9 @@ it.each([
   expect(props.forget).not.toHaveBeenCalled();
 });
 it.each([
-  ['en', 'Your box no longer accepts this phone', 'Paste new link', 'Try again'],
-  ['da', 'Din boks godkender ikke længere denne telefon', 'Indsæt nyt link', 'Prøv igen'],
-])('the typed refusal stops at one new-link action and keeps the saved box until a new link replaces it (%s)', async (locale, heading, action, tryAgain) => {
+  ['en', 'Your box no longer accepts this phone', 'Scan again', 'Try again', 'Paste new link'],
+  ['da', 'Din boks godkender ikke længere denne telefon', 'Scan igen', 'Prøv igen', 'Indsæt nyt link'],
+])('the typed refusal stops at one new-link action and keeps the saved box until a new link replaces it (%s)', async (locale, heading, action, tryAgain, pasteNew) => {
   // The host refusal text is localized through the system language.
   vi.stubGlobal('navigator', { language: locale, clipboard: { readText: vi.fn().mockResolvedValue('bitsov://pair/fresh') } });
   const [pairing, setPairing] = createSignal(INITIAL_PAIRING);
@@ -710,8 +710,8 @@ it.each([
   expect(button(tryAgain)).toBeUndefined();
   expect(props.forget).not.toHaveBeenCalled();
   expect(props.retry).not.toHaveBeenCalled();
-  // The one action reviews a new link. The saved box still has not been forgotten.
-  button(action).click(); await tick();
+  // The second way in reviews a pasted link. The saved box still has not been forgotten.
+  button(pasteNew).click(); await tick();
   expect(props.preview).toHaveBeenCalledWith('bitsov://pair/fresh');
   expect(props.forget).not.toHaveBeenCalled();
 });
@@ -959,8 +959,8 @@ it('hides a loopback address and says host diagnostics in Danish', async () => {
 });
 // Run 3 (simulator) fixes.
 it.each([
-  ['en', 'invalid remote pairing link: ticket is not valid base64', 'This link doesn’t work', 'Paste new link'],
-  ['da', 'invalid remote pairing link: ticket is not valid base64', 'Linket virker ikke', 'Indsæt nyt link'],
+  ['en', 'invalid remote pairing link: ticket is not valid base64', 'This link doesn’t work', 'Scan again'],
+  ['da', 'invalid remote pairing link: ticket is not valid base64', 'Linket virker ikke', 'Scan igen'],
 ])('a malformed link says the link is broken, never "check the connection" (%s)', async (locale, hostText, heading, action) => {
   const props = mount({ locale, preview: vi.fn().mockRejectedValue(hostText) });
   button(locale === 'en' ? 'Scan the code with the camera' : 'Scan koden med kameraet').click(); await tick();
