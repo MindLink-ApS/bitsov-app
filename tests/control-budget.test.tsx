@@ -1345,6 +1345,10 @@ describe('invisible payments in the composer and the context panel', () => {
     writeText.mockRejectedValueOnce(new Error('denied'));
     $<HTMLButtonElement>('[data-own-id-copy]')!.click();
     await waitFor(() => expect(text('[data-own-id-copied]')).toBe('Could not copy. Select the id and copy it.'));
+    // No clipboard API at all (and no copy fallback in this webview): still says so, never throws silently.
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    $<HTMLButtonElement>('[data-own-id-copy]')!.click();
+    await waitFor(() => expect(text('[data-own-id-copied]')).toBe('Could not copy. Select the id and copy it.'));
     type('[data-intro-text]', 'bitsov://introduce#tampered');
     $<HTMLButtonElement>('[data-intro-open] button[type="submit"]')!.click();
     await waitFor(() => expect(text('[data-door-error]')).toContain('signature does not match'));

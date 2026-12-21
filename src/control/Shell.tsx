@@ -1,4 +1,5 @@
 import { CallCues, IncomingCallAlerts, OutgoingRingback } from './IncomingCallAlerts';
+import { copyPlainText } from '../assistant/copy';
 import { HelpLink, HelpPage } from './HelpPage';
 import brandMark from '../assets/bitsov-mark.png';
 import { createMissedCalls } from './missedCalls';
@@ -10256,7 +10257,8 @@ function NewTrack(props: {
               <code class="address">{props.ownId}</code>
               <p class="hint" data-own-id-send-to>{tr('caSendThisIdToWhoInvitedYou')}</p>
               <button type="button" class="link" data-own-id-copy onClick={() => {
-                navigator.clipboard.writeText(props.ownId).then(() => setOwnIdCopied('ok'), () => setOwnIdCopied('fail'));
+                setOwnIdCopied(null);
+                void copyPlainText(props.ownId).then(() => setOwnIdCopied('ok'), () => setOwnIdCopied('fail'));
               }}>{tr('caCopyMyId')}</button>
               <Show when={ownIdCopied()}>
                 {(c) => <span class="hint" role="status" data-own-id-copied>{c() === 'ok' ? tr('caCopied') : tr('caSelectTheIdAndCopyIt')}</span>}
