@@ -9514,6 +9514,15 @@ function Reconcile(props: {
     setResult(null);
     setClearFor(undefined);
   }, { defer: true }));
+  // A "nothing waiting" answer holds only for the `pendingKey` it was given for. Once that
+  // changes (a settle, a new card, a new amount, even back to an old value), the answer
+  // is dropped, not hidden, so it can neither reappear nor re-fold a later check.
+  createEffect(on(() => props.pendingKey ?? null, (key) => {
+    if (clearFor() !== undefined && clearFor() !== key) {
+      setClearFor(undefined);
+      setResult(null);
+    }
+  }, { defer: true }));
   const reconcile = async () => {
     if (checking()) return;
     setChecking(true);
@@ -9523,6 +9532,13 @@ function Reconcile(props: {
       const outcome = await props.actions.reconcile();
       if (revision !== props.actions.pendingRevision()) return;
       const clear = outcome.ok && /^no pending spend\.?$/i.test(outcome.value.trim());
+      // Answered for a key that has since changed: say nothing rather than "nothing waiting".
+      if (clear && asked !== (props.pendingKey ?? null)) {
+        setClearFor(undefined);
+        setResult(null);
+        props.onChecked?.(outcome.value);
+        return;
+      }
       setClearFor(clear ? asked : undefined);
       // "No pending spend" reads as a dead end beside an approval that is still waiting.
       setResult(outcome.ok ? (clear ? tr('caNoPaymentWaiting') : outcome.value) : outcome.error.message);

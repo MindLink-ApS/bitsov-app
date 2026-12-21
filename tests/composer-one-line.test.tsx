@@ -107,7 +107,10 @@ it('keeps the composer check while the node’s unsettled amount changes under i
   await open(source);
   await vi.waitFor(() => expect($('[data-composer] [data-spend-reconcile]')).not.toBeNull());
   $('[data-composer] [data-spend-reconcile]').click();
-  await vi.waitFor(() => expect($('[data-composer] [data-reconciliation]')).not.toBeNull());
+  await vi.waitFor(() => expect(source.spendReconcile).toHaveBeenCalledTimes(1));
+  // The answer was for the old amount: no "nothing waiting" beside the new one, the check stays.
+  await new Promise((r) => setTimeout(r, 50));
+  expect(visibleUnderComposer()).not.toContain('No payment is waiting');
   expect($('[data-composer] [data-spend-reconcile]')).not.toBeNull();
   // Asked again with nothing new: now it folds.
   $('[data-composer] [data-spend-reconcile]').click();
@@ -115,3 +118,23 @@ it('keeps the composer check while the node’s unsettled amount changes under i
   await vi.waitFor(() => expect($('[data-composer] [data-spend-reconcile]')).toBeNull());
   expect($('[data-composer] [data-reconciliation]')).toBeNull();
 });
+
+it('brings the check back, without the old answer, when the amount changes after a fold', async () => {
+  const source = sourceForSend();
+  const budget = await source.budgetStatus();
+  let unsettled = 2000;
+  source.budgetStatus = async () => ({ ...budget, unsettled_msat: unsettled });
+  source.spendReconcile = vi.fn(async () => 'No pending spend.');
+  await open(source);
+  await vi.waitFor(() => expect($('[data-composer] [data-spend-reconcile]')).not.toBeNull());
+  $('[data-composer] [data-spend-reconcile]').click();
+  await vi.waitFor(() => expect($('[data-composer] [data-spend-reconcile]')).toBeNull());
+  // Settles, then the same amount is pending again: a new activity, not the one checked.
+  unsettled = 0;
+  await vi.waitFor(() => expect($('[data-composer] [data-spend-reconcile]')).toBeNull(), { timeout: 15000 });
+  await new Promise((r) => setTimeout(r, 6000));
+  unsettled = 2000;
+  await vi.waitFor(() => expect($('[data-composer] [data-spend-reconcile]')).not.toBeNull(), { timeout: 15000 });
+  expect(visibleUnderComposer()).not.toContain('No payment is waiting');
+  expect($('[data-composer] [data-reconciliation]')).toBeNull();
+}, 30000);
