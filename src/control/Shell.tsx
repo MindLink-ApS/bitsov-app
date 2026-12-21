@@ -128,6 +128,7 @@ import {
   type ThemePref,
 } from './prefs';
 import { petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
+import { nameInvitedContact, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
 import { selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
@@ -894,6 +895,26 @@ export function ControlCenter(props: Props) {
       .filter((e) => !seen.has(e.sender) && !!seen.add(e.sender))
       .map((e) => e.sender);
   });
+  /**
+   * Someone this box invited reached it for the first time (they connected, wrote, or were
+   * admitted at the door): say so once and keep them under the name typed on the invite.
+   * The node sends no "invite accepted" event; this is the first sign the app gets.
+   */
+  // Every person who joined stays listed until dismissed or opened: one refresh may bring several.
+  const [joinNotices, setJoinNotices] = createSignal<{ id: string; name: string }[]>([]);
+  const dropJoinNotice = (id: string) => setJoinNotices((all) => all.filter((n) => n.id !== id));
+  const noticeJoin = (key: string | null | undefined, sign: JoinSign = {}) => untrack(() => {
+    const box = ownId();
+    if (!box || !key || key.toLowerCase() === box.toLowerCase()) return;
+    const hit = takeJoined(box, key, sign);
+    if (!hit) return;
+    const notice = { id: hit.key, name: nameInvitedContact(hit.key, hit.name) };
+    setJoinNotices((all) => [...all.filter((n) => n.id !== notice.id), notice]);
+  });
+  createEffect(() => {
+    for (const p of peers()) if (p.connected) noticeJoin(p.node_id, { connected: true });
+    for (const e of membrane()) if (e.verdict === 'admitted') noticeJoin(e.sender, { at: e.at });
+  });
   const openKey = () => (phoneShell() && phoneTab() !== 'chats') ? null : (track() ? trackKey(track()!) : null);
   createEffect(() => { const key = openKey(); if (key) setThreads('unread', key, 0); });
   const readFocusedMissedCalls = () => {
@@ -1391,6 +1412,7 @@ export function ControlCenter(props: Props) {
               if (event.event.verdict === 'admitted') energyAfterEvent();
               return;
             }
+            if (event.type === 'message') noticeJoin(event.message.sender);
             if (event.type === 'message' && isPorchKind(event.message.kind)) return;
             // Call signals ring or steer the call; they are not chat.
             if (event.type === 'message' && isCallKind(event.message.kind)) {
@@ -2928,6 +2950,17 @@ export function ControlCenter(props: Props) {
           <Show when={moneyBlocked() && !phoneShell() && streamFrames() === 0}>
             <div class="money-notice-float">{moneyNotice()}</div>
           </Show>
+          <For each={joinNotices()}>
+            {(n) => (
+              <p class="ok-note intro-notice" data-join-notice={n.id} role="status">
+                <span data-join-notice-line>{tr('inviteJoined', n.name)}</span>{' '}
+                <button type="button" class="link" data-join-notice-open onClick={() => { dropJoinNotice(n.id); setTrack({ kind: 'peer', id: n.id }); }}>
+                  {tr('caOpenConversation')}</button>{' '}
+                <button type="button" class="link" data-join-notice-dismiss onClick={() => dropJoinNotice(n.id)}>
+                  {tr('ownerApprovalDismiss')}</button>
+              </p>
+            )}
+          </For>
           <Show when={introNotice()}>
             {(n) => (
               <p class="ok-note intro-notice" data-intro-notice={n().node_id} role="status">
@@ -2982,6 +3015,7 @@ export function ControlCenter(props: Props) {
                     nodeRooms={nodeRooms()}
                     moneyBlocked={moneyBlocked()}
                     ownId={ownId()}
+                    connectedNow={(key) => peers().some((p) => p.connected && p.node_id.toLowerCase() === key.trim().toLowerCase())}
                     source={source}
                     spend={spend()}
                     now={now()}
@@ -3779,18 +3813,21 @@ function Rail(props: {
           <h2>{tr('uiAtYourDoor')}</h2>
           <For each={props.knocks}>
             {(id) => (
-              <button
-                class="track-link knock"
-                data-door-track={`peer:${id}`}
-                aria-current={props.openKey === `peer:${id}`}
-                title={tr('uiPaidYourDoorPriceNotAContact')}
-                onClick={() => props.onOpen({ kind: 'peer', id })}
-              >
-                <span class="name" title={id} data-door-track-name>{strangerName(id)}</span>
-                <Show when={(props.unread[`peer:${id}`] ?? 0) > 0} fallback={<span class="meta">{tr('uiPaid')}</span>}>
-                  <span class="badge">{props.unread[`peer:${id}`]}</span>
-                </Show>
-              </button>
+              <div class="door-row" data-door-row={id}>
+                <button
+                  class="track-link knock"
+                  data-door-track={`peer:${id}`}
+                  aria-current={props.openKey === `peer:${id}`}
+                  title={tr('uiPaidYourDoorPriceNotAContact')}
+                  onClick={() => props.onOpen({ kind: 'peer', id })}
+                >
+                  <span class="name" title={id} data-door-track-name>{strangerName(id)}</span>
+                  <Show when={(props.unread[`peer:${id}`] ?? 0) > 0} fallback={<span class="meta">{tr('uiPaid')}</span>}>
+                    <span class="badge">{props.unread[`peer:${id}`]}</span>
+                  </Show>
+                </button>
+                <DoorAddContact id={id} />
+              </div>
             )}
           </For>
         </div>
@@ -10057,6 +10094,8 @@ function NewTrack(props: {
   nodeRooms: boolean;
   moneyBlocked: boolean;
   ownId: string;
+  /** This key is connected right now: then being connected later is no sign an invite was taken. */
+  connectedNow: (key: string) => boolean;
   source: Source;
   spend: SpendView | null;
   now: number;
@@ -10361,7 +10400,8 @@ function NewTrack(props: {
   const [hours, setHours] = createSignal(72);
   const [made, setMade] = createSignal<{ link: string; until: number } | null>(null);
   const [token, setToken] = createSignal('');
-  const [redeemed, setRedeemed] = createSignal<{ inviter: string; addr: string } | null>(null);
+  const [inviteeName, setInviteeName] = createSignal('');
+  const [redeemed, setRedeemed] = createSignal<{ inviter: string; addr: string; name: string } | null>(null);
   const [errs, setErrs] = createStore<{ create?: string; redeem?: string }>({});
   const [busy, setBusy] = createSignal(false);
 
@@ -10720,6 +10760,9 @@ function NewTrack(props: {
               e.preventDefault();
               void run('create', async () => {
                 const v = await props.source.inviteCreate(invitee(), addr(), hours());
+                // Kept on this device so the owner is told when this person first reaches the box.
+                const key = v.invitee || invitee();
+                rememberInvite(props.ownId, key, inviteeName(), v.expires_at_ms, { made: Date.now(), present: props.connectedNow(key) });
                 setMade({ link: v.invite_link, until: v.expires_at_ms });
               });
             }}
@@ -10728,6 +10771,7 @@ function NewTrack(props: {
             <p class="hint">
               {tr('caAnInviteIsBoundToOnePersonSKey')}</p>
             <input data-invitee placeholder={tr('caTheirNodeId64Hex')} value={invitee()} onInput={(e) => setInvitee(e.currentTarget.value)} aria-label={tr('caTheirNodeId')} />
+            <input data-invitee-name placeholder={tr('inviteeNameOptional')} value={inviteeName()} onInput={(e) => setInviteeName(e.currentTarget.value)} aria-label={tr('inviteeNameOptional')} maxLength={60} />
             <input data-addr placeholder={tr('caYourNodeSReachableAddressHostPort')} value={addr()} onInput={(e) => setAddr(e.currentTarget.value)} aria-label={tr('caYourNodeSAddress')} />
             <label class="row">
               <span class="hint">{tr('caValidFor')}</span>
@@ -10761,7 +10805,8 @@ function NewTrack(props: {
               e.preventDefault();
               void run('redeem', async () => {
                 const v = await props.source.inviteRedeem(token());
-                setRedeemed({ inviter: v.inviter_pubkey, addr: v.addr });
+                // An invite carries no name: the owner's own name for them, else a short form of the key.
+                setRedeemed({ inviter: v.inviter_pubkey, addr: v.addr, name: nameInvitedContact(v.inviter_pubkey) });
                 setToken('');
               });
             }}
@@ -10774,8 +10819,14 @@ function NewTrack(props: {
             </button>
             <Show when={redeemed()}>
               {(r) => (
-                <p class="ok-note" data-redeemed>
-                  {tr('caAcceptedConnectingTo')}{' '}{shortId(r().inviter)}{' '}{tr('caAtAddress')}{' '}{r().addr}{tr('caMessagesBetweenYouStillPayToBeAdmitted')}</p>
+                <div class="ok-note" data-redeemed role="status">
+                  <span data-redeemed-line>{tr('inviteConnectedWith', r().name)}</span>
+                  <details>
+                    <summary>{tr('uiDetails')}</summary>
+                    <code class="address">{r().inviter}</code>
+                    <span class="hint">{tr('endpoint')}{' '}{r().addr}</span>
+                  </details>
+                </div>
               )}
             </Show>
             <Show when={errs.redeem && errs.redeem !== MONEY_NOT_READY ? errs.redeem : null}>
@@ -10788,6 +10839,50 @@ function NewTrack(props: {
         </p>
       </div>
     </>
+  );
+}
+
+/**
+ * "Add as contact" on an "At your door" row: keeps the person under a name on this
+ * device. Shown only while the row is not a contact yet (no name of the owner's).
+ * It moves no money, asks for no approval and does not tell their box anything.
+ */
+function DoorAddContact(props: { id: string }) {
+  const [naming, setNaming] = createSignal(false);
+  const [draft, setDraft] = createSignal('');
+  const clash = () => !!draft().trim() && petnameTakenByOther(props.id, draft());
+  const save = () => {
+    const name = draft().trim();
+    if (!name || clash()) return;
+    setPetname(props.id, name);
+    setNaming(false);
+    setDraft('');
+  };
+  return (
+    <Show when={!petnameOf(props.id)}>
+      <Show
+        when={naming()}
+        fallback={
+          <button type="button" class="link door-add" data-door-add={props.id} onClick={() => { setDraft(''); setNaming(true); }}>
+            {tr('doorAddContact')}</button>
+        }
+      >
+        <form class="row door-add-form" style={{ gap: 'var(--s-2)' }} onSubmit={(e) => { e.preventDefault(); save(); }}>
+          <input
+            data-door-add-name={props.id}
+            value={draft()}
+            placeholder={tr('doorAddName')}
+            aria-label={tr('doorAddName')}
+            maxLength={60}
+            onInput={(e) => setDraft(e.currentTarget.value)}
+            ref={(el) => queueMicrotask(() => el.focus())}
+          />
+          <button type="submit" class="primary" data-door-add-save={props.id} disabled={!draft().trim() || clash()}>{tr('doorAddSave')}</button>
+          <button type="button" class="quiet" onClick={() => { setNaming(false); setDraft(''); }}>{tr('cancel')}</button>
+          <Show when={clash()}><span class="hint" role="note">{tr('contactNameClash')}</span></Show>
+        </form>
+      </Show>
+    </Show>
   );
 }
 
