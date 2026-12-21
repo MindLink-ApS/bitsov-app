@@ -17,6 +17,8 @@ import { t } from '../i18n';
  *                                     owner device it is (node #696, OWNER_DEVICE_WEEKLY_BUDGET_SELF): the host reads the
  *                                     op twice, checks every field against the node's bytes, signs, posts
  *   weeklyOpen()                    → weekly_budget_open       withdraws the console request and asks again inside the budget
+ *   pairedDevices()                 → paired_devices           GET  /pair, read only: name, day added, this device (no id, scope or spend)
+ *   weeklyFigure()                  → weekly_budget_figure     GET  /pair/grant, read only: this pairing's live weekly total, or null
  *
  * approvalApprove: the host MUST
  *   1. read the op again over this device's session and refuse (code
@@ -146,6 +148,9 @@ export type ApprovalView = {
 };
 
 /** GET /pair/device-keys: whether this pairing can approve, and its owner devices. */
+/** One row of the Devices list, as the host passes it from `GET /pair`: no id, key, scope or spend. */
+export type PairedDevice = { name: string; added_at: number; this_device: boolean };
+
 export type DeviceKeysView = {
   /** "enabled", or the reason approvals are off */
   device_approvals: string;

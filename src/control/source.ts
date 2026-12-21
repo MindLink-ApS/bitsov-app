@@ -2,7 +2,7 @@ import type { StarterStatus } from './starter';
 import type { AddInput, AddView, JoinInput, JoinView } from '../onboarding/AddDevice';
 import type { WatchSample, WatchUpdate } from './watches';
 import type { AssistantId, AssistantThread, ThreadRequest, LocalTurn } from './assistants';
-import type { ApprovalRequest, ApprovalView, DeviceKeysView } from './ownerApproval';
+import type { ApprovalRequest, ApprovalView, DeviceKeysView, PairedDevice } from './ownerApproval';
 // Where the shell's data comes from: the Rust host (Tauri commands + the
 // `node-live` event), or sample data in dev mode. The renderer never talks to
 // the node directly — no socket, no HTTP, no token (Gate G2). Every node call
@@ -216,6 +216,10 @@ export interface Source {
   weeklySelfApprove(opId: string, approvalMessage: string): Promise<ApprovalView>;
   /** Node #696: after a weekly budget was approved, withdraw the console request and ask again inside it. */
   weeklyOpen(): Promise<SpendView>;
+  /** Read only: the devices paired to the box (GET /pair), by name and day added. */
+  pairedDevices(): Promise<PairedDevice[]>;
+  /** Read only: this pairing's live weekly budget total in msat, or null without one. */
+  weeklyFigure(): Promise<number | null>;
   /** One contact's envelope, signed with Touch ID; null takes the host default. */
   /** The host names the contact in the Touch ID dialog from the node's own peer list. */
   relationApprove(peer: string, budgetMsat: number | null, perActMaxMsat: number | null): Promise<SpendView>;
@@ -406,6 +410,8 @@ export const hostSource: Source = {
   deviceKeys: () => invoke<DeviceKeysView>('owner_device_keys'),
   weeklySelfApprove: (opId, approvalMessage) => invoke<ApprovalView>('weekly_budget_self_approve', { opId, approvalMessage }),
   weeklyOpen: () => invoke<SpendView>('weekly_budget_open'),
+  pairedDevices: () => invoke<PairedDevice[]>('paired_devices'),
+  weeklyFigure: () => invoke<number | null>('weekly_budget_figure'),
   deviceKeyCancel: () => invoke<DeviceView>('device_key_cancel'),
   relationApprove: (peer, budgetMsat, perActMaxMsat) =>
     invoke<SpendView>('relation_approve', { peer, budget_msat: budgetMsat, per_act_max_msat: perActMaxMsat }),

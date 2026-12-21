@@ -315,6 +315,18 @@ pub(crate) async fn read_allowance(state: &NodeState) -> Result<Option<grant::Al
     grant::parse_allowance(&body)
 }
 
+/// A live weekly budget's total, or `None` without one (no allowance, a
+/// console allowance, or one that has run out of days).
+pub(crate) fn weekly_total(allowance: Option<&grant::Allowance>, now_s: i64) -> Option<u64> {
+    allowance.filter(|a| a.weekly_live(now_s)).and_then(|a| a.weekly_msat)
+}
+
+/// Read only: this pairing's live weekly total, for Help. Writes nothing.
+pub async fn weekly_figure(state: &NodeState) -> Result<Option<u64>, ActionError> {
+    let allowance = read_allowance(state).await?;
+    Ok(weekly_total(allowance.as_ref(), (now_ms() / 1000) as i64))
+}
+
 /// The elevation proposal for `amount_msat`, shaped to fit this pairing's
 /// live weekly budget so the node opens it without the owner. `None` (the
 /// ordinary owner path) when the node has no such budget for this pairing or

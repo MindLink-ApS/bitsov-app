@@ -29,7 +29,6 @@ const WORDS: Record<string, [string, string]> = {
     'Kopiér aldrig boksens mappe til en ny computer. Din gendannelsessætning henter din tegnebog tilbage. Penge i åbne betalingskanaler kræver, at en hjælper kører gendannelsen. Det tager dage. Gendan, før du sætter penge ind i den nye boks.',
   ],
   helpLostCap: ['It can spend at most {0} a week, until you remove it.', 'Den kan højst bruge {0} om ugen, til du fjerner den.'],
-  helpLostCapNotKnown: ['How much it can spend a week is unknown.', 'Hvor meget den højst kan bruge om ugen, er ukendt.'],
   helpQuitTitle: ['When you quit BitSov', 'Når du afslutter BitSov'],
   helpQuit: ['Quit stops your box, so you get no messages. Do not turn off the Mac during a payment.', "Afslut stopper din boks; så kan du ikke få beskeder. Sluk ikke Mac'en midt i en betaling."],
   helpSeeDevices: ['See your devices', 'Se dine enheder'],

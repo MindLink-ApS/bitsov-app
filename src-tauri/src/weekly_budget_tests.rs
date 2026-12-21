@@ -609,3 +609,19 @@ fn the_allowance_is_read_strictly_and_its_absence_is_none() {
     assert_eq!(grant::parse_allowance(r#"{"allowance":{"daily_msat":"x"}}"#).unwrap_err().code, "grant_unknown");
     assert_eq!(grant::parse_allowance("[]").unwrap_err().code, "grant_unknown");
 }
+
+// ---- the weekly figure Help shows ----------------------------------------------
+
+#[test]
+fn the_weekly_figure_is_only_a_live_weekly_budget() {
+    let now = 1_000_000;
+    // Live: the total, not the room left.
+    assert_eq!(weekly_total(Some(&allowance(2_500_000, Some(3_000_000), 86_400)), now), Some(10_000_000));
+    // Ended: none.
+    assert_eq!(weekly_total(Some(&allowance(2_500_000, Some(3_000_000), 0)), now), None);
+    assert_eq!(weekly_total(Some(&allowance(2_500_000, Some(3_000_000), -1)), now), None);
+    // A console allowance has no weekly total.
+    assert_eq!(weekly_total(Some(&allowance(2_500_000, None, 86_400)), now), None);
+    // No allowance at all.
+    assert_eq!(weekly_total(None, now), None);
+}

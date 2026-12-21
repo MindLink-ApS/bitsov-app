@@ -12,7 +12,7 @@ import { setLanguagePref, t } from '../src/i18n';
 import { amount } from '../src/control/format';
 import { appDa, appEn } from '../src/appCopy';
 import { onboardingDa, onboardingEn } from '../src/onboarding/onboardingCopy';
-import type { DeviceKeysView } from '../src/control/ownerApproval';
+import type { DeviceKeysView, PairedDevice } from '../src/control/ownerApproval';
 
 const EN = { ...appEn, ...onboardingEn } as Record<string, string>;
 const DA = { ...appDa, ...onboardingDa } as Record<string, string>;
@@ -41,7 +41,7 @@ describe('M2: when the computer with the box dies or is replaced', () => {
   });
 
   it('each new sentence stays short and the Danish says boks, never node or hub', () => {
-    for (const k of ['helpNewBox', 'helpNewBoxTitle', 'obPhraseBringsBack', 'helpLostCap', 'helpLostCapNotKnown', 'helpQuitTitle', 'helpQuit', 'devListTitle', 'devLost', 'devOnlyThis', 'devOwnerCount', 'devOwnerCountOne', 'devAdded', 'devThis', 'devReadError', 'devNone']) {
+    for (const k of ['helpNewBox', 'helpNewBoxTitle', 'obPhraseBringsBack', 'helpLostCap', 'helpQuitTitle', 'helpQuit', 'devListTitle', 'devLost', 'devOnlyThis', 'devOwnerCount', 'devOwnerCountOne', 'devAdded', 'devThis', 'devReadError', 'devNone']) {
       for (const s of DA[k].split(/(?<=[.?;])\s+/)) expect(s.split(/\s+/).length, `${k}: ${s}`).toBeLessThanOrEqual(12);
       expect(DA[k], k).not.toMatch(/\b(node|noden|hub|hubben|device|wallet|channel)\b/i);
       expect(EN[k], k).not.toMatch(/\b(node|hub)\b/i);
@@ -59,13 +59,25 @@ describe('M6: a lost phone names its weekly cap, or says it is unknown', () => {
     expect(EN.helpLostCap).toBe('It can spend at most {0} a week, until you remove it.');
   });
 
-  it('says "ukendt" when the figure is not known, never a guess', () => {
+  it('says nothing about a cap when the figure is not known, never a guess', () => {
     setLanguagePref('da');
-    show(() => <HelpPage weeklyMsat={null} />);
-    const line = mount.querySelector('[data-help-lost-cap]')!.textContent!;
-    expect(line).toContain('ukendt');
-    expect(line).not.toMatch(/\d/);
-    expect(EN.helpLostCapNotKnown).toMatch(/unknown/);
+    for (const weekly of [null, undefined, 0]) {
+      show(() => <HelpPage weeklyMsat={weekly} />);
+      const lost = mount.querySelector('[data-help-section="lost"]')!;
+      expect(lost.querySelector('[data-help-lost-cap]')).toBeNull();
+      expect(lost.textContent).not.toMatch(/ukendt|om ugen/);
+      dispose?.(); mount.remove(); dispose = undefined;
+    }
+    expect('helpLostCapNotKnown' in EN).toBe(false);
+    expect('helpLostCapNotKnown' in DA).toBe(false);
+  });
+
+  it('the figure is read from the host, on a phone only: the computer would show its own pairing, not the phone', () => {
+    const shell = readFileSync(join(__dirname, '../src/control/Shell.tsx'), 'utf8');
+    expect(shell).toContain("createResource(() => tab() === 'help' && isMobilePlatform(), () => source.weeklyFigure().catch(() => null))");
+    expect(shell).toContain('weeklyMsat={weeklyFigure()}');
+    const src = readFileSync(join(__dirname, '../src/control/source.ts'), 'utf8');
+    expect(src).toContain("weeklyFigure: () => invoke<number | null>('weekly_budget_figure')");
   });
 });
 
@@ -76,9 +88,29 @@ describe('M5: a read-only device list', () => {
     device_keys: [{ key_id: 'k-secret-id-123', fingerprint: 'ab12cd34ef56', name: 'Min telefon', registered_at: 1_765_000_000 }],
   };
 
-  it('shows name, kind, when it was added and "this device"; no button, no key or id', async () => {
+  const paired: PairedDevice[] = [
+    { name: 'Min Mac', added_at: 1_764_000_000, this_device: false },
+    { name: 'Min telefon', added_at: 1_765_000_000, this_device: true },
+  ];
+
+  it('lists every paired device from the box; kind and "this device" only on this one', async () => {
     setLanguagePref('da');
-    show(() => <DeviceList load={async () => keys} kind="phone" />);
+    show(() => <DeviceList loadPaired={async () => paired} load={async () => keys} kind="phone" />);
+    await vi.waitFor(() => expect(mount.querySelectorAll('[data-device-row]')).toHaveLength(2));
+    const [mac, phone] = [...mount.querySelectorAll('[data-device-row]')];
+    expect(mac.textContent).toContain('Min Mac');
+    expect(mac.textContent).not.toMatch(/Telefon|Computer|Denne enhed/);
+    expect(phone.textContent).toContain('Min telefon');
+    expect(phone.textContent).toContain('Telefon');
+    expect(phone.textContent).toContain('Denne enhed');
+    expect(mount.querySelector('[data-device-only-this]')).toBeNull();
+    await vi.waitFor(() => expect(mount.textContent).toContain('Din boks har 2 enheder, der kan godkende.'));
+    expect(mount.querySelectorAll('[data-device-list] button')).toHaveLength(0);
+  });
+
+  it('falls back to this device\'s own keys when the box list cannot be read', async () => {
+    setLanguagePref('da');
+    show(() => <DeviceList loadPaired={async () => { throw new Error('x'); }} load={async () => keys} kind="phone" />);
     await vi.waitFor(() => expect(mount.querySelector('[data-device-row]')).not.toBeNull());
     const row = mount.querySelector('[data-device-row]')!;
     expect(row.textContent).toContain('Min telefon');
@@ -90,12 +122,13 @@ describe('M5: a read-only device list', () => {
     expect(list.textContent).not.toMatch(/k-secret-id-123|ab12cd34ef56/);
     expect(list.textContent).toContain('Mistet en enhed? Skriv til den, der hjalp dig i gang.');
     expect(list.textContent).toContain('Din boks har 2 enheder, der kan godkende.');
+    expect(mount.querySelector('[data-device-only-this]')!.textContent).toBe('Kun denne enhed vises her.');
     expect(EN.devLost).toBe('Lost a device? Contact whoever helped you set up.');
   });
 
   it('says a failed read, never an empty list', async () => {
     setLanguagePref('da');
-    show(() => <DeviceList load={async () => { throw new Error('x'); }} kind="computer" />);
+    show(() => <DeviceList loadPaired={async () => { throw new Error('x'); }} load={async () => { throw new Error('x'); }} kind="computer" />);
     await vi.waitFor(() => expect(mount.querySelector('[data-device-read-error]')).not.toBeNull());
     expect(mount.querySelector('[data-device-row]')).toBeNull();
   });

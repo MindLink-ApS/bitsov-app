@@ -844,6 +844,9 @@ export function ControlCenter(props: Props) {
     setTrack({ kind: 'peer', id: card.node_id.toLowerCase() });
   };
   const [tab, setTab] = createSignal<'general' | 'body' | 'node' | 'devices' | 'wallet' | 'budget' | 'frontdoor' | 'help'>('body');
+  // Help's lost-device cap: read when Help opens, on a phone or iPad only (see the Help match). A failed read is null: no sentence, never a guess.
+  const [weeklyRead] = createResource(() => tab() === 'help' && isMobilePlatform(), () => source.weeklyFigure().catch(() => null));
+  const weeklyFigure = () => (weeklyRead.error ? null : weeklyRead() ?? null);
   // Organism view (O1): readings the organs are drawn from, each with its age.
   const [openedAt, setOpenedAt] = createSignal(Date.now());
   const [membrane, setMembrane] = createSignal<MembraneEntry[]>([]);
@@ -3195,8 +3198,9 @@ export function ControlCenter(props: Props) {
           <button class="quiet context-toggle" data-settings-close data-ios-back="settings" onClick={() => setContextOpen(false)} aria-label={tr('uiCloseSettings')}>{tr('uiClose')}</button>
         </div>
         <Switch>
-          {/* The host passes no weekly total to the renderer yet, so the lost-phone cap reads unknown rather than a guess. */}
-          <Match when={tab() === 'help'}><HelpPage onDevices={() => { setTab('devices'); setContextOpen(true); }} weeklyMsat={null} localBox={props.remote !== true && !isMobilePlatform()} /></Match>
+          {/* The weekly figure is this pairing's own: on a phone or iPad it is what that device could spend if lost. On a
+              computer it is not the phone's, so no cap sentence shows there. */}
+          <Match when={tab() === 'help'}><HelpPage onDevices={() => { setTab('devices'); setContextOpen(true); }} weeklyMsat={weeklyFigure()} localBox={props.remote !== true && !isMobilePlatform()} /></Match>
           <Match when={tab() === 'general'}>
             <SettingsDisplay own={ownStun()} />
             <Show when={notifications}>{n => <NotificationSettings notifications={n()} />}</Show>
@@ -3277,7 +3281,7 @@ export function ControlCenter(props: Props) {
               joinDevice={input => source.joinDevice(input)}
               onRegister={async () => setDevice(await source.deviceKeyRegister())}
               onCancel={async () => setDevice(await source.deviceKeyCancel())} />
-            <DeviceList load={() => source.deviceKeys()} kind={!isMobilePlatform() ? 'computer' : isIpad() ? 'tablet' : 'phone'} />
+            <DeviceList loadPaired={() => source.pairedDevices()} load={() => source.deviceKeys()} kind={!isMobilePlatform() ? 'computer' : isIpad() ? 'tablet' : 'phone'} />
           </Match>
           <Match when={tab() === 'wallet'}>
             <button type="button" class="primary soft" data-open-wallet-page onClick={() => openWallet()}>{tr('caOpenWallet')}</button>

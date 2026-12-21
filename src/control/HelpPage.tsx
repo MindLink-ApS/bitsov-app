@@ -16,16 +16,16 @@ export const HELP_SECTIONS: { title: CopyKey; body: CopyKey; id: string }[] = [
   { id: 'cost', title: 'helpCostTitle', body: 'helpCost' },
 ];
 /** Every key the Help page shows: the guard reads exactly these. */
-export const HELP_KEYS: CopyKey[] = ['helpTitle', 'helpLede', ...HELP_SECTIONS.flatMap((s) => [s.title, s.body]), 'helpSeeDevices', 'helpLostCap', 'helpLostCapNotKnown', 'helpQuitTitle', 'helpQuit'];
+export const HELP_KEYS: CopyKey[] = ['helpTitle', 'helpLede', ...HELP_SECTIONS.flatMap((s) => [s.title, s.body]), 'helpSeeDevices', 'helpLostCap', 'helpQuitTitle', 'helpQuit'];
 
-/** The lost-phone cap: the live weekly figure, or "unknown". Never a guess. */
+/** The lost-phone cap: the live weekly figure, or no sentence at all. Never a guess. */
 export const lostCapText = (weeklyMsat: number | null | undefined) =>
-  (typeof weeklyMsat === 'number' && weeklyMsat > 0 ? t('helpLostCap', amount(weeklyMsat, 'up')) : t('helpLostCapNotKnown'));
+  (typeof weeklyMsat === 'number' && weeklyMsat > 0 ? t('helpLostCap', amount(weeklyMsat, 'up')) : null);
 
 /**
  * In Settings, onDevices opens the Devices page from the lost-phone answer, so the list is one tap
  * away. Over a step (HelpLink) there is no Settings to open, so no button shows there.
- * weeklyMsat: the live weekly figure a lost device may still spend; null or absent says unknown.
+ * weeklyMsat: the live weekly figure a lost device may still spend; null or absent shows no sentence.
  * localBox: this computer runs the box, so quitting the app stops it; the quit answer shows only then.
  */
 export function HelpPage(props: { headingId?: string; onDevices?: () => void; weeklyMsat?: number | null; localBox?: boolean }) {
@@ -38,7 +38,7 @@ export function HelpPage(props: { headingId?: string; onDevices?: () => void; we
           <div class="help-section" data-help-section={s.id}>
             <h4>{t(s.title)}</h4>
             <p>{t(s.body)}</p>
-            <Show when={s.id === 'lost'}><p data-help-lost-cap>{lostCapText(props.weeklyMsat)}</p></Show>
+            <Show when={s.id === 'lost' && lostCapText(props.weeklyMsat)}>{(line) => <p data-help-lost-cap>{line()}</p>}</Show>
             <Show when={s.id === 'lost' && props.onDevices}>
               {(open) => <button type="button" class="soft" data-help-see-devices onClick={() => open()()}>{t('helpSeeDevices')}</button>}
             </Show>

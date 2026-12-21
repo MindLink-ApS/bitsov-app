@@ -84,6 +84,9 @@ mod model_launch;
 #[cfg(all(desktop, not(feature = "mobile")))]
 #[path = "dev_node.rs"]
 mod dev_node;
+#[cfg(all(desktop, not(feature = "mobile"), unix))]
+#[path = "backup_exclusion.rs"]
+mod backup_exclusion;
 // Safe desktop native wrappers. Their unsafe implementations live in bitsov-ffi.
 #[cfg(any(target_os = "ios", all(desktop, not(feature = "mobile"))))]
 #[path = "device_key.rs"]
@@ -2369,6 +2372,11 @@ async fn run_local_node(
     dev_sidecar: Option<PathBuf>,
 ) {
     let _ = std::fs::create_dir_all(data_dir);
+    // Never in a Time Machine backup: a restored stale copy can lose channel money.
+    // Best effort: a refusal is logged and never stops the box.
+    if let Err(error) = backup_exclusion::exclude(data_dir) {
+        eprintln!("[box] could not exclude the data folder from Time Machine: {error}");
+    }
 
     let owner_enabled = match local_owner::launch_enabled(
         local_owner::enabled_for(state, dev_sidecar.is_some()), config,
@@ -11322,6 +11330,28 @@ async fn weekly_budget_open(
     weekly_budget::open(state.inner()).await
 }
 
+/// Read only: this pairing's live weekly budget total, or null without one.
+#[tauri::command]
+async fn weekly_budget_figure(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+) -> Result<Option<u64>, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    weekly_budget::weekly_figure(state.inner()).await
+}
+
+/// Read only: the devices paired to the box, by short name and day added.
+#[tauri::command]
+async fn paired_devices(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+) -> Result<Vec<owner_approval::PairedDevice>, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    owner_approval::paired_devices(state.inner()).await
+}
+
 #[tauri::command]
 async fn owner_device_keys(
     window: WebviewWindow<impl tauri::Runtime>,
@@ -13479,7 +13509,9 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             owner_approval_approve,
             weekly_budget_self_approve,
             weekly_budget_open,
+            weekly_budget_figure,
             owner_device_keys,
+            paired_devices,
             add_device,
             join_device,
             device_key_status,
@@ -34547,7 +34579,9 @@ mod assistant_acl_tests {
                 "owner_approval_approve",
                 "weekly_budget_self_approve",
                 "weekly_budget_open",
+                "weekly_budget_figure",
                 "owner_device_keys",
+                "paired_devices",
                 "add_device",
                 "join_device",
                 "device_key_status",
