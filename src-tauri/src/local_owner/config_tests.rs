@@ -296,6 +296,11 @@ fn assert_bootstrap_matches_node_init(binary: &Path, network: &str) {
     assert_eq!(app["calls"]["max_call_minutes"].as_integer(), Some(10));
     assert_eq!(node["calls"]["max_call_minutes"].as_integer(), Some(60));
     node["calls"]["max_call_minutes"] = 10.into();
+    // A signet box opens its door with a price; the node's own default stays the
+    // closed door, checked below with the other omitted defaults.
+    let door = app.as_table_mut().unwrap().remove("admission_mode");
+    let expected = (network == "signet").then(|| toml::Value::from("price_open"));
+    assert_eq!(door, expected, "{network}");
     normalize_paths(&mut app, &app_dir, "identity/mnemonic.txt");
     normalize_paths(&mut node, &node_dir, "mnemonic.txt");
     remove_documented_web_defaults(&mut node);

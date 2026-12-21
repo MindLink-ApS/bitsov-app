@@ -69,7 +69,6 @@ export const DANISH_LONGER: Record<string, number> = {
   uiApproveAgainToKeepSending: 8,
   uiCallsMayNotConnectAcrossNetworksYet: 10,
   uiMicOffNote: 17,
-  uiPriceUnavailableFirstContactQuoteExpired: 9,
   uiPriceUnavailableFirstContactQuoteUnavailable: 9,
   uiYourDailyApprovalEnded: 7,
   undeliveredStopBody: 13,
