@@ -160,11 +160,12 @@ it('keeps an unknown payment result explicit and never offers the text for a res
   expect($('[data-composer-note]')?.textContent).not.toMatch(/try again/i);
 });
 
-it.each(['No route or channel to this peer yet.', 'Peer offline.', 'Quote unavailable.'])('shows the host quote failure without an upgrade claim: %s', async (reason) => {
+it.each(['No route or channel to this peer yet.', 'Peer offline.', 'Quote unavailable.'])('says the price cannot be read, without an upgrade claim or host text: %s', async (reason) => {
   const source = sourceForSend();
   source.priceQuote = async () => ({ ...quote, peer_msat: null, send_unavailable: reason });
   await open(source);
-  await vi.waitFor(() => expect(line()).toBe(`price unavailable · ${reason}`));
+  await vi.waitFor(() => expect(line()).toBe('The price can’t be read right now.'));
+  expect($('[data-composer-info] [data-price-detail]')?.textContent).toBe(reason);
   expect(line()).not.toContain('Upgrade');
   expect($<HTMLButtonElement>('[data-send]').disabled).toBe(true);
 });
