@@ -2286,9 +2286,14 @@ html[data-platform='ios'] .call-confirm {
    (back chevron, avatar, name over "online · 2 sats", call and settings), one translucent tab
    bar below (icon over label, the selected tab tinted). Hairlines, no boxes. */
 .head-avatar { display: none; }
-.cc[data-phone-shell='true'] .phone-status { padding: 0; border-bottom: 0; background: transparent; max-height: 45vh; }
-.cc[data-phone-shell='true'] .phone-status > .node-pill { display: none; }
+/* The status header keeps its height cap (15% on a phone on its side), so a wrapped status never
+   pushes the chat's message bar out of reach. */
+.cc[data-phone-shell='true'] .phone-status { padding: 0; border-bottom: 0; background: transparent; }
 .cc[data-phone-shell='true'] .phone-status > :not(:empty) { margin: var(--s-2) var(--s-4); }
+/* The box's state stays readable over a chat, Calls and Wallet as one quiet line, not a boxed bar.
+   On Chats and You it sits beside the title instead, so the header leaves it out there. */
+.cc[data-phone-shell='true'] .phone-status > .node-pill { width: auto; margin-block: 0; padding-inline: 0; border-color: transparent; background: none; color: var(--muted); }
+.cc[data-phone-shell='true']:is(:has(.phone-chat-list:not([hidden])), :has([data-phone-you])) .phone-status > .node-pill { display: none; }
 
 /* The box's state: beside the Chats title, and under Dig. */
 .phone-list-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); min-width: 0; }
@@ -2318,6 +2323,12 @@ html[data-platform='ios'] .call-confirm {
 .cc[data-phone-in-chat='true'] .track-head > h1, .cc[data-phone-in-chat='true'] .track-head > .track-title-btn h1 { font-size: clamp(16px, 1.0625rem, 21px); font-weight: 600; line-height: 1.2; }
 .cc[data-phone-in-chat='true'] .track-head > h1 { grid-column: 2; grid-row: 1 / 3; }
 .cc[data-phone-in-chat='true'] .track-head > .thread-meta { grid-column: 2; grid-row: 2; justify-self: start; position: static; gap: 2px; min-width: 0; }
+/* The subtitle stays in its column: a long price ellipsizes, and its hit area is clipped there,
+   so it never reaches over the call buttons (a tap meant for Call must not open the price). */
+.cc[data-phone-in-chat='true'] .track-head > .thread-meta { max-width: 100%; overflow: hidden; }
+.cc[data-phone-in-chat='true'] .track-head .head-info { min-width: 0; max-width: 100%; }
+.cc[data-phone-in-chat='true'] .track-head .head-info > summary { max-width: 100%; }
+.cc[data-phone-in-chat='true'] .track-head .head-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cc[data-phone-in-chat='true'] .track-head > .sub:not(:has(.endpoint-badge)) { display: none; }
 .cc[data-phone-in-chat='true'] .track-head > .sub:has(.endpoint-badge) { grid-column: 1 / -1; grid-row: 3; }
 .cc[data-phone-in-chat='true'] .track-head > .call-buttons { grid-column: 3; grid-row: 1 / 3; margin-left: 0; }
@@ -2342,6 +2353,21 @@ html[data-platform='ios'] .call-confirm {
 .cc[data-phone-in-chat='true'] .track-head .head-refresh::after { content: ''; position: absolute; inset: -14px; }
 .cc[data-phone-in-chat='true'] .track-head .head-refresh[data-price-retry] { color: var(--warn); }
 .cc[data-phone-in-chat='true'] .track-head .head-refresh:not(.spinning):not([data-price-retry]) { display: none; }
+
+/* On touch, the name and the subtitle are each a 44 px target of their own, in two 44 px rows:
+   the name in line with Call and settings, the subtitle under it across the bar's width (so the
+   price is not cut short beside the call buttons). The Back chevron spans the taller bar. */
+@media (pointer: coarse) {
+  .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track-head { grid-template-rows: 44px 44px; row-gap: 0; padding-block: 0; }
+  .cc[data-phone-in-chat='true'] .track-head > .track-title-btn { min-width: 44px; min-height: 44px; align-self: stretch; }
+  .cc[data-phone-in-chat='true'] .track-head > .thread-meta { grid-column: 2 / -1; align-self: stretch; }
+  .cc[data-phone-in-chat='true'] .track-head > :is(.call-buttons, .context-toggle) { grid-row: 1; }
+  .cc[data-phone-in-chat='true'] .track-head .head-info > summary { min-width: 44px; min-height: 44px; align-items: flex-start; }
+  .cc[data-phone-in-chat='true'] .track-head .head-info > summary::after { content: none; }
+  .cc[data-phone-in-chat='true'] .track-head .head-refresh { min-width: 44px; min-height: 44px; }
+  .cc[data-phone-in-chat='true'] .track-head .head-refresh::after { content: none; }
+  .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track > .phone-back { height: 88px; }
+}
 
 /* The tab bar: icon over label, translucent, one hairline. */
 .cc[data-phone-shell='true'] .phone-tabs {
