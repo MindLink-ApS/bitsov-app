@@ -1,0 +1,379 @@
+import { waitFor } from './helpers/fake-clock';
+import { setLanguagePref } from '../src/i18n';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render } from 'solid-js/web';
+import App from '../src/App';
+import { ControlCenter } from '../src/control/Shell';
+import type { PairingView } from '../src/onboarding/pairing';
+import { petnameOf, resetContactsForTests, setPetname } from '../src/control/petnames';
+import { rememberInvite, resetSentInvitesForTests, takeJoined } from '../src/control/inviteJoin';
+import { sampleSource, SAMPLE_OWN_ID, SAMPLE_STRANGER } from '../src/control/sample';
+import type { LiveEvent, Peer, SpendView } from '../src/control/types';
+
+// Invites end in a named contact on both sides (UX round 398, C2): the person who
+// accepts reads one plain line with a name, the inviter is told the person joined,
+// and a paid stranger at the door can be kept as a contact. No raw key and no
+// address in a visible line; both stay under Details.
+
+const OWN = '1'.repeat(64);
+const A = 'a'.repeat(64);
+/** The person invited (not a contact yet). */
+const B = 'b'.repeat(64);
+/** The inviter, seen from the side that accepts. */
+const C = 'c'.repeat(64);
+const INVITER_ADDR = 'inviter-box.example:9735';
+const ROOM = '0f8e2b7a-1c3d-4e5f-8a9b-0c1d2e3f4a5b';
+const WINDOW = 600_000;
+
+
+const paired: PairingView = { state: 'paired', scopes: ['read', 'receive'], short_code: 'ABCD-EFGH', code_from_node: true, reason: null, remote: false, bootstrap: null };
+
+type Call = { cmd: string; args: Record<string, unknown> | undefined };
+type Reply = (args?: Record<string, unknown>) => unknown;
+
+// A #227 host: views name the grant of an open window and the request that armed it (null when closed).
+const view = (state: SpendView['state'], extra: Partial<SpendView> = {}): SpendView => ({
+  state, basis: null, open_until_ms: null, pending: null, window_ms: WINDOW, granted_op: null, armed_by_request: null, ...extra,
+});
+/** The node granted request ab12: the window's grant op is the node's own (cd34), armed by ab12. */
+const openView = (armedBy: string | null = 'ab12', grantedOp = 'cd34') =>
+  view('open', { basis: 'node_grant', open_until_ms: Date.now() + WINDOW, granted_op: grantedOp, armed_by_request: armedBy });
+
+function stubHost(overrides: Record<string, Reply> = {}) {
+  resetContactsForTests();
+  setPetname(A, 'Robin');
+  const calls: Call[] = [];
+  const callbacks = new Map<number, (e: unknown) => void>();
+  const spend = { v: view('locked') };
+  const REPLIES: Record<string, Reply> = {
+    node_status: () => ({ ready: true, node_id: OWN, error: null }),
+    trust_acknowledge: () => true,
+    pairing_status: () => paired,
+    node_overview: () => ({
+      node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+      lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
+    }),
+    peers_list: () => [{ node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null }],
+    rooms_list: () => [{ id: ROOM, name: 'Mexico build', created_by: OWN, created_at: null }],
+    room_members: () => [OWN, A],
+    room_quote: () => ({ room_id: ROOM, members: [{ node_id: A, msat: 2000, advertised: true, connected: true }], total_msat: 2000, unreachable: [], estimate: false }),
+    messages_list: () => [],
+    price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
+    payments_overview: () => ({ balance_msat: 1_000_000, lightning_outbound_msat: 500_000, channels: [{ channel_id: 'c1', peer_pubkey: `02${'c1'.repeat(32)}`, capacity_msat: 1_000_000, local_balance_msat: 500_000, remote_balance_msat: 400_000, active: true }] }),
+    fund_state: () => null,
+    file_price: () => ({ principal_msat: 3000, max_routing_fee_msat: 5000, total_msat: 8000 }),
+    spend_status: () => spend.v,
+    spend_request: () => {
+      spend.v = view('pending', { pending: { op_id: 'ab12', expires_at_ms: Date.now() + 900_000, owner_action: 'konsensus grant --op ab12', owner_can_grant: true } });
+      return { ...spend.v, request_id: 'ab12' };
+    },
+    spend_lock: () => (spend.v = view('locked')),
+    message_send: (args) => ({ message_id: 'sent-1', recipient: args!.recipient, is_room: args!.is_room, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() }),
+    invoice_amount: (args) =>
+      String(args!.bolt11).startsWith('lntb10n')
+        ? { amount_msat: 1000, network: 'testnet', payee: `02${'cd'.repeat(32)}`, expires_at_ms: Date.now() + 3_600_000, bolt11: String(args!.bolt11).trim().toLowerCase(), payment_hash: '07'.repeat(32), description: null }
+        : Promise.reject({ code: 'invalid', message: 'that is not a Lightning invoice' }),
+    payment_pay: (args) => ({ method: 'invoice', amount_msat: args!.amount_msat, status: 'settled', paid_at_ms: Date.now() }),
+    payment_keysend: (args) => ({ method: 'keysend', amount_msat: args!.amount_msat, status: 'settled', paid_at_ms: Date.now() }),
+    invoice_create: (args) => ({ bolt11: 'lntb210n1sample', amount_msat: args!.amount_msat, note: args!.note || null, expires_at_ms: Date.now() + 3_600_000 }),
+    file_send: (args) => ({ message_id: 'file-1', recipient: args!.recipient, filename: args!.filename, size_bytes: 2, delivered: true, amount_msat: 3000, sent_at_ms: Date.now() }),
+    invite_redeem: () => ({ inviter_pubkey: C, addr: INVITER_ADDR }),
+    invite_create: (args) => ({ invite_id: 'i1', invite_link: 'bitsov://invite/tok', invitee: args!.invitee, expires_at_ms: Date.now() + 86_400_000 }),
+    live_link: () => null,
+    'plugin:event|listen': () => 1,
+    'plugin:event|unlisten': () => null,
+    ...overrides,
+  };
+  vi.stubGlobal('__TAURI_INTERNALS__', {
+    transformCallback: (cb: (e: unknown) => void) => {
+      const id = callbacks.size + 1;
+      callbacks.set(id, cb);
+      return id;
+    },
+    invoke: (cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      const reply = REPLIES[cmd];
+      if (!reply) return Promise.reject(new Error(`unexpected ${cmd}`));
+      try {
+        return Promise.resolve(reply(args));
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    },
+  });
+  vi.stubGlobal('__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => {} });
+  const emitLive = (payload: LiveEvent) => {
+    const listen = calls.find((c) => c.cmd === 'plugin:event|listen');
+    callbacks.get(listen!.args!.handler as number)!({ event: 'node-live', id: 1, payload });
+  };
+  const used = (cmd: string) => calls.filter((c) => c.cmd === cmd);
+  return { calls, emitLive, spend, used };
+}
+
+describe('accepting and making invites', () => {
+  let dispose: (() => void) | undefined;
+  let mount: HTMLElement;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetSentInvitesForTests();
+  });
+
+  afterEach(() => {
+    setLanguagePref('en');
+    dispose?.();
+    dispose = undefined;
+    mount?.remove();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    resetSentInvitesForTests();
+  });
+
+  const $ = <T extends Element = HTMLElement>(sel: string) => mount.querySelector<T>(sel);
+  const text = (sel: string) => $(sel)?.textContent ?? '';
+  const type = (sel: string, value: string) => {
+    const el = $<HTMLInputElement | HTMLTextAreaElement>(sel)!;
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  /** Text a person sees without opening any Details fold. */
+  const visible = (el: Element) => {
+    const copy = el.cloneNode(true) as Element;
+    copy.querySelectorAll('details').forEach((d) => d.remove());
+    return copy.textContent ?? '';
+  };
+
+  async function openShell() {
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <App />, mount);
+    const confirm = (b: Element) => /I understand|Jeg forstår/.test(b.textContent ?? '');
+    await waitFor(() => expect([...mount.querySelectorAll('button')].some(confirm)).toBe(true));
+    [...mount.querySelectorAll<HTMLButtonElement>('button')].find(confirm)!.click();
+    await waitFor(() => expect($(`[data-track="peer:${A}"]`)?.getAttribute('aria-current')).toBe('true'));
+  }
+
+  async function openNewTrack(host: ReturnType<typeof stubHost>) {
+    await openShell();
+    $<HTMLButtonElement>('[data-track="new"]')!.click();
+    await waitFor(() => expect($('[data-invite-redeem]')).not.toBeNull());
+    host.spend.v = openView();
+    await waitFor(() => expect(text('[data-invite-accept-submit]')).toBe('Accept invite'), { timeout: 5000 });
+  }
+
+  async function accept() {
+    type('[data-invite-token]', 'bitsov://invite/tok');
+    $<HTMLButtonElement>('[data-invite-accept-submit]')!.click();
+    await waitFor(() => expect($('[data-redeemed]')).not.toBeNull());
+    return $('[data-redeemed]')!;
+  }
+
+  it('on accept says one plain line with a short name, never the raw key or address, and names the contact', async () => {
+    const host = stubHost();
+    await openNewTrack(host);
+    const done = await accept();
+    const line = done.querySelector('[data-redeemed-line]')!;
+    expect(line.textContent).toBe(`You're connected with ${C.slice(0, 8)}.`);
+    const seen = visible(done);
+    expect(seen).not.toContain(C);
+    expect(seen).not.toContain(INVITER_ADDR);
+    expect(seen).not.toContain('Connecting');
+    expect(seen).not.toContain('pay to be admitted');
+    // The raw details stay one tap away, under a closed Details fold.
+    const details = done.querySelector<HTMLDetailsElement>('details')!;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain(C);
+    expect(details.textContent).toContain(INVITER_ADDR);
+    // The contact is kept under that name.
+    expect(petnameOf(C)).toBe(C.slice(0, 8));
+  }, 10_000);
+
+  it('on accept keeps the name the owner already gave that person', async () => {
+    const host = stubHost();
+    setPetname(C, 'Anna');
+    await openNewTrack(host);
+    await accept();
+    expect(text('[data-redeemed-line]')).toBe("You're connected with Anna.");
+    expect(petnameOf(C)).toBe('Anna');
+  }, 10_000);
+
+  it('says it in plain Danish', async () => {
+    setLanguagePref('da');
+    const host = stubHost();
+    setPetname(C, 'Anna');
+    await openShell();
+    $<HTMLButtonElement>('[data-track="new"]')!.click();
+    await waitFor(() => expect($('[data-invite-redeem]')).not.toBeNull());
+    host.spend.v = openView();
+    await waitFor(() => expect(text('[data-invite-accept-submit]')).toBe('Acceptér invitation'), { timeout: 5000 });
+    await accept();
+    expect(text('[data-redeemed-line]')).toBe('Du er forbundet med Anna.');
+  }, 10_000);
+
+  async function invite(host: ReturnType<typeof stubHost>, name: string | null) {
+    await openNewTrack(host);
+    type('[data-invitee]', B);
+    type('[data-addr]', INVITER_ADDR);
+    if (name !== null) type('[data-invitee-name]', name);
+    $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+    await waitFor(() => expect(text('[data-invite-link]')).toContain('bitsov://invite/tok'));
+  }
+
+  const message = (id: string) =>
+    ({ type: 'message', message: { id, kind: 0, sender: B, recipient: OWN, timestamp: Date.now(), plaintext: 'hi', payment_amount_msat: null } }) as LiveEvent;
+
+  it('tells the inviter when the invited person first reaches the box, under the name typed on the invite', async () => {
+    const host = stubHost();
+    await invite(host, 'Anna');
+    expect($('[data-join-notice]')).toBeNull();
+    host.emitLive(message('m1'));
+    await waitFor(() => expect($('[data-join-notice]')).not.toBeNull());
+    expect(text('[data-join-notice-line]')).toBe('Anna joined');
+    expect(visible($('[data-join-notice]')!)).not.toContain(B.slice(0, 16));
+    expect(petnameOf(B)).toBe('Anna');
+    // Only the first time.
+    $<HTMLButtonElement>('[data-join-notice-dismiss]')!.click();
+    host.emitLive(message('m2'));
+    await vi.advanceTimersByTimeAsync(50);
+    expect($('[data-join-notice]')).toBeNull();
+  }, 10_000);
+
+  it('names the invited person by a short key when the invite had no name, and says it in Danish', async () => {
+    setLanguagePref('da');
+    const host = stubHost();
+    await openShell();
+    $<HTMLButtonElement>('[data-track="new"]')!.click();
+    await waitFor(() => expect($('[data-invite-create]')).not.toBeNull());
+    host.spend.v = openView();
+    await waitFor(() => expect($<HTMLButtonElement>('[data-invite-create-submit]')!.textContent).toBe('Opret invitation'), { timeout: 5000 });
+    type('[data-invitee]', B);
+    type('[data-addr]', INVITER_ADDR);
+    $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+    await waitFor(() => expect(text('[data-invite-link]')).toContain('bitsov://invite/tok'));
+    host.emitLive(message('m1'));
+    await waitFor(() => expect($('[data-join-notice]')).not.toBeNull());
+    expect(text('[data-join-notice-line]')).toBe(`${B.slice(0, 8)} er kommet med`);
+    expect(petnameOf(B)).toBe(B.slice(0, 8));
+  }, 10_000);
+
+  it('shows every invited person who first appears in the same refresh, not only the last', async () => {
+    const D = 'd'.repeat(64);
+    const peers: { list: Peer[] } = { list: [{ node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null }] };
+    stubHost({ peers_list: () => peers.list });
+    rememberInvite(OWN, B, 'Anna', Date.now() + 86_400_000, { made: Date.now(), present: false });
+    rememberInvite(OWN, D, 'Dana', Date.now() + 86_400_000, { made: Date.now(), present: false });
+    await openShell();
+    expect($('[data-join-notice]')).toBeNull();
+    // Both reach the box before the next contacts read.
+    peers.list = [...peers.list, { node_id: B, addr: null, label: null, connected: true, fingerprint: null }, { node_id: D, addr: null, label: null, connected: true, fingerprint: null }];
+    await vi.advanceTimersByTimeAsync(16_000);
+    await waitFor(() => expect(mount.querySelectorAll('[data-join-notice]').length).toBe(2));
+    const lines = [...mount.querySelectorAll('[data-join-notice-line]')].map((e) => e.textContent);
+    expect(lines.sort()).toEqual(['Anna joined', 'Dana joined']);
+    // Dismissing one keeps the other.
+    $<HTMLButtonElement>(`[data-join-notice="${B}"] [data-join-notice-dismiss]`)!.click();
+    await waitFor(() => expect(mount.querySelectorAll('[data-join-notice]').length).toBe(1));
+    expect(text('[data-join-notice-line]')).toBe('Dana joined');
+  }, 10_000);
+
+  it('does not call someone joined who was already connected when invited, until they write', async () => {
+    const host = stubHost({
+      peers_list: () => [
+        { node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null },
+        { node_id: B, addr: null, label: null, connected: true, fingerprint: null },
+      ],
+    });
+    await invite(host, 'Anna');
+    // Later contact reads still show them connected: that is old presence, not a join.
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect($('[data-join-notice]')).toBeNull();
+    // A message from them after the invite is a fresh sign: now they joined.
+    host.emitLive(message('m1'));
+    await waitFor(() => expect(text('[data-join-notice-line]')).toBe('Anna joined'));
+  }, 10_000);
+
+  it('a door admission from before the invite is not a join; one after it is', () => {
+    const made = 1_000_000;
+    rememberInvite(OWN, B, 'Anna', made + 86_400_000, { made, present: false });
+    expect(takeJoined(OWN, B, { at: made - 1 })).toBeNull();
+    expect(takeJoined(OWN, B, { at: made })?.name).toBe('Anna');
+    // Someone already connected when invited does not join by being connected.
+    rememberInvite(OWN, B, 'Anna', made + 86_400_000, { made, present: true });
+    expect(takeJoined(OWN, B, { connected: true })).toBeNull();
+    expect(takeJoined(OWN, B, {})?.name).toBe('Anna');
+    // An invite saved before these fields existed still joins on any sign.
+    localStorage.setItem('bitsov.invites.sent.v1', JSON.stringify({ [OWN]: [{ key: B, name: 'Anna', until: made }] }));
+    expect(takeJoined(OWN, B, { at: 0, connected: true })?.name).toBe('Anna');
+  });
+
+  it('says nothing for a sender nobody invited', async () => {
+    const host = stubHost();
+    await openShell();
+    host.emitLive(message('m1'));
+    await vi.advanceTimersByTimeAsync(50);
+    expect($('[data-join-notice]')).toBeNull();
+    expect(petnameOf(B)).toBeNull();
+  }, 10_000);
+});
+
+describe('at your door', () => {
+  let dispose: (() => void) | undefined;
+  let mount: HTMLElement;
+  afterEach(() => {
+    dispose?.();
+    mount?.remove();
+    setLanguagePref('en');
+    resetContactsForTests();
+  });
+  const $ = <T extends HTMLElement = HTMLElement>(sel: string) => mount.querySelector<T>(sel);
+
+  function start() {
+    resetContactsForTests();
+    const source = sampleSource({ firstLiveMs: 1e9, organism: 'v2' });
+    source.onLive = (handler) => {
+      handler({ type: 'link', state: 'open', detail: null });
+      return Promise.resolve(() => {});
+    };
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <ControlCenter source={source} active={true} ready={true} error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+  }
+
+  it.each([
+    ['en', 'Add as contact', 'Save'],
+    ['da', 'Tilføj som kontakt', 'Gem'],
+  ] as const)('a stranger at the door can be kept as a named contact, with no approval (%s)', async (lang, add, save) => {
+    setLanguagePref(lang);
+    start();
+    await vi.waitFor(() => expect($(`[data-door-add="${SAMPLE_STRANGER}"]`)).not.toBeNull());
+    const button = $<HTMLButtonElement>(`[data-door-add="${SAMPLE_STRANGER}"]`)!;
+    expect(button.textContent).toBe(add);
+    // Not inside the row's own button.
+    expect(button.closest('[data-door-track]')).toBeNull();
+    button.click();
+    const input = await vi.waitFor(() => {
+      const el = $<HTMLInputElement>(`[data-door-add-name="${SAMPLE_STRANGER}"]`);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    input.value = 'Maya';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const saveBtn = $<HTMLButtonElement>(`[data-door-add-save="${SAMPLE_STRANGER}"]`)!;
+    expect(saveBtn.textContent).toBe(save);
+    saveBtn.click();
+    await vi.waitFor(() => expect(petnameOf(SAMPLE_STRANGER)).toBe('Maya'));
+    // The row now shows the name, and the action is gone: it is a contact.
+    await vi.waitFor(() => expect($(`[data-door-track="peer:${SAMPLE_STRANGER}"] [data-door-track-name]`)!.textContent).toBe('Maya'));
+    expect($(`[data-door-add="${SAMPLE_STRANGER}"]`)).toBeNull();
+    // No approval or spend was asked for.
+    expect($('[data-approval]')).toBeNull();
+  });
+
+  it('shows no add action for a door row that already has a name', async () => {
+    start();
+    setPetname(SAMPLE_STRANGER, 'Maya');
+    await vi.waitFor(() => expect($(`[data-door-track="peer:${SAMPLE_STRANGER}"]`)).not.toBeNull());
+    expect($(`[data-door-add="${SAMPLE_STRANGER}"]`)).toBeNull();
+  });
+});

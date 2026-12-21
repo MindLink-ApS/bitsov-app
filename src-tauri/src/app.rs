@@ -5404,7 +5404,7 @@ async fn node_offers(state: &NodeState, capability: &str) -> bool {
 async fn retry_contact_budget(state: &NodeState, recipient: &str, cap: u64) -> Result<u64, ActionError> {
     if state.node_grant.lock().unwrap().is_none() { return Ok(cap); }
     let grant = read_grant(state).await?.ok_or_else(grant::ended)?;
-    grant.check(cap, Some(recipient), now_ms())?;
+    grant.check_under(grant::PaymentCap::FirstContact(cap), cap, Some(recipient), now_ms())?;
     // Genome forbids changing an existing recipient budget while issuing
     // a one-use approval. The retry price remains the separate per-call cap.
     Ok(grant.per_recipient_msat.get(recipient).copied().unwrap_or(cap))
@@ -5425,7 +5425,9 @@ async fn do_first_contact_request(state: &NodeState, recipient: &str, max_msat: 
     }
     let fence = approval_fence(state);
     let grant = read_grant(state).await?.ok_or_else(grant::ended)?;
-    grant.check(max_msat, Some(&recipient), now_ms())?;
+    // As the node: the send this approval covers is capped by its total, at
+    // most 100 sats and the signed per-payment limit, not the message cap.
+    grant.check_under(grant::PaymentCap::FirstContact(max_msat), max_msat, Some(&recipient), now_ms())?;
     if contact_budget_msat < max_msat || contact_budget_msat > grant.budget_msat || max_msat > 100_000 {
         return Err(ActionError::invalid("The contact budget must cover this first message within the node's grant."));
     }
@@ -5508,7 +5510,11 @@ async fn node_session_with(state: &NodeState, recipient: &str) -> bool {
 
 /// A receipt only lets the app attempt compose; the node independently checks
 /// and consumes the actual single-use grant, under the reviewed budget.
-async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64, contact_budget_msat: u64, offered: bool) -> Result<(), ActionError> {
+///
+/// True when the send goes out under the owner's single-use approval for
+/// exactly `max_msat`; false when no approval is used (an admitted contact, no
+/// grant, or a node without the capability), where the message cap stands.
+async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64, contact_budget_msat: u64, offered: bool) -> Result<bool, ActionError> {
     let guard = state.owner_contact.lock().unwrap().as_ref().and_then(|p| p.device_guard_id()).map(str::to_owned);
     let result = async {
     let matching = || state.owner_contact.lock().unwrap().as_ref().filter(|p| {
@@ -5521,10 +5527,10 @@ async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64
     // grant does not budget, the node still demands its single-use grant and
     // pays nothing. An approval the owner gave for exactly these terms is used.
     if matching().is_none() && node_session_with(state, recipient).await {
-        return Ok(());
+        return Ok(false);
     }
     if state.node_grant.lock().unwrap().is_none() || !offered {
-        return if state.remote_mode.load(Ordering::SeqCst) { Err(owner_contact::unavailable()) } else { Ok(()) };
+        return if state.remote_mode.load(Ordering::SeqCst) { Err(owner_contact::unavailable()) } else { Ok(false) };
     }
     let id = matching().ok_or_else(|| ActionError::new("owner_only", "Approve this contact at your node first. Nothing was sent."))?;
     let view = do_first_contact_status(state, &id).await?;
@@ -5534,7 +5540,7 @@ async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64
         return Err(ActionError::new("owner_only", "This contact approval was cancelled."));
     }
     *pending = None;
-    Ok(())
+    Ok(true)
     }.await;
     // Discard this attempt's device guard on every return; a newer handoff keeps its own id.
     if let Some(id) = guard { do_first_contact_cancel(state, &id); }
@@ -5911,6 +5917,11 @@ struct Charge {
     /// A new call's offer: the time after which it is no longer started. Read
     /// under the money lock, before anything is reserved or sent.
     not_after_ms: Option<StartDeadline>,
+    /// The total of the owner's single-use first-contact approval this send
+    /// goes out under, when one was confirmed for it. As the node, a
+    /// one-recipient send under it is capped by `PaymentCap::FirstContact`
+    /// instead of the message cap.
+    first_contact_total: Option<u64>,
 }
 
 /// When a new call's offer stops being started, on two clocks. The time of day
@@ -6027,6 +6038,7 @@ fn plan_manual_charge(state: &NodeState, target: &str, max_msat: u64) -> Result<
         readmission_possible: false, confirmed: false, operation: false, envelope_ids: None, failure_final_on: None,
         call_window: false,
         not_after_ms: None,
+        first_contact_total: None,
     })
 }
 
@@ -6317,8 +6329,16 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
     // are bounded like messages, by the 6-sat message cap. An explicit
     // payment (invoice or keysend) is bounded by the signed per-payment
     // limit; messages, files and rooms keep the message cap.
+    // A one-recipient send under the owner's single-use first-contact
+    // approval is capped, as the node caps it, by that approval's total, at
+    // most 100 sats and the signed per-payment limit. Only a compose consumes
+    // that approval at the node; a file keeps the message cap.
+    let first_contact = charge.as_ref()
+        .filter(|c| path == "/messages/compose" && !c.room && body["is_room"].as_bool() != Some(true))
+        .and_then(|c| c.first_contact_total);
     let cap = if call_kind == Some(u64::from(act::KIND_CALL_OFFER)) { grant::PaymentCap::CallCeiling }
         else if is_direct_payment(path) { grant::PaymentCap::Payment }
+        else if let Some(total) = first_contact { grant::PaymentCap::FirstContact(total) }
         else { grant::PaymentCap::Grant };
     let node_grant = if call_block { None } else {
         check_node_grant_with_envelope_ids(state, path, &body, max_msat,
@@ -6400,6 +6420,9 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             let mut started = journal.begin_operation(&node_id, path, &body, max_msat, operation_id.clone().map(|id| (id, op.clone())))?;
             // Saved with the dispatch time below, before the POST.
             started.failure_final_on = failure_final_on;
+            // The first-contact cap this send was checked under, kept with its
+            // operation so a resume of this very send is checked the same way.
+            started.first_contact_msat = first_contact;
             started
         }
     };
@@ -8194,7 +8217,15 @@ async fn resume_admission_send(state: &NodeState, pending_id: &str, peer: &str, 
     ensure_fresh_token(state).await;
     let token = state.ordinary_token().map_err(|e| ActionError::new("app_not_ready", &e))?
         .ok_or_else(|| ActionError::new("app_not_ready", "Not authenticated."))?;
-    check_node_grant(state, "/messages/compose", &body, max_msat).await?;
+    // An admission paid under the owner's single-use first-contact approval
+    // resumes under the cap saved with this operation, for the same contact
+    // and total only. Any other record keeps the message cap.
+    let cap = match pending.first_contact_msat {
+        Some(total) if total == max_msat && pending.max_msat == max_msat && pending.peer.as_deref() == Some(peer) =>
+            grant::PaymentCap::FirstContact(total),
+        _ => grant::PaymentCap::Grant,
+    };
+    check_node_grant_with_envelope_ids(state, "/messages/compose", &body, max_msat, None, cap).await?;
     // Restore the original reservation in place. The whole-operation answer
     // settles this same entry, including its already-paid admission.
     let reserved = pending.evidence_reservation_msat.unwrap();
@@ -8331,8 +8362,11 @@ async fn do_message_send_inner(
     // A confirmed first paid message to a contact: the node backs that one OK
     // with a single-use grant for exactly this contact and this cap. The same
     // OK re-admits a known contact the node's grant does not budget yet.
+    let mut first_contact_total = None;
     if let Some(contact_budget) = node_ok {
-        confirm_first_contact(state, &recipient, max_msat, contact_budget, caps.readmission_possible).await?;
+        if confirm_first_contact(state, &recipient, max_msat, contact_budget, caps.readmission_possible).await? {
+            first_contact_total = Some(max_msat);
+        }
     }
     let quoted_readmission = !is_room && !room_leg && node_ok.is_none() && caps.quoted_readmission;
     // The owner approved the contact's re-admission quote (`readmission_quoted`):
@@ -8342,7 +8376,7 @@ async fn do_message_send_inner(
             body["max_routing_fee_msat"] = serde_json::json!(ask.max_routing_fee_msat);
         }
     }
-    let charge = Charge { target: target.clone(), room: is_room, confirm: plan.confirm, readmission_possible, confirmed: node_ok.is_some(), operation: caps.operations && !is_room, envelope_ids: Some(caps.envelope_ids), failure_final_on: final_failure_node(&caps.status), call_window: false, not_after_ms: None };
+    let charge = Charge { target: target.clone(), room: is_room, confirm: plan.confirm, readmission_possible, confirmed: node_ok.is_some(), operation: caps.operations && !is_room, envelope_ids: Some(caps.envelope_ids), failure_final_on: final_failure_node(&caps.status), call_window: false, not_after_ms: None, first_contact_total };
     let sent = money_post(state, auth, "/messages/compose", body.clone(), max_msat, Some(charge)).await;
     let sent = match sent {
         // After a reconnect or restart the contact asks for admission again,
@@ -8502,6 +8536,7 @@ async fn do_message_retry_with_approval(state: &NodeState, recipient: &str, plai
     // A contact not yet in the book needs a first-contact budget: the composer's door card.
     if plan.confirm.is_some() { return Err(unavailable()); }
     body["max_total_msat"] = serde_json::json!(cap);
+    let mut first_contact_total = None;
     if approved_msat.is_some() {
         // A paired first-contact authorization is single-use, including when
         // the previous paid send failed. Renew it for this exact peer and cap.
@@ -8512,10 +8547,12 @@ async fn do_message_retry_with_approval(state: &NodeState, recipient: &str, plai
                 return Err(ActionError::new("owner_only", "Waiting for your approval at the node. Nothing was sent."));
             }
         }
-        confirm_first_contact(state, &target, cap, contact_budget, caps.readmission_possible).await?;
+        if confirm_first_contact(state, &target, cap, contact_budget, caps.readmission_possible).await? {
+            first_contact_total = Some(cap);
+        }
     }
     // Nothing can be paid under a zero cap, re-admission included.
-    let charge = Charge { target: target.clone(), room: false, confirm: None, readmission_possible: readmission_possible && approved_msat.is_some(), confirmed: approved_msat.is_some(), operation: caps.operations, envelope_ids: Some(caps.envelope_ids), failure_final_on: None, call_window: false, not_after_ms: None };
+    let charge = Charge { target: target.clone(), room: false, confirm: None, readmission_possible: readmission_possible && approved_msat.is_some(), confirmed: approved_msat.is_some(), operation: caps.operations, envelope_ids: Some(caps.envelope_ids), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total };
     let text = match money_post_with(state, auth, "/messages/compose", body, cap, Some(charge), Some(&undelivered)).await {
         // The node pays re-admission under a cap that fits the contact's signed
         // quote: Retry delivery (zero cap) asks the owner for that price.
@@ -9600,6 +9637,7 @@ async fn do_call_block(state: &NodeState, peer: &str, call_id: &str, seq: u32) -
             failure_final_on: final_failure_node(&caps.status),
             call_window: false,
             not_after_ms: None,
+            first_contact_total: None,
         };
         // Refused or ended while this minute was prepared: nothing is sent.
         consent_payable(state, &consent, hold.reserved_msat)?;
@@ -9892,6 +9930,7 @@ async fn do_call_signal_started(
         failure_final_on: final_failure_node(&caps.status),
         call_window: !continuity && (kind == act::KIND_CALL_ANSWER || (kind == act::KIND_CALL_OFFER && minutes.is_some())),
         not_after_ms,
+        first_contact_total: None,
     };
     Ok::<_, ActionError>((auth, body, charge, target, signal_node_id))
     };
@@ -10216,6 +10255,7 @@ async fn do_porch_read(state: &NodeState, peer: &str, path: &str, max_msat: u64)
         failure_final_on: None,
         call_window: false,
         not_after_ms: None,
+        first_contact_total: None,
     };
     let (text, accounted) = porch_post(state, auth, body, max_msat, charge).await?;
     porch::project(&text, &target, &path, accounted, now_unix().max(0) as u64).map_err(|e| {
@@ -10422,6 +10462,7 @@ async fn do_file_send(
         failure_final_on: None,
         call_window: false,
         not_after_ms: None,
+        first_contact_total: None,
     };
     let text = money_post(
         state,
@@ -17195,7 +17236,7 @@ mod control_act_tests {
             // A minute reaches the node only under an admitted, confirmed consent.
             if kind == 404 { admit_minutes(&node.state, A, CALL_ID); }
             let charge = Charge { target: A.into(), room, confirm: None, readmission_possible: false,
-                confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None };
+                confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None };
             let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()), path,
                 serde_json::json!({"recipient": A, "is_room": room, "kind": kind, "plaintext": OFFER}),
                 15000, Some(charge), None).await.unwrap_err();
@@ -17247,7 +17288,7 @@ mod control_act_tests {
             journal.save(&prior).unwrap();
             drop(journal);
             let charge = Charge { target: A.into(), room: false, confirm: None, readmission_possible: false,
-                confirmed: false, operation: has_operation_id, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None };
+                confirmed: false, operation: has_operation_id, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None };
             let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()),
                 "/messages/compose", body, 15000, Some(charge), prior.undelivered.as_ref()).await.unwrap_err();
             if has_operation_id && (kind == 400 || !delivery_retry) {
@@ -17568,7 +17609,7 @@ mod control_act_tests {
         let mut body = act::compose_body(ROOM, true, "hi").unwrap();
         body["max_total_msat"] = serde_json::json!(13000);
         body["max_recipient_msat"] = serde_json::json!({A: 7000, C: 6000});
-        let charge = Charge { target: ROOM.into(), room: true, confirm: plan.confirm, readmission_possible: false, confirmed: false, operation: true, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None };
+        let charge = Charge { target: ROOM.into(), room: true, confirm: plan.confirm, readmission_possible: false, confirmed: false, operation: true, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None };
         money_post(&ops.state, auth, "/messages/compose", body, 13000, Some(charge)).await.unwrap();
         assert_eq!(op_ids(&node), [None]);
         assert_eq!(op_ids(&ops), [None], "genome refuses operation_id for rooms (slice 4)");
@@ -18273,7 +18314,7 @@ mod control_act_tests {
                     else if command == "porch" {
                         porch_post(&node.state, Auth::Window(0), serde_json::json!({}), 6000,
                             Charge { target: A.into(), room: false, confirm: None,
-                                readmission_possible: false, confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None }).await.map(|_| ())
+                                readmission_possible: false, confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None }).await.map(|_| ())
                     }
                     else { money_post_with(&node.state, Auth::Window(0), "/messages/compose",
                         serde_json::json!({}), 7000, None, None).await.map(|_| ()) }
@@ -19157,7 +19198,8 @@ mod control_act_tests {
             let result = confirm_first_contact(&node.state, C, 10000, budget, offered).await;
             match expected {
                 Some(code) => assert_eq!(result.unwrap_err().code, code, "{case}"),
-                None => result.unwrap(),
+                // No owner approval backs the send: the node keeps the message cap.
+                None => assert!(!result.unwrap(), "{case}"),
             }
             assert!(node.state.owner_contact.lock().unwrap().is_none(), "{case}: the stored guard must be discarded");
             *node.state.node_grant.lock().unwrap() = grant;
@@ -26337,7 +26379,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             journal.record_outcome(&prior, spend_journal::OperationState::Unpaid, None).unwrap();
         }
         let charge = Charge { target: A.into(), room: false, confirm: None, readmission_possible: false,
-            confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None };
+            confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None };
         let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()),
             "/messages/compose", body, 15000, Some(charge), None).await.unwrap_err();
         assert_eq!(err.code, "not_dispatched");
@@ -28916,7 +28958,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         spend_advance(&node.state, true).await.unwrap();
         let (auth, plan) = plan_message(&node.state, A, false, 5000, None).unwrap();
         let charge = Charge { target: A.into(), room: false, confirm: plan.confirm, readmission_possible: false,
-            confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None };
+            confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None };
         reserve(&node.state, auth, &charge, "charge-1", 5000).unwrap();
         reserve(&node.state, auth, &charge, "charge-1", 5000).unwrap();
         let rows = with_book(&node.state, false, |b| Ok(b.ledger.iter().filter(|e| e.id == "charge-1").count())).unwrap();
@@ -31722,6 +31764,133 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             "the budget chosen on the door card makes the contact budgeted at the node");
         assert_eq!(next, "/messages/compose", "the grant is asked for right before the send it covers");
         assert_eq!(node.posts().last().unwrap().1["max_total_msat"], 10000);
+    }
+
+    /// The node caps a send carrying the owner's single-use first-contact OK by
+    /// min(that total, 100 sats, the signed per-payment limit), not by the
+    /// 6-sat message cap; every other message keeps the message cap.
+    #[tokio::test]
+    async fn g1_a_confirmed_first_contact_is_capped_as_the_node_caps_it() {
+        let weekly = |per_call: u64| {
+            let mut g = g1_grant(3600, 400_000, 400_000);
+            g["per_call_max_msat"] = per_call.into();
+            g["message_per_payment_max_msat"] = grant::MESSAGING_PER_CALL_MAX_MSAT.into();
+            g
+        };
+        // Admission, the first message and up to 10 sats of routing: 12 sats.
+        let (node, _dir, g1) = g1_node(&["read", "receive"]);
+        *g1.grant.lock().unwrap() = weekly(700_000);
+        *g1.first_contact.lock().unwrap() =
+            Some((200, serde_json::json!({"recipient": C, "max_total_msat": 12000, "expires_at": now_unix() + 120})));
+        g1_approved(&node, 500_000).await;
+        owner_approves_contact(&node, C, 12000, Some(50_000)).await;
+        do_message_send_with(&node.state, C, false, "hello stranger", 12000, None, Some(50_000)).await.unwrap();
+        assert_eq!(node.posts().last().unwrap().1["max_total_msat"], 12000);
+        // The same 12 sats to the contact as an ordinary message: the 6-sat cap.
+        let posts = node.posts().len();
+        let err = do_message_send(&node.state, C, false, "again", 12000, None).await.unwrap_err();
+        assert_eq!(err.code, "grant_per_call", "{}", err.message);
+        assert!(err.message.contains("6 sats"), "{}", err.message);
+        assert!(!node.posts()[posts..].iter().any(|(p, _)| p == "/messages/compose"), "refused before any send");
+
+        // A signed per-payment limit of 6 sats refuses the 12-sat first contact.
+        let (node, _dir, g1) = g1_node(&["read", "receive"]);
+        *g1.grant.lock().unwrap() = weekly(grant::MESSAGING_PER_CALL_MAX_MSAT);
+        *g1.first_contact.lock().unwrap() =
+            Some((200, serde_json::json!({"recipient": C, "max_total_msat": 12000, "expires_at": now_unix() + 120})));
+        g1_approved(&node, 500_000).await;
+        let err = do_first_contact_request(&node.state, C, 12000, Some(50_000)).await.unwrap_err();
+        assert_eq!(err.code, "grant_per_call");
+        assert!(err.message.contains("6 sats"), "{}", err.message);
+        assert!(do_message_send_with(&node.state, C, false, "no", 12000, None, Some(50_000)).await.is_err());
+        assert!(!node.posts().iter().any(|(p, _)| p == "/messages/compose" || p == "/pair/first-contact-grant"));
+
+        // Never above 100 sats, whatever the signed limit.
+        let (node, _dir, g1) = g1_node(&["read", "receive"]);
+        *g1.grant.lock().unwrap() = weekly(700_000);
+        *g1.first_contact.lock().unwrap() =
+            Some((200, serde_json::json!({"recipient": C, "max_total_msat": 100_000, "expires_at": now_unix() + 120})));
+        g1_approved(&node, 500_000).await;
+        let ok = do_first_contact_request(&node.state, C, 100_000, Some(200_000)).await.unwrap().unwrap();
+        do_first_contact_cancel(&node.state, &ok.id);
+        assert_eq!(do_first_contact_request(&node.state, C, 100_001, Some(200_000)).await.unwrap_err().code, "grant_per_call");
+        assert!(!node.posts().iter().any(|(p, _)| p == "/messages/compose"));
+    }
+
+    /// An approved 12-sat first contact whose admission was paid before the
+    /// message went out resumes under the cap it was approved for, not the
+    /// 6-sat message cap: the same operation, contact and total only. A record
+    /// that does not carry that cap keeps the message cap.
+    #[tokio::test]
+    async fn g1_a_paid_first_contact_admission_resumes_under_its_approved_cap() {
+        for legacy in [false, true] {
+            let answered = Arc::new(AtomicBool::new(false));
+            let answer = answered.clone();
+            let ops: Routes = Arc::new(move |_m: &str, path: &str, b: &str| {
+                if path == "/status" {
+                    return (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "room_terminal_outcomes_v1",
+                        "spend_budget_grant_v1", "first_contact_grant_v1", "message_operations_v1"]}).to_string());
+                }
+                if path == "/messages/compose" {
+                    // Admission settled, then a crash before message dispatch.
+                    if !answer.load(Ordering::SeqCst) { return (500, "{}".into()); }
+                    let body: serde_json::Value = serde_json::from_str(b).unwrap();
+                    let mut reply: serde_json::Value = serde_json::from_str(&op_reply(body["operation_id"].as_str().unwrap(), "acked")).unwrap();
+                    reply["amount_msat"] = serde_json::json!(12000);
+                    return (200, reply.to_string());
+                }
+                if let Some(id) = path.strip_prefix("/messages/operations/") {
+                    let mut reply: serde_json::Value = serde_json::from_str(&op_reply(id, "prepared")).unwrap();
+                    reply["amount_msat"] = serde_json::json!(2000);
+                    reply["message_id"] = serde_json::json!("");
+                    return (200, reply.to_string());
+                }
+                (0, String::new())
+            });
+            let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(ops));
+            // The in-app weekly grant: 700 sats per payment, the 6-sat message cap.
+            let mut weekly = g1_grant(3600, 400_000, 400_000);
+            weekly["per_call_max_msat"] = 700_000.into();
+            weekly["message_per_payment_max_msat"] = grant::MESSAGING_PER_CALL_MAX_MSAT.into();
+            *g1.grant.lock().unwrap() = weekly;
+            *g1.first_contact.lock().unwrap() =
+                Some((200, serde_json::json!({"recipient": C, "max_total_msat": 12000, "expires_at": now_unix() + 120})));
+            g1_approved(&node, 500_000).await;
+            owner_approves_contact(&node, C, 12000, Some(50_000)).await;
+            let err = do_message_send_with(&node.state, C, false, "hello stranger", 12000, None, Some(50_000)).await.unwrap_err();
+            assert_eq!(err.code, "spend_unknown", "{legacy}: {}", err.message);
+            let id = pending(&node).unwrap().operation_id.unwrap();
+            if legacy {
+                // A record written before the cap was saved with it.
+                let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(journal_file(&node)).unwrap()).unwrap();
+                assert!(value.as_object_mut().unwrap().remove("first_contact_msat").is_some(), "the cap is saved with the operation");
+                std::fs::write(journal_file(&node), value.to_string()).unwrap();
+            }
+            do_spend_reconcile(&node.state).await.unwrap();
+            assert!(pending(&node).unwrap().admission_resume, "{legacy}");
+            let posts = compose_bodies(&node).len();
+            // Another contact, another total, or another message never resumes it.
+            const D: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+            for (peer, text, cap) in [(D, "hello stranger", 12000), (C, "hello stranger", 13000), (C, "other", 12000)] {
+                assert!(do_message_send(&node.state, peer, false, text, cap, None).await.is_err(), "{legacy}: {peer} {text} {cap}");
+            }
+            assert_eq!(compose_bodies(&node).len(), posts, "{legacy}: mismatched requests never POST");
+            answered.store(true, Ordering::SeqCst);
+            let resumed = do_message_send(&node.state, C, false, "hello stranger", 12000, None).await;
+            if legacy {
+                let err = resumed.unwrap_err();
+                assert_eq!(err.code, "grant_per_call", "{}", err.message);
+                assert!(err.message.contains("6 sats"), "{}", err.message);
+                assert_eq!(compose_bodies(&node).len(), posts, "refused before any send");
+                assert!(pending(&node).unwrap().admission_resume, "the permission stays");
+            } else {
+                let receipt = resumed.unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+                assert_eq!(receipt.operation_id.as_deref(), Some(id.as_str()));
+                assert_eq!(compose_bodies(&node).len(), posts + 1, "exactly one resume POST");
+                assert_eq!(compose_bodies(&node).last().unwrap()["operation_id"], id.as_str(), "under the same operation");
+                assert!(pending(&node).is_none());
+            }
+        }
     }
 
     #[tokio::test]
