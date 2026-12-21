@@ -10,6 +10,7 @@ import {
 } from '../src/control/fundingGate';
 import type { Source } from '../src/control/source';
 import type { WalletOverview } from '../src/control/types';
+import { logActivity, resetActivityLog, type LoggedActivity } from '../src/control/wallet';
 
 const NODE = 'ab'.repeat(32);
 // The owner's line, in the app's one name for the words (D7: "gendannelsessætning", never "gendannelsesord").
@@ -196,6 +197,13 @@ describe('beta funding cap', () => {
     await guarded.invoiceCreate(0, 'open');
     expect(calls.invoiceCreate).toEqual([[20_000_000, 'big'], [5_000_000, 'small'], [20_000_000, 'open']]);
     expect(capInvoiceMsat(45_000_000, fundingGate(NODE, wallet, true, 50_000))).toBe(20_000_000);
+    // Invoices this app made that are still open take their share of what is left.
+    logActivity([{ id: 'i:open', at: Date.now(), kind: 'invoice', direction: 'in', msat: 8_000_000, who: null, status: 'waiting', bolt11: 'lnbc1open', expiresAt: Date.now() + 600_000 } as LoggedActivity,
+      { id: 'i:old', at: Date.now() - 7_200_000, kind: 'invoice', direction: 'in', msat: 9_000_000, who: null, status: 'waiting', bolt11: 'lnbc1old', expiresAt: Date.now() - 3_600_000 } as LoggedActivity,
+      { id: 'i:paid', at: Date.now(), kind: 'invoice', direction: 'in', msat: 7_000_000, who: null, status: 'paid', bolt11: 'lnbc1paid', expiresAt: Date.now() + 600_000 } as LoggedActivity]);
+    await guarded.invoiceCreate(45_000_000, 'after');
+    expect(calls.invoiceCreate[calls.invoiceCreate.length - 1]).toEqual([12_000_000, 'after']);
+    resetActivityLog();
     mountReceive(fundingGate(NODE, wallet, false, 50_000), wallet);
     await flush();
     expect(host!.querySelector('[data-fund-cap]')!.textContent).toBe(CAP_DA);

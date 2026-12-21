@@ -56,7 +56,7 @@ import { ChainNotice } from './ChainNotice';
 import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
-import { fundingGate, fundingSource, type FundingGate } from './fundingGate';
+import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
 import { batch, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
 import { createStore, produce, reconcile } from 'solid-js/store';
@@ -6727,6 +6727,10 @@ function Composer(props: {
   createEffect(on(draft, (text) => { if (text.trim()) setPaidLine(null); }));
   const [busy, setBusy] = createSignal(false);
   const [note, setNote] = createSignal<string | null>(null);
+  // A request the beta ceiling lowered: the sats it now asks for.
+  const [lowered, setLowered] = createSignal<number | null>(null);
+  // A request refused for an unsaved recovery phrase: the same line, note and button as Receive.
+  const [wordsHeld, setWordsHeld] = createSignal(false);
   // pay
   const [payKind, setPayKind] = createSignal<'invoice' | 'keysend'>('invoice');
   const [bolt11, setBolt11] = createSignal('');
@@ -8573,14 +8577,21 @@ function Composer(props: {
       }
       case 'pay':
         return;
-      case 'request':
-        r = await props.actions.invoice(t, amountMsat()!, memo());
+      case 'request': {
+        const asked = amountMsat()!;
+        setLowered(null);
+        r = await props.actions.invoice(t, asked, memo());
         if (r.ok && unchanged()) {
           setAmount('');
           setMemo('');
           setCreated(r.value as InvoiceView);
-        } else if (!r.ok && unchanged()) setNote(r.error.message);
+          // The beta ceiling lowered it: say so, once, plainly.
+          const made = (r.value as InvoiceView).amount_msat;
+          if (made < asked) setLowered(Math.floor(made / 1000));
+        } else if (!r.ok && unchanged() && r.error.code === WORDS_NOT_SAVED) setWordsHeld(true);
+        else if (!r.ok && unchanged()) setNote(r.error.message);
         break;
+      }
       case 'file':
         {
           const frozenFile = file()!;
@@ -9158,6 +9169,12 @@ function Composer(props: {
       </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{note()}</p>
+      </Show>
+      <Show when={wordsHeld() && !wordsSaved(props.ownId)}>
+        <WordsFirst nodeId={props.ownId} />
+      </Show>
+      <Show when={mode() === 'request' && lowered()}>
+        {(sats) => <p class="hint" role="status" data-fund-cap-lowered>{tr('fundCapLowered', capNumber(sats()))}</p>}
       </Show>
       <Show when={waitShown() && props.paidWaiting}>
         {(w) => (

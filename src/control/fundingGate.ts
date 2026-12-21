@@ -2,6 +2,7 @@ import { createSignal } from 'solid-js';
 import { language, t } from '../i18n';
 import type { Source } from './source';
 import type { WalletOverview } from './types';
+import { loggedActivity } from './wallet';
 
 /**
  * Two guards in front of every way money comes into the box.
@@ -79,6 +80,17 @@ export function heldSats(wallet: WalletOverview | null | undefined): number | nu
   return Math.max(Math.ceil(known(wallet.balance_msat) / 1000), parts);
 }
 
+/**
+ * What invoices this app made, still open and not expired, may yet bring in, in
+ * msat. Read from the app's own activity log (all boxes on this device, so it
+ * can only count too much, never too little).
+ */
+export function openInvoiceMsat(now = Date.now()): number {
+  return loggedActivity()
+    .filter((a) => a.kind === 'invoice' && a.status === 'waiting' && (a.expiresAt ?? 0) > now)
+    .reduce((sum, a) => sum + known(a.msat), 0);
+}
+
 export type FundingGate = {
   /** The box this gate is for; the words button records against it. */
   nodeId: string;
@@ -90,7 +102,7 @@ export type FundingGate = {
   heldSats: number | null;
   /** Cap on and the balance at or over it (or not read): no address or invoice. */
   full: boolean;
-  /** Cap on: the most a new invoice may ask for, in msat. */
+  /** Cap on: the most a new invoice may ask for, in msat (open invoices already taken off). */
   roomMsat: number | null;
 };
 
@@ -100,6 +112,7 @@ export function fundingGate(
   wallet: WalletOverview | null | undefined,
   exempt = false,
   cap: number | null = betaCapSats(),
+  pendingMsat: number = cap === null ? 0 : openInvoiceMsat(),
 ): FundingGate {
   const held = heldSats(wallet);
   const full = cap !== null && (held === null || held >= cap);
@@ -109,7 +122,7 @@ export function fundingGate(
     capSats: cap,
     heldSats: held,
     full,
-    roomMsat: cap === null ? null : full ? 0 : (cap - held!) * 1000,
+    roomMsat: cap === null ? null : full ? 0 : Math.max(0, (cap - held!) * 1000 - pendingMsat),
   };
 }
 
@@ -155,7 +168,11 @@ export function fundingSource(
           const gate = fundingGate(nodeId, await get().wallet().catch(() => null), true, limit);
           if (gate.heldSats === null) throw { code: BETA_CAP_UNREAD, message: t('fundCapUnread') };
           if (gate.full) throw { code: BETA_CAP_REACHED, message: t('fundCapReached') };
-          if (key === 'invoiceCreate') args[0] = capInvoiceMsat(Number(args[0]), gate);
+          if (key === 'invoiceCreate') {
+            args[0] = capInvoiceMsat(Number(args[0]), gate);
+            // Open invoices already take what is left: nothing more is asked for.
+            if (args[0] === 0) throw { code: BETA_CAP_REACHED, message: t('fundCapReached') };
+          }
         }
         return Reflect.apply(get()[key] as (...a: unknown[]) => unknown, get(), args);
       };
