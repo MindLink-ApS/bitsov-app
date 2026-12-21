@@ -125,18 +125,21 @@ it('ignores the second click of a double-click after a fast price-rise refusal',
   $('[data-send]').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 }));
   await Promise.resolve(); expect(source.send).toHaveBeenCalledTimes(1);
 });
-it('offers retry when the signed first-contact quote expires', async () => {
+it('reads an expired signed first-contact quote again on Send, with no expired line', async () => {
   const source = sourceForSend();
   const read = source.budgetStatus;
   source.budgetStatus = async () => ({ ...await read(), autopay: { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 100000, ceiling_msat: 500000 }, rows: [] });
   source.firstContactQuote = vi.fn(async (recipient) => ({ recipient, admission_msat: 1000, message_msat: 2000, max_routing_fee_msat: 10000, total_msat: 13000, expires_at: 1 }));
   await open(source);
-  await vi.waitFor(() => expect(line()).toContain('quote expired'));
-  expect($<HTMLButtonElement>('[data-send]').disabled).toBe(true);
-  source.firstContactQuote = vi.fn(async (recipient) => ({ recipient, admission_msat: 1000, message_msat: 2000, max_routing_fee_msat: 10000, total_msat: 13000, expires_at: Math.floor(Date.now() / 1000) + 60 }));
-  $<HTMLButtonElement>('[data-price-retry]').click();
   await vi.waitFor(() => expect(line()).toBe('up to 13 sats · includes max routing fee'));
+  expect(document.body.textContent).not.toContain('quote expired');
+  expect($('[data-price-retry]')).toBeNull();
   expect(source.send).not.toHaveBeenCalled();
+  source.firstContactQuote = vi.fn(async (recipient) => ({ recipient, admission_msat: 1000, message_msat: 2000, max_routing_fee_msat: 10000, total_msat: 13000, expires_at: Math.floor(Date.now() / 1000) + 60 }));
+  $<HTMLButtonElement>('[data-send]').click();
+  await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1));
+  expect(source.firstContactQuote).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(source.send).mock.calls[0][3]).toBe(13000);
 });
 it('blocks a first-contact quote when the host cannot enforce the total', async () => {
   const source = sourceForSend();
@@ -160,11 +163,12 @@ it('keeps an unknown payment result explicit and never offers the text for a res
   expect($('[data-composer-note]')?.textContent).not.toMatch(/try again/i);
 });
 
-it.each(['No route or channel to this peer yet.', 'Peer offline.', 'Quote unavailable.'])('shows the host quote failure without an upgrade claim: %s', async (reason) => {
+it.each(['No route or channel to this peer yet.', 'Peer offline.', 'Quote unavailable.'])('says the price cannot be read, without an upgrade claim or host text: %s', async (reason) => {
   const source = sourceForSend();
   source.priceQuote = async () => ({ ...quote, peer_msat: null, send_unavailable: reason });
   await open(source);
-  await vi.waitFor(() => expect(line()).toBe(`price unavailable · ${reason}`));
+  await vi.waitFor(() => expect(line()).toBe('The price can’t be read right now.'));
+  expect($('[data-composer-info] [data-price-detail]')?.textContent).toBe(reason);
   expect(line()).not.toContain('Upgrade');
   expect($<HTMLButtonElement>('[data-send]').disabled).toBe(true);
 });
