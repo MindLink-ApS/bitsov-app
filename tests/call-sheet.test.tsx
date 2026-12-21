@@ -581,6 +581,8 @@ describe('the call sheet in the app', () => {
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
     panel = $('[data-call-panel="ringing"]')!;
     expect($('[data-call-title]')!.textContent).toBe(ringing);
+    // The offer is out and nobody has answered: still Cancel, not Hang up.
+    expect($('[data-call-hangup]')!.textContent).toBe(cancel);
     expect(visible(panel)).not.toMatch(MONEY_OR_SETUP);
     expect(host.used('op_end_call')).toHaveLength(0);
     FakePc.made[0].connect();
