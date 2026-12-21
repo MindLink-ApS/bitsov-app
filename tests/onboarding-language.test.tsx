@@ -60,7 +60,10 @@ it.each(['en', 'da'] as const)('shows honest, equal node choices in %s', lang =>
   expect(home.closest('details.node-target-advanced')).not.toBeNull();
   expect(root.querySelector('.node-target-advanced > summary')!.textContent).toBe(lang === 'en' ? 'Advanced' : 'Avanceret');
   home.click();
-  expect(home.getAttribute('aria-checked')).toBe('true');
+  // Once chosen, the home box leaves Advanced and stands checked in the one location group.
+  const chosen = root.querySelector('[data-target="network"]')!;
+  expect(chosen.getAttribute('aria-checked')).toBe('true');
+  expect(chosen.closest('details')).toBeNull();
   expect(root.querySelector('[data-remote-access]')).not.toBeNull();
 });
 it.each(['saved node', 'setup link'])('defaults to the home node for an existing %s', path => {

@@ -180,7 +180,8 @@ export function Onboarding(props: {
   );
   const localUnavailable = () => props.status().network_refusal === 'local_unavailable';
   // This Mac is the default. A home box stays available under Advanced, so the first screen's choice is create or restore.
-  const foldHome = () => !phone() && !localUnavailable() && stage() === 'node';
+  // Folded only while This Mac is the choice: a home box already chosen (a pairing link, a saved box) stays in view and in one group.
+  const foldHome = () => !phone() && !localUnavailable() && stage() === 'node' && target() === 'local';
   const target = () => localUnavailable() ? 'network' : props.selectedTarget ?? internalTarget();
   const setTarget = (t: NodeTarget) => {
     setInternalTarget(t);
