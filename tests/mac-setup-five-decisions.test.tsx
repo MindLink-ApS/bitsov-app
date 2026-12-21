@@ -163,6 +163,17 @@ it('a Mac first screen is one create-or-restore choice; a phone keeps its own pa
   expect(mount.querySelector('[data-target="network"]')!.closest('details.node-target-advanced')).not.toBeNull();
   dispose();
   mount.replaceChildren();
+  // A Mac that opens setup with a pairing link has a home box chosen: it is shown, checked and in the one location group.
+  dispose = render(() => <Onboarding status={() => booting} pairing={() => INITIAL_PAIRING} trustAck={() => false} onRetry={() => {}}
+    onSetupLocal={async () => {}} initialPairingLink="bitsov://pair?x=1" />, mount);
+  const home = mount.querySelector('[data-target="network"]')!;
+  expect(home.getAttribute('aria-checked')).toBe('true');
+  expect(home.closest('details')).toBeNull();
+  expect(mount.querySelector('details.node-target-advanced')).toBeNull();
+  expect(mount.querySelectorAll('[role="radiogroup"]')).toHaveLength(1);
+  expect(home.closest('[role="radiogroup"]')).toBe(mount.querySelector('[data-target="local"]')!.closest('[role="radiogroup"]'));
+  dispose();
+  mount.replaceChildren();
   dispose = render(() => <Onboarding status={() => ({ ready: false, node_id: null, error: null })} pairing={() => INITIAL_PAIRING}
     trustAck={() => false} onRetry={() => {}} phone />, mount);
   expect(mount.querySelector('details.node-target-advanced')).toBeNull();
