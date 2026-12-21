@@ -26,12 +26,12 @@ const budget: BudgetView = {
 };
 const view = (over: Record<string, unknown> = {}) => ({
   op_id: 'op-fc', node: 'n', client_id: 'this-mac', client_pubkey: 'ef'.repeat(32), epoch: 1, grant_op: 'g-fc',
-  request: { kind: 'first_contact', terms: { recipient: A, max_total_msat: 14000, budget_msat: 50000 } },
+  request: { kind: 'first_contact', terms: { recipient: A, max_total_msat: 14000, budget_msat: 100000 } },
   nonce: '22'.repeat(16), expires_at: Math.floor(Date.now() / 1000) + 300, approval_message: 'm', status: 'pending',
   owner_action: 'Approve these exact terms on a different enrolled owner device', ...over,
 });
 const armed = { id: 'g-fc', ready: true, expires_at_ms: Date.now() + 120_000, owner_command: '', approval_window_secs: 120,
-  request: { client_id: 'this-mac', grant_op_id: 'g-fc', recipient: A, max_total_msat: 14000, contact_budget_msat: 50000 } };
+  request: { client_id: 'this-mac', grant_op_id: 'g-fc', recipient: A, max_total_msat: 14000, contact_budget_msat: 100000 } };
 
 /** `caps`: the node's capabilities; `marked`: the node says this device is the box's only owner device. */
 function setup(caps: string[], marked: boolean) {
@@ -60,10 +60,10 @@ it('the only owner device: Send approves this first contact itself and the messa
   const source = setup(SELF, true);
   await press('hello, new contact');
   await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1));
-  expect(source.approvalRequest).toHaveBeenCalledWith({ kind: 'first_contact', terms: { recipient: A, max_total_msat: 14000, budget_msat: 50000 } });
+  expect(source.approvalRequest).toHaveBeenCalledWith({ kind: 'first_contact', terms: { recipient: A, max_total_msat: 14000, budget_msat: 100000 } });
   // Exactly the node's request, for exactly the pressed contact and cap.
   expect(source.firstContactSelfApprove).toHaveBeenCalledTimes(1);
-  expect(source.firstContactSelfApprove).toHaveBeenCalledWith('op-fc', 'm', A, 14000, 50000);
+  expect(source.firstContactSelfApprove).toHaveBeenCalledWith('op-fc', 'm', A, 14000, 100000);
   expect(vi.mocked(source.send).mock.calls[0][2]).toBe('hello, new contact');
   expect(source.firstContactRequest).not.toHaveBeenCalled();
   // No wait for another device, no Terminal text, no "needs its own approval".
