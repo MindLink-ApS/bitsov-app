@@ -6,9 +6,9 @@ import App from '../src/App';
 import { ControlCenter } from '../src/control/Shell';
 import type { PairingView } from '../src/onboarding/pairing';
 import { petnameOf, resetContactsForTests, setPetname } from '../src/control/petnames';
-import { resetSentInvitesForTests } from '../src/control/inviteJoin';
+import { rememberInvite, resetSentInvitesForTests, takeJoined } from '../src/control/inviteJoin';
 import { sampleSource, SAMPLE_OWN_ID, SAMPLE_STRANGER } from '../src/control/sample';
-import type { LiveEvent, SpendView } from '../src/control/types';
+import type { LiveEvent, Peer, SpendView } from '../src/control/types';
 
 // Invites end in a named contact on both sides (UX round 398, C2): the person who
 // accepts reads one plain line with a name, the inviter is told the person joined,
@@ -256,6 +256,56 @@ describe('accepting and making invites', () => {
     expect(text('[data-join-notice-line]')).toBe(`${B.slice(0, 8)} er kommet med`);
     expect(petnameOf(B)).toBe(B.slice(0, 8));
   }, 10_000);
+
+  it('shows every invited person who first appears in the same refresh, not only the last', async () => {
+    const D = 'd'.repeat(64);
+    const peers: { list: Peer[] } = { list: [{ node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null }] };
+    stubHost({ peers_list: () => peers.list });
+    rememberInvite(OWN, B, 'Anna', Date.now() + 86_400_000, { made: Date.now(), present: false });
+    rememberInvite(OWN, D, 'Dana', Date.now() + 86_400_000, { made: Date.now(), present: false });
+    await openShell();
+    expect($('[data-join-notice]')).toBeNull();
+    // Both reach the box before the next contacts read.
+    peers.list = [...peers.list, { node_id: B, addr: null, label: null, connected: true, fingerprint: null }, { node_id: D, addr: null, label: null, connected: true, fingerprint: null }];
+    await vi.advanceTimersByTimeAsync(16_000);
+    await waitFor(() => expect(mount.querySelectorAll('[data-join-notice]').length).toBe(2));
+    const lines = [...mount.querySelectorAll('[data-join-notice-line]')].map((e) => e.textContent);
+    expect(lines.sort()).toEqual(['Anna joined', 'Dana joined']);
+    // Dismissing one keeps the other.
+    $<HTMLButtonElement>(`[data-join-notice="${B}"] [data-join-notice-dismiss]`)!.click();
+    await waitFor(() => expect(mount.querySelectorAll('[data-join-notice]').length).toBe(1));
+    expect(text('[data-join-notice-line]')).toBe('Dana joined');
+  }, 10_000);
+
+  it('does not call someone joined who was already connected when invited, until they write', async () => {
+    const host = stubHost({
+      peers_list: () => [
+        { node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null },
+        { node_id: B, addr: null, label: null, connected: true, fingerprint: null },
+      ],
+    });
+    await invite(host, 'Anna');
+    // Later contact reads still show them connected: that is old presence, not a join.
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect($('[data-join-notice]')).toBeNull();
+    // A message from them after the invite is a fresh sign: now they joined.
+    host.emitLive(message('m1'));
+    await waitFor(() => expect(text('[data-join-notice-line]')).toBe('Anna joined'));
+  }, 10_000);
+
+  it('a door admission from before the invite is not a join; one after it is', () => {
+    const made = 1_000_000;
+    rememberInvite(OWN, B, 'Anna', made + 86_400_000, { made, present: false });
+    expect(takeJoined(OWN, B, { at: made - 1 })).toBeNull();
+    expect(takeJoined(OWN, B, { at: made })?.name).toBe('Anna');
+    // Someone already connected when invited does not join by being connected.
+    rememberInvite(OWN, B, 'Anna', made + 86_400_000, { made, present: true });
+    expect(takeJoined(OWN, B, { connected: true })).toBeNull();
+    expect(takeJoined(OWN, B, {})?.name).toBe('Anna');
+    // An invite saved before these fields existed still joins on any sign.
+    localStorage.setItem('bitsov.invites.sent.v1', JSON.stringify({ [OWN]: [{ key: B, name: 'Anna', until: made }] }));
+    expect(takeJoined(OWN, B, { at: 0, connected: true })?.name).toBe('Anna');
+  });
 
   it('says nothing for a sender nobody invited', async () => {
     const host = stubHost();

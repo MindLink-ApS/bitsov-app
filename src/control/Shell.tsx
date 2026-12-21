@@ -128,7 +128,7 @@ import {
   type ThemePref,
 } from './prefs';
 import { petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
-import { nameInvitedContact, rememberInvite, takeJoined } from './inviteJoin';
+import { nameInvitedContact, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
 import { selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
@@ -898,17 +898,20 @@ export function ControlCenter(props: Props) {
    * admitted at the door): say so once and keep them under the name typed on the invite.
    * The node sends no "invite accepted" event; this is the first sign the app gets.
    */
-  const [joinNotice, setJoinNotice] = createSignal<{ id: string; name: string } | null>(null);
-  const noticeJoin = (key: string | null | undefined) => untrack(() => {
+  // Every person who joined stays listed until dismissed or opened: one refresh may bring several.
+  const [joinNotices, setJoinNotices] = createSignal<{ id: string; name: string }[]>([]);
+  const dropJoinNotice = (id: string) => setJoinNotices((all) => all.filter((n) => n.id !== id));
+  const noticeJoin = (key: string | null | undefined, sign: JoinSign = {}) => untrack(() => {
     const box = ownId();
     if (!box || !key || key.toLowerCase() === box.toLowerCase()) return;
-    const hit = takeJoined(box, key);
-    if (hit) setJoinNotice({ id: hit.key, name: nameInvitedContact(hit.key, hit.name) });
+    const hit = takeJoined(box, key, sign);
+    if (!hit) return;
+    const notice = { id: hit.key, name: nameInvitedContact(hit.key, hit.name) };
+    setJoinNotices((all) => [...all.filter((n) => n.id !== notice.id), notice]);
   });
   createEffect(() => {
-    const connected = peers().filter((p) => p.connected).map((p) => p.node_id);
-    const admitted = membrane().flatMap((e) => (e.verdict === 'admitted' ? [e.sender] : []));
-    for (const key of [...connected, ...admitted]) noticeJoin(key);
+    for (const p of peers()) if (p.connected) noticeJoin(p.node_id, { connected: true });
+    for (const e of membrane()) if (e.verdict === 'admitted') noticeJoin(e.sender, { at: e.at });
   });
   const openKey = () => (phoneShell() && phoneTab() !== 'chats') ? null : (track() ? trackKey(track()!) : null);
   createEffect(() => { const key = openKey(); if (key) setThreads('unread', key, 0); });
@@ -2945,17 +2948,17 @@ export function ControlCenter(props: Props) {
           <Show when={moneyBlocked() && !phoneShell() && streamFrames() === 0}>
             <div class="money-notice-float">{moneyNotice()}</div>
           </Show>
-          <Show when={joinNotice()}>
+          <For each={joinNotices()}>
             {(n) => (
-              <p class="ok-note intro-notice" data-join-notice={n().id} role="status">
-                <span data-join-notice-line>{tr('inviteJoined', n().name)}</span>{' '}
-                <button type="button" class="link" data-join-notice-open onClick={() => { const id = n().id; setJoinNotice(null); setTrack({ kind: 'peer', id }); }}>
+              <p class="ok-note intro-notice" data-join-notice={n.id} role="status">
+                <span data-join-notice-line>{tr('inviteJoined', n.name)}</span>{' '}
+                <button type="button" class="link" data-join-notice-open onClick={() => { dropJoinNotice(n.id); setTrack({ kind: 'peer', id: n.id }); }}>
                   {tr('caOpenConversation')}</button>{' '}
-                <button type="button" class="link" data-join-notice-dismiss onClick={() => setJoinNotice(null)}>
+                <button type="button" class="link" data-join-notice-dismiss onClick={() => dropJoinNotice(n.id)}>
                   {tr('ownerApprovalDismiss')}</button>
               </p>
             )}
-          </Show>
+          </For>
           <Show when={introNotice()}>
             {(n) => (
               <p class="ok-note intro-notice" data-intro-notice={n().node_id} role="status">
@@ -3010,6 +3013,7 @@ export function ControlCenter(props: Props) {
                     nodeRooms={nodeRooms()}
                     moneyBlocked={moneyBlocked()}
                     ownId={ownId()}
+                    connectedNow={(key) => peers().some((p) => p.connected && p.node_id.toLowerCase() === key.trim().toLowerCase())}
                     source={source}
                     spend={spend()}
                     now={now()}
@@ -10085,6 +10089,8 @@ function NewTrack(props: {
   nodeRooms: boolean;
   moneyBlocked: boolean;
   ownId: string;
+  /** This key is connected right now: then being connected later is no sign an invite was taken. */
+  connectedNow: (key: string) => boolean;
   source: Source;
   spend: SpendView | null;
   now: number;
@@ -10750,7 +10756,8 @@ function NewTrack(props: {
               void run('create', async () => {
                 const v = await props.source.inviteCreate(invitee(), addr(), hours());
                 // Kept on this device so the owner is told when this person first reaches the box.
-                rememberInvite(props.ownId, v.invitee || invitee(), inviteeName(), v.expires_at_ms);
+                const key = v.invitee || invitee();
+                rememberInvite(props.ownId, key, inviteeName(), v.expires_at_ms, { made: Date.now(), present: props.connectedNow(key) });
                 setMade({ link: v.invite_link, until: v.expires_at_ms });
               });
             }}
