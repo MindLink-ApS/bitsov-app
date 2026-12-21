@@ -3412,7 +3412,7 @@ export function ControlCenter(props: Props) {
             wallet={wallet()}
             starter={{ nodeId: ownId(), ...starterReadFor(ownId(), overview()),
               api: { current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) } }}
-            pendingResult={<Reconcile actions={actions} hasPending={(budget()?.unsettled_msat ?? 0) > 0} />}
+            pendingResult={<Reconcile actions={actions} hasPending={(budget()?.unsettled_msat ?? 0) > 0 || queue.blocked() !== null} />}
             walletError={errors.wallet}
             walletWaiting={waiting.wallet}
             moneyBlocked={moneyBlocked()}

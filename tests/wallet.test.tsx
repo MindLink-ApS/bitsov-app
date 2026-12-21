@@ -1035,6 +1035,8 @@ describe('the Wallet page', () => {
     expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(true);
     expect($('[data-wallet-confirm]')).toBeNull();
     expect(host.used('payment_pay')).toHaveLength(1);
+    // The way out is on this page, even with nothing counted as unsettled.
+    expect($('[data-spend-reconcile]')).not.toBeNull();
   });
 
   it('a proven refusal does not hold the next payment', async () => {
