@@ -7229,11 +7229,13 @@ function Composer(props: {
   // A resume replaces a held charge. Only the host knows its fee allowance,
   // so let it check the replacement against the book rather than counting
   // the full cap twice here. Approval, pause and grant gates still apply.
-  const stand = () => budgetStand(budget(), target(), room(), mode() === 'message' && props.admissionResume ? 0 : shown().msat, readmit());
+  /** What the next press costs, as the budget stands it against. */
+  const standCost = () => (mode() === 'message' && props.admissionResume ? 0 : shown().msat);
+  const stand = () => budgetStand(budget(), target(), room(), standCost(), readmit());
   /** The budget a first Send gives this contact, with no picker (null when it is not a first Send). */
   const firstDefault = (): number | null => {
     const st = stand();
-    return st.kind === 'first' ? firstBudgetDefault(st, budget()) : null;
+    return st.kind === 'first' ? firstBudgetDefault(st, budget(), standCost()) : null;
   };
   // Message mode only: the door quote prices a chat message, not a file (a file to a
   // stranger is priced by its own path), so a chosen file never reads it here. And only
@@ -8242,7 +8244,7 @@ function Composer(props: {
       // This press's pass (taken at the press, or by the press that waited for its approval).
       let passed: number | null = submittedMode === 'message' ? (pressed ? pressed.doorPass : takePass(submittedPeer, cap)) : null;
       if (submittedMode === 'message') { setPaidLine(null); setRaisedFrom(null); }
-      const first = st.kind === 'first' ? firstBudgetDefault(st, budget()) : undefined;
+      const first = st.kind === 'first' ? firstBudgetDefault(st, budget(), cap) : undefined;
       const atPress = dialAtPress();
       const dispatch = async (bubble?: string) => {
       // A message is in the stream as "Sending…" (its bubble) by now; the box
@@ -9662,9 +9664,10 @@ function BudgetBar(props: {
               <Show when={props.firstDefault}>
                 {(msat) => (
                   <p class="hint" data-first-default={msat()}>
-                    {tr('firstBudgetDefault', fmtAmount(msat(), 'up'), who())}
-                    <Show when={props.actions.openBudget}>
-                      {' · '}<button type="button" class="link" data-first-budget-change onClick={() => props.actions.openBudget?.()}>{tr('firstBudgetChange')}</button>
+                    {tr('firstBudgetDefault', fmtAmount(msat(), 'up'), who())}{' · '}
+                    {/* Only a contact with a budget row (admitted again) has one to change in the Budget tab yet. */}
+                    <Show when={st().again && props.actions.openBudget} fallback={tr('firstBudgetChangeLater')}>
+                      <button type="button" class="link" data-first-budget-change onClick={() => props.actions.openBudget?.()}>{tr('firstBudgetChange')}</button>
                     </Show>
                   </p>
                 )}

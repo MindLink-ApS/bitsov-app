@@ -437,17 +437,20 @@ export function budgetStand(view: BudgetView | null, target: string, room: boole
   return { kind: 'ok', limit: row.limit_msat, spent: row.spent_msat, ceiling, totalSpent: view.spent_msat };
 }
 
+/** The daily budget a first Send gives a new contact or room (100 sats), unless that very message costs more. */
+export const FIRST_CONTACT_DEFAULT_MSAT = 100_000;
+
 /**
- * The budget a first Send gives a new contact (or room), with no picker: the
- * middle of the three amounts the first-contact card offered (the preset's own
- * amount, twice it, five times it), so 100 sats a day on the careful preset.
- * Never above the app all-in limit (`ceiling`) or the node grant's total. A
- * contact admitted again keeps the budget they already have. The host clamps
- * it to its own all-in limit again, and every per-payment cap still applies.
+ * The budget a first Send gives a new contact (or room), with no picker:
+ * 100 sats a day, or this first message's all-in cost when that is more (the
+ * price shown before Send, covering exactly that one message). Never above the
+ * app all-in limit (`ceiling`) or the node grant's total. A contact admitted
+ * again keeps the budget they already have. The host clamps it to its own
+ * all-in limit again, and every per-payment cap still applies.
  */
-export function firstBudgetDefault(st: Extract<BudgetStand, { kind: 'first' }>, view: Pick<BudgetView, 'node_grant'> | null): number {
+export function firstBudgetDefault(st: Extract<BudgetStand, { kind: 'first' }>, view: Pick<BudgetView, 'node_grant'> | null, costMsat: number | null): number {
   if (st.again) return st.suggest;
-  return Math.min(st.suggest * 2, st.ceiling, view?.node_grant?.budget_msat ?? Infinity);
+  return Math.min(Math.max(FIRST_CONTACT_DEFAULT_MSAT, costMsat ?? 0), st.ceiling, view?.node_grant?.budget_msat ?? Infinity);
 }
 
 /** A budget in the recipient's own price as the unit: "about 25 messages". */

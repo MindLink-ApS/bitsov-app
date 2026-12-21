@@ -1010,7 +1010,7 @@ describe('invisible payments in the composer and the context panel', () => {
     // What "door" means, said once on the card, without "once" (re-admission exists).
     expect(text('[data-door-explained="theirs"]')).toMatch(/^Their door: what .+ charges a new contact to reach them the first time\.$/);
     expect(mount.querySelectorAll('[data-door-explained="theirs"]')).toHaveLength(1);
-    expect(text('[data-first-default]')).toBe('Up to 100 sats a day to Nadia · Change');
+    expect(text('[data-first-default]')).toBe('Up to 100 sats a day to Nadia · You can change it under Budget after the first message');
     type('[data-composer] textarea', 'hello including fees');
     await submit();
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
@@ -1023,7 +1023,7 @@ describe('invisible payments in the composer and the context panel', () => {
     await openShell();
     $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
     await waitFor(() => expect($('[data-first-contact]')).not.toBeNull());
-    expect(text('[data-first-default]')).toBe('Up to 100 sats a day to Nadia · Change');
+    expect(text('[data-first-default]')).toBe('Up to 100 sats a day to Nadia · You can change it under Budget after the first message');
     type('[data-composer] textarea', 'hello Nadia');
     await waitFor(() => expect(text('[data-send-price]')).toBe('up to 2 sats · includes max routing fee'));
     await submit();
@@ -1932,6 +1932,9 @@ describe('invisible payments in the composer and the context panel', () => {
     // Admitted again at the budget they already have; no picker.
     expect($('[data-first-default]')?.getAttribute('data-first-default')).toBe('50000');
     expect($('[data-first-budget]')).toBeNull();
+    // Robin has a budget row already: Change opens the Budget tab at Robin's own row.
+    $<HTMLButtonElement>('[data-first-budget-change]')!.click();
+    await waitFor(() => expect($(`[data-budget-row="${ROBIN}"] [data-budget-edit]`)).not.toBeNull());
     expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('back again');
     await submit();
     await waitFor(() => expect(host.used('message_send')).toHaveLength(2));
@@ -2541,7 +2544,7 @@ describe('invisible payments in the composer and the context panel', () => {
       await waitFor(() => expect($('[data-first-contact]')).not.toBeNull());
     };
 
-    it('applies the default contact budget (the middle preset, 100 sats a day) and sends on the first press', async () => {
+    it('applies the default contact budget (100 sats a day) and sends on the first press', async () => {
       const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]));
       await openShell();
       await chooseNew();
@@ -2549,7 +2552,7 @@ describe('invisible payments in the composer and the context panel', () => {
       expect(mount.querySelector('[role="radiogroup"]')).toBeNull();
       expect(text('[data-first-contact]')).not.toContain('First paid message to');
       expect(text('[data-first-default]')).toContain('100 sats');
-      expect($('[data-first-budget-change]')).not.toBeNull();
+      expect($('[data-first-budget-change]')).toBeNull();
       type('[data-composer] textarea', 'hello Nadia');
       await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
       sendOnly();
@@ -2570,13 +2573,30 @@ describe('invisible payments in the composer and the context panel', () => {
       expect(fold!.querySelector('summary')?.textContent).toBe('Details');
     });
 
-    it('Change opens the budget tab, where the contact budget is edited', async () => {
+    it('before the first message there is no row to change: plain words, no dead-end link', async () => {
       stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]));
       await openShell();
       await chooseNew();
-      $<HTMLButtonElement>('[data-first-budget-change]')!.click();
-      await waitFor(() => expect($('[data-panel="budget"]')).not.toBeNull());
-      expect($('[data-budget-edit]')).not.toBeNull();
+      expect($('[data-first-budget-change]')).toBeNull();
+      expect(text('[data-first-default]')).toBe('Up to 100 sats a day to Nadia · You can change it under Budget after the first message');
+    });
+
+    it('a contact who costs more than 100 sats gets exactly this message\'s all-in cost, not twice it', async () => {
+      const ceiling = 5_000_000;
+      const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }], {
+        ceiling_msat: ceiling, autopay: { state: 'open', open_until_ms: Date.now() + DAY - 60_000, ceiling_msat: ceiling, basis: 'node_grant' },
+      }), {
+        first_contact_quote: (args) => ({ recipient: args!.peer, admission_msat: 400_000, message_msat: 300_000, max_routing_fee_msat: 0, total_msat: 700_000,
+          expires_at: Math.floor(Date.now() / 1000) + 60 }),
+      });
+      await openShell();
+      await chooseNew();
+      await waitFor(() => expect($('[data-first-default]')?.getAttribute('data-first-default')).toBe('700000'));
+      type('[data-composer] textarea', 'hello Nadia');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      expect(host.used('message_send')[0].args).toMatchObject({ max_msat: 700_000, first_contact_msat: 700_000 });
     });
 
     it('never goes above the app all-in limit', async () => {
@@ -2692,17 +2712,30 @@ describe('budget rules', () => {
     expect(T).toBeGreaterThan(0);
   });
 
-  it('the first contact budget default: the middle preset, inside the all-in limit and the grant', () => {
+  it('the first contact budget default: 100 sats or this message\'s cost, inside the all-in limit and the grant', () => {
+    type First = Extract<ReturnType<typeof budgetStand>, { kind: 'first' }>;
+    const at = (v: BudgetView, cost: number) => firstBudgetDefault(budgetStand(v, NEW, false, cost) as First, v, cost);
     const view = open([]);
-    const first = budgetStand(view, NEW, false, 2000) as Extract<ReturnType<typeof budgetStand>, { kind: 'first' }>;
-    expect(firstBudgetDefault(first, view)).toBe(100_000);
+    // A cheap contact: 100 sats a day, whatever the preset.
+    expect(at(view, 2000)).toBe(100_000);
+    expect(at(open([], { preset: 'generous' }), 2000)).toBe(100_000);
+    // A 700-sat contact: exactly this first message's all-in cost, never twice it.
+    const wide = open([], { ceiling_msat: 5_000_000, autopay: { state: 'open', open_until_ms: T + DAY, ceiling_msat: 5_000_000, basis: 'node_grant' } });
+    expect(at(wide, 700_000)).toBe(700_000);
+    // Both are clamped by the app all-in limit…
     const tight = open([], { ceiling_msat: 80_000 });
-    expect(firstBudgetDefault(budgetStand(tight, NEW, false, 2000) as typeof first, tight)).toBe(80_000);
-    const granted = open([], { node_grant: { budget_msat: 70_000, remaining_msat: 70_000, per_call_max_msat: 6000, expires_at_ms: T + DAY, envelopes: null } });
-    expect(firstBudgetDefault(budgetStand(granted, NEW, false, 2000) as typeof first, granted)).toBe(70_000);
+    expect(at(tight, 2000)).toBe(80_000);
+    expect(at(open([]), 700_000)).toBe(500_000);
+    // …and by the node grant's total.
+    const grant = (budget: number) => ({ budget_msat: budget, remaining_msat: budget, per_call_max_msat: budget, message_per_payment_max_msat: budget, expires_at_ms: T + DAY, envelopes: null });
+    expect(at(open([], { node_grant: grant(70_000) }), 2000)).toBe(70_000);
+    // A grant that can pay this message at all holds at least its cost: the clamp lands on it.
+    expect(at({ ...wide, node_grant: grant(700_000) }, 700_000)).toBe(700_000);
+    // A grant that cannot pay it stops the send before any default (grant_limited).
+    expect(budgetStand({ ...wide, node_grant: grant(650_000) }, NEW, false, 700_000).kind).toBe('grant_limited');
     // Admitting a known contact again keeps the budget they already have.
     const known = open([{ target: ROBIN, room: false, limit_msat: 5000, spent_msat: 0 }]);
-    expect(firstBudgetDefault(budgetStand(known, ROBIN, false, 1000, true) as typeof first, known)).toBe(5000);
+    expect(firstBudgetDefault(budgetStand(known, ROBIN, false, 1000, true) as First, known, 1000)).toBe(5000);
   });
 
 });
