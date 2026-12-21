@@ -1,5 +1,6 @@
 import { language, systemLanguage } from '../i18n';
 import { createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, onMount, Show, untrack } from 'solid-js';
+
 import { appPlatform, type AppPlatform } from '../platform';
 import type { DeviceView } from '../control/types';
 import type { RemoteImportView, RemotePreviewView } from '../control/source';
@@ -10,6 +11,12 @@ import { PrimaryAction } from './PrimaryAction';
 import { DelayedSpinner } from '../control/DelayedSpinner';
 import { phoneCopy } from './phoneCopy';
 import './phoneOnboarding.css';
+
+/** The public guide to setting up a box, set per build. With none set the link stays hidden: a dead link on the first screen is worse than none. */
+export const boxGuideUrl = (env?: { VITE_BOX_GUIDE_URL?: string }): string => {
+  const url = String((env ? env.VITE_BOX_GUIDE_URL : import.meta.env.VITE_BOX_GUIDE_URL) ?? '').trim();
+  return url.startsWith('https://') ? url : '';
+};
 
 export type PhoneOnboardingProps = {
   status: () => NodeStatus; pairing: () => PairingView; device: () => DeviceView | null;
@@ -401,6 +408,8 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       </Show>
       {/* WebKit freezes the page while its paste bubble is up, so the hint is said before the tap. */}
       <Show when={screen() === 'start' && !manualPaste()}><p class="phone-hint" data-phone-paste-hint>{c().pasteHint}</p></Show>
+      {/* Someone who has only the phone app yet: the public guide to setting up a box. */}
+      <Show when={screen() === 'start' && boxGuideUrl()}><p class="phone-hint"><a href={boxGuideUrl()} target="_blank" rel="noopener noreferrer" data-phone-no-box>{c().noBox}</a></p></Show>
       {/* Said next to the action that caused it, not at the foot of the page. */}
       <Show when={toast()}><p class="phone-toast" role="status">{toast()}</p></Show>
       <Show when={manualPaste() && (screen() === 'start' || screen() === 'error')}><form class="phone-manual" onSubmit={e => {

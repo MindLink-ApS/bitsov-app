@@ -147,7 +147,9 @@ describe('status pill hysteresis', () => {
   it('a host cooldown still wins in the pill', () => {
     poll(good);
     const pill = nodePill({ remote: true, retryAfterSecs: 12, ready: held.ready, error: held.error, quiet: held.quiet, statusChecked: true, overview: null, link: 'open', nowMs: Date.now() });
-    expect(pill.text).toBe('Box · trying again in 12 s');
+    // One short line with no seconds: the countdown is said once, in the offline card's note.
+    expect(pill.text).toBe('Not connected');
+    expect(pill.tone).toBe('warn');
   });
 
   it('a stale overview: 61 s does not flip the pill, 181 s does, a fresh read clears it', () => {

@@ -622,7 +622,8 @@ export function nodePill(input: {
   statusChecked?: boolean;
 }): Pill {
   if (input.phone && !input.remote) return { tone: 'idle', text: t('uiConnectToYourNode'), live: false };
-  if (input.retryAfterSecs) return { tone: 'warn', text: t('uiRemoteConnectionWaitingS', input.retryAfterSecs), live: false, stuck: true };
+  // One short line: the wait and its seconds are said once, where the retry is (the offline card's note).
+  if (input.retryAfterSecs) return { tone: 'warn', text: t('uiNotConnected'), live: false, stuck: true };
   if (input.quiet) return { tone: 'warn', text: t('uiNodeNotAnswering'), live: false, stuck: true };
   if (input.remote && input.error) return { tone: 'warn', text: t('uiRemoteConnectionUnavailable'), live: false, stuck: true };
   if (input.remote && !input.ready) return { tone: 'idle', text: t('uiConnectingToRemoteNode'), live: false };

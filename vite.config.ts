@@ -247,6 +247,8 @@ export default defineConfig({
     'import.meta.env.VITE_TOUCH_SEND_FIRST': JSON.stringify(touchSendFirstFlag(process.env)),
     'import.meta.env.VITE_KNOCK_IN_SEND': JSON.stringify(knockInSendFlag(process.env)),
     'import.meta.env.VITE_PASTE_ON_WELCOME': JSON.stringify(pasteOnWelcomeFlag(process.env)),
+    // A public https page only; empty hides the phone's no-box link.
+    'import.meta.env.VITE_BOX_GUIDE_URL': JSON.stringify(process.env.VITE_BOX_GUIDE_URL ?? ''),
     __APP_COMMIT__: JSON.stringify(appCommit(process.env)),
     __APP_VERSION__: JSON.stringify(appVersion()),
   },
