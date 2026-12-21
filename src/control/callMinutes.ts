@@ -223,6 +223,8 @@ export type MinutesView = {
   undeliveredMinute: boolean;
   /** The pending record the host named for that undelivered minute, when it did. */
   undeliveredPendingId: string | null;
+  /** That minute's settled price (principal, no routing fee), when the host reported it: a floor, never a ceiling. */
+  undeliveredPaidMsat?: number;
   stop: MinutesStop | null;
   /** The call ended and the node closed the reservation (or no longer lists the call). */
   settled: boolean;
@@ -432,7 +434,10 @@ export function createCallMinutes(opts: {
     // A receipt is counted even if the call ended meanwhile: it was paid.
     emit({ paying: false, ...(r.ok ? { receiptsMsat: view.receiptsMsat + r.value.total_msat, blocks: Math.max(view.blocks, seq + 1) }
       : running || sendFacts(r.error.code).fenceCleared ? {}
-      : sendFacts(r.error.code).paymentKnown ? { undeliveredMinute: true, undeliveredPendingId: r.error.pending_id ?? null } : { lostMinute: true }) });
+      : sendFacts(r.error.code).paymentKnown ? {
+        undeliveredMinute: true, undeliveredPendingId: r.error.pending_id ?? null,
+        ...(Number.isSafeInteger(r.error.undelivered?.paid_msat) && r.error.undelivered!.paid_msat > 0 ? { undeliveredPaidMsat: r.error.undelivered!.paid_msat } : {}),
+      } : { lostMinute: true }) });
     if (!running) return;
     if (r.ok) { attempts = 0; passingAttempts = 0; void tick(); return; }
     const code = r.error.code;

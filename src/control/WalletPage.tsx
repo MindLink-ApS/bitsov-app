@@ -139,6 +139,8 @@ export function WalletPage(props: {
   embedded?: boolean;
   wallet: WalletOverview | null;
   walletError?: string;
+  /** The last wallet read found the box still getting ready: words, and no figures. */
+  walletWaiting?: boolean;
   moneyBlocked: boolean;
   /** A payment result is not known yet: no new payment until it is checked (the reason), else null. */
   paymentHold?: string | null;
@@ -166,7 +168,7 @@ export function WalletPage(props: {
   custody?: CustodyMode | null;
   reportedCustody?: CustodyMode | null;
 }) {
-  const split = () => (props.wallet ? splitBalance(props.wallet) : null);
+  const split = () => (props.wallet && !props.walletWaiting ? splitBalance(props.wallet) : null);
   const [starterOpen, setStarterOpen] = createSignal(false);
 
   // Invoices we issued: read whether they were paid while this page is open.
@@ -222,7 +224,7 @@ export function WalletPage(props: {
         {props.pendingResult}
         <section class="wallet-hero" data-wallet-balance>
           <span class="label">{t('uiNodeReportedTotal')}</span>
-          <Show when={split()} fallback={<Show when={!props.walletError} fallback={<SoftError message={props.walletError!} data="wallet-read" onReconnect={props.onReconnect ?? props.onRefresh} />}><DelayedSpinner /></Show>}>
+          <Show when={split()} fallback={<Show when={!props.walletError} fallback={<SoftError message={props.walletError!} data="wallet-read" onReconnect={props.onReconnect ?? props.onRefresh} />}><Show when={props.walletWaiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-money-not-ready>{t('moneyNotReady')}</p></Show></Show>}>
             {(s) => (
               <>
                 <span class="wallet-total" data-balance-total={s().total}
@@ -329,7 +331,7 @@ export function WalletPage(props: {
             />
           </Match>
           <Match when={props.tab === 'channels'}>
-            <ChannelsView wallet={props.wallet} nameOf={props.nameOf} error={props.walletError} onReconnect={props.onReconnect} />
+            <ChannelsView wallet={props.wallet} nameOf={props.nameOf} error={props.walletError} waiting={props.walletWaiting} onReconnect={props.onReconnect} />
           </Match>
           <Match when={props.tab === 'receive'}>
             <ReceiveView moneyBlocked={props.moneyBlocked} wallet={props.wallet} actions={props.actions} reads={props.reads} now={props.now} invoiceCheck={invoiceCheck} />
@@ -428,7 +430,7 @@ function ActivityView(props: {
           <span class="hint" data-activity-unknown={totals().unknown}>{t('walletAmountNotKnownYet', fmtAmount(totals().unknown, 'up'))}</span>
         </Show>
       </p>
-      <Show when={!loading() || shown().length > 0} fallback={<DelayedSpinner />}>
+      <Show when={!loading() || shown().length > 0} fallback={<DelayedSpinner label={tr('waitActivity')} />}>
         <ul class="wallet-list" data-activity-list>
           <For each={shown()} fallback={
             kind() === 'all' && direction() === 'all'
@@ -477,14 +479,14 @@ function ActivityView(props: {
 
 // ---- channels ----------------------------------------------------------------
 
-function ChannelsView(props: { wallet: WalletOverview | null; nameOf: (id: string) => string; error?: string; onReconnect?: () => void | Promise<void> }) {
+function ChannelsView(props: { wallet: WalletOverview | null; nameOf: (id: string) => string; error?: string; waiting?: boolean; onReconnect?: () => void | Promise<void> }) {
   const channels = () => sortedChannels(props.wallet?.channels ?? []);
   const open = () => channels().filter((c) => c.active);
   const canSend = () => open().reduce((s, c) => s + c.local_balance_msat, 0);
   const canReceive = () => open().reduce((s, c) => s + c.remote_balance_msat, 0);
   return (
     <section class="wallet-panel" data-wallet-channels>
-      <Show when={props.wallet} fallback={<Show when={!props.error} fallback={<SoftError message={props.error!} data="channels-read" onReconnect={props.onReconnect} />}><DelayedSpinner /></Show>}>
+      <Show when={!props.waiting && props.wallet} fallback={<Show when={!props.error} fallback={<SoftError message={props.error!} data="channels-read" onReconnect={props.onReconnect} />}><Show when={props.waiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-money-not-ready>{t('moneyNotReady')}</p></Show></Show>}>
         <p class="wallet-totals" data-channels-summary>
           <span>{open().length}{' '}{tr('uiOf')}{' '}{channels().length}{' '}{tr('caOpen867')}</span>
           <span>{tr('caYouCanSend')}{' '}<strong>{fmtAmount(canSend(), 'down')}</strong></span>
@@ -609,7 +611,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
               when={address()}
               fallback={
                 <Show when={!props.moneyBlocked} fallback={<p class="hint">{t('receiveNotReady')}</p>}>
-                  <Show when={addressError()} fallback={<DelayedSpinner />}>
+                  <Show when={addressError()} fallback={<DelayedSpinner label={tr('waitReceiveAddress')} />}>
                     <div data-receive-error><SoftError message={addressError()!} summary={t('receiveNoAddress')} onReconnect={() => { setAddressError(null); setAddressRetry(n => n + 1); }} /></div>
                   </Show>
                 </Show>

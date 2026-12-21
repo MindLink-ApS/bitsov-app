@@ -743,6 +743,8 @@ export function ControlCenter(props: Props) {
     }
   }));
   const [errors, setErrors] = createStore<Record<string, string | undefined>>({});
+  // Areas whose last read found the box still getting ready: words, not an error, until a read succeeds.
+  const [waiting, setWaiting] = createStore<Record<string, true | undefined>>({});
   const [contactApprovalError, setContactApprovalError] = createSignal<{ peer: string; message: string } | null>(null);
   let contactApprovalRevision = 0;
   const clearContactApprovalError = () => {
@@ -952,13 +954,22 @@ export function ControlCenter(props: Props) {
     }).finally(() => setRoomPages(id, 'loading', false));
   };
 
-  const attempt = async <T,>(area: string, run: () => Promise<T>, apply: (v: T) => void, onError?: () => void) => {
+  // `current`: false once a newer read of the same area has started; then this one changes nothing.
+  const attempt = async <T,>(area: string, run: () => Promise<T>, apply: (v: T) => void, onError?: () => void, current?: () => boolean) => {
     try {
-      apply(await run());
+      const value = await run();
+      if (current && !current()) return;
+      apply(value);
       setErrors(area, undefined);
+      setWaiting(area, undefined);
     } catch (e) {
+      if (current && !current()) return;
       onError?.();
-      setErrors(area, asActionError(e).code === 'not_ready' ? undefined : typeof e === 'string' ? e : asActionError(e).message);
+      // A box still getting ready is not a failure: it is said in words until a read succeeds.
+      // Any other error replaces those words.
+      const notReady = asActionError(e).code === 'not_ready';
+      setWaiting(area, notReady ? true : undefined);
+      setErrors(area, notReady ? undefined : typeof e === 'string' ? e : asActionError(e).message);
     }
   };
   const loadOverview = () => {
@@ -983,7 +994,7 @@ export function ControlCenter(props: Props) {
       }
     }, () => {
       if (touchSendFirstEnabled() && revision === overviewRevision) setOverviewConfirmed(false);
-    });
+    }, () => revision === overviewRevision);
   };
   const loadPeers = () => attempt('peers', () => source.peers(), (value) => {
     setPeers(value);
@@ -1011,11 +1022,23 @@ export function ControlCenter(props: Props) {
     if ((o || failed) && !track() && !phoneLayout() && peersLoaded()) untrack(() => openAtStart(peers()));
   }, { defer: true }));
   const loadRooms = () => attempt('rooms', () => source.rooms(), setRooms);
-  // Whether the last wallet read succeeded. A failed one (not_ready after a restart too) keeps the
-  // old wallet on screen, but the call gates below must not act on it.
+  // Whether the last wallet read succeeded. A failed one (not_ready after a restart too) must not
+  // drive the call gates below.
   const [walletKnown, setWalletKnown] = createSignal(false);
-  const loadWallet = () => attempt('wallet', () => source.wallet(), value => { watchWalletAt = Date.now(); setWallet(value); setWalletKnown(true); },
-    () => setWalletKnown(false));
+  // A box still getting ready drops the last figures read: no reader (the header balance,
+  // direct-channel checks, the wallet views, the watch) can show an older balance meanwhile.
+  // Only the newest wallet read counts: an older one that answers late, after a newer one found
+  // the box getting ready, cannot put its figures back.
+  let walletRevision = 0;
+  const loadWallet = () => {
+    const revision = ++walletRevision;
+    const current = () => revision === walletRevision;
+    return attempt('wallet', () => source.wallet().catch((e: unknown) => {
+      if (current() && asActionError(e).code === 'not_ready') setWallet(null);
+      throw e;
+    }), value => { watchWalletAt = Date.now(); setWallet(value); setWalletKnown(true); },
+      () => setWalletKnown(false), current);
+  };
   // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
   // replacement before the handoff names it, and a waiting message would take that for another request.
   let weeklyOpening = 0;
@@ -2468,8 +2491,10 @@ export function ControlCenter(props: Props) {
     },
     restoreUnsent: (t, id) => {
       const a = (artifacts[trackKey(t)] ?? []).find((x) => x.id === id);
-      if (a?.type !== 'unsent') return;
-      setPrefill({ seq: ++prefillSeq, key: trackKey(t), mode: 'message', text: a.text, sats: null, unsentId: id });
+      // An Unsent card, or a failed one whose payment the host has since proven unpaid. Never an open or paid one.
+      const text = a?.type === 'unsent' ? a.text : a && restorableFailed(a) ? a.text : undefined;
+      if (text === undefined) return;
+      setPrefill({ seq: ++prefillSeq, key: trackKey(t), mode: 'message', text, sats: null, unsentId: id });
     },
     discardUnsent: (t, id) => dropArtifact(t, id),
     queue,
@@ -2524,7 +2549,7 @@ export function ControlCenter(props: Props) {
         if (r.ok) sentOne(t, r.value, text, false);
         for (const m of released) reclaimEcho(t, m);
         // Unknown or partly paid: the failure card keeps the whole text, with no resend.
-        return recordFailure(t, !r.ok && r.error.code === 'room_partial' ? tr('caRoomSendIncomplete') : tr('caMessageNotSent535'), tr('failedNotSureSent'), r, !r.ok && !provenUnpaid(r.error.code) ? text : undefined);
+        return recordFailure(t, !r.ok && r.error.code === 'room_partial' ? tr('caRoomSendIncomplete') : !r.ok && r.error.code === 'room_none_reached' ? tr('caRoomNoneReached') : tr('caMessageNotSent535'), tr('failedNotSureSent'), r, !r.ok && !provenUnpaid(r.error.code) ? text : undefined);
       });
     },
     retryDelivery: async (t, artifactId, approvedMsat) => {
@@ -2900,7 +2925,7 @@ export function ControlCenter(props: Props) {
           <Show when={track()} fallback={
             <Show when={peersLoaded()} fallback={
               <div class="empty-track">
-                <Show when={errors.peers} fallback={<DelayedSpinner />}>
+                <Show when={errors.peers} fallback={<DelayedSpinner label={tr('waitContacts')} />}>
                   <SoftError message={errors.peers!} summary={tr('caCouldNotLoadContacts')} onReconnect={async () => { await reconnect(); await loadPeers(); }} />
                 </Show>
               </div>
@@ -3231,7 +3256,7 @@ export function ControlCenter(props: Props) {
               onScan={mobileQrScannerAvailable() ? scanPairingLink : cameraQrScannerAvailable() ? scanPairingLinkWithCamera : undefined}
               mobile={isMobilePlatform()}
               phone={isMobilePlatform()}
-            /> : undefined} stuck={pill().stuck ? (props.remote ? 'remote' : 'local') : null} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
+            /> : undefined} stuck={pill().stuck ? (props.remote ? 'remote' : 'local') : null} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
           </Match>
           <Match when={tab() === 'devices'}>
             {/* The host offers Add a device only to a remote node (add_device::supported checks remote mode). */}
@@ -3243,7 +3268,7 @@ export function ControlCenter(props: Props) {
           </Match>
           <Match when={tab() === 'wallet'}>
             <button type="button" class="primary soft" data-open-wallet-page onClick={() => openWallet()}>{tr('caOpenWallet')}</button>
-            <WalletPanel moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} onReconnect={async () => { await reconnect(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked)} />
+            <WalletPanel moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} waiting={waiting.wallet} onReconnect={async () => { await reconnect(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked)} />
           </Match>
           <Match when={tab() === 'budget'}>
             <BudgetPanel
@@ -3389,6 +3414,7 @@ export function ControlCenter(props: Props) {
               api: { current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) } }}
             pendingResult={<Reconcile actions={actions} hasPending={(budget()?.unsettled_msat ?? 0) > 0} />}
             walletError={errors.wallet}
+            walletWaiting={waiting.wallet}
             moneyBlocked={moneyBlocked()}
             paymentHold={queue.blocked() ? tr('payHoldUnknown') : null}
             spend={spend()}
@@ -4122,7 +4148,7 @@ function Conversation(props: {
             // Unknown stays unknown: while the history is being read nothing is said, and a failed
             // read shows a separate notice. Only a read that came back empty says "no messages".
             <Show when={props.read === 'ok'} fallback={<Switch>
-              <Match when={props.read === 'pending'}><div class="empty-track" data-thread-loading><DelayedSpinner /></div></Match>
+              <Match when={props.read === 'pending'}><div class="empty-track" data-thread-loading><DelayedSpinner label={tr('waitMessages')} /></div></Match>
             </Switch>}>
               <div class="empty-track" data-thread-empty={props.track.kind === 'room' ? 'room' : knownContact() ? 'known' : 'unknown'}>
                 <h2>{tr('chatEmpty')}</h2>
@@ -5009,6 +5035,16 @@ export function CallPanel(props: {
     const m = v().minutes;
     return !!m && (m.paying || m.lostMinute || m.undeliveredMinute || m.stop?.code === 'payment_unknown');
   };
+  /** A minute whose payment result is open (in flight, lost or unknown): the most cautious line wins over an undelivered one. */
+  const minuteOpen = () => {
+    const m = v().minutes;
+    return !!m && (m.paying || m.lostMinute || m.stop?.code === 'payment_unknown');
+  };
+  /**
+   * What was paid for certain: the receipts' prices, plus an undelivered minute's settled price when the host reported it
+   * (only a paid-not-delivered answer records it, so it stays settled money however that minute is resolved later).
+   */
+  const paidFloor = () => (v().paidFloorMsat ?? 0) + (v().minutes?.undeliveredPaidMsat ?? 0);
   const totalShown = () => v().phase === 'ended' && minutesLineEnded() && v().unknownCount === 0 && !minuteUnresolved() && callTotalMsat(v()) > 0;
   /**
    * The ended call can cost nothing more, on positive evidence only: no signal payment in flight or unknown,
@@ -5093,6 +5129,18 @@ export function CallPanel(props: {
           </Show>
         }>
           <Switch>
+            {/* A minute's payment result is not known: no cost is known. Only what is certain is said, as a floor. */}
+            <Match when={minuteOpen()}>
+              <p class="hint" data-call-paid="unknown">{paidFloor() > 0
+                ? tr('uiCallCostUnknownAtLeast', fmtAmount(paidFloor(), 'down'))
+                : tr('uiCallCostUnknown')}</p>
+            </Match>
+            {/* Only an undelivered minute is open: it was paid (known money), its delivery is not confirmed. */}
+            <Match when={minuteUnresolved()}>
+              <p class="hint" data-call-paid="undelivered">{paidFloor() > 0
+                ? tr('uiCallCostUndeliveredAtLeast', fmtAmount(paidFloor(), 'down'))
+                : tr('uiCallCostUndelivered')}</p>
+            </Match>
             {/* Something is still in flight: never "paid nothing" (or a final total) until it settles. */}
             <Match when={totalShown() && v().pendingCount > 0}>
               <p class="hint" data-call-paid="pending">{tr('uiCallTotalSettling', fmtAmount(callTotalMsat(v()), 'up'))}</p>
@@ -5688,7 +5736,6 @@ function VoiceNote(props: { id: string; name: string; load: (messageId: string) 
   );
 }
 
-/** A send whose money is not settled either way, named on its card. Never "not sent". */
 /**
  * A failed paid action's heading says what is known about the money, never more:
  * "not sent" only when the code proves nothing was dispatched. A room's partial
@@ -5702,8 +5749,14 @@ export function failureHeading(code: ActionError['code'], notSent: string, unsur
   return unsure;
 }
 
+/**
+ * A send whose money is not settled either way, named on its card. Never "not sent".
+ * These lines name no button: the bar that holds "Check pending result" is not drawn while the
+ * budget is being checked or for a send that costs nothing, so a line pointing at it could point at nothing.
+ */
 const FAILURE_LABEL: Partial<Record<ActionError['code'], string>> = {
   get failed_paid() { return tr('caPaidRefusedByTheirNode649'); },
+  get room_none_reached() { return tr('caRoomNoneReached'); },
 };
 
 const DELIVERY_TEXT: Record<Delivery['status'], string> = {
@@ -5996,11 +6049,18 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
                   <span class="hint" data-failed-check>{tr('chatCheckPendingResultBeforeSendingItAgain')}</span>
                 </Show>
               </Show>
-              <Show when={!f().confirmedBy && f().op && !OPEN_OP.has(f().op!.state) && f().op}>
+              <Show when={!restorableFailed(f()) && !f().confirmedBy && f().op && !OPEN_OP.has(f().op!.state) && f().op}>
                 {(op) => <span class="hint" data-failed-op={op().state}>{opStateText(op(), tr('chatThisAppSRecordOfThePaymentNamed'))}</span>}
               </Show>
               {/* Keep the answer mounted when the host settles this card's operation. */}
               <Show when={props.callActions} keyed>{(actions) => <Reconcile actions={actions} hasPending={needsCheck()} />}</Show>
+              {/* Proven unpaid since: the words may go back to the field. It never sends and pays nothing; Send asks again. */}
+              <Show when={restorableFailed(f())}>
+                <span class="hint" data-failed-unpaid>{tr('chatNotSentNothingWasPaid')}</span>
+                <div class="unsent-actions">
+                  <button type="button" class="link" data-failed-restore onClick={() => props.onRestore?.(f().id)}>{tr('chatPutBackInTheBox')}</button>
+                </div>
+              </Show>
               <Show when={f().confirmedBy}>
                 <span class="hint" data-failed-confirmed={f().confirmedBy}>{tr('chatThePaymentNamedHereNowHasAReceipt')}</span>
               </Show>
@@ -6111,6 +6171,8 @@ function UndeliveredView(props: {
       <Show when={props.onStop}>
         <button type="button" class="link" data-stop-retrying disabled={busy()} onClick={() => void run(() => props.onStop!(props.a.pendingId))}>
           {tr('uiStopRetrying')}</button>
+        {/* What stopping does to the money, before the tap: the paid amount stays paid. */}
+        <p class="hint" data-stop-retrying-means>{tr('uiStopRetryingMeans', `${sats(props.a.paid.paid_msat, 'up')} ${satUnit(props.a.paid.paid_msat, 'up')}`)}</p>
       </Show>
       <Show when={props.a.ownerApproval}>
         {(approval) => <div data-retry-owner><p>{tr('caApproveAtYourNodeThenCheck')}</p><OperatorDetails><code class="address">{approval().owner_command}</code></OperatorDetails></div>}
@@ -6155,6 +6217,13 @@ let composerSeq = 0;
 const ECHO_SKEW_MS = 120_000;
 /** Op states whose result the host has not established. */
 const OPEN_OP = new Set<OperationState>(['dispatching', 'unknown']);
+/**
+ * A failed message card whose words may go back to the field: its payment is proven unpaid by the host's own
+ * record (`unpaid`), no receipt names it, and its words are kept. Never while open, never once anything is paid.
+ */
+export function restorableFailed(a: Artifact): a is Extract<Artifact, { type: 'failed' }> & { text: string } {
+  return a.type === 'failed' && a.text !== undefined && !a.confirmedBy && a.op?.state === 'unpaid';
+}
 /** Op states the host still treats as unfinished: restored after a restart, each said as it is. */
 /** Operation states in which the first-contact payment went through: their door is open. */
 const DOOR_OPEN_OP = new Set<OperationState>(['paid', 'paid_undelivered', 'settled']);
@@ -6986,7 +7055,8 @@ function Composer(props: {
         setOwnerExpired(false);
         composerRevision++;
         setMode(p.mode);
-        setNote(null);
+        // Put back from a card: say where the words went, and that Send asks for the price again.
+        setNote(p.unsentId ? tr('chatBackInTheMessageField') : null);
         if (p.mode === 'message') setDraft(p.text);
         const draftAmount = p.sats === null ? '' : amountText(Math.round(p.sats * 1000), denom());
         if (p.mode === 'pay') {
@@ -9688,7 +9758,7 @@ function BudgetPanel(props: {
           <p>{tr('caBudgetTallyHowBody')}</p>
         </details>
       </div>
-      <Show when={props.budget} fallback={<Show when={!props.error} fallback={<p class="err-note">{props.error}</p>}><DelayedSpinner /></Show>}>
+      <Show when={props.budget} fallback={<Show when={!props.error} fallback={<p class="err-note">{props.error}</p>}><DelayedSpinner label={tr('waitAllowance')} /></Show>}>
         {(b) => (
           <>
             <Show when={appRoomLeft(b(), props.now)}>
@@ -10551,7 +10621,7 @@ function NewTrack(props: {
 
 // ---- context panels ---------------------------------------------------------
 
-function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; onReconnect: () => Promise<void> }) {
+function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
   const fresh = () => freshness(props.overview?.read_at ?? null, props.now);
   const linkText = () =>
     props.link === 'open' ? tr('callLive') : props.link === 'connecting' ? tr('callConnecting') : props.link === 'closed' ? tr('caReconnecting') : tr('caWaiting');
@@ -10567,7 +10637,7 @@ function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: bool
               <p>{where() === 'remote' ? tr('uiBoxTodoRemote') : tr('uiBoxTodoLocal')}</p>
               <button type="button" class="primary" data-node-try-now disabled={trying()}
                 onClick={async () => { setTrying(true); try { await props.onReconnect(); } finally { setTrying(false); } }}>
-                {trying() ? <DelayedSpinner /> : tr('uiBoxTryNow')}
+                {trying() ? <DelayedSpinner label={tr('waitTryAgain')} /> : tr('uiBoxTryNow')}
               </button>
             </div>
           );
@@ -10579,7 +10649,8 @@ function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: bool
       <HubTrustInfo level={3} />
       {props.connection}
       <ChainNotice overview={props.overview} />
-      <Show when={props.overview} fallback={<Show when={!props.error}><DelayedSpinner /></Show>}>
+      {/* Still getting ready: plain words instead of a spinner, and no figures from an older read. */}
+      <Show when={!props.waiting && props.overview} fallback={<Show when={!props.error}><Show when={props.waiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-box-getting-ready>{tr('caBoxGettingReady')}</p></Show></Show>}>
         {(o) => (
           <>
           <dl class="facts">
@@ -10641,14 +10712,14 @@ function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: bool
   );
 }
 
-function WalletPanel(props: { moneyBlocked: boolean; wallet: WalletOverview | null; error?: string; onReconnect: () => Promise<void>; fund?: JSX.Element }) {
+function WalletPanel(props: { moneyBlocked: boolean; wallet: WalletOverview | null; error?: string; waiting?: boolean; onReconnect: () => Promise<void>; fund?: JSX.Element }) {
   const active = () => props.wallet?.channels.filter((c) => c.active).length ?? 0;
   return (
     <>
       <div class="panel" data-panel="wallet">
         <h2>{tr('uiWallet')}</h2>
         <p class="hint" data-budget-wallet-warning>{tr('caChannelAndOnChainActionsTheirFeesAndOwner')}</p>
-        <Show when={props.wallet} fallback={<Show when={!props.error}><DelayedSpinner /></Show>}>
+        <Show when={!props.waiting && props.wallet} fallback={<Show when={!props.error}><Show when={props.waiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-money-not-ready>{tr('moneyNotReady')}</p></Show></Show>}>
           {(w) => (
             <>
               <div class="big-balance">

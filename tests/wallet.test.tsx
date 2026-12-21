@@ -98,6 +98,10 @@ describe('wallet: activity', () => {
       ['call', 'out', B, 'Call'],
     ]);
   });
+  it('never lists a room send that reached no one', () => {
+    expect(artifactActivity({ id: 'r', at: 5, type: 'failed', action: 'Room message not sent',
+      error: { code: 'room_none_reached', message: 'Not sent: no member could be reached. Nothing was paid.' } }, null)).toBeNull();
+  });
   it('filters by kind and direction, and totals only money that moved', () => {
     const invoice = artifactActivity({ id: 'x', at: 5, type: 'invoice', invoice: { bolt11: INVOICE, amount_msat: 9000, note: null, expires_at_ms: 10 } }, null)!;
     const items = mergeActivity(messageActivity([msg('m1', 0, A, OWN, 2000, 1), msg('m3', 400, OWN, B, 10_000, 2)], OWN), [invoice]);

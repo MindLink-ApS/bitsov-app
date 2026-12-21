@@ -8,7 +8,7 @@
  */
 const PROVEN_UNPAID = new Set([
   'owner_only', 'owner_contact_unavailable', 'owner_contact_expired', 'sponsor_owner_approval_required',
-  'price_changed', 'price_cap_unavailable', 'price_quote_unavailable', 'peer_not_ready', 'room_unreachable', 'invalid', 'retry_unavailable',
+  'price_changed', 'price_cap_unavailable', 'price_quote_unavailable', 'peer_not_ready', 'room_unreachable', 'room_none_reached', 'invalid', 'retry_unavailable',
   'spend_refused', 'not_ready', 'not_dispatched', 'price_cap_exceeded', 'readmission_capped', 'readmission_quoted', 'operation_mismatch', 'retry_needs_admission',
   'call_id_used', 'call_busy', 'call_signal_in_flight', 'call_signal_invalid', 'call_not_live',
   'grant_ended', 'grant_per_call', 'grant_exhausted', 'grant_recipient', 'grant_unpriced', 'grant_paused', 'grant_failures_pending', 'grant_rate_limited',
@@ -19,6 +19,8 @@ const PROVEN_UNPAID = new Set([
   'call_uplink_silent',
   // Refused by the host before any reservation or request for this call.
   'call_unsupported', 'call_needs_contact',
+  // A new call's offer the host gave up before anything was reserved, journaled or sent.
+  'call_not_started',
   // The box approval ends before this call could: refused by the host before dispatch.
   'call_window_short',
   // M6 call minutes: refused by the host before paying, or by the node under its grant / not dispatched.

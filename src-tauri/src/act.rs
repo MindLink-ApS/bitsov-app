@@ -1131,6 +1131,24 @@ pub fn room_result(reply: &serde_json::Value, request: &serde_json::Value, max: 
     Ok((terminal, refused))
 }
 
+/// The card for a room send no member took: proven unpaid, so it may be sent again.
+pub const ROOM_NONE_REACHED: &str = "Not sent: no member could be reached. Nothing was paid.";
+
+/// A room send that reached nobody and paid nothing: the evidence passes
+/// `room_result`, every member's outcome is a refusal (which `room_result`
+/// accepts only at zero, so the total is zero too), and the node reports no
+/// admission paid again and no routing fee paid. Anything else, or evidence
+/// that does not check out, is not this: it keeps `room_result`'s answer.
+pub fn room_none_reached(reply: &serde_json::Value, request: &serde_json::Value, max: u64) -> bool {
+    let zero_or_absent = |v: &serde_json::Value| v.is_null() || v.as_u64() == Some(0);
+    room_result(reply, request, max).is_ok()
+        && reply["member_outcomes"].as_array()
+            .is_some_and(|rows| rows.iter().all(|row| row["status"].as_str() == Some("refused")))
+        && reply["amount_msat"].as_u64() == Some(0)
+        && zero_or_absent(&reply["readmission_msat"])
+        && zero_or_absent(&reply["fee_paid_msat"])
+}
+
 // ---- rooms --------------------------------------------------------------------
 
 /// One room member's share of a room message.
@@ -1711,22 +1729,89 @@ pub fn blob_within_cap(blob: &FileBlob) -> Result<(), String> {
 /// Cap on the save-dialog name suggestion (peer input can be arbitrarily long).
 pub const SAVE_NAME_MAX: usize = 180;
 
-/// A single path segment for the save dialog: no directories, no empty name.
+/// Unicode format characters (general category Cf): invisible, and the bidi
+/// ones reorder how a name reads. "report<U+202E>fdp.exe" shows as
+/// "reportexe.pdf". A peer's file name must never carry one into a save dialog
+/// or a saved file.
+fn is_format_char(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891 | 0x08E2 | 0x180E
+        | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F
+        | 0xFEFF | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
+        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
+}
+
+/// Windows device names: as a file name (any extension, any case) they open
+/// the device, not a file. CON, PRN, AUX, NUL, CONIN$, CONOUT$, and COM or LPT
+/// followed by 1-9 or a superscript ¹ ² ³.
+fn is_reserved_stem(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches([' ', '.']).to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") { return true; }
+    let Some(port) = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")) else { return false };
+    let mut rest = port.chars();
+    matches!((rest.next(), rest.next()), (Some('1'..='9' | '\u{B9}' | '\u{B2}' | '\u{B3}'), None))
+}
+
+/// Not format characters, but just as able to hide or split a name: the line
+/// and paragraph separators, and the fillers that render as nothing.
+fn is_hidden_char(c: char) -> bool {
+    is_format_char(c)
+        || matches!(c as u32, 0x2028 | 0x2029 | 0x034F | 0x115F | 0x1160 | 0x3164 | 0xFFA0 | 0x2800)
+}
+
+/// Characters Windows refuses in a file name.
+fn is_windows_forbidden(c: char) -> bool {
+    matches!(c, '<' | '>' | '"' | '|' | '?' | '*')
+}
+
+/// Keep at most `SAVE_NAME_MAX` characters and `SAVE_NAME_MAX_BYTES` bytes, then drop
+/// trailing spaces and dots (Windows reserved tails). A name that must be cut keeps
+/// a plain extension (1-16 ASCII letters or digits), as the node does: cutting from
+/// the end would offer "….pdf" for a file that was really "….pdf.exe".
+fn cap_save_name(name: &str) -> String {
+    let cut = |text: &str, chars: usize, bytes: usize| -> String {
+        let truncated: String = text.chars().take(chars).collect();
+        byte_prefix(&truncated, bytes).trim_end_matches([' ', '.']).to_string()
+    };
+    if name.chars().count() <= SAVE_NAME_MAX && name.len() <= SAVE_NAME_MAX_BYTES {
+        return cut(name, SAVE_NAME_MAX, SAVE_NAME_MAX_BYTES);
+    }
+    let ext = name.rfind('.').filter(|&dot| dot > 0).map(|dot| &name[dot + 1..])
+        .filter(|ext| (1..=SAVE_EXT_MAX_BYTES).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()));
+    let Some(ext) = ext else { return cut(name, SAVE_NAME_MAX, SAVE_NAME_MAX_BYTES) };
+    let stem = cut(&name[..name.len() - ext.len() - 1], SAVE_NAME_MAX - ext.len() - 1, SAVE_NAME_MAX_BYTES - ext.len() - 1);
+    format!("{}.{ext}", if stem.is_empty() { "file" } else { stem.as_str() })
+}
+
+/// A single path segment for the save dialog: no directories, no empty name,
+/// no control, format or hidden characters, no character Windows refuses, no run
+/// of spaces that pushes the real extension out of view, never a Windows device
+/// name, capped after all of that.
 pub fn safe_save_name(filename: &str) -> String {
     let base = filename
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or("")
         .trim()
-        .trim_start_matches('.');
-    let cleaned: String = base
-        .chars()
-        .map(|c| if c.is_control() || c == ':' { '_' } else { c })
-        .collect();
-    // Truncate then drop trailing spaces/dots (Windows reserved tails).
-    let truncated: String = cleaned.chars().take(SAVE_NAME_MAX).collect();
-    let trimmed = truncated.trim_end_matches([' ', '.']).to_string();
-    if trimmed.is_empty() { "file".into() } else { trimmed }
+        // Leading dots and spaces together: ". .exe" is never saved as " .exe"
+        // (a leading space) nor ".exe" (a hidden dotfile).
+        .trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+    let mut cleaned = String::with_capacity(base.len());
+    for c in base.chars() {
+        let c = if c.is_control() || is_hidden_char(c) || is_windows_forbidden(c) || c == ':' { '_' } else { c };
+        // "invoice.pdf" + many spaces + ".exe" would show only ".pdf" in a narrow
+        // field: any run of Unicode spaces becomes one plain space.
+        if c.is_whitespace() {
+            if !cleaned.ends_with(' ') { cleaned.push(' '); }
+        } else {
+            cleaned.push(c);
+        }
+    }
+    let mut name = cap_save_name(&cleaned);
+    if is_reserved_stem(&name) {
+        name = cap_save_name(&format!("_{name}"));
+    }
+    if name.is_empty() { "file".into() } else { name }
 }
 
 /// Decode base64 and write exactly to `path` (caller chose it via the save dialog).
@@ -2510,7 +2595,59 @@ mod tests {
         assert_eq!(safe_save_name("../etc/passwd"), "passwd");
         assert_eq!(safe_save_name("a\\b:c.png"), "b_c.png");
         assert_eq!(safe_save_name("..."), "file");
+        // Leading dots and spaces go together: no leading space, never a bare dotfile.
+        assert_eq!(safe_save_name(". .exe"), "exe");
+        assert_eq!(safe_save_name(" . . report.pdf"), "report.pdf");
+        assert_eq!(safe_save_name(&format!(". {}.exe", ".".repeat(300))), "exe");
+        // A cut that leaves no stem keeps its type under "file", never ".exe".
+        assert_eq!(cap_save_name(&format!(".{}.exe", ".".repeat(300))), "file.exe");
+        assert_eq!(cap_save_name(&format!("{}.exe", " ".repeat(300))), "file.exe");
         assert_eq!(safe_save_name("note.txt   "), "note.txt");
+        // A peer's name never reorders or hides itself: bidi and other format characters become '_'.
+        assert_eq!(safe_save_name("report\u{202E}fdp.exe"), "report_fdp.exe");
+        for c in ['\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+                  '\u{200E}', '\u{200F}', '\u{061C}', '\u{200B}', '\u{FEFF}', '\u{00AD}', '\u{E0041}'] {
+            let saved = safe_save_name(&format!("a{c}b.txt"));
+            assert_eq!(saved, "a_b.txt", "U+{:04X}", c as u32);
+            assert!(!saved.chars().any(is_format_char), "U+{:04X}", c as u32);
+        }
+        // Windows device names, in any case and with any extension, are renamed; a longer word is not one.
+        for (raw, want) in [("CON", "_CON"), ("nul.txt", "_nul.txt"), ("Com1.log", "_Com1.log"), ("LPT9", "_LPT9"),
+                            ("aux.tar.gz", "_aux.tar.gz"), ("CON .txt", "_CON .txt"), ("PRN.", "_PRN"),
+                            ("com\u{B2}.txt", "_com\u{B2}.txt"), ("LPT\u{B9}", "_LPT\u{B9}"), ("COM\u{B3}.log", "_COM\u{B3}.log"),
+                            ("conin$.txt", "_conin$.txt"), ("CONOUT$", "_CONOUT$")] {
+            assert_eq!(safe_save_name(raw), want, "{raw}");
+        }
+        for name in ["CONSOLE.txt", "COM0", "COM10", "LPTX", "COM\u{B2}\u{B3}", "LPT\u{2074}", "CONIN", "nullable.md", "icon.png"] {
+            assert_eq!(safe_save_name(name), name, "{name}");
+        }
+        // Separators and invisible fillers are not format characters, but hide just as well.
+        for c in ['\u{2028}', '\u{2029}', '\u{034F}', '\u{115F}', '\u{1160}', '\u{3164}', '\u{FFA0}', '\u{2800}'] {
+            assert_eq!(safe_save_name(&format!("a{c}b.txt")), "a_b.txt", "U+{:04X}", c as u32);
+        }
+        // A run of any Unicode spaces becomes one space, so the real extension stays in view.
+        assert_eq!(safe_save_name(&format!("invoice.pdf{}.exe", " ".repeat(200))), "invoice.pdf .exe");
+        assert_eq!(safe_save_name("invoice.pdf\u{00A0}\u{2003}\u{3000}\u{202F}\u{205F}  .exe"), "invoice.pdf .exe");
+        assert_eq!(safe_save_name("two  words.txt"), "two words.txt");
+        // Characters Windows refuses become '_'.
+        assert_eq!(safe_save_name("a<b>c\"d|e?f*g.txt"), "a_b_c_d_e_f_g.txt");
+        // The cap is in bytes too: 180 three-byte characters fit 255 bytes, on a character boundary.
+        let wide = safe_save_name(&"\u{65E5}".repeat(SAVE_NAME_MAX));
+        assert!(wide.len() <= SAVE_NAME_MAX_BYTES && wide.chars().all(|c| c == '\u{65E5}'), "{}", wide.len());
+        assert_eq!(wide.chars().count(), SAVE_NAME_MAX_BYTES / 3);
+        // A name that must be cut keeps its real extension, in characters and in bytes.
+        let hidden_exe = safe_save_name(&format!("{}.pdf.exe", "A".repeat(SAVE_NAME_MAX)));
+        assert!(hidden_exe.ends_with(".exe") && hidden_exe.chars().count() <= SAVE_NAME_MAX, "{hidden_exe}");
+        let wide_exe = safe_save_name(&format!("{}.exe", "\u{65E5}".repeat(100)));
+        assert!(wide_exe.ends_with("\u{65E5}.exe") && wide_exe.len() <= SAVE_NAME_MAX_BYTES, "{}", wide_exe.len());
+        // Ordinary names are unchanged, Danish letters and spaces included.
+        for name in ["Kvittering for maj.pdf", "photo 2.jpg", "æøå.txt", "日本語.txt"] {
+            assert_eq!(safe_save_name(name), name);
+        }
+        // The cap holds after every rule, a device rename included.
+        let long_reserved = format!("CON.{}", "x".repeat(400));
+        let saved = safe_save_name(&long_reserved);
+        assert!(saved.starts_with("_CON.") && saved.chars().count() <= SAVE_NAME_MAX, "{saved}");
         let long = format!("{}.png", "a".repeat(SAVE_NAME_MAX + 40));
         let capped = safe_save_name(&long);
         assert!(capped.len() <= SAVE_NAME_MAX);

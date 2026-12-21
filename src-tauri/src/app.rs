@@ -452,6 +452,9 @@ struct NodeState {
     device_policy: Mutex<device_key::Policy>,
     /// The last device registration lapsed (expired or cancelled at the node).
     device_lapsed: AtomicBool,
+    /// Tests only: how many contact approvals reached the Touch ID prompt.
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
+    relation_sign_calls: std::sync::atomic::AtomicUsize,
     /// Serializes every write of the device record (status, register, cancel).
     /// Held only around a load-compare-save, never across an await.
     device_lifecycle: Mutex<()>,
@@ -1046,6 +1049,8 @@ impl NodeState {
             #[cfg(all(desktop, not(feature = "mobile")))]
             owner: local_owner::OwnerState::default(),
             device_lapsed: AtomicBool::new(false),
+            #[cfg(all(test, desktop, not(feature = "mobile")))]
+            relation_sign_calls: std::sync::atomic::AtomicUsize::new(0),
             device_lifecycle: Mutex::new(()),
             trust_write: Mutex::new(()),
             approvals_restored: AtomicBool::new(false),
@@ -5885,6 +5890,45 @@ struct Charge {
     /// A node-routed paid offer or a paid answer: the grant read under the
     /// money lock must also outlast this node's call limit (`call_window_fits`).
     call_window: bool,
+    /// A new call's offer: the time after which it is no longer started. Read
+    /// under the money lock, before anything is reserved or sent.
+    not_after_ms: Option<StartDeadline>,
+}
+
+/// When a new call's offer stops being started, on two clocks. The time of day
+/// goes on while the device sleeps, but its owner can set it; the steady clock
+/// cannot be set, but may stand still in sleep. Late by either is late.
+#[derive(Clone, Copy)]
+struct StartDeadline { wall_ms: u64, steady_ms: u64 }
+
+impl StartDeadline {
+    fn after(limit: Duration) -> Self {
+        let limit = limit.as_millis() as u64;
+        Self { wall_ms: now_ms().saturating_add(limit), steady_ms: steady_ms().saturating_add(limit) }
+    }
+    fn passed(&self, wall_now: u64, steady_now: u64) -> bool {
+        wall_now > self.wall_ms || steady_now > self.steady_ms
+    }
+    /// The time left, by whichever clock has less of it.
+    fn remaining(&self) -> Duration {
+        Duration::from_millis(self.wall_ms.saturating_sub(now_ms()).min(self.steady_ms.saturating_sub(steady_ms())))
+    }
+}
+
+/// A new call's start limit, from now. Not for an offer the node already
+/// admitted, and not for a reconnect: that call is live, and a late reconnect
+/// is not a call rung late.
+fn new_offer_deadline(state: &NodeState, kind: u16, plaintext: &str, admitted: bool) -> Option<StartDeadline> {
+    (kind == act::KIND_CALL_OFFER && !admitted && !restarts_a_call(plaintext)).then(|| StartDeadline::after(call_start_limit(state)))
+}
+
+/// Runs `work` within the start limit, if there is one. `None`: the limit
+/// passed first, and `work` was dropped where it waited.
+async fn within_start<F: std::future::Future>(start: Option<StartDeadline>, work: F) -> Option<F::Output> {
+    match start {
+        Some(deadline) => tokio::time::timeout(deadline.remaining(), work).await.ok(),
+        None => Some(work.await),
+    }
 }
 
 fn budget_dir(state: &NodeState) -> Result<(PathBuf, String), ActionError> {
@@ -5964,6 +6008,7 @@ fn plan_manual_charge(state: &NodeState, target: &str, max_msat: u64) -> Result<
         target: target.into(), room: false, confirm: None,
         readmission_possible: false, confirmed: false, operation: false, envelope_ids: None, failure_final_on: None,
         call_window: false,
+        not_after_ms: None,
     })
 }
 
@@ -6266,6 +6311,13 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
     // replaced by a short one after the earlier checks still refuses it.
     if charge.as_ref().is_some_and(|c| c.call_window) {
         if let Some(g) = &node_grant { call_window_fits(state, g.expires_at_ms())?; }
+    }
+    // A new call's offer that waited past its start limit (for this lock, or
+    // while the device slept) is not started late: nobody is rung minutes
+    // after the tap. Before anything is reserved or sent.
+    if cfg!(test) { pause_points::at(&state.api_base, "before_reserve").await; }
+    if charge.as_ref().and_then(|c| c.not_after_ms).is_some_and(|not_after| not_after.passed(now_ms(), steady_ms())) {
+        return Err(call_not_started());
     }
     let reserve_msat = match (&charge, &node_grant) {
         // A zero cap: the node pays nothing, re-admission included.
@@ -6663,6 +6715,12 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
         let receipt: act::SendReply = serde_json::from_value(value.clone()).map_err(spend_journal::unknown)?;
         if operation_id.is_some() && receipt.operation_id != operation_id {
             return Err(spend_journal::unknown("The node answered for a different operation. Nothing was dispatched again."));
+        }
+        // A room that reached no one paid nothing: decided before anything is
+        // recorded or accounted, so it is released, never settled as paid.
+        if is_room && retry.is_none() && act::room_none_reached(&value, &body, max_msat) {
+            unpaid_cleanup(state, &journal, &pending)?;
+            return Err(ActionError::new("room_none_reached", act::ROOM_NONE_REACHED));
         }
         journal.record_outcome(&pending, OpState::Paid, Some(&value))?;
         let complete = if is_room {
@@ -8266,7 +8324,7 @@ async fn do_message_send_inner(
             body["max_routing_fee_msat"] = serde_json::json!(ask.max_routing_fee_msat);
         }
     }
-    let charge = Charge { target: target.clone(), room: is_room, confirm: plan.confirm, readmission_possible, confirmed: node_ok.is_some(), operation: caps.operations && !is_room, envelope_ids: Some(caps.envelope_ids), failure_final_on: final_failure_node(&caps.status), call_window: false };
+    let charge = Charge { target: target.clone(), room: is_room, confirm: plan.confirm, readmission_possible, confirmed: node_ok.is_some(), operation: caps.operations && !is_room, envelope_ids: Some(caps.envelope_ids), failure_final_on: final_failure_node(&caps.status), call_window: false, not_after_ms: None };
     let sent = money_post(state, auth, "/messages/compose", body.clone(), max_msat, Some(charge)).await;
     let sent = match sent {
         // After a reconnect or restart the contact asks for admission again,
@@ -8439,7 +8497,7 @@ async fn do_message_retry_with_approval(state: &NodeState, recipient: &str, plai
         confirm_first_contact(state, &target, cap, contact_budget, caps.readmission_possible).await?;
     }
     // Nothing can be paid under a zero cap, re-admission included.
-    let charge = Charge { target: target.clone(), room: false, confirm: None, readmission_possible: readmission_possible && approved_msat.is_some(), confirmed: approved_msat.is_some(), operation: caps.operations, envelope_ids: Some(caps.envelope_ids), failure_final_on: None, call_window: false };
+    let charge = Charge { target: target.clone(), room: false, confirm: None, readmission_possible: readmission_possible && approved_msat.is_some(), confirmed: approved_msat.is_some(), operation: caps.operations, envelope_ids: Some(caps.envelope_ids), failure_final_on: None, call_window: false, not_after_ms: None };
     let text = match money_post_with(state, auth, "/messages/compose", body, cap, Some(charge), Some(&undelivered)).await {
         // The node pays re-admission under a cap that fits the contact's signed
         // quote: Retry delivery (zero cap) asks the owner for that price.
@@ -8905,6 +8963,8 @@ async fn offer_within_consent(
         return Err(ActionError::new(CALL_RECOVERY_MINUTES,
             "A reconnect pays its minutes from the call it restarts, so it carries no minutes of its own. Nothing was sent or paid."));
     }
+    // The start limit runs from here: the sweep and the price read below count against it.
+    let start = new_offer_deadline(state, act::KIND_CALL_OFFER, plaintext, false);
     let consent = consent.validated().map_err(ActionError::invalid)?;
     let target = control::node_id(peer).map_err(ActionError::invalid)?;
     let call_id = serde_json::from_str::<serde_json::Value>(plaintext).ok()
@@ -8914,7 +8974,8 @@ async fn offer_within_consent(
     let node_id = state.node_id.lock().unwrap().clone()
         .ok_or_else(|| ActionError::new("app_not_ready", "No node identity."))?;
     if state.call_consents.lock().unwrap().pinned_count(&node_id) >= CALL_CONSENTS_OPEN {
-        sweep_call_consents(state).await;
+        // Nothing is registered or sent yet: past the limit, the call is simply not started.
+        within_start(start, sweep_call_consents(state)).await.ok_or_else(call_not_started)?;
     }
     {
         let mut kept = state.call_consents.lock().unwrap();
@@ -8928,14 +8989,24 @@ async fn offer_within_consent(
     }
     let mut sent = true;
     let result = async {
-        let table: Option<control::PeerPrice> = get_json(state, &format!("/pricing/peers/{target}")).await.ok();
+        let read = async {
+            if cfg!(test) { pause_points::at(&state.api_base, "call_price_read").await; }
+            get_json::<control::PeerPrice>(state, &format!("/pricing/peers/{target}")).await.ok()
+        };
+        let Some(table) = within_start(start, read).await else {
+            sent = false;
+            return Err(call_not_started());
+        };
         if control::advert_block_msat(table.as_ref()).is_none_or(|block| block > consent.block_msat) {
             sent = false;
             return Err(ActionError::new("call_price_changed",
                 "Their per-minute price is no longer the one you agreed to. Nothing was sent or paid; check the price and call again."));
         }
-        do_call_signal_bounded(state, &target, act::KIND_CALL_OFFER, plaintext, max_msat, None, Some(&consent), shown_hangup).await
+        do_call_signal_started(state, &target, act::KIND_CALL_OFFER, plaintext, max_msat, None, Some(&consent), shown_hangup, start).await
     }.await;
+    // Not started in time: given up before anything was reserved or sent, so
+    // there is no call at the node to wait for.
+    if result.as_ref().is_err_and(|e| e.code == "call_not_started") { sent = false; }
     {
         let mut kept = state.call_consents.lock().unwrap();
         if let Some(entry) = kept.find_mut(&node_id, &target, &call_id) {
@@ -9100,6 +9171,21 @@ mod pause_points {
     pub fn disarm(api_base: &str, point: &'static str, release: &Arc<Notify>) {
         let mut gates = GATES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         gates.retain(|g| !(g.api_base == api_base && g.point == point && Arc::ptr_eq(&g.release, release)));
+    }
+
+    static START_LIMITS: Mutex<Vec<(String, std::time::Duration)>> = Mutex::new(Vec::new());
+
+    /// This node's call start limit, when a test set one. Tests only.
+    #[cfg_attr(any(not(test), feature = "mobile"), allow(dead_code))]
+    pub fn set_start_limit(api_base: &str, limit: std::time::Duration) {
+        let mut limits = START_LIMITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        limits.retain(|(base, _)| base != api_base);
+        limits.push((api_base.into(), limit));
+    }
+
+    pub fn start_limit(api_base: &str) -> Option<std::time::Duration> {
+        START_LIMITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter().find(|(base, _)| base == api_base).map(|(_, limit)| *limit)
     }
 
     pub async fn at(api_base: &str, point: &'static str) {
@@ -9495,6 +9581,7 @@ async fn do_call_block(state: &NodeState, peer: &str, call_id: &str, seq: u32) -
             envelope_ids: Some(caps.envelope_ids),
             failure_final_on: final_failure_node(&caps.status),
             call_window: false,
+            not_after_ms: None,
         };
         // Refused or ended while this minute was prepared: nothing is sent.
         consent_payable(state, &consent, hold.reserved_msat)?;
@@ -9584,6 +9671,24 @@ async fn do_call_signal_for_admission(
     do_call_signal_bounded(state, peer, kind, plaintext, max_msat, admission, None, None).await
 }
 
+/// How long a new call's offer may take to prepare (prices, approval, grant)
+/// before it is given up unsent. The app stops waiting for a signal after 30 s
+/// and then cannot say what became of it; a slow box is answered before that.
+const CALL_START_LIMIT: Duration = Duration::from_secs(15);
+
+fn call_start_limit(state: &NodeState) -> Duration {
+    // Tests shorten the limit for one node; a build that is not a test never does.
+    if cfg!(test) {
+        if let Some(limit) = pause_points::start_limit(&state.api_base) { return limit; }
+    }
+    CALL_START_LIMIT
+}
+
+/// The offer was given up before anything was reserved, journaled or sent.
+fn call_not_started() -> ActionError {
+    ActionError::new("call_not_started", "Your box did not answer in time, so the call was not started. Nothing was sent or paid.")
+}
+
 /// `minutes`: an offer under the minutes the owner agreed to. Its routing
 /// ceiling is at most the agreed allowance per minute (the caller's node
 /// takes the offer's routing ceiling as every block's, never wider), and it
@@ -9598,6 +9703,17 @@ async fn do_call_signal_bounded(
     state: &NodeState, peer: &str, kind: u16, plaintext: &str, max_msat: u64,
     admission: Option<&spend_journal::OperationRecord>, minutes: Option<&control::MinutesConsent>, shown_hangup: Option<u64>,
 ) -> Result<act::CallReceipt, ActionError> {
+    let start = new_offer_deadline(state, kind, plaintext, admission.is_some());
+    do_call_signal_started(state, peer, kind, plaintext, max_msat, admission, minutes, shown_hangup, start).await
+}
+
+/// `start`: a new call's start limit, armed by the caller where the offer began.
+#[allow(clippy::too_many_arguments)]
+async fn do_call_signal_started(
+    state: &NodeState, peer: &str, kind: u16, plaintext: &str, max_msat: u64,
+    admission: Option<&spend_journal::OperationRecord>, minutes: Option<&control::MinutesConsent>, shown_hangup: Option<u64>,
+    start: Option<StartDeadline>,
+) -> Result<act::CallReceipt, ActionError> {
     if (minutes.is_some() || shown_hangup.is_some()) && kind != act::KIND_CALL_OFFER {
         return Err(ActionError::invalid("agreed minutes and a shown hangup ceiling go with an offer only"));
     }
@@ -9611,7 +9727,13 @@ async fn do_call_signal_bounded(
         }
     }
     let mut existing_operation = admission.map(|r| r.op_id.clone()).or_else(|| pending_operation_id(state).unwrap_or_default());
+    // A new call's offer is prepared within `CALL_START_LIMIT`, or not started.
+    let not_after_ms = start;
     let result = async {
+    // Everything before the locked money path: reads and checks only. Nothing
+    // is reserved, journaled or sent here, so giving up here proves no send.
+    let prepared = async {
+    if cfg!(test) { pause_points::at(&state.api_base, "call_prepare").await; }
     let target = control::node_id(peer).map_err(ActionError::invalid)?;
     let signal_node_id = state.node_id.lock().unwrap().clone().unwrap_or_default();
     // Bind ordinary renderer hangups too, before any quote/auth await.
@@ -9751,7 +9873,13 @@ async fn do_call_signal_bounded(
         envelope_ids: Some(caps.envelope_ids),
         failure_final_on: final_failure_node(&caps.status),
         call_window: !continuity && (kind == act::KIND_CALL_ANSWER || (kind == act::KIND_CALL_OFFER && minutes.is_some())),
+        not_after_ms,
     };
+    Ok::<_, ActionError>((auth, body, charge, target, signal_node_id))
+    };
+    // The preparation ends first, then the send begins: a preparation that
+    // ran out of time is dropped and never goes on to send.
+    let (auth, body, charge, target, signal_node_id) = within_start(start, prepared).await.ok_or_else(call_not_started)??;
     let text = money_post(state, auth, "/messages/compose", body, max_msat, Some(charge)).await?;
     let reply: act::SendReply = text.decode("/messages/compose")?;
     if kind == act::KIND_CALL_ANSWER { keep_answered_call(state, &signal_node_id, &target, plaintext, stops); }
@@ -10069,6 +10197,7 @@ async fn do_porch_read(state: &NodeState, peer: &str, path: &str, max_msat: u64)
         envelope_ids: None,
         failure_final_on: None,
         call_window: false,
+        not_after_ms: None,
     };
     let (text, accounted) = porch_post(state, auth, body, max_msat, charge).await?;
     porch::project(&text, &target, &path, accounted, now_unix().max(0) as u64).map_err(|e| {
@@ -10274,6 +10403,7 @@ async fn do_file_send(
         envelope_ids: Some(caps.envelope_ids),
         failure_final_on: None,
         call_window: false,
+        not_after_ms: None,
     };
     let text = money_post(
         state,
@@ -10980,6 +11110,35 @@ async fn do_device_key_cancel(state: &NodeState) -> Result<device::DeviceView, A
     Ok(device_view(state, Some(&record)))
 }
 
+/// Whether one status read lists the send contract: `paid_send_caps_v1` and
+/// `first_contact_grant_v1`, the pair the overview's send-contract line
+/// checks. A missing or null list (an rc7-shaped box) is not listed.
+fn status_lists_send_contract(status: &serde_json::Value) -> bool {
+    status["api_capabilities"].as_array().is_some_and(|caps| {
+        let has = |cap: &str| caps.iter().any(|v| v.as_str() == Some(cap));
+        has("paid_send_caps_v1") && has(grant::FIRST_CONTACT_CAPABILITY)
+    })
+}
+
+/// A contact approval opens spending that only a box listing the send
+/// contract can cap. Checked from this action's own status read, before the
+/// Touch ID prompt and before anything is sent; `Some` is the refusal. A
+/// read that fails refuses too, under its own code: an unreachable box is
+/// not an out-of-date one.
+async fn relation_send_contract_refusal(state: &NodeState) -> Option<ActionError> {
+    let status: serde_json::Value = match get_json(state, "/status").await {
+        Ok(status) => status,
+        Err(reason) => return Some(ActionError::new(
+            "price_quote_unavailable",
+            format!("Your box could not be read: {reason}. Nothing was approved. Try again."),
+        )),
+    };
+    (!status_lists_send_contract(&status)).then(|| ActionError::new(
+        "price_cap_unavailable",
+        "Your box can't cap what this contact costs yet. Nothing was approved. Update your box, then try again.",
+    ))
+}
+
 /// Open (or renew) one contact's spend envelope: the owner signs the exact
 /// terms with Touch ID, the node verifies and enforces them, and the app's
 /// spend window then opens over that grant as for any node grant.
@@ -10996,9 +11155,15 @@ async fn do_relation_approve(
     if budget_paused(state)? {
         return Err(ActionError::new("budget_paused", "Payments are paused. Resume them first."));
     }
-    // Taken before the Touch ID prompt: a Lock or Pause while the owner is
-    // at the dialog, or while the node answers, opens nothing.
+    // Taken before the first await: a Lock or Pause while the box's status is
+    // read, while the owner is at the Touch ID dialog, or while the node
+    // answers, opens nothing.
     let fence = approval_fence(state);
+    // Before the device key, the binding read or any prompt: a box that
+    // cannot cap the contact approves nothing.
+    if let Some(refusal) = relation_send_contract_refusal(state).await {
+        return Err(refusal);
+    }
     let store = device_store(state)?;
     let Some((blob, record)) = local_key(state, &store)?.filter(|(_, r)| r.registered) else {
         return Err(ActionError::new("device_not_registered", if cfg!(target_os = "android") {
@@ -11026,6 +11191,8 @@ async fn do_relation_approve(
     // node's /peers label may be the peer's own claim (PR #92 keeps those
     // apart from local petnames), and petnames never leave this Mac.
     let reason = device::contact_intent_reason(&intent);
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
+    state.relation_sign_calls.fetch_add(1, Ordering::SeqCst);
     let signature = match device_sign(blob, message, reason).await {
         Ok(signature) => signature,
         Err(e) => {
@@ -16257,6 +16424,81 @@ mod control_act_tests {
         assert_eq!(node.posts()[0].1["max_total_msat"],7000);
         assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_none());
     }
+    /// A room reply in which every member refused at zero; `extra` overrides its top-level fields.
+    fn refused_room_reply(extra: serde_json::Value) -> serde_json::Value {
+        let mut reply = serde_json::json!({"max_routing_fee_msat": 0, "delivered": false, "amount_msat": 0,
+            "member_outcomes": [{"recipient": A, "status": "refused", "amount_msat": 0},
+                {"recipient": C, "status": "refused", "amount_msat": 0}]});
+        for (key, value) in extra.as_object().unwrap() { reply[key] = value.clone(); }
+        reply
+    }
+
+    /// One room send against a node that answers `reply`: its error code, and the budget
+    /// ledger's entries before and after.
+    // Test-only reads of the budget book; its closures return the host's own error type.
+    #[allow(clippy::result_large_err)]
+    async fn room_send_against(reply: serde_json::Value) -> (Fake, &'static str, usize, usize) {
+        let routes: Routes = Arc::new(move |m, p, b| {
+            if p == "/messages/compose" { return (200, reply.to_string()); }
+            happy()(m, p, b)
+        });
+        let node = fake(AuthMode::Local, routes);
+        spend_advance(&node.state, true).await.unwrap();
+        let before = with_book(&node.state, false, |book| Ok(book.ledger.len())).unwrap();
+        let code = do_message_send(&node.state, ROOM, true, "hi", 13000,
+            Some(std::collections::HashMap::from([(A.into(), 7000), (C.into(), 6000)]))).await.unwrap_err().code;
+        let after = with_book(&node.state, false, |book| Ok(book.ledger.len())).unwrap();
+        (node, code, before, after)
+    }
+
+    #[tokio::test]
+    async fn a_room_no_member_took_is_proven_unpaid_released_and_can_be_sent_again() {
+        let (node, code, before, after) = room_send_against(refused_room_reply(serde_json::json!({}))).await;
+        assert_eq!(code, "room_none_reached");
+        // Released, never settled: no budget entry is left for it, and nothing is pending.
+        assert_eq!(after, before, "the reservation is released, not settled at zero");
+        assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_none());
+        // Send again is open: the same room send goes to the node a second time.
+        let again = do_message_send(&node.state, ROOM, true, "hi", 13000,
+            Some(std::collections::HashMap::from([(A.into(), 7000), (C.into(), 6000)]))).await.unwrap_err();
+        assert_eq!(again.code, "room_none_reached");
+        assert_eq!(again.message, act::ROOM_NONE_REACHED);
+        assert_eq!(node.posts().iter().filter(|(p, _)| p == "/messages/compose").count(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_room_with_any_unresolved_member_is_unknown_not_none_reached() {
+        for status in ["unknown", "pending"] {
+            let mut reply = refused_room_reply(serde_json::json!({}));
+            reply["member_outcomes"][1]["status"] = serde_json::json!(status);
+            let (node, code, _, _) = room_send_against(reply).await;
+            assert_eq!(code, "spend_unknown", "{status}");
+            assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_some(), "{status}: the fence stays");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_room_refusal_that_paid_admission_or_a_fee_is_partial_not_none_reached() {
+        for extra in [serde_json::json!({"readmission_msat": 500}), serde_json::json!({"fee_paid_msat": 5})] {
+            let (_, code, _, _) = room_send_against(refused_room_reply(extra.clone())).await;
+            assert_eq!(code, "room_partial", "{extra}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_room_refusal_whose_evidence_does_not_check_out_is_never_none_reached() {
+        // A refusal that names an amount, a missing member, or a total that is not zero.
+        let mut with_amount = refused_room_reply(serde_json::json!({"amount_msat": 1000}));
+        with_amount["member_outcomes"][0]["amount_msat"] = serde_json::json!(1000);
+        let mut missing = refused_room_reply(serde_json::json!({}));
+        missing["member_outcomes"].as_array_mut().unwrap().pop();
+        let total = refused_room_reply(serde_json::json!({"amount_msat": 1}));
+        for (what, reply) in [("refused with an amount", with_amount), ("a missing member", missing), ("a non-zero total", total)] {
+            let (_, code, _, _) = room_send_against(reply).await;
+            assert_eq!(code, "spend_unknown", "{what}");
+        }
+    }
+
     #[tokio::test]
     async fn caps_room_unknown_cannot_be_cleared_by_one_message_or_retried() {
         for member_status in ["unknown", "pending"] {
@@ -16911,7 +17153,7 @@ mod control_act_tests {
             // A minute reaches the node only under an admitted, confirmed consent.
             if kind == 404 { admit_minutes(&node.state, A, CALL_ID); }
             let charge = Charge { target: A.into(), room, confirm: None, readmission_possible: false,
-                confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false };
+                confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None };
             let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()), path,
                 serde_json::json!({"recipient": A, "is_room": room, "kind": kind, "plaintext": OFFER}),
                 15000, Some(charge), None).await.unwrap_err();
@@ -16963,7 +17205,7 @@ mod control_act_tests {
             journal.save(&prior).unwrap();
             drop(journal);
             let charge = Charge { target: A.into(), room: false, confirm: None, readmission_possible: false,
-                confirmed: false, operation: has_operation_id, envelope_ids: Some(true), failure_final_on: None, call_window: false };
+                confirmed: false, operation: has_operation_id, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None };
             let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()),
                 "/messages/compose", body, 15000, Some(charge), prior.undelivered.as_ref()).await.unwrap_err();
             if has_operation_id && (kind == 400 || !delivery_retry) {
@@ -17284,7 +17526,7 @@ mod control_act_tests {
         let mut body = act::compose_body(ROOM, true, "hi").unwrap();
         body["max_total_msat"] = serde_json::json!(13000);
         body["max_recipient_msat"] = serde_json::json!({A: 7000, C: 6000});
-        let charge = Charge { target: ROOM.into(), room: true, confirm: plan.confirm, readmission_possible: false, confirmed: false, operation: true, envelope_ids: None, failure_final_on: None, call_window: false };
+        let charge = Charge { target: ROOM.into(), room: true, confirm: plan.confirm, readmission_possible: false, confirmed: false, operation: true, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None };
         money_post(&ops.state, auth, "/messages/compose", body, 13000, Some(charge)).await.unwrap();
         assert_eq!(op_ids(&node), [None]);
         assert_eq!(op_ids(&ops), [None], "genome refuses operation_id for rooms (slice 4)");
@@ -17989,7 +18231,7 @@ mod control_act_tests {
                     else if command == "porch" {
                         porch_post(&node.state, Auth::Window(0), serde_json::json!({}), 6000,
                             Charge { target: A.into(), room: false, confirm: None,
-                                readmission_possible: false, confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false }).await.map(|_| ())
+                                readmission_possible: false, confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None }).await.map(|_| ())
                     }
                     else { money_post_with(&node.state, Auth::Window(0), "/messages/compose",
                         serde_json::json!({}), 7000, None, None).await.map(|_| ()) }
@@ -26053,7 +26295,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             journal.record_outcome(&prior, spend_journal::OperationState::Unpaid, None).unwrap();
         }
         let charge = Charge { target: A.into(), room: false, confirm: None, readmission_possible: false,
-            confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false };
+            confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None };
         let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()),
             "/messages/compose", body, 15000, Some(charge), None).await.unwrap_err();
         assert_eq!(err.code, "not_dispatched");
@@ -26101,6 +26343,118 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let receipt = do_call_signal(&node.state, A, 400, OFFER, 15_000).await.unwrap();
         assert_eq!(receipt.total_msat, 15_000);
         assert_eq!(composes(&node), 1);
+    }
+
+    /// A new call's start limit is held on two clocks, and late by either is
+    /// late: a time of day set back does not let a late offer out, and a sleep
+    /// the steady clock did not count does not either.
+    #[test]
+    fn a_new_calls_start_limit_is_late_by_either_clock() {
+        let deadline = StartDeadline { wall_ms: 1_000_000, steady_ms: 5_000 };
+        assert!(!deadline.passed(1_000_000, 5_000), "at the limit on both clocks it is still in time");
+        assert!(deadline.passed(1_000_001, 5_000), "the time of day alone is past the limit");
+        assert!(deadline.passed(900_000, 5_001), "the time of day was set back, the steady clock is past the limit");
+        assert!(!deadline.passed(0, 0));
+        // What a new offer gets: the limit from now, on each clock.
+        let (wall, steady) = (now_ms(), steady_ms());
+        let made = StartDeadline::after(Duration::from_secs(15));
+        assert!((wall + 15_000..wall + 16_000).contains(&made.wall_ms), "{} from {wall}", made.wall_ms);
+        assert!((steady + 15_000..steady + 16_000).contains(&made.steady_ms), "{} from {steady}", made.steady_ms);
+    }
+
+    /// A new call's offer has `CALL_START_LIMIT` to be prepared and to reach its
+    /// reservation. Past that it is refused as proven unpaid and never sent.
+    #[tokio::test]
+    async fn a_new_calls_offer_that_is_not_ready_in_time_is_not_started() {
+        let routes = call_routes(Some(10_000));
+        let first: Routes = Arc::new(move |m, p, b| {
+            if p == "/status" {
+                return (200, serde_json::json!({"api_capabilities": [
+                    "paid_send_caps_v1", "room_terminal_outcomes_v1", "spend_budget_grant_v1",
+                    "message_operations_v1"]}).to_string());
+            }
+            if p.contains("/call") || p == "/payments/price/401" || p == "/messages/compose" {
+                routes(m, p, b)
+            } else { (0, String::new()) }
+        });
+        let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(first));
+        g1_approved(&node, 500_000).await;
+        with_book(&node.state, true, |b| b.set_limit(A, false, 50_000)).unwrap();
+        let mut grant = g1_grant(3600, 400_000, 21_000);
+        grant["per_call_max_msat"] = 20_000.into();
+        *g1.grant.lock().unwrap() = grant;
+        let limit = |ms: u64| pause_points::set_start_limit(&node.state.api_base, Duration::from_millis(ms));
+        let nothing_started = |node: &Fake| {
+            assert_eq!(composes(node), 0, "nothing was sent");
+            assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_none(), "no pending journal entry");
+            let budget = budget_now(&node.state);
+            assert_eq!((budget.spent_msat, budget.unsettled_msat), (0, 0), "nothing spent or unsettled");
+        };
+
+        // The preparation itself runs out of time: it is dropped where it waits.
+        limit(40);
+        let (_arrived, _held) = pause_points::arm(&node.state.api_base, "call_prepare");
+        let seen = node.seen.lock().unwrap().len();
+        let error = tokio::time::timeout(Duration::from_secs(10), do_call_signal(&node.state, A, 400, OFFER, 15_000)).await
+            .expect("the preparation is given up at the start limit").unwrap_err();
+        assert_eq!(error.code, "call_not_started");
+        assert!(error.message.ends_with("was sent or paid."), "{}", error.message);
+        assert_eq!(node.seen.lock().unwrap().len(), seen, "no request to the node");
+        nothing_started(&node);
+
+        // Prepared in time, but the limit passed before the reservation (the
+        // money lock was busy, or the device slept): refused there, unsent.
+        limit(1_500);
+        let (arrived, release) = pause_points::arm(&node.state.api_base, "before_reserve");
+        let (late, ()) = tokio::join!(do_call_signal(&node.state, A, 400, OFFER, 15_000), async {
+            arrived.notified().await;
+            tokio::time::sleep(Duration::from_millis(1_700)).await;
+            release.notify_one();
+        });
+        assert_eq!(late.unwrap_err().code, "call_not_started");
+        nothing_started(&node);
+
+        // No time at all: refused, and still nothing sent.
+        limit(0);
+        assert_eq!(do_call_signal(&node.state, A, 400, OFFER, 15_000).await.unwrap_err().code, "call_not_started");
+        nothing_started(&node);
+
+        // Within the limit the same offer is sent and paid once.
+        limit(CALL_START_LIMIT.as_millis() as u64);
+        let receipt = do_call_signal(&node.state, A, 400, OFFER, 15_000).await.unwrap();
+        assert_eq!(receipt.total_msat, 15_000);
+        assert_eq!(composes(&node), 1);
+
+        // A reconnect restarts a live call: it has no start limit, so with no time
+        // left it is not refused as a call that was not started.
+        limit(0);
+        let recovery = r#"{"v":1,"call_id":"1123456789abcdef0123456789abcdef","media":"audio","sdp":"v=0\na=x-bitsov-restart-of:0123456789abcdef0123456789abcdef"}"#;
+        assert!(new_offer_deadline(&node.state, 400, recovery, false).is_none());
+        assert!(new_offer_deadline(&node.state, 400, OFFER, false).is_some());
+        assert!(new_offer_deadline(&node.state, 400, OFFER, true).is_none(), "an admitted offer has none either");
+        assert_ne!(do_call_signal(&node.state, A, 400, recovery, 15_000).await.map(|_| "").unwrap_or_else(|e| e.code), "call_not_started");
+
+        // A call with agreed minutes: the limit runs from the start of the offer,
+        // so a slow price read counts. Given up there, nothing is registered as
+        // sent and the node is not asked about a call it never got.
+        limit(40);
+        let (_reading, _held) = pause_points::arm(&node.state.api_base, "call_price_read");
+        let seen = node.seen.lock().unwrap().len();
+        let sent_before = composes(&node);
+        let minute = control::MinutesConsent { block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None };
+        let fresh = r#"{"v":1,"call_id":"2123456789abcdef0123456789abcdef","media":"audio","sdp":"v=0"}"#;
+        let error = tokio::time::timeout(Duration::from_secs(5), offer_within_consent(&node.state, A, fresh, 15_000, minute, Some(6_000))).await
+            .expect("given up at the start limit, with no call check after").unwrap_err();
+        assert_eq!(error.code, "call_not_started");
+        assert_eq!(node.seen.lock().unwrap().len(), seen, "no request to the node, not even a call check");
+        assert_eq!(composes(&node), sent_before, "nothing was sent");
+
+        // Only a new call's offer has a start limit: ending that call goes out with no time left.
+        limit(0);
+        let hangup = r#"{"v":1,"call_id":"0123456789abcdef0123456789abcdef"}"#;
+        let before = composes(&node);
+        assert_ne!(do_call_signal(&node.state, A, 403, hangup, 6_000).await.map(|_| "").unwrap_or_else(|e| e.code), "call_not_started");
+        assert_eq!(composes(&node), before + 1, "the hangup reached the node");
     }
 
     #[tokio::test]
@@ -28520,7 +28874,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         spend_advance(&node.state, true).await.unwrap();
         let (auth, plan) = plan_message(&node.state, A, false, 5000, None).unwrap();
         let charge = Charge { target: A.into(), room: false, confirm: plan.confirm, readmission_possible: false,
-            confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false };
+            confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None };
         reserve(&node.state, auth, &charge, "charge-1", 5000).unwrap();
         reserve(&node.state, auth, &charge, "charge-1", 5000).unwrap();
         let rows = with_book(&node.state, false, |b| Ok(b.ledger.iter().filter(|e| e.id == "charge-1").count())).unwrap();
@@ -30176,6 +30530,9 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 return (403, serde_json::json!({"error": "Touch ID approvals are off on this node", "code": 403, "reason": off}).to_string());
             }
             let v = match (m, path) {
+                // A current box: contact approvals need the send contract listed.
+                ("GET", "/status") => serde_json::json!({"api_capabilities": [
+                    "paid_send_caps_v1", "room_terminal_outcomes_v1", "spend_budget_grant_v1", "first_contact_grant_v1"]}),
                 ("GET", "/pair/device-keys") => serde_json::json!({"node": "fp1", "client_id": "c1", "owner_control": true, "device_approvals": off,
                     "device_keys": if registered.load(Ordering::SeqCst) { serde_json::json!([{"key_id": "k1", "fingerprint": "K1K1-0000", "name": "mac", "registered_at": 1}]) } else { serde_json::json!([]) }}),
                 ("POST", "/pair/device-key") => {
@@ -30374,8 +30731,8 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             let routes: Routes = Arc::new(move |m, path, body| {
                 if path == "/status" {
                     let caps = if advertised {
-                        vec!["spend_budget_grant_v1", "relation_envelope_id_v1"]
-                    } else { vec!["spend_budget_grant_v1"] };
+                        vec!["paid_send_caps_v1", "first_contact_grant_v1", "spend_budget_grant_v1", "relation_envelope_id_v1"]
+                    } else { vec!["paid_send_caps_v1", "first_contact_grant_v1", "spend_budget_grant_v1"] };
                     return (200, serde_json::json!({"api_capabilities": caps}).to_string());
                 }
                 let (status, text) = device_routes(m, path, body);
@@ -30403,6 +30760,141 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             assert_eq!(reply.get("envelope_id"), Some(&expected));
             assert_eq!(reply["state"], "open");
         }
+    }
+
+    /// A box answering /status with `body` (status 200 unless given).
+    fn status_only(code: u16, body: String) -> Routes {
+        Arc::new(move |_, path, _| if path == "/status" { (code, body.clone()) } else { (0, String::new()) })
+    }
+
+    /// An rc7-shaped box (no list, a null list, or a list without the send
+    /// contract) refuses a contact approval with price_cap_unavailable before
+    /// the device key, the binding read, any Touch ID prompt or any intent.
+    #[tokio::test]
+    async fn relation_approve_on_a_box_without_the_send_contract_refuses_before_any_prompt() {
+        for status in [
+            serde_json::json!({"lightning_backend": "mock"}),
+            serde_json::json!({"api_capabilities": null}),
+            serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "spend_budget_grant_v1"]}),
+            serde_json::json!({"api_capabilities": ["first_contact_grant_v1", "spend_budget_grant_v1"]}),
+        ] {
+            let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(status_only(200, status.to_string())));
+            let s = &node.state;
+            let err = do_relation_approve(s, A, None, Some(7000)).await.unwrap_err();
+            // rc7 refusal checked here
+            assert_eq!(err.code, "price_cap_unavailable", "{status}: {}", err.message);
+            assert!(err.message.contains("Nothing was approved") && err.message.contains("Update your box"), "{}", err.message);
+            assert_eq!(s.relation_sign_calls.load(Ordering::SeqCst), 0, "{status}: no Touch ID prompt");
+            assert!(node.posts().iter().all(|(p, _)| p != "/pair/relation-intent"), "{status}: no relation intent");
+            assert!(node.targets().iter().all(|t| !t.contains("/pair/device-keys")), "{status}: no binding read");
+            assert!(node.targets().iter().any(|t| t.contains("/status")), "{status}: refused from this action's own read");
+            assert!(s.node_grant.lock().unwrap().is_none(), "{status}: nothing opened");
+        }
+    }
+
+    /// A status read that fails refuses too (fail closed), under its own
+    /// code: an unreachable or garbled box is never told to update.
+    #[tokio::test]
+    async fn relation_approve_refuses_closed_when_the_status_read_fails() {
+        for (code, body) in [(500, r#"{"error":"boom"}"#), (503, ""), (200, "not json")] {
+            let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(status_only(code, body.into())));
+            let s = &node.state;
+            let err = do_relation_approve(s, A, None, Some(7000)).await.unwrap_err();
+            // failed-read refusal checked here
+            assert_eq!(err.code, "price_quote_unavailable", "HTTP {code} {body:?}: {}", err.message);
+            assert!(err.message.contains("could not be read") && err.message.contains("Nothing was approved"), "{}", err.message);
+            assert!(!err.message.contains("Update"), "a failed read is not an out-of-date box: {}", err.message);
+            assert_eq!(s.relation_sign_calls.load(Ordering::SeqCst), 0, "no Touch ID prompt");
+            assert!(node.posts().iter().all(|(p, _)| p != "/pair/relation-intent"), "no relation intent");
+            assert!(s.node_grant.lock().unwrap().is_none());
+        }
+    }
+
+    /// A current box goes on as today: the next refusal is the device's own.
+    #[tokio::test]
+    async fn relation_approve_on_a_current_box_goes_on_to_the_device_check() {
+        let caps = serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "first_contact_grant_v1"]});
+        let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(status_only(200, caps.to_string())));
+        let err = do_relation_approve(&node.state, A, None, Some(7000)).await.unwrap_err();
+        // current-box path checked here
+        assert_eq!(err.code, "device_not_registered", "{}", err.message);
+    }
+
+    /// A Lock while this action reads the box's status is not forgotten: the
+    /// approval that follows opens nothing, even after Touch ID.
+    #[cfg(all(target_os = "macos", feature = "native-test-keys"))]
+    #[tokio::test]
+    async fn a_lock_during_the_status_read_opens_nothing() {
+        let (dn, device_routes) = device_node();
+        let hold = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(AtomicBool::new(false));
+        let (h, e) = (hold.clone(), entered.clone());
+        let routes: Routes = Arc::new(move |m, path, body| {
+            if path == "/status" && h.load(Ordering::SeqCst) {
+                e.store(true, Ordering::SeqCst);
+                while h.load(Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(1)); }
+            }
+            device_routes(m, path, body)
+        });
+        let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(routes));
+        *node.state.device_policy.lock().unwrap() = device_key::Policy::NoPromptForTests;
+        let s = &node.state;
+        do_device_key_register(s).await.unwrap();
+        dn.registered.store(true, Ordering::SeqCst);
+        do_device_key_status(s).await.unwrap();
+        *g1.grant.lock().unwrap() = relation_grant(A, 7000);
+
+        hold.store(true, Ordering::SeqCst);
+        let lock = async {
+            while !entered.load(Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(1)).await; }
+            do_spend_lock(s);
+            hold.store(false, Ordering::SeqCst);
+        };
+        let (late, ()) = tokio::join!(do_relation_approve(s, A, None, Some(7000)), lock);
+        assert_eq!(late.unwrap_err().code, "budget_needed");
+        assert_eq!(serde_json::to_value(s.spend.lock().unwrap().view(now_ms())).unwrap()["state"], "locked");
+
+        // Without a Lock the same approval opens (positive control).
+        let view = do_relation_approve(s, A, None, Some(7000)).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Open);
+    }
+
+    /// A registered device on an rc7-shaped box is never prompted; the same
+    /// device on a current box signs once and opens (positive control).
+    #[cfg(all(target_os = "macos", feature = "native-test-keys"))]
+    #[tokio::test]
+    async fn a_registered_device_on_an_rc7_box_is_never_prompted_and_a_current_box_opens() {
+        let (dn, device_routes) = device_node();
+        let current = Arc::new(AtomicBool::new(true));
+        let flag = current.clone();
+        let routes: Routes = Arc::new(move |m, path, body| {
+            if path == "/status" && !flag.load(Ordering::SeqCst) {
+                return (200, serde_json::json!({"lightning_backend": "mock"}).to_string());
+            }
+            device_routes(m, path, body)
+        });
+        let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(routes));
+        *node.state.device_policy.lock().unwrap() = device_key::Policy::NoPromptForTests;
+        let s = &node.state;
+        do_device_key_register(s).await.unwrap();
+        dn.registered.store(true, Ordering::SeqCst);
+        do_device_key_status(s).await.unwrap();
+        *g1.grant.lock().unwrap() = relation_grant(A, 7000);
+
+        current.store(false, Ordering::SeqCst);
+        let err = do_relation_approve(s, A, None, Some(7000)).await.unwrap_err();
+        // registered-device refusal checked here
+        assert_eq!(err.code, "price_cap_unavailable", "{}", err.message);
+        assert_eq!(s.relation_sign_calls.load(Ordering::SeqCst), 0, "no Touch ID prompt");
+        assert!(node.posts().iter().all(|(p, _)| p != "/pair/relation-intent"));
+        assert!(dn.intents.lock().unwrap().is_empty());
+        assert_eq!(serde_json::to_value(s.spend.lock().unwrap().view(now_ms())).unwrap()["state"], "locked");
+
+        current.store(true, Ordering::SeqCst);
+        let view = do_relation_approve(s, A, None, Some(7000)).await.unwrap();
+        assert_eq!((view.state, view.basis), (act::SpendState::Open, Some(act::SpendBasis::NodeGrant)));
+        assert_eq!(s.relation_sign_calls.load(Ordering::SeqCst), 1, "one Touch ID prompt");
+        assert_eq!(dn.intents.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -30450,7 +30942,16 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     #[cfg(all(target_os = "macos", feature = "native-test-keys"))]
     #[tokio::test]
     async fn register_once_then_a_touch_id_envelope_opens_sending_to_that_contact_only() {
-        let (dn, first) = device_node();
+        let (dn, device_routes) = device_node();
+        // The approval needs a box listing the send contract. The sends below
+        // keep the box this test always had (no first_contact_grant_v1), so
+        // their no-request assertion is checked exactly as before.
+        let approving = Arc::new(AtomicBool::new(true));
+        let still_approving = approving.clone();
+        let first: Routes = Arc::new(move |m, path, body| {
+            if path == "/status" && !still_approving.load(Ordering::SeqCst) { return (0, String::new()); }
+            device_routes(m, path, body)
+        });
         let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(first));
         // Test keys sign without a prompt; production keys always need Touch ID.
         *node.state.device_policy.lock().unwrap() = device_key::Policy::NoPromptForTests;
@@ -30484,6 +30985,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!((intents[0]["peer"].as_str(), intents[0]["budget_msat"].as_u64(), intents[0]["per_act_max_msat"].as_u64(), intents[0]["level"].as_u64()),
             (Some(A), Some(200_000), Some(7000), Some(1)));
 
+        approving.store(false, Ordering::SeqCst);
         do_message_send(s, A, false, "gm", 7000, None).await.unwrap();
         // Another contact has no envelope: refused before any request to the node.
         let before = node.posts().len();

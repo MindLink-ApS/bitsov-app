@@ -1029,7 +1029,7 @@ function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () =
 
   return (
     <div class="state ready fund">
-      <Show when={fund() !== undefined} fallback={<Show when={!error()}><DelayedSpinner /></Show>}>
+      <Show when={fund() !== undefined} fallback={<Show when={!error()}><DelayedSpinner label={t('waitFundWallet')} /></Show>}>
         <Show
           when={fund()}
           fallback={
