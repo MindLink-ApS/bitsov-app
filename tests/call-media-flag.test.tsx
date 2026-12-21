@@ -228,8 +228,11 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     const title = $('[data-call="audio"]')!.getAttribute('title')!;
     expect(title).toContain('Then 10 sats a minute, plus up to 5 sats routing a minute, paid by your node while the call runs.');
     expect(title).not.toMatch(/not billed/);
+    // A screen reader hears the name, not the title: it carries the minute price too.
+    expect($('[data-call="audio"]')!.getAttribute('aria-label')).toMatch(/^Call .+, up to .+, then 10 sats a minute$/);
     try {
       setLanguagePref('da');
+      await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('aria-label')).toMatch(/^Ring til .+, højst .+, derefter 10 sats pr\. minut$/));
       await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('title')).toContain('Derefter 10 sats pr. minut plus højst 5 sats i routing pr. minut'));
       expect($('[data-call="audio"]')!.getAttribute('title')).not.toMatch(/faktureres ikke/);
     } finally { setLanguagePref('en'); }
