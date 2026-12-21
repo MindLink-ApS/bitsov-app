@@ -19,6 +19,7 @@
 import { Show } from 'solid-js';
 import { t as tr } from '../i18n';
 import { amount as fmtAmount } from './format';
+import { velocityShort } from './state';
 import type { CallQuote, Channel, NodeGrantSummary } from './types';
 
 /** The node's minimum closing reserve: a hold always funds at least this for its hangup. */
@@ -113,4 +114,16 @@ export function RingBudgetNote(props: { grant: NodeGrantSummary | null; peer: st
       {(s) => <p class="hint" role="note" data-call-contact-budget-short>{ringBudgetText(props.name, s())}</p>}
     </Show>
   );
+}
+
+/**
+ * Before Ring: the node's 10-minute spending window cannot take even the least
+ * this call would reserve (`callMinHoldMsat`, or the bare offer while the call
+ * limit is unknown), so the node would refuse it for spending speed. The engine
+ * checks the same window against the call's full hold when Ring is pressed;
+ * this lower bound never warns about a call that could still go through.
+ */
+export function ringVelocityShort(grant: NodeGrantSummary | null, q: CallQuote | null, callLimitMinutes: number | null, now: number): boolean {
+  if (!grant || grant.expires_at_ms <= now || !q || q.offer_msat == null) return false;
+  return velocityShort(grant.breakers, callMinHoldMsat(q, callLimitMinutes) ?? q.offer_msat);
 }
