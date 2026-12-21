@@ -221,6 +221,20 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     expect($('[data-meeting-panel]')).toBeNull();
   });
 
+  it('the call button names the per-minute price and never says the call is not billed, in English and Danish', async () => {
+    stubHost();
+    await openShell();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
+    const title = $('[data-call="audio"]')!.getAttribute('title')!;
+    expect(title).toContain('Then 10 sats a minute, plus up to 5 sats routing a minute, paid by your node while the call runs.');
+    expect(title).not.toMatch(/not billed/);
+    try {
+      setLanguagePref('da');
+      await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('title')).toContain('Derefter 10 sats pr. minut plus højst 5 sats i routing pr. minut'));
+      expect($('[data-call="audio"]')!.getAttribute('title')).not.toMatch(/faktureres ikke/);
+    } finally { setLanguagePref('en'); }
+  });
+
   it('before Ring, the minutes hold is one short plain promise; the full rules wait behind Details, in English and Danish', async () => {
     const host = stubHost();
     await openShell();
