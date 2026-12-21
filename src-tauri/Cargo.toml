@@ -115,6 +115,10 @@ dev-node = []
 # a local `regtest` node, so the app can be driven end to end on a local mesh.
 # Mainnet stays refused. A compile error in release builds. Never add this to `default`.
 regtest-test = []
+# The Mac mainnet beta (src/profile.rs): mainnet-only and remote-only, and only
+# together with the identifier in tauri.mainnet-beta.conf.json. With any other
+# identifier it makes the profile signet-only. Never add this to `default`.
+mainnet-beta = []
 # Not wired (src/mcp.rs, docs/AI-MCP-DESIGN.md): MCP client grant checker only.
 # No command, listener or payment path uses it. Off by default.
 mcp-grant = []

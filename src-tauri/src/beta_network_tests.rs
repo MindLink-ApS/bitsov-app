@@ -369,8 +369,8 @@ fn beta_signet_config_spawns() {
 
 #[test]
 fn product_profile_mainnet_config_unchanged_behaviour() {
-    // A `regtest-test` build restricts every profile; see the tests below.
-    if crate::network_policy::REGTEST_TEST_BUILD { return; }
+    // A `regtest-test` or `mainnet-beta` build restricts every other profile; see the tests below.
+    if crate::network_policy::REGTEST_TEST_BUILD || crate::profile::MAINNET_BETA_BUILD { return; }
     assert_spawns("tech.mindlink.bitsov", "bitcoin");
 }
 
@@ -383,7 +383,7 @@ const OPEN_DESKTOP_IDENTIFIERS: [&str; 2] = ["tech.mindlink.bitsov", "app.bitsov
 #[test]
 fn regtest_test_build_refuses_mainnet_config_in_every_desktop_profile() {
     for identifier in OPEN_DESKTOP_IDENTIFIERS.into_iter().chain([BETA]) {
-        assert!(NodeState::for_profile(crate::profile::AppProfile::for_platform(identifier, false)).signet_only, "{identifier}");
+        assert!(NodeState::for_profile(crate::profile::AppProfile::for_platform(identifier, false)).network_restricted, "{identifier}");
         for text in ["[lightning]\nbackend = 'ldk'\nnetwork = 'bitcoin'\n", "[lightning]\nbackend = 'ldk'\nnetwork = 'mainnet'\n",
             "[lightning]\nbackend = 'ldk'\nnetwork = 'regtest'\n[node]\nallow_mainnet = true\n"] {
             assert_refused_for(identifier, text, "mainnet");
@@ -426,11 +426,11 @@ async fn regtest_test_build_refuses_reported_mainnet_and_wallet_on_the_product_d
 }
 
 /// The product desktop profile keeps its unrestricted behaviour without the feature.
-#[cfg(not(feature = "regtest-test"))]
+#[cfg(not(any(feature = "regtest-test", feature = "mainnet-beta")))]
 #[test]
 fn product_desktop_profile_is_unrestricted_without_the_feature() {
     for identifier in OPEN_DESKTOP_IDENTIFIERS {
-        assert!(!NodeState::for_profile(crate::profile::AppProfile::for_platform(identifier, false)).signet_only, "{identifier}");
+        assert!(!NodeState::for_profile(crate::profile::AppProfile::for_platform(identifier, false)).network_restricted, "{identifier}");
     }
 }
 
@@ -721,7 +721,7 @@ async fn beta_signet_bootstrap_replaces_an_old_refusal() {
 /// A phone build of the product app paired to a node that reports mainnet.
 fn phone_fixture(control: Arc<ReportControl>) -> (NodeState, tempfile::TempDir, StatusServer) {
     let state = NodeState::for_profile(crate::profile::AppProfile::for_platform("tech.mindlink.bitsov", true));
-    assert!(state.signet_only);
+    assert!(state.network_restricted);
     auth_fixture_controlled_for_state(state, Some("bitcoin".into()), mock_node::pairing::PairRoutes::Live, None, control)
 }
 
@@ -731,7 +731,7 @@ fn phone_fixture(control: Arc<ReportControl>) -> (NodeState, tempfile::TempDir, 
 async fn phone_regtest_follows_the_regtest_test_build_and_mainnet_stays_refused() {
     for (network, accepted) in [("regtest", crate::network_policy::REGTEST_TEST_BUILD), ("bitcoin", false), ("mainnet", false), ("signet", true)] {
         let state = NodeState::for_profile(crate::profile::AppProfile::for_platform("tech.mindlink.bitsov", true));
-        assert!(state.signet_only);
+        assert!(state.network_restricted);
         let (state, dir, _server) = auth_fixture_controlled_for_state(state, Some(network.into()), mock_node::pairing::PairRoutes::Live, None, Arc::new(ReportControl::default()));
         finish_auth(&state, dir.path()).await;
         let status = serde_json::to_value(state.status_snapshot()).unwrap();
@@ -838,7 +838,7 @@ fn bearer_recorder() -> (String, Arc<Mutex<Vec<Option<String>>>>) {
 async fn beta_request_never_carries_a_credential_replaced_after_its_network_check() {
     let (base, seen) = bearer_recorder();
     let mut state = NodeState::for_identifier(BETA);
-    assert!(state.signet_only);
+    assert!(state.network_restricted);
     state.api_base = base;
     *state.token.lock().unwrap() = Some("tok.checked".into());
     let epoch = *state.network_auth_epoch.lock().unwrap();
@@ -908,3 +908,145 @@ async fn beta_earlier_network_report_never_approves_a_replacement_credential() {
 
 #[path = "beta_network_renewal_tests.rs"]
 pub(super) mod renewal_tests;
+
+// ---- the mainnet beta profile -------------------------------------------------
+
+const MAINNET_BETA: &str = "tech.mindlink.bitsov.mainnetbeta";
+
+/// The mainnet beta profile as a `mainnet-beta` build selects it.
+fn mainnet_state() -> NodeState {
+    let state = NodeState::for_profile(crate::profile::Profile::for_build(MAINNET_BETA, false, true));
+    assert!(state.network_restricted && state.mainnet_only && state.remote_only);
+    state
+}
+
+/// The fixture's mock node pairs over the local route; the network check that
+/// follows is the same for a remote pairing.
+fn paired_locally(state: NodeState) -> NodeState {
+    state.remote_mode.store(false, Ordering::SeqCst);
+    state
+}
+
+fn mainnet_fixture(network: Option<&str>, control: Arc<ReportControl>) -> (NodeState, tempfile::TempDir, StatusServer) {
+    auth_fixture_controlled_for_state(paired_locally(mainnet_state()), network.map(serde_json::Value::from), mock_node::pairing::PairRoutes::Live, None, control)
+}
+
+#[tokio::test]
+async fn mainnet_profile_accepts_a_mainnet_node() {
+    for network in ["bitcoin", "mainnet"] {
+        let control = Arc::new(ReportControl::default());
+        let (state, dir, _server) = mainnet_fixture(Some(network), control.clone());
+        finish_auth(&state, dir.path()).await;
+        let status = serde_json::to_value(state.status_snapshot()).unwrap();
+        assert_eq!(status["ready"], true, "{network}: {:?}", status["error"]);
+        assert_eq!(status["network_refusal"], "none");
+        assert_eq!(status["mainnet_beta"], true);
+        let _ = do_invoice_create(&state, 1_000, "", 3600).await;
+        assert_eq!(control.count("/payments/invoice"), 1, "{network}: a checked mainnet session reaches wallet routes");
+    }
+}
+
+#[tokio::test]
+async fn mainnet_profile_refuses_every_other_network_before_any_wallet_request() {
+    for (network, refusal) in [(Some("signet"), "not_mainnet"), (Some("regtest"), "not_mainnet"), (Some("testnet"), "not_mainnet"),
+        (Some("SIGNET"), "unknown"), (Some("BITCOIN"), "unknown"), (None, "unknown")] {
+        let control = Arc::new(ReportControl::default());
+        let (state, dir, _server) = mainnet_fixture(network, control.clone());
+        finish_auth(&state, dir.path()).await;
+        let status = serde_json::to_value(state.status_snapshot()).unwrap();
+        assert_eq!(status["ready"], false, "{network:?}");
+        assert_eq!(status["network_refusal"], refusal, "{network:?}");
+        assert!(state.token.lock().unwrap().is_none(), "{network:?}");
+        assert!(matches!(*state.auth.lock().unwrap(), AuthMode::Unauthenticated));
+        assert!(status["error"].as_str().unwrap().contains("mainnet node"), "{network:?}: {:?}", status["error"]);
+        assert_no_wallet_dispatch(&state, &control).await;
+    }
+}
+
+#[tokio::test]
+async fn mainnet_profile_new_credential_does_not_inherit_an_earlier_network_check() {
+    let control = Arc::new(ReportControl::default());
+    let (state, dir, _server) = mainnet_fixture(Some("bitcoin"), control.clone());
+    finish_auth(&state, dir.path()).await;
+    assert!(state.status_snapshot().ready);
+    authenticate(&state, dir.path()).await.unwrap();
+    assert!(state.token.lock().unwrap().is_some());
+    assert_no_wallet_dispatch(&state, &control).await;
+}
+
+#[tokio::test]
+async fn mainnet_profile_refuses_a_node_that_switches_to_signet() {
+    let control = Arc::new(ReportControl::default());
+    let (state, dir, _server) = mainnet_fixture(Some("bitcoin"), control.clone());
+    finish_auth(&state, dir.path()).await;
+    assert!(state.status_snapshot().ready);
+    *control.reply.lock().unwrap() = Some(ReportReply::network(Some("signet")));
+    finish_auth(&state, dir.path()).await;
+    let status = serde_json::to_value(state.status_snapshot()).unwrap();
+    assert_eq!(status["ready"], false);
+    assert_eq!(status["network_refusal"], "not_mainnet");
+    assert_no_wallet_dispatch(&state, &control).await;
+}
+
+#[test]
+fn mainnet_profile_never_runs_a_node_on_this_computer() {
+    let state = mainnet_state();
+    assert!(state.require_local_node().is_err());
+    assert!(state.require_local_setup().is_err());
+    assert!(state.remote_mode.load(Ordering::SeqCst));
+    assert!(!state.local_startup.load(Ordering::SeqCst));
+    // The identifier without the feature is remote only too, and signet only.
+    let without_feature = NodeState::for_profile(crate::profile::Profile::for_build(MAINNET_BETA, false, false));
+    assert!(without_feature.network_restricted && !without_feature.mainnet_only && without_feature.require_local_node().is_err());
+}
+
+#[tokio::test]
+async fn mainnet_identifier_without_the_feature_refuses_mainnet() {
+    let state = paired_locally(NodeState::for_profile(crate::profile::Profile::for_build(MAINNET_BETA, false, false)));
+    let control = Arc::new(ReportControl::default());
+    let (state, dir, _server) = auth_fixture_controlled_for_state(state, Some("bitcoin".into()), mock_node::pairing::PairRoutes::Live, None, control.clone());
+    finish_auth(&state, dir.path()).await;
+    let status = serde_json::to_value(state.status_snapshot()).unwrap();
+    assert_eq!(status["ready"], false);
+    assert_eq!(status["network_refusal"], "mainnet");
+    assert_eq!(status["mainnet_beta"], false);
+    assert_no_wallet_dispatch(&state, &control).await;
+}
+
+#[tokio::test]
+async fn the_feature_with_another_identifier_refuses_mainnet() {
+    for identifier in ["tech.mindlink.bitsov", BETA, "tech.mindlink.bitsov.remotetest"] {
+        let state = NodeState::for_profile(crate::profile::Profile::for_build(identifier, false, true));
+        assert!(state.network_restricted && !state.mainnet_only, "{identifier}");
+        let control = Arc::new(ReportControl::default());
+        let (state, dir, _server) = auth_fixture_controlled_for_state(paired_locally(state), Some("bitcoin".into()), mock_node::pairing::PairRoutes::Live, None, control.clone());
+        finish_auth(&state, dir.path()).await;
+        let status = serde_json::to_value(state.status_snapshot()).unwrap();
+        assert_eq!(status["ready"], false, "{identifier}");
+        assert_eq!(status["network_refusal"], "mainnet", "{identifier}");
+        assert_eq!(status["mainnet_beta"], false, "{identifier}");
+        assert_no_wallet_dispatch(&state, &control).await;
+    }
+}
+
+#[test]
+fn only_the_mainnet_profile_reports_mainnet_beta() {
+    assert!(mainnet_state().status_snapshot().mainnet_beta);
+    for (identifier, feature) in [(MAINNET_BETA, false), ("tech.mindlink.bitsov", false), ("tech.mindlink.bitsov", true), (BETA, true), (BETA, false)] {
+        let state = NodeState::for_profile(crate::profile::Profile::for_build(identifier, false, feature));
+        assert!(!state.status_snapshot().mainnet_beta, "{identifier} {feature}");
+    }
+    assert!(!NodeState::for_profile(crate::profile::AppProfile::for_platform(MAINNET_BETA, true)).status_snapshot().mainnet_beta);
+}
+
+/// In a `mainnet-beta` build the product desktop profile refuses mainnet config
+/// before a child starts: the feature never opens another profile.
+#[cfg(feature = "mainnet-beta")]
+#[test]
+fn mainnet_beta_build_refuses_mainnet_config_in_other_desktop_profiles() {
+    for identifier in OPEN_DESKTOP_IDENTIFIERS.into_iter().chain([BETA]) {
+        assert!(NodeState::for_profile(crate::profile::AppProfile::for_platform(identifier, false)).network_restricted, "{identifier}");
+        assert_refused_for(identifier, "[lightning]\nbackend = 'ldk'\nnetwork = 'bitcoin'\n", "mainnet");
+        assert_spawns(identifier, "signet");
+    }
+}

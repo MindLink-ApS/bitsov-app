@@ -35,7 +35,7 @@ export type ConnectionError = {
   detail: string;
 };
 
-export type NetworkRefusal = 'none' | 'mainnet' | 'unknown' | 'other' | 'local_unavailable';
+export type NetworkRefusal = 'none' | 'mainnet' | 'unknown' | 'other' | 'local_unavailable' | 'not_mainnet';
 
 export type NodeStatus = {
   /** Host has inspected the saved descriptor; null means startup is unresolved. */
@@ -57,6 +57,8 @@ export type NodeStatus = {
   network_refusal?: NetworkRefusal;
   /** Debug build with the `regtest-test` feature: it also accepts regtest nodes. */
   regtest_test_build?: boolean;
+  /** The mainnet beta build: it uses real bitcoin and accepts only a mainnet box. */
+  mainnet_beta?: boolean;
   retry_after_secs?: number | null;
   ready: boolean;
   node_id: string | null;

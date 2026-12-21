@@ -1425,6 +1425,8 @@ input[type='checkbox'], input[type='radio'] { width: auto; flex: none; padding: 
   color: #1a1405;
   font-size: var(--t-sm);
 }
+/* The mainnet beta build: real bitcoin, in the error colour. */
+.mainnet-beta-build { background: var(--err); color: var(--err-ink); font-weight: 600; }
 html[data-regtest-note] #root { display: flex; flex-direction: column; }
 html[data-regtest-note] #root > * { flex-shrink: 0; }
 html[data-regtest-note] :is(#root > .cc, #root > .phone-flow-host, [data-app-screen] > .cc, [data-app-screen] > .phone-flow-host) {

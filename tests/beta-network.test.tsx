@@ -78,3 +78,54 @@ it('shows no test-build note for the product status', async () => {
   expect(root.querySelector('[data-regtest-test-build]')).toBeNull();
   expect(document.documentElement.dataset.regtestNote).toBeUndefined();
 });
+
+it.each(['en', 'da'] as const)('shows the real-bitcoin note on the mainnet beta build in %s', async lang => {
+  setLanguagePref(lang);
+  show('none', true, { mainnet_beta: true });
+  await vi.waitFor(() => expect(root.querySelector('[data-mainnet-beta]')?.textContent).toBe(
+    lang === 'en' ? 'Mainnet — real bitcoin. Sats sent here are real money and cannot be taken back.'
+      : 'Mainnet — rigtige bitcoin. Sats, der sendes her, er rigtige penge og kan ikke hentes tilbage.'));
+  expect(root.querySelector('[data-mainnet-beta]')?.getAttribute('role')).toBe('status');
+  expect(root.querySelector('[data-regtest-test-build]')).toBeNull();
+  expect(root.querySelector('[data-network-refusal]')).toBeNull();
+  expect(document.documentElement.dataset.regtestNote).toBe('true');
+  dispose?.(); dispose = undefined;
+  expect(document.documentElement.dataset.regtestNote).toBeUndefined();
+});
+
+it('shows the real-bitcoin note only on the mainnet beta build', async () => {
+  for (const extra of [{}, { mainnet_beta: false }, { regtest_test_build: true }]) {
+    show('none', false, extra);
+    await vi.waitFor(() => expect(root.querySelector('[data-target="local"]')).not.toBeNull());
+    expect(root.querySelector('[data-mainnet-beta]')).toBeNull();
+    dispose?.(); dispose = undefined; root.remove();
+  }
+  for (const refusal of ['mainnet', 'unknown']) {
+    show(refusal, true);
+    await vi.waitFor(() => expect(root.querySelector('[data-network-refusal]')).not.toBeNull());
+    expect(root.querySelector('[data-mainnet-beta]')).toBeNull();
+    dispose?.(); dispose = undefined; root.remove();
+  }
+});
+
+it.each(['en', 'da'] as const)('renders each mainnet beta refusal in %s and keeps the note', async lang => {
+  setLanguagePref(lang);
+  const cases = [
+    ['not_mainnet', lang === 'en' ? 'This BitSov build works only with a box on Bitcoin mainnet.' : 'Denne BitSov-version virker kun med en boks på Bitcoin mainnet.'],
+    ['unknown', lang === 'en' ? 'BitSov could not confirm a mainnet box.' : 'BitSov kunne ikke bekræfte en mainnet-boks.'],
+    ['other', lang === 'en' ? 'BitSov could not confirm a mainnet box.' : 'BitSov kunne ikke bekræfte en mainnet-boks.'],
+  ] as const;
+  for (const [refusal, text] of cases) {
+    show(refusal, true, { mainnet_beta: true });
+    await vi.waitFor(() => expect(root.querySelector('[data-network-refusal]')?.textContent).toContain(text));
+    expect(root.querySelector('[data-network-refusal]')?.textContent).not.toContain('signet');
+    expect(root.querySelector('[data-network-refusal] button')).toBeNull();
+    expect(root.querySelector('[data-mainnet-beta]')).not.toBeNull();
+    dispose?.(); dispose = undefined; root.remove();
+  }
+});
+
+it('a signet build keeps its own refusal copy for a mainnet box', async () => {
+  show('mainnet', true, { mainnet_beta: false });
+  await vi.waitFor(() => expect(root.querySelector('[data-network-refusal]')?.textContent).toContain('works only with signet test nodes'));
+});

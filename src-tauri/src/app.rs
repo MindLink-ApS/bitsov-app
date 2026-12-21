@@ -300,7 +300,10 @@ impl NodeBound {
 struct NodeState {
     /// Fixed by the bundled identifier, never by an environment variable or pairing state.
     remote_only: bool,
-    signet_only: bool,
+    /// Every credential's network is checked before an ordinary request.
+    network_restricted: bool,
+    /// The mainnet beta profile: the check expects mainnet instead of signet.
+    mainnet_only: bool,
     network_refusal: Mutex<crate::network_policy::NetworkRefusal>,
     network_auth_epoch: Mutex<u64>,
     /// The epoch whose credential passed its checks: identity (when the node
@@ -801,11 +804,12 @@ impl Default for NodeState {
 
 impl NodeState {
     fn for_identifier(identifier: &str) -> Self {
-        Self::for_profile(crate::profile::AppProfile::for_identifier(identifier))
+        Self::for_profile(crate::profile::Profile::of(identifier))
     }
 
-    fn for_profile(profile: crate::profile::AppProfile) -> Self {
-        let state = Self { remote_only: profile.remote_only(), signet_only: profile.signet_only(), ..Self::default() };
+    fn for_profile(profile: impl Into<crate::profile::Profile>) -> Self {
+        let profile = profile.into();
+        let state = Self { remote_only: profile.remote_only(), network_restricted: profile.network_restricted(), mainnet_only: profile.mainnet_only(), ..Self::default() };
         state.remote_mode.store(state.remote_only, Ordering::SeqCst);
         #[cfg(all(desktop, not(feature = "mobile")))]
         state.local_startup.store(!state.remote_only, Ordering::SeqCst);
@@ -832,7 +836,7 @@ impl NodeState {
         *self.token.lock().unwrap() = None;
         *self.auth.lock().unwrap() = AuthMode::Unauthenticated;
         drop_grant(self);
-        let error = refusal.message().to_owned();
+        let error = refusal.message_in(self.mainnet_only).to_owned();
         *self.pairing_view.lock().unwrap() = PairingView::from_outcome(&Err(PairError::Local(error.clone())));
         set_error(self, error.clone());
         error
@@ -852,7 +856,7 @@ impl NodeState {
     /// Reads the credential under the lock that replaces it, so a signet-only
     /// build sends exactly the credential whose network check passed.
     fn under_network_check<T>(&self, method: &reqwest::Method, path: &str, read: impl FnOnce() -> T) -> Result<T, String> {
-        if !self.signet_only { return Ok(read()); }
+        if !self.network_restricted { return Ok(read()); }
         let epoch = self.network_auth_epoch.lock().unwrap();
         let check_route = *method == reqwest::Method::GET && NETWORK_CHECK_ROUTES.contains(&path);
         if !check_route && *self.network_verified.lock().unwrap() != Some(*epoch) {
@@ -871,7 +875,7 @@ impl NodeState {
     }
 
     fn require_local_peer(&self) -> Result<(), String> {
-        if self.signet_only && !self.remote_mode.load(Ordering::SeqCst)
+        if self.network_restricted && !self.remote_mode.load(Ordering::SeqCst)
             && self.external_node.lock().unwrap().is_none() && !verified_local_node(self)
         {
             return Err(self.refuse_network(crate::network_policy::NetworkRefusal::Unknown));
@@ -881,7 +885,7 @@ impl NodeState {
 
     #[cfg(all(desktop, not(feature = "mobile")))]
     fn require_signet_config(&self, config: &Path) -> Result<(), String> {
-        if !self.signet_only { return Ok(()); }
+        if !self.network_restricted { return Ok(()); }
         crate::network_policy::check_config(config).map_err(|refusal| self.refuse_network(refusal))
     }
 
@@ -895,7 +899,7 @@ impl NodeState {
     #[cfg(all(desktop, not(feature = "mobile")))]
     fn require_local_setup(&self) -> Result<(), String> {
         self.require_local_node()?;
-        if self.signet_only && !self.init_network_supported() {
+        if self.network_restricted && !self.init_network_supported() {
             return Err(self.refuse_network(crate::network_policy::NetworkRefusal::LocalUnavailable));
         }
         Ok(())
@@ -975,6 +979,7 @@ impl NodeState {
             initialization_repair: *self.initialization_repair.lock().unwrap(),
             network_refusal: *self.network_refusal.lock().unwrap(),
             regtest_test_build: crate::network_policy::REGTEST_TEST_BUILD,
+            mainnet_beta: self.mainnet_only,
             retry_after_secs,
             // A transport cooldown pauses reads; it does not revoke pairing.
             ready: *self.ready.lock().unwrap(),
@@ -997,7 +1002,8 @@ impl NodeState {
         );
         Self {
             remote_only: false,
-            signet_only: false,
+            network_restricted: false,
+            mainnet_only: false,
             network_refusal: Mutex::new(crate::network_policy::NetworkRefusal::None),
             network_auth_epoch: Mutex::new(0),
             network_verified: Mutex::new(None),
@@ -1122,6 +1128,8 @@ struct Status {
     network_refusal: crate::network_policy::NetworkRefusal,
     /// A debug build with the `regtest-test` feature; the app says it is a test build.
     regtest_test_build: bool,
+    /// The mainnet beta profile: the app shows that it uses real bitcoin.
+    mainnet_beta: bool,
     retry_after_secs: Option<u64>,
     ready: bool,
     node_id: Option<String>,
@@ -1435,7 +1443,7 @@ fn sidecar_path(name: &str) -> Result<PathBuf, String> {
 fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(), String> {
     let state = app.state::<NodeState>();
     let local_owner = state.owner.active.load(Ordering::SeqCst);
-    if state.signet_only && local_owner && !config.try_exists().unwrap_or(true) {
+    if state.network_restricted && local_owner && !config.try_exists().unwrap_or(true) {
         state.require_local_setup()?;
     } else {
         state.require_signet_config(config)?;
@@ -2210,7 +2218,7 @@ async fn attach_remote_with(
 #[cfg(all(desktop, not(feature = "mobile"), not(unix)))]
 async fn bootstrap_node(app: AppHandle) {
     let state = app.state::<NodeState>();
-    if state.signet_only {
+    if state.network_restricted {
         let dir = match app.path().app_data_dir() {
             Ok(dir) => dir,
             Err(error) => {
@@ -2417,7 +2425,7 @@ async fn prepare_operation_history(data_dir: &Path) -> Result<(), ActionError> {
 /// Pair, then read /identity. A pairing failure stays in the pairing view (the
 /// onboarding screen shows it with a retry); it is not a node-start error.
 async fn finish_auth(state: &NodeState, data_dir: &Path) {
-    if state.signet_only { *state.ready.lock().unwrap() = false; }
+    if state.network_restricted { *state.ready.lock().unwrap() = false; }
     if state.require_local_peer().is_err() { return; }
     if let Err(error) = prepare_operation_history(data_dir).await {
         return set_error(state, error.message);
@@ -2429,7 +2437,7 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
     // The signed descriptor pins identity; provisional tokens can only enroll.
     // No identity/status probe or normal authority is granted before approval.
     if add_device::is_second_join(state) {
-        if state.signet_only {
+        if state.network_restricted {
             state.refuse_network(crate::network_policy::NetworkRefusal::Unknown);
             return;
         }
@@ -2505,7 +2513,7 @@ const NETWORK_UNCHECKED: &str = "The node's network is not checked yet. Nothing 
 /// Called under the network authority as a new credential is published: no
 /// report or identity read taken for an earlier credential can approve it.
 fn new_credential_epoch(state: &NodeState, authority: &mut u64) {
-    if state.signet_only { *authority = authority.wrapping_add(1); }
+    if state.network_restricted { *authority = authority.wrapping_add(1); }
 }
 
 async fn require_signet_report(state: &NodeState, bootstrap: bool) -> Result<u64, String> {
@@ -2516,7 +2524,7 @@ async fn require_signet_report(state: &NodeState, bootstrap: bool) -> Result<u64
 /// The report approves only the credential of `epoch`. A credential published
 /// after it waits for its own identity and network checks.
 async fn require_signet_report_for(state: &NodeState, bootstrap: bool, epoch: u64) -> Result<u64, String> {
-    if !state.signet_only { return Ok(*state.network_auth_epoch.lock().unwrap()); }
+    if !state.network_restricted { return Ok(*state.network_auth_epoch.lock().unwrap()); }
     let report = if bootstrap {
         get_json::<serde_json::Value>(state, "/bootstrap/state").await
             .map(|value| value.get("network").and_then(|v| v.as_str()).map(str::to_owned))
@@ -2524,7 +2532,7 @@ async fn require_signet_report_for(state: &NodeState, bootstrap: bool, epoch: u6
         read_node_overview(state).await.map(|overview| overview.network)
     };
     let result = report.map_err(|_| crate::network_policy::NetworkRefusal::Unknown)
-        .and_then(|network| crate::network_policy::NetworkRefusal::reported(network.as_deref()));
+        .and_then(|network| crate::network_policy::NetworkRefusal::reported_in(network.as_deref(), state.mainnet_only));
     if let Err(refusal) = result { return Err(state.refuse_network(refusal)); }
     if cfg!(test) { pause_points::at(&state.api_base, "before_report_accept").await; }
     let authority = state.network_auth_epoch.lock().unwrap();
@@ -2536,7 +2544,7 @@ async fn require_signet_report_for(state: &NodeState, bootstrap: bool, epoch: u6
 
 // Candidate checks use the supplied credential without refreshing or retrying.
 async fn require_signet_candidate_report(state: &NodeState, token: &str) -> Result<(), crate::network_policy::NetworkRefusal> {
-    if !state.signet_only { return Ok(()); }
+    if !state.network_restricted { return Ok(()); }
     let report = async {
         state.http.get(format!("{}/status", state.api_base))
             .bearer_auth(token)
@@ -2545,12 +2553,12 @@ async fn require_signet_candidate_report(state: &NodeState, token: &str) -> Resu
             .json::<control::NodeStatusResponse>().await
     }.await.map_err(|_| crate::network_policy::NetworkRefusal::Unknown)?;
     let network = control::NodeOverview::from_status(report, now_ms()).network;
-    crate::network_policy::NetworkRefusal::reported(network.as_deref())
+    crate::network_policy::NetworkRefusal::reported_in(network.as_deref(), state.mainnet_only)
 }
 
 // The caller holds the current connection and epoch through publication.
 fn accept_signet_candidate_report(state: &NodeState, epoch: &mut u64, report: Result<(), crate::network_policy::NetworkRefusal>) -> Result<(), String> {
-    if !state.signet_only { return Ok(()); }
+    if !state.network_restricted { return Ok(()); }
     report.map_err(|refusal| state.refuse_network_at_epoch(epoch, refusal))?;
     *state.network_refusal.lock().unwrap() = crate::network_policy::NetworkRefusal::None;
     Ok(())
@@ -2891,7 +2899,7 @@ async fn refresh_paired(state: &NodeState) -> Result<(), String> {
     } else {
         pairing::refresh(&mut session, &ctx.client, &ctx.key).await
     };
-    let network_report = if state.signet_only && result.is_ok() {
+    let network_report = if state.network_restricted && result.is_ok() {
         {
             let current = state.remote_connect_generation.borrow();
             if *current != generation { return Err("the remote connection changed".into()); }
@@ -2997,7 +3005,7 @@ async fn reauthenticate(state: &NodeState) -> Result<(), String> {
 /// Reached only on a node without pairing routes (rc7); see `authenticate`.
 async fn mint_token(state: &NodeState) -> Result<(), String> {
     let network_epoch = *state.network_auth_epoch.lock().unwrap();
-    let generation = state.signet_only.then(|| *state.remote_connect_generation.borrow());
+    let generation = state.network_restricted.then(|| *state.remote_connect_generation.borrow());
     let token = state
         .http
         .post(format!("{}/auth/local", state.api_base))
@@ -3012,7 +3020,7 @@ async fn mint_token(state: &NodeState) -> Result<(), String> {
         .and_then(|t| t.as_str())
         .map(str::to_owned)
         .ok_or_else(|| "auth/local returned no token".to_string())?;
-    let network_report = if state.signet_only {
+    let network_report = if state.network_restricted {
         require_signet_candidate_report(state, &token).await
     } else { Ok(()) };
     let current = generation.map(|_| state.remote_connect_generation.borrow());
@@ -4441,7 +4449,7 @@ async fn read_node_overview(state: &NodeState) -> Result<control::NodeOverview, 
     overview.custody_mode =
         control::custody_mode(overview.custody_mode, verified_local_node(state));
     // Only while the node answering is the LDK node that config started.
-    if !state.signet_only && !network_reported && overview.lightning_backend.as_deref() == Some("ldk") {
+    if !state.network_restricted && !network_reported && overview.lightning_backend.as_deref() == Some("ldk") {
         overview.network = state.configured_network.lock().unwrap().clone();
     }
     Ok(overview)
@@ -5945,7 +5953,7 @@ fn with_book<T>(state: &NodeState, write: bool, edit: impl FnOnce(&mut Book) -> 
     let existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = (|| {
     let (dir, node_id) = budget_dir(state)?;
-    let mut book = budget::load(&dir, &node_id)?;
+    let mut book = budget::load_in(&dir, &node_id, state.mainnet_only)?;
     let out = edit(&mut book)?;
     if write {
         let pending = spend_journal::read_pending(&dir)?;
@@ -12214,7 +12222,7 @@ async fn ai_read_topic(state: &NodeState, topic: ai::Topic, since_ms: Option<u64
     let checked = state.ordinary_token()?;
     let auth = node_auth(state);
     // The session read must still be the credential whose network check passed.
-    if state.signet_only && state.ordinary_token()? != checked { return Err(NETWORK_UNCHECKED.into()); }
+    if state.network_restricted && state.ordinary_token()? != checked { return Err(NETWORK_UNCHECKED.into()); }
     let base = state.api_base.clone();
     let proxy_auth = state
         .remote_mode
@@ -12838,7 +12846,7 @@ async fn media_bridge<R: tauri::Runtime>(
             let Ok(checked) = state.ordinary_token() else { return Ok(None); };
             let Some(token) = media_token(&state).await else { return Ok(None); };
             // A credential replaced while this token was fetched ends its check.
-            if state.signet_only && state.ordinary_token().ok().flatten().is_none_or(|now| Some(now) != checked) {
+            if state.network_restricted && state.ordinary_token().ok().flatten().is_none_or(|now| Some(now) != checked) {
                 return Ok(None);
             }
             let url = control::media::media_url(&state.api_base, &call_id, &peer)?;
@@ -13655,9 +13663,9 @@ mod phone_signet_gate_tests {
 
     #[test]
     fn phone_product_build_is_signet_only() {
-        assert!(phone_state().signet_only);
-        assert_eq!(NodeState::for_profile(AppProfile::for_platform("tech.mindlink.bitsov", false)).signet_only,
-            crate::network_policy::REGTEST_TEST_BUILD);
+        assert!(phone_state().network_restricted);
+        assert_eq!(NodeState::for_profile(AppProfile::for_platform("tech.mindlink.bitsov", false)).network_restricted,
+            crate::network_policy::REGTEST_TEST_BUILD || crate::profile::MAINNET_BETA_BUILD);
     }
 
     #[tokio::test]
@@ -25207,7 +25215,7 @@ fn bound_status_read_does_not_dispatch_after_switch_during_token_acquisition() {
             (200, "[]".into())
         } else { (404, "{}".into()) }
     }));
-    node.state.signet_only = true;
+    node.state.network_restricted = true;
     *node.state.network_verified.lock().unwrap() = Some(*node.state.network_auth_epoch.lock().unwrap());
     let bound = NodeBound::now(&node.state, OWN, None).unwrap();
     let result = std::thread::scope(|s| {
@@ -25236,7 +25244,7 @@ fn end_does_not_dispatch_after_switch_during_token_acquisition() {
         }
         routes(m, p, b)
     })));
-    node.state.signet_only = true;
+    node.state.network_restricted = true;
     *node.state.network_verified.lock().unwrap() = Some(*node.state.network_auth_epoch.lock().unwrap());
     let offer = offer_op(&node);
     let (read, go_on) = pause_points::arm(&node.state.api_base, "end_wait_read");
@@ -25272,7 +25280,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_token_acquisition()
             (200, "[]".into())
         } else { (404, "{}".into()) }
     }));
-    node.state.signet_only = true;
+    node.state.network_restricted = true;
     *node.state.network_verified.lock().unwrap() = Some(*node.state.network_auth_epoch.lock().unwrap());
     let bound = NodeBound::now(&node.state, OWN, Some(tokio::time::Instant::now() + Duration::from_millis(300))).unwrap();
     let result = std::thread::scope(|s| {
@@ -25298,7 +25306,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             (200, "[]".into())
         } else { (404, "{}".into()) }
     }));
-    node.state.signet_only = true;
+    node.state.network_restricted = true;
     *node.state.network_verified.lock().unwrap() = Some(*node.state.network_auth_epoch.lock().unwrap());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     let bound = NodeBound::now(&node.state, OWN, Some(deadline)).unwrap();
@@ -29266,6 +29274,26 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let v = do_budget_approve(s, 4000, budget::PresetId::Careful).await.unwrap();
         assert_eq!((v.autopay.state, v.autopay.ceiling_msat, v.ceiling_msat), (budget::AutopayState::Open, Some(4000), 4000));
         assert_eq!(v.rows.iter().map(|r| r.limit_msat).collect::<Vec<_>>(), [Some(4000), Some(4000)], "budgets above the total narrow with it");
+    }
+
+    #[tokio::test]
+    async fn the_mainnet_profile_starts_lower_and_the_owner_can_still_change_it() {
+        let signet = fake(AuthMode::Local, happy());
+        assert_eq!(budget_now(&signet.state).ceiling_msat, 500_000, "other profiles keep their default");
+        let mut node = fake(AuthMode::Local, happy());
+        node.state.mainnet_only = true;
+        let s = &node.state;
+        let first = budget_now(s);
+        assert_eq!(first.ceiling_msat, budget::MAINNET_DEFAULT_CEILING_MSAT);
+        assert_eq!(first.max_daily_msat, budget::MAX_DAILY_MSAT, "the hard maximum is unchanged");
+        assert_eq!(first.presets.len(), budget::PRESETS.len());
+        // A default, not a limit: the owner raises it, up to the same hard maximum.
+        let raised = do_budget_approve(s, 10_000_000, budget::PresetId::Generous).await.unwrap();
+        assert_eq!((raised.ceiling_msat, raised.preset), (10_000_000, budget::PresetId::Generous));
+        assert_eq!(budget_now(s).ceiling_msat, 10_000_000, "the owner's number is kept");
+        assert_eq!(do_budget_approve(s, budget::MAX_DAILY_MSAT, budget::PresetId::Generous).await.unwrap().ceiling_msat, budget::MAX_DAILY_MSAT);
+        assert!(do_budget_approve(s, budget::MAX_DAILY_MSAT + 1, budget::PresetId::Generous).await.is_err());
+        assert_eq!(do_budget_approve(s, 100_000, budget::PresetId::Careful).await.unwrap().ceiling_msat, 100_000);
     }
 
     #[tokio::test]

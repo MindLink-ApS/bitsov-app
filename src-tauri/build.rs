@@ -7,6 +7,12 @@ fn main() {
     println!("cargo:rerun-if-env-changed=VITE_STARTER_BALANCE");
     println!("cargo:rerun-if-env-changed=BITSOV_BUILD_NETWORK");
     let network = std::env::var("BITSOV_BUILD_NETWORK").ok();
+    // A mainnet beta build never carries the test-network onboarding flags.
+    if std::env::var_os("CARGO_FEATURE_MAINNET_BETA").is_some()
+        && test_network_build(network.as_deref())
+    {
+        panic!("feature `mainnet-beta` cannot be built with BITSOV_BUILD_NETWORK=signet or regtest.");
+    }
     let starter = std::env::var("VITE_STARTER_BALANCE").ok();
     let starter_on = match starter_balance_build(network.as_deref(), starter.as_deref()) {
         Some(on) => {

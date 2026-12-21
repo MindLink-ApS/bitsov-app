@@ -931,7 +931,7 @@ pub(crate) async fn restart_and_verify_with(
     mark_live(state, expected).await
 }
 async fn mark_live(state: &NodeState, expected: &str) -> Result<(), String> {
-    let check = if state.signet_only {
+    let check = if state.network_restricted {
         let generation = *state.remote_connect_generation.borrow();
         let epoch = *state.network_auth_epoch.lock().unwrap();
         let token = state.token.lock().unwrap().clone().ok_or("the node is not authenticated yet")?;

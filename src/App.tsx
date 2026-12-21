@@ -3,7 +3,7 @@ import { hostText } from './control/hostCopy';
 import { invoke } from '@tauri-apps/api/core';
 import { PhoneTrust } from './onboarding/PhoneTrust';
 import { PhoneOnboarding } from './onboarding/PhoneOnboarding';
-import { RegtestTestBuildNote } from './onboarding/RegtestTestBuildNote';
+import { MainnetBetaNote, RegtestTestBuildNote } from './onboarding/RegtestTestBuildNote';
 import { appPlatform, deviceWord, isMobilePlatform } from './platform';
 import { pollWatchBatch, statusWatchSamples, watchPoller, type WatchSamples, type WatchUpdates } from './control/watches';
 import type { AssistantId } from './control/assistants';
@@ -503,6 +503,9 @@ function AppScreen() {
     <Show when={status().regtest_test_build === true}>
       <RegtestTestBuildNote />
     </Show>
+    <Show when={status().mainnet_beta === true}>
+      <MainnetBetaNote />
+    </Show>
     <Show when={setupHeld()}>
       <div class="first-run phone-first-run" data-secure-setup-held>
         <div class="state error">
@@ -520,7 +523,9 @@ function AppScreen() {
     </Show>
     <Show when={networkRefused()}>
       <div class="panel" role="alert" data-network-refusal>
-        <p>{t(status().network_refusal === 'local_unavailable' ? 'obBetaLocalUnavailable'
+        <p>{t(status().mainnet_beta === true
+          ? (status().network_refusal === 'not_mainnet' ? 'obMainnetBetaNeedsMainnet' : 'obMainnetBetaUnknown')
+          : status().network_refusal === 'local_unavailable' ? 'obBetaLocalUnavailable'
           : status().network_refusal === 'mainnet' ? (pairing().remote ? 'obBetaMainnet' : 'obBetaLocalConfig')
           : 'obBetaUnknown')}</p>
       </div>

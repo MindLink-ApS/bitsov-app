@@ -3,12 +3,16 @@
 // - `regtest-test` without `debug_assertions` is a compile error (below), and
 //   `scripts/test-regtest-test-release-guard.sh` proves it by compiling that combination;
 // - every other build compiles `REGTEST_TEST_BUILD = false`, so regtest is refused.
-// Mainnet is refused in every build.
+// Mainnet is refused in every signet-only profile. Only the mainnet beta
+// profile (the `mainnet-beta` feature AND its own identifier, src/profile.rs)
+// expects mainnet, and it then refuses every other network.
 #[cfg(all(feature = "regtest-test", not(debug_assertions)))]
 compile_error!(
     "feature `regtest-test` is DEV ONLY: it accepts regtest nodes. \
      Release builds accept signet only."
 );
+#[cfg(all(feature = "mainnet-beta", feature = "regtest-test"))]
+compile_error!("feature `mainnet-beta` cannot be combined with `regtest-test`.");
 
 use serde::Serialize;
 
@@ -31,6 +35,8 @@ pub(crate) enum NetworkRefusal {
     Other,
     #[cfg_attr(feature = "mobile", allow(dead_code))]
     LocalUnavailable,
+    /// The mainnet beta profile saw a node on another network.
+    NotMainnet,
 }
 
 impl NetworkRefusal {
@@ -48,12 +54,31 @@ impl NetworkRefusal {
         }
     }
 
+    /// The check for a profile: `mainnet_only` expects mainnet and refuses
+    /// every other network; otherwise the signet check above.
+    pub(crate) fn reported_in(network: Option<&str>, mainnet_only: bool) -> Result<(), Self> {
+        if !mainnet_only { return Self::reported(network); }
+        match network {
+            Some("bitcoin" | "mainnet") => Ok(()),
+            None | Some("") => Err(Self::Unknown),
+            Some(_) => Err(Self::NotMainnet),
+        }
+    }
+
+    pub(crate) fn message_in(self, mainnet_only: bool) -> &'static str {
+        match self {
+            Self::Unknown | Self::Other if mainnet_only => "This mainnet build could not confirm a mainnet node.",
+            _ => self.message(),
+        }
+    }
+
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::None => "",
             Self::Mainnet => "This test version requires a signet node.",
             Self::Unknown | Self::Other => "This test version could not confirm a signet node.",
             Self::LocalUnavailable => "This test version cannot create a local node yet. Connect to a signet node.",
+            Self::NotMainnet => "This mainnet build needs a mainnet node.",
         }
     }
 }
@@ -99,6 +124,34 @@ mod tests {
         assert_eq!(NetworkRefusal::reported(Some("testnet")), Err(NetworkRefusal::Other));
         assert_eq!(NetworkRefusal::reported(None), Err(NetworkRefusal::Unknown));
         assert_eq!(NetworkRefusal::reported(Some("")), Err(NetworkRefusal::Unknown));
+    }
+
+    #[test]
+    fn mainnet_profile_accepts_mainnet_only() {
+        for network in ["bitcoin", "mainnet"] {
+            assert_eq!(NetworkRefusal::reported_in(Some(network), true), Ok(()), "{network}");
+        }
+        for network in ["signet", "regtest", "testnet", "Bitcoin", "mainnet "] {
+            assert_eq!(NetworkRefusal::reported_in(Some(network), true), Err(NetworkRefusal::NotMainnet), "{network}");
+        }
+        assert_eq!(NetworkRefusal::reported_in(None, true), Err(NetworkRefusal::Unknown));
+        assert_eq!(NetworkRefusal::reported_in(Some(""), true), Err(NetworkRefusal::Unknown));
+        assert!(NetworkRefusal::Unknown.message_in(true).contains("mainnet node"));
+        assert_eq!(NetworkRefusal::NotMainnet.message_in(true), "This mainnet build needs a mainnet node.");
+    }
+
+    #[test]
+    fn signet_profiles_still_refuse_mainnet() {
+        let networks = [None, Some(""), Some("signet"), Some("bitcoin"), Some("mainnet"), Some("testnet"), Some("regtest")];
+        for network in networks {
+            assert_eq!(NetworkRefusal::reported_in(network, false), NetworkRefusal::reported(network), "{network:?}");
+        }
+        for network in ["bitcoin", "mainnet"] {
+            assert_eq!(NetworkRefusal::reported_in(Some(network), false), Err(NetworkRefusal::Mainnet), "{network}");
+        }
+        for refusal in [NetworkRefusal::Mainnet, NetworkRefusal::Unknown, NetworkRefusal::Other, NetworkRefusal::LocalUnavailable] {
+            assert_eq!(refusal.message_in(false), refusal.message());
+        }
     }
 
     #[test]

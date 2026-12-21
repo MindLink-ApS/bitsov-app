@@ -53,6 +53,16 @@ pub const BUDGET_WINDOW_MS: u64 = DAY_MS;
 /// No approval, contact or room budget may exceed 100,000 sats a day.
 pub const MAX_DAILY_MSAT: u64 = 100_000_000;
 
+/// The first daily total a new book starts with in the mainnet beta profile,
+/// where sats are real: 200 sats, below the Careful preset. A default only:
+/// the owner may approve any preset or total up to [`MAX_DAILY_MSAT`].
+pub const MAINNET_DEFAULT_CEILING_MSAT: u64 = 200_000;
+
+/// The daily total a new book starts with.
+pub fn default_ceiling_msat(mainnet: bool) -> u64 {
+    if mainnet { MAINNET_DEFAULT_CEILING_MSAT } else { preset(PresetId::default()).ceiling_msat }
+}
+
 /// Past this many live entries, settled ones are compacted (never dropped),
 /// and a send that would need a new line beyond it is refused.
 pub const LEDGER_MAX: usize = 20_000;
@@ -177,12 +187,16 @@ fn in_window(entry: &Entry, now_ms: u64) -> bool {
 
 impl Book {
     pub fn new(node_id: &str) -> Self {
-        let p = preset(PresetId::default());
+        Self::new_in(node_id, false)
+    }
+
+    /// A new book for this profile; `mainnet` starts at the lower default total.
+    pub fn new_in(node_id: &str, mainnet: bool) -> Self {
         Self {
             version: BOOK_VERSION,
             node_id: node_id.to_string(),
-            preset: p.id,
-            ceiling_msat: p.ceiling_msat,
+            preset: PresetId::default(),
+            ceiling_msat: default_ceiling_msat(mainnet),
             contacts: BTreeMap::new(),
             rooms: BTreeMap::new(),
             paused: false,
@@ -608,6 +622,11 @@ fn read_book(path: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 pub fn load(dir: &Path, node_id: &str) -> Result<Book, ActionError> {
+    load_in(dir, node_id, false)
+}
+
+/// As [`load`]; a new book starts at this profile's default total.
+pub fn load_in(dir: &Path, node_id: &str, mainnet: bool) -> Result<Book, ActionError> {
     let established = established_path(dir, node_id);
     match read_book(&book_path(dir, node_id)) {
         Ok(bytes) => {
@@ -624,7 +643,7 @@ pub fn load(dir: &Path, node_id: &str) -> Result<Book, ActionError> {
             if !crate::pairing::key::nothing_at(&established) {
                 return Err(unreadable("it is missing, but this app has saved one before"));
             }
-            Ok(Book::new(node_id))
+            Ok(Book::new_in(node_id, mainnet))
         }
         Err(e) => Err(unreadable(e)),
     }
@@ -848,6 +867,36 @@ pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mainnet_starts_lower_and_stays_changeable() {
+        let signet = Book::new_in("n", false);
+        assert_eq!(signet, Book::new("n"));
+        assert_eq!(signet.ceiling_msat, 500_000, "signet profiles keep the Careful total");
+        let mut mainnet = Book::new_in("n", true);
+        assert_eq!(mainnet.ceiling_msat, 200_000);
+        assert_eq!(mainnet.preset, PresetId::Careful);
+        assert!(MAINNET_DEFAULT_CEILING_MSAT < preset(PresetId::Careful).ceiling_msat);
+        // The default is not a limit: every preset and the hard maximum stay on offer.
+        let shown = view(&mainnet, Autopay::default().view(0), false, 0);
+        assert_eq!(shown.ceiling_msat, 200_000);
+        assert_eq!(shown.presets, PRESETS.to_vec());
+        assert_eq!(shown.max_daily_msat, MAX_DAILY_MSAT);
+        for p in PRESETS {
+            mainnet.set_ceiling(p.ceiling_msat);
+            assert_eq!(mainnet.ceiling_msat, p.ceiling_msat);
+        }
+        mainnet.set_ceiling(MAX_DAILY_MSAT);
+        assert_eq!(mainnet.ceiling_msat, MAX_DAILY_MSAT);
+    }
+
+    #[test]
+    fn a_new_mainnet_book_loads_at_the_mainnet_default() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_in(dir.path(), "n", true).unwrap().ceiling_msat, MAINNET_DEFAULT_CEILING_MSAT);
+        assert_eq!(load_in(dir.path(), "n", false).unwrap().ceiling_msat, 500_000);
+        assert_eq!(load(dir.path(), "n").unwrap().ceiling_msat, 500_000);
+    }
 
     /// `payment_outcome` reads one ledger line by its id: settled above 0, not
     /// settled, and everything it cannot vouch for (a proven 0 included).
