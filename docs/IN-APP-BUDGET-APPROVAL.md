@@ -168,11 +168,11 @@ All of these, checked by the node, not only the app:
   the node ships and the owner can change (section 6). It is a total across
   self grants in any 24 hours. Anything above it falls back to the node's
   computer. The owner set this number (section 10).
-- The terms fit the **per-payment limit**: 50 sats, inside the ceiling, a default
-  the node ships and the owner can change (section 6). A self grant signs it as
-  `per_call_max_msat`, and it adds nothing to the 2,500. A self grant asking for
-  more falls back to the node's computer. The owner set this number (section 10,
-  item 3).
+- The terms fit the **per-payment limit**: 700 sats by default, never above the
+  daily cap, a default the node ships and the owner can change (section 6). A
+  self grant signs it as `per_call_max_msat`, and it adds nothing to the 2,500.
+  A self grant asking for more falls back to the node's computer. The owner kept
+  the node's 700 (section 10, item 3).
 - **Cooldown after a key change.** Self grants are disabled for **3 days**
   after any owner key change on the box: a new enrolment, a re-enrolment of
   the phone, a key invalidated by a biometric change, a restore from the
@@ -259,7 +259,7 @@ exactly what is shown and exactly what is signed:
 - Terms equal the stored request and fit the ceiling (budget, per-call maximum
   and the sum of per-recipient budgets), counting the self grants of the last
   24 hours in the total (`approval_over_ceiling`). `per_call_max_msat` is at most
-  the per-payment limit, 50 sats by default (the same refusal). Messages under
+  the per-payment limit, 700 sats by default (the same refusal). Messages under
   the grant keep the node's 6-sat cap whatever it signs (section 10, item 3).
 - Grant written exactly as the console path writes it; expiry at most 24 h
   (owner-confirmed; section 10).
@@ -311,7 +311,7 @@ command moves under "Other ways", as `TouchIdFirst` already does for v1.
 | Capability | `/status.api_capabilities` gains `owner_present_spend_grant_v1` |
 | Eligibility | `GET /pair/device-keys` reports the owner key count and whether this pairing's key is the only one |
 | Self-approval ceiling | ships as a default of 2,500 sats per 24 h, counted as a total across self grants; the owner changes it at the console or by a v1 approval, never by a self grant, so a compromised host cannot raise it |
-| Per-payment limit | ships as a default of 50 sats, inside the ceiling, signed as `per_call_max_msat`; the owner changes it the same way as the ceiling, never by a self grant. It does not raise the node's 6-sat cap on messages |
+| Per-payment limit | ships as a default of 700 sats, never above the daily cap, inside the ceiling, signed as `per_call_max_msat`; the owner changes it the same way as the ceiling, never by a self grant. It does not raise the node's 6-sat cap on messages |
 | Request message | `GET /pair/approval/{op_id}` returns the self-grant `approval_message` to the requester |
 | Approve | `POST /pair/approval/{op_id}/approve-self {approver_key_id, signature}` |
 | Cooldown | the node records the time of the last owner key change and refuses self grants within 3 days of it |
@@ -367,8 +367,8 @@ platform's own biometric word, as `TouchIdFirst` does.
   the total; a changed ceiling applies to the next request; a `"-"` grant whose
   per-recipient sum exceeds the ceiling → `approval_over_ceiling`; a self grant
   signing above the per-payment limit → `approval_over_ceiling`; a call on the
-  standard price under a self grant signed at 50 sats → allowed, and at 6 sats →
-  refused; a message above 6 sats all-in under a 50-sat self grant → refused
+  standard price under a self grant signed at 700 sats → allowed, and at 6 sats →
+  refused; a message above 6 sats all-in under a 700-sat self grant → refused
   (section 10, item 3); a lost device revoked
   from another owner device or the box's own app → its tokens refused, its
   grants ended, and the cooldown started.
@@ -401,13 +401,15 @@ All four items are decided.
    requirements (section 6); until that setting ships, neither path works on a
    box whose seed password comes from a file or a flag. Revocation by a
    second person, such as a box host, is not part of this decision.
-3. **Per-payment limit on a self grant: decided by the owner, 50 sats.** It sits
-   inside the 24-hour ceiling, counts toward that total and is an
+3. **Per-payment limit on a self grant: the node's default, 700 sats.** The owner
+   kept the node's default; an earlier 50 here was never decided. It is never
+   above the daily cap (`DEFAULT_PER_CALL_SATS`, taken down to the daily cap when
+   that is lower). It sits inside the 24-hour ceiling, counts toward that total and is an
    owner-changeable setting (section 6). A self grant signs it as
    `per_call_max_msat`. At the standard price of 1 / 5 / 2 sats (message / offer
    / minute) it covers the call payments: the offer, 10 sats all-in (5 plus its
    5-sat routing allowance), and each minute, 7. A box still pricing at 10 / 10
-   needs 15, and 50 fits an offer or a minute priced up to 45 sats. It does not
+   needs 15, and 700 fits an offer or a minute priced up to 695 sats. It does not
    cover messages: they keep the node's own 6-sat cap, which the app mirrors, and
    a 1-sat message is 6 all-in. The closing hangup stays under that cap too. The
    hold at Ring is not one payment; the budget bounds it. `{cap}` in the prompt
