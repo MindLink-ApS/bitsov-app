@@ -2238,3 +2238,41 @@ html[data-platform='ios'] .call-confirm {
 .wallet-hero > .custody-more > summary { justify-content: center; }
 .custody-more > .hint { margin: var(--s-1) 0 0; text-align: left; max-width: min(60ch, 100%); min-width: 0; overflow-wrap: anywhere; }
 .custody-note { margin: 0; text-align: center; color: var(--warn); max-width: 100%; overflow-wrap: anywhere; }
+
+/* Thread header meta: the rate chip, the contact's status and the price refresh sit beside the name,
+   so nothing is said under the input in the normal case. The name truncates first; the meta never wraps. */
+.track-head { position: relative; }
+.thread-meta { flex: none; position: relative; display: flex; align-items: center; gap: var(--s-1); min-width: 0; }
+.thread-meta > div { display: contents; }
+.head-info > summary { width: auto; height: 28px; display: inline-flex; align-items: center; gap: var(--s-2); padding: 0 var(--s-2); border-radius: 14px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.head-info > summary:hover, .head-info[open] > summary { color: var(--ink); background: var(--raised); }
+.head-chip { color: var(--money); font-size: var(--t-xs); font-weight: 500; font-variant-numeric: tabular-nums; }
+.head-chip.unknown { color: var(--faint); font-weight: 400; }
+.head-status { display: inline-flex; align-items: center; gap: 4px; font-size: var(--t-xs); }
+.head-status .dot { width: 7px; height: 7px; }
+.head-info-mark { color: var(--faint); font-size: var(--t-xs); }
+/* A price problem waits behind ⓘ: the mark says so without a sentence under the input. */
+.head-info > summary.problem .head-info-mark { color: var(--warn); font-weight: 600; }
+.head-info[open] { position: static; display: block; flex-basis: auto; padding: 0; border: 0; background: none; animation: none; }
+.head-info[open] > summary { align-self: auto; }
+.head-info .head-panel { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; width: min(360px, calc(100vw - 2 * var(--s-4))); display: flex; flex-direction: column; gap: var(--s-2); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-panel); padding: var(--s-3); box-shadow: var(--shadow-2, 0 8px 32px rgb(0 0 0 / 0.18)); font-size: var(--t-sm); color: var(--muted); text-align: left; white-space: normal; animation: arrive var(--d-mid) var(--ease-out); }
+.head-info .head-panel p { margin: 0; }
+.head-problem { color: var(--ink); }
+.head-ceiling { color: var(--money); font-weight: 500; font-variant-numeric: tabular-nums; }
+.head-refresh { width: 28px; height: 28px; padding: 0; display: grid; place-items: center; color: var(--muted); }
+.head-refresh.spinning svg { animation: spin 1s linear infinite; }
+.head-refresh:disabled { opacity: 1; }
+.head-refresh:disabled:not(.spinning) { opacity: .5; }
+@media (prefers-reduced-motion: reduce) { .head-refresh.spinning svg { animation-duration: 3s; } }
+@media (max-width: 480px) {
+  /* A phone keeps the dot and the chip; the word is in the summary's label. */
+  .head-status-word { display: none; }
+  .head-info > summary { border-color: transparent; background: var(--raised); }
+  /* The panel spans the header, inside the screen, instead of hanging off the chip. */
+  .thread-meta { gap: 0; position: static; }
+  .head-info .head-panel { top: calc(100% - 4px); left: var(--s-4); right: var(--s-4); width: auto; }
+}
+@media (pointer: coarse) {
+  .head-info > summary { min-height: 44px; height: 44px; border-color: transparent; }
+  .head-refresh { min-width: 44px; min-height: 44px; }
+}
