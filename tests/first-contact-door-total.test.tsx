@@ -625,19 +625,19 @@ describe('shipped build: first paid message to a new contact', () => {
     await refusedOnce(host, () => {});
     tryAgain()!.click();
     await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
-    // Their quote runs out and is read again at another total: the pass is void.
+    // Their quote runs out and is read again, on Send, at another total: the pass is void.
     door = 5500;
     await vi.advanceTimersByTimeAsync(61_000);
-    await waitFor(() => expect($('[data-price-retry]')).not.toBeNull(), { timeout: 5_000 });
-    $<HTMLButtonElement>('[data-price-retry]')!.click();
+    expect($('[data-price-retry]')).toBeNull();
+    sendButton().click();
     // A higher total is not the refused one: it asks for a new Touch ID approval at that total.
     await waitFor(() => expect(sendButton().textContent).toBe('Approve with Touch ID'), { timeout: 5_000 });
     expect(mount.textContent).not.toContain(REFUSED);
+    expect(host.used('message_send')).toHaveLength(1);
     // And back at the refused total: blocked, the button offered afresh.
     door = 5000;
     await vi.advanceTimersByTimeAsync(61_000);
-    await waitFor(() => expect($('[data-price-retry]')).not.toBeNull(), { timeout: 5_000 });
-    $<HTMLButtonElement>('[data-price-retry]')!.click();
+    sendButton().click();
     await waitFor(() => expect(mount.textContent).toContain(REFUSED), { timeout: 5_000 });
     expect(tryAgain()).not.toBeNull();
     expect(sendButton().disabled).toBe(true);
