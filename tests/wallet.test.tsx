@@ -1016,6 +1016,42 @@ describe('the Wallet page', () => {
     expect(host.used('payment_pay')).toHaveLength(1);
   });
 
+  it.each([
+    ['an unknown error', { payment_pay: () => { throw { code: 'node', message: 'x' }; } }],
+    ['a pending receipt', { payment_pay: () => ({ method: 'invoice', amount_msat: 2000, status: 'pending', paid_at_ms: Date.now() }) }],
+  ] as const)('after %s, the next payment waits with the reason, and Confirm pays nothing', async (_n, reply) => {
+    const host = stubHost({ spend_status: () => open(), ...reply });
+    await openWallet('send');
+    await vi.waitFor(() => expect($('[data-send-to]')).not.toBeNull());
+    type('[data-send-to]', INVOICE);
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(false));
+    click('[data-send-review]');
+    await vi.waitFor(() => expect($('[data-wallet-confirm]')).not.toBeNull());
+    click('[data-wallet-confirm]');
+    await vi.waitFor(() => expect(host.used('payment_pay')).toHaveLength(1));
+    await vi.waitFor(() => expect(text('[data-send-hold]')).toBe('The last payment’s result is not known yet. Check pending result before you pay again.'));
+    type('[data-send-to]', INVOICE);
+    await new Promise((r) => setTimeout(r, 50));
+    expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(true);
+    expect($('[data-wallet-confirm]')).toBeNull();
+    expect(host.used('payment_pay')).toHaveLength(1);
+    // The way out is on this page, even with nothing counted as unsettled.
+    expect($('[data-spend-reconcile]')).not.toBeNull();
+  });
+
+  it('a proven refusal does not hold the next payment', async () => {
+    stubHost({ spend_status: () => open(), payment_pay: () => { throw { code: 'ceiling_exhausted', message: 'Nothing was paid.' }; } });
+    await openWallet('send');
+    await vi.waitFor(() => expect($('[data-send-to]')).not.toBeNull());
+    type('[data-send-to]', INVOICE);
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(false));
+    click('[data-send-review]');
+    await vi.waitFor(() => expect($('[data-wallet-confirm]')).not.toBeNull());
+    click('[data-wallet-confirm]');
+    await vi.waitFor(() => expect($('[data-send-result="failed"]')).not.toBeNull());
+    expect($('[data-send-hold]')).toBeNull();
+  });
+
   it.each(['pending', 'inflight', 'failed'] as const)('does not celebrate a %s receipt', async status => {
     stubHost({ spend_status: () => open(), payment_keysend: () => ({ method: 'keysend', amount_msat: 2000, status, paid_at_ms: Date.now() }) });
     await openWallet('send');

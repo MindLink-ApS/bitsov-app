@@ -743,7 +743,8 @@ describe('acting from the track', () => {
     await waitFor(() => expect($('[data-spend="open"]')).not.toBeNull());
     submit();
     await waitFor(() => expect(text('[data-artifact="failed"]')).toContain('no route'));
-    expect(text('[data-artifact="failed"]')).toContain('Message not sent');
+    // A node failure is not proven unpaid: the heading may not say "not sent".
+    expect(text('[data-artifact="failed"]')).toContain('Not sure this message was sent');
   });
 
   it.each([
@@ -795,12 +796,67 @@ describe('acting from the track', () => {
     await openShell();
     type('[data-composer] textarea', 'hi');
     submit();
-    await waitFor(() => expect(text('[data-artifact="failed"]')).toContain('Outcome unknown / pending'));
+    await waitFor(() => expect(text('[data-artifact="failed"]')).toContain('Not sure this message was sent'));
     expect(text('[data-artifact="failed"]')).not.toContain('not sent');
     $<HTMLButtonElement>('[data-spend-reconcile]')!.click();
     await waitFor(() => expect(text('[data-reconciliation]')).toContain('Previous action settled'));
     expect(host.used('message_send')).toHaveLength(1);
     expect(host.used('spend_reconcile')).toHaveLength(1);
+  });
+
+  // The heading follows what is known about the money (paymentOutcome's sets).
+  it.each([
+    ['a node failure', { code: 'node', message: 'failed to pay recipient invoice: no route' }],
+    ['a code the app does not know', { code: 'zz_brand_new', message: 'Something new happened.' }],
+    ['a send held by an earlier pending record (host no_pending_spend)', { code: 'spend_unknown', message: 'Check the pending result before starting another action.' }],
+    ['a transport loss', { code: 'remote_unreachable', message: 'The remote node could not be reached.' }],
+  ] as const)('%s: "Not sure this message was sent", the words kept, the check on the card, no resend', async (_n, error) => {
+    const host = stubHost({
+      message_send: () => { throw error; },
+      spend_reconcile: () => 'Previous action settled. Nothing was dispatched again.',
+    });
+    host.spend.v = openView();
+    await openShell();
+    type('[data-composer] textarea', 'my words');
+    submit();
+    await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    const card = $('[data-artifact="failed"]')!;
+    expect(card.querySelector('.kind')!.textContent).toBe('Not sure this message was sent');
+    expect(card.querySelector('[data-failed-text]')!.textContent).toBe('my words');
+    expect(card.querySelector('[data-failed-check]')!.textContent).toBe('Check the pending result before sending it again.');
+    const check = card.querySelector<HTMLButtonElement>('[data-spend-reconcile]')!;
+    expect(check.textContent!.trim()).toBe('Check pending result');
+    expect([...card.querySelectorAll('button')].map((b) => b.textContent!.trim())).toEqual(['Check pending result']);
+    expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+    check.click();
+    await waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1));
+    expect(host.used('message_send')).toHaveLength(1);
+  });
+
+  it('a refusal proven to pay nothing: the words go back in the box, and no card says "not sure"', async () => {
+    stubHost({ message_send: () => { throw { code: 'room_unreachable', message: 'Nothing was dispatched.' }; } }).spend.v = openView();
+    await openShell();
+    type('[data-composer] textarea', 'hi');
+    submit();
+    await waitFor(() => expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('hi'));
+    // A proven refusal may keep a record card: it says "not sent" and carries no check.
+    const card = $('[data-artifact="failed"]');
+    if (card) {
+      expect(card.querySelector('.kind')!.textContent).toBe('Message not sent');
+      expect(card.querySelector('[data-spend-reconcile]')).toBeNull();
+    }
+    expect(document.body.textContent).not.toContain('Not sure this message was sent');
+  });
+
+  it('in Danish', async () => {
+    setLanguagePref('da');
+    stubHost({ message_send: () => { throw { code: 'node', message: 'x' }; } }).spend.v = openView();
+    await openShell();
+    type('[data-composer] textarea', 'hej');
+    submit();
+    await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    expect($('[data-artifact="failed"] .kind')!.textContent).toBe('Ikke sikkert, at beskeden blev sendt');
+    expect($('[data-artifact="failed"] [data-failed-check]')!.textContent).toBe('Tjek det ventende resultat, før du sender den igen.');
   });
 
   it('says plainly when the check finds no payment waiting', async () => {
@@ -861,7 +917,7 @@ describe('acting from the track', () => {
     const card = text('[data-artifact="failed"]');
     // What is known and what the app will not do. No promise of a check by itself, and no button
     // named in the label: the bar that holds it is not always drawn.
-    expect($('[data-artifact="failed"] .kind')!.textContent).toBe('We don’t know yet whether the payment went through. We won’t send it again.');
+    expect($('[data-artifact="failed"] .kind')!.textContent).toBe('Not sure this message was sent');
     expect(card).not.toContain('not sent');
     expect(card).not.toContain('Message not sent');
     $<HTMLButtonElement>('[data-spend-reconcile]')!.click();
@@ -1006,6 +1062,164 @@ describe('acting from the track', () => {
     await confirmPay();
     await waitFor(() => expect(host.used('payment_pay')[0]?.args).toEqual({ bolt11: 'lntb10n1abc', amount_msat: 1000, max_msat: 6000 }));
     await waitFor(() => expect($('[data-artifact="payment"]')?.getAttribute('data-status')).toBe('settled'));
+  });
+
+  it.each([
+    ['node', 'en', 'Not sure this payment was sent'],
+    ['zz_brand_new', 'en', 'Not sure this payment was sent'],
+    ['node', 'da', 'Ikke sikkert, at betalingen blev sendt'],
+  ] as const)('a payment that fails with %s (%s) is not headed "not sent", and is paid once', async (code, locale, heading) => {
+    setLanguagePref(locale);
+    const host = stubHost({ payment_pay: () => { throw { code, message: 'x' }; } });
+    host.spend.v = openView();
+    await openShell();
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    type('[data-pay-invoice]', 'lntb10n1abc');
+    await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+    submit();
+    await waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    await confirmPay();
+    await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    expect($('[data-artifact="failed"] .kind')!.textContent).toBe(heading);
+    expect(host.used('payment_pay')).toHaveLength(1);
+  });
+
+  // An open payment result holds Pay, as it holds messages and files: a second press never reaches the host.
+  const HOLD = { en: 'The last payment’s result is not known yet. Check pending result before you pay again.', da: 'Resultatet af den sidste betaling kendes ikke endnu. Tjek det ventende resultat, før du betaler igen.' } as const;
+  const payOnce = async (invoice = 'lntb10n1abc') => {
+    type('[data-pay-invoice]', invoice);
+    await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+    submit();
+    await waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    await confirmPay();
+  };
+  it.each([
+    ['en', { code: 'node', message: 'x' }],
+    ['en', { code: 'zz_brand_new', message: 'x' }],
+    ['da', { code: 'node', message: 'x' }],
+  ] as const)('%s: an unknown payment (%j) holds Pay; a second press pays nothing and makes no second card', async (locale, error) => {
+    setLanguagePref(locale);
+    const host = stubHost({ payment_pay: () => { throw error; } });
+    host.spend.v = openView();
+    await openShell();
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    await payOnce();
+    await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    // The way out is on the payment card itself.
+    expect($('[data-artifact="failed"] [data-spend-reconcile]')).not.toBeNull();
+    // And the card says not to pay again, in the reader's language.
+    expect(text('[data-artifact="failed"] [data-pay-unknown]')).toContain(locale === 'da' ? 'Betal ikke igen' : 'Don’t pay again');
+    type('[data-pay-invoice]', 'lntb10n1second');
+    await waitFor(() => expect(text('[data-send-disabled-reason]')).toBe(HOLD[locale]));
+    expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+    submit();
+    // The form's own submit (Enter in the field) skips the disabled button: the hold still stops it.
+    $<HTMLFormElement>('[data-composer] form, form[data-composer]')?.requestSubmit();
+    await waitFor(() => true);
+    expect($('[data-pay-review]')).toBeNull();
+    expect(host.used('payment_pay')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-artifact="failed"]')).toHaveLength(1);
+  });
+
+  it.each(['en', 'da'] as const)('%s: during the hold, Enter or the form’s own submit in Pay says why, pays nothing and makes no second card', async (locale) => {
+    setLanguagePref(locale);
+    const host = stubHost({ payment_pay: () => { throw { code: 'node', message: 'x' }; } });
+    host.spend.v = openView();
+    await openShell();
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    await payOnce();
+    await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    type('[data-pay-invoice]', 'lntb10n1second');
+    await waitFor(() => expect(text('[data-send-disabled-reason]')).toBe(HOLD[locale]));
+    const field = $<HTMLInputElement>('[data-pay-invoice]')!;
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    $<HTMLFormElement>('form[data-composer]')!.requestSubmit();
+    await waitFor(() => expect(text('[data-composer-note]')).toBe(HOLD[locale]));
+    expect($('[data-pay-review]')).toBeNull();
+    expect($('[data-pay-confirm]')).toBeNull();
+    expect(host.used('payment_pay')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-artifact="failed"]')).toHaveLength(1);
+  });
+
+  it('a payment still in flight (a pending receipt) holds Pay the same way', async () => {
+    const host = stubHost({ payment_pay: (args) => ({ method: 'invoice', amount_msat: args!.amount_msat, status: 'pending', paid_at_ms: Date.now() }) });
+    host.spend.v = openView();
+    await openShell();
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    await payOnce();
+    await waitFor(() => expect(host.used('payment_pay')).toHaveLength(1));
+    type('[data-pay-invoice]', 'lntb10n1second');
+    await waitFor(() => expect(text('[data-send-disabled-reason]')).toBe(HOLD.en));
+    expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+  });
+
+  it.each([
+    ['a refusal proven to pay nothing', () => { throw { code: 'spend_refused', message: 'Nothing was paid.' }; }],
+    ['a settled payment', (args?: Record<string, unknown>) => ({ method: 'invoice', amount_msat: args!.amount_msat, status: 'settled', paid_at_ms: Date.now() })],
+    ['a payment the node failed', (args?: Record<string, unknown>) => ({ method: 'invoice', amount_msat: args!.amount_msat, status: 'failed', paid_at_ms: Date.now() })],
+  ] as const)('%s does not hold Pay', async (_n, reply) => {
+    const host = stubHost({ payment_pay: reply as never });
+    host.spend.v = openView();
+    await openShell();
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    await payOnce();
+    await waitFor(() => expect(host.used('payment_pay')).toHaveLength(1));
+    type('[data-pay-invoice]', 'lntb10n1second');
+    await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+    expect(text('[data-send-disabled-reason]')).not.toBe(HOLD.en);
+    expect($('[data-artifact="failed"] [data-spend-reconcile]')).toBeNull();
+    // Nothing is open, so no card warns against paying again.
+    expect($('[data-artifact] [data-pay-unknown]')).toBeNull();
+  });
+
+  it('a Pay review open in a chat is withdrawn when a payment elsewhere goes unknown, and its confirm pays nothing', async () => {
+    const host = stubHost({ payment_keysend: () => { throw { code: 'node', message: 'x' }; } });
+    host.spend.v = openView();
+    await openShell();
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    type('[data-pay-invoice]', 'lntb10n1abc');
+    await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+    submit();
+    await waitFor(() => expect($('[data-pay-confirm]')).not.toBeNull());
+    const stale = $<HTMLButtonElement>('[data-pay-confirm]')!;
+    // A direct payment from the wallet, whose result is not known.
+    $<HTMLButtonElement>('[data-profile]')!.click();
+    await waitFor(() => expect($('[data-open-wallet]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-open-wallet]')!.click();
+    await waitFor(() => expect($('[data-wallet-page]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-wallet-tab="send"]')!.click();
+    await waitFor(() => expect($('[data-send-to]')).not.toBeNull());
+    type('[data-send-amount]', '1');
+    type('[data-send-to]', `02${'ab'.repeat(32)}`);
+    await waitFor(() => expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-send-review]')!.click();
+    await waitFor(() => expect($('[data-wallet-confirm]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-wallet-confirm]')!.click();
+    await waitFor(() => expect(host.used('payment_keysend')).toHaveLength(1));
+    await waitFor(() => expect($('[data-pay-confirm]')).toBeNull());
+    stale.click();
+    await waitFor(() => true);
+    expect(host.used('payment_pay')).toHaveLength(0);
+  });
+
+  it('the check on the payment card lifts the hold once the result is known', async () => {
+    const host = stubHost({
+      payment_pay: () => { throw { code: 'node', message: 'x' }; },
+      spend_reconcile: () => 'Previous action settled. Nothing was dispatched again.',
+    });
+    host.spend.v = openView();
+    await openShell();
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    await payOnce();
+    await waitFor(() => expect($('[data-artifact="failed"] [data-spend-reconcile]')).not.toBeNull());
+    type('[data-pay-invoice]', 'lntb10n1second');
+    await waitFor(() => expect(text('[data-send-disabled-reason]')).toBe(HOLD.en));
+    $<HTMLButtonElement>('[data-artifact="failed"] [data-spend-reconcile]')!.click();
+    await waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1));
+    type('[data-pay-invoice]', 'lntb10n1second');
+    // Held before the check; after it, Pay opens again.
+    await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+    expect(host.used('payment_pay')).toHaveLength(1);
   });
 
   it('creates an invoice to receive without any spending approval', async () => {
@@ -1342,6 +1556,27 @@ describe('acting from the track', () => {
     expect($('[data-artifact="failed"]')).toBeNull();
     expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false);
     expect(input.files?.[0].name).toBe('hi.txt');
+    expect(host.used('file_send')).toHaveLength(1);
+  });
+
+  it.each([
+    ['node', 'en', 'Not sure this file was sent'],
+    ['zz_brand_new', 'en', 'Not sure this file was sent'],
+    ['node', 'da', 'Ikke sikkert, at filen blev sendt'],
+  ] as const)('a file that fails with %s (%s) is not headed "not sent", and is sent once', async (code, locale, heading) => {
+    vi.useRealTimers();
+    setLanguagePref(locale);
+    const host = stubHost({ file_send: () => Promise.reject({ code, message: 'x' }) });
+    host.spend.v = openView();
+    await openShell();
+    $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+    const input = $<HTMLInputElement>('[data-file-input]')!;
+    Object.defineProperty(input, 'files', { value: [new File(['hi'], 'hi.txt', { type: 'text/plain' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    submit();
+    await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    expect($('[data-artifact="failed"] .kind')!.textContent).toBe(heading);
+    expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
     expect(host.used('file_send')).toHaveLength(1);
   });
 

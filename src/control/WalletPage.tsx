@@ -142,6 +142,8 @@ export function WalletPage(props: {
   /** The last wallet read found the box still getting ready: words, and no figures. */
   walletWaiting?: boolean;
   moneyBlocked: boolean;
+  /** A payment result is not known yet: no new payment until it is checked (the reason), else null. */
+  paymentHold?: string | null;
   spend: SpendView | null;
   /** The one tap that opens the ten-minute window (the composer's SpendBar). */
   spendGate: JSX.Element;
@@ -335,7 +337,7 @@ export function WalletPage(props: {
             <ReceiveView moneyBlocked={props.moneyBlocked} wallet={props.wallet} actions={props.actions} reads={props.reads} now={props.now} invoiceCheck={invoiceCheck} />
           </Match>
           <Match when={props.tab === 'send'}>
-            <SendView moneyBlocked={props.moneyBlocked} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions} />
+            <SendView moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions} />
           </Match>
         </Switch>
         </Show>
@@ -675,7 +677,7 @@ type Review =
   | { kind: 'invoice'; bolt11: string; msat: number; payee: string }
   | { kind: 'keysend'; pubkey: string; msat: number; memo: string };
 
-function SendView(props: { moneyBlocked: boolean; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions }) {
+function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions }) {
   const [amount, setAmount, amountCleared] = createAmountDraft();
   const [to, setTo] = createSignal('');
   const [memo, setMemo] = createSignal('');
@@ -705,7 +707,7 @@ function SendView(props: { moneyBlocked: boolean; spend: SpendView | null; spend
   }));
   // Any edit, or spending closing, withdraws the review. Nothing is paid until its own button.
   createEffect(on([amount, to, memo], () => { setReview(null); setResult(null); }, { defer: true }));
-  createEffect(() => { if (props.moneyBlocked || !line().open) setReview(null); });
+  createEffect(() => { if (props.moneyBlocked || props.hold || !line().open) setReview(null); });
 
   const mismatch = () => {
     const r = read();
@@ -723,7 +725,7 @@ function SendView(props: { moneyBlocked: boolean; spend: SpendView | null; spend
     if (r.kind === 'node') return { kind: 'keysend', pubkey: r.pubkey, msat: m, memo: memo() };
     return null;
   };
-  const ready = () => !props.moneyBlocked && line().open && !busy() && planned() !== null;
+  const ready = () => !props.moneyBlocked && !props.hold && line().open && !busy() && planned() !== null;
   // Closed window: the same button is the one tap that asks for it; the review comes after.
   const needsApproval = () => !props.moneyBlocked && !line().open;
   const approvable = () => needsApproval() && !busy() && planned() !== null && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable';
@@ -747,7 +749,7 @@ function SendView(props: { moneyBlocked: boolean; spend: SpendView | null; spend
   };
   const confirm = async () => {
     const rv = review();
-    if (!rv || props.moneyBlocked || busy() || !line().open) return;
+    if (!rv || props.moneyBlocked || props.hold || busy() || !line().open) return;
     // Consumed at dispatch: one review pays at most once.
     setReview(null);
     setBusy(true);
@@ -818,6 +820,7 @@ function SendView(props: { moneyBlocked: boolean; spend: SpendView | null; spend
               <button type="submit" class="primary soft money" data-send-review disabled={!ready() && !approvable()}>{buttonLabel()}</button>
             </div>
             <Show when={props.moneyBlocked}><p class="hint" data-send-blocked>{t('extraPaymentsAreNotReadyYet')}</p></Show>
+            <Show when={!props.moneyBlocked && props.hold}><p class="hint" data-send-hold>{props.hold}</p></Show>
             <Show when={!props.moneyBlocked && !line().open}>
               <p class="hint" data-send-window>{t('extraPaymentsNeedYourTenMinuteApprovalAtYour')}</p>
               {props.spendGate}
@@ -846,7 +849,7 @@ function SendView(props: { moneyBlocked: boolean; spend: SpendView | null; spend
             <div class="composer-bar">
               <button type="button" class="link" data-review-back disabled={busy()} onClick={() => setReview(null)}>{t('uiBack')}</button>
               <span class="basis">{t('uiYouPayTheRealFeeNeverAboveThis')}</span>
-              <button type="button" class="primary soft money" data-wallet-confirm disabled={busy() || props.moneyBlocked || !line().open} onClick={() => void confirm()}>
+              <button type="button" class="primary soft money" data-wallet-confirm disabled={busy() || props.moneyBlocked || !!props.hold || !line().open} onClick={() => void confirm()}>
                 {t('uiConfirmAndPay')}
               </button>
             </div>
