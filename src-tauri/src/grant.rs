@@ -50,6 +50,9 @@ pub const MAX_RECIPIENT_BUDGETS: usize = 256;
 /// signed. Mirrors the node: each such payment is capped at
 /// `min(per_call_max_msat, this)`. Calls are not bound by it.
 pub const MESSAGING_PER_CALL_MAX_MSAT: u64 = 6_000;
+/// The node's ceiling on one first-contact send (admission, the first message
+/// and their routing fees), whatever total the owner approved: 100 sats.
+pub const FIRST_CONTACT_MAX_MSAT: u64 = 100_000;
 
 /// `GET /pair/grant` → `grant`: the caller's live grant, as the node reports it.
 #[derive(Deserialize, Clone, Debug, PartialEq, Eq, Default)]
@@ -220,9 +223,18 @@ impl NodeGrant {
     /// (each envelope's per-act maximum binds each payment, per recipient).
     /// A sum of call payments (`CallTotal`) has none. An explicit payment
     /// (`Payment`): the signed `per_call_max_msat`, never the message cap.
+    /// A confirmed first contact (`FirstContact`): as the node, its approved
+    /// total, at most [`FIRST_CONTACT_MAX_MSAT`] and the signed
+    /// `per_call_max_msat`; on a relation grant, whose per-call term the node
+    /// wrote, the recipient's envelope per-act maximum binds instead (checked
+    /// in [`Self::check_under`]).
     pub fn per_payment_max(&self, cap: PaymentCap) -> Option<u64> {
         match cap {
             PaymentCap::CallTotal => None,
+            PaymentCap::FirstContact(total) => {
+                let ceiling = total.min(FIRST_CONTACT_MAX_MSAT);
+                Some(if self.recipients_only { ceiling } else { ceiling.min(self.per_call_max_msat) })
+            }
             PaymentCap::Payment => Some(self.per_call_max_msat),
             PaymentCap::CallCeiling => match self.call_per_payment_max_msat {
                 Some(Some(max)) => Some(max),
@@ -289,6 +301,11 @@ pub enum PaymentCap {
     /// One message, file, room or porch payment: the node's message cap, at
     /// most 6 sats.
     Grant,
+    /// One single-recipient send under the owner's single-use first-contact
+    /// approval for this total (admission, the first message and their
+    /// routing fees): the node replaces the message cap with
+    /// min(total, 100 sats, signed per-payment limit) for that send only.
+    FirstContact(u64),
     /// One explicit payment (an invoice or a keysend): the signed
     /// `per_call_max_msat`. The node exempts it from the message cap.
     Payment,
@@ -734,6 +751,59 @@ mod tests {
         assert_eq!(g.check_under(PaymentCap::Payment, 1, None, 2_000_000).unwrap_err().code, "grant_ended");
         let low = NodeGrant { remaining_msat: 9_999, ..g.clone() };
         assert_eq!(low.check_under(PaymentCap::Payment, 10_000, None, now).unwrap_err().code, "grant_exhausted");
+    }
+
+    #[test]
+    fn a_confirmed_first_contact_is_capped_as_the_node_caps_it() {
+        let now = 1_000_000;
+        // The in-app weekly grant: 700 sats per payment, the node reports the 6-sat message cap.
+        let g = NodeGrant {
+            expires_at: 2_000,
+            budget_msat: 17_500_000,
+            remaining_msat: 17_500_000,
+            per_call_max_msat: 700_000,
+            message_per_payment_max_msat: Some(MESSAGING_PER_CALL_MAX_MSAT),
+            ..Default::default()
+        };
+        // Admission, the first message and up to 10 sats of routing: 12 sats, approved at 12.
+        assert_eq!(g.per_payment_max(PaymentCap::FirstContact(12_000)), Some(12_000));
+        g.check_under(PaymentCap::FirstContact(12_000), 12_000, Some(A), now).unwrap();
+        assert_eq!(g.check_under(PaymentCap::FirstContact(12_000), 12_001, Some(A), now).unwrap_err().code, "grant_per_call",
+            "never above the approved total");
+        // An ordinary message keeps the 6-sat cap.
+        assert_eq!(g.check(12_000, Some(A), now).unwrap_err().code, "grant_per_call");
+        g.check(6_000, Some(A), now).unwrap();
+        // Never above 100 sats, whatever was approved.
+        assert_eq!(g.per_payment_max(PaymentCap::FirstContact(500_000)), Some(FIRST_CONTACT_MAX_MSAT));
+        g.check_under(PaymentCap::FirstContact(500_000), 100_000, Some(A), now).unwrap();
+        assert_eq!(g.check_under(PaymentCap::FirstContact(500_000), 100_001, Some(A), now).unwrap_err().code, "grant_per_call");
+        // A signed per-payment limit of 6 sats binds a first contact too.
+        let six = NodeGrant { per_call_max_msat: MESSAGING_PER_CALL_MAX_MSAT, ..g.clone() };
+        let err = six.check_under(PaymentCap::FirstContact(12_000), 12_000, Some(A), now).unwrap_err();
+        assert_eq!(err.code, "grant_per_call");
+        assert!(err.message.contains("6 sats"), "{}", err.message);
+        let eleven = NodeGrant { per_call_max_msat: 11_999, ..g.clone() };
+        assert_eq!(eleven.check_under(PaymentCap::FirstContact(12_000), 12_000, Some(A), now).unwrap_err().code, "grant_per_call");
+        // Expiry, the total and the recipient's budget still bind.
+        assert_eq!(g.check_under(PaymentCap::FirstContact(12_000), 12_000, Some(A), 2_000_000).unwrap_err().code, "grant_ended");
+        let low = NodeGrant { remaining_msat: 11_999, ..g.clone() };
+        assert_eq!(low.check_under(PaymentCap::FirstContact(12_000), 12_000, Some(A), now).unwrap_err().code, "grant_exhausted");
+        let budgeted = NodeGrant { per_recipient_msat: BTreeMap::from([(A.into(), 10_000)]), ..g.clone() };
+        assert_eq!(budgeted.check_under(PaymentCap::FirstContact(12_000), 12_000, Some(A), now).unwrap_err().code, "grant_recipient");
+        // A relation grant: the node wrote its per-call term; the envelope's
+        // per-act maximum the owner's device signed binds instead.
+        let relation = NodeGrant {
+            per_call_max_msat: MESSAGING_PER_CALL_MAX_MSAT,
+            recipients_only: true,
+            per_act_max_by_recipient: BTreeMap::from([(A.into(), 20_000)]),
+            recipient_expires_at: BTreeMap::from([(A.into(), 2_000)]),
+            ..g.clone()
+        };
+        relation.check_under(PaymentCap::FirstContact(12_000), 12_000, Some(A), now).unwrap();
+        let small = NodeGrant { per_act_max_by_recipient: BTreeMap::from([(A.into(), 10_000)]), ..relation.clone() };
+        assert_eq!(small.check_under(PaymentCap::FirstContact(12_000), 12_000, Some(A), now).unwrap_err().code, "grant_per_call");
+        const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        assert_eq!(relation.check_under(PaymentCap::FirstContact(12_000), 12_000, Some(B), now).unwrap_err().code, "grant_no_envelope");
     }
 
     #[test]
