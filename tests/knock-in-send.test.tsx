@@ -708,7 +708,7 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     await readCard(host);
     await vi.advanceTimersByTimeAsync(120_000);
     await waitFor(() => expect(sendButton().disabled).toBe(true));
-    expect(mount.textContent).toContain('first-contact quote expired');
+    expect(mount.textContent).toContain('card has expired');
     sendButton().click();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(nodeCalls(host)).toEqual(['front_door_read']);
@@ -723,7 +723,7 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     const host = freshMacHost({ expiresIn: 60 });
     await readCard(host);
     await vi.advanceTimersByTimeAsync(120_000);
-    await waitFor(() => expect(mount.textContent).toContain('first-contact quote expired'));
+    await waitFor(() => expect(mount.textContent).toContain('card has expired'));
     expect(sendButton().disabled).toBe(true);
     expect($('[data-price-retry]')).toBeNull();
     $<HTMLButtonElement>('[data-read-new-card]')!.click();

@@ -139,8 +139,8 @@ def run(r):
                 door and int(door[0]['data-door-quote']) == int(quote[0]['data-cost-msat']) == 14000, door)
         s.check('first contact shows the aggregate network fee ceiling', 'up to 10 sats network fee' in r.text('[data-door-quote]'))
         total = int(quote[0]['data-cost-msat'])
-        # Leave room for the entire evening including routing allowances.
-        r.ui('click', selector='[data-first-budget="100000"]')
+        # No picker: the first Send gives the default contact budget (100 sats a day).
+        s.check('first Send uses the default contact budget', r.ui_try('exists', selector='[data-first-default="100000"]'))
         s.snap('first-contact-cost')
         balance_before = r.get('a', '/payments/balance')['balance_msat']
         before_b = r.get('b', '/payments')

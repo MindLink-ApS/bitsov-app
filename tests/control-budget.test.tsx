@@ -7,7 +7,7 @@ import type { PairingView } from '../src/onboarding/pairing';
 import { sampleSource, SAMPLE_PEERS, SAMPLE_PRESETS } from '../src/control/sample';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { setShowLegacyIntroductionUi, setShowLegacyRoomsUi } from '../src/control/Shell';
-import { appRoomLeft, budgetStand, messagesWorth } from '../src/control/state';
+import { appRoomLeft, budgetStand, firstBudgetDefault, messagesWorth } from '../src/control/state';
 import type { BudgetRow, BudgetView, SpendView } from '../src/control/types';
 
 // B2, invisible payments: inside the owner's budget a message just goes. The
@@ -285,7 +285,25 @@ describe('invisible payments in the composer and the context panel', () => {
         : (lapse === 'lost' ? 'Din node kan ikke længere godkende' : 'Din sidste anmodning udløb'));
     });
 
-    it.each(['expired', 'failed'] as const)('retries a %s quote inside the sheet without approving', async problem => {
+    it('an expired quote shows no expired line in the sheet and is read again when Allow is pressed', async () => {
+      let attempts = 0;
+      const host = stubHost(budgetView(), { first_contact_quote: args => {
+        attempts++;
+        return { recipient: args!.peer, admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 0, total_msat: 2000,
+          expires_at: Math.floor(Date.now() / 1000) + (attempts === 1 ? -1 : 60) };
+      } });
+      await openShell(); setLanguagePref(lang);
+      type('[data-composer] textarea', 'hello'); sendOnly();
+      await waitFor(() => expect(text('[data-first-spend-cost]')).toContain(lang === 'en' ? 'Entry fee:' : 'Adgangsgebyr:'));
+      expect($('[data-first-spend-retry]')).toBeNull();
+      expect(mount.textContent).not.toMatch(/quote expired|udløbet ·|tilbud til første kontakt udløbet/);
+      expect(attempts).toBe(1);
+      $<HTMLButtonElement>('[data-first-spend-allow]')!.click();
+      await waitFor(() => expect(host.used('budget_approve')).toHaveLength(1));
+      expect(attempts).toBe(2);
+    });
+
+    it.each(['failed'] as const)('retries a %s quote inside the sheet without approving', async problem => {
       let attempts = 0;
       const host = stubHost(budgetView(), { first_contact_quote: args => {
         attempts++;
@@ -992,7 +1010,7 @@ describe('invisible payments in the composer and the context panel', () => {
     // What "door" means, said once on the card, without "once" (re-admission exists).
     expect(text('[data-door-explained="theirs"]')).toMatch(/^Their door: what .+ charges a new contact to reach them the first time\.$/);
     expect(mount.querySelectorAll('[data-door-explained="theirs"]')).toHaveLength(1);
-    expect(text('[data-first-budget="50000"]')).toBe('50 sats a day · 2 messages');
+    expect(text('[data-first-default]')).toBe('Up to 100 sats a day to Nadia · Change');
     type('[data-composer] textarea', 'hello including fees');
     await submit();
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
@@ -1000,16 +1018,14 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(host.used('message_send')[0].args).toMatchObject({ recipient: NEW, max_msat: 17500 });
   });
 
-  it('asks once before paying someone new, with their budget in their own price', async () => {
+  it('pays someone new on the first Send at the default budget, with no picker', async () => {
     const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]));
     await openShell();
     $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
     await waitFor(() => expect($('[data-first-contact]')).not.toBeNull());
-    expect(text('[data-first-contact]')).toContain('First paid message to Nadia');
-    await waitFor(() => expect(text('[data-first-budget="50000"]')).toBe('50 sats a day · 25 messages'));
+    expect(text('[data-first-default]')).toBe('Up to 100 sats a day to Nadia · Change');
     type('[data-composer] textarea', 'hello Nadia');
     await waitFor(() => expect(text('[data-send-price]')).toBe('up to 2 sats · includes max routing fee'));
-    $<HTMLButtonElement>('[data-first-budget="100000"]')!.click();
     await submit();
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
     expect(host.used('message_send')[0].args).toMatchObject({ recipient: NEW, first_contact_msat: 100_000 });
@@ -1058,14 +1074,12 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(text('[data-door-quote]')).toContain('2 sats a message');
     expect(text('[data-door-explained="theirs"]')).toBe('Their door: what Nadia charges a new contact to reach them the first time.');
     expect(text('[data-cost]')).toContain('Nadia’s own quote');
-    // Budget counts conservatively use the displayed all-in quote.
-    expect(text('[data-first-budget="50000"]')).toBe('50 sats a day · 10 messages');
     type('[data-composer] textarea', 'hello Nadia');
     await waitFor(() => expect(text('[data-send-price]')).toBe('up to 5 sats · includes max routing fee'));
     await submit();
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
     // The confirmed cap is the quoted total: admission + this message.
-    expect(host.used('message_send')[0].args).toMatchObject({ recipient: NEW, max_msat: 5000, first_contact_msat: 50_000 });
+    expect(host.used('message_send')[0].args).toMatchObject({ recipient: NEW, max_msat: 5000, first_contact_msat: 100_000 });
     expect(host.used('first_contact_quote')).toHaveLength(1);
     expect(host.used('first_contact_quote')[0].args).toEqual({ peer: NEW });
   });
@@ -1915,7 +1929,9 @@ describe('invisible payments in the composer and the context panel', () => {
     await waitFor(() => expect($('[data-readmit]')?.getAttribute('data-door-quote')).toBe('4000'));
     expect(text('[data-readmit]')).toContain('reconnected and asks to be admitted again');
     expect(text('[data-first-contact]')).toContain('Admit Robin again');
-    expect($('[data-first-budget="50000"]')?.getAttribute('aria-checked')).toBe('true');
+    // Admitted again at the budget they already have; no picker.
+    expect($('[data-first-default]')?.getAttribute('data-first-default')).toBe('50000');
+    expect($('[data-first-budget]')).toBeNull();
     expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('back again');
     await submit();
     await waitFor(() => expect(host.used('message_send')).toHaveLength(2));
@@ -2517,6 +2533,138 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(sentTexts(host)).toEqual(['one', 'two']);
   }, 30_000);
 
+  // Owner decision: one approval, at pairing; on the owner's device pressing Send
+  // is the consent; no per-contact budget picker on the send path.
+  describe('the first Send to a new contact: no picker', () => {
+    const chooseNew = async () => {
+      $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
+      await waitFor(() => expect($('[data-first-contact]')).not.toBeNull());
+    };
+
+    it('applies the default contact budget (the middle preset, 100 sats a day) and sends on the first press', async () => {
+      const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]));
+      await openShell();
+      await chooseNew();
+      expect($('[data-first-budget]')).toBeNull();
+      expect(mount.querySelector('[role="radiogroup"]')).toBeNull();
+      expect(text('[data-first-contact]')).not.toContain('First paid message to');
+      expect(text('[data-first-default]')).toContain('100 sats');
+      expect($('[data-first-budget-change]')).not.toBeNull();
+      type('[data-composer] textarea', 'hello Nadia');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      expect(host.used('message_send')[0].args).toMatchObject({ recipient: NEW, first_contact_msat: 100_000 });
+      expect(host.used('budget_approve')).toHaveLength(0);
+      expect($('[data-first-spend-sheet]')).toBeNull();
+    });
+
+    it('the door price sits behind Details, still in the composer', async () => {
+      stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]));
+      await openShell();
+      await chooseNew();
+      await waitFor(() => expect($('[data-door-quote]')).not.toBeNull());
+      const fold = $('[data-door-quote]')!.closest('details');
+      expect(fold).not.toBeNull();
+      expect(fold!.open).toBe(false);
+      expect(fold!.querySelector('summary')?.textContent).toBe('Details');
+    });
+
+    it('Change opens the budget tab, where the contact budget is edited', async () => {
+      stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]));
+      await openShell();
+      await chooseNew();
+      $<HTMLButtonElement>('[data-first-budget-change]')!.click();
+      await waitFor(() => expect($('[data-panel="budget"]')).not.toBeNull());
+      expect($('[data-budget-edit]')).not.toBeNull();
+    });
+
+    it('never goes above the app all-in limit', async () => {
+      const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }], {
+        ceiling_msat: 80_000, autopay: { state: 'open', open_until_ms: Date.now() + DAY - 60_000, ceiling_msat: 80_000, basis: 'node_grant' },
+      }));
+      await openShell();
+      await chooseNew();
+      type('[data-composer] textarea', 'hello Nadia');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      expect(host.used('message_send')[0].args).toMatchObject({ first_contact_msat: 80_000 });
+    });
+
+    it('never goes above the node grant', async () => {
+      const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }], {
+        node_grant: { budget_msat: 70_000, remaining_msat: 70_000, per_call_max_msat: 6000, message_per_payment_max_msat: 6000, expires_at_ms: Date.now() + DAY, envelopes: null },
+      }));
+      await openShell();
+      await chooseNew();
+      type('[data-composer] textarea', 'hello Nadia');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      expect(host.used('message_send')[0].args).toMatchObject({ first_contact_msat: 70_000 });
+    });
+
+    it('a first message above the grant\'s per-payment limit is not sent', async () => {
+      const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }], {
+        node_grant: { budget_msat: 500_000, remaining_msat: 500_000, per_call_max_msat: 1000, message_per_payment_max_msat: 1000, expires_at_ms: Date.now() + DAY, envelopes: null },
+      }));
+      await openShell();
+      $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
+      type('[data-composer] textarea', 'hello Nadia');
+      await waitFor(() => expect($('[data-budget="grant_limited"]')).not.toBeNull());
+      expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+      sendOnly();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(host.used('message_send')).toHaveLength(0);
+    });
+
+    it('an expired first-contact quote is read again on Send, with no expired line, and sends at that price', async () => {
+      let reads = 0;
+      const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]), {
+        first_contact_quote: (args) => {
+          reads++;
+          return { recipient: args!.peer, admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 0, total_msat: 2000,
+            expires_at: Math.floor(Date.now() / 1000) + (reads === 1 ? -5 : 60) };
+        },
+      });
+      await openShell();
+      await chooseNew();
+      type('[data-composer] textarea', 'hello Nadia');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      expect(mount.textContent).not.toMatch(/quote expired|udløbet/);
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      expect(reads).toBe(2);
+      expect(host.used('message_send')[0].args).toMatchObject({ recipient: NEW, max_msat: 2000 });
+    });
+
+    it('a refreshed quote above the price shown needs a fresh press', async () => {
+      let reads = 0;
+      const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]), {
+        first_contact_quote: (args) => {
+          reads++;
+          return reads === 1
+            ? { recipient: args!.peer, admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 0, total_msat: 2000, expires_at: Math.floor(Date.now() / 1000) - 5 }
+            : { recipient: args!.peer, admission_msat: 2000, message_msat: 1000, max_routing_fee_msat: 0, total_msat: 3000, expires_at: Math.floor(Date.now() / 1000) + 60 };
+        },
+      });
+      await openShell();
+      await chooseNew();
+      type('[data-composer] textarea', 'hello Nadia');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(reads).toBe(2));
+      await waitFor(() => expect(text('[data-send-price]')).toContain('price went up to 3 sats'));
+      await vi.advanceTimersByTimeAsync(300);
+      expect(host.used('message_send')).toHaveLength(0);
+      expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('hello Nadia');
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      expect(host.used('message_send')[0].args).toMatchObject({ recipient: NEW, max_msat: 3000 });
+    });
+  });
+
 });
 
 describe('budget rules', () => {
@@ -2542,6 +2690,19 @@ describe('budget rules', () => {
     expect(messagesWorth(50_000, 2000)).toBe('25 messages');
     expect(messagesWorth(1000, 2000)).toBe('0 messages');
     expect(T).toBeGreaterThan(0);
+  });
+
+  it('the first contact budget default: the middle preset, inside the all-in limit and the grant', () => {
+    const view = open([]);
+    const first = budgetStand(view, NEW, false, 2000) as Extract<ReturnType<typeof budgetStand>, { kind: 'first' }>;
+    expect(firstBudgetDefault(first, view)).toBe(100_000);
+    const tight = open([], { ceiling_msat: 80_000 });
+    expect(firstBudgetDefault(budgetStand(tight, NEW, false, 2000) as typeof first, tight)).toBe(80_000);
+    const granted = open([], { node_grant: { budget_msat: 70_000, remaining_msat: 70_000, per_call_max_msat: 6000, expires_at_ms: T + DAY, envelopes: null } });
+    expect(firstBudgetDefault(budgetStand(granted, NEW, false, 2000) as typeof first, granted)).toBe(70_000);
+    // Admitting a known contact again keeps the budget they already have.
+    const known = open([{ target: ROBIN, room: false, limit_msat: 5000, spent_msat: 0 }]);
+    expect(firstBudgetDefault(budgetStand(known, ROBIN, false, 1000, true) as typeof first, known)).toBe(5000);
   });
 
 });
