@@ -128,6 +128,9 @@ for (const line of test.split('\n')) {
   rows.push({ group, emoji: m[1], name: m[2].trim() });
 }
 
+/** English keywords left out of search; the names and other keywords still find these emoji. */
+const LEFT_OUT = new Set(['dad', 'father']);
+
 /** [emoji, "English<TAB>Danish<TAB>keywords"] for one row of emoji-test.txt. */
 function entryOf(r) {
   const k = key(r.emoji);
@@ -135,7 +138,7 @@ function entryOf(r) {
   const daName = da.names.get(k) ?? (country && territories.has(country) ? `flag: ${territories.get(country)}` : '');
   const seen = new Set([r.name.toLowerCase(), daName.toLowerCase()]);
   const kw = [];
-  for (const w of [...(da.words.get(k) ?? []), ...(en.words.get(k) ?? [])]) {
+  for (const w of [...(da.words.get(k) ?? []), ...(en.words.get(k) ?? []).filter((w) => !LEFT_OUT.has(w))]) {
     if (!seen.has(w) && !w.includes('|')) { seen.add(w); kw.push(w); }
   }
   // Search matches substrings of the joined names and words, so a word that sits
