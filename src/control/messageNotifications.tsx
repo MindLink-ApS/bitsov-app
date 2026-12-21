@@ -1,6 +1,6 @@
 import { createSignal, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { getCurrentWindow, type UserAttentionType } from '@tauri-apps/api/window';
 import { isPermissionGranted, requestPermission, onAction, registerActionTypes } from '@tauri-apps/plugin-notification';
 import { t } from '../i18n';
 import { isMacOS } from '../platform';
@@ -17,6 +17,8 @@ const read = (key: string) => { try { return localStorage.getItem(key) === 'true
 const save = (key: string, value: boolean) => { try { localStorage.setItem(key, String(value)); } catch { /* Session state remains available. */ } };
 const notificationsMuted = () => read(MUTED);
 let nextCallNotification = 1_000_000;
+/** `UserAttentionType.Critical`: the Dock icon bounces until the app comes to the front. */
+const DOCK_BOUNCE = 1 as UserAttentionType;
 
 /**
  * The sound iPhone alerts ask for. The notification plugin plays a named sound on iOS only when
@@ -61,11 +63,18 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
   const shownThisMinute: number[] = [];
   /** Phones: the app is in the foreground when its page is visible. */
   const foreground = () => typeof document !== 'undefined' && document.visibilityState === 'visible';
-  const callActions = new Map<number, { current: () => boolean; open: () => void }>();
+  /** Mac: banners whose click opens something, by notification id. A message banner answers only a click on itself. */
+  const callActions = new Map<number, { current: () => boolean; open: () => void; actions: string[] }>();
+  /** Mac: messages from a contact not yet said in a banner, held back by the per-contact cooldown. */
+  const heldByContact = new Map<string, number>();
+  /** Mac: the calls the Dock is bouncing for, while they ring. */
+  const bouncing = new Map<string, () => boolean>();
+  const bounced = new Set<string>();
+  let badgeShown = 0;
   let listener: ReturnType<typeof onAction> | undefined;
   const listenForCalls = () => listener ??= onAction(event => {
     const call = callActions.get(event.notification?.id ?? -1);
-    if (!call || disposed || !call.current() || !['tap', 'open-call'].includes(event.actionId)) return;
+    if (!call || disposed || !call.current() || !call.actions.includes(event.actionId)) return;
     void (async () => {
       const window = getCurrentWindow();
       await window.show();
@@ -97,7 +106,7 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
     finally { requesting = false; }
   };
   /** True only when the OS was asked to show the alert and accepted it. */
-  const notify = async (id: string, body: string, current = () => true, open?: () => void): Promise<boolean> => {
+  const notify = async (id: string, body: string | (() => string), current = () => true, open?: () => void, callAction = false): Promise<boolean> => {
     if (disposed || seen.has(id)) return false;
     seen.add(id);
     if (muted() || !enabled) return false;
@@ -112,20 +121,21 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
       if (await window.isFocused() || disposed || muted()) return false;
       // Arrival never prompts: the visible explanation owns the permission tap.
       if (!await isPermissionGranted()) return false;
-      if (open) {
-        await listenForCalls();
-        await registerActionTypes([{ id: 'bitsov-incoming-call', actions: [{ id: 'open-call', title: t('incomingOpenCall') }] }]);
-      }
+      // A listener must exist before the banner is sent, or the click is not reported.
+      if (open) await listenForCalls();
+      if (callAction) await registerActionTypes([{ id: 'bitsov-incoming-call', actions: [{ id: 'open-call', title: t('incomingOpenCall') }] }]);
       const focused = await window.isFocused();
       if (disposed || muted() || focused || !current()) return false;
       // The locked macOS backend maps this sentinel to the OS default sound; Windows and
       // Linux use their own default message sound names.
       // The JS sendNotification wrapper discards its promise. Await the same plugin
       // command so native failures become visible in Settings instead of unhandled errors.
+      // Every Mac banner has the system sound, a ringing call's included. Its body is read only now,
+      // so it says what is known at the moment it is sent.
       const notificationId = open ? nextCallNotification++ : undefined;
-      if (open) callActions.set(notificationId!, { current, open });
-      await invoke('plugin:notification|notify', { options: { title: t('notificationApp'), body,
-        ...(open ? { id: notificationId, actionTypeId: 'bitsov-incoming-call' } : { sound }) } });
+      if (open) callActions.set(notificationId!, { current, open, actions: callAction ? ['tap', 'open-call'] : ['tap'] });
+      await invoke('plugin:notification|notify', { options: { title: t('notificationApp'), body: typeof body === 'function' ? body() : body, sound,
+        ...(open ? { id: notificationId } : {}), ...(callAction ? { actionTypeId: 'bitsov-incoming-call' } : {}) } });
       return true;
     } catch { if (!disposed) setPermission('error'); return false; }
   };
@@ -145,14 +155,36 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
     }
     return shown;
   };
+  /** Mac: bounce the Dock for a ringing call while the window is not in front. Needs no notification permission. */
+  const bounce = async (id: string, current: () => boolean) => {
+    if (bounced.has(id)) return;
+    bounced.add(id);
+    try {
+      const window = getCurrentWindow();
+      if (disposed || muted() || await window.isFocused() || disposed || muted() || !current()) return;
+      bouncing.set(id, current);
+      await window.requestUserAttention(DOCK_BOUNCE);
+    } catch { /* The Dock is a courtesy; the ring and the banner do not depend on it. */ }
+  };
   const name = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 80) || t('notificationSomeone');
   return {
     permission, muted, deferred, checkPermission, request, calls,
+    /** Mac: offer permission once at first run, until it is answered or put off. */
+    offerOnMac: () => calls && permission() === 'prompt' && !deferred(),
+    /** Mac: the Dock badge carries the unread total; nothing at zero. Other systems: no badge. */
+    badge(total: number) {
+      if (!calls || disposed) return;
+      const next = Math.max(0, Math.floor(total));
+      if (next === badgeShown) return;
+      badgeShown = next;
+      void Promise.resolve().then(() => getCurrentWindow().setBadgeCount(next > 0 ? next : undefined)).catch(() => {});
+    },
     /** Phones: offer permission only once a real message has arrived, not yet asked, not put off. */
     offerOnPhone: () => mobile && heard() && permission() === 'prompt' && !deferred(),
     setMuted(value: boolean) { updateMuted(value); save(MUTED, value); },
     defer() { setDeferred(true); save(DEFERRED, true); },
-    message(message: Message, ownId: string, senderName: string) {
+    /** `open`: Mac only, what a click on the banner opens (the chat it is about). */
+    message(message: Message, ownId: string, senderName: string, open?: () => void) {
       if (message.sender.toLowerCase() === ownId.toLowerCase() || !((message.payment_amount_msat ?? 0) > 0) || ![0, 200].includes(message.kind)) return;
       // A muted person's messages raise no notification. Their calls still ring (call() is not muted).
       if (isPersonMuted(message.sender)) return;
@@ -171,10 +203,50 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
         });
         return;
       }
+      if (calls) {
+        // One banner per contact per cooldown, as on phones; the next one says how many came meanwhile.
+        const key = `message:${message.id}`;
+        if (disposed || seen.has(key)) return;
+        const contact = message.sender.toLowerCase();
+        const held = (heldByContact.get(contact) ?? 0) + 1;
+        const last = lastByContact.get(contact);
+        if (last !== undefined && now() - last < PHONE_NOTIFY_COOLDOWN_MS) { seen.add(key); heldByContact.set(contact, held); return; }
+        const at = now();
+        lastByContact.set(contact, at);
+        heldByContact.delete(contact);
+        const who = name(senderName);
+        void notify(key, held > 1 ? t('notificationMessages', who, held) : t('notificationMessage', who), undefined, open).then((shown) => {
+          // Not shown (window in front, muted, no permission, an error): the next one may show.
+          if (shown || lastByContact.get(contact) !== at) return;
+          if (last === undefined) lastByContact.delete(contact); else lastByContact.set(contact, last);
+          heldByContact.delete(contact);
+        });
+        return;
+      }
       // Windows and Linux show a generic line: no sender identifier and no message content.
-      void notify(`message:${message.id}`, calls ? t('notificationMessage', name(senderName)) : t('notificationNewMessage'));
+      void notify(`message:${message.id}`, t('notificationNewMessage'));
     },
-    call(id: string, callerName: string, current?: () => boolean, open?: () => void) { if (calls) void notify(`call:${id}`, t('notificationCall', name(callerName)), current, open); },
+    /**
+     * A ringing call. Mac: one banner with the system sound, saying the most answering costs when
+     * `ceiling` gives the figure the call card shows at the moment the banner is sent, and that
+     * declining is free; and a Dock bounce while the window is not in front.
+     */
+    call(id: string, callerName: string, current: () => boolean = () => true, open?: () => void, ceiling?: () => string | null) {
+      if (!calls) return;
+      const body = () => {
+        const most = ceiling?.() ?? null;
+        return `${t('notificationCall', name(callerName))}\n${most === null ? t('notificationCallFree') : t('notificationCallCeiling', most)}`;
+      };
+      // The Dock bounces whether or not a banner could be shown (it needs no permission).
+      void notify(`call:${id}`, body, current, open, !!open).finally(() => bounce(`call:${id}`, current));
+    },
+    /** Mac: once no call rings any more, the Dock stops bouncing. The banner itself cannot be withdrawn on macOS. */
+    callSettled() {
+      if (bouncing.size === 0) return;
+      for (const [id, current] of bouncing) if (!current()) bouncing.delete(id);
+      if (bouncing.size > 0) return;
+      void Promise.resolve().then(() => getCurrentWindow().requestUserAttention(null)).catch(() => {});
+    },
     /**
      * An incoming call that rang out unanswered, said once. Phones: without a name (the lock
      * screen is public). A Mac names the caller, as its ringing alert already does. Windows and
@@ -193,7 +265,7 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
      * was answering about permission gets no alert at all.
      */
     callStopping(id: string, current?: () => boolean) { if (mobile) void notify(`call-stopping:${id}`, t('notificationCallStopping'), current); },
-    dispose() { disposed = true; seen.clear(); callActions.clear(); void listener?.then(l => l.unregister()).catch(() => {}); },
+    dispose() { disposed = true; seen.clear(); callActions.clear(); heldByContact.clear(); bounced.clear(); bouncing.clear(); void listener?.then(l => l.unregister()).catch(() => {}); },
   };
 }
 export type MessageNotifications = ReturnType<typeof createMessageNotifications>;

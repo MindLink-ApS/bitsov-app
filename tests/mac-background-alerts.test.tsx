@@ -1,0 +1,228 @@
+// A Mac with the window hidden or in the background behaves like a desktop messenger:
+// it asks for notifications once at first run, keeps a Dock badge, does not mark the open
+// chat read while nobody looks, groups banners per contact, and rings a call with sound,
+// a Dock bounce and what answering costs at most.
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { render } from 'solid-js/web';
+import { createMessageNotifications, PHONE_NOTIFY_COOLDOWN_MS } from '../src/control/messageNotifications';
+import { setLanguagePref } from '../src/i18n';
+const native = vi.hoisted(() => ({ isFocused: vi.fn(), isPermissionGranted: vi.fn(), requestPermission: vi.fn(), sendNotification: vi.fn(), onAction: vi.fn(), registerActionTypes: vi.fn(), show: vi.fn(), unminimize: vi.fn(), setFocus: vi.fn(), setBadgeCount: vi.fn(), requestUserAttention: vi.fn() }));
+vi.mock('@tauri-apps/api/core', async original => {
+  const api = await original<typeof import('@tauri-apps/api/core')>();
+  return { ...api, invoke: (command: string, args: { options: unknown }) => command === 'plugin:notification|notify' ? native.sendNotification(args.options) : api.invoke(command, args) };
+});
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => native }));
+vi.mock('@tauri-apps/plugin-notification', () => native);
+let dispose: (() => void) | undefined;
+let mount: HTMLElement | undefined;
+const mac = () => { vi.stubGlobal('__TAURI_INTERNALS__', {}); vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Macintosh'); };
+beforeEach(() => {
+  vi.resetAllMocks(); localStorage.clear();
+  localStorage.setItem('bitsov.notifications.enabled', 'true'); localStorage.setItem('bitsov.notifications.asked', 'true');
+  native.isFocused.mockResolvedValue(false); native.isPermissionGranted.mockResolvedValue(true); native.requestPermission.mockResolvedValue('granted');
+  native.onAction.mockResolvedValue({ unregister: vi.fn() }); native.setBadgeCount.mockResolvedValue(undefined); native.requestUserAttention.mockResolvedValue(undefined);
+});
+afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); mount = undefined; setLanguagePref('en'); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+const message = { id: 'm', kind: 0, sender: 'peer', recipient: 'me', timestamp: 1, plaintext: 'SECRET content', payment_amount_msat: 2000 };
+const bodies = () => native.sendNotification.mock.calls.map(([o]) => o.body as string);
+
+async function shell() {
+  const { ControlCenter } = await import('../src/control/Shell');
+  const { sampleSource, SAMPLE_OWN_ID } = await import('../src/control/sample');
+  mac(); vi.stubGlobal('isTauri', true);
+  const source = sampleSource({ firstLiveMs: 1e9 });
+  let live!: Parameters<typeof source.onLive>[0];
+  source.onLive = async callback => { live = callback; return () => {}; };
+  mount = document.createElement('div'); document.body.append(mount);
+  dispose = render(() => <ControlCenter source={source} remote active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={null} />, mount);
+  await vi.waitFor(() => expect(live).toBeTypeOf('function'));
+  return { live: (m: Partial<typeof message>) => live({ type: 'message', room_id: null, message: { ...message, recipient: SAMPLE_OWN_ID, timestamp: Date.now(), ...m } }), root: mount! };
+}
+
+// 1 · Permission at first run
+it.each(['en', 'da'] as const)('a Mac offers notifications once at first run (%s), asks the OS only on a tap, and can be skipped', async lang => {
+  setLanguagePref(lang); localStorage.clear(); native.isFocused.mockResolvedValue(true);
+  const { root } = await shell();
+  await vi.waitFor(() => expect(root.querySelector('[data-notification-enable]')).not.toBeNull());
+  expect(native.requestPermission).not.toHaveBeenCalled();
+  const skip = [...root.querySelectorAll<HTMLButtonElement>('[data-notification-settings] button')].find(b => b.textContent === (lang === 'en' ? 'Not now' : 'Ikke nu'))!;
+  skip.click(); await flush();
+  expect(root.querySelector('[data-notification-enable]')).toBeNull();
+  expect(native.requestPermission).not.toHaveBeenCalled();
+  // Skipped stays skipped on the next start.
+  const again = createMessageNotifications(); await again.checkPermission();
+  expect(again.offerOnMac()).toBe(false); again.dispose();
+});
+it('the first-run offer is for the Mac only, and gone once answered', async () => {
+  localStorage.clear(); native.isPermissionGranted.mockResolvedValue(false);
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+  const win = createMessageNotifications(); await win.checkPermission();
+  expect(win.offerOnMac()).toBe(false); win.dispose();
+  mac();
+  const n = createMessageNotifications(); await n.checkPermission();
+  expect(n.offerOnMac()).toBe(true);
+  await n.request(); expect(native.requestPermission).toHaveBeenCalledOnce();
+  expect(n.offerOnMac()).toBe(false); n.dispose();
+});
+
+// 2 · Dock badge
+it('a Mac Dock badge shows the unread total and clears when it is all read; never on other systems', async () => {
+  mac();
+  const n = createMessageNotifications();
+  n.badge(0); n.badge(3); n.badge(3); n.badge(5); n.badge(0); await flush();
+  expect(native.setBadgeCount.mock.calls).toEqual([[3], [5], [undefined]]);
+  n.dispose();
+  native.setBadgeCount.mockClear();
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (X11; Linux x86_64)');
+  const linux = createMessageNotifications(); linux.badge(2); await flush();
+  expect(native.setBadgeCount).not.toHaveBeenCalled(); linux.dispose();
+  const phone = createMessageNotifications({ mobile: true }); phone.badge(2); await flush();
+  expect(native.setBadgeCount).not.toHaveBeenCalled(); phone.dispose();
+});
+
+// 2 + 3 · The open chat while the window is away, through the real shell
+it.each(['en', 'da'] as const)('the open chat counts what arrives while the window is away, then shows "N new" (%s)', async lang => {
+  setLanguagePref(lang);
+  const robin = 'a'.repeat(64);
+  const { live, root } = await shell();
+  await vi.waitFor(() => expect(root.querySelector(`[data-track="peer:${robin}"]`)).not.toBeNull());
+  root.querySelector<HTMLButtonElement>(`[data-track="peer:${robin}"]`)!.click(); await flush();
+  expect(root.querySelector(`[data-track="peer:${robin}"]`)!.getAttribute('aria-current')).toBe('true');
+  // Window in front: an arrival in the open chat is read at once.
+  live({ id: 'seen-1', sender: robin }); await flush();
+  expect(root.querySelector(`[data-track="peer:${robin}"] .badge`)).toBeNull();
+  // Window hidden: two arrive and stay unread, with the Dock badge counting them.
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+  window.dispatchEvent(new Event('blur')); await flush();
+  live({ id: 'away-1', sender: robin, timestamp: Date.now() + 1 }); live({ id: 'away-2', sender: robin, timestamp: Date.now() + 2 }); await flush();
+  expect(root.querySelector(`[data-track="peer:${robin}"] .badge`)?.textContent).toBe('2');
+  await vi.waitFor(() => expect(native.setBadgeCount).toHaveBeenLastCalledWith(2));
+  expect(root.querySelector('[data-unread-divider]')).toBeNull();
+  // Shown again: the divider sits right before the first one that came while away, and all is read.
+  focus.mockReturnValue(true);
+  window.dispatchEvent(new Event('focus')); await flush();
+  const divider = root.querySelector<HTMLElement>('[data-unread-divider]');
+  expect(divider?.textContent).toBe(lang === 'en' ? '2 new' : '2 nye');
+  expect(divider?.getAttribute('data-unread-divider')).toBe('away-1');
+  expect(root.querySelector(`[data-track="peer:${robin}"] .badge`)).toBeNull();
+  await vi.waitFor(() => expect(native.setBadgeCount).toHaveBeenLastCalledWith(undefined));
+});
+
+// 4 · Grouped message banners
+it.each(['en', 'da'] as const)('a Mac groups message banners per contact (%s): one, then one that says how many', async lang => {
+  setLanguagePref(lang); mac();
+  let clock = 1_000_000;
+  const n = createMessageNotifications({ now: () => clock });
+  for (let i = 0; i < 20; i++) { n.message({ ...message, id: `r-${i}` }, 'me', 'Robin'); clock += 100; await flush(); }
+  // A repeat of one already counted is not counted again.
+  n.message({ ...message, id: 'r-3' }, 'me', 'Robin'); await flush();
+  n.message({ ...message, id: 'k-1', sender: 'other' }, 'me', 'Kim'); await flush();
+  expect(bodies()).toEqual(lang === 'en' ? ['Robin sent you a message', 'Kim sent you a message'] : ['Robin har sendt dig en besked', 'Kim har sendt dig en besked']);
+  clock += PHONE_NOTIFY_COOLDOWN_MS; n.message({ ...message, id: 'r-late' }, 'me', 'Robin'); await flush();
+  expect(bodies()[2]).toBe(lang === 'en' ? 'Robin sent you 20 new messages' : 'Robin har sendt dig 20 nye beskeder');
+  expect(JSON.stringify(native.sendNotification.mock.calls)).not.toMatch(/SECRET|2000|sat/);
+  n.dispose();
+});
+it('a grouped banner that was not shown (window in front) does not hold back the next one', async () => {
+  mac(); let clock = 1_000_000;
+  const n = createMessageNotifications({ now: () => clock });
+  native.isFocused.mockResolvedValue(true); n.message({ ...message, id: 'a' }, 'me', 'Robin'); await flush();
+  native.isFocused.mockResolvedValue(false); clock += 1_000; n.message({ ...message, id: 'b' }, 'me', 'Robin'); await flush();
+  expect(bodies()).toEqual(['Robin sent you a message']);
+  n.dispose();
+});
+
+// 5 · Call banner
+it.each([
+  ['en', 3000, 'Robin is calling\nAt most 3 sats to answer. Declining is free.'],
+  ['da', 3000, 'Robin ringer\nHøjst 3 sats for at tage den. Afvis er gratis.'],
+  ['en', null, 'Robin is calling\nDeclining is free.'],
+  ['da', null, 'Robin ringer\nAfvis er gratis.'],
+] as const)('a Mac call banner (%s, ceiling %s) has a sound and says what answering costs at most', async (lang, ceiling, body) => {
+  setLanguagePref(lang); mac();
+  const { amount } = await import('../src/control/format');
+  const n = createMessageNotifications();
+  n.call('c1', 'Robin', () => true, vi.fn(), () => ceiling === null ? null : amount(ceiling, 'up')); await flush();
+  const payload = native.sendNotification.mock.calls[0][0];
+  expect(payload.body).toBe(body);
+  expect(payload.sound).toBe('NSUserNotificationDefaultSoundName');
+  for (const line of body.split('\n')) expect(line.split(/\s+/).length).toBeLessThanOrEqual(12);
+  n.dispose();
+});
+it('a ringing call bounces the Dock while the window is away, and stops when the call is over', async () => {
+  mac(); let ringing = true;
+  const n = createMessageNotifications();
+  n.call('c1', 'Robin', () => ringing, vi.fn()); await flush();
+  expect(native.requestUserAttention).toHaveBeenCalledOnce();
+  expect(native.requestUserAttention.mock.calls[0][0]).toBe(1); // UserAttentionType.Critical
+  n.callSettled(); await flush();
+  expect(native.requestUserAttention).toHaveBeenCalledOnce();
+  // Two ring: the Dock bounces on until neither does.
+  let second = true; n.call('c1b', 'Kim', () => second, vi.fn()); await flush();
+  ringing = false; n.callSettled(); await flush();
+  expect(native.requestUserAttention).not.toHaveBeenCalledWith(null);
+  second = false; n.callSettled(); await flush();
+  expect(native.requestUserAttention).toHaveBeenLastCalledWith(null);
+  // In front: no bounce. Muted: no bounce.
+  native.requestUserAttention.mockClear(); native.isFocused.mockResolvedValue(true);
+  n.call('c2', 'Robin', () => true, vi.fn()); await flush();
+  native.isFocused.mockResolvedValue(false); n.setMuted(true); n.call('c3', 'Robin', () => true, vi.fn()); await flush();
+  expect(native.requestUserAttention).not.toHaveBeenCalled();
+  n.dispose();
+});
+it('a Dock bounce works without notification permission, and its failure is not a notification error', async () => {
+  mac(); native.isPermissionGranted.mockResolvedValue(false); native.requestUserAttention.mockRejectedValue(new Error('no'));
+  const n = createMessageNotifications(); await n.checkPermission();
+  n.call('c1', 'Robin', () => true, vi.fn()); await flush();
+  expect(native.requestUserAttention).toHaveBeenCalledOnce();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  expect(n.permission()).toBe('denied');
+  n.dispose();
+});
+
+// 6 · Banner click opens that chat
+it('a click on a Mac message banner shows the window and opens that chat', async () => {
+  mac(); const open = vi.fn();
+  const n = createMessageNotifications();
+  n.message(message, 'me', 'Robin', open); await flush();
+  const payload = native.sendNotification.mock.calls[0][0];
+  expect(payload.id).toBeTypeOf('number'); expect(payload.actionTypeId).toBeUndefined();
+  native.onAction.mock.calls[0][0]({ actionId: 'tap', notification: { id: payload.id } }); await flush();
+  expect(native.show).toHaveBeenCalledOnce(); expect(native.setFocus).toHaveBeenCalledOnce(); expect(open).toHaveBeenCalledOnce();
+  // Only a click on the banner: an action of another banner type does nothing here.
+  native.onAction.mock.calls[0][0]({ actionId: 'open-call', notification: { id: payload.id } }); await flush();
+  expect(open).toHaveBeenCalledOnce();
+  n.dispose();
+});
+it('through the real shell, a message banner click opens the chat it is about', async () => {
+  const robin = 'a'.repeat(64);
+  const { live, root } = await shell();
+  const kim = `[data-track="peer:${'b'.repeat(64)}"]`;
+  await vi.waitFor(() => expect(root.querySelector(kim)).not.toBeNull());
+  root.querySelector<HTMLButtonElement>(kim)!.click(); await flush();
+  live({ id: 'tap-me', sender: robin }); await flush();
+  const payload = native.sendNotification.mock.calls.find(([o]) => o.body === 'Robin sent you a message')?.[0];
+  expect(payload?.id).toBeTypeOf('number');
+  expect(root.querySelector(`[data-track="peer:${robin}"]`)?.getAttribute('aria-current')).not.toBe('true');
+  native.onAction.mock.calls[0][0]({ actionId: 'tap', notification: { id: payload.id } }); await flush();
+  await vi.waitFor(() => expect(root.querySelector(`[data-track="peer:${robin}"]`)?.getAttribute('aria-current')).toBe('true'));
+});
+it('through the real shell, a call banner says the most answering costs only once the card shows that figure', async () => {
+  let granted!: (yes: boolean) => void;
+  const { live, root } = await shell();
+  native.isPermissionGranted.mockReturnValueOnce(new Promise<boolean>(resolve => { granted = resolve; }));
+  live({ id: 'offer', kind: 400, sender: 'a'.repeat(64), plaintext: JSON.stringify({ v: 1, call_id: 'b'.repeat(32), media: 'audio', sdp: 'private-sdp' }) });
+  // The card has read its price while the banner waited on the system.
+  const cost = await vi.waitFor(() => { const el = root.querySelector('[data-call-answer-cost]'); expect(el).not.toBeNull(); return el!.textContent!; });
+  granted(true); await flush();
+  await vi.waitFor(() => expect(native.sendNotification).toHaveBeenCalled());
+  const [callLine, moneyLine] = (native.sendNotification.mock.calls[0][0].body as string).split('\n');
+  expect(callLine).toMatch(/ is calling$/);
+  const figure = /^At most (.+) to answer\. Declining is free\.$/.exec(moneyLine)?.[1];
+  expect(figure).toBeTruthy();
+  expect(cost).toContain(`at most ${figure}.`);
+  expect(native.requestUserAttention).toHaveBeenCalledWith(1);
+  expect(JSON.stringify(native.sendNotification.mock.calls)).not.toContain('private-sdp');
+});
