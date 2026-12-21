@@ -26,5 +26,8 @@ describe('phone header and first screen (beta)', () => {
     expect(onboarding).not.toMatch(/https?:\/\//);
     expect(phoneCopy.da.noBox).toContain('Ingen boks endnu?');
     expect(phoneCopy.en.noBox).toContain('No box yet?');
+    // A box inside the Mac app is local only and cannot add a phone (add_device supported() needs remote mode).
+    expect(phoneCopy.en.noBox).toContain('The box inside the Mac app cannot connect to a phone yet.');
+    expect(phoneCopy.da.noBox).toContain('Boksen i Mac-appen kan endnu ikke forbindes til en telefon.');
   });
 });
