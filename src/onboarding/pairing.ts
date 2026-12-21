@@ -51,6 +51,8 @@ export type NodeStatus = {
   owner_warning?: string | null;
   /** The owner setup runs without Touch ID: this Mac cannot approve spending. */
   owner_no_touch_id?: boolean;
+  /** A signed package with the private Keychain entitlement; absent or false shows the unsigned note. */
+  keychain_protected?: boolean;
   /** Fresh Mac: nothing was created; the owner chooses where BitSov runs. */
   local_setup_needed?: boolean;
   initialization_repair?: 'none' | 'required' | 'repairing' | 'price_floor_required' | 'price_floor_repairing';

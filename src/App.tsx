@@ -460,6 +460,7 @@ function AppScreen() {
                 />}>
                   <LocalOwnerCeremony
                     touchId={!status().owner_no_touch_id}
+                    keychainProtected={status().keychain_protected === true}
                     start={setupIntent()}
                     onStartUsed={() => setSetupIntent(null)}
                     onTrustPending={rememberTrustInSetup}
