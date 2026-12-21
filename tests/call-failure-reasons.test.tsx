@@ -85,17 +85,17 @@ function engine(opts: { refuse?: () => Promise<Outcome<CallReceipt>>; grant?: No
 
 const VELOCITY_HOST = 'Spending is too fast for this grant. Nothing was sent. Wait before trying again.';
 const VELOCITY = {
-  en: 'You have called a lot in the last few minutes. Nothing was paid. Try again shortly.',
-  da: 'Du har ringet meget de sidste minutter. Intet er betalt. Prøv igen om lidt.',
+  en: 'Your box has set aside as much as it may in 10 minutes. Nothing was paid. Try again within 10 minutes.',
+  da: 'Din boks har sat så meget til side, som den må på 10 minutter. Intet er betalt. Prøv igen om højst 10 minutter.',
 } as const;
 const NO_ROUTE_UNKNOWN = 'Outcome unknown; another spend is blocked until reconciled. /messages/compose failed (502): failed to pay recipient invoice: no route';
 const NO_ROUTE = {
-  en: 'There is no payment path to Bo yet. Try again shortly, or write instead.',
-  da: 'Der er endnu ingen betalingsvej til Bo. Prøv igen om lidt, eller skriv i stedet.',
+  en: 'Your box cannot reach Bo yet. Try again shortly.',
+  da: 'Din boks kan endnu ikke nå Bo. Prøv igen om lidt.',
 } as const;
 const NO_ROUTE_UNPAID = {
-  en: 'There is no payment path to Bo yet. Nothing was paid. Try again shortly, or write instead.',
-  da: 'Der er endnu ingen betalingsvej til Bo. Intet er betalt. Prøv igen om lidt, eller skriv i stedet.',
+  en: 'Your box cannot reach Bo yet. Nothing was paid. Try again shortly.',
+  da: 'Din boks kan endnu ikke nå Bo. Intet er betalt. Prøv igen om lidt.',
 } as const;
 
 describe('why a placed call failed', () => {
@@ -212,7 +212,7 @@ describe('the call button says why in one visible line', () => {
     await open(source(grantWith(breakers(1_000_000, 995_000))), false);
     await vi.waitFor(() => expect(call().disabled).toBe(false));
     call().click();
-    const words = lang === 'en' ? 'You have called a lot in the last few minutes. Try again shortly.' : 'Du har ringet meget de sidste minutter. Prøv igen om lidt.';
+    const words = lang === 'en' ? 'Your box has set aside as much as it may in 10 minutes. Try again within 10 minutes.' : 'Din boks har sat så meget til side, som den må på 10 minutter. Prøv igen om højst 10 minutter.';
     await vi.waitFor(() => expect($('[data-call-velocity]')?.textContent).toBe(words));
     expect($<HTMLButtonElement>('[data-call-confirm="audio"]')!.disabled).toBe(true);
   });
@@ -245,10 +245,10 @@ describe('Ring again on an ended call', () => {
   }
 
   it('a redial the window cannot take says so instead of offering Ring', async () => {
-    const placed = card(async () => ok(QUOTE), () => 'You have called a lot in the last few minutes. Try again shortly.');
+    const placed = card(async () => ok(QUOTE), () => 'Your box has set aside as much as it may in 10 minutes. Try again within 10 minutes.');
     await vi.waitFor(() => expect($('[data-call-again]')).not.toBeNull());
     $<HTMLButtonElement>('[data-call-again]')!.click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain('You have called a lot in the last few minutes. Try again shortly.'));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Your box has set aside as much as it may in 10 minutes. Try again within 10 minutes.'));
     expect($('[data-call-again-confirm]')).toBeNull();
     expect(placed).not.toHaveBeenCalled();
   });
