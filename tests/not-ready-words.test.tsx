@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
+import { createSignal } from 'solid-js';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { MONEY_NOT_READY } from '../src/control/readiness';
@@ -65,6 +66,39 @@ it('a box that was read before drops those figures while it is getting ready aga
   await vi.waitFor(() => expect(panel().querySelector('dl.facts')).not.toBeNull());
   await vi.advanceTimersByTimeAsync(10_000);
   await vi.waitFor(() => expect(panel().querySelector('[data-box-getting-ready]')?.textContent).toBe(EN));
+  expect(panel().querySelector('dl.facts')).toBeNull();
+});
+
+it('an older box read that answers after a newer not-ready one brings back no facts', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  mount = document.createElement('div');
+  document.body.appendChild(mount);
+  const source = sampleSource({ firstLiveMs: 1e9 });
+  const real = source.nodeOverview.bind(source);
+  let release: (() => void) | undefined;
+  let reads = 0;
+  source.nodeOverview = async () => {
+    reads += 1;
+    if (reads === 1) return real();
+    if (reads === 2) { const value = await real(); await new Promise<void>(r => { release = r; }); return value; }
+    throw notReady;
+  };
+  const [active, setActive] = createSignal(true);
+  dispose = render(() => <ControlCenter source={source} active={active()} ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+  await openNodePanel();
+  const panel = () => $('[data-panel="node"]')!;
+  await vi.waitFor(() => expect(panel().querySelector('dl.facts')).not.toBeNull());
+  // The app comes back to the front twice: the second read is held, the third finds the box getting ready.
+  const again = async (n: number) => { setActive(false); setActive(true); await vi.waitFor(() => expect(reads).toBe(n)); };
+  await again(2);
+  await vi.waitFor(() => expect(release).toBeDefined());
+  await again(3);
+  await vi.waitFor(() => expect(panel().querySelector('[data-box-getting-ready]')?.textContent).toBe(EN));
+  // The held read now answers with facts older than what the box said last.
+  release!();
+  await vi.advanceTimersByTimeAsync(0);
+  await Promise.resolve();
+  expect(panel().querySelector('[data-box-getting-ready]')?.textContent).toBe(EN);
   expect(panel().querySelector('dl.facts')).toBeNull();
 });
 

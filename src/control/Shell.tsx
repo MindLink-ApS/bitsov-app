@@ -994,7 +994,7 @@ export function ControlCenter(props: Props) {
       }
     }, () => {
       if (touchSendFirstEnabled() && revision === overviewRevision) setOverviewConfirmed(false);
-    });
+    }, () => revision === overviewRevision);
   };
   const loadPeers = () => attempt('peers', () => source.peers(), (value) => {
     setPeers(value);
