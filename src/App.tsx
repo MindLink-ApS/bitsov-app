@@ -25,6 +25,8 @@ import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type Pairing
 import { amount as fmtAmount } from './control/format';
 import { ControlCenter } from './control/Shell';
 import { markLocalSetupCompleted } from './control/setupSession';
+import { markWordsSaved, type FundingGate } from './control/fundingGate';
+import { CapLines, WordsFirst } from './control/FundingGateNote';
 import { INITIAL_PILL_STATUS, pillStatusAfter, transientNodeError, type PillStatus } from './control/state';
 import { hostSource, inHost, sampleRequest, type SampleStart, type Source } from './control/source';
 import { sampleSource } from './control/sample';
@@ -289,6 +291,9 @@ function AppScreen() {
     if (current.ready && !current.locked && !current.retry_after_secs && !pairing().bootstrap && current.node_id) {
       pendingLocalSetupMark = false;
       markLocalSetupCompleted(current.node_id);
+      // Finishing the Mac setup needs the three retyped words (or the whole phrase,
+      // for a restore): the one record the funding gate reads, kept per box.
+      markWordsSaved(current.node_id);
     }
   };
   // Set while the host finishes a local setup, outside the ceremony: a status
@@ -621,7 +626,7 @@ function AppScreen() {
         pillStatus={pillStatus()}
         ownId={status().node_id}
         firstRun={firstRun}
-        fund={(guarded, blocked) => <Fund source={guarded} moneyBlocked={blocked} ready={live} />}
+        fund={(guarded, blocked, gate, onWords) => <Fund source={guarded} moneyBlocked={blocked} ready={live} gate={gate} onWords={onWords} />}
       />
     </Show>
     </Show>
@@ -739,6 +744,8 @@ function IdentityGate(props: {
     props.setRestoreError(null);
     try {
       const outcome = await props.source.identityRestore(value);
+      // The whole phrase was typed: the words are in hand, as after the setup retype.
+      markWordsSaved(outcome.node_id);
       setRestored(outcome.node_id);
       setShowRestore(false);
       props.setRestoreError(null);
@@ -883,7 +890,10 @@ function IdentityGate(props: {
  * address as text + QR, and poll `/onboarding/state` until the node reports it has
  * seen the funds.
  */
-function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () => boolean }) {
+/** The deposit panel. `gate`: recovery words and beta cap; while either holds, no deposit address is shown or asked for. */
+export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () => boolean; gate?: () => FundingGate; onWords?: () => void }) {
+  const wordsHeld = () => props.gate?.().words === false;
+  const capHeld = () => props.gate?.().full === true;
   const [fund, setFund] = createSignal<FundState | null | undefined>(undefined);
   const [address, setAddress] = createSignal<FundingAddress | null>(null);
   // Why the payments endpoint gave no address, so the owner is not left waiting.
@@ -930,7 +940,7 @@ function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () =
       setError(null);
       // The onboarding record carries the address once started; fall back to the
       // payments endpoint if the node did not include one.
-      if (state && !state.funding_address && !address() && !props.moneyBlocked?.()) {
+      if (state && !state.funding_address && !address() && !props.moneyBlocked?.() && !wordsHeld() && !capHeld()) {
         try {
           const fallback = await props.source.fundingAddress();
           if (stale(id)) return;
@@ -975,7 +985,7 @@ function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () =
 
   const start = async (event: Event) => {
     event.preventDefault();
-    if (props.moneyBlocked?.()) return;
+    if (props.moneyBlocked?.() || wordsHeld() || capHeld()) return;
     // Trying again retires the previous start failure, including a bad amount.
     setStartError(null);
     const value = Number(amount());
@@ -1030,6 +1040,9 @@ function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () =
 
   return (
     <div class="state ready fund">
+      <Show when={!wordsHeld()} fallback={<div class="panel"><WordsFirst onWords={props.onWords} /></div>}>
+      <Show when={props.gate?.()}>{(g) => <CapLines gate={g()} />}</Show>
+      <Show when={!capHeld()}>
       <Show when={fund() !== undefined} fallback={<Show when={!error()}><DelayedSpinner label={t('waitFundWallet')} /></Show>}>
         <Show
           when={fund()}
@@ -1114,6 +1127,8 @@ function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () =
             </div>
           </Show>
         </Show>
+      </Show>
+      </Show>
       </Show>
 
 

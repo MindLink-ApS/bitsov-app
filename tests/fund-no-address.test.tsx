@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import App from '../src/App';
+import { assumeWordsSavedForTests } from '../src/control/fundingGate';
 
 // UI-E2E finding: on a node whose wallet backend has no deposit address (only
 // embedded LDK has one), the deposit panel said "Waiting for the node to produce
@@ -114,6 +115,28 @@ describe('deposit panel without a deposit address', () => {
     await vi.waitFor(() => expect(mount.querySelector('code.address')?.textContent).toBe(address));
     expect(mount.querySelector('svg.qr[aria-label="Deposit address as a QR code"]')).not.toBeNull();
     expect(mount.querySelector('[data-deposit-error]')).toBeNull();
+  });
+
+  it('a box with no saved recovery phrase on this Mac shows the words line, not the deposit address', async () => {
+    assumeWordsSavedForTests(false);
+    const address = 'bcrt1qfixture000000000000000000000000000000000';
+    stubHost(address);
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <App />, mount);
+    await vi.waitFor(() =>
+      expect([...mount.querySelectorAll('button')].some((b) => b.textContent?.includes('I understand'))).toBe(true),
+    );
+    [...mount.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('I understand'))!.click();
+    await vi.waitFor(() => expect(mount.querySelector('[data-first-run]')).toBeNull());
+    const walletTab = () => [...mount.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => t.textContent === 'Wallet');
+    await vi.waitFor(() => expect(walletTab()).toBeDefined());
+    walletTab()!.click();
+    await vi.waitFor(() => expect(mount.querySelector('[data-fund-words]')?.textContent).toContain('Save your recovery phrase first. Then you can add money.'));
+    expect(mount.querySelector('code.address')).toBeNull();
+    mount.querySelector<HTMLButtonElement>('[data-fund-words-go]')!.click();
+    await vi.waitFor(() => expect(mount.querySelector('[data-tab="body"]')?.getAttribute('aria-selected')).toBe('true'));
+    expect(mount.querySelector('[data-nucleus-backup]')?.textContent).toContain('not verified');
   });
 
 });
