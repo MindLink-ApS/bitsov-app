@@ -2310,6 +2310,9 @@ html[data-platform='ios'] .call-confirm {
 /* The nav bar inside a chat. The back chevron sits in the bar's own left column. */
 .cc[data-phone-shell='true'] > .track { position: relative; }
 .cc[data-phone-shell='true'] .track > .phone-back { position: absolute; top: 0; left: 0; z-index: 2; display: grid; place-items: center; width: 44px; height: 64px; min-height: 0; padding: 0; margin: 0; border: 0; border-radius: 0; background: none; color: var(--accent); }
+/* The bar comes first in the chat, so the chevron pinned to the top of the track lines up with it;
+   a banner above the chat (an intro notice, the notification offer) is drawn under the bar. */
+.cc[data-phone-shell='true'][data-phone-in-chat='true'] .track > .track-head { order: -1; }
 .cc[data-phone-shell='true'] .track > .phone-back:active { color: var(--accent-hi); background: var(--raised); }
 .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track-head {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-rows: auto auto; align-items: center;
@@ -2324,7 +2327,10 @@ html[data-platform='ios'] .call-confirm {
 }
 .cc[data-phone-in-chat='true'] .track-head > .track-title-btn { grid-column: 2; grid-row: 1; justify-self: start; min-width: 0; max-width: 100%; min-height: 0; padding: 0; }
 .cc[data-phone-in-chat='true'] .track-head > h1, .cc[data-phone-in-chat='true'] .track-head > .track-title-btn h1 { font-size: clamp(16px, 1.0625rem, 21px); font-weight: 600; line-height: 1.2; }
+/* A bare title (a room, a contact not loaded yet) spans both lines only when there is no price
+   line; with one, it keeps the first line above it. */
 .cc[data-phone-in-chat='true'] .track-head > h1 { grid-column: 2; grid-row: 1 / 3; }
+.cc[data-phone-in-chat='true'] .track-head:has(> .thread-meta) > h1 { grid-row: 1; }
 .cc[data-phone-in-chat='true'] .track-head > .thread-meta { grid-column: 2; grid-row: 2; justify-self: start; position: static; gap: 2px; min-width: 0; }
 /* The subtitle stays in its column: a long price ellipsizes, and its hit area is clipped there,
    so it never reaches over the call buttons (a tap meant for Call must not open the price). */

@@ -481,3 +481,50 @@ for (const lang of ['en', 'da'] as const) {
     });
   }
 }
+
+// The chat's nav bar on a phone: a title with no contact button (a room, a card read before its
+// contact row) stays on the first line above the price, and a banner above the chat never sits
+// under the back chevron: the bar comes first, the banner after it.
+test('a bare thread title sits above the price line, not across it', async ({ page }) => {
+  await page.goto(`${preview}?scene=list&lang=en`);
+  await page.locator('[data-phone-list] [data-track^="peer:"]').first().click();
+  await expect(page.locator('section.track > .track-head > .thread-meta')).toBeVisible();
+  // As a room or an unloaded contact renders it: the h1 straight in the header.
+  await page.evaluate(() => {
+    const btn = document.querySelector('section.track > .track-head > .track-title-btn')!;
+    btn.replaceWith(btn.querySelector('h1')!);
+  });
+  const r = await page.evaluate(() => {
+    const h = document.querySelector('section.track > .track-head > h1')!.getBoundingClientRect();
+    const m = document.querySelector('section.track > .track-head > .thread-meta')!.getBoundingClientRect();
+    return { titleBottom: h.bottom, metaTop: m.top, titleH: h.height };
+  });
+  expect(r.titleH).toBeGreaterThan(0);
+  expect(r.titleBottom).toBeLessThanOrEqual(r.metaTop + 0.5);
+});
+
+test('a banner above the chat never sits under the back chevron', async ({ page }) => {
+  await page.goto(`${preview}?scene=list&lang=en`);
+  await page.locator('[data-phone-list] [data-track^="peer:"]').first().click();
+  await expect(page.locator('section.track > .track-head')).toBeVisible();
+  // An in-flow banner (an intro notice, the notification offer) before the header in the DOM.
+  await page.evaluate(() => {
+    const p = document.createElement('p');
+    p.className = 'ok-note intro-notice';
+    p.setAttribute('data-test-banner', '');
+    p.textContent = 'Connected to Robin from their introduction. Nothing was paid. Open conversation';
+    const head = document.querySelector('section.track > .track-head')!;
+    head.parentElement!.insertBefore(p, head);
+  });
+  const r = await page.evaluate(() => {
+    const box = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+    const back = box('section.track > .phone-back');
+    const head = box('section.track > .track-head');
+    const banner = box('[data-test-banner]');
+    return { backTop: back.top, backBottom: back.bottom, headTop: head.top, headBottom: head.bottom, bannerTop: banner.top, bannerBottom: banner.bottom };
+  });
+  // The chevron lines up with the bar, and the banner is drawn below both.
+  expect(r.backTop).toBeGreaterThanOrEqual(r.headTop - 0.5);
+  expect(r.backBottom).toBeLessThanOrEqual(r.headBottom + 0.5);
+  expect(r.bannerTop).toBeGreaterThanOrEqual(r.headBottom - 0.5);
+});
