@@ -327,7 +327,9 @@ impl Pending {
             grant.client_id != r.client_id || grant.op_id != r.grant_op_id {
             return Err(ActionError::new("owner_only", "This owner request ended or the budget grant changed. Cancel and request approval again."));
         }
-        grant.check(r.max_total_msat, Some(&r.recipient), now)?;
+        // As the node caps the send this approval covers: its total, at most
+        // 100 sats and the signed per-payment limit, not the message cap.
+        grant.check_under(crate::grant::PaymentCap::FirstContact(r.max_total_msat), r.max_total_msat, Some(&r.recipient), now)?;
         let mut view = self.view.clone();
         if self.remote_started_at.is_some() { return Ok(view); }
         let path = self.dir.as_ref().unwrap().path().join("receipt.json");

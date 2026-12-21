@@ -91,6 +91,13 @@ pub struct Pending {
     /// Original compose fee cap, preserving omission for first-contact sends.
     #[serde(default)]
     pub compose_fee_msat: Option<u64>,
+    /// The total of the owner's single-use first-contact approval this
+    /// one-recipient compose went out under, capped as the node caps it
+    /// (`PaymentCap::FirstContact`). Only a resume of this same operation, to
+    /// the same contact for the same total, may use it again. Absent (any other
+    /// send, or an older record): the message cap stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_contact_msat: Option<u64>,
     /// The node whose status, read for this very send, showed that a payment it
     /// reports failed is really over (the host's `final_failure_node`). Today's
     /// status cannot say what wrote a row, so a later `released` proves this
@@ -405,7 +412,7 @@ impl Journal {
             request_hash: blake3::hash(format!("{path}\n{body}").as_bytes()).to_hex().to_string(),
             max_msat, target: None, over_budget: false, accounting_msat: None, evidence_reservation_msat: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false,
             peer: operation_id.as_ref().and(body["recipient"].as_str()).map(str::to_string),
-            operation_id, dispatched_at: None, op, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: body["max_routing_fee_msat"].as_u64(), failure_final_on: None, operation_record: None,
+            operation_id, dispatched_at: None, op, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: body["max_routing_fee_msat"].as_u64(), first_contact_msat: None, failure_final_on: None, operation_record: None,
             direct: None, unpaid_release: None,
         };
         if let Some(id) = &pending.operation_id {
@@ -2523,7 +2530,7 @@ mod durable_tests {
             "undelivered": {"peer": long, "paid_msat": u64::MAX, "retry": true, "op": long, "admission_msat": u64::MAX,
                 "in_flight": true, "attempts": u32::MAX, "payment_hash": long},
             "charge_id": long, "budgeted": true, "all_in": true, "operation_id": "0".repeat(36), "dispatched_at": u64::MAX,
-            "op": long, "peer": long, "compose_fee_msat": u64::MAX, "failure_final_on": long,
+            "op": long, "peer": long, "compose_fee_msat": u64::MAX, "first_contact_msat": u64::MAX, "failure_final_on": long,
             "operation_record": {"op_id": "0".repeat(36), "node_id": long, "kind": "call_offer", "peer": long,
                 "call_id": long, "parent_op": long, "request_hash": long, "cap_msat": u64::MAX, "state": "paid_undelivered",
                 "paid_msat": u64::MAX, "message_id": long, "payment_hash": long, "created_ms": u64::MAX, "settled_ms": u64::MAX,
@@ -3129,7 +3136,7 @@ mod tests {
     #[test]
     fn reconciliation_needs_exact_terminal_outgoing_evidence() {
         let p = Pending { id: "attempt".into(), rollback_charge_id: None, node_id:"node".into(), request_hash:"hash".into(), max_msat:2000,
-            target:Some(Target::Payment { hash:"abc".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, operation_record: None, direct: None, unpaid_release: None };
+            target:Some(Target::Payment { hash:"abc".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, first_contact_msat: None, operation_record: None, direct: None, unpaid_release: None };
         assert_eq!(terminal(&p, &[]), None);
         assert_eq!(terminal(&p, &[json!({"payment_hash":"other", "amount_msat":2000, "direction":"outgoing", "status":"settled"})]), None);
         for status in ["pending", "inflight", "expired", "unknown"] {
@@ -3145,7 +3152,7 @@ mod tests {
     #[test]
     fn message_reconciliation_rejects_other_sender_and_recipient() {
         let p = Pending { id: "attempt".into(), rollback_charge_id: None, node_id:"node".into(), request_hash:"hash".into(), max_msat:2000,
-            target:Some(Target::Message { id:"abc".into(), peer:"peer".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, operation_record: None, direct: None, unpaid_release: None };
+            target:Some(Target::Message { id:"abc".into(), peer:"peer".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, first_contact_msat: None, operation_record: None, direct: None, unpaid_release: None };
         let mut row = json!({"id":"abc", "sender":"other", "recipient":"peer", "payment_amount_msat":2000});
         assert_eq!(terminal(&p, &[row.clone()]), None);
         row["sender"] = json!("node");

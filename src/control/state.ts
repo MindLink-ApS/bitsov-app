@@ -385,6 +385,21 @@ export type BudgetStand =
 export const messagePerPaymentMax = (grant: NodeGrantSummary): number =>
   grant.message_per_payment_max_msat ?? grant.per_call_max_msat;
 
+/** The node's ceiling on one first-contact send (admission, the first message and their fees). */
+export const FIRST_CONTACT_MAX_MSAT = 100_000;
+
+/**
+ * The node's cap on one payment to a single contact. A first contact (or a re-admission) goes out
+ * under the owner's one-time OK for exactly that send's total, which the node caps at min(total,
+ * 100 sats, the signed per-payment limit): so the send fits when its total is at most 100 sats and
+ * the signed limit. A relation grant's envelope maximum is not reported here, so there the message
+ * cap stands. Every other message keeps the message cap.
+ */
+export const grantPaymentMax = (grant: NodeGrantSummary, firstContact: boolean): number =>
+  firstContact && !grant.envelopes
+    ? Math.min(FIRST_CONTACT_MAX_MSAT, grant.per_call_max_msat)
+    : messagePerPaymentMax(grant);
+
 /**
  * What the app may still pay, in total, in the rolling 24 hours, as the host counts it:
  * the book's ceiling (narrowed by an open window's ceiling) minus accounted_msat, which is
@@ -444,18 +459,32 @@ export function velocityShort(b: NonNullable<BudgetView['node_grant']>['breakers
   return Math.max(0, b.limits.max_msat_per_10_minutes - b.reserved_msat_last_10_minutes) < needMsat;
 }
 
-export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false): BudgetStand {
+/**
+ * Does this send go out under the owner's one-time first-contact OK? Only a message to one
+ * contact does: someone new, or a known contact the node asks to admit again. A room never
+ * pays one, and a file (or any other send) keeps the message cap at the host and the node.
+ */
+export const firstContactSend = (view: BudgetView | null | undefined, target: string, room: boolean, readmit: boolean, message: boolean): boolean => {
+  if (room || !message) return false;
+  const row = view?.rows.find((r) => r.target.toLowerCase() === target.toLowerCase() && !r.room);
+  return readmit || !row || row.limit_msat === null;
+};
+
+export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false, message = true): BudgetStand {
   if (!view) return { kind: 'unknown' };
   if (view.paused) return { kind: 'paused' };
   if (view.waiting_for_owner) return { kind: 'waiting' };
   if (view.autopay.state !== 'open') return { kind: 'off' };
   const cost = costMsat ?? 0;
   const grant = view.node_grant;
-  if (grant && (grant.remaining_msat === 0 || messagePerPaymentMax(grant) === 0 || cost > grant.remaining_msat || cost > messagePerPaymentMax(grant))) {
+  const row = view.rows.find((r) => r.target === target.toLowerCase() && r.room === room);
+  // A first message, or a known contact the node asks to admit again, goes out under the
+  // owner's one-time OK for this total; a room or a file never does.
+  const perPayment = grant ? grantPaymentMax(grant, firstContactSend(view, target, room, readmit, message)) : 0;
+  if (grant && (grant.remaining_msat === 0 || perPayment === 0 || cost > grant.remaining_msat || cost > perPayment)) {
     return { kind: 'grant_limited' };
   }
   const ceiling = Math.min(view.autopay.ceiling_msat ?? 0, view.ceiling_msat);
-  const row = view.rows.find((r) => r.target === target.toLowerCase() && r.room === room);
   const preset = view.presets.find((p) => p.id === view.preset) ?? view.presets[0];
   if (!row || row.limit_msat === null) {
     const suggest = Math.min(Math.max(room ? preset?.room_msat ?? 0 : preset?.contact_msat ?? 0, cost), ceiling);
@@ -506,15 +535,34 @@ export type Deliveries = Record<string, Delivery>;
  */
 export const deliveryFromReceipt = (r: { delivered: boolean; accepted?: boolean; state?: string }): Delivery =>
   r.accepted || r.state === 'acked' ? { status: 'accepted', reason: null }
-    : r.state === 'failed_paid' ? { status: 'rejected', reason: tr('caRefusedAfterPaymentDoNotSendItAgain') }
+    : r.state === 'failed_paid' ? { status: 'rejected', reason: null, paid: true }
     : r.delivered ? { status: 'sent', reason: null } : { status: 'queued', reason: null };
 
-/** Fold a `/ws` delivery event in. The recipient's node decides; its reason is shown as sent. */
-export function applyDelivery(deliveries: Deliveries, event: LiveEvent): Deliveries {
+/**
+ * Fold a delivery event in. The recipient's node decides; its reason is kept as sent, for
+ * Details only. `provenPaid`: the event came from the box's own `failed_paid` operation state
+ * (the delivery poll). Proof already held for this message is never dropped by a later event.
+ */
+export function applyDelivery(deliveries: Deliveries, event: LiveEvent, provenPaid = false): Deliveries {
   if (event.type !== 'delivery') return deliveries;
   const status = event.status === 'delivered' ? 'delivered' : event.status === 'rejected' ? 'rejected' : null;
   if (!status) return deliveries;
-  return { ...deliveries, [event.message_id]: { status, reason: status === 'rejected' ? event.reason ?? tr('caNoReasonGiven') : null } };
+  if (status !== 'rejected') return { ...deliveries, [event.message_id]: { status, reason: null } };
+  const paid = provenPaid || deliveries[event.message_id]?.paid === true;
+  return { ...deliveries, [event.message_id]: { status, reason: event.reason ?? tr('caNoReasonGiven'), ...(paid ? { paid: true as const } : {}) } };
+}
+
+/**
+ * The one line under a message their box refused after it was paid. Said only when the payment
+ * is proven: this send's own receipt amount, or the box's `failed_paid` state. Otherwise null,
+ * and the bubble keeps its plain "Rejected". The name is the owner's own (`peerPlainName`).
+ * "Does not come back" is true while the box makes no refund; it lives in one copy key.
+ */
+export function paidRefusedLine(d: Delivery | undefined, paidMsat: number | undefined, peer: string | null): string | null {
+  if (!d || d.status !== 'rejected' || !peer) return null;
+  const receiptPaid = typeof paidMsat === 'number' && Number.isSafeInteger(paidMsat) && paidMsat > 0;
+  if (d.paid !== true && !receiptPaid) return null;
+  return `${tr('chatPaidButNotAccepted', peerPlainName(peer))} ${tr('chatMoneyDoesNotComeBack')} ${tr('chatDoNotSendItAgain')}`;
 }
 
 /** The message a send just produced, shown until `/ws` echoes the real one. */
