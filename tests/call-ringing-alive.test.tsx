@@ -140,12 +140,39 @@ describe('the red button while ringing', () => {
     return root.querySelector('[data-call-ringing-cost]')?.textContent ?? null;
   };
 
+  const max = () => root.querySelector('[data-call-ringing-max]')?.textContent ?? null;
+
   it.each([
-    ['en', 'Ringing is paid. Cancelling can cost a little to hang up. Minutes are paid only if they answer.'],
-    ['da', 'Det er betalt at ringe op. Annullerer du, kan det koste lidt at lægge på. Minutterne betales kun, hvis de tager den.'],
-  ] as const)('%s: one plain line on what is already paid, for a paid-minutes call that rings', (lang, words) => {
+    ['en', 'You have paid to ring. Minutes cost nothing until they answer.', 'If you cancel now, it costs at most 6 sats.'],
+    ['da', 'Du har betalt for at ringe. Minutterne koster først, når de svarer.', 'Lægger du på nu, koster det højst 6 sats.'],
+  ] as const)('%s: short lines on what is paid, and the most Cancel costs, for a paid-minutes call that rings', (lang, words, most) => {
     setLanguagePref(lang);
-    expect(cost(view({ phase: 'ringing', outgoing: true, minutes: MINUTES }))).toBe(words);
+    expect(cost(view({ phase: 'ringing', outgoing: true, minutes: MINUTES, hangupMaxMsat: 6_000 }))).toBe(words);
+    expect(max()).toBe(most);
+  });
+
+  it('the Cancel figure is the hangup ceiling rounded up, never down', () => {
+    cost(view({ phase: 'ringing', outgoing: true, minutes: MINUTES, hangupMaxMsat: 5_001 }));
+    expect(max()).toMatch(/at most .*6 sats\.$/);
+  });
+
+  it.each([
+    ['unknown', null],
+    ['missing', undefined],
+    ['zero', 0],
+    ['not a safe integer', Number.MAX_SAFE_INTEGER + 2],
+  ] as const)('no Cancel figure when the ceiling is %s: the line is left out, never guessed', (_label, ceiling) => {
+    expect(cost(view({ phase: 'ringing', outgoing: true, minutes: MINUTES, hangupMaxMsat: ceiling }))).not.toBeNull();
+    expect(max()).toBeNull();
+  });
+
+  it('the old words are gone: no "a little", no "only if they answer"', () => {
+    for (const lang of ['en', 'da'] as const) {
+      setLanguagePref(lang);
+      const text = cost(view({ phase: 'ringing', outgoing: true, minutes: MINUTES, hangupMaxMsat: 6_000 }))!;
+      expect(text).not.toMatch(/a little|only if|lidt|kun, hvis|tager den/);
+      dispose?.(); dispose = undefined; root.innerHTML = '';
+    }
   });
 
   it.each([

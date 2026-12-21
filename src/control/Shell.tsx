@@ -5328,7 +5328,7 @@ export function CallPanel(props: {
         <Show when={v().phase === 'incoming' ? props.answerGate : null}>
           {(words) => <p class="hint" role="status" id={answerGateId} data-call-answer-gate>{words()}</p>}
         </Show>
-        {/* While it rings: Cancel, and what that costs (display only, no amount). */}
+        {/* While it rings: Cancel, and what that costs (display only; the most Cancel can cost, when known). */}
         <CallRingingCost view={v()} routed={!!props.routed} />
         {/* M6: the honest label for a node-routed call, from ringing until it ends. It stays visible until the apps encrypt end to end. */}
         <Show when={props.routed && v().phase !== 'idle' && v().phase !== 'ended'}>

@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, Show } from 'solid-js';
 import { t as tr } from '../i18n';
 import { shownPhase, type CallView } from './call';
+import { amount } from './format';
 
 /** After this long in one waiting step, the card says the call is taking longer than usual. */
 export const LONG_WAIT_MS = 20_000;
@@ -34,16 +35,28 @@ export function CallLongWait(props: { view: CallView }) {
 }
 
 /**
+ * The most Cancel can cost while our call rings: the hangup ceiling sent with the offer, as
+ * `amount()` words it (rounded up). Null when the view holds no usable figure: the line is then left out.
+ */
+export const ringingCancelMax = (v: Pick<CallView, 'hangupMaxMsat'>): string | null => {
+  const max = v.hangupMaxMsat;
+  return typeof max === 'number' && Number.isSafeInteger(max) && max > 0 ? amount(max, 'up') : null;
+};
+
+/**
  * Under Cancel while a paid-minutes call rings: the offer that made it ring is paid (the ringing
- * step starts only once the host's offer payment succeeded), Cancel sends a paid hangup bounded by
- * the signal price, and no minute is paid before their answer (block 0 is started by the answer).
- * Display only; it names no amount.
+ * step starts only once the host's offer payment succeeded), no minute is paid before their answer
+ * (block 0 is started by the answer), and Cancel sends a paid hangup bounded by the ceiling sent
+ * with the offer (`hangupMaxMsat`, the signal price plus its routing-fee cap). Display only.
  */
 export function CallRingingCost(props: { view: CallView; routed: boolean }) {
   const shown = () => props.routed && props.view.outgoing && props.view.phase === 'ringing' && props.view.minutes !== null;
   return (
     <Show when={shown()}>
       <p class="hint" data-call-ringing-cost>{tr('callRingingCancelCost')}</p>
+      <Show when={ringingCancelMax(props.view)}>
+        {(max) => <p class="hint" data-call-ringing-max>{tr('callRingingCancelMax', max())}</p>}
+      </Show>
     </Show>
   );
 }
