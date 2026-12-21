@@ -69,8 +69,13 @@ elif name == "codesign":
             (target / "Contents/_CodeSignature/CodeResources").write_text("seal")
     elif args[0] == "-dv":
         print("TeamIdentifier=ABCDE12345", file=sys.stderr)
-    elif "--extract-certificates" in args:
-        pathlib.Path(args[args.index("--extract-certificates") + 1] + "0").write_bytes(b"synthetic certificate")
+    elif any(a.startswith("--extract-certificates") for a in args):
+        # Real codesign takes the prefix only as --extract-certificates=PREFIX; a
+        # separate word is read as the file to display and fails.
+        if "--extract-certificates" in args:
+            sys.exit(1)
+        prefix = next(a for a in args if a.startswith("--extract-certificates=")).split("=", 1)[1]
+        pathlib.Path(prefix + "0").write_bytes(b"synthetic certificate")
 elif name == "spctl":
     sys.exit(0 if os.environ["BITSOV_MAC_NOTARY_PROFILE"] else 3)
 elif name == "xcrun":
