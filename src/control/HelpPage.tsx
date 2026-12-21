@@ -1,6 +1,7 @@
 import { createSignal, createUniqueId, For, onCleanup, onMount, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { t, type CopyKey } from '../i18n';
+import { amount } from './format';
 
 /**
  * Plain answers to the questions people ask whoever set up their box. No links
@@ -15,13 +16,19 @@ export const HELP_SECTIONS: { title: CopyKey; body: CopyKey; id: string }[] = [
   { id: 'cost', title: 'helpCostTitle', body: 'helpCost' },
 ];
 /** Every key the Help page shows: the guard reads exactly these. */
-export const HELP_KEYS: CopyKey[] = ['helpTitle', 'helpLede', ...HELP_SECTIONS.flatMap((s) => [s.title, s.body]), 'helpSeeDevices'];
+export const HELP_KEYS: CopyKey[] = ['helpTitle', 'helpLede', ...HELP_SECTIONS.flatMap((s) => [s.title, s.body]), 'helpSeeDevices', 'helpLostCap', 'helpLostCapNotKnown', 'helpQuitTitle', 'helpQuit'];
+
+/** The lost-phone cap: the live weekly figure, or "unknown". Never a guess. */
+export const lostCapText = (weeklyMsat: number | null | undefined) =>
+  (typeof weeklyMsat === 'number' && weeklyMsat > 0 ? t('helpLostCap', amount(weeklyMsat, 'up')) : t('helpLostCapNotKnown'));
 
 /**
  * In Settings, onDevices opens the Devices page from the lost-phone answer, so the list is one tap
  * away. Over a step (HelpLink) there is no Settings to open, so no button shows there.
+ * weeklyMsat: the live weekly figure a lost device may still spend; null or absent says unknown.
+ * localBox: this computer runs the box, so quitting the app stops it; the quit answer shows only then.
  */
-export function HelpPage(props: { headingId?: string; onDevices?: () => void }) {
+export function HelpPage(props: { headingId?: string; onDevices?: () => void; weeklyMsat?: number | null; localBox?: boolean }) {
   return (
     <section class="panel help-page" data-help-page aria-labelledby={props.headingId}>
       <h3 id={props.headingId}>{t('helpTitle')}</h3>
@@ -31,12 +38,19 @@ export function HelpPage(props: { headingId?: string; onDevices?: () => void }) 
           <div class="help-section" data-help-section={s.id}>
             <h4>{t(s.title)}</h4>
             <p>{t(s.body)}</p>
+            <Show when={s.id === 'lost'}><p data-help-lost-cap>{lostCapText(props.weeklyMsat)}</p></Show>
             <Show when={s.id === 'lost' && props.onDevices}>
               {(open) => <button type="button" class="soft" data-help-see-devices onClick={() => open()()}>{t('helpSeeDevices')}</button>}
             </Show>
           </div>
         )}
       </For>
+      <Show when={props.localBox}>
+        <div class="help-section" data-help-section="quit">
+          <h4>{t('helpQuitTitle')}</h4>
+          <p>{t('helpQuit')}</p>
+        </div>
+      </Show>
     </section>
   );
 }

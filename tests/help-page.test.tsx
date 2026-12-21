@@ -23,11 +23,15 @@ const WORDS: Record<string, [string, string]> = {
     'On the new phone, choose Connect to your box and follow the steps. Your money stays in your box. To pay from the new phone, spending is approved again on the computer connected to your box. Your messages come with you on the new phone. Your names for contacts and the people you muted stay on the old phone.',
     'Vælg Forbind til din boks på den nye telefon, og følg trinnene. Dine penge bliver i din boks. For at betale fra den nye telefon skal forbrug godkendes igen på computeren, der er forbundet med din boks. Dine beskeder følger med til den nye telefon. Dine navne til kontakter og de personer, du har slået lyden fra for, bliver på den gamle telefon.',
   ],
-  helpNewBoxTitle: ['A new box', 'En ny boks'],
+  helpNewBoxTitle: ['If the computer with your box dies or is replaced', 'Hvis computeren med din boks dør eller skiftes ud'],
   helpNewBox: [
-    'A new box is set up from your recovery phrase, together with whoever set up your box. Do this before you add money to the new box.',
-    'En ny boks sættes op ud fra din gendannelsessætning sammen med den, der har sat din boks op. Gør det, før du sætter penge ind i den nye boks.',
+    'Never copy your box’s folder to a new computer. Your recovery phrase brings back your wallet. Money in open payment channels needs a helper to run the recovery. That takes days. Restore before you add money to the new box.',
+    'Kopiér aldrig boksens mappe til en ny computer. Din gendannelsessætning henter din tegnebog tilbage. Penge i åbne betalingskanaler kræver, at en hjælper kører gendannelsen. Det tager dage. Gendan, før du sætter penge ind i den nye boks.',
   ],
+  helpLostCap: ['It can spend at most {0} a week, until you remove it.', 'Den kan højst bruge {0} om ugen, til du fjerner den.'],
+  helpLostCapNotKnown: ['How much it can spend a week is unknown.', 'Hvor meget den højst kan bruge om ugen, er ukendt.'],
+  helpQuitTitle: ['When you quit BitSov', 'Når du afslutter BitSov'],
+  helpQuit: ['Quit stops your box, so you get no messages. Do not turn off the Mac during a payment.', "Afslut stopper din boks; så kan du ikke få beskeder. Sluk ikke Mac'en midt i en betaling."],
   helpSeeDevices: ['See your devices', 'Se dine enheder'],
   helpCostTitle: ['What things cost', 'Hvad ting koster'],
   helpCost: [
@@ -71,14 +75,18 @@ describe('the words', () => {
     expect(DA.helpCost).not.toMatch(/appbetalinger|\balle (betalinger|apparater)\b|hele boksen|intet kan betales|intet apparat kan betale/i);
   });
 
-  // UX-RT 192 P1: no restore screen lists what the phrase brings back, so Help does not promise one.
-  it('the new-box answer promises no restore screen or list of what comes back', () => {
+  // UX-RT 192 P1: Help promises no restore screen. UX-RT 411 M2: it says the phrase brings
+  // back the wallet only, and that channel money needs a helper and days.
+  it('the new-box answer promises no restore screen, and brings back only the wallet', () => {
     for (const k of HELP_KEYS) {
-      expect(EN[k], k).not.toMatch(/restore screen|brings back|bring back|comes back/i);
-      expect(DA[k], k).not.toMatch(/skærmen for gendannelse|henter tilbage|kommer tilbage/i);
+      expect(EN[k], k).not.toMatch(/restore screen|comes back/i);
+      expect(DA[k], k).not.toMatch(/skærmen for gendannelse|kommer tilbage/i);
+      if (k !== 'helpNewBox') { expect(EN[k], k).not.toMatch(/brings? back/i); expect(DA[k], k).not.toMatch(/henter .*tilbage/i); }
     }
-    expect(EN.helpNewBox).toBe('A new box is set up from your recovery phrase, together with whoever set up your box. Do this before you add money to the new box.');
-    expect(DA.helpNewBox).toBe('En ny boks sættes op ud fra din gendannelsessætning sammen med den, der har sat din boks op. Gør det, før du sætter penge ind i den nye boks.');
+    expect(EN.helpNewBox).toContain('Your recovery phrase brings back your wallet.');
+    expect(EN.helpNewBox).toMatch(/needs a helper.*That takes days\./);
+    expect(DA.helpNewBox).toContain('Din gendannelsessætning henter din tegnebog tilbage.');
+    expect(EN.helpNewBox + DA.helpNewBox).not.toMatch(/everything|channels? come|\balt\b/i);
   });
 
   // UX-RT 192 P2: a new phone paired to the same box reads its messages from there;

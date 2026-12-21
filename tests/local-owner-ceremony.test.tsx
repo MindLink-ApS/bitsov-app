@@ -19,7 +19,7 @@ it('shows once, removes phrase before asking for three words and clears inputs o
   await click('Create identity');
   expect(document.body.textContent).toContain('abandon');
   // At backup, before the words are written down: what the phrase brings back, and what waits for channels.
-  expect(document.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels comes back only after the other side closes each channel. That can take days or longer.');
+  expect(document.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels needs a helper to run the recovery. That takes days.');
   await click('I wrote it down');
   expect(document.body.textContent).not.toContain('abandon');
   expect([...document.querySelectorAll('label')].map(l => l.textContent)).toEqual(['Word 1', 'Word 5', 'Word 10']);
@@ -118,7 +118,7 @@ it('start="restore" opens the restore form directly and never creates', async ()
   expect(api.create).not.toHaveBeenCalled();
   expect(document.querySelector('input[type=password]')).not.toBeNull();
   expect(document.querySelector('[data-owner-restore-submit]')).not.toBeNull();
-  expect(document.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels comes back only after the other side closes each channel. That can take days or longer.');
+  expect(document.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels needs a helper to run the recovery. That takes days.');
 });
 it('after Cancel setup from an auto-created phrase, create is not called again until Create identity is pressed', async () => {
   const api = mount({}, { start: 'create', touchId: true });
