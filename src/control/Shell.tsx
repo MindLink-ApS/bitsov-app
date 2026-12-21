@@ -743,6 +743,8 @@ export function ControlCenter(props: Props) {
     }
   }));
   const [errors, setErrors] = createStore<Record<string, string | undefined>>({});
+  // Areas whose last read found the box still getting ready: words, not an error, until a read succeeds.
+  const [waiting, setWaiting] = createStore<Record<string, true | undefined>>({});
   const [contactApprovalError, setContactApprovalError] = createSignal<{ peer: string; message: string } | null>(null);
   let contactApprovalRevision = 0;
   const clearContactApprovalError = () => {
@@ -952,13 +954,22 @@ export function ControlCenter(props: Props) {
     }).finally(() => setRoomPages(id, 'loading', false));
   };
 
-  const attempt = async <T,>(area: string, run: () => Promise<T>, apply: (v: T) => void, onError?: () => void) => {
+  // `current`: false once a newer read of the same area has started; then this one changes nothing.
+  const attempt = async <T,>(area: string, run: () => Promise<T>, apply: (v: T) => void, onError?: () => void, current?: () => boolean) => {
     try {
-      apply(await run());
+      const value = await run();
+      if (current && !current()) return;
+      apply(value);
       setErrors(area, undefined);
+      setWaiting(area, undefined);
     } catch (e) {
+      if (current && !current()) return;
       onError?.();
-      setErrors(area, asActionError(e).code === 'not_ready' ? undefined : typeof e === 'string' ? e : asActionError(e).message);
+      // A box still getting ready is not a failure: it is said in words until a read succeeds.
+      // Any other error replaces those words.
+      const notReady = asActionError(e).code === 'not_ready';
+      setWaiting(area, notReady ? true : undefined);
+      setErrors(area, notReady ? undefined : typeof e === 'string' ? e : asActionError(e).message);
     }
   };
   const loadOverview = () => {
@@ -983,7 +994,7 @@ export function ControlCenter(props: Props) {
       }
     }, () => {
       if (touchSendFirstEnabled() && revision === overviewRevision) setOverviewConfirmed(false);
-    });
+    }, () => revision === overviewRevision);
   };
   const loadPeers = () => attempt('peers', () => source.peers(), (value) => {
     setPeers(value);
@@ -1011,11 +1022,23 @@ export function ControlCenter(props: Props) {
     if ((o || failed) && !track() && !phoneLayout() && peersLoaded()) untrack(() => openAtStart(peers()));
   }, { defer: true }));
   const loadRooms = () => attempt('rooms', () => source.rooms(), setRooms);
-  // Whether the last wallet read succeeded. A failed one (not_ready after a restart too) keeps the
-  // old wallet on screen, but the call gates below must not act on it.
+  // Whether the last wallet read succeeded. A failed one (not_ready after a restart too) must not
+  // drive the call gates below.
   const [walletKnown, setWalletKnown] = createSignal(false);
-  const loadWallet = () => attempt('wallet', () => source.wallet(), value => { watchWalletAt = Date.now(); setWallet(value); setWalletKnown(true); },
-    () => setWalletKnown(false));
+  // A box still getting ready drops the last figures read: no reader (the header balance,
+  // direct-channel checks, the wallet views, the watch) can show an older balance meanwhile.
+  // Only the newest wallet read counts: an older one that answers late, after a newer one found
+  // the box getting ready, cannot put its figures back.
+  let walletRevision = 0;
+  const loadWallet = () => {
+    const revision = ++walletRevision;
+    const current = () => revision === walletRevision;
+    return attempt('wallet', () => source.wallet().catch((e: unknown) => {
+      if (current() && asActionError(e).code === 'not_ready') setWallet(null);
+      throw e;
+    }), value => { watchWalletAt = Date.now(); setWallet(value); setWalletKnown(true); },
+      () => setWalletKnown(false), current);
+  };
   // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
   // replacement before the handoff names it, and a waiting message would take that for another request.
   let weeklyOpening = 0;
@@ -2889,7 +2912,7 @@ export function ControlCenter(props: Props) {
           <Show when={track()} fallback={
             <Show when={peersLoaded()} fallback={
               <div class="empty-track">
-                <Show when={errors.peers} fallback={<DelayedSpinner />}>
+                <Show when={errors.peers} fallback={<DelayedSpinner label={tr('waitContacts')} />}>
                   <SoftError message={errors.peers!} summary={tr('caCouldNotLoadContacts')} onReconnect={async () => { await reconnect(); await loadPeers(); }} />
                 </Show>
               </div>
@@ -3220,7 +3243,7 @@ export function ControlCenter(props: Props) {
               onScan={mobileQrScannerAvailable() ? scanPairingLink : cameraQrScannerAvailable() ? scanPairingLinkWithCamera : undefined}
               mobile={isMobilePlatform()}
               phone={isMobilePlatform()}
-            /> : undefined} stuck={pill().stuck ? (props.remote ? 'remote' : 'local') : null} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
+            /> : undefined} stuck={pill().stuck ? (props.remote ? 'remote' : 'local') : null} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
           </Match>
           <Match when={tab() === 'devices'}>
             {/* The host offers Add a device only to a remote node (add_device::supported checks remote mode). */}
@@ -3232,7 +3255,7 @@ export function ControlCenter(props: Props) {
           </Match>
           <Match when={tab() === 'wallet'}>
             <button type="button" class="primary soft" data-open-wallet-page onClick={() => openWallet()}>{tr('caOpenWallet')}</button>
-            <WalletPanel moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} onReconnect={async () => { await reconnect(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked)} />
+            <WalletPanel moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} waiting={waiting.wallet} onReconnect={async () => { await reconnect(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked)} />
           </Match>
           <Match when={tab() === 'budget'}>
             <BudgetPanel
@@ -3378,6 +3401,7 @@ export function ControlCenter(props: Props) {
               api: { current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) } }}
             pendingResult={<Reconcile actions={actions} hasPending={(budget()?.unsettled_msat ?? 0) > 0} />}
             walletError={errors.wallet}
+            walletWaiting={waiting.wallet}
             moneyBlocked={moneyBlocked()}
             spend={spend()}
             spendGate={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}
@@ -4110,7 +4134,7 @@ function Conversation(props: {
             // Unknown stays unknown: while the history is being read nothing is said, and a failed
             // read shows a separate notice. Only a read that came back empty says "no messages".
             <Show when={props.read === 'ok'} fallback={<Switch>
-              <Match when={props.read === 'pending'}><div class="empty-track" data-thread-loading><DelayedSpinner /></div></Match>
+              <Match when={props.read === 'pending'}><div class="empty-track" data-thread-loading><DelayedSpinner label={tr('waitMessages')} /></div></Match>
             </Switch>}>
               <div class="empty-track" data-thread-empty={props.track.kind === 'room' ? 'room' : knownContact() ? 'known' : 'unknown'}>
                 <h2>{tr('chatEmpty')}</h2>
@@ -9704,7 +9728,7 @@ function BudgetPanel(props: {
           <p>{tr('caBudgetTallyHowBody')}</p>
         </details>
       </div>
-      <Show when={props.budget} fallback={<Show when={!props.error} fallback={<p class="err-note">{props.error}</p>}><DelayedSpinner /></Show>}>
+      <Show when={props.budget} fallback={<Show when={!props.error} fallback={<p class="err-note">{props.error}</p>}><DelayedSpinner label={tr('waitAllowance')} /></Show>}>
         {(b) => (
           <>
             <Show when={appRoomLeft(b(), props.now)}>
@@ -10567,7 +10591,7 @@ function NewTrack(props: {
 
 // ---- context panels ---------------------------------------------------------
 
-function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; onReconnect: () => Promise<void> }) {
+function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
   const fresh = () => freshness(props.overview?.read_at ?? null, props.now);
   const linkText = () =>
     props.link === 'open' ? tr('callLive') : props.link === 'connecting' ? tr('callConnecting') : props.link === 'closed' ? tr('caReconnecting') : tr('caWaiting');
@@ -10583,7 +10607,7 @@ function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: bool
               <p>{where() === 'remote' ? tr('uiBoxTodoRemote') : tr('uiBoxTodoLocal')}</p>
               <button type="button" class="primary" data-node-try-now disabled={trying()}
                 onClick={async () => { setTrying(true); try { await props.onReconnect(); } finally { setTrying(false); } }}>
-                {trying() ? <DelayedSpinner /> : tr('uiBoxTryNow')}
+                {trying() ? <DelayedSpinner label={tr('waitTryAgain')} /> : tr('uiBoxTryNow')}
               </button>
             </div>
           );
@@ -10595,7 +10619,8 @@ function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: bool
       <HubTrustInfo level={3} />
       {props.connection}
       <ChainNotice overview={props.overview} />
-      <Show when={props.overview} fallback={<Show when={!props.error}><DelayedSpinner /></Show>}>
+      {/* Still getting ready: plain words instead of a spinner, and no figures from an older read. */}
+      <Show when={!props.waiting && props.overview} fallback={<Show when={!props.error}><Show when={props.waiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-box-getting-ready>{tr('caBoxGettingReady')}</p></Show></Show>}>
         {(o) => (
           <>
           <dl class="facts">
@@ -10657,14 +10682,14 @@ function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: bool
   );
 }
 
-function WalletPanel(props: { moneyBlocked: boolean; wallet: WalletOverview | null; error?: string; onReconnect: () => Promise<void>; fund?: JSX.Element }) {
+function WalletPanel(props: { moneyBlocked: boolean; wallet: WalletOverview | null; error?: string; waiting?: boolean; onReconnect: () => Promise<void>; fund?: JSX.Element }) {
   const active = () => props.wallet?.channels.filter((c) => c.active).length ?? 0;
   return (
     <>
       <div class="panel" data-panel="wallet">
         <h2>{tr('uiWallet')}</h2>
         <p class="hint" data-budget-wallet-warning>{tr('caChannelAndOnChainActionsTheirFeesAndOwner')}</p>
-        <Show when={props.wallet} fallback={<Show when={!props.error}><DelayedSpinner /></Show>}>
+        <Show when={!props.waiting && props.wallet} fallback={<Show when={!props.error}><Show when={props.waiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-money-not-ready>{tr('moneyNotReady')}</p></Show></Show>}>
           {(w) => (
             <>
               <div class="big-balance">

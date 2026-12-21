@@ -243,7 +243,7 @@ export function RoomThread(props: {
                 <div data-thread-error><SoftError message={props.error ?? t('roomReadError')} /></div>
               </Match>
               <Match when={props.read === 'pending'}>
-                <div class="empty-track" data-thread-loading><DelayedSpinner /></div>
+                <div class="empty-track" data-thread-loading><DelayedSpinner label={tr('waitRoom')} /></div>
               </Match>
             </Switch>
           }>
