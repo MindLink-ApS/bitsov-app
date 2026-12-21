@@ -2822,7 +2822,7 @@ export function ControlCenter(props: Props) {
   const streamNote = { show: () => moneyBlocked() && !phoneShell(), note: moneyNotice, frame: (d: 1 | -1) => setStreamFrames((n) => n + d) };
 
   return (
-    <div class="cc" data-phone-shell={phoneShell() ? "true" : undefined} classList={{ 'no-context': !props.active }} data-mode={source.mode}
+    <div class="cc" data-phone-shell={phoneShell() ? "true" : undefined} data-phone-in-chat={phoneShell() && phoneTab() === 'chats' && track() !== null ? 'true' : undefined} classList={{ 'no-context': !props.active }} data-mode={source.mode}
       data-swipe-call={!['idle', 'ended'].includes(callView().phase) || !['idle', 'ended'].includes(meetingView().phase)}>
       <Show when={props.active && !isMobilePlatform()}>
         <OwnerApprovalSheets approvals={approvals()} error={approvalsError()} now={now()}
@@ -2904,7 +2904,15 @@ export function ControlCenter(props: Props) {
       <Show when={props.active} fallback={<section class="track">{props.firstRun}</section>}>
         <StreamNoteContext.Provider value={streamNote}>
         <section class="track" aria-label={tr('caTrack')} hidden={phoneShell() && (phoneTab() !== 'chats' || track() === null)} inert={walletTab() !== null || contextOpen()}>
-          <Show when={track()}><button type="button" class="link ios-back" data-ios-back="thread" onClick={phoneBack}><Show when={phoneShell()}><span aria-hidden="true">‹ </span></Show>{tr('uiBack')}</button></Show>
+          <Show when={track()}>
+            <Show when={phoneShell()} fallback={<button type="button" class="link ios-back" data-ios-back="thread" onClick={phoneBack}>{tr('uiBack')}</button>}>
+              {/* The phone's nav bar: a chevron alone, with its word for a screen reader. */}
+              <button type="button" class="ios-back phone-back" data-ios-back="thread" aria-label={tr('uiBack')} onClick={phoneBack}>
+                <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7" /></svg>
+                <span class="sr-only">{tr('uiBack')}</span>
+              </button>
+            </Show>
+          </Show>
           <Show when={!phoneShell()}>
             {props.offline}
             {/* The chain source is a Settings → Node fact, never a banner over the chat or a call. */}
@@ -3139,6 +3147,10 @@ export function ControlCenter(props: Props) {
         <Show when={phoneTab() === 'you'}>
           <section class="phone-page" data-phone-you inert={contextOpen()} aria-label={tr('uiYou')}>
             <h1>{tr('uiYou')}</h1>
+            <button type="button" class="phone-node-status in-you" data-pill={pill().tone} aria-haspopup="dialog" onClick={() => openPhoneSettings('node')}>
+              <span class={`dot ${pill().tone}`} classList={{ live: pill().live }} aria-hidden="true" />
+              <span class="what">{pill().text}</span>
+            </button>
             <button class="primary" data-phone-share onClick={() => openPhoneSettings('frontdoor')}>{tr('phoneShare')}</button>
             <button class="soft" data-phone-settings onClick={() => openPhoneSettings('body')}>{tr('uiProfileAndSettings')}</button>
             <button class="soft" data-phone-devices onClick={() => openPhoneSettings('devices')}>{tr('phoneAddDevice')}</button>
@@ -3691,7 +3703,17 @@ function Rail(props: {
 
   return (
     <nav class={props.phone ? 'phone-chat-list' : 'rail'} hidden={props.hidden} ref={props.listRef} tabindex={props.phone ? -1 : undefined} data-phone-list={props.phone ? '' : undefined} classList={{ 'rail-setup': !props.active }} aria-label={tr(props.phone ? 'phoneChats' : 'uiTracks')} inert={props.behind}>
-      <Show when={props.phone}><h1>{tr('phoneChats')}</h1></Show>
+      <Show when={props.phone}>
+        <div class="phone-list-head">
+          <h1>{tr('phoneChats')}</h1>
+          {/* The box's state lives here on a phone, not over every chat: a dot, and its words when they matter. */}
+          <button type="button" class="phone-node-status" data-phone-node-status data-pill={props.pill.tone} title={tr('uiOpenNodeSettings', props.pill.text)}
+            aria-haspopup="dialog" onClick={() => (props.onNode ?? props.onProfile)()} disabled={!props.active}>
+            <span class={`dot ${props.pill.tone}`} classList={{ live: props.pill.live }} aria-hidden="true" />
+            <span class="what">{props.pill.text}</span>
+          </button>
+        </div>
+      </Show>
       <Show when={!props.phone}>
       <div class="mark" role="img" aria-label={tr('uiBrandName')} data-brand-mark>
         <img src={brandMark} alt="" width="32" height="32" />
@@ -3908,6 +3930,7 @@ function TrackHead(props: {
         when={props.onContact}
         fallback={<h1>{props.title}</h1>}
       >
+        <span class="head-avatar" aria-hidden="true">{initials(props.title)}</span>
         <button
           type="button"
           class="track-title-btn"

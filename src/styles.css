@@ -2276,3 +2276,88 @@ html[data-platform='ios'] .call-confirm {
   .head-info > summary { min-height: 44px; height: 44px; border-color: transparent; }
   .head-refresh { min-width: 44px; min-height: 44px; }
 }
+
+/* ---- Phone shell: one nav bar in a chat, an iOS tab bar below ------------------------------
+   Desktop keeps its layout: every rule here is scoped to the phone shell. One quiet bar on top
+   (back chevron, avatar, name over "online · 2 sats", call and settings), one translucent tab
+   bar below (icon over label, the selected tab tinted). Hairlines, no boxes. */
+.head-avatar { display: none; }
+.cc[data-phone-shell='true'] .phone-status { padding: 0; border-bottom: 0; background: transparent; max-height: 45vh; }
+.cc[data-phone-shell='true'] .phone-status > .node-pill { display: none; }
+.cc[data-phone-shell='true'] .phone-status > :not(:empty) { margin: var(--s-2) var(--s-4); }
+
+/* The box's state: beside the Chats title, and under Dig. */
+.phone-list-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); min-width: 0; }
+.cc[data-phone-shell='true'] .phone-chat-list h1, .cc[data-phone-shell='true'] .phone-page h1 { font-size: clamp(28px, 1.75rem, 36px); font-weight: 700; letter-spacing: -0.01em; }
+.phone-node-status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 60%; min-height: 44px; padding: 0 2px; border: 0; background: none; color: var(--muted); font-size: clamp(13px, .8125rem, 17px); text-align: right; cursor: pointer; }
+.phone-node-status .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-node-status:not([data-pill='ok']) { color: var(--warn); }
+.phone-node-status:not([data-pill='ok']) .what { white-space: normal; }
+.phone-node-status.in-you { align-self: flex-start; max-width: 100%; margin-top: calc(-1 * var(--s-3)); text-align: left; }
+
+/* The nav bar inside a chat. The back chevron sits in the bar's own left column. */
+.cc[data-phone-shell='true'] > .track { position: relative; }
+.cc[data-phone-shell='true'] .track > .phone-back { position: absolute; top: 0; left: 0; z-index: 2; display: grid; place-items: center; width: 44px; height: 64px; min-height: 0; padding: 0; margin: 0; border: 0; border-radius: 0; background: none; color: var(--accent); }
+.cc[data-phone-shell='true'] .track > .phone-back:active { color: var(--accent-hi); background: var(--raised); }
+.cc[data-phone-shell='true'][data-phone-in-chat='true'] .track-head {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-rows: auto auto; align-items: center;
+  column-gap: 10px; row-gap: 1px; min-height: 64px; padding: 7px var(--s-2) 7px 44px;
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 0.5px solid var(--line-strong);
+}
+.cc[data-phone-in-chat='true'] .track-head .head-avatar {
+  display: grid; place-items: center; grid-column: 1; grid-row: 1 / 3; width: 36px; height: 36px; border-radius: 50%;
+  background: var(--raised); color: var(--ink); font-size: 13px; font-weight: 600; letter-spacing: .02em;
+}
+.cc[data-phone-in-chat='true'] .track-head > .track-title-btn { grid-column: 2; grid-row: 1; justify-self: start; min-width: 0; max-width: 100%; min-height: 0; padding: 0; }
+.cc[data-phone-in-chat='true'] .track-head > h1, .cc[data-phone-in-chat='true'] .track-head > .track-title-btn h1 { font-size: clamp(16px, 1.0625rem, 21px); font-weight: 600; line-height: 1.2; }
+.cc[data-phone-in-chat='true'] .track-head > h1 { grid-column: 2; grid-row: 1 / 3; }
+.cc[data-phone-in-chat='true'] .track-head > .thread-meta { grid-column: 2; grid-row: 2; justify-self: start; position: static; gap: 2px; min-width: 0; }
+.cc[data-phone-in-chat='true'] .track-head > .sub:not(:has(.endpoint-badge)) { display: none; }
+.cc[data-phone-in-chat='true'] .track-head > .sub:has(.endpoint-badge) { grid-column: 1 / -1; grid-row: 3; }
+.cc[data-phone-in-chat='true'] .track-head > .call-buttons { grid-column: 3; grid-row: 1 / 3; margin-left: 0; }
+.cc[data-phone-in-chat='true'] .track-head > .context-toggle { grid-column: 4; grid-row: 1 / 3; }
+.cc[data-phone-in-chat='true'] .track-head :is(.call-buttons button, .context-toggle) { color: var(--accent); }
+/* The subtitle: "online · 2 sats". It opens the price and ⓘ; the hit area reaches past the text. */
+.cc[data-phone-in-chat='true'] .track-head .head-info > summary {
+  position: relative; height: auto; min-height: 0; min-width: 0; padding: 0; gap: 5px; border: 0; background: none;
+  color: var(--muted); font-size: clamp(12px, .75rem, 16px); line-height: 1.3;
+}
+.cc[data-phone-in-chat='true'] .track-head .head-info > summary::after { content: ''; position: absolute; inset: -8px -10px; }
+.cc[data-phone-in-chat='true'] .track-head .head-info[open] > summary { background: none; color: var(--ink); }
+.cc[data-phone-in-chat='true'] .head-status { order: 1; font-size: inherit; }
+.cc[data-phone-in-chat='true'] .head-status-word { display: inline; }
+.cc[data-phone-in-chat='true'] .head-chip { order: 2; font-size: inherit; font-weight: 400; color: var(--muted); }
+.cc[data-phone-in-chat='true'] .head-chip::before { content: '· '; color: var(--faint); }
+.cc[data-phone-in-chat='true'] .head-info-mark { order: 3; font-size: inherit; }
+.cc[data-phone-in-chat='true'] .head-info .head-panel { top: 100%; left: var(--s-3); right: var(--s-3); width: auto; }
+/* Refresh: a small spinner in the subtitle while connecting, a retry mark after a refusal, else gone. */
+.cc[data-phone-in-chat='true'] .track-head .head-refresh { position: relative; width: 16px; height: 16px; min-width: 0; min-height: 0; padding: 0; border: 0; color: var(--faint); }
+.cc[data-phone-in-chat='true'] .track-head .head-refresh svg { width: 13px; height: 13px; }
+.cc[data-phone-in-chat='true'] .track-head .head-refresh::after { content: ''; position: absolute; inset: -14px; }
+.cc[data-phone-in-chat='true'] .track-head .head-refresh[data-price-retry] { color: var(--warn); }
+.cc[data-phone-in-chat='true'] .track-head .head-refresh:not(.spinning):not([data-price-retry]) { display: none; }
+
+/* The tab bar: icon over label, translucent, one hairline. */
+.cc[data-phone-shell='true'] .phone-tabs {
+  gap: 0; padding: 5px max(var(--s-1), env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(var(--s-1), env(safe-area-inset-left));
+  background: color-mix(in srgb, var(--sunk) 82%, transparent);
+  -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
+  border-top: 0.5px solid var(--line-strong);
+}
+.cc[data-phone-shell='true'] .phone-tabs button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  min-height: 48px; padding: 2px 2px 0; border-radius: 0; background: transparent; box-shadow: none;
+  color: var(--faint); font-size: clamp(11px, .6875rem, 15px); font-weight: 500; letter-spacing: .01em; line-height: 1.1;
+}
+.cc[data-phone-shell='true'] .phone-tabs button[aria-current='page'] { color: var(--accent); background: transparent; box-shadow: none; }
+.cc[data-phone-shell='true'] .phone-tabs button[aria-current='page'] .fillable { fill: currentColor; fill-opacity: .18; }
+.cc[data-phone-shell='true'] .phone-tabs button:active { background: transparent; color: var(--muted); }
+.cc[data-phone-shell='true'] .phone-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; border-radius: var(--r-control); }
+.phone-tab-icon { flex: none; }
+.phone-tab-label { white-space: nowrap; }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .cc[data-phone-shell='true'] .phone-tabs { background: var(--sunk); }
+  .cc[data-phone-in-chat='true'] .track-head { background: var(--bg); }
+}
