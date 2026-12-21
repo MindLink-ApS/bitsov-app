@@ -168,6 +168,8 @@ import {
   type Unread,
   priceBreakdown,
   messagePerPaymentMax,
+  grantPaymentMax,
+  firstContactSend,
   strangerName,
 } from './state';
 import type {
@@ -7201,9 +7203,12 @@ function Composer(props: {
     const peer = target().toLowerCase();
     const now = Math.max(props.now, Date.now());
     const cost = shown().msat;
+    // A first message (or a re-admission) is capped as the node caps the owner's one-time OK;
+    // a file keeps the message cap.
+    const firstContact = firstContactSend(b, peer, room(), readmit(), mode() === 'message');
     if (props.budgetStale || !g || b?.paused || b?.waiting_for_owner || props.spend?.state === 'pending' ||
         props.actions.noEnvelopeFor()?.toLowerCase() === peer || g.expires_at_ms <= now || cost === null ||
-        messagePerPaymentMax(g) < cost || (g.envelopes && (g.envelopes[peer] ?? 0) <= now)) return null;
+        grantPaymentMax(g, firstContact) < cost || (g.envelopes && (g.envelopes[peer] ?? 0) <= now)) return null;
     let remaining = Math.min(g.remaining_msat, g.recipient_left_msat_by_recipient?.[peer] ?? Infinity);
     if (b.autopay.state === 'open') {
       const local = appBudgetRemaining()!;
@@ -7270,7 +7275,7 @@ function Composer(props: {
   // the full cap twice here. Approval, pause and grant gates still apply.
   /** What the next press costs, as the budget stands it against. */
   const standCost = () => (mode() === 'message' && props.admissionResume ? 0 : shown().msat);
-  const stand = () => budgetStand(budget(), target(), room(), standCost(), readmit());
+  const stand = () => budgetStand(budget(), target(), room(), standCost(), readmit(), mode() === 'message');
   /** The budget a first Send gives this contact, with no picker (null when it is not a first Send). */
   const firstDefault = (): number | null => {
     const st = stand();
