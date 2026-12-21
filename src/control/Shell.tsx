@@ -91,7 +91,8 @@ import { createCallAudio } from './callAudio';
 import { admitRoom, leaveRoom, localRoom, localRooms, newRoom, rememberRoom, ROOM_CAPABILITY, ROOM_PAGE, roomOf, sameRoom, sendRoom, type LegPlan, type LocalRoom } from './room';
 import { NewRoomPanel, RoomThread, type RoomSend, type ThreadRead } from './RoomPanel';
 import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileNameOf, isVoiceNote, type Recording, startRecording, VOICE_MAX_MS } from './voice';
-import { EMOJIS, bigEmojiCount, insertEmoji, loadRecent, nextRecent, pickerMove, saveRecent } from './emoji';
+import { bigEmojiCount, insertEmoji, loadRecent, nextRecent, pickerMove, saveRecent } from './emoji';
+import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
@@ -6618,7 +6619,7 @@ function PaidWaitingNote(props: { waiting: PaidWaiting; waitingName: string; her
   );
 }
 const satsText = (msat: number) => `${sats(msat, 'up')} ${satUnit(msat, 'up')}`;
-/** Emoji per row in the 240px picker. */
+/** Emoji per row in the picker's grid (styles.css .emoji-grid). */
 const EMOJI_COLUMNS = 8;
 
 function Composer(props: {
@@ -6761,7 +6762,7 @@ function Composer(props: {
     // Rows are read from where the buttons are drawn; without layout (or before it), the picker's 8.
     const cells = all.map((b) => {
       const r = b.getBoundingClientRect();
-      return { section: b.hasAttribute('data-emoji-recent') ? 'recent' : 'grid', top: r.top, left: r.left, width: r.width, height: r.height };
+      return { section: b.closest('[data-emoji-section]')?.getAttribute('data-emoji-section') ?? 'grid', top: r.top, left: r.left, width: r.width, height: r.height };
     });
     e.preventDefault();
     all[pickerMove(cells, at, e.key, EMOJI_COLUMNS)].focus();
@@ -8800,27 +8801,7 @@ function Composer(props: {
           <svg class="composer-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M8.5 14.5c.9 1.3 2.1 2 3.5 2s2.6-.7 3.5-2" /><path d="M9 9.5v.01M15 9.5v.01" /></svg>
         </button>
       <Show when={emojiOpen()}>
-        <div ref={(el) => { emojiPicker = el; }} class="emoji-picker" data-emoji-picker role="group" aria-label={tr('uiEmoji')} onKeyDown={movePickerFocus}>
-          <Show when={recentEmoji().length > 0}>
-            <div class="emoji-recent" data-emoji-recent-row role="group" aria-label={tr('uiEmojiRecent')}>
-              <For each={recentEmoji()}>
-                {(e) => <button type="button" class="emoji-pick" data-emoji-recent={e} onClick={() => pickEmoji(e, 'recent')}>{e}</button>}
-              </For>
-            </div>
-          </Show>
-          <For each={[...EMOJIS]}>
-            {(e) => (
-              <button
-                type="button"
-                class="emoji-pick"
-                data-emoji-pick={e}
-                onClick={() => pickEmoji(e, 'grid')}
-              >
-                {e}
-              </button>
-            )}
-          </For>
-        </div>
+        <EmojiPicker ref={(el) => { emojiPicker = el; }} recent={recentEmoji()} onPick={pickEmoji} onKeyDown={movePickerFocus} />
       </Show>
         </div>
         <textarea

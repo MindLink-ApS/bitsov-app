@@ -203,11 +203,14 @@ for (const lang of ['en', 'da']) {
         return p.bottom <= b.top + 1 && p.height > 0;
       });
       expect(over, 'the picker opens over the bar').toBe(true);
-      await page.locator('[data-emoji-picker]').evaluate((p: HTMLElement) => {
-        const last = p.querySelector<HTMLElement>('[data-emoji-pick]:last-child')!;
-        p.scrollTop += last.getBoundingClientRect().top - (p.getBoundingClientRect().top + p.clientHeight / 2);
-      });
-      expect(whole(await probe('[data-emoji-pick]:last-child')), 'the last emoji is reachable').toBe(true);
+      // The picker's list scrolls inside it; its last emoji (the last flag) comes into reach at
+      // the end of the list. The picker follows its button as anything scrolls, so the end is
+      // set again once it has settled.
+      for (let i = 0; i < 2; i++) {
+        await page.locator('[data-emoji-picker] .emoji-scroll').evaluate((p: HTMLElement) => { p.scrollTop = p.scrollHeight; });
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      }
+      expect(whole(await probe('[data-emoji-section]:last-child [data-emoji-pick]:last-child')), 'the last emoji is reachable').toBe(true);
       await scrollTo('[data-emoji]');
       expect(whole(await probe('[data-emoji]')), 'the emoji button is still reachable').toBe(true);
       await page.keyboard.press('Escape');
