@@ -4539,8 +4539,9 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
         ? tr('uiUpToToRingNodeRouted', fmtAmount(cost()!, 'up'), fmtAmount(quote()!.offer_msat! + quote()!.offer_max_routing_fee_msat, 'up'), feeCeiling(quote()!.offer_max_routing_fee_msat), fmtAmount(signalCost(quote()!), 'up'), fmtAmount(callCost(quote()!)!, 'up'), tr('uiCallMinutePrice', fmtAmount(quote()!.block_msat!, 'up'), fmtAmount(quote()!.block_max_routing_fee_msat ?? 0, 'up')), callStunLabel())
         : tr('uiUpToToRingTheirCallPricePlus', fmtAmount(cost()!, 'up'), fmtAmount(quote()!.offer_msat! + quote()!.offer_max_routing_fee_msat, 'up'), feeCeiling(quote()!.offer_max_routing_fee_msat), fmtAmount(signalCost(quote()!), 'up'), fmtAmount(callCost(quote()!)!, 'up'), callStunLabel()))
       : tr('uiReadingTheirCallPrice'));
-  // A screen reader hears the button's name, not its title: a node-routed call says its minute price there too.
-  const minuteSpoken = () => (nodeRoutedAudio() && quote()?.block_msat != null ? tr('uiCallAMinute', fmtAmount(quote()!.block_msat!, 'up')) : '');
+  // A screen reader hears the button's name, not its title: a node-routed call says its minute price there too,
+  // as one ceiling that includes the minute's routing allowance.
+  const minuteSpoken = () => (nodeRoutedAudio() && quote()?.block_msat != null ? tr('uiCallAMinute', fmtAmount(quote()!.block_msat! + (quote()!.block_max_routing_fee_msat ?? 0), 'up')) : '');
   const priceReady = () => !refreshing() && why() === null;
   // A price read is under way: the confirm opens (or stays open) and says so; Ring waits.
   const fetching = () => refreshing() || (quote() === null && why() === null);
