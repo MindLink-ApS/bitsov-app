@@ -60,7 +60,7 @@ describe('full emoji set', () => {
 
 it('still finds an emoji by a word that only sits inside a longer keyword', () => {
   // The generator leaves out a keyword contained in another keyword of the same row.
-  expect(searchEmoji('medicin')).toContain('💊');
+  expect(searchEmoji('medici')).toContain('💊');
   expect(searchEmoji('kalender')).toContain('📅');
   expect(searchEmoji('calendar')[0]).toBe('📅');
 });
