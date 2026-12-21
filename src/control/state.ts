@@ -359,6 +359,21 @@ export type BudgetStand =
 export const messagePerPaymentMax = (grant: NodeGrantSummary): number =>
   grant.message_per_payment_max_msat ?? grant.per_call_max_msat;
 
+/** The node's ceiling on one first-contact send (admission, the first message and their fees). */
+export const FIRST_CONTACT_MAX_MSAT = 100_000;
+
+/**
+ * The node's cap on one payment to a single contact. A first contact (or a re-admission) goes out
+ * under the owner's one-time OK for exactly that send's total, which the node caps at min(total,
+ * 100 sats, the signed per-payment limit): so the send fits when its total is at most 100 sats and
+ * the signed limit. A relation grant's envelope maximum is not reported here, so there the message
+ * cap stands. Every other message keeps the message cap.
+ */
+export const grantPaymentMax = (grant: NodeGrantSummary, firstContact: boolean): number =>
+  firstContact && !grant.envelopes
+    ? Math.min(FIRST_CONTACT_MAX_MSAT, grant.per_call_max_msat)
+    : messagePerPaymentMax(grant);
+
 /**
  * What the app may still pay, in total, in the rolling 24 hours, as the host counts it:
  * the book's ceiling (narrowed by an open window's ceiling) minus accounted_msat, which is
@@ -413,11 +428,15 @@ export function budgetStand(view: BudgetView | null, target: string, room: boole
   if (view.autopay.state !== 'open') return { kind: 'off' };
   const cost = costMsat ?? 0;
   const grant = view.node_grant;
-  if (grant && (grant.remaining_msat === 0 || messagePerPaymentMax(grant) === 0 || cost > grant.remaining_msat || cost > messagePerPaymentMax(grant))) {
+  const row = view.rows.find((r) => r.target === target.toLowerCase() && r.room === room);
+  // A first contact, or a known contact the node asks to admit again, goes out under the
+  // owner's one-time OK for this total; a room never pays one.
+  const firstContact = !room && (readmit || !row || row.limit_msat === null);
+  const perPayment = grant ? grantPaymentMax(grant, firstContact) : 0;
+  if (grant && (grant.remaining_msat === 0 || perPayment === 0 || cost > grant.remaining_msat || cost > perPayment)) {
     return { kind: 'grant_limited' };
   }
   const ceiling = Math.min(view.autopay.ceiling_msat ?? 0, view.ceiling_msat);
-  const row = view.rows.find((r) => r.target === target.toLowerCase() && r.room === room);
   const preset = view.presets.find((p) => p.id === view.preset) ?? view.presets[0];
   if (!row || row.limit_msat === null) {
     const suggest = Math.min(Math.max(room ? preset?.room_msat ?? 0 : preset?.contact_msat ?? 0, cost), ceiling);

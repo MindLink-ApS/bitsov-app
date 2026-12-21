@@ -166,6 +166,7 @@ import {
   type Unread,
   priceBreakdown,
   messagePerPaymentMax,
+  grantPaymentMax,
   strangerName,
 } from './state';
 import type {
@@ -7158,9 +7159,12 @@ function Composer(props: {
     const peer = target().toLowerCase();
     const now = Math.max(props.now, Date.now());
     const cost = shown().msat;
+    // A first contact (or a re-admission) is capped as the node caps the owner's one-time OK.
+    const row = b?.rows.find(r => r.target.toLowerCase() === peer && !r.room);
+    const firstContact = !room() && (readmit() || !row || row.limit_msat === null);
     if (props.budgetStale || !g || b?.paused || b?.waiting_for_owner || props.spend?.state === 'pending' ||
         props.actions.noEnvelopeFor()?.toLowerCase() === peer || g.expires_at_ms <= now || cost === null ||
-        messagePerPaymentMax(g) < cost || (g.envelopes && (g.envelopes[peer] ?? 0) <= now)) return null;
+        grantPaymentMax(g, firstContact) < cost || (g.envelopes && (g.envelopes[peer] ?? 0) <= now)) return null;
     let remaining = Math.min(g.remaining_msat, g.recipient_left_msat_by_recipient?.[peer] ?? Infinity);
     if (b.autopay.state === 'open') {
       const local = appBudgetRemaining()!;

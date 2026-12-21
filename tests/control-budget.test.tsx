@@ -2544,6 +2544,32 @@ describe('budget rules', () => {
     expect(T).toBeGreaterThan(0);
   });
 
+  it('caps a first contact as the node does: its approved total, at most 100 sats and the signed per-payment limit', () => {
+    // The in-app weekly grant: 700 sats per payment, a 6-sat message cap.
+    const weekly = (per_call_max_msat: number): BudgetView['node_grant'] => ({
+      expires_at_ms: T + DAY, budget_msat: 17_500_000, remaining_msat: 17_500_000, per_call_max_msat,
+      message_per_payment_max_msat: 6_000, call_per_payment_max_msat: per_call_max_msat,
+    });
+    const view = open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }], { node_grant: weekly(700_000) });
+    // Admission, the first message and up to 10 sats of routing: 12 sats.
+    expect(budgetStand(view, NEW, false, 12_000)).toEqual({ kind: 'first', suggest: 50_000, ceiling: 500_000 });
+    expect(budgetStand(view, ROBIN, false, 12_000, true)).toEqual({ kind: 'first', suggest: 50_000, ceiling: 500_000, again: true });
+    expect(budgetStand(view, NEW, false, 100_000).kind).toBe('first');
+    expect(budgetStand(view, NEW, false, 100_001).kind).toBe('grant_limited');
+    // An ordinary message keeps the 6-sat cap.
+    expect(budgetStand(view, ROBIN, false, 12_000).kind).toBe('grant_limited');
+    expect(budgetStand(view, ROBIN, false, 6_000).kind).toBe('ok');
+    // A room never pays a first contact.
+    expect(budgetStand(view, ROOM, true, 12_000).kind).toBe('grant_limited');
+    // A signed limit below 12 sats refuses the 12-sat first contact.
+    const six = open([], { node_grant: weekly(6_000) });
+    expect(budgetStand(six, NEW, false, 12_000).kind).toBe('grant_limited');
+    expect(budgetStand(open([], { node_grant: weekly(11_999) }), NEW, false, 12_000).kind).toBe('grant_limited');
+    // A relation grant's envelope maximum is not reported here: the message cap stands.
+    const relation = open([], { node_grant: { ...weekly(700_000)!, envelopes: { [NEW]: T + DAY } } });
+    expect(budgetStand(relation, NEW, false, 12_000).kind).toBe('grant_limited');
+  });
+
 });
 
 describe('sample source budgets', () => {
