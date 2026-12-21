@@ -673,6 +673,17 @@ impl CallConsents {
         }
     }
 
+    /// Every open call ends: no further minute for any of them. A refusal
+    /// stays the answer, and each call stays pinned until its node shows it
+    /// closed. For the window closing while the app stays: no renderer is
+    /// left to carry a call, so none may pay another minute.
+    fn end_all(&mut self) {
+        for c in self.entries.iter_mut().filter(|c| c.phase.open()) {
+            c.phase = ConsentPhase::Ended;
+            c.confirmed_msat = None;
+        }
+    }
+
     /// Record the node's own view of the call (`GET /calls?peer=`). Closed
     /// when the node lists it with its hold closed, or with no hold and the
     /// call ended; or no longer lists it, which counts only once nothing of
@@ -13212,6 +13223,216 @@ pub(super) fn entry() {
     run();
 }
 
+/// Whether the box outlives its last window. Only the Mac keeps an app
+/// without windows alive in the Dock, so only there may closing the window
+/// leave the box running. Windows and Linux quit with their last window.
+const BOX_OUTLIVES_LAST_WINDOW: bool = cfg!(all(target_os = "macos", not(feature = "mobile")));
+
+/// What asked the event loop to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExitSignal {
+    /// `ExitRequested` with no code: the last window closed, nobody asked to quit.
+    LastWindowClosed,
+    /// `ExitRequested` with a code: the app itself asked to quit.
+    ExitWithCode,
+    /// `Exit`: the loop is ending (Cmd-Q and the menu's Quit end here on the Mac).
+    LoopEnding,
+}
+
+impl ExitSignal {
+    fn of(event: &RunEvent) -> Option<Self> {
+        match event {
+            RunEvent::ExitRequested { code: None, .. } => Some(Self::LastWindowClosed),
+            RunEvent::ExitRequested { code: Some(_), .. } => Some(Self::ExitWithCode),
+            RunEvent::Exit => Some(Self::LoopEnding),
+            _ => None,
+        }
+    }
+}
+
+/// How the app answers an [`ExitSignal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExitAnswer {
+    /// Keep the process, and the box under it, running without a window.
+    KeepBoxRunning,
+    /// A real quit: stop the box before the process ends.
+    StopBox,
+}
+
+/// Only a closed last window on a platform whose app outlives it keeps the box.
+/// Every quit stops it, and so does anything after a quit has begun: a window
+/// torn down by a quit must not hold the app open with its box already gone.
+fn exit_answer(signal: ExitSignal, box_outlives_last_window: bool, quit_begun: bool) -> ExitAnswer {
+    match signal {
+        ExitSignal::LastWindowClosed if box_outlives_last_window && !quit_begun => ExitAnswer::KeepBoxRunning,
+        _ => ExitAnswer::StopBox,
+    }
+}
+
+/// On the Mac, closing the main window hides it instead: the page that rings,
+/// shows the call banner and records a missed call lives in it. Never once a
+/// quit has begun, and never for any other window.
+fn close_hides_window(label: &str, box_outlives_last_window: bool, quit_begun: bool) -> bool {
+    label == MAIN_WINDOW_LABEL && box_outlives_last_window && !quit_begun
+}
+
+/// What the run loop did about a window closing or the loop ending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lifecycle {
+    /// The main window was hidden instead of closed; the box keeps running.
+    WindowHidden,
+    /// The last window was destroyed but the exit was prevented; the box keeps running.
+    KeptRunning,
+    /// A real quit: the box was stopped.
+    Stopped,
+}
+
+/// The run loop's part in keeping the box reachable and never orphaned.
+fn on_lifecycle_event<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    event: &RunEvent,
+    box_outlives_last_window: bool,
+    activity: &control::call_activity::CallActivity,
+) -> Option<Lifecycle> {
+    let state = app.state::<NodeState>();
+    let quit_begun = state.quitting.load(Ordering::SeqCst);
+    if let RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = event {
+        if !close_hides_window(label, box_outlives_last_window, quit_begun) {
+            return None;
+        }
+        let window = app.get_webview_window(label)?;
+        api.prevent_close();
+        let _ = window.hide();
+        return Some(Lifecycle::WindowHidden);
+    }
+    match exit_answer(ExitSignal::of(event)?, box_outlives_last_window, quit_begun) {
+        ExitAnswer::KeepBoxRunning => {
+            if let RunEvent::ExitRequested { api, .. } = event {
+                api.prevent_exit();
+            }
+            keep_box_without_window(&state);
+            Some(Lifecycle::KeptRunning)
+        }
+        ExitAnswer::StopBox => {
+            stop_box_for_quit(&state, activity);
+            Some(Lifecycle::Stopped)
+        }
+    }
+}
+
+/// The last window is gone anyway (the main window is normally only hidden,
+/// see `close_hides_window`) but the app stays. The box keeps running under
+/// this process, and every task that watches `quitting` keeps going. A call
+/// lived in the window (its sound, its microphone, the renderer that pays each
+/// minute), so every open call ends here the way local teardown ends one: no
+/// further minute is issued (one already under way settles first, as with
+/// End), nothing is sent to the node, and each call stays kept until its node
+/// shows it closed. The media socket closes. The call's hold on the system
+/// activity is released, but the activity itself is not shut down, so a call
+/// made after the window comes back still gets it.
+fn keep_box_without_window(state: &NodeState) {
+    state.call_consents.lock().unwrap().end_all();
+    stop_media_session(state);
+}
+
+/// A real quit: no orphan node with the person's keys. Refuse any later spawn,
+/// stop the registered node (including one a restore is still stopping), and
+/// end the call activity for good. A repeat is a no-op (`stop_for_quit`).
+fn stop_box_for_quit(state: &NodeState, activity: &control::call_activity::CallActivity) {
+    #[cfg(target_os = "ios")]
+    bitsov_ffi::call_audio::terminate();
+    activity.shutdown();
+    if let Some(proxy) = state.remote_proxy.lock().unwrap().take() {
+        proxy.stop();
+    }
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    state.stop_for_quit(NODE_SHUTDOWN_BUDGET);
+    #[cfg(any(mobile, feature = "mobile"))]
+    state.quitting.store(true, Ordering::SeqCst);
+}
+
+/// Dock click: show the main window (normally hidden, see `close_hides_window`),
+/// or build it again from the app's own window config if it was destroyed.
+/// Never after a quit has begun.
+#[cfg(all(target_os = "macos", not(feature = "mobile")))]
+fn reopen_main_window(app: &AppHandle) {
+    if app.state::<NodeState>().quitting.load(Ordering::SeqCst) {
+        return;
+    }
+    let window = match app.get_webview_window(MAIN_WINDOW_LABEL) {
+        Some(window) => window,
+        None => {
+            let Some(config) = app.config().app.windows.iter().find(|w| w.label == MAIN_WINDOW_LABEL) else {
+                return;
+            };
+            match tauri::WebviewWindowBuilder::from_config(app, config).and_then(|builder| builder.build()) {
+                Ok(window) => window,
+                Err(error) => {
+                    eprintln!("[window] could not open the main window again: {error}");
+                    return;
+                }
+            }
+        }
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+#[cfg(any(test, all(target_os = "macos", not(feature = "mobile"))))]
+/// Marks that the person has been told the box keeps running. True only the
+/// first time, so the notice is shown once, ever. A marker that cannot be
+/// written skips the notice rather than repeat it.
+fn claim_close_notice(data_dir: &Path) -> bool {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(data_dir.join(CLOSE_NOTICE_MARKER))
+        .is_ok()
+}
+
+#[cfg(any(test, all(target_os = "macos", not(feature = "mobile"))))]
+const CLOSE_NOTICE_MARKER: &str = "close-keeps-running-notice";
+
+#[cfg(any(test, all(target_os = "macos", not(feature = "mobile"))))]
+/// The notice, in Danish when the first preferred language is Danish.
+fn close_notice_body(danish: bool) -> &'static str {
+    if danish {
+        "BitSov kører videre, så du kan få beskeder og opkald. Vælg Afslut i menuen for at lukke helt."
+    } else {
+        "BitSov keeps running so you can get messages and calls. Choose Quit in the menu to close fully."
+    }
+}
+
+#[cfg(any(test, all(target_os = "macos", not(feature = "mobile"))))]
+/// Whether the first entry of `defaults read -g AppleLanguages` is Danish.
+fn first_language_is_danish(defaults_output: &str) -> bool {
+    defaults_output
+        .split(|c: char| matches!(c, '(' | ')' | ',' | '"') || c.is_whitespace())
+        .find(|word| !word.is_empty())
+        .is_some_and(|word| word.to_ascii_lowercase().starts_with("da"))
+}
+
+/// The first time the window closes with the box still running, say so once
+/// through the notification path the app already uses. No permission is asked
+/// for here.
+#[cfg(all(target_os = "macos", not(feature = "mobile")))]
+fn tell_once_box_keeps_running(app: &AppHandle) {
+    use tauri_plugin_notification::NotificationExt;
+    let Ok(dir) = app.path().app_data_dir() else { return };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if !claim_close_notice(&dir) {
+            return;
+        }
+        let danish = std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "-g", "AppleLanguages"])
+            .output()
+            .is_ok_and(|out| first_language_is_danish(&String::from_utf8_lossy(&out.stdout)));
+        let _ = app.notification().builder().title("BitSov").body(close_notice_body(danish)).show();
+    });
+}
+
 fn run() {
     // Assistant mock path: sealed window only. Never construct NodeState (that
     // builds a reqwest client), never register wallet commands, never spawn the
@@ -13265,7 +13486,11 @@ fn run() {
         if let RunEvent::Opened { urls } = &event {
             crate::pairing_link_ios::receive(urls.iter().map(|url| url.as_str()));
         }
-        // Stop the supervised node on exit — no orphan node with the user's keys.
+        #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+        if let RunEvent::Reopen { .. } = &event {
+            reopen_main_window(app);
+        }
+        // Stop the supervised node on quit — no orphan node with the user's keys.
         //
         // BOTH events are required (app #16). `ExitRequested` fires when the last
         // window closes, which on macOS does NOT quit the app; Cmd-Q goes through
@@ -13274,21 +13499,22 @@ fn run() {
         // the user's keys loaded, still holding 3141/9735/9736. Reproduced before the
         // fix — the node's ppid went from the GUI's pid to 1 on quit.
         //
+        // On the Mac, closing the main window is not a quit: the window is hidden,
+        // not destroyed, so the page that rings, shows the call banner and records
+        // a missed call keeps running, and so does the box under this process. Should
+        // the last window be destroyed anyway, the exit is prevented and the box still
+        // runs. It is never an orphan: Cmd-Q, the menu's Quit and an exit with a code
+        // still stop it here (`on_lifecycle_event`).
+        //
         // A repeated shutdown event is a no-op, and a restore in flight can neither
         // hide its old node from this nor start a new one after it (`stop_for_quit`).
-        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-            #[cfg(target_os = "ios")]
-            bitsov_ffi::call_audio::terminate();
-            control::call_activity::CallActivity::system().shutdown();
-            let state = app.state::<NodeState>();
-            if let Some(proxy) = state.remote_proxy.lock().unwrap().take() {
-                proxy.stop();
-            }
-            #[cfg(all(desktop, not(feature = "mobile")))]
-            state.stop_for_quit(NODE_SHUTDOWN_BUDGET);
-            #[cfg(any(mobile, feature = "mobile"))]
-            state.quitting.store(true, Ordering::SeqCst);
+        let lifecycle = on_lifecycle_event(app, &event, BOX_OUTLIVES_LAST_WINDOW, control::call_activity::CallActivity::system());
+        #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+        if matches!(lifecycle, Some(Lifecycle::WindowHidden | Lifecycle::KeptRunning)) {
+            tell_once_box_keeps_running(app);
         }
+        #[cfg(not(all(target_os = "macos", not(feature = "mobile"))))]
+        let _ = lifecycle;
     });
 }
 
@@ -14224,6 +14450,130 @@ mod mcp_command_tests {
             code::NO_TOPICS, code::PRESET_TOO_WIDE, code::NOT_SAVED, code::PAIRING_CLOSED, code::TOPIC_NOT_ALLOWED] {
             assert!(value.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{value}");
         }
+    }
+}
+
+#[cfg(test)]
+mod close_keeps_box_tests {
+    use super::*;
+
+    struct NoActivity;
+    impl control::call_activity::ActivityDriver for NoActivity {
+        fn begin(&self) {}
+        fn end(&self) {}
+    }
+
+    #[test]
+    fn closing_the_last_mac_window_keeps_the_box_running() {
+        assert_eq!(exit_answer(ExitSignal::LastWindowClosed, true, false), ExitAnswer::KeepBoxRunning);
+    }
+
+    #[test]
+    fn every_quit_stops_the_box() {
+        for outlives in [true, false] {
+            for quit_begun in [true, false] {
+                for signal in [ExitSignal::ExitWithCode, ExitSignal::LoopEnding] {
+                    assert_eq!(exit_answer(signal, outlives, quit_begun), ExitAnswer::StopBox, "{signal:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn closing_the_main_mac_window_hides_it_until_a_quit_begins() {
+        assert!(close_hides_window(MAIN_WINDOW_LABEL, true, false));
+        assert!(!close_hides_window(MAIN_WINDOW_LABEL, true, true), "a quit closes it for real");
+        assert!(!close_hides_window(MAIN_WINDOW_LABEL, false, false), "Windows and Linux close it");
+        assert!(!close_hides_window(ASSISTANT_WINDOW_LABEL, true, false), "only the main window");
+    }
+
+    #[test]
+    fn windows_and_linux_still_quit_with_their_last_window() {
+        assert_eq!(exit_answer(ExitSignal::LastWindowClosed, false, false), ExitAnswer::StopBox);
+    }
+
+    #[test]
+    fn a_window_torn_down_by_a_quit_does_not_hold_the_app_open() {
+        assert_eq!(exit_answer(ExitSignal::LastWindowClosed, true, true), ExitAnswer::StopBox);
+    }
+
+    #[test]
+    fn only_the_mac_desktop_app_outlives_its_last_window() {
+        assert_eq!(BOX_OUTLIVES_LAST_WINDOW, cfg!(target_os = "macos") && !cfg!(feature = "mobile"));
+    }
+
+    #[test]
+    fn a_closed_window_ends_the_call_media_but_not_the_box_or_later_calls() {
+        let state = NodeState::default();
+        let activity = control::call_activity::CallActivity::new(Box::new(NoActivity));
+        install_media_session(&state, "call-1", false, None, Arc::new(activity.hold("call-1")));
+        assert!(activity.is_active());
+
+        keep_box_without_window(&state);
+
+        assert!(state.media.lock().unwrap().is_none(), "the window that carried the call is gone");
+        assert_eq!(activity.holds("call-1"), 0, "the call's hold is released");
+        assert!(!state.quitting.load(Ordering::SeqCst), "the box keeps running");
+        let later = activity.hold("call-2");
+        assert!(activity.is_active(), "a call after the window returns still gets the activity");
+        later.release();
+    }
+
+    #[test]
+    fn a_closed_window_pays_no_further_minute_of_any_call() {
+        const MINUTES: control::MinutesConsent = control::MinutesConsent {
+            block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None,
+        };
+        let state = NodeState::default();
+        {
+            let mut consents = state.call_consents.lock().unwrap();
+            for (call, peer) in [("call-1", "peer-a"), ("call-2", "peer-b"), ("call-3", "peer-c")] {
+                consents.register("node-1".into(), peer, call, MINUTES, 0).expect("consent");
+            }
+            consents.admit("node-1", "peer-a", "call-1");
+            consents.refuse("node-1", "peer-c", "call-3", "test_refused", "Refused for this test.");
+        }
+
+        keep_box_without_window(&state);
+
+        let consents = state.call_consents.lock().unwrap();
+        let phase = |peer: &str, call: &str| consents.find("node-1", peer, call).expect("kept").phase.clone();
+        assert_eq!(phase("peer-a", "call-1"), ConsentPhase::Ended, "an admitted call pays no further minute");
+        assert_eq!(phase("peer-b", "call-2"), ConsentPhase::Ended, "an offer under way pays no minute");
+        assert!(matches!(phase("peer-c", "call-3"), ConsentPhase::Refused { .. }), "a refusal stays the answer");
+        assert_eq!(consents.pinned_count("node-1"), 3, "each call stays kept until its node shows it closed");
+    }
+
+    #[test]
+    fn a_real_quit_ends_the_activity_and_refuses_a_new_box() {
+        let state = NodeState::default();
+        let activity = control::call_activity::CallActivity::new(Box::new(NoActivity));
+        let _call = activity.hold("call-1");
+
+        stop_box_for_quit(&state, &activity);
+
+        assert!(state.quitting.load(Ordering::SeqCst), "no box may start after quit");
+        assert!(!activity.is_active());
+        let _late = activity.hold("call-2");
+        assert!(!activity.is_active(), "quit ends the activity for good");
+    }
+
+    #[test]
+    fn the_close_notice_is_claimed_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(claim_close_notice(dir.path()));
+        assert!(!claim_close_notice(dir.path()));
+        assert!(!claim_close_notice(&dir.path().join("missing")), "no marker, no notice");
+    }
+
+    #[test]
+    fn the_close_notice_follows_the_first_preferred_language() {
+        assert!(first_language_is_danish("(\n    \"da-DK\",\n    \"en-US\"\n)\n"));
+        assert!(first_language_is_danish("(\n    da\n)\n"));
+        assert!(!first_language_is_danish("(\n    \"en-DK\",\n    \"da-DK\"\n)\n"));
+        assert!(!first_language_is_danish(""));
+        assert!(close_notice_body(true).starts_with("BitSov kører videre"));
+        assert!(close_notice_body(false).starts_with("BitSov keeps running"));
     }
 }
 
@@ -34149,6 +34499,111 @@ mod stop_adapter_tests {
             "a process we do not own must survive our stop"
         );
         let _ = stop_supervised_node(&foreign, Duration::from_secs(10)); // cleanup
+    }
+
+    struct NoActivity;
+    impl control::call_activity::ActivityDriver for NoActivity {
+        fn begin(&self) {}
+        fn end(&self) {}
+    }
+
+    /// Runs the real lifecycle handler on the mock runtime with a real node child
+    /// registered in the test. The main window is closed at Ready; `on_pass` runs
+    /// on each later pass of the loop, which ends once the last window is really gone and the exit is not prevented.
+    fn run_lifecycle(
+        box_outlives_last_window: bool,
+        mut on_pass: impl FnMut(&AppHandle<tauri::test::MockRuntime>, &control::call_activity::CallActivity, u32) + 'static,
+    ) -> Vec<Lifecycle> {
+        let app = tauri::test::mock_builder().manage(NodeState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let main = tauri::WebviewWindowBuilder::new(&app, MAIN_WINDOW_LABEL, Default::default()).build().unwrap();
+        let activity = control::call_activity::CallActivity::new(Box::new(NoActivity));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let mut pass = 0;
+        app.run_return(move |handle, event| {
+            if let Some(lifecycle) = on_lifecycle_event(handle, &event, box_outlives_last_window, &activity) {
+                log.lock().unwrap().push(lifecycle);
+            }
+            match event {
+                RunEvent::Ready => main.close().unwrap(),
+                RunEvent::MainEventsCleared => {
+                    pass += 1;
+                    on_pass(handle, &activity, pass);
+                }
+                _ => {}
+            }
+        });
+        let seen = seen.lock().unwrap().clone();
+        seen
+    }
+
+    fn spawn_node(state: &NodeState) -> (u32, tempfile::TempDir) {
+        let (mut cmd, dir) = fixture(HONOURS_TERM);
+        let pid = state.spawn_child(&mut cmd).expect("spawn through NodeState").id();
+        await_file(&dir.path().join("ready"), "test node never signalled readiness");
+        (pid, dir)
+    }
+
+    #[test]
+    fn on_the_mac_close_hides_the_window_and_quit_still_stops_the_node() {
+        let node = Arc::new(Mutex::new(None));
+        let checks = Arc::new(Mutex::new(Vec::new()));
+        let (node_in, checks_in) = (node.clone(), checks.clone());
+        let seen = run_lifecycle(true, move |handle, activity, pass| {
+            let state = handle.state::<NodeState>();
+            let mut checks = checks_in.lock().unwrap();
+            match pass {
+                // The main window was closed at Ready: it is still there, only hidden.
+                1 => {
+                    checks.push(("the closed window is hidden, not destroyed", handle.get_webview_window(MAIN_WINDOW_LABEL).is_some()));
+                    let (pid, dir) = spawn_node(&state);
+                    *node_in.lock().unwrap() = Some((pid, dir));
+                }
+                // Cmd-Q and the menu's Quit end the loop with `Exit`.
+                2 => {
+                    let pid = node_in.lock().unwrap().as_ref().unwrap().0;
+                    checks.push(("the box runs while the window is hidden", alive(pid)));
+                    checks.push(("nothing has quit", !state.quitting.load(Ordering::SeqCst)));
+                    let quit = on_lifecycle_event(handle, &RunEvent::Exit, true, activity);
+                    checks.push(("Quit stops the box", quit == Some(Lifecycle::Stopped)));
+                    checks.push(("the node is gone when Quit returns", !alive(pid)));
+                    // The quit then takes the window down for real, and the loop ends.
+                    handle.get_webview_window(MAIN_WINDOW_LABEL).unwrap().close().unwrap();
+                }
+                _ => {}
+            }
+        });
+        for (what, ok) in checks.lock().unwrap().iter() {
+            assert!(ok, "{what}");
+        }
+        assert_eq!(checks.lock().unwrap().len(), 5);
+        assert_eq!(seen, vec![Lifecycle::WindowHidden, Lifecycle::Stopped, Lifecycle::Stopped],
+            "hidden once; the window closed by the quit, and the loop's own Exit, stop (a no-op by then)");
+        drop(node);
+    }
+
+    #[test]
+    fn on_windows_and_linux_closing_the_last_window_still_stops_the_node() {
+        let checks = Arc::new(Mutex::new(Vec::new()));
+        let app = tauri::test::mock_builder().manage(NodeState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let (pid, _dir) = spawn_node(&app.state::<NodeState>());
+        let main = tauri::WebviewWindowBuilder::new(&app, MAIN_WINDOW_LABEL, Default::default()).build().unwrap();
+        let activity = control::call_activity::CallActivity::new(Box::new(NoActivity));
+        let (checks_in, seen) = (checks.clone(), Arc::new(Mutex::new(Vec::new())));
+        let log = seen.clone();
+        app.run_return(move |handle, event| {
+            let lifecycle = on_lifecycle_event(handle, &event, false, &activity);
+            if let Some(lifecycle) = lifecycle { log.lock().unwrap().push(lifecycle); }
+            match event {
+                RunEvent::Ready => main.close().unwrap(),
+                RunEvent::ExitRequested { .. } => checks_in.lock().unwrap().push(!alive(pid)),
+                _ => {}
+            }
+        });
+        assert_eq!(*checks.lock().unwrap(), vec![true], "the last window closing stopped the node");
+        assert_eq!(*seen.lock().unwrap(), vec![Lifecycle::Stopped, Lifecycle::Stopped]);
     }
 
     #[test]

@@ -16,6 +16,8 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ...HOST_COPY_MONEY_DA,
   ['A contact approval requires the exact retry price.', 'En godkendelse af kontakten kræver den præcise pris for det nye forsøg.'],
   ['No app storage.', 'Appen har ikke sit lager klar.'],
+  // The host shows this one itself, as a Mac notification, in the same two languages.
+  ['BitSov keeps running so you can get messages and calls. Choose Quit in the menu to close fully.', 'BitSov kører videre, så du kan få beskeder og opkald. Vælg Afslut i menuen for at lukke helt.'],
   ['Your box’s approval ends before this call could end, and the call would stop there. Nothing was sent or paid. Ask the person who set up your box for a new approval.', 'Godkendelsen fra din boks udløber, før opkaldet kan nå at slutte, så opkaldet ville stoppe der. Intet blev sendt eller betalt. Bed den, der har sat din boks op, om en ny godkendelse.'],
   ['The connection changed during authentication.', 'Forbindelsen ændrede sig under godkendelsen.'],
   ['The connection changed during its network check.', 'Forbindelsen ændrede sig under netværkstjekket.'],
