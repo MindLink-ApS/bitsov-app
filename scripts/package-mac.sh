@@ -191,6 +191,9 @@ if [ "$TARGETED" = 1 ]; then
 fi
 if [ "$BETA" = 1 ]; then
   BUILD_ARGS+=(--config src-tauri/tauri.beta.conf.json)
+  # Beta builds offer video on node-routed calls (docs/CALLS.md: both nodes can
+  # read the video and the call card says so). A sealed build keeps video off.
+  export VITE_CALL_VIDEO=node
 fi
 if [ "$REMOTE_ONLY" = 1 ]; then
   BUILD_ARGS+=(--config src-tauri/tauri.remote-only.conf.json)
