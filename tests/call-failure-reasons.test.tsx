@@ -9,13 +9,14 @@ import type { BreakerStatus } from '../src/control/ownerApproval';
 import type { ActionError, BudgetView, CallQuote, CallReceipt, NodeGrantSummary } from '../src/control/types';
 import type { MinutesDeps } from '../src/control/callMinutes';
 import { setLanguagePref } from '../src/i18n';
+import { resetContactsForTests, setPetname } from '../src/control/petnames';
 
 // A failed call says why, in plain words, before more taps are spent: the call
 // button and its confirm never show the host's raw text, a node with no payment
 // path to the contact and a redial refused for spending speed each get their own
 // line, and a redial the node's 10-minute window cannot hold is said before Ring.
 
-afterEach(() => { setLanguagePref('en'); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); document.body.replaceChildren(); });
+afterEach(() => { resetContactsForTests(); setLanguagePref('en'); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); document.body.replaceChildren(); });
 
 const A = 'a'.repeat(64);
 const ID = '0123456789abcdef0123456789abcdef';
@@ -85,8 +86,8 @@ function engine(opts: { refuse?: () => Promise<Outcome<CallReceipt>>; grant?: No
 
 const VELOCITY_HOST = 'Spending is too fast for this grant. Nothing was sent. Wait before trying again.';
 const VELOCITY = {
-  en: 'Your box has set aside as much as it may in 10 minutes. Nothing was paid. Try again within 10 minutes.',
-  da: 'Din boks har sat så meget til side, som den må på 10 minutter. Intet er betalt. Prøv igen om højst 10 minutter.',
+  en: 'Your box has set aside as much as it may in 10 minutes. Nothing was paid. Try again shortly.',
+  da: 'Din boks har sat så meget til side, som den må på 10 minutter. Intet er betalt. Prøv igen om lidt.',
 } as const;
 const NO_ROUTE_UNKNOWN = 'Outcome unknown; another spend is blocked until reconciled. /messages/compose failed (502): failed to pay recipient invoice: no route';
 const NO_ROUTE = {
@@ -114,6 +115,7 @@ describe('why a placed call failed', () => {
 
   it.each(['en', 'da'] as const)('no payment path with an unknown outcome names the contact and claims nothing about money (%s)', async (lang) => {
     setLanguagePref(lang);
+    setPetname(A, 'Bo');
     const e = engine({ refuse: async () => fail('spend_unknown', NO_ROUTE_UNKNOWN) });
     await e.engine.place(A, 'audio', QUOTE);
     expect(e.last()).toMatchObject({ phase: 'ended', error: NO_ROUTE[lang], endRaw: NO_ROUTE_UNKNOWN });
@@ -123,9 +125,18 @@ describe('why a placed call failed', () => {
   it.each(['en', 'da'] as const)('no payment path the host proved unpaid says nothing was paid (%s)', async (lang) => {
     setLanguagePref(lang);
     const raw = 'Not sent - nothing was paid. failed to pay recipient invoice: no route';
+    setPetname(A, 'Bo');
     const e = engine({ refuse: async () => fail('not_dispatched', raw) });
     await e.engine.place(A, 'audio', QUOTE);
     expect(e.last()).toMatchObject({ phase: 'ended', error: NO_ROUTE_UNPAID[lang], endRaw: raw, paidMsat: 0, unknownCount: 0 });
+  });
+
+  it('the no-route money line uses the owner\'s own name for them, never their self-chosen name or an id', async () => {
+    // engine() wires nameOf to their self-chosen 'Bo'; with no name of the owner's own the line says "New contact".
+    const e = engine({ refuse: async () => fail('spend_unknown', NO_ROUTE_UNKNOWN) });
+    await e.engine.place(A, 'audio', QUOTE);
+    expect(e.last().error).toBe('Your box cannot reach New contact yet. Try again shortly.');
+    expect(e.last().error).not.toContain(A.slice(0, 8));
   });
 
   it('any other failure keeps the generic line with the host text under Details', async () => {
@@ -212,7 +223,7 @@ describe('the call button says why in one visible line', () => {
     await open(source(grantWith(breakers(1_000_000, 995_000))), false);
     await vi.waitFor(() => expect(call().disabled).toBe(false));
     call().click();
-    const words = lang === 'en' ? 'Your box has set aside as much as it may in 10 minutes. Try again within 10 minutes.' : 'Din boks har sat så meget til side, som den må på 10 minutter. Prøv igen om højst 10 minutter.';
+    const words = lang === 'en' ? 'Your box has set aside as much as it may in 10 minutes. Try again shortly.' : 'Din boks har sat så meget til side, som den må på 10 minutter. Prøv igen om lidt.';
     await vi.waitFor(() => expect($('[data-call-velocity]')?.textContent).toBe(words));
     expect($<HTMLButtonElement>('[data-call-confirm="audio"]')!.disabled).toBe(true);
   });
@@ -245,10 +256,10 @@ describe('Ring again on an ended call', () => {
   }
 
   it('a redial the window cannot take says so instead of offering Ring', async () => {
-    const placed = card(async () => ok(QUOTE), () => 'Your box has set aside as much as it may in 10 minutes. Try again within 10 minutes.');
+    const placed = card(async () => ok(QUOTE), () => 'Your box has set aside as much as it may in 10 minutes. Try again shortly.');
     await vi.waitFor(() => expect($('[data-call-again]')).not.toBeNull());
     $<HTMLButtonElement>('[data-call-again]')!.click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain('Your box has set aside as much as it may in 10 minutes. Try again within 10 minutes.'));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Your box has set aside as much as it may in 10 minutes. Try again shortly.'));
     expect($('[data-call-again-confirm]')).toBeNull();
     expect(placed).not.toHaveBeenCalled();
   });

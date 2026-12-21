@@ -15,7 +15,7 @@ import { t as tr, type CopyKey } from '../i18n';
 import { appPlatform, type AppPlatform } from '../platform';
 import { MESSAGE_PAYMENT_CAP_MSAT } from './ownerApproval';
 import { provenUnpaid } from './paymentOutcome';
-import { asActionError, messagePerPaymentMax, velocityShort } from './state';
+import { asActionError, messagePerPaymentMax, peerPlainName, velocityShort } from './state';
 import { amount } from './format';
 import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
 import { callHoldMsat, callMinHoldMsat } from './ringBudget';
@@ -1785,7 +1785,8 @@ export function createCallEngine(deps: CallDeps) {
         else if (r.error.code === 'grant_velocity') endSaying(() => tr('caCallVelocity'), r.error.message);
         // No route to them: their name and the next step. "Nothing was paid" only when the host proved it.
         else if (noRoute(r.error)) {
-          const name = deps.nameOf?.(peer) ?? peer.slice(0, 8);
+          // A money line: the owner's own name for them, never their self-chosen name or an id.
+          const name = peerPlainName(peer);
           const unpaid = (deps.provenUnpaid ?? provenUnpaid)(r.error.code);
           endSaying(() => tr(unpaid ? 'caCallNoRouteNothingPaid' : 'caCallNoRoute', name), r.error.message);
         }
