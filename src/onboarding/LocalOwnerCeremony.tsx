@@ -68,6 +68,8 @@ export function LocalOwnerCeremony(props: {
   const [phrase, setPhrase] = createSignal('');
   const [indices, setIndices] = createSignal<number[]>([]);
   const [busy, setBusy] = createSignal(false);
+  // The confirm is out: the box is being written and restarted. Say so, not "not confirmed".
+  const [finishing, setFinishing] = createSignal(false);
   const [error, setError] = createSignal('');
   let words = ['', '', ''];
   let ceremonyId: string | undefined;
@@ -143,7 +145,7 @@ export function LocalOwnerCeremony(props: {
     const nodeId = pendingNodeId;
     const trustNodeId = disclosureShown && !expired ? nodeId : undefined;
     const submitted = words.map(w => w.trim().toLowerCase());
-    clear(); setStep('uncertain');
+    clear(); setStep('uncertain'); setFinishing(true);
     try {
       if (trustNodeId) props.onTrustPending?.(trustNodeId);
       props.onFinishing?.();
@@ -163,7 +165,7 @@ export function LocalOwnerCeremony(props: {
       // outlive a finalize that failed.
       if (trustNodeId) props.onTrustPendingCancelled?.();
       throw e;
-    } finally { submitted.fill(''); }
+    } finally { submitted.fill(''); if (alive) setFinishing(false); }
   });
   // The phrase is read once, cleared from the field at once, and handed to the
   // host, which passes it to the node only. Nothing keeps or logs it.
@@ -241,7 +243,10 @@ export function LocalOwnerCeremony(props: {
         </div>
       </Show>
     </Show>
-    <Show when={step() === 'uncertain'}>
+    <Show when={step() === 'uncertain' && finishing()}>
+      <p role="status" data-owner-finishing>{t('obLocalSetupFinishing')}</p>
+    </Show>
+    <Show when={step() === 'uncertain' && !finishing()}>
       <p>{t('obLocalSetupUncertain')}</p>
       <button disabled={busy()} onClick={() => run(async () => {
         props.onFinishing?.();

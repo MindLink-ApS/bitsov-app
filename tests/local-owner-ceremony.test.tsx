@@ -218,3 +218,24 @@ it('says it is an unsigned development build only when the private Keychain is n
   expect(document.querySelector('[data-owner-unsigned-note]')).toBeNull();
   expect(document.body.textContent).not.toContain('unsigned');
 });
+
+it('while the confirmed words are being saved, it says the box is being set up, never "not confirmed"', async () => {
+  let finish!: () => void;
+  mount({ finalize: vi.fn(() => new Promise<void>(r => { finish = r; })) });
+  await click('Create identity'); await click('I wrote it down');
+  await click('Confirm with Touch ID');
+  expect(document.querySelector('[data-owner-finishing]')?.textContent).toBe(enCopy.obLocalSetupFinishing);
+  expect(document.querySelector('[data-owner-finishing]')?.getAttribute('role')).toBe('status');
+  expect(document.body.textContent).not.toContain(enCopy.obLocalSetupUncertain);
+  expect([...document.querySelectorAll('button')].some(b => b.textContent === 'Check your box and continue')).toBe(false);
+  finish(); await tick();
+  expect(document.querySelector('[data-owner-finishing]')).toBeNull();
+});
+it('a finalize that fails still ends on "not confirmed" with the check button', async () => {
+  mount({ finalize: vi.fn(async () => { throw 'Outcome unknown; check the node'; }) });
+  await click('Create identity'); await click('I wrote it down');
+  await click('Confirm with Touch ID');
+  expect(document.querySelector('[data-owner-finishing]')).toBeNull();
+  expect(document.body.textContent).toContain(enCopy.obLocalSetupUncertain);
+  expect(daCopy.obLocalSetupFinishing).toBe('Din boks bliver sat op. Det kan tage op til to minutter. Hold BitSov åben.');
+});
