@@ -302,6 +302,36 @@ describe('beta funding cap', () => {
     expect(host.querySelector('.funded')).not.toBeNull();
   });
 
+  it.each([
+    ['da', 'reached', 'Din boks har nået loftet. Sæt ikke mere ind.'],
+    ['en', 'reached', 'Your box has reached the ceiling. Add nothing more.'],
+    ['da', 'unread', 'Saldoen er ikke læst endnu. Prøv igen om lidt.'],
+    ['en', 'unread', 'The balance is not read yet. Try again soon.'],
+  ] as const)('%s, cap %s on a fresh read behind a stale gate: the deposit panel says the real line, never [object Object]', async (lang, why, line) => {
+    setLanguagePref(lang);
+    markWordsSaved(NODE);
+    const stale = () => fundingGate(NODE, walletOf(1_000, 1_000), true, 50_000, 0);
+    const fresh = why === 'reached' ? walletOf(50_000, 50_000) : null;
+    const mount = (state: unknown) => {
+      const { source } = stubSource(fresh);
+      const fundState = vi.fn(async () => state);
+      const guarded = fundingSource(() => ({ ...source, fundState } as unknown as Source), () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+      host = document.createElement('div'); document.body.append(host);
+      dispose = render(() => <Fund source={guarded} ready={() => true} gate={stale} />, host);
+    };
+    // A new deposit: the start is refused at the box's fresh balance.
+    mount(null);
+    await flush();
+    host!.querySelector<HTMLFormElement>('form.panel')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(host!.querySelector('[data-fund-refused]')?.textContent).toBe(line));
+    expect(host!.textContent).not.toContain('[object Object]');
+    dispose!(); host!.remove();
+    // A deposit under way without an address: the fallback address request is refused the same way.
+    mount({ current_step: 'awaiting_funding', tier: 'full', funding_address: null, funding_amount_sats_required: 10_000, funding_amount_sats_received: 0, funding_evidence: null, funded: false });
+    await vi.waitFor(() => expect(host!.querySelector('[data-fund-refused]')?.textContent).toBe(line));
+    expect(host!.textContent).not.toContain('[object Object]');
+  });
+
   it('cap words: one ceiling word ("loftet"), no beta, no unproven money promise, no Mac', async () => {
     const { t } = await import('../src/i18n');
     const keys = ['fundWordsNote', 'fundCapLine', 'fundCapReached', 'fundCapOver', 'fundCapClamp', 'fundCapLowered', 'fundCapOnchain'] as const;

@@ -25,9 +25,9 @@ import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type Pairing
 import { amount as fmtAmount } from './control/format';
 import { ControlCenter } from './control/Shell';
 import { markLocalSetupCompleted } from './control/setupSession';
-import { markWordsSaved, type FundingGate } from './control/fundingGate';
+import { fundingRefusal, markWordsSaved, type FundingGate } from './control/fundingGate';
 import { CapLines, WordsFirst } from './control/FundingGateNote';
-import { INITIAL_PILL_STATUS, pillStatusAfter, transientNodeError, type PillStatus } from './control/state';
+import { asActionError, INITIAL_PILL_STATUS, pillStatusAfter, transientNodeError, type PillStatus } from './control/state';
 import { hostSource, inHost, sampleRequest, type SampleStart, type Source } from './control/source';
 import { sampleSource } from './control/sample';
 import type { DeviceView, FundingAddress, FundState } from './control/types';
@@ -907,6 +907,10 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
   const [error, setError] = createSignal<{ message: string; summary?: 'obFundStateFailed' } | null>(null);
   // Kept apart from a status-read failure, which must not replace it.
   const [startError, setStartError] = createSignal<{ message: string; summary: 'obFundStartFailed' } | null>(null);
+  // The funding guard's own refusal (words, cap, balance unread), read fresh at the box: shown as its plain line.
+  const [refused, setRefused] = createSignal<string | null>(null);
+  // A rejection as text: a string as it is, an error object by its message, never "[object Object]".
+  const errorText = (e: unknown) => (typeof e === 'string' ? e : asActionError(e).message);
 
   // On a slow node a read can outlast the 3 s poll. Only the newest read may write,
   // a poll tick is skipped while one is in flight, and nothing writes once the
@@ -949,16 +953,19 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
           if (stale(id)) return;
           setAddress(fallback);
           setAddressError(null);
+          setRefused(null);
         } catch (e) {
           if (stale(id)) return;
+          const words = fundingRefusal(e);
+          if (words) { setRefused(words); setAddressError(null); return; }
           // The wallet backend may not expose one (only embedded LDK does); the
           // state address is primary, but say so instead of waiting forever.
-          setAddressError(isMoneyNotReady(e) ? null : String(e));
+          setAddressError(isMoneyNotReady(e) ? null : errorText(e));
         }
       }
     } catch (e) {
       if (stale(id)) return;
-      setError({ message: String(e), summary: 'obFundStateFailed' });
+      setError({ message: errorText(e), summary: 'obFundStateFailed' });
     }
   };
 
@@ -991,6 +998,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
     if (props.moneyBlocked?.() || wordsHeld() || capHeld()) return;
     // Trying again retires the previous start failure, including a bad amount.
     setStartError(null);
+    setRefused(null);
     const value = Number(amount());
     if (!Number.isInteger(value) || value < 1 || value > 4_294_967_295) {
       setError({ message: t('obWholeSats') });
@@ -1012,7 +1020,9 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       // The read still in flight must not clear this failure.
       latest++;
       if (disposed) return;
-      if (!isMoneyNotReady(e)) setStartError({ message: String(e), summary: 'obFundStartFailed' });
+      const words = fundingRefusal(e);
+      if (words) setRefused(words);
+      else if (!isMoneyNotReady(e)) setStartError({ message: errorText(e), summary: 'obFundStartFailed' });
     } finally {
       if (!disposed) setBusy(false);
     }
@@ -1136,6 +1146,9 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       </Show>
 
 
+      <Show when={refused()}>
+        <p class="hint" role="status" data-fund-refused>{refused()}</p>
+      </Show>
       <Show when={startError()}>
         <SoftError message={startError()!.message} summary={t('obFundStartFailed')} />
       </Show>

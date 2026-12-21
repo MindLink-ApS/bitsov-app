@@ -153,6 +153,13 @@ export const WORDS_NOT_SAVED = 'words_not_saved';
 export const BETA_CAP_REACHED = 'beta_cap_reached';
 export const BETA_CAP_UNREAD = 'beta_cap_unread';
 
+/** A refusal from `fundingSource`: its own plain line (words, cap reached or full, balance unread), or null for any other error. */
+export function fundingRefusal(e: unknown): string | null {
+  if (!e || typeof e !== 'object' || !('code' in e) || !('message' in e)) return null;
+  const { code, message } = e as { code: unknown; message: unknown };
+  return [WORDS_NOT_SAVED, BETA_CAP_REACHED, BETA_CAP_UNREAD].includes(code as string) && typeof message === 'string' ? message : null;
+}
+
 /** Every call that makes a way for money to come in. The hub's starter channel is not one. */
 const fundingMethods = new Set<keyof Source>(['fundingAddress', 'fundStart', 'sponsorRequest', 'invoiceCreate']);
 
