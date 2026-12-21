@@ -208,7 +208,7 @@ it('localizes the room empty state, notices, composer and payment outcomes in Da
   setPetname(A, 'Bo');
   mount = document.createElement('div'); document.body.append(mount);
   dispose = render(() => <RoomThread read="ok" room={{ id: 'room', roster: [SAMPLE_OWN_ID, A], salt: '00', at: 0 }}
-    ownId={SAMPLE_OWN_ID} nameOf={() => 'Ada'} messages={[]} deliveries={{}} earlier loadingEarlier={false}
+    ownId={SAMPLE_OWN_ID} name="Ada" nameOf={() => 'Ada'} messages={[]} deliveries={{}} earlier loadingEarlier={false}
     onEarlier={() => {}} sends={sends()} fresh={{}} seenEntrances={new Set()} info={() => undefined}
     quote={async () => null} moneyBlocked canSpend={false} now={0} send={async () => []}
     onLeave={() => {}} onContext={() => {}} />, mount);

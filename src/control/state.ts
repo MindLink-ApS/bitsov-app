@@ -45,12 +45,15 @@ export const trackKey = (t: TrackRef): string =>
  * A self-chosen name that could pass for one the owner uses is hidden ({@link shownSelfName}).
  * Never the node id (that stays under the contact's Technical details).
  */
-export const peerName = (peer: Peer | undefined, id: string): string => {
+export const peerName = (peer: Peer | undefined, id: string): string => peerKnownName(peer, id) ?? t('contactNew');
+
+/** As {@link peerName}, but null for a contact with no name at all, so a list can count them instead. */
+export const peerKnownName = (peer: Peer | undefined, id: string): string | null => {
   contactRevision();
   const own = petnameOf(id);
   if (own) return own;
   const self = shownSelfName(id, peer ? peer.label : undefined);
-  return self ? t('contactSelfNamed', self) : t('contactNew');
+  return self ? t('contactSelfNamed', self) : null;
 };
 
 /**

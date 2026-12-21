@@ -88,7 +88,7 @@ import { callEndLine, callTotalMsat } from './callEnd';
 import { callLines, isCallControlMessage } from './callHistory';
 import { hostCallSeal, hostMediaBridge, unavailableMediaBridge } from './mediaBridge';
 import { createCallAudio } from './callAudio';
-import { admitRoom, leaveRoom, localRoom, localRooms, newRoom, rememberRoom, ROOM_CAPABILITY, ROOM_PAGE, roomOf, sameRoom, sendRoom, type LegPlan, type LocalRoom } from './room';
+import { admitRoom, leaveRoom, localRoom, localRooms, newRoom, rememberRoom, ROOM_CAPABILITY, ROOM_PAGE, roomName, roomOf, sameRoom, sendRoom, type LegPlan, type LocalRoom } from './room';
 import { NewRoomPanel, RoomThread, type RoomSend, type ThreadRead } from './RoomPanel';
 import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileNameOf, isVoiceNote, type Recording, startRecording, VOICE_MAX_MS } from './voice';
 import { EMOJIS, bigEmojiCount, insertEmoji, loadRecent, nextRecent, pickerMove, saveRecent } from './emoji';
@@ -154,6 +154,7 @@ import {
   nodePill,
   type PillStatus,
   peerName,
+  peerKnownName,
   peerAvatarName,
   peerPlainName,
   claimedName,
@@ -2754,10 +2755,12 @@ export function ControlCenter(props: Props) {
     const matches = peers().filter((p) => p.ln_pubkey?.toLowerCase() === pubkey.toLowerCase());
     return matches.length === 1 ? nameOf(matches[0].node_id) : nameOf(pubkey);
   };
-  /** A room is named by its other members, as the owner calls them. */
+  /** A room is named by its other members, the owner's own names for them first: two names, then a count. */
   const boundName = (id: string) => {
     const own = ownId().toLowerCase();
-    return localRoom(id)?.roster.filter((p) => p !== own).map(nameOf).join(', ') || tr('caRoom');
+    const others = (localRoom(id)?.roster ?? []).filter((p) => p !== own);
+    const ownNamed = others.filter((p) => petnameOf(p));
+    return roomName([...ownNamed, ...others.filter((p) => !petnameOf(p))].map((p) => peerKnownName(peerById().get(p), p)));
   };
   const trackKeyName = (key: string) => {
     const [kind, id] = key.split(':');
@@ -3032,6 +3035,7 @@ export function ControlCenter(props: Props) {
                     <RoomThread
                       room={room()}
                       ownId={ownId()}
+                      name={boundName(room().id)}
                       nameOf={nameOf}
                       messages={threads.t[trackKey(t())] ?? []}
                       deliveries={deliveries}
@@ -3746,7 +3750,7 @@ function Rail(props: {
           }
         >
           <For each={props.boundRooms}>
-            {(r) => item({ kind: 'bound', id: r.id }, props.boundName(r.id), <span class="meta">{r.roster.length}</span>)}
+            {(r) => item({ kind: 'bound', id: r.id }, () => props.boundName(r.id), <span class="meta">{r.roster.length}</span>)}
           </For>
           <button class="track-link new-track" data-room-new onClick={() => props.onNewRoom()}>
             {tr('uiNewRoom')}
