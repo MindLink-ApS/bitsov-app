@@ -944,7 +944,8 @@ describe('the call engine with paid minutes', () => {
     expect(again[0]).toContain('data-call-again-confirm');
     // And that place() runs only from the header confirm's Ring button.
     expect(shell.match(/[^.\w]place\(m\)/g)).toHaveLength(1);
-    expect(shell).toContain('data-call-confirm={media()} disabled={off() || !priceReady()} onClick={() => { if (off() || !priceReady()) return; const m = media(); setArmed(null); place(m); }}');
+    // Ring also waits while the node's 10-minute spending window cannot take the call (a stricter check, never a looser one).
+    expect(shell).toContain('data-call-confirm={media()} disabled={off() || !priceReady() || velocity()} onClick={() => { if (off() || !priceReady() || velocity()) return; const m = media(); setArmed(null); place(m); }}');
   });
 
   it('one action: the host’s hold confirmation can never raise a Touch ID or approval prompt (it would appear while it rings)', async () => {
@@ -2967,7 +2968,9 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await openShell();
     reply = () => { throw { code: 'node', message: 'Call price is unavailable.' }; };
     $<HTMLButtonElement>('[data-call="audio"]')!.click();
-    await vi.waitFor(() => expect($('[data-call-confirm-box]')?.textContent).toContain('Call price is unavailable.'));
+    // The app's own words, never the host's text.
+    await vi.waitFor(() => expect($('[data-call-confirm-box]')?.textContent).toContain('Their call price could not be read, so this was not sent. Nothing was paid.'));
+    expect($('[data-call-confirm-box]')?.textContent).not.toContain('Call price is unavailable.');
     expect($('[data-call-minute-price]')).toBeNull();
     expect($('[data-call-reservation-max]')).toBeNull();
     expect($<HTMLButtonElement>('[data-call-confirm="audio"]')!.disabled).toBe(true);

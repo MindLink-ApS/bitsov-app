@@ -432,6 +432,18 @@ function breakerTripped(b: NonNullable<NonNullable<BudgetView['node_grant']>['br
     || room(l.max_msat_per_10_minutes, b.reserved_msat_last_10_minutes) < MIN_PAYMENT_MSAT;
 }
 
+/**
+ * The node's 10-minute spending window (`max_msat_per_10_minutes` minus what it
+ * reserved in it, as `breakerTripped` reads it) cannot take `needMsat`: the node
+ * would refuse it as `velocity_limit`. A call reserves its whole hold at once, so
+ * a call is checked against its own hold, not against one message's sat. False
+ * when the grant carries no breaker state: the node stays the authority.
+ */
+export function velocityShort(b: NonNullable<BudgetView['node_grant']>['breakers'] | null | undefined, needMsat: number): boolean {
+  if (!b) return false;
+  return Math.max(0, b.limits.max_msat_per_10_minutes - b.reserved_msat_last_10_minutes) < needMsat;
+}
+
 export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false): BudgetStand {
   if (!view) return { kind: 'unknown' };
   if (view.paused) return { kind: 'paused' };
