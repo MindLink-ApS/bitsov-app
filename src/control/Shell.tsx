@@ -3649,7 +3649,7 @@ function Rail(props: {
   let advanced: HTMLDetailsElement | undefined;
   createEffect(() => {
     const key = props.openKey ?? '';
-    if (advanced && (key === 'ai' || key === 'discover' || key === 'porch' || key.startsWith('assistant:'))) advanced.open = true;
+    if (advanced && (key === 'ai' || key === 'porch' || key.startsWith('assistant:'))) advanced.open = true;
   });
   // Today: the time; earlier: the day, as other messengers' chat lists do.
   const when = (at: number) => (new Date(at).toDateString() === new Date().toDateString() ? clock(at) : day(at));
@@ -3722,6 +3722,15 @@ function Rail(props: {
                 () => (shownSelfName(p.node_id, p.label) ? tr('contactSelfMark') : null))
             }
           </For>
+          {/* Here, not under Advanced, so it stays reachable when a build leaves Advanced out. */}
+          <button
+            class="track-link"
+            data-track="discover"
+            aria-current={props.openKey === 'discover'}
+            onClick={() => props.onOpen({ kind: 'discover' })}
+          >
+            <span class="name">+ {tr('railAddFromCard')}</span>
+          </button>
         </Show>
       </div>
 
@@ -3771,7 +3780,9 @@ function Rail(props: {
         </div>
       </Show>
 
-      {/* Helpers and public pages are for later: folded away so the first view is people and rooms. */}
+      {/* Helpers and public pages are for later: folded away so the first view is people and rooms.
+          A build with VITE_RAIL_ADVANCED=off (beta) leaves the fold out. */}
+      <Show when={import.meta.env.VITE_RAIL_ADVANCED !== 'off' && import.meta.env.VITE_RAIL_ADVANCED !== '0'}>
       <details class="track-group rail-advanced" data-rail-advanced ref={advanced}>
         <summary>{tr('railAdvanced')}</summary>
         <div class="track-group" data-assistants>
@@ -3789,15 +3800,6 @@ function Rail(props: {
           <Show when={props.active}>
             <button
               class="track-link"
-              data-track="discover"
-              aria-current={props.openKey === 'discover'}
-              onClick={() => props.onOpen({ kind: 'discover' })}
-            >
-              <span class="name">{tr('railAddFromCard')}</span>
-              <span class="meta">{tr('railFromTheirCard')}</span>
-            </button>
-            <button
-              class="track-link"
               data-track="porch"
               aria-current={props.openKey === 'porch'}
               onClick={() => props.onOpen({ kind: 'porch' })}
@@ -3808,6 +3810,7 @@ function Rail(props: {
           </Show>
         </div>
       </details>
+      </Show>
 
       <div class="rail-foot">
         <Show when={props.active}>
