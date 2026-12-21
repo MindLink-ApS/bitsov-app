@@ -56,6 +56,15 @@ export function spendNow(w: WalletOverview | null, moneyBlocked: boolean): numbe
   return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
 }
 
+/**
+ * The avatar menu's figure next to "Wallet": the Wallet page headline's own ({@link spendNow}),
+ * and none while this app holds its sends (the headline shows no figure then either). Never the
+ * legacy `balance_msat`, which the host documents as not a spendable balance.
+ */
+export function menuSpendNow(w: WalletOverview | null, notReady: boolean, held: boolean): number | null {
+  return held ? null : spendNow(w, notReady);
+}
+
 /** Coins on the chain that a channel could use: shown only when the host reports more than 0. */
 export function onchainMore(w: WalletOverview | null, moneyBlocked: boolean): number | null {
   if (!w || moneyBlocked) return null;

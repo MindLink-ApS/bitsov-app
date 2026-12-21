@@ -2,6 +2,7 @@ import { Show } from 'solid-js';
 import { t as tr } from '../i18n';
 import { shownPhase, type CallView } from './call';
 import { callEndLine } from './callEnd';
+import { CallLongWait, callWaiting } from './callWait';
 import { petnameOf } from './petnames';
 import { shownSelfName } from './selfName';
 import { duration } from './voice';
@@ -57,7 +58,7 @@ export function CallSheetHead(props: { view: CallView; name: string; known: bool
   const timed = () => (v().phase === 'live' || v().phase === 'reconnecting') && v().liveAt !== null;
   return (
     <header class="call-head" data-call-head>
-      <span class="call-avatar" data-call-avatar={props.known ? 'initials' : 'unknown'} aria-hidden="true">
+      <span class="call-avatar" data-call-avatar={props.known ? 'initials' : 'unknown'} data-call-waiting={callWaiting(v()) ? '' : undefined} aria-hidden="true">
         <Show when={props.known} fallback={
           <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
             <circle cx="12" cy="8.5" r="3.6" />
@@ -75,6 +76,7 @@ export function CallSheetHead(props: { view: CallView; name: string; known: bool
           {' · '}<span class="duration" data-call-duration>{duration(Math.max(0, props.now - v().liveAt!))}</span>
         </Show>
       </p>
+      <CallLongWait view={v()} />
       {/* Screen readers hear each change of state once, never the running clock. An incoming call is announced by its alert. */}
       <span class="sr-only" role="status" data-call-status-live>{v().phase === 'incoming' ? '' : callStatusLine(v(), props.name)}</span>
     </header>

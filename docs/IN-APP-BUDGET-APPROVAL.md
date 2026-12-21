@@ -413,7 +413,12 @@ All four items are decided.
    700; at this size the allowance is 1%, so the largest whole-sat price that
    fits is 693 (699.93 all-in). It does not
    cover messages: they keep the node's own 6-sat cap, which the app mirrors, and
-   a 1-sat message is 6 all-in. The closing hangup stays under that cap too. The
+   a 1-sat message is 6 all-in. A first contact is the one exception: a send to
+   one contact under the owner's single-use first-contact approval (admission,
+   the first message and their routing fees, 12 sats at the standard price) is
+   capped at the approved total, at most 100 sats and at most this limit, in the
+   node and in the app alike; a re-admission under such an approval is capped
+   the same way. The closing hangup stays under the 6-sat cap too. The
    hold at Ring is not one payment; the budget bounds it. `{cap}` in the prompt
    and copy stands for this limit, and copy says "per payment". This is read from
    the code in both repositories, not yet from a test.

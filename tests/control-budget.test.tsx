@@ -7,7 +7,7 @@ import type { PairingView } from '../src/onboarding/pairing';
 import { sampleSource, SAMPLE_PEERS, SAMPLE_PRESETS } from '../src/control/sample';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { setShowLegacyIntroductionUi, setShowLegacyRoomsUi } from '../src/control/Shell';
-import { appRoomLeft, budgetStand, firstBudgetDefault, messagesWorth } from '../src/control/state';
+import { appRoomLeft, budgetStand, firstBudgetDefault, firstContactSend, messagesWorth } from '../src/control/state';
 import type { BudgetRow, BudgetView, SpendView } from '../src/control/types';
 
 // B2, invisible payments: inside the owner's budget a message just goes. The
@@ -2811,6 +2811,54 @@ describe('budget rules', () => {
     expect(T).toBeGreaterThan(0);
   });
 
+  it('caps a first contact as the node does: its approved total, at most 100 sats and the signed per-payment limit', () => {
+    // The in-app weekly grant: 700 sats per payment, a 6-sat message cap.
+    const weekly = (per_call_max_msat: number): BudgetView['node_grant'] => ({
+      expires_at_ms: T + DAY, budget_msat: 17_500_000, remaining_msat: 17_500_000, per_call_max_msat,
+      message_per_payment_max_msat: 6_000, call_per_payment_max_msat: per_call_max_msat,
+    });
+    const view = open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }], { node_grant: weekly(700_000) });
+    // Admission, the first message and up to 10 sats of routing: 12 sats.
+    expect(budgetStand(view, NEW, false, 12_000)).toEqual({ kind: 'first', suggest: 50_000, ceiling: 500_000 });
+    expect(budgetStand(view, ROBIN, false, 12_000, true)).toEqual({ kind: 'first', suggest: 50_000, ceiling: 500_000, again: true });
+    expect(budgetStand(view, NEW, false, 100_000).kind).toBe('first');
+    expect(budgetStand(view, NEW, false, 100_001).kind).toBe('grant_limited');
+    // An ordinary message keeps the 6-sat cap.
+    expect(budgetStand(view, ROBIN, false, 12_000).kind).toBe('grant_limited');
+    expect(budgetStand(view, ROBIN, false, 6_000).kind).toBe('ok');
+    // A room never pays a first contact.
+    expect(budgetStand(view, ROOM, true, 12_000).kind).toBe('grant_limited');
+    // A signed limit below 12 sats refuses the 12-sat first contact.
+    const six = open([], { node_grant: weekly(6_000) });
+    expect(budgetStand(six, NEW, false, 12_000).kind).toBe('grant_limited');
+    expect(budgetStand(open([], { node_grant: weekly(11_999) }), NEW, false, 12_000).kind).toBe('grant_limited');
+    // A relation grant's envelope maximum is not reported here: the message cap stands.
+    const relation = open([], { node_grant: { ...weekly(700_000)!, envelopes: { [NEW]: T + DAY } } });
+    expect(budgetStand(relation, NEW, false, 12_000).kind).toBe('grant_limited');
+  });
+
+  it('keeps the message cap for a file to a new contact: only a message goes out under the one-time OK', () => {
+    const grant: BudgetView['node_grant'] = {
+      expires_at_ms: T + DAY, budget_msat: 17_500_000, remaining_msat: 17_500_000, per_call_max_msat: 700_000,
+      message_per_payment_max_msat: 6_000, call_per_payment_max_msat: 700_000,
+    };
+    const view = open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }], { node_grant: grant });
+    // A 12-sat file to someone new, or to a contact the node asks to admit again: the host keeps 6 sats.
+    expect(budgetStand(view, NEW, false, 12_000, false, false).kind).toBe('grant_limited');
+    expect(budgetStand(view, ROBIN, false, 12_000, true, false).kind).toBe('grant_limited');
+    expect(budgetStand(view, NEW, false, 6_001, false, false).kind).toBe('grant_limited');
+    expect(budgetStand(view, NEW, false, 6_000, false, false).kind).toBe('first');
+    // The same 12 sats as a message still fits.
+    expect(budgetStand(view, NEW, false, 12_000, false, true).kind).toBe('first');
+    // The composer's own grant check reads the same rule.
+    expect(firstContactSend(view, NEW, false, false, true)).toBe(true);
+    expect(firstContactSend(view, NEW, false, false, false)).toBe(false);
+    expect(firstContactSend(view, ROBIN, false, true, false)).toBe(false);
+    expect(firstContactSend(view, ROBIN, false, true, true)).toBe(true);
+    expect(firstContactSend(view, ROBIN, false, false, true)).toBe(false);
+    expect(firstContactSend(view, ROOM, true, false, true)).toBe(false);
+  });
+
   it('the first contact budget default: 100 sats or this message\'s cost, inside the all-in limit and the grant', () => {
     type First = Extract<ReturnType<typeof budgetStand>, { kind: 'first' }>;
     const at = (v: BudgetView, cost: number) => firstBudgetDefault(budgetStand(v, NEW, false, cost) as First, v, cost);
@@ -2829,9 +2877,10 @@ describe('budget rules', () => {
     const grant = (budget: number) => ({ budget_msat: budget, remaining_msat: budget, per_call_max_msat: budget, message_per_payment_max_msat: budget, expires_at_ms: T + DAY, envelopes: null });
     expect(at(open([], { node_grant: grant(70_000) }), 2000)).toBe(70_000);
     // A grant that can pay this message at all holds at least its cost: the clamp lands on it.
-    expect(at({ ...wide, node_grant: grant(700_000) }, 700_000)).toBe(700_000);
+    // (A first contact the node caps at 100 sats, so this one costs 90.)
+    expect(at({ ...wide, node_grant: grant(90_000) }, 90_000)).toBe(90_000);
     // A grant that cannot pay it stops the send before any default (grant_limited).
-    expect(budgetStand({ ...wide, node_grant: grant(650_000) }, NEW, false, 700_000).kind).toBe('grant_limited');
+    expect(budgetStand({ ...wide, node_grant: grant(80_000) }, NEW, false, 90_000).kind).toBe('grant_limited');
     // Admitting a known contact again keeps the budget they already have.
     const known = open([{ target: ROBIN, room: false, limit_msat: 5000, spent_msat: 0 }]);
     expect(firstBudgetDefault(budgetStand(known, ROBIN, false, 1000, true) as First, known, 1000)).toBe(5000);

@@ -493,9 +493,21 @@ describe('the Wallet page', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await vi.waitFor(() => expect($('[data-wallet-page]')).toBeNull());
     expect(inert($('nav.rail'))).toBe(false);
-    // The menu shows the balance once it is read.
+    // The node total is not a spendable balance: with no spendable figure, the menu shows no number.
     click('[data-profile]');
-    await vi.waitFor(() => expect(text('[data-avatar-balance]')).toBe('480\u2009000 sats'));
+    await vi.waitFor(() => expect($('[data-open-wallet]')).not.toBeNull());
+    expect($('[data-avatar-balance]')).toBeNull();
+  });
+
+  it('the avatar menu shows the Wallet headline’s spendable figure, never the node total', async () => {
+    stubHost({ payments_overview: () => ({ ...WALLET, lightning_spendable_sats: 4210 }) });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-spend-now]')?.getAttribute('data-wallet-spend-now')).toBe('4210'));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await vi.waitFor(() => expect($('[data-wallet-page]')).toBeNull());
+    click('[data-profile]');
+    await vi.waitFor(() => expect(text('[data-avatar-balance]')).toBe('4\u2009210 sats'));
+    expect(text('[data-avatar-menu]')).not.toMatch(/480/);
   });
 
   it('labels custody under the balance only when the node reports it, and marks unknown amounts as unknown', async () => {
