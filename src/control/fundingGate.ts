@@ -71,12 +71,15 @@ const known = (v: number | null | undefined): number => (typeof v === 'number' &
 /**
  * What the box holds, wallet plus channels, in whole sats rounded up; null when
  * not read. The larger of the node's own total and the sum of the parts, so a
- * figure the node leaves out never lowers it.
+ * figure the node leaves out never lowers it. The node's on-chain categories
+ * overlap (its total already holds unconfirmed coins), so on-chain counts once:
+ * the larger of the total and the pending figure, never their sum.
  */
 export function heldSats(wallet: WalletOverview | null | undefined): number | null {
   if (!wallet) return null;
   const channelsMsat = (wallet.channels ?? []).reduce((sum, c) => sum + known(c.local_balance_msat), 0);
-  const parts = known(wallet.onchain_total_sats) + known(wallet.onchain_pending_sats) + Math.ceil(channelsMsat / 1000);
+  const onchain = Math.max(known(wallet.onchain_total_sats), known(wallet.onchain_pending_sats));
+  const parts = onchain + Math.ceil(channelsMsat / 1000);
   return Math.max(Math.ceil(known(wallet.balance_msat) / 1000), parts);
 }
 
@@ -100,9 +103,14 @@ export type FundingGate = {
   capSats: number | null;
   /** The box's balance in sats, or null when not read. */
   heldSats: number | null;
-  /** Cap on and the balance at or over it (or not read): no address or invoice. */
+  /** Cap on and no room left (balance at or over it, open invoices take the rest, or not read): no address or invoice. */
   full: boolean;
-  /** Cap on: the most a new invoice may ask for, in msat (open invoices already taken off). */
+  /** Full only because this app's open invoices take what the balance leaves. */
+  openFull: boolean;
+  /**
+   * Cap on: the most a new invoice may ask for, in msat, in whole sats (open invoices
+   * already taken off; under one sat is no room). `full` is read from this same number.
+   */
   roomMsat: number | null;
 };
 
@@ -115,14 +123,17 @@ export function fundingGate(
   pendingMsat: number = cap === null ? 0 : openInvoiceMsat(),
 ): FundingGate {
   const held = heldSats(wallet);
-  const full = cap !== null && (held === null || held >= cap);
+  const roomMsat = cap === null ? null
+    : held === null ? 0 : Math.floor(Math.max(0, (cap - held) * 1000 - known(pendingMsat)) / 1000) * 1000;
+  const full = roomMsat !== null && roomMsat === 0;
   return {
     nodeId: norm(nodeId),
     words: exempt || wordsSaved(nodeId),
     capSats: cap,
     heldSats: held,
     full,
-    roomMsat: cap === null ? null : full ? 0 : Math.max(0, (cap - held!) * 1000 - pendingMsat),
+    openFull: full && held !== null && held < cap!,
+    roomMsat,
   };
 }
 
@@ -167,12 +178,8 @@ export function fundingSource(
         if (limit !== null) {
           const gate = fundingGate(nodeId, await get().wallet().catch(() => null), true, limit);
           if (gate.heldSats === null) throw { code: BETA_CAP_UNREAD, message: t('fundCapUnread') };
-          if (gate.full) throw { code: BETA_CAP_REACHED, message: t('fundCapReached') };
-          if (key === 'invoiceCreate') {
-            args[0] = capInvoiceMsat(Number(args[0]), gate);
-            // Open invoices already take what is left: nothing more is asked for.
-            if (args[0] === 0) throw { code: BETA_CAP_REACHED, message: t('fundCapReached') };
-          }
+          if (gate.full) throw { code: BETA_CAP_REACHED, message: t(gate.openFull ? 'fundCapOpen' : 'fundCapReached') };
+          if (key === 'invoiceCreate') args[0] = capInvoiceMsat(Number(args[0]), gate);
         }
         return Reflect.apply(get()[key] as (...a: unknown[]) => unknown, get(), args);
       };

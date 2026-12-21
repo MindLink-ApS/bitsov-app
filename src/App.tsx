@@ -890,7 +890,10 @@ function IdentityGate(props: {
  * address as text + QR, and poll `/onboarding/state` until the node reports it has
  * seen the funds.
  */
-/** The deposit panel. `gate`: recovery words and beta cap; while either holds, no deposit address is shown or asked for. */
+/**
+ * The deposit panel. `gate`: recovery words and beta cap. Until the words are saved nothing is shown or asked for;
+ * at the cap no new deposit is started and no address is asked for, but one already under way stays in view.
+ */
 export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () => boolean; gate?: () => FundingGate }) {
   const wordsHeld = () => props.gate?.().words === false;
   const capHeld = () => props.gate?.().full === true;
@@ -1042,11 +1045,12 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
     <div class="state ready fund">
       <Show when={!wordsHeld()} fallback={<div class="panel"><WordsFirst nodeId={props.gate?.().nodeId ?? ''} /></div>}>
       <Show when={props.gate?.()}>{(g) => <CapLines gate={g()} />}</Show>
-      <Show when={!capHeld()}>
+      {/* At the cap only new addresses stop: a deposit already under way keeps its address, progress and confirmation. */}
       <Show when={fund() !== undefined} fallback={<Show when={!error()}><DelayedSpinner label={t('waitFundWallet')} /></Show>}>
         <Show
           when={fund()}
           fallback={
+            <Show when={!capHeld()}>
             <form class="panel" onSubmit={start}>
               <h2>{t('obFundNode')}</h2>
               <p class="hint">
@@ -1069,6 +1073,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                 {busy() ? t('obStarting') : t('obGetDepositAddress')}
               </button>
             </form>
+            </Show>
           }
         >
           <Show
@@ -1091,7 +1096,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                 fallback={
                   <Show
                     when={addressError()}
-                    fallback={<p class="hint">{t('obWaitingAddress')}</p>}
+                    fallback={<Show when={!capHeld()}><p class="hint">{t('obWaitingAddress')}</p></Show>}
                   >
                     <div data-deposit-error><SoftError message={addressError()!} summary={t('obNoDepositAddress')} /></div>
                   </Show>
@@ -1127,7 +1132,6 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
             </div>
           </Show>
         </Show>
-      </Show>
       </Show>
       </Show>
 

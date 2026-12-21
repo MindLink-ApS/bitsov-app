@@ -225,6 +225,83 @@ describe('beta funding cap', () => {
     expect(host!.textContent).not.toMatch(/blok|afvis.*betaling/i);
   });
 
+  it('pending on-chain coins are already inside the on-chain total: counted once, not twice', () => {
+    // The node's on-chain total includes unconfirmed coins (both backends); the categories overlap.
+    const wallet: WalletOverview = { balance_msat: 0, lightning_outbound_msat: 0, onchain_total_sats: 30_000, onchain_pending_sats: 20_000, channels: [] };
+    expect(heldSats(wallet)).toBe(30_000);
+    expect(fundingGate(NODE, wallet, true, 50_000, 0)).toMatchObject({ full: false, roomMsat: 20_000_000 });
+    // A pending figure with no total still counts.
+    expect(heldSats({ balance_msat: 0, lightning_outbound_msat: 0, onchain_pending_sats: 7_000, channels: [] })).toBe(7_000);
+  });
+
+  it('open invoices that take what is left make the gate full, from the same number as the room, and say why', async () => {
+    const wallet = walletOf(30_000, 30_000);
+    const gate = fundingGate(NODE, wallet, true, 50_000, 20_000_000);
+    expect(gate).toMatchObject({ roomMsat: 0, full: true, openFull: true });
+    expect(fundingGate(NODE, walletOf(50_000, 50_000), true, 50_000, 0)).toMatchObject({ roomMsat: 0, full: true, openFull: false });
+    markWordsSaved(NODE);
+    mountReceive(gate, wallet);
+    await flush();
+    expect(host!.querySelector('[data-fund-cap-reached]')).toBeNull();
+    expect(host!.querySelector('[data-fund-cap-open]')!.textContent).toBe('Åbne fakturaer fylder loftet op. Vent, til de er betalt eller udløbet.');
+    expect(host!.querySelector('[data-receive-create]')).toBeNull();
+    // The guarded call refuses with the same reason.
+    logActivity([{ id: 'i:open', at: Date.now(), kind: 'invoice', direction: 'in', msat: 20_000_000, who: null, status: 'waiting', bolt11: 'lnbc1open', expiresAt: Date.now() + 600_000 } as LoggedActivity]);
+    const { source, calls } = stubSource(wallet);
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    await expect(guarded.fundingAddress()).rejects.toMatchObject({ code: BETA_CAP_REACHED, message: 'Åbne fakturaer fylder loftet op. Vent, til de er betalt eller udløbet.' });
+    expect(calls.fundingAddress).toBeUndefined();
+    resetActivityLog();
+  });
+
+  it('room below one sat is no room: nothing passes through, and the room is whole sats', async () => {
+    const wallet = walletOf(30_000, 30_000);
+    expect(fundingGate(NODE, wallet, true, 50_000, 19_999_001)).toMatchObject({ roomMsat: 0, full: true });
+    expect(fundingGate(NODE, wallet, true, 50_000, 19_998_500).roomMsat).toBe(1_000);
+    logActivity([{ id: 'i:open', at: Date.now(), kind: 'invoice', direction: 'in', msat: 19_999_500, who: null, status: 'waiting', bolt11: 'lnbc1open', expiresAt: Date.now() + 600_000 } as LoggedActivity]);
+    markWordsSaved(NODE);
+    const { source, calls } = stubSource(wallet);
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    await expect(guarded.invoiceCreate(0, 'open')).rejects.toMatchObject({ code: BETA_CAP_REACHED });
+    await expect(guarded.invoiceCreate(400, 'tiny')).rejects.toMatchObject({ code: BETA_CAP_REACHED });
+    expect(calls.invoiceCreate).toBeUndefined();
+    resetActivityLog();
+  });
+
+  it('at the cap, a deposit already under way keeps its address, progress and "funding seen"; only new address requests stop', async () => {
+    markWordsSaved(NODE);
+    const full = () => fundingGate(NODE, walletOf(50_000, 50_000), true, 50_000, 0);
+    const state = { current_step: 'awaiting_funding', tier: 'full', funding_address: 'bc1qfromstate', funding_amount_sats_required: 10_000, funding_amount_sats_received: 4_000, funding_evidence: null, funded: false };
+    const fundState = vi.fn(async () => state);
+    const fundingAddress = vi.fn();
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={{ fundState, fundingAddress, fundStart: vi.fn() } as unknown as Source} ready={() => true} gate={full} />, host);
+    await flush();
+    expect(host.textContent).toContain('bc1qfromstate');
+    expect(host.querySelector('.progress')).not.toBeNull();
+    expect(host.querySelector('[data-fund-cap-reached]')).not.toBeNull();
+    dispose(); host.remove();
+    // No address in the record: none is asked for, and no start form is offered.
+    const noAddress = vi.fn(async () => ({ ...state, funding_address: null }));
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={{ fundState: noAddress, fundingAddress, fundStart: vi.fn() } as unknown as Source} ready={() => true} gate={full} />, host);
+    await flush();
+    expect(fundingAddress).not.toHaveBeenCalled();
+    expect(host.querySelector('.progress')).not.toBeNull();
+    dispose(); host.remove();
+    const nothing = vi.fn(async () => null);
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={{ fundState: nothing, fundingAddress, fundStart: vi.fn() } as unknown as Source} ready={() => true} gate={full} />, host);
+    await flush();
+    expect(host.querySelector('[data-fund-start]')).toBeNull();
+    dispose(); host.remove();
+    const funded = vi.fn(async () => ({ ...state, funded: true, funding_amount_sats_received: 10_000 }));
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={{ fundState: funded, fundingAddress, fundStart: vi.fn() } as unknown as Source} ready={() => true} gate={full} />, host);
+    await flush();
+    expect(host.querySelector('.funded')).not.toBeNull();
+  });
+
   it('cap words: one ceiling word ("loftet"), no beta, no unproven money promise, no Mac', async () => {
     const { t } = await import('../src/i18n');
     const keys = ['fundWordsNote', 'fundCapLine', 'fundCapReached', 'fundCapOver', 'fundCapClamp', 'fundCapLowered', 'fundCapOnchain'] as const;
