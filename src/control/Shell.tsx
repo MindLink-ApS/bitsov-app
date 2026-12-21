@@ -7107,7 +7107,9 @@ function Composer(props: {
         setDraft('');
         setPaidLine(null);
         setRaisedFrom(null);
-        setDoor(null);
+        // A quote already read for the chat just opened is its own: keep it, or its
+        // read would start again (and a Send pressed on it would wait for that).
+        if (untrack(door)?.peer !== target()) setDoor(null);
         dropRecording();
         setFile(null);
         if (fileInput) fileInput.value = '';
