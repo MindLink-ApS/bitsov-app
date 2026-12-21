@@ -76,10 +76,18 @@ export function EmojiPicker(props: {
     setToneOpen(false);
   };
   // From the search field, Down goes into the results and Enter picks the first one.
+  // The field sits inside the composer form: Enter there never reaches the form, whatever
+  // the search holds (a browser would submit it, and send the draft). It only picks.
   const searchKeys = (e: KeyboardEvent) => {
     const first = scroller?.querySelector<HTMLButtonElement>('[data-emoji-pick]');
-    if (e.key === 'ArrowDown' && first) { e.preventDefault(); first.focus(); }
-    if (e.key === 'Enter' && searching() && first) { e.preventDefault(); first.click(); }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (searching() && first && !e.isComposing) first.click();
+      return;
+    }
+    // Handled here: the picker's own grid keys must not move it a second time.
+    if (e.key === 'ArrowDown' && first) { e.preventDefault(); e.stopPropagation(); first.focus(); }
   };
 
   const Pick = (p: { emoji: string }) => {
@@ -104,7 +112,8 @@ export function EmojiPicker(props: {
           spellcheck={false}
           enterkeyhint="search"
           value={query()}
-          onInput={(e) => { setQuery(e.currentTarget.value); if (scroller) scroller.scrollTop = 0; }}
+          // A search is not a draft edit: it must not reach the composer form's input handler.
+          onInput={(e) => { e.stopPropagation(); setQuery(e.currentTarget.value); if (scroller) scroller.scrollTop = 0; }}
           onKeyDown={searchKeys}
         />
         <button

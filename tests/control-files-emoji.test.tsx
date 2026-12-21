@@ -506,6 +506,57 @@ describe('received files and emoji in the thread', () => {
     expect(JSON.parse(localStorage.getItem('bitsov.emoji.recent')!)).toEqual(['👨‍👩‍👧‍👦', '🇩🇰']);
   });
 
+  it('Enter in the emoji search never submits the composer or sends: blank, unmatched or matched', async () => {
+    const host = stubHost();
+    await openShell();
+    const form = $<HTMLFormElement>('[data-composer]')!;
+    let submits = 0;
+    form.addEventListener('submit', () => { submits += 1; });
+    const ta = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+    ta.focus();
+    ta.value = 'hello';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-search]')).not.toBeNull());
+    const search = $<HTMLInputElement>('[data-emoji-search]')!;
+    search.focus();
+    const find = (q: string) => { search.value = q; search.dispatchEvent(new Event('input', { bubbles: true })); };
+    // A browser submits a form on Enter in a text field unless the keydown is cancelled.
+    const enter = () => {
+      const e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+      search.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    find('');
+    expect(enter(), 'blank').toBe(true);
+    find('zzqqxxnothing');
+    await vi.waitFor(() => expect($('.emoji-empty')).not.toBeNull());
+    expect(enter(), 'unmatched').toBe(true);
+    find('heart');
+    await vi.waitFor(() => expect($('[data-emoji-pick="❤️"]')).not.toBeNull());
+    expect(enter(), 'matched').toBe(true);
+    await vi.waitFor(() => expect(ta.value.startsWith('hello')).toBe(true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(submits).toBe(0);
+    expect(host.used('message_send')).toEqual([]);
+    expect(host.used('spend_request')).toEqual([]);
+  });
+
+  it('Down from the search lands on the first result, not a row further', async () => {
+    stubHost();
+    await openShell();
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-search]')).not.toBeNull());
+    const search = $<HTMLInputElement>('[data-emoji-search]')!;
+    search.focus();
+    search.value = 'face';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.waitFor(() => expect(document.querySelectorAll('[data-emoji-pick]').length).toBeGreaterThan(16));
+    const first = $<HTMLButtonElement>('[data-emoji-pick]')!;
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(first);
+  });
+
   it('category tabs are labelled buttons, one per category, and a recent non-legacy emoji shows first', async () => {
     localStorage.setItem('bitsov.emoji.recent', JSON.stringify(['🦩']));
     stubHost();

@@ -64,3 +64,36 @@ it('still finds an emoji by a word that only sits inside a longer keyword', () =
   expect(searchEmoji('kalender')).toContain('📅');
   expect(searchEmoji('calendar')[0]).toBe('📅');
 });
+
+describe('two people, each in a skin tone', () => {
+  it('every fully-qualified emoji of the pinned source can be inserted, two-tone ones included', async () => {
+    const { OFFERED_COUNT } = await import('../src/control/emoji');
+    const { EMOJI_FULLY_QUALIFIED } = await import('../src/control/emojiCopy');
+    expect(EMOJI_FULLY_QUALIFIED).toBe(3781);
+    expect(OFFERED_COUNT).toBe(EMOJI_FULLY_QUALIFIED);
+  });
+
+  it('one tone applies to both people of a couple or of people holding hands', () => {
+    expect(withTone('🧑‍🤝‍🧑', 1)).toBe('🧑🏻‍🤝‍🧑🏻');
+    expect(withTone('👩‍❤️‍💋‍👨', 5)).toBe('👩🏿‍❤️‍💋‍👨🏿');
+    expect(withTone('👨‍❤️‍👨', 3)).toBe('👨🏽‍❤️‍👨🏽');
+  });
+
+  it('two different tones are found by search, after the plain emoji, and kept as recents', async () => {
+    const { offersEmoji, emojiName } = await import('../src/control/emoji');
+    for (const e of ['🫱🏻‍🫲🏽', '🧑🏻‍🤝‍🧑🏽', '👩🏻‍❤️‍💋‍👨🏿']) {
+      expect(offersEmoji(e), e).toBe(true);
+      expect(graphemes(e)).toHaveLength(1);
+    }
+    const hits = searchEmoji('handshake');
+    expect(hits).toContain('🤝');
+    expect(hits).toContain('🫱🏻‍🫲🏽');
+    // The two-tone forms come after every plain emoji.
+    const firstMixed = hits.indexOf('🫱🏻‍🫲🏼');
+    expect(firstMixed).toBeGreaterThan(hits.indexOf('🤝'));
+    expect(hits.slice(firstMixed).every((e) => /[\u{1F3FB}-\u{1F3FF}]/u.test(e))).toBe(true);
+    expect(emojiName('🫱🏻‍🫲🏽', 'da')).toBe('håndtryk: lys teint og medium teint');
+    saveRecent(['🫱🏻‍🫲🏽', '🧑🏻‍🤝‍🧑🏻']);
+    expect(loadRecent()).toEqual(['🫱🏻‍🫲🏽', '🧑🏻‍🤝‍🧑🏻']);
+  });
+});
