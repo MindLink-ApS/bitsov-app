@@ -7,7 +7,7 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { MicAccessNote } from './MicAccessNote';
-import { currentCallLimit, directChannelTo, knownCallLimit, RingBudgetNote } from './ringBudget';
+import { currentCallLimit, directChannelTo, knownCallLimit, RingBudgetNote, ringVelocityShort } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
@@ -2023,6 +2023,8 @@ export function ControlCenter(props: Props) {
     },
   } : undefined;
   const calls = createCallEngine({
+    // Called only once a call ends, after the shell has mounted and nameOf exists.
+    nameOf: (id) => nameOf(id),
     onBudgetNeeded: showCallBudgetRequest,
     routed: routedCalls,
     routedVideo,
@@ -3366,6 +3368,7 @@ export function ControlCenter(props: Props) {
         closeAgain={() => void calls.closeAgain()}
         endStuck={() => void calls.endStuck()}
         callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote, true); }}
+        ringShort={(quote) => ringVelocityShort(actions.callGrant?.() ?? null, quote, actions.callLimitMinutes?.() ?? null, Date.now()) ? tr('caCallVelocityBeforeRing') : null}
         writeInstead={(peer) => { closeCallApproval(); calls.dismiss(); setWalletTab(null); setContextOpen(false); if (phoneShell()) setPhoneTab('chats'); openPeerKeepingDraft(track(), peer, setTrack); setWriteSeq((n) => n + 1); queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-message-draft]:not(:disabled)')?.focus()); }}
         callGate={callGate()}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
@@ -4523,7 +4526,8 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     void props.actions.callQuote(peer).then((r) => {
       if (props.peer !== peer || read !== dialogRead) return;
       if (r.ok) setQuote(r.value);
-      else setWhy(r.error.message);
+      // Never the host's own text: the app's words for what it knows, else one plain line.
+      else setWhy(quoteProblemMessage(r.error, props.name) ?? tr('caPriceCannotBeReadNow'));
     });
   }));
   const cost = () => {
@@ -4539,7 +4543,10 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // One visible line under the row (a phone has no hover for the title); each held button points to it.
   // The thread shows the line under its header (gateId given); a missed call's Call back shows it here.
   const gateId = props.gateId ?? createUniqueId();
-  const gateDescribed = () => (phoneGate() !== null ? gateId : undefined);
+  // A failed price read is said the same way: one visible line, which the held buttons point to.
+  const whyId = createUniqueId();
+  const whyShown = () => (phoneGate() === null && !props.blocked && armed() === null ? why() : null);
+  const gateDescribed = () => (phoneGate() !== null ? gateId : whyShown() !== null ? whyId : undefined);
   const off = () => phoneGate() !== null || props.blocked || cost() === null || props.actions.callActive() || noMinutePrice() || noMinutesPaid();
   const title = () =>
     phoneGate() ?? (props.blocked ? tr(props.actions.linkDown?.() ? 'callWaitsForConnection' : 'callWaitsForPayments') : null) ?? why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
@@ -4558,6 +4565,8 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // An offline contact cannot be rung whatever the price, so that stays shut.
   const buttonOff = () => phoneGate() !== null || props.blocked || props.actions.callActive() || (fetching() ? props.offline === true : off());
   // The Ring button's own click: the one place that marks a call as placed by Ring.
+  // The node's 10-minute spending window cannot take even this call's least hold: said before Ring, and Ring waits.
+  const velocity = () => priceReady() && ringVelocityShort(props.actions.callGrant?.() ?? null, quote(), props.actions.callLimitMinutes?.() ?? null, Date.now());
   const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCallByRing(props.peer, media, q); };
   // A call pays and rings someone, so one tap only asks: the call/video button
   // opens a small confirm with the price, and Ring places it. A mis-tap on the
@@ -4580,7 +4589,8 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
       void props.actions.callQuote(props.peer).then((r) => {
         if (read !== dialogRead) return;
         if (r.ok) setQuote(r.value);
-        else setWhy(r.error.message || tr('caCallPriceUnreadNothingPaid'));
+        // A price read pays nothing: the confirm says so, in the app's words.
+        else setWhy(quoteProblemMessage(r.error, props.name) ?? tr('caCallPriceUnreadNothingPaid'));
         setRefreshing(false);
         queueMicrotask(() => { if (read === dialogRead && armed()) ringBtn?.focus(); });
       });
@@ -4662,6 +4672,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
               <MinutesConsent quote={q()} ringMsat={cost()} />
               <RingBudgetNote grant={props.actions.callGrant?.() ?? null} peer={props.peer} name={props.name} quote={q()} callLimitMinutes={props.actions.callLimitMinutes?.() ?? null} />
             </>}</Show>
+            <Show when={velocity()}><p class="hint" role="status" data-call-velocity>{tr('caCallVelocityBeforeRing')}</p></Show>
             {/* The route finder's address is technical: only under Details. */}
             <details class="quiet-detail" data-call-stun-detail>
               <summary>{tr('uiDetails')}</summary>
@@ -4669,7 +4680,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             </details>
             <div class="call-confirm-actions">
               <button type="button" class="soft" data-call-confirm-cancel onClick={() => disarm()}>{tr('uiCancel')}</button>
-              <button ref={ringBtn} type="button" class="primary soft money" data-call-confirm={media()} disabled={off() || !priceReady()} onClick={() => { if (off() || !priceReady()) return; const m = media(); setArmed(null); place(m); }}>{tr('uiRing')}</button>
+              <button ref={ringBtn} type="button" class="primary soft money" data-call-confirm={media()} disabled={off() || !priceReady() || velocity()} onClick={() => { if (off() || !priceReady() || velocity()) return; const m = media(); setArmed(null); place(m); }}>{tr('uiRing')}</button>
             </div>
           </div>
         )}
@@ -4678,6 +4689,10 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     {/* Once, under the contact's own row: the call-back button on an ended call adds none. */}
     <Show when={!props.gateId ? phoneGate() : null}>
       {(words) => <p class="hint" role="status" id={gateId} data-call-phone-gate>{words()}</p>}
+    </Show>
+    {/* Why the price could not be read: visible, since a phone has no hover for the title. */}
+    <Show when={whyShown()}>
+      {(words) => <p class="hint" role="status" id={whyId} data-call-why>{words()}</p>}
     </Show>
     </>
   );
@@ -4947,6 +4962,8 @@ export function CallPanel(props: {
   /** H2: end the earlier call the host still holds open to this contact. */
   endStuck: () => void;
   callAgain: (peer: string, media: CallMedia, quote: CallQuote) => void;
+  /** Why "Call again" cannot ring with this price right now (the 10-minute spending window), or null. */
+  ringShort?: (quote: CallQuote) => string | null;
   /** Close this ended card and go to that chat's text field. Sends nothing. */
   writeInstead?: (peer: string) => void;
   /** A phone that cannot spend: Call again and Ring wait with this sentence (placing would be refused). */
@@ -4979,8 +4996,13 @@ export function CallPanel(props: {
     if (props.view.callId !== call || props.view.phase !== 'ended') return;
     if (q.ok && callCost(q.value) !== null && props.routed && ((q.value.block_msat ?? null) === null || (q.value.reservation_max_msat ?? null) === null)) setAgainError(tr('caMinutesNoPrice'));
     else if (q.ok && callCost(q.value) !== null && props.routed && q.value.minutes_payable !== true) setAgainError(tr('caMinutesOwnerSession'));
-    else if (q.ok && callCost(q.value) !== null) setAgain(q.value);
-    else setAgainError(q.ok ? tr('uiTheirNodeDoesNotTakeCallsYet') : q.error.message);
+    else if (q.ok && callCost(q.value) !== null) {
+      // Said before Ring, which would be refused for spending speed; never a looser check.
+      const short = props.ringShort?.(q.value) ?? null;
+      if (short !== null) setAgainError(short);
+      else setAgain(q.value);
+    }
+    else setAgainError(q.ok ? tr('uiTheirNodeDoesNotTakeCallsYet') : quoteProblemMessage(q.error, props.nameOf(peer)) ?? tr('caCallPriceUnreadNothingPaid'));
   };
   let panel: HTMLElement | undefined;
   createEffect(on(() => props.view.phase === 'incoming' ? props.view.callId : null, (callId) => {

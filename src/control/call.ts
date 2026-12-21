@@ -15,7 +15,7 @@ import { t as tr, type CopyKey } from '../i18n';
 import { appPlatform, type AppPlatform } from '../platform';
 import { MESSAGE_PAYMENT_CAP_MSAT } from './ownerApproval';
 import { provenUnpaid } from './paymentOutcome';
-import { asActionError, messagePerPaymentMax } from './state';
+import { asActionError, messagePerPaymentMax, velocityShort } from './state';
 import { amount } from './format';
 import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
 import { callHoldMsat, callMinHoldMsat } from './ringBudget';
@@ -384,6 +384,7 @@ export function callRefusal(error: ActionError): string {
   if (error.code === 'call_liquidity_insufficient') return tr('caMinutesLiquidityRefused');
   // The box's budget for this contact could not hold the call's reservation: say what to do, plainly.
   if (error.code === 'grant_recipient') return tr('caCallContactBudgetRefused');
+  if (error.code === 'grant_velocity') return tr('caCallVelocity');
   // The grant refusals name a per-payment limit; for a call it is the reservation that did not fit.
   return ['grant_per_call', 'grant_exhausted'].includes(error.code)
     ? tr('caMinutesGrantRefused', error.message) : error.message;
@@ -396,8 +397,17 @@ export function refusalWords(error: ActionError): (() => string) | null {
   if (error.code === 'call_liquidity_insufficient') return () => tr('caMinutesLiquidityRefused');
   if (error.code === 'grant_recipient') return () => tr('caCallContactBudgetRefused');
   if (['grant_per_call', 'grant_exhausted'].includes(error.code)) return () => tr('caMinutesGrantRefused', '').trim();
+  // The node's 10-minute spending window (`velocity_limit`): refused under the grant before anything was reserved or paid.
+  if (error.code === 'grant_velocity') return () => tr('caCallVelocity');
   return null;
 }
+
+/**
+ * The node found no Lightning route to the callee (their box has no channel
+ * yet). The host passes the node's own text on, so this reads it; only the
+ * wording depends on it, never what is paid.
+ */
+export const noRoute = (error: ActionError): boolean => /\bno (?:route|path)\b|\broute not found\b/i.test(error.message);
 
 export const IDLE: CallView = {
   silenced: false,
@@ -410,6 +420,8 @@ export const IDLE: CallView = {
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
 
 export type CallDeps = {
+  /** The contact's shown name, for a refusal that names them. */
+  nameOf?: (peer: string) => string;
   /** Display a replacement-budget request after a total-budget refusal. */
   onBudgetNeeded?: (amountMsat: number | null) => void;
   /** M6: media goes through the node link (`nodeRoutedConnection.ts`), not a direct connection. Copy only. */
@@ -1665,6 +1677,13 @@ export function createCallEngine(deps: CallDeps) {
         deps.onBudgetNeeded?.(needed);
         return;
       }
+      // The node's 10-minute spending window takes the call's whole hold at once (the least one on a
+      // direct channel; the offer alone while the limit is unknown), not one message's sat: a window
+      // without room for it is refused by the node for spending speed, so it is said here, nothing sent.
+      if (grant && velocityShort(grant.breakers, least ?? hold ?? q.offer_msat)) {
+        set({ ...IDLE, phase: 'ended', peer, error: tr('caCallVelocity'), endWords: () => tr('caCallVelocity') });
+        return;
+      }
       const perPayment = grant ? callPerPaymentMax(grant) : null;
       const need = callPerPaymentNeed(q, Boolean(deps.minutes));
       if (perPayment !== null && need > perPayment) {
@@ -1762,6 +1781,14 @@ export function createCallEngine(deps: CallDeps) {
         if (plain) endSaying(plain, r.error.message, callRefusal(r.error));
         // No minutes session, but the code is proven unpaid: the app's words, the host's text under Details.
         else if (r.error.code === 'call_liquidity_insufficient') endSaying(() => tr('caCallLiquidityRefused'), r.error.message);
+        // Refused under the grant before anything was reserved or paid: the same words with or without minutes.
+        else if (r.error.code === 'grant_velocity') endSaying(() => tr('caCallVelocity'), r.error.message);
+        // No route to them: their name and the next step. "Nothing was paid" only when the host proved it.
+        else if (noRoute(r.error)) {
+          const name = deps.nameOf?.(peer) ?? peer.slice(0, 8);
+          const unpaid = (deps.provenUnpaid ?? provenUnpaid)(r.error.code);
+          endSaying(() => tr(unpaid ? 'caCallNoRouteNothingPaid' : 'caCallNoRoute', name), r.error.message);
+        }
         else endRawly('caCallEndPlaceFailed', r.error.message);
         return;
       }
