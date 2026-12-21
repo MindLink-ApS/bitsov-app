@@ -35,7 +35,7 @@ import { createMessageEntrance } from './messageEntrance';
 import { LocalNodeSwitch } from '../onboarding/LocalNodeSwitch';
 import { PairAnotherNode } from '../onboarding/PairAnotherNode';
 import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQrScanner';
-import { appPlatform, deviceWord, isMobilePlatform } from '../platform';
+import { appPlatform, deviceWord, isMobilePlatform, keepsRunningOnClose } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
@@ -2743,12 +2743,20 @@ export function ControlCenter(props: Props) {
   const setQuietRing = (id: string) => setQuietRings(prev => new Set(prev).add(id));
   // Closing the window during a live call asks first (desktop only). Confirming closes
   // exactly as an unguarded close does: the call drops here, nothing is paid to end it.
+  // On the Mac the window hides instead of closing and the box runs on; the
+  // guard decides every close there, and a call that is ringing, connecting,
+  // live or reconnecting asks first (End, then hide).
+  const keepRunning = isTauri() && keepsRunningOnClose();
   const quitGuard = createCallQuitGuard(
     () => {
       const v = callView();
-      return (v.phase === 'live' || v.phase === 'reconnecting') && v.peer ? callNameOf(v.peer) : null;
+      const inCall = keepRunning
+        ? v.state === 'ringing' || v.state === 'connecting' || v.state === 'live' || v.state === 'reconnecting'
+        : v.phase === 'live' || v.phase === 'reconnecting';
+      return inCall && v.peer ? callNameOf(v.peer) : null;
     },
     () => (isTauri() && !isMobilePlatform() ? getCurrentWindow() : null),
+    () => (keepRunning ? { hide: () => invoke<void>('window_hide'), endCall: () => calls.endForClose() } : null),
   );
   /** Resolve only an unambiguous mapping reported by the node. */
   const channelName = (pubkey: string) => {
@@ -3375,7 +3383,7 @@ export function ControlCenter(props: Props) {
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
       />
       <Show when={quitGuard.asking()}>
-        {(name) => <QuitConfirm name={name()} onStay={() => quitGuard.stay()} onClose={() => quitGuard.quit()} />}
+        {(name) => <QuitConfirm name={name()} keepRunning={keepRunning} onStay={() => quitGuard.stay()} onClose={() => quitGuard.quit()} />}
       </Show>
       <Show when={!routedCalls}>
       <MeetingPanel

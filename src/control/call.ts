@@ -1903,6 +1903,21 @@ export function createCallEngine(deps: CallDeps) {
       }
     },
 
+    /**
+     * The owner confirmed closing the window during a call (the Mac hides it
+     * while the box runs on, `quitGuard.ts`): the call ends the way the owner
+     * would end it. A live or outgoing call goes through Hang up,
+     * exactly as the End button (the peer is told, minutes stop there, the mic
+     * and media close). A ringing incoming call gets the free refusal where the
+     * contact's node takes one, else Ignore: never a paid decline whose price
+     * the owner has not seen. Waiting calls are ignored. No call: nothing.
+     */
+    endForClose: async () => {
+      for (const key of [...waiting.keys()]) waiting.get(key)?.ignore();
+      if (view.phase === 'incoming') { await api.refuse(); return; }
+      if (active()) await api.hangup();
+    },
+
     /** End without paying anything (the window is closing). The peer's side times out. */
     endLocal: () => {
       for (const call of waiting.values()) call.endLocal();

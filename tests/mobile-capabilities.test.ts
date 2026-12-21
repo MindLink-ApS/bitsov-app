@@ -13,7 +13,9 @@ const commands = (raw: string): string[] =>
  * Commands the phone must never call. Each one needs a reason; an empty list
  * means every app command the computer may call, the phone may call too.
  */
-const desktopOnly: Record<string, string> = {};
+const desktopOnly: Record<string, string> = {
+  'allow-window-hide': 'the Mac hides its window and keeps the box running; a phone has no such window',
+};
 
 /**
  * Commands only the phone may call. The phone is the less trusted side, so a

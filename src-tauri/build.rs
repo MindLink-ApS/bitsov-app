@@ -185,6 +185,7 @@ fn main() {
             "ai_local_status",
             "ai_local_select",
             "ai_local_clear",
+            "window_hide",
     ];
     // Present only in a call-seal build; without it they are not app commands at all.
     const CALL_SEAL_COMMANDS: &[&str] = &["call_seal_offer", "call_seal_answer", "call_seal_accept", "call_seal_cancel"];

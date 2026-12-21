@@ -5,13 +5,15 @@ import { inertOutside } from './modalInert';
 
 /**
  * "You are in a call with X. Closing BitSov drops the call. Close anyway?"
+ * On the Mac, where the window hides and BitSov keeps running, it asks to end
+ * the call and close the window instead.
  * A real modal: everything behind it is inert while it is open (so Tab cannot
  * leave it), Escape or the scrim means Stay, and closing it returns focus to
  * whatever had it before. It opens as a native modal dialog, so it sits above a
  * spending sheet that is already open (those are native modals too) instead of
  * under it.
  */
-export function QuitConfirm(props: { name: string; onStay: () => void; onClose: () => void }) {
+export function QuitConfirm(props: { name: string; keepRunning?: boolean; onStay: () => void; onClose: () => void }) {
   let layer!: HTMLDialogElement;
   const opener = typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null);
   onMount(() => {
@@ -32,10 +34,10 @@ export function QuitConfirm(props: { name: string; onStay: () => void; onClose: 
       onCancel={(e) => { e.preventDefault(); props.onStay(); }}>
       <div class="settings-scrim open" data-quit-scrim onClick={() => props.onStay()} />
       <div class="panel quit-confirm" data-quit-confirm>
-        <p id="quit-confirm-text">{tr('quitDuringCall', props.name)}</p>
+        <p id="quit-confirm-text">{props.keepRunning ? tr('quitHideDuringCall', props.name) : tr('quitDuringCall', props.name)}</p>
         <div class="row" style={{ 'justify-content': 'flex-end', gap: 'var(--s-2)' }}>
           <button type="button" class="quiet" data-quit-stay onClick={() => props.onStay()}>{tr('quitStayInCall')}</button>
-          <button type="button" class="danger" data-quit-yes onClick={() => props.onClose()}>{tr('quitCloseAndDrop')}</button>
+          <button type="button" class="danger" data-quit-yes onClick={() => props.onClose()}>{props.keepRunning ? tr('quitEndAndHide') : tr('quitCloseAndDrop')}</button>
         </div>
       </div>
     </dialog>
