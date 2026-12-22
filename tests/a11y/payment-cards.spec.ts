@@ -31,6 +31,7 @@ for (const phone of [true, false]) {
         await seen(page, card);
         if (da) await keep(page, '01-payer-asked');
         await card.locator('[data-request-pay]').click();
+        await page.waitForTimeout(600); // A press on Confirm right after the review opened does not count.
         await page.locator('[data-pay-confirm]').click();
         const paid = card.locator('[data-request-paid]');
         await expect(paid).toHaveText(da ? /^Betalt kl\. \d\d:\d\d\.$/ : /^Paid at \d\d:\d\d\.$/);
