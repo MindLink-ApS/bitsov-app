@@ -21597,7 +21597,10 @@ mod control_act_tests {
         let (routes, asked) = RenewingHold { minutes: 20, grant: 9, extra: 0, capability: true, reprice: None }.routes();
         let node = renewing_call_of(routes, agreed, 20).await;
         // Room in the contact's own budget for the stretch pressed: the press is bounded by the box, not here.
-        with_book(&node.state, true, |b| b.set_limit(A, false, 1_000_000)).unwrap();
+        with_book(&node.state, true, |b| {
+            b.set_ceiling(1_000_000);
+            b.set_limit(A, false, 1_000_000)
+        }).unwrap();
         assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().hold_limit(), first, "the card's figure is the most until a press");
         for seq in 0..19 {
             do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
