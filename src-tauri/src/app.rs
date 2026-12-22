@@ -5628,9 +5628,10 @@ async fn do_first_contact_status_for(state: &NodeState, id: &str, recipient: Opt
     if view.ready {
         let mut slot = state.owner_contact.lock().unwrap();
         // A re-read of the same authority this device armed for a message keeps that mark.
+        // The same operation (grant operation, contact, total). Its contact
+        // budget figure may move once the node writes the approved budget.
         let same = |p: &owner_contact::Pending| p.view.request.grant_op_id == pending.view.request.grant_op_id && p.view.request.recipient == pending.view.request.recipient
-            && p.view.request.max_total_msat == pending.view.request.max_total_msat
-            && p.view.request.contact_budget_msat == pending.view.request.contact_budget_msat;
+            && p.view.request.max_total_msat == pending.view.request.max_total_msat;
         let self_armed = slot.as_ref().is_some_and(|p| p.self_armed && same(p));
         let mut pending = pending;
         pending.self_armed = self_armed;
@@ -31681,9 +31682,16 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         fc_self_node_capped(offered, owners, None)
     }
 
-    /// [`fc_self_node`] whose grant reports `message_cap` as the node's
-    /// per-message payment cap (the 6-sat messaging cap on a real node).
     fn fc_self_node_capped(offered: bool, owners: &[&str], message_cap: Option<u64>) -> (Fake, tempfile::TempDir, Arc<AtomicBool>) {
+        let (node, dir, approved, _) = fc_self_node_g1(offered, owners, message_cap, Some(50_000));
+        (node, dir, approved)
+    }
+
+    /// [`fc_self_node`] whose grant reports `message_cap` as the node's
+    /// per-message payment cap (the 6-sat messaging cap on a real node) and
+    /// `recipient_budget` as its budget for the contact (none yet for someone
+    /// new), with the grant's handle.
+    fn fc_self_node_g1(offered: bool, owners: &[&str], message_cap: Option<u64>, recipient_budget: Option<u64>) -> (Fake, tempfile::TempDir, Arc<AtomicBool>, G1) {
         let approved = Arc::new(AtomicBool::new(false));
         let single = owners == [FC_KEY];
         let keys = serde_json::json!({"device_approvals": "enabled", "owner_device_count": owners.len(), "owner_device_root": true,
@@ -31732,9 +31740,9 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         });
         let (node, dir, g1) = g1_node_with(&["read", "receive"], Some(route));
         *g1.first_contact.lock().unwrap() = Some((200, serde_json::json!({})));
-        g1.grant.lock().unwrap()["per_recipient_msat"] = serde_json::json!({C: 50_000});
+        if let Some(budget) = recipient_budget { g1.grant.lock().unwrap()["per_recipient_msat"] = serde_json::json!({C: budget}); }
         if let Some(cap) = message_cap { g1.grant.lock().unwrap()["message_per_payment_max_msat"] = cap.into(); }
-        (node, dir, approved)
+        (node, dir, approved, g1)
     }
 
     fn fc_never_signs(_: String, _: String) -> std::future::Ready<Result<String, ActionError>> {
@@ -31861,8 +31869,11 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     /// ordinary message to a known contact keeps the 6-sat cap.
     #[tokio::test]
     async fn first_contact_self_uses_the_first_contact_cap_not_the_message_cap() {
-        for (cap, approves) in [(12_000u64, true), (100_000, true), (100_001, false)] {
-            let (node, _dir, approved) = fc_self_node_capped(true, &[FC_KEY], Some(6_000));
+        // Someone new: the grant has no budget for them yet (the approval's
+        // contact budget becomes it). A budget the grant already holds for
+        // them still binds, as at the node.
+        for (cap, recipient_budget, approves) in [(12_000u64, None, true), (100_000, None, true), (100_001, None, false), (100_000, Some(50_000), false)] {
+            let (node, _dir, approved, _) = fc_self_node_g1(true, &[FC_KEY], Some(6_000), recipient_budget);
             g1_approved(&node, 500_000).await;
             let budget = cap.max(50_000) + 50_000;
             let asked = first_contact_self::Asked { recipient: C.into(), max_total_msat: cap, budget_msat: Some(budget) };
@@ -31879,7 +31890,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 assert_eq!(armed.request.max_total_msat, cap);
                 assert!(approved.load(Ordering::SeqCst), "{cap}");
             } else {
-                assert!(result.is_err(), "{cap} msat is above the first-contact cap");
+                assert!(result.is_err(), "{cap} msat within {recipient_budget:?} is refused");
                 assert_eq!(fc_approve_posts(&node), 0, "{cap}");
             }
         }
@@ -31889,6 +31900,34 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let grant = read_grant(&node.state).await.unwrap().unwrap();
         grant.check(6_000, Some(A), now_ms()).unwrap();
         assert_eq!(grant.check(6_001, Some(A), now_ms()).unwrap_err().code, "grant_per_call");
+    }
+
+    /// The mark that a first-contact authority is this device's own, for a
+    /// message, belongs to the operation (contact, grant operation, total),
+    /// not to the contact budget figure a re-read reports: after the approval
+    /// the node writes the contact's budget, so the next read shows another
+    /// figure. A first file is still refused until the message spends it.
+    #[tokio::test]
+    async fn first_contact_self_mark_survives_a_new_budget_figure() {
+        let (node, _dir, _, g1) = fc_self_node_g1(true, &[FC_KEY], None, None);
+        g1_approved(&node, 500_000).await;
+        let view = owner_approval::create(&node.state, fc_request()).await.unwrap();
+        let shown = view["approval_message"].as_str().unwrap().to_owned();
+        let press = first_contact_self::SendPress::for_test(&node.state);
+        let armed = first_contact_self::self_approve_with(&node.state, Some(&press), "c1", FC_KEY, FC_OP, &shown, fc_asked(), |_, _| {
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap();
+        assert!(armed.ready);
+        assert_eq!(first_contact_self::refuse_file(&node.state, C).unwrap_err().code, "owner_only");
+        // The approval set the contact's budget at the node: the re-read reports it.
+        g1.grant.lock().unwrap()["per_recipient_msat"] = serde_json::json!({C: 50_000});
+        let again = do_first_contact_status_for(&node.state, "", Some(C), Some(10000)).await.unwrap();
+        assert!(again.ready);
+        assert_ne!(again.request.contact_budget_msat, armed.request.contact_budget_msat, "the figure moved");
+        assert_eq!(first_contact_self::refuse_file(&node.state, C).unwrap_err().code, "owner_only", "still this device's own");
+        // Spent by the message: the mark goes with it.
+        do_message_send_with(&node.state, C, false, "hello", 10000, None, Some(50_000)).await.unwrap();
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
     }
 
     /// The owner left the chat or changed the draft during the prompt: the
