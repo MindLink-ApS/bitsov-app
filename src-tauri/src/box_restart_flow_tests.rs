@@ -3,7 +3,8 @@
 use box_restart::{press, Shown};
 
 /// `plan`, one word per start: `kill` ends at once; `up` runs until told `die`, then is killed;
-/// `words` says the file `words` and exits 1; `term` ends as if asked to; `port` exits in order.
+/// `words` says the file `words` and exits 1; `term` ends as if asked to; `port` exits in order;
+/// `mute` runs and never answers.
 const STAND_IN: &str = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 9
 [ -f old-runs ] && touch two
@@ -13,6 +14,7 @@ case "$(sed -n "${n}p" plan)" in
   words) cat words >&2; exit 1 ;;
   term) kill -TERM $$ ;;
   port) exit 0 ;;
+  mute) while :; do sleep 0.02; done ;;
   *) touch up; while [ ! -f die ]; do sleep 0.02; done; rm -f up die; kill -KILL $$ ;;
 esac
 "#;
@@ -303,6 +305,91 @@ async fn the_minutes_of_a_call_end_with_the_box_and_stay_ended_when_it_is_back()
     b.ready(2).await;
     assert!(do_call_block(&state, A, CALL_ID, 0).await.is_err());
     assert_eq!(b.posts("/messages/compose"), 0);
+}
+
+/// As a restore does: the box is stopped, and another is started in its place.
+fn replaced_by_a_restore(b: &Boxed) {
+    let state = b.state();
+    let _changing = state.box_keeper.changing();
+    state.stop_for_restart(Duration::from_millis(200));
+    spawn_node(b.app.handle(), &b.dir.join("konsensus.toml")).unwrap();
+}
+
+impl Boxed {
+    /// A box runs and nothing here is starting one: said at once, and it stays so.
+    async fn left_alone(&self, runs: u32) {
+        self.until("the other box", |s| self.runs() == runs && s.child_running()).await;
+        for _ in 0..40 {
+            assert_eq!(self.end(), None, "nothing is being started again");
+            assert!(!self.state().box_keeper.restarting());
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(self.runs(), runs);
+    }
+}
+
+#[tokio::test]
+async fn a_restore_during_the_wait_ends_the_restart() {
+    let b = boxed("kill kill up", happy()).await;
+    b.until("second try waits", |s| b.runs() == 2 && s.box_stopped()).await;
+    replaced_by_a_restore(&b);
+    b.left_alone(3).await;
+}
+
+#[tokio::test]
+async fn a_restore_just_before_the_start_ends_the_restart() {
+    let b = boxed("up up", happy()).await;
+    b.up().await;
+    let state = b.state();
+    let settling = state.money.lock().await;
+    b.die();
+    b.until("ended", |s| s.box_stopped()).await;
+    // The wait (50 ms here) is over: the start stands at the money lock.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    replaced_by_a_restore(&b);
+    drop(settling);
+    b.left_alone(2).await;
+}
+
+#[tokio::test]
+async fn a_restore_while_the_new_box_starts_ends_the_restart() {
+    let b = boxed("up mute up", happy()).await;
+    b.up().await;
+    b.die();
+    b.until("the new one is silent", |s| b.runs() == 2 && s.child_running()).await;
+    replaced_by_a_restore(&b);
+    b.left_alone(3).await;
+}
+
+#[tokio::test]
+async fn a_change_that_starts_nothing_leaves_a_stopped_box_and_a_button() {
+    let b = boxed("kill kill up", happy()).await;
+    b.until("second try waits", |s| b.runs() == 2 && s.box_stopped()).await;
+    let state = b.state();
+    let changing = state.box_keeper.changing();
+    b.ended(Shown::Closed).await;
+    assert!(press(&state).is_err(), "not while it is being changed");
+    drop(changing);
+    b.nothing_more().await;
+    assert_eq!((b.runs(), b.end()), (2, Some(Shown::Closed)));
+    press(&state).unwrap();
+    b.ready(3).await;
+}
+
+#[tokio::test]
+async fn a_quit_or_a_stop_of_ours_while_the_new_box_starts_leaves_nothing_being_started() {
+    for quit in [true, false] {
+        let b = boxed("up mute", happy()).await;
+        b.up().await;
+        b.die();
+        b.until("the new one is silent", |s| b.runs() == 2 && s.child_running()).await;
+        assert!(b.state().box_keeper.restarting());
+        if quit { b.state().stop_for_quit(Duration::from_millis(200)); } else { b.state().stop_for_restart(Duration::from_millis(200)); }
+        assert!(!b.state().box_keeper.restarting());
+        assert_eq!(b.end(), None);
+        b.nothing_more().await;
+        assert_eq!((b.runs(), b.end()), (2, None));
+    }
 }
 
 #[tokio::test]
