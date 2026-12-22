@@ -4,7 +4,7 @@
 // a Dock bounce and what answering costs at most.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
-import { createMessageNotifications, PHONE_NOTIFY_COOLDOWN_MS } from '../src/control/messageNotifications';
+import { CALL_PRICE_WAIT_MS, createMessageNotifications, DOCK_BOUNCE_EVERY_MS, PHONE_NOTIFY_COOLDOWN_MS } from '../src/control/messageNotifications';
 import { setLanguagePref } from '../src/i18n';
 const native = vi.hoisted(() => ({ isFocused: vi.fn(), isPermissionGranted: vi.fn(), requestPermission: vi.fn(), sendNotification: vi.fn(), onAction: vi.fn(), registerActionTypes: vi.fn(), show: vi.fn(), unminimize: vi.fn(), setFocus: vi.fn(), setBadgeCount: vi.fn(), requestUserAttention: vi.fn() }));
 vi.mock('@tauri-apps/api/core', async original => {
@@ -201,42 +201,118 @@ it.each([
   setLanguagePref(lang); mac();
   const { amount } = await import('../src/control/format');
   const n = createMessageNotifications();
-  n.call('c1', 'Robin', () => true, vi.fn(), () => ceiling === null ? null : amount(ceiling, 'up')); await flush();
+  // No figure at all (a free reply, or none read): no ceiling to wait for.
+  n.call('c1', 'Robin', () => true, vi.fn(), ceiling === null ? undefined : () => amount(ceiling, 'up')); await flush();
   const payload = native.sendNotification.mock.calls[0][0];
   expect(payload.body).toBe(body);
   expect(payload.sound).toBe('NSUserNotificationDefaultSoundName');
   for (const line of body.split('\n')) expect(line.split(/\s+/).length).toBeLessThanOrEqual(12);
   n.dispose();
 });
-it('a ringing call bounces the Dock while the window is away, and stops when the call is over', async () => {
-  mac(); let ringing = true;
-  const n = createMessageNotifications();
-  n.call('c1', 'Robin', () => ringing, vi.fn()); await flush();
-  expect(native.requestUserAttention).toHaveBeenCalledOnce();
-  expect(native.requestUserAttention.mock.calls[0][0]).toBe(1); // UserAttentionType.Critical
-  n.callSettled(); await flush();
-  expect(native.requestUserAttention).toHaveBeenCalledOnce();
-  // Two ring: the Dock bounces on until neither does.
-  let second = true; n.call('c1b', 'Kim', () => second, vi.fn()); await flush();
-  ringing = false; n.callSettled(); await flush();
-  expect(native.requestUserAttention).not.toHaveBeenCalledWith(null);
-  second = false; n.callSettled(); await flush();
-  expect(native.requestUserAttention).toHaveBeenLastCalledWith(null);
-  // In front: no bounce. Muted: no bounce.
-  native.requestUserAttention.mockClear(); native.isFocused.mockResolvedValue(true);
-  n.call('c2', 'Robin', () => true, vi.fn()); await flush();
-  native.isFocused.mockResolvedValue(false); n.setMuted(true); n.call('c3', 'Robin', () => true, vi.fn()); await flush();
-  expect(native.requestUserAttention).not.toHaveBeenCalled();
-  n.dispose();
+// The window is away: hidden or not in front (the page's own focus, read at once, no system round trip).
+const away = () => vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+const INFORMATIONAL = 2; // UserAttentionType.Informational: one bounce. Critical bounces on, and null cannot stop it on macOS.
+it('a ringing call bounces the Dock at once, once per few seconds while it rings, never with a bounce that cannot be stopped', async () => {
+  vi.useFakeTimers();
+  try {
+    mac(); away(); let ringing = true;
+    const n = createMessageNotifications();
+    n.call('c1', 'Robin', () => ringing, vi.fn());
+    // At once: before any await, so before the banner or its price.
+    expect(native.requestUserAttention.mock.calls).toEqual([[INFORMATIONAL]]);
+    await vi.advanceTimersByTimeAsync(DOCK_BOUNCE_EVERY_MS);
+    expect(native.requestUserAttention.mock.calls).toEqual([[INFORMATIONAL], [INFORMATIONAL]]);
+    // Two ring: it goes on until neither does.
+    let second = true; n.call('c1b', 'Kim', () => second, vi.fn());
+    ringing = false; n.callSettled();
+    await vi.advanceTimersByTimeAsync(DOCK_BOUNCE_EVERY_MS);
+    const during = native.requestUserAttention.mock.calls.length;
+    second = false; n.callSettled();
+    await vi.advanceTimersByTimeAsync(DOCK_BOUNCE_EVERY_MS * 5);
+    expect(native.requestUserAttention.mock.calls.length).toBe(during);
+    // Nothing that would bounce until focus, and no null request (it is a no-op on macOS).
+    expect(native.requestUserAttention.mock.calls.every(([t]) => t === INFORMATIONAL)).toBe(true);
+    n.dispose();
+  } finally { vi.useRealTimers(); }
+});
+it('a call that ends without anyone settling it stops bouncing on its own, and dispose stops every bounce', async () => {
+  vi.useFakeTimers();
+  try {
+    mac(); away(); let ringing = true;
+    const n = createMessageNotifications();
+    n.call('c1', 'Robin', () => ringing, vi.fn());
+    ringing = false;
+    await vi.advanceTimersByTimeAsync(DOCK_BOUNCE_EVERY_MS * 5);
+    expect(native.requestUserAttention).toHaveBeenCalledOnce();
+    native.requestUserAttention.mockClear();
+    n.call('c2', 'Robin', () => true, vi.fn());
+    n.dispose();
+    await vi.advanceTimersByTimeAsync(DOCK_BOUNCE_EVERY_MS * 5);
+    expect(native.requestUserAttention).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+it('no bounce in front, when muted, or for a call already over; none after it is back in front', async () => {
+  vi.useFakeTimers();
+  try {
+    mac();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const n = createMessageNotifications();
+    n.call('c1', 'Robin', () => true, vi.fn());
+    focus.mockReturnValue(false);
+    n.call('c2', 'Robin', () => false, vi.fn());
+    n.setMuted(true); n.call('c3', 'Robin', () => true, vi.fn()); n.setMuted(false);
+    expect(native.requestUserAttention).not.toHaveBeenCalled();
+    n.call('c4', 'Robin', () => true, vi.fn());
+    expect(native.requestUserAttention).toHaveBeenCalledOnce();
+    focus.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(DOCK_BOUNCE_EVERY_MS * 3);
+    expect(native.requestUserAttention).toHaveBeenCalledOnce();
+    n.dispose();
+  } finally { vi.useRealTimers(); }
 });
 it('a Dock bounce works without notification permission, and its failure is not a notification error', async () => {
-  mac(); native.isPermissionGranted.mockResolvedValue(false); native.requestUserAttention.mockRejectedValue(new Error('no'));
+  mac(); away(); native.isPermissionGranted.mockResolvedValue(false); native.requestUserAttention.mockRejectedValue(new Error('no'));
   const n = createMessageNotifications(); await n.checkPermission();
   n.call('c1', 'Robin', () => true, vi.fn()); await flush();
   expect(native.requestUserAttention).toHaveBeenCalledOnce();
   expect(native.sendNotification).not.toHaveBeenCalled();
   expect(n.permission()).toBe('denied');
   n.dispose();
+});
+it('the call banner waits a short while for the figure the card shows, then says it', async () => {
+  vi.useFakeTimers();
+  try {
+    mac(); let figure: string | null = null;
+    const n = createMessageNotifications();
+    n.call('c1', 'Robin', () => true, vi.fn(), () => figure);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(native.sendNotification).not.toHaveBeenCalled();
+    figure = '3 sats';
+    await vi.advanceTimersByTimeAsync(300);
+    expect(native.sendNotification).toHaveBeenCalledOnce();
+    expect(native.sendNotification.mock.calls[0][0].body).toBe('Robin is calling\nAt most 3 sats to answer. Declining is free.');
+    n.dispose();
+  } finally { vi.useRealTimers(); }
+});
+it('with no figure within the wait, the banner goes without it; a call that ends meanwhile gets none', async () => {
+  vi.useFakeTimers();
+  try {
+    mac(); let ringing = true;
+    const n = createMessageNotifications();
+    n.call('c1', 'Robin', () => true, vi.fn(), () => null);
+    await vi.advanceTimersByTimeAsync(CALL_PRICE_WAIT_MS - 200);
+    expect(native.sendNotification).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(native.sendNotification.mock.calls.map(([o]) => o.body)).toEqual(['Robin is calling\nDeclining is free.']);
+    n.call('c2', 'Robin', () => ringing, vi.fn(), () => null);
+    // A second ring of the same call does not wait twice or send twice.
+    n.call('c2', 'Robin', () => ringing, vi.fn(), () => null);
+    await vi.advanceTimersByTimeAsync(500);
+    ringing = false;
+    await vi.advanceTimersByTimeAsync(CALL_PRICE_WAIT_MS);
+    expect(native.sendNotification).toHaveBeenCalledOnce();
+    n.dispose();
+  } finally { vi.useRealTimers(); }
 });
 
 // 6 · Banner click opens that chat
@@ -266,21 +342,25 @@ it('through the real shell, a message banner click opens the chat it is about', 
   native.onAction.mock.calls[0][0]({ actionId: 'tap', notification: { id: payload.id } }); await flush();
   await vi.waitFor(() => expect(root.querySelector(`[data-track="peer:${robin}"]`)?.getAttribute('aria-current')).toBe('true'));
 });
-it('through the real shell, a call banner says the most answering costs only once the card shows that figure', async () => {
-  let granted!: (yes: boolean) => void;
-  const { live, root } = await shell();
-  native.isPermissionGranted.mockReturnValueOnce(new Promise<boolean>(resolve => { granted = resolve; }));
+it('through the real shell, a call banner says the most answering costs once the card has read it, a little after the ring', async () => {
+  // Their price takes a moment, as a real quote does; nothing about the banner is held here.
+  const { live, root } = await shell(source => {
+    const quote = source.callQuote.bind(source);
+    source.callQuote = async (...args: Parameters<typeof source.callQuote>) => { await new Promise(r => setTimeout(r, 300)); return quote(...args); };
+  });
+  away();
   live({ id: 'offer', kind: 400, sender: 'a'.repeat(64), plaintext: JSON.stringify({ v: 1, call_id: 'b'.repeat(32), media: 'audio', sdp: 'private-sdp' }) });
-  // The card has read its price while the banner waited on the system.
-  const cost = await vi.waitFor(() => { const el = root.querySelector('[data-call-answer-cost]'); expect(el).not.toBeNull(); return el!.textContent!; });
-  granted(true); await flush();
-  await vi.waitFor(() => expect(native.sendNotification).toHaveBeenCalled());
+  // Sound and bounce start at once; the banner waits for the figure.
+  expect(native.requestUserAttention).toHaveBeenCalledWith(2);
+  await new Promise(r => setTimeout(r, 100)); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(native.sendNotification).toHaveBeenCalled(), { timeout: 3000 });
+  const cost = root.querySelector('[data-call-answer-cost]')!.textContent!;
   const [callLine, moneyLine] = (native.sendNotification.mock.calls[0][0].body as string).split('\n');
   expect(callLine).toMatch(/ is calling$/);
   const figure = /^At most (.+) to answer\. Declining is free\.$/.exec(moneyLine)?.[1];
   expect(figure).toBeTruthy();
   expect(cost).toContain(`at most ${figure}.`);
-  expect(native.requestUserAttention).toHaveBeenCalledWith(1);
   expect(JSON.stringify(native.sendNotification.mock.calls)).not.toContain('private-sdp');
 });
 it('once the person sends, new messages go back to following the bottom', async () => {

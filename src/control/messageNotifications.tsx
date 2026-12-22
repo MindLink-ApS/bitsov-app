@@ -17,8 +17,16 @@ const read = (key: string) => { try { return localStorage.getItem(key) === 'true
 const save = (key: string, value: boolean) => { try { localStorage.setItem(key, String(value)); } catch { /* Session state remains available. */ } };
 const notificationsMuted = () => read(MUTED);
 let nextCallNotification = 1_000_000;
-/** `UserAttentionType.Critical`: the Dock icon bounces until the app comes to the front. */
-const DOCK_BOUNCE = 1 as UserAttentionType;
+/**
+ * `UserAttentionType.Informational`: the Dock icon bounces once. Never Critical: on macOS it bounces
+ * until the app comes to the front, and a null request does not stop it (tao sends nothing for null).
+ */
+const DOCK_BOUNCE = 2 as UserAttentionType;
+/** While a call rings and the window is away, the Dock bounces once this often. */
+export const DOCK_BOUNCE_EVERY_MS = 3_000;
+/** A ringing call's banner waits at most this long for the figure its card shows. */
+export const CALL_PRICE_WAIT_MS = 2_000;
+const CALL_PRICE_POLL_MS = 100;
 
 /**
  * The sound iPhone alerts ask for. The notification plugin plays a named sound on iOS only when
@@ -67,9 +75,12 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
   const callActions = new Map<number, { current: () => boolean; open: () => void; actions: string[] }>();
   /** Mac: messages from a contact not yet said in a banner, held back by the per-contact cooldown. */
   const heldByContact = new Map<string, number>();
-  /** Mac: the calls the Dock is bouncing for, while they ring. */
+  /** Mac: the calls the Dock is bouncing for, while they ring, and the timer that bounces again. */
   const bouncing = new Map<string, () => boolean>();
   const bounced = new Set<string>();
+  let bounceTimer: ReturnType<typeof setInterval> | undefined;
+  /** Mac: ringing calls whose banner is waiting for its figure. */
+  const pricing = new Set<string>();
   /** What the Dock badge was last set to; unknown at start, so the first call always reaches the system. */
   let badgeShown: number | null = null;
   let listener: ReturnType<typeof onAction> | undefined;
@@ -157,15 +168,35 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
     return shown;
   };
   /** Mac: bounce the Dock for a ringing call while the window is not in front. Needs no notification permission. */
-  const bounce = async (id: string, current: () => boolean) => {
-    if (bounced.has(id)) return;
+  /** The window is hidden or not in front, read from the page at once (no round trip that a settle could overtake). */
+  const away = () => typeof document !== 'undefined' && (document.visibilityState !== 'visible' || !document.hasFocus());
+  /** Drops the calls that no longer ring; with none left the timer stops, so no bounce can follow. */
+  const pruneBounces = () => {
+    for (const [id, current] of bouncing) if (!current()) bouncing.delete(id);
+    if (bouncing.size === 0 && bounceTimer !== undefined) { clearInterval(bounceTimer); bounceTimer = undefined; }
+  };
+  /** One bounce, asked for synchronously right after the checks; nothing awaits in between. */
+  const bounceOnce = () => {
+    if (disposed || muted() || !away()) return;
+    void Promise.resolve(getCurrentWindow().requestUserAttention(DOCK_BOUNCE)).catch(() => { /* The Dock is a courtesy. */ });
+  };
+  /** Mac: bounce the Dock for a ringing call while the window is away, at once and then now and then. Needs no permission. */
+  const bounce = (id: string, current: () => boolean) => {
+    if (bounced.has(id) || disposed || !current()) return;
     bounced.add(id);
-    try {
-      const window = getCurrentWindow();
-      if (disposed || muted() || await window.isFocused() || disposed || muted() || !current()) return;
-      bouncing.set(id, current);
-      await window.requestUserAttention(DOCK_BOUNCE);
-    } catch { /* The Dock is a courtesy; the ring and the banner do not depend on it. */ }
+    bouncing.set(id, current);
+    try { bounceOnce(); } catch { /* The ring and the banner do not depend on it. */ }
+    bounceTimer ??= setInterval(() => {
+      pruneBounces();
+      if (bouncing.size > 0) { try { bounceOnce(); } catch { /* as above */ } }
+    }, DOCK_BOUNCE_EVERY_MS);
+  };
+  /** Until the card shows its figure, at most `CALL_PRICE_WAIT_MS`, or the call ends. */
+  const priceSettled = async (ceiling: () => string | null, current: () => boolean) => {
+    const until = Date.now() + CALL_PRICE_WAIT_MS;
+    while (!disposed && current() && ceiling() === null && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, CALL_PRICE_POLL_MS));
+    }
   };
   const name = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 80) || t('notificationSomeone');
   return {
@@ -238,16 +269,24 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
         const most = ceiling?.() ?? null;
         return `${t('notificationCall', name(callerName))}\n${most === null ? t('notificationCallFree') : t('notificationCallCeiling', most)}`;
       };
-      // The Dock bounces whether or not a banner could be shown (it needs no permission).
-      void notify(`call:${id}`, body, current, open, !!open).finally(() => bounce(`call:${id}`, current));
+      const key = `call:${id}`;
+      // The Dock bounces at once, whether or not a banner can be shown (it needs no permission).
+      bounce(key, current);
+      if (!ceiling) { void notify(key, body, current, open, !!open); return; }
+      // The card reads its price a moment after the ring: wait for it a little, never long.
+      if (seen.has(key) || pricing.has(key)) return;
+      pricing.add(key);
+      void priceSettled(ceiling, current).then(() => {
+        pricing.delete(key);
+        // A call that ended meanwhile gets no banner.
+        if (!disposed && current()) void notify(key, body, current, open, !!open);
+      });
     },
-    /** Mac: once no call rings any more, the Dock stops bouncing. The banner itself cannot be withdrawn on macOS. */
-    callSettled() {
-      if (bouncing.size === 0) return;
-      for (const [id, current] of bouncing) if (!current()) bouncing.delete(id);
-      if (bouncing.size > 0) return;
-      void Promise.resolve().then(() => getCurrentWindow().requestUserAttention(null)).catch(() => {});
-    },
+    /**
+     * Mac: a call that no longer rings bounces no more; with none left the Dock stays still. Each bounce
+     * is a single one, so nothing needs stopping. The banner itself cannot be withdrawn on macOS.
+     */
+    callSettled() { pruneBounces(); },
     /**
      * An incoming call that rang out unanswered, said once. Phones: without a name (the lock
      * screen is public). A Mac names the caller, as its ringing alert already does. Windows and
@@ -270,7 +309,8 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
       // The Dock badge outlives this page's shell (a locked box unmounts it): leave it clear.
       if (calls && badgeShown !== 0) void Promise.resolve().then(() => getCurrentWindow().setBadgeCount(undefined)).catch(() => {});
       badgeShown = null;
-      disposed = true; seen.clear(); callActions.clear(); heldByContact.clear(); bounced.clear(); bouncing.clear();
+      disposed = true; seen.clear(); callActions.clear(); heldByContact.clear(); bounced.clear(); bouncing.clear(); pricing.clear();
+      if (bounceTimer !== undefined) { clearInterval(bounceTimer); bounceTimer = undefined; }
       void listener?.then(l => l.unregister()).catch(() => {});
     },
   };

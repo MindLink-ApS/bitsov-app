@@ -85,8 +85,8 @@ it('wires live paid messages and validated incoming calls through the real shell
   live({ type: 'message', message: incoming, room_id: null }); await flush();
   expect(native.sendNotification).toHaveBeenCalledTimes(1);
   live({ type: 'message', message: { ...incoming, id: 'offer', kind: 400, plaintext: JSON.stringify({ v: 1, call_id: 'a'.repeat(32), media: 'audio', sdp: 'private-sdp' }) }, room_id: null });
-  await flush();
-  expect(native.sendNotification).toHaveBeenCalledTimes(2);
+  // The call banner waits a moment for the figure its card shows.
+  await vi.waitFor(() => expect(native.sendNotification).toHaveBeenCalledTimes(2), { timeout: 3000 });
   expect(native.sendNotification.mock.calls[1][0].body).toMatch(/^.+ is calling\n/);
   expect(JSON.stringify(native.sendNotification.mock.calls)).not.toMatch(/SECRET|private-sdp/);
 });
@@ -264,6 +264,9 @@ it.each(['ring out', 'decline'] as const)('a Mac through the real shell: a call 
     plaintext: JSON.stringify({ v: 1, call_id: 'b'.repeat(32), media: 'audio', sdp: 'private-sdp' }) } });
   await flush();
   const bodies = () => native.sendNotification.mock.calls.map(([o]) => o.body as string);
+  // The call banner waits a moment for the figure its card shows.
+  if (end === 'ring out') await vi.advanceTimersByTimeAsync(2_000);
+  else await vi.waitFor(() => expect(bodies()).toHaveLength(1), { timeout: 3000 });
   expect(bodies()).toHaveLength(1);
   const ring = bodies()[0];
   const caller = ring.split('\n')[0].replace(/ is calling$/, '');
