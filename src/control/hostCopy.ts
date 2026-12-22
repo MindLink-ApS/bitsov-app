@@ -99,6 +99,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ["Your node has closed this call's reservation. Nothing more was paid.", 'Din boks har lukket reservationen til dette opkald. Intet mere blev betalt.'],
   ['Their node does not take calls yet (no call price advertised). Nothing was paid.', 'Deres boks tager ikke imod opkald endnu (den oplyser ingen opkaldspris). Intet blev betalt.'],
   ['The call price is unavailable. Read it again before requesting a call budget.', 'Opkaldsprisen er ikke tilgængelig. Hent den igen, før du beder om et opkaldsbudget.'],
+  ['You have used {} of your {} weekly limit (rolling 7 days), and this costs {}. Nothing was sent.', 'Du har brugt {0} af din ugegrænse på {1} (seneste 7 dage), og dette koster {2}. Intet blev sendt.'],
   ['You have used {} of your {} app all-in payment limit (rolling 24 hours), and this costs {}. Raise the limit to send.', 'Du har brugt {0} af appens samlede betalingsgrænse på {1} (seneste 24 timer), og dette koster {2}. Hæv grænsen for at sende.'],
   ['Strong biometric approval is not available on this phone right now (none enrolled, unavailable, or locked out). Nothing was approved. Ask the person who set up your box to approve it there instead.', 'Stærk biometrisk godkendelse er ikke tilgængelig på denne telefon lige nu (ikke sat op, utilgængelig eller låst). Intet blev godkendt. Bed den, der har sat din boks op, om at godkende det der i stedet.'],
   ['Touch ID or Face ID is not available on this device right now (not enrolled, or locked out after failed tries). Nothing was approved. Ask the person who set up your box to approve it there instead.', 'Touch ID eller Face ID er ikke tilgængelig på denne enhed lige nu (ikke sat op, eller låst efter mislykkede forsøg). Intet blev godkendt. Bed den, der har sat din boks op, om at godkende det der i stedet.'],
@@ -138,6 +139,10 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['This person has not opened for your answer yet. Ask them to send you an invitation. Nothing was sent.', 'Denne person har ikke åbnet for dit svar endnu. Bed dem sende dig en invitation. Intet blev sendt.'],
   ["This contact reconnected and asks to be admitted again. Your node's budget does not cover them yet, so it needs your OK once. Nothing was sent.", 'Denne kontakt har forbundet igen og beder om adgang igen. Din boks’ budget dækker dem ikke endnu, så den skal have dit OK én gang. Intet blev sendt.'],
   ["Your node's budget for this recipient has {} left, less than this costs. Nothing was sent.", 'Din boks’ budget til denne modtager har {0} tilbage, mindre end dette koster. Intet blev sendt.'],
+  ['Your box has already used this payment, so it may have gone through. Nothing new was paid. Check your payments first.', 'Din boks har allerede brugt denne betaling, så den kan være gået igennem. Intet nyt blev betalt. Tjek dine betalinger først.'],
+  ['Your box is not allowed to pay this recipient. Nothing was paid. Ask its owner to allow them.', 'Din boks må ikke betale denne modtager. Intet blev betalt. Bed boksens ejer om at tillade det.'],
+  ['Hanging up would cost more than your box allows for one payment, so it refused the call. Nothing new was paid. Ask them about their price.', 'At lægge på ville koste mere, end din boks tillader for én betaling, så den afviste opkaldet. Intet nyt blev betalt. Spørg dem om deres pris.'],
+  ['This call has reached its longest time. The next minute was not paid. Call again to keep talking.', 'Opkaldet har nået sin længste tid. Det næste minut blev ikke betalt. Ring igen for at tale videre.'],
   ['Your node refused this under its spend budget. Nothing was sent.', 'Din boks afviste dette under sit forbrugsbudget. Intet blev sendt.'],
   ['Your box could not be read: {}. Nothing was approved. Try again.', 'Din boks kunne ikke læses: {0}. Intet blev godkendt. Prøv igen.'],
   ["Your node's spend budget could not be read. Nothing was sent or opened.", 'Din boks’ forbrugsbudget kunne ikke læses. Intet blev sendt eller åbnet.'],
@@ -202,6 +207,10 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Not sent - nothing was paid: your node reports that the payment failed. Nothing was dispatched again. You can send it again.', 'Ikke sendt – intet blev betalt: din boks melder, at betalingen mislykkedes. Intet blev sendt af sted igen. Du kan sende den igen.'],
   ['Not sent - nothing was paid.', 'Ikke sendt – intet blev betalt.'],
   ['Not sent - nothing was paid. Recipient is offline.', 'Ikke sendt – intet blev betalt. Modtageren er offline.'],
+  ['Not sent - nothing was paid. Your box is low on disk space. Free up space, then try again.', 'Ikke sendt – intet blev betalt. Din boks mangler diskplads. Frigør plads, og prøv igen.'],
+  ['Not sent - nothing was paid. Your box or theirs is low on disk space. Check yours, then try again.', 'Ikke sendt – intet blev betalt. Din eller deres boks mangler diskplads. Tjek din, og prøv igen.'],
+  ['Not sent - nothing was paid. Their box is still catching up. Try again shortly.', 'Ikke sendt – intet blev betalt. Deres boks er ved at komme ajour. Prøv igen om lidt.'],
+  ['Not sent - nothing was paid. Their box cannot reach Bitcoin right now. Try again later.', 'Ikke sendt – intet blev betalt. Deres boks har ikke forbindelse til Bitcoin lige nu. Prøv igen senere.'],
   ['Not sent - nothing was paid. {}', 'Ikke sendt – intet blev betalt. {0}'],
   ['Their node is catching up and could not take this minute yet. Nothing was paid for it.', 'Deres boks er ved at indhente og kunne ikke tage imod dette minut endnu. Intet blev betalt for det.'],
   ['There is no secure session with them yet. Message them once in their own chat first; a room never pays a first contact.', 'Der er ingen sikker forbindelse til dem endnu. Skriv først til dem én gang i deres egen chat; et rum betaler aldrig for en første kontakt.'],
@@ -696,6 +705,30 @@ function joined(message: string, depth: number): string | null {
 function danish(message: string, depth: number): string {
   if (depth > 2) return message;
   return exact(message, depth) ?? joined(message, depth) ?? message;
+}
+
+/**
+ * Host lines that end in the node's own text (`{}`): what the host says itself, and that text apart.
+ * An unknown result keeps its whole warning, unless what follows is only the failed request (`/path failed (503): …`).
+ */
+const NODE_TAILS: readonly (readonly [string, RegExp])[] = [
+  ['Not sent - nothing was paid. Network fee would exceed your limit. ({})', /^\((.+)\)$/s],
+  ['Not sent - nothing was paid. {}', /^(.+)$/s],
+  ['Outcome unknown; another spend is blocked until reconciled. {}', /^(\/\S+ failed \(\d{3}\).*)$/s],
+];
+const tails = NODE_TAILS.flatMap(([en, tail]) => [en, HOST_COPY_DA.find(([row]) => row === en)![1]]
+  .map((line) => ({ lead: line.replace(/ \(?\{0?\}\)?$/, ''), tail })));
+const whole = HOST_COPY_DA.filter(([en]) => !NODE_TAILS.some(([row]) => row === en))
+  .flatMap(([en, da]) => [en, da].map((line) => new RegExp(`^${escape(line).replace(/\\\{\d*\\\}/g, '.+?')}$`, 's')));
+
+/** The host's own line and the node's text after it, in either language; null when the line is all the host's. */
+export function nodeTail(message: string): { line: string; text: string } | null {
+  for (const { lead, tail } of tails) {
+    if (!message.startsWith(`${lead} `)) continue;
+    const text = tail.exec(message.slice(lead.length + 1))?.[1];
+    if (text && !whole.some((re) => re.test(message))) return { line: lead, text };
+  }
+  return null;
 }
 
 /** The refusal in the app's language: Danish where the host's exact text is known, otherwise as the host wrote it. */

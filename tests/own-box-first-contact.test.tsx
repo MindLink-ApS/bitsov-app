@@ -256,3 +256,16 @@ it.each(TABLE)('remote=$remote first-contact=$fc local=$local owner-device=$flag
   }
   dispose?.(); mount.remove();
 });
+
+it('with an empty field neither the most it can cost nor the invitation line is said; they come with the words', async () => {
+  setup(LOCAL);
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
+  await new Promise((r) => setTimeout(r, 300));
+  expect(mount.querySelector('[data-press-max]')).toBeNull();
+  expect(mount.querySelector('[data-card-answer-needs-invite]')).toBeNull();
+  type('words');
+  await vi.waitFor(() => expect(mount.querySelector('[data-first-message-max]')).not.toBeNull());
+  expect(mount.querySelector('[data-card-answer-needs-invite]')).not.toBeNull();
+  type('');
+  await vi.waitFor(() => expect(mount.querySelector('[data-press-max]')).toBeNull());
+});

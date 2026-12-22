@@ -157,7 +157,8 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
       <Show when={props.offer.pausedUntilMs} fallback={<>
         {/* One heading, the amounts, one button; the rest under Details. The card states on its own all
             that is approved: with one press no sheet may repeat it. */}
-        <p><strong>{t('weeklyAskTitle')}</strong></p>
+        {/* Where this Mac approves it itself nobody is asked: the heading names the budget, not a request. */}
+        <p><strong data-weekly-title>{props.offer.self ? t('weeklySelfTitle') : t('weeklyAskTitle')}</strong></p>
         <p data-weekly-terms-line>
           {t('weeklyAskTerms', approvalSats(terms().daily_msat), approvalSats(terms().per_call_max_msat), terms().days)}{' '}
           <span data-weekly-total>{t('weeklyAskTotalShort', approvalSats(terms().weekly_msat), terms().days)}</span>

@@ -198,3 +198,87 @@ it('own box started without this Mac as its owner device: no signed invite is at
   expect(source.inviteOwnApprove).not.toHaveBeenCalled();
   expect($('[data-invite-own-confirm]')).toBeNull();
 });
+
+// An approval never shows another person than it signs: an answer of the box that comes late
+// is used only while the form is unchanged, and only about the person asked for.
+const E = 'e7'.repeat(32);
+/** Holds each answer until the test lets it through. */
+const slow = <T extends (...args: never[]) => Promise<unknown>>(real: T) => {
+  const waiting: (() => void)[] = [];
+  const held = vi.fn(async (...args: Parameters<T>) => { await new Promise<void>((go) => waiting.push(go)); return real(...args); });
+  return { held: held as unknown as T, calls: held, let: (i: number) => waiting[i]() };
+};
+const settle = () => new Promise((done) => setTimeout(done, 30));
+
+it.each([
+  ['another person was put in', () => { $<HTMLButtonElement>('[data-invitee-change]')!.click(); type('[data-invitee]', E); }],
+  ['the address was changed', () => type('[data-addr]', '198.51.100.9:9736')],
+  ['it was changed and changed back', () => { type('[data-addr]', '198.51.100.9:9736'); type('[data-addr]', ADDR); }],
+])('own box, create: the box’s late answer is dropped when %s', async (_what, change) => {
+  const source = setup(OWN);
+  await openNew();
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
+  const held = slow(source.inviteOwnAsk);
+  source.inviteOwnAsk = held.held;
+  type('[data-invitee]', B);
+  type('[data-addr]', ADDR);
+  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+  await vi.waitFor(() => expect(held.calls).toHaveBeenCalledTimes(1));
+  change();
+  held.let(0);
+  await settle();
+  expect($('[data-invite-own-confirm]')).toBeNull();
+  expect(source.inviteOwnApprove).not.toHaveBeenCalled();
+});
+
+it('own box, accept: the late answer about one invitation is dropped when another was pasted', async () => {
+  const source = setup(OWN);
+  await openNew('accept');
+  const held = slow(source.inviteOwnAsk);
+  source.inviteOwnAsk = held.held;
+  type('[data-invite-token]', 'bitsov://invite/first');
+  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-invite-accept-submit]')!.disabled).toBe(false));
+  $<HTMLButtonElement>('[data-invite-accept-submit]')!.click();
+  await vi.waitFor(() => expect(held.calls).toHaveBeenCalledTimes(1));
+  type('[data-invite-token]', 'bitsov://invite/other');
+  held.let(0);
+  await settle();
+  expect($('[data-invite-own-confirm]')).toBeNull();
+  expect(source.inviteOwnApprove).not.toHaveBeenCalled();
+});
+
+it('own box: a statement about someone else than was asked for is refused', async () => {
+  const source = setup(OWN);
+  const real = source.inviteOwnAsk;
+  source.inviteOwnAsk = vi.fn(async (r) => ({ ...await real(r), peer: E }));
+  await openNew();
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
+  type('[data-invitee]', B);
+  type('[data-addr]', ADDR);
+  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+  await vi.waitFor(() => expect(mount.textContent).toContain('The box answered about someone else. Nothing was approved.'));
+  expect($('[data-invite-own-confirm]')).toBeNull();
+  expect(source.inviteOwnApprove).not.toHaveBeenCalled();
+});
+
+it('own box: while Touch ID is up, the name stands folded and is the one kept with the invitation', async () => {
+  localStorage.removeItem('bitsov.invites.sent.v1');
+  const source = setup(OWN);
+  const held = slow(source.inviteOwnApprove);
+  source.inviteOwnApprove = held.held;
+  await openNew();
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
+  type('[data-invitee]', B);
+  type('[data-invitee-name]', 'Bo');
+  type('[data-addr]', ADDR);
+  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
+  await vi.waitFor(() => expect(held.calls).toHaveBeenCalledTimes(1));
+  // The name stands folded with the statement: there is nothing to type it into.
+  expect($('[data-invitee-name]')).toBeNull();
+  held.let(0);
+  await vi.waitFor(() => expect(text('[data-invite-link] details code')).toBe('bitsov://invite/tok'));
+  const sent = JSON.stringify(JSON.parse(localStorage.getItem('bitsov.invites.sent.v1') ?? '{}'));
+  expect(sent).toContain('"name":"Bo"');
+});

@@ -68,7 +68,7 @@ it.each(['en', 'da'] as const)('inflects names in the peer-not-ready message in 
     expect(t('uiSNodeDoesNotTakeCallsYet', possessive(name)))
       .toBe(locale === 'da' ? `${da} boks oplyste ingen opkaldspris. De er måske offline, eller boksen tager måske ikke imod opkald endnu` : `${name}’s box gave no call price. They may be offline, or it may not take calls yet`);
     expect(peerNotReadyMessage({ code: 'peer_not_ready', reason: 'chain_unavailable' }, name))
-      .toBe(locale === 'da' ? `${da} node er ikke klar til at modtage endnu (dens kædeforbindelse er nede)` : `${name}’s node isn't ready to receive yet (its chain connection is down)`);
+      .toBe(locale === 'da' ? `${da} boks har ikke forbindelse til Bitcoin lige nu. Prøv igen senere.` : `${name}’s box cannot reach Bitcoin right now. Try again later.`);
   }
 });
 
