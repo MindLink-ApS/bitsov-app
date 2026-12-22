@@ -1,5 +1,6 @@
 import { cleanSelfName, shownSelfName } from './selfName';
-import { hostText, markJoined } from './hostCopy';
+import { hostText, markJoined, RECIPIENT_OFFLINE } from './hostCopy';
+import { offlineLine, recipientOffline, type Reach } from './offlineWords';
 import { t as tr } from '../i18n';
 import { betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimits';
 import { t, possessive } from '../i18n';
@@ -230,25 +231,13 @@ export function peerNotReadyMessage(error: unknown, name: string): string | null
 }
 
 /**
- * The recipient's node is offline. The host passes the node's refusal on as
- * `<path> failed (<status>): Recipient is offline. ...` (a quote read may add
- * a `Quote unavailable: ` prefix); the node's own text starts with
- * "Recipient is offline", the same text the host's send path matches on.
- */
-export function recipientOffline(error: unknown): boolean {
-  const text = typeof error === 'string' ? error
-    : error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message : '';
-  return /(?:^|\bfailed \(\d{3}\): )Recipient is offline\b/.test(text);
-}
-
-/**
  * A failed price read in plain words, in the app's language: the chain, the
  * peer's readiness or an offline recipient. Null for anything else, so the
  * caller says its own generic line; host text never reaches the composer.
  */
-export function quoteProblemMessage(error: unknown, name: string): string | null {
+export function quoteProblemMessage(error: unknown, name: string, now: Reach = { connected: false, reached: true }): string | null {
   if (isChainUnavailable(error)) return tr('chainUnavailable');
-  if (recipientOffline(error)) return t('caContactOfflineTryWhenOnline', name);
+  if (recipientOffline(error)) return offlineLine('price', now, name);
   return peerNotReadyMessage(error, name);
 }
 
@@ -265,6 +254,7 @@ export function asActionError(e: unknown): ActionError {
       : code === 'call_hangup_unpayable' ? tr('caCallHangupUnpayable')
       : code === 'call_hangup_above_message_max' ? tr('caCallHangupAboveMessageMax')
       : code === 'call_unsupported' ? tr('caTheirNodeDoesNotTakeCallsYetNothingWas') : hostText(String(message)) };
+    if (code === 'not_dispatched' && message === RECIPIENT_OFFLINE) out.recipient_offline = true;
     if (typeof pending_id === 'string' && pending_id) out.pending_id = pending_id;
     if (typeof operation_id === 'string' && operation_id) out.operation_id = operation_id;
     // Owner approval refusals: only the node's known reasons, and an amount that is one.
