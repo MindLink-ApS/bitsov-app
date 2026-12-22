@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { HelpLink, HelpPage, HELP_KEYS } from '../src/control/HelpPage';
+import { HelpLink, HelpPage, HELP_CARD_KEYS, HELP_KEYS } from '../src/control/HelpPage';
 import { InitializationRepair } from '../src/onboarding/InitializationRepair';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
@@ -57,6 +57,11 @@ describe('the words', () => {
     expect(EN[k]).not.toMatch(BANNED_EN);
     expect(DA[k]).not.toMatch(BANNED_DA);
     expect(EN[k] + DA[k]).not.toMatch(/\u2014/);
+  });
+
+  it.each(HELP_CARD_KEYS)('the card word %s keeps clear of the same words', (k) => {
+    expect(EN[k]).not.toMatch(BANNED_EN);
+    expect(DA[k]).not.toMatch(BANNED_DA);
   });
 
   it('the guard bites: each banned word is caught', () => {
@@ -176,7 +181,8 @@ describe('on screen', () => {
     const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
     document.dispatchEvent(tab);
     expect(tab.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(close);
+    // Close is the last button; Tab wraps to the first one on Help (its copy button), never behind it.
+    expect(document.activeElement).toBe(overlay()!.querySelector('[data-help-copy]'));
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
     expect(document.activeElement).toBe(close);
     close.click();
