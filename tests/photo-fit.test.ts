@@ -3,9 +3,13 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   browserEncode, fitPicture, isPicture, jpegInfo, megabytes, pngInfo, PHOTO_DATA_URL_MAX_BYTES, PHOTO_EDGES, PHOTO_MAX_EDGE, PHOTO_MAX_PIXELS,
-  PHOTO_QUALITIES, PHOTO_TARGET_BYTES, placeLine, stripJpeg, stripPng, type Encode, type FitResult, type PlaceLine,
+  PHOTO_QUALITIES, PHOTO_TARGET_BYTES, pictureSize, placeLine, stripJpeg, stripPng, type Encode, type FitResult, type PlaceLine,
 } from '../src/control/photoFit';
 import { FILE_MAX_BYTES } from '../src/control/voice';
+import { heicOf, webpOf } from './helpers/pictureHeaders';
+import { crc32 } from 'node:zlib';
+
+const HEIC = heicOf(4032, 3024);
 
 /*
  * Real bytes: a 64×32 JPEG (left red, right blue) stored turned (EXIF Orientation 6) with a
@@ -92,7 +96,7 @@ describe('a picture that fits goes as it is, without its place data', () => {
   it('a GIF or WebP that fits goes untouched, and is not said to be clean', async () => {
     const gif = new File(['GIF89a'], 'wave.gif', { type: 'image/gif' });
     const r = await fitPicture(gif, { encode: () => { throw new Error('no encode'); } });
-    expect(r).toEqual({ kind: 'as_is', file: gif, clean: false });
+    expect(r).toEqual({ kind: 'as_is', file: gif, clean: false, preview: false });
   });
 
   it('not a picture: the old rules hold', async () => {
@@ -145,9 +149,12 @@ describe('a picture over the limit is drawn again as JPEG until it fits with a m
     const { encode, calls } = fakeEncoder(() => 1);
     expect(await fitPicture(big(head, 'huge.jpg', 'image/jpeg', 30_000_000), { encode })).toEqual({ kind: 'refused', why: 'too_many_pixels' });
     expect(calls).toHaveLength(0);
-    // A format whose size only the decoder knows: the encoder's own refusal is said the same way.
+    // A HEIC that names a size over the limit in its own header: refused, nothing decodes it.
+    expect(await fitPicture(big(heicOf(12_000, 6_000), 'huge.heic', 'image/heic', 30_000_000), { encode })).toEqual({ kind: 'refused', why: 'too_many_pixels' });
+    expect(calls).toHaveLength(0);
+    // The encoder's own check holds too, where a header under-states the size.
     const tooMany: Encode = async () => { throw new Error('too_many_pixels'); };
-    expect(await fitPicture(big(new Uint8Array(8), 'huge.heic', 'image/heic', 30_000_000), { encode: tooMany })).toEqual({ kind: 'refused', why: 'too_many_pixels' });
+    expect(await fitPicture(big(HEIC, 'odd.heic', 'image/heic', 30_000_000), { encode: tooMany })).toEqual({ kind: 'refused', why: 'too_many_pixels' });
   });
 
   it('a picture that cannot be read, or takes too long, is refused, never waited on', async () => {
@@ -166,7 +173,7 @@ describe('a picture over the limit is drawn again as JPEG until it fits with a m
 describe('HEIC', () => {
   it('always goes as JPEG (the other side shows a HEIC by its name only), even when it fits', async () => {
     const { encode, calls } = fakeEncoder(() => 300_000);
-    const r = await fitPicture(new File([new Uint8Array(64)], 'IMG_0004.HEIC', { type: 'image/heic' }), { encode });
+    const r = await fitPicture(new File([new Uint8Array(HEIC)], 'IMG_0004.HEIC', { type: 'image/heic' }), { encode });
     expect(r.kind).toBe('smaller');
     if (r.kind === 'smaller') { expect(r.file.name).toBe('IMG_0004.jpg'); expect(r.file.type).toBe('image/jpeg'); }
     expect(calls).toHaveLength(1);
@@ -174,13 +181,13 @@ describe('HEIC', () => {
 
   it('a HEIC this window cannot read: one that fits goes as before; one over the limit is refused', async () => {
     const cannot: Encode = async () => { throw new Error('undecodable'); };
-    const small = new File([new Uint8Array(64)], 'IMG_0005.heic', { type: 'image/heic' });
-    expect(await fitPicture(small, { encode: cannot })).toEqual({ kind: 'as_is', file: small, clean: false });
-    expect(await fitPicture(big(new Uint8Array(64), 'IMG_0006.heic', 'image/heic', 3_000_000), { encode: cannot })).toEqual({ kind: 'refused', why: 'undecodable' });
+    const small = new File([new Uint8Array(HEIC)], 'IMG_0005.heic', { type: 'image/heic' });
+    expect(await fitPicture(small, { encode: cannot })).toEqual({ kind: 'as_is', file: small, clean: false, preview: false });
+    expect(await fitPicture(big(HEIC, 'IMG_0006.heic', 'image/heic', 3_000_000), { encode: cannot })).toEqual({ kind: 'refused', why: 'undecodable' });
   });
 
   it('a HEIC that fits but has too many pixels, takes too long or is not encoded is refused, never sent as the original', async () => {
-    const small = () => new File([new Uint8Array(64)], 'IMG_0007.heic', { type: 'image/heic' });
+    const small = () => new File([new Uint8Array(HEIC)], 'IMG_0007.heic', { type: 'image/heic' });
     const tooMany: Encode = async () => { throw new Error('too_many_pixels'); };
     expect(await fitPicture(small(), { encode: tooMany })).toEqual({ kind: 'refused', why: 'too_many_pixels' });
     const notEncoded: Encode = async () => { throw new Error('not_encoded'); };
@@ -278,11 +285,11 @@ describe('every kind of picture, what comes out, and the one line about place da
     ['PNG that cannot be walked, fits', () => new File([new Uint8Array(brokenPng)], 'f.png', { type: 'image/png' }), cannot, 'as_is', 'photoPlaceMayBeIn'],
     ['GIF that fits', () => new File(['GIF89a'], 'g.gif', { type: 'image/gif' }), cannot, 'as_is', 'photoPlaceMayBeIn'],
     ['WebP that fits', () => new File(['RIFF....WEBP'], 'h.webp', { type: 'image/webp' }), cannot, 'as_is', 'photoPlaceMayBeIn'],
-    ['WebP over the limit', () => big(new Uint8Array(16), 'i.webp', 'image/webp', 3_000_000), drawn(), 'smaller', 'photoNoPlace'],
-    ['HEIC this window reads', () => new File([new Uint8Array(64)], 'j.heic', { type: 'image/heic' }), drawn(), 'smaller', 'photoNoPlace'],
-    ['HEIC this window cannot read, fits', () => new File([new Uint8Array(64)], 'k.heic', { type: 'image/heic' }), cannot, 'as_is', 'photoPlaceMayBeIn'],
-    ['HEIC that fails otherwise, fits', () => new File([new Uint8Array(64)], 'l.heic', { type: 'image/heic' }), slow, 'refused', null],
-    ['HEIC this window cannot read, over the limit', () => big(new Uint8Array(64), 'm.heic', 'image/heic', 3_000_000), cannot, 'refused', null],
+    ['WebP over the limit', () => big(webpOf(4000, 3000), 'i.webp', 'image/webp', 3_000_000), drawn(), 'smaller', 'photoNoPlace'],
+    ['HEIC this window reads', () => new File([new Uint8Array(HEIC)], 'j.heic', { type: 'image/heic' }), drawn(), 'smaller', 'photoNoPlace'],
+    ['HEIC this window cannot read, fits', () => new File([new Uint8Array(HEIC)], 'k.heic', { type: 'image/heic' }), cannot, 'as_is', 'photoPlaceMayBeIn'],
+    ['HEIC that fails otherwise, fits', () => new File([new Uint8Array(HEIC)], 'l.heic', { type: 'image/heic' }), slow, 'refused', null],
+    ['HEIC this window cannot read, over the limit', () => big(HEIC, 'm.heic', 'image/heic', 3_000_000), cannot, 'refused', null],
   ];
   it.each(rows)('%s → %s, line %s', async (_name, make, encode, kind, line) => {
     const r = await fitPicture(make(), { encode });
@@ -290,6 +297,185 @@ describe('every kind of picture, what comes out, and the one line about place da
     expect(r.kind === 'as_is' || r.kind === 'smaller' ? placeLine(r) : null).toBe(line);
     // Said clean only when what goes has no GPS tag left.
     if ((r.kind === 'as_is' || r.kind === 'smaller') && r.clean) expect(hasGpsTag(await bytes(r.file))).toBe(false);
+  });
+});
+
+const MPF = fixture('photo-mpf-gps.jpg');
+const PROGRESSIVE = fixture('photo-progressive-gps.jpg');
+const at = (b: Uint8Array, bytes: number[]) => { for (let i = 0; i + bytes.length <= b.length; i++) if (bytes.every((v, k) => b[i + k] === v)) return i; return -1; };
+const count = (b: Uint8Array, bytes: number[]) => { let n = 0; for (let i = 0; i + bytes.length <= b.length; i++) if (bytes.every((v, k) => b[i + k] === v)) n++; return n; };
+const ascii8 = (s: string) => [...s].map((c) => c.charCodeAt(0));
+/** One APP block of `marker` with this body. */
+const app = (marker: number, body: number[]) => [0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 0xff, ...body];
+/** `blocks` put right after the start marker of a JPEG. */
+const withBlocks = (b: Uint8Array, blocks: number[]) => Uint8Array.from([0xff, 0xd8, ...blocks, ...b.subarray(2)]);
+const never: Encode = async () => { throw new Error('never drawn'); };
+
+describe('a JPEG is cut at its end marker, and only blocks that cannot hold place data stay', () => {
+  it('an MPF extra picture with GPS after the end marker goes, and so does the MPF block; the chip may say clean', async () => {
+    const firstEnd = at(MPF, [0xff, 0xd9]) + 2;
+    expect(hasGpsTag(MPF.subarray(0, firstEnd))).toBe(false);
+    expect(hasGpsTag(MPF)).toBe(true);
+    expect(at(MPF, ascii8('MPF\0'))).toBeGreaterThan(0);
+    const out = stripJpeg(MPF)!;
+    expect(hasGpsTag(out)).toBe(false);
+    expect(at(out, ascii8('MPF\0'))).toBe(-1);
+    expect(count(out, [0xff, 0xd8])).toBe(1);
+    expect(Array.from(out.subarray(-2))).toEqual([0xff, 0xd9]);
+    expect(out.length).toBeLessThanOrEqual(firstEnd);
+    const r = await fitPicture(new File([new Uint8Array(MPF)], 'IMG_0200.JPG', { type: 'image/jpeg' }), { encode: never });
+    expect(r.kind === 'as_is' && r.clean).toBe(true);
+    if (r.kind === 'as_is') { expect(hasGpsTag(await bytes(r.file))).toBe(false); expect(placeLine(r)).toBe('photoNoPlace'); }
+  });
+
+  it('a second JPEG with GPS glued after the end goes', () => {
+    const glued = Uint8Array.from([...stripJpeg(JPEG)!, ...JPEG]);
+    expect(hasGpsTag(glued)).toBe(true);
+    const out = stripJpeg(glued)!;
+    expect(hasGpsTag(out)).toBe(false);
+    expect(out.length).toBe(stripJpeg(JPEG)!.length);
+  });
+
+  it('a progressive JPEG: every scan, the tables between them and the turn stay; the GPS goes', () => {
+    expect(hasGpsTag(PROGRESSIVE)).toBe(true);
+    const scans = count(PROGRESSIVE, [0xff, 0xda]);
+    expect(scans).toBeGreaterThan(1);
+    const out = stripJpeg(PROGRESSIVE)!;
+    expect(out).not.toBeNull();
+    expect(hasGpsTag(out)).toBe(false);
+    expect(count(out, [0xff, 0xda])).toBe(scans);
+    expect(jpegInfo(out)).toEqual({ width: 64, height: 32, orientation: 3 });
+    // From the first scan to the end, byte for byte the same.
+    expect(Array.from(scan(out)!)).toEqual(Array.from(scan(PROGRESSIVE)!));
+  });
+
+  it('the colour profile stays; MPF, other APP blocks and comments go', () => {
+    const icc = app(0xe2, [...ascii8('ICC_PROFILE\0'), 1, 1, 9, 9, 9]);
+    const mpf = app(0xe2, [...ascii8('MPF\0'), 0x4d, 0x4d, 0, 0x2a]);
+    const other = app(0xe4, ascii8('hidden 55.6761 12.5683'));
+    const note = app(0xfe, ascii8('taken at 55.6761 12.5683'));
+    const out = stripJpeg(withBlocks(JPEG, [...icc, ...mpf, ...other, ...note]))!;
+    expect(at(out, icc)).toBeGreaterThan(0);
+    expect(at(out, ascii8('MPF\0'))).toBe(-1);
+    expect(at(out, ascii8('55.6761'))).toBe(-1);
+  });
+
+  it('a JPEG whose picture data never reaches its end is not said clean: it is drawn again, or goes with the honest line', async () => {
+    const cut = JPEG.subarray(0, JPEG.length - 2);
+    expect(stripJpeg(cut)).toBeNull();
+    const { encode, calls } = fakeEncoder(() => 300_000);
+    const drawn = await fitPicture(new File([new Uint8Array(cut)], 'cut.jpg', { type: 'image/jpeg' }), { encode });
+    expect(drawn.kind).toBe('smaller');
+    expect(calls).toHaveLength(1);
+    const cannot: Encode = async () => { throw new Error('undecodable'); };
+    const kept = await fitPicture(new File([new Uint8Array(cut)], 'cut.jpg', { type: 'image/jpeg' }), { encode: cannot });
+    expect(kept.kind === 'as_is' && !kept.clean && placeLine(kept)).toBe('photoPlaceMayBeIn');
+  });
+});
+
+describe('a PNG is cut at its end chunk, keeps only the chunks that draw it, and keeps its turn', () => {
+  const chunk = (type: string, data: number[]) => {
+    const body = Uint8Array.from([...ascii8(type), ...data]);
+    const crc = crc32(body);
+    return [data.length >>> 24, (data.length >> 16) & 0xff, (data.length >> 8) & 0xff, data.length & 0xff, ...body, crc >>> 24, (crc >> 16) & 0xff, (crc >> 8) & 0xff, crc & 0xff];
+  };
+  const tiff = (o: number) => [0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, o, 0, 0, 0, 0, 0, 0, 0];
+  /** The fixture with an eXIf chunk right after its header. */
+  const turned = (o: number) => Uint8Array.from([...PNG.subarray(0, 33), ...chunk('eXIf', tiff(o)), ...PNG.subarray(33)]);
+
+  it('anything after the end chunk goes; a PNG with no end chunk is not said clean; unknown chunks go', () => {
+    const tail = Uint8Array.from([...PNG, ...JPEG]);
+    expect(hasGpsTag(tail)).toBe(true);
+    const out = stripPng(tail)!;
+    expect(hasGpsTag(out)).toBe(false);
+    expect(ascii(out).endsWith('IEND.B`.')).toBe(true);
+    expect(stripPng(PNG.subarray(0, PNG.length - 12))).toBeNull();
+    const odd = Uint8Array.from([...PNG.subarray(0, 33), ...chunk('prVt', ascii8('55.6761 12.5683')), ...PNG.subarray(33)]);
+    expect(ascii(stripPng(odd)!)).not.toContain('55.6761');
+  });
+
+  it.each([1, 2, 3, 4, 5, 6, 7, 8])('a PNG turned %i keeps exactly that turn, in an eXIf chunk with a right CRC', (o) => {
+    const out = stripPng(turned(o))!;
+    const i = at(out, ascii8('eXIf'));
+    if (o === 1) { expect(i).toBe(-1); return; }
+    expect(i).toBeGreaterThan(0);
+    const len = ((out[i - 4] << 24) | (out[i - 3] << 16) | (out[i - 2] << 8) | out[i - 1]) >>> 0;
+    const data = out.subarray(i + 4, i + 4 + len);
+    const crc = out.subarray(i + 4 + len, i + 8 + len);
+    expect(((crc[0] << 24) | (crc[1] << 16) | (crc[2] << 8) | crc[3]) >>> 0).toBe(crc32(out.subarray(i, i + 4 + len)));
+    // Big-endian TIFF, one entry: tag 0x0112, SHORT, the value.
+    expect(Array.from(data.subarray(10, 12))).toEqual([0x01, 0x12]);
+    expect(data[19]).toBe(o);
+    expect(at(out, ascii8('IDAT'))).toBeGreaterThan(i);
+  });
+});
+
+describe('a JPEG keeps each of the eight turns', () => {
+  it.each([1, 2, 3, 4, 5, 6, 7, 8])('turned %i: the stripped JPEG says the same turn, and nothing else of the EXIF stays', (o) => {
+    const b = new Uint8Array(JPEG);
+    const tag = at(b, [0x01, 0x12, 0x00, 0x03]);
+    b[tag + 9] = o;
+    expect(jpegInfo(b)!.orientation).toBe(o);
+    const out = stripJpeg(b)!;
+    expect(jpegInfo(out)!.orientation).toBe(o);
+    expect(hasGpsTag(out)).toBe(false);
+    expect(at(out, ascii8('Exif')) === -1).toBe(o === 1);
+  });
+});
+
+describe('one place decides size, before anything decodes the picture', () => {
+  it('a JPEG whose frame block comes after 300 KiB of APP blocks: the size is found by walking the file', async () => {
+    const pad = Array.from({ length: 5 }, () => app(0xe4, new Array(65_000).fill(0x20))).flat();
+    const padded = withBlocks(JPEG, pad);
+    const sof = at(padded, [0xff, 0xc0]);
+    expect(sof).toBeGreaterThan(300 * 1024);
+    expect(await pictureSize(new Blob([padded]))).toEqual({ width: 64, height: 32 });
+    padded.set([10000 >> 8, 10000 & 0xff, 10000 >> 8, 10000 & 0xff], sof + 5);
+    const { encode, calls } = fakeEncoder(() => 1);
+    expect(await fitPicture(big(padded, 'padded.jpg', 'image/jpeg', 3_000_000), { encode })).toEqual({ kind: 'refused', why: 'too_many_pixels' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('a tiny, highly compressed picture over the pixel limit is refused, though it fits: no strip, no draw, no preview', async () => {
+    const huge = new Uint8Array(PNG);
+    huge.set([0, 0, 0x27, 0x10, 0, 0, 0x27, 0x10], 16); // 10000 × 10000 in its header
+    expect(huge.length).toBeLessThan(2000);
+    const { encode, calls } = fakeEncoder(() => 1);
+    expect(await fitPicture(new File([huge], 'dots.png', { type: 'image/png' }), { encode })).toEqual({ kind: 'refused', why: 'too_many_pixels' });
+    const tall = new Uint8Array(JPEG);
+    const sof = at(tall, [0xff, 0xc0]);
+    tall.set([10000 >> 8, 10000 & 0xff, 10000 >> 8, 10000 & 0xff], sof + 5);
+    expect(await fitPicture(new File([tall], 'dots.jpg', { type: 'image/jpeg' }), { encode })).toEqual({ kind: 'refused', why: 'too_many_pixels' });
+    expect(await fitPicture(new File([webpOf(12_000, 9_000)], 'dots.webp', { type: 'image/webp' }), { encode })).toEqual({ kind: 'refused', why: 'too_many_pixels' });
+    expect(await fitPicture(new File([heicOf(12_000, 9_000)], 'dots.heic', { type: 'image/heic' }), { encode })).toEqual({ kind: 'refused', why: 'too_many_pixels' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('reads the size of WebP (VP8, VP8L, VP8X), GIF, BMP, PNG and HEIC', async () => {
+    const riff = (chunk: number[]) => new Blob([Uint8Array.from([...ascii8('RIFF'), 0, 0, 0, 0, ...ascii8('WEBP'), ...chunk])]);
+    const vp8 = riff([...ascii8('VP8 '), 0, 0, 0, 0, 0, 0, 0, 0x9d, 0x01, 0x2a, 4000 & 0xff, 4000 >> 8, 3000 & 0xff, 3000 >> 8]);
+    const w = 4000 - 1, h = 3000 - 1;
+    const vp8l = riff([...ascii8('VP8L'), 0, 0, 0, 0, 0x2f, w & 0xff, ((w >> 8) & 0x3f) | ((h & 0x03) << 6), (h >> 2) & 0xff, (h >> 10) & 0x0f]);
+    expect(await pictureSize(vp8)).toEqual({ width: 4000, height: 3000 });
+    expect(await pictureSize(vp8l)).toEqual({ width: 4000, height: 3000 });
+    expect(await pictureSize(new Blob([webpOf(9000, 7000)]))).toEqual({ width: 9000, height: 7000 });
+    expect(await pictureSize(new Blob([Uint8Array.from([...ascii8('GIF89a'), 0x40, 0x01, 0xf0, 0x00])]))).toEqual({ width: 320, height: 240 });
+    const bmp = new Uint8Array(32); bmp.set(ascii8('BM')); new DataView(bmp.buffer).setInt32(18, 800, true); new DataView(bmp.buffer).setInt32(22, -600, true);
+    expect(await pictureSize(new Blob([bmp]))).toEqual({ width: 800, height: 600 });
+    expect(await pictureSize(new Blob([new Uint8Array(PNG)]))).toEqual({ width: 16, height: 16 });
+    // The largest `ispe`: the whole picture, not its thumbnail.
+    expect(await pictureSize(new Blob([heicOf(4032, 3024)]))).toEqual({ width: 4032, height: 3024 });
+  });
+
+  it('size not known: one over the limit is refused with the plain line, one that fits goes with the honest line and no preview; neither is decoded', async () => {
+    const { encode, calls } = fakeEncoder(() => 1);
+    const unknown = Uint8Array.from([...ascii8('II*\0'), 0, 0, 0, 0]);
+    expect(await fitPicture(big(unknown, 'scan.tiff', 'image/tiff', 3_000_000), { encode })).toEqual({ kind: 'refused', why: 'undecodable' });
+    const noIspe = heicOf(1, 1).subarray(0, 24);
+    expect(await pictureSize(new Blob([noIspe]))).toBeNull();
+    const small = new File([noIspe], 'odd.heic', { type: 'image/heic' });
+    expect(await fitPicture(small, { encode })).toEqual({ kind: 'as_is', file: small, clean: false, preview: false });
+    expect(calls).toHaveLength(0);
   });
 });
 

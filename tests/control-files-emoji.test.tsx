@@ -6,6 +6,7 @@ import { safeImageMime } from '../src/control/frontDoorMedia';
 import type { SpendView } from '../src/control/types';
 import { usePictureEncoder, type Encode } from '../src/control/photoFit';
 import { readFileSync } from 'node:fs';
+import { heicOf } from './helpers/pictureHeaders';
 import { resolve } from 'node:path';
 
 // A real JPEG stored turned, with a made-up GPS position in its EXIF (see photo-fit.test.ts).
@@ -316,7 +317,7 @@ describe('received files and emoji in the thread', () => {
       expect($<HTMLImageElement>('[data-photo-preview]')!.getAttribute('src')).toMatch(/^data:image\/jpeg;base64,/);
       expect(text('[data-photo-chip] .file-name')).toBe('IMG_0007.jpg');
       expect(text('[data-photo-smaller]')).toBe('The picture was made smaller so it can be sent (0.8 MB).');
-      expect(text('[data-photo-place="photoNoPlace"]')).toBe('Sent without location data.');
+      expect(text('[data-photo-place="photoNoPlace"]')).toBe('Will be sent without location data.');
       expect($('[data-composer-note]')).toBeNull();
       expect(encode).toHaveBeenCalledTimes(1);
       await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
@@ -365,6 +366,7 @@ describe('received files and emoji in the thread', () => {
       expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
       choose(new File(['hi'], 'brief.txt', { type: 'text/plain' }));
       await vi.waitFor(() => expect(text('[data-file-chip] .file-name')).toBe('brief.txt'));
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
       finish(new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' }));
       await new Promise((r) => setTimeout(r, 30));
       expect(text('[data-file-chip] .file-name')).toBe('brief.txt');
@@ -378,13 +380,13 @@ describe('received files and emoji in the thread', () => {
       stubHost();
       await openShell();
       $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
-      choose(new File([new Uint8Array(64)], 'IMG_0010.heic', { type: 'image/heic' }));
+      choose(new File([heicOf(4032, 3024)], 'IMG_0010.heic', { type: 'image/heic' }));
       await vi.waitFor(() => expect($('[data-photo-chip]')).not.toBeNull());
-      expect(text('[data-photo-place="photoPlaceMayBeIn"]')).toBe('Sent as it is: location data may be in it.');
+      expect(text('[data-photo-place="photoPlaceMayBeIn"]')).toBe('Will be sent as it is: location data may be in it.');
       expect($('[data-photo-place="photoNoPlace"]')).toBeNull();
       expect(text('[data-photo-chip] .file-name')).toBe('IMG_0010.heic');
       usePictureEncoder(async () => { throw new Error('not_encoded'); });
-      choose(new File([new Uint8Array(64)], 'IMG_0011.heic', { type: 'image/heic' }));
+      choose(new File([heicOf(4032, 3024)], 'IMG_0011.heic', { type: 'image/heic' }));
       await vi.waitFor(() => expect(text('[data-composer-note]')).toBe('IMG_0011.heic could not be made ready here. Nothing was sent or paid. Tip: save it as a JPEG, then choose it again.'));
       expect($('[data-photo-chip]')).toBeNull();
       expect($('[data-file-chip] .file-name')).toBeNull();
@@ -396,10 +398,16 @@ describe('received files and emoji in the thread', () => {
       stubHost();
       await openShell();
       $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
-      const pano = new File([new Uint8Array(8)], 'pano.heic', { type: 'image/heic' });
+      const pano = new File([heicOf(12_000, 6_000)], 'pano.heic', { type: 'image/heic' });
       Object.defineProperty(pano, 'size', { value: 40_000_000 });
       choose(pano);
       await vi.waitFor(() => expect(text('[data-composer-note]')).toBe('pano.heic has too many pixels to make smaller here. Nothing was sent or paid. Tip: save it as a JPEG, then choose it again.'));
+      // A tiny PNG (it fits) whose header says 10000 × 10000: refused the same way, never decoded or previewed.
+      const dots = new Uint8Array(readFileSync(resolve(__dirname, 'fixtures', 'picture-see-through.png')));
+      dots.set([0, 0, 0x27, 0x10, 0, 0, 0x27, 0x10], 16);
+      choose(new File([dots], 'dots.png', { type: 'image/png' }));
+      await vi.waitFor(() => expect(text('[data-composer-note]')).toBe('dots.png has too many pixels to make smaller here. Nothing was sent or paid. Tip: save it as a JPEG, then choose it again.'));
+      expect($('[data-photo-chip]')).toBeNull();
       const video = new File(['x'], 'clip.mov', { type: 'video/quicktime' });
       Object.defineProperty(video, 'size', { value: 9_000_000 });
       choose(video);

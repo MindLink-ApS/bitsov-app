@@ -5,6 +5,8 @@ import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { usePictureEncoder } from '../src/control/photoFit';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onCloseRequested: async () => () => {}, listen: async () => () => {}, setBadgeCount: async () => {}, requestUserAttention: async () => {}, isFocused: async () => true }) }));
 vi.mock('@tauri-apps/api/event', async original => ({ ...await original<typeof import('@tauri-apps/api/event')>(), listen: async () => () => {} }));
@@ -38,7 +40,7 @@ async function shell() {
     await vi.waitFor(() => expect($('[data-composer-mode="file"]')).not.toBeNull());
     $('[data-composer-mode="file"]')!.click(); await tick();
     const input = $<HTMLInputElement>('[data-file-input]')!;
-    const photo = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], 'IMG_0100.JPG', { type: 'image/jpeg' });
+    const photo = new File([new Uint8Array(readFileSync(resolve(__dirname, 'fixtures', 'photo-gps-turned.jpg')))], 'IMG_0100.JPG', { type: 'image/jpeg' });
     Object.defineProperty(photo, 'size', { value: 3_000_000 });
     Object.defineProperty(input, 'files', { configurable: true, value: [photo] });
     input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -65,7 +67,8 @@ async function shell() {
 function slowEncode() {
   let finish!: () => void;
   usePictureEncoder(() => new Promise<Blob>((r) => { finish = () => r(new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' })); }));
-  return () => finish();
+  // The picture's size is read from its headers first; the encode starts after that.
+  return async () => { await vi.waitFor(() => expect(finish).toBeTypeOf('function')); finish(); };
 }
 /** The preview read waits until `finish`. */
 function slowPreview() {
@@ -94,7 +97,7 @@ describe('a picture lands only where it was chosen', () => {
       await s.open(s.people[0]);
       await s.choose();
       await move(s);
-      done();
+      await done();
       await tick(30);
       await s.nothing();
     });
@@ -105,7 +108,7 @@ describe('a picture lands only where it was chosen', () => {
       await s.open(s.people[0]);
       const preview = slowPreview();
       await s.choose();
-      done();
+      await done();
       await tick(30);
       // Encoded, the preview still being read: nothing is chosen yet.
       expect(s.$('[data-photo-chip]')).toBeNull();
@@ -121,7 +124,7 @@ describe('a picture lands only where it was chosen', () => {
     const s = await shell();
     await s.open(s.people[0]);
     await s.choose();
-    done();
+    await done();
     await vi.waitFor(() => expect(s.$('[data-photo-chip]')).not.toBeNull());
     expect(s.mount.textContent).toContain('IMG_0100.jpg');
   });
@@ -155,7 +158,7 @@ describe('a picture lands only where it was chosen', () => {
       const s = await shell();
       await s.open(s.people[0]);
       await s.choose();
-      done();
+      await done();
       await vi.waitFor(() => expect(s.$('[data-photo-chip]')).not.toBeNull());
       [...s.mount.querySelectorAll<HTMLButtonElement>('[data-file-chip] button')].find((b) => b.textContent === 'Remove')!.click();
       await tick();
@@ -178,7 +181,7 @@ describe('a picture lands only where it was chosen', () => {
     const s = await shell();
     await s.open(s.people[0]);
     await s.choose();
-    done();
+    await done();
     await vi.waitFor(() => expect(s.$('[data-photo-chip]')).not.toBeNull());
     s.setOwn('9'.repeat(64)); await tick();
     await s.nothing();

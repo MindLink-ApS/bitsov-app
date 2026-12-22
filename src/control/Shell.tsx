@@ -10213,7 +10213,7 @@ function Composer(props: {
                 return;
               }
               photoPending = true;
-              const preview = fit.kind === 'not_picture' ? null : await dataUrlOf(ready).catch(() => null);
+              const preview = fit.kind === 'not_picture' || !fit.preview ? null : await dataUrlOf(ready).catch(() => null);
               if (!current()) return;
               photoPending = false;
               composerRevision++; withdrawSelf();
