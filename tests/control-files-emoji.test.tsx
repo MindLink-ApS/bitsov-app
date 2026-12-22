@@ -393,6 +393,8 @@ describe('received files and emoji in the thread', () => {
     await openShell();
     $<HTMLButtonElement>('[data-emoji]')!.click();
     await vi.waitFor(() => expect($('[data-emoji-picker]')!.contains(document.activeElement)).toBe(true));
+    // On a computer the picker opens in its search; the emoji grid is its one tab stop.
+    $<HTMLButtonElement>('[data-emoji-pick][tabindex="0"]')!.focus();
     const key = (k: string) => (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
     const at = () => (document.activeElement as HTMLElement).getAttribute('data-emoji-pick');
     expect(at()).toBe(EMOJIS[0]);
@@ -453,6 +455,8 @@ describe('received files and emoji in the thread', () => {
     await openShell();
     $<HTMLButtonElement>('[data-emoji]')!.click();
     await vi.waitFor(() => expect($('[data-emoji-picker]')!.contains(document.activeElement)).toBe(true));
+    // On a computer the picker opens in its search; the emoji grid is its one tab stop.
+    $<HTMLButtonElement>('[data-emoji-pick][tabindex="0"]')!.focus();
     // A 240px picker with 8px padding and 2px gaps holds eight 26px buttons a row
     // (8 × 26 + 7 × 2 = 222 of the 224 inside), though 240 / 26 rounds down to nine.
     const picker = $<HTMLElement>('[data-emoji-picker]')!;
@@ -616,5 +620,98 @@ describe('received files and emoji in the thread', () => {
     ta.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
     ta.focus();
     expect(select).not.toHaveBeenCalled();
+  });
+
+  describe('the emoji picker by keyboard', () => {
+    const openPicker = async () => {
+      $<HTMLButtonElement>('[data-emoji]')!.click();
+      await vi.waitFor(() => expect($('[data-emoji-picker]')!.contains(document.activeElement)).toBe(true));
+      return $<HTMLElement>('[data-emoji-picker]')!;
+    };
+    const stops = (picker: HTMLElement) => [...picker.querySelectorAll<HTMLElement>('button, input')].filter((b) => b.tabIndex >= 0);
+    const emojiStops = (picker: HTMLElement) => stops(picker).filter((b) => b.matches('[data-emoji-pick], [data-emoji-recent]'));
+    const key = (k: string, at = document.activeElement as HTMLElement) => at.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    const escape = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+
+    it('the emoji are one tab stop that the arrows move; a new search starts it at the first result', async () => {
+      stubHost();
+      await openShell();
+      const picker = await openPicker();
+      // Search, tone, the category tabs and one emoji, not 1,900 emoji.
+      expect(stops(picker).length).toBeLessThanOrEqual(2 + 8 + 1);
+      expect(emojiStops(picker).map((b) => b.getAttribute('data-emoji-pick'))).toEqual([EMOJIS[0]]);
+      emojiStops(picker)[0].focus();
+      key('ArrowRight');
+      expect(emojiStops(picker).map((b) => b.getAttribute('data-emoji-pick'))).toEqual([EMOJIS[1]]);
+      expect(document.activeElement).toBe(emojiStops(picker)[0]);
+      const search = $<HTMLInputElement>('[data-emoji-search]')!;
+      search.focus();
+      search.value = 'hjerte';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      await vi.waitFor(() => expect(emojiStops(picker).map((b) => b.getAttribute('data-emoji-pick'))).toEqual(['❤️']));
+      // Labels for a screen reader stay on every emoji.
+      for (const b of picker.querySelectorAll('[data-emoji-pick]')) expect(b.getAttribute('aria-label')).toBeTruthy();
+    });
+
+    it('opens in the search on a computer, and on the emoji on a touch screen (no keyboard pops up)', async () => {
+      stubHost();
+      await openShell();
+      await openPicker();
+      expect(document.activeElement).toBe($('[data-emoji-search]'));
+      escape();
+      const real = window.matchMedia.bind(window);
+      vi.stubGlobal('matchMedia', (q: string) => (/pointer|hover/.test(q) ? { ...real(q), matches: false, media: q } : real(q)));
+      await openPicker();
+      expect(document.activeElement).toBe($(`[data-emoji-pick="${EMOJIS[0]}"]`));
+      expect(document.activeElement).not.toBe($('[data-emoji-search]'));
+    });
+
+    it('Enter in the search takes the first result: "hjerte" puts ❤️ in the draft', async () => {
+      stubHost();
+      await openShell();
+      await openPicker();
+      const search = $<HTMLInputElement>('[data-emoji-search]')!;
+      search.value = 'hjerte';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      key('Enter', search);
+      await vi.waitFor(() => expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('❤️'));
+    });
+
+    it('after a skin tone is chosen, focus is on the tone button, not the page', async () => {
+      stubHost();
+      await openShell();
+      const picker = await openPicker();
+      const toggle = $<HTMLButtonElement>('[data-emoji-tone-toggle]')!;
+      toggle.click();
+      await vi.waitFor(() => expect($('[data-emoji-tone="3"]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-emoji-tone="3"]')!.focus();
+      $<HTMLButtonElement>('[data-emoji-tone="3"]')!.click();
+      await vi.waitFor(() => expect($('[data-emoji-tone="3"]')).toBeNull());
+      expect(document.activeElement).toBe(toggle);
+      expect(picker.contains(document.activeElement)).toBe(true);
+      expect(toggle.getAttribute('aria-label')).toMatch(/: /);
+    });
+
+    it('Escape goes back to the draft with its text and caret as they were', async () => {
+      stubHost();
+      await openShell();
+      const ta = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+      ta.focus();
+      ta.value = 'Hej verden';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      ta.setSelectionRange(4, 4);
+      await openPicker();
+      escape();
+      expect($('[data-emoji-picker]')).toBeNull();
+      expect(document.activeElement).toBe(ta);
+      expect([ta.value, ta.selectionStart, ta.selectionEnd]).toEqual(['Hej verden', 4, 4]);
+      // After a pick, the caret is after the emoji.
+      await openPicker();
+      $<HTMLButtonElement>('[data-emoji-pick="👍"]')!.click();
+      await vi.waitFor(() => expect(ta.value).toBe('Hej 👍verden'));
+      escape();
+      expect(document.activeElement).toBe(ta);
+      expect([ta.selectionStart, ta.selectionEnd]).toEqual([4 + '👍'.length, 4 + '👍'.length]);
+    });
   });
 });

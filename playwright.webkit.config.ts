@@ -22,6 +22,7 @@ export default defineConfig({
     'chain-warnings.spec.ts',
     'contact-panel-modal.spec.ts',
     'dynamic-type.spec.ts',
+    'emoji-keyboard.spec.ts',
     'emoji-search-enter.spec.ts',
     'inputs.spec.ts',
     'money-notice-desktop.spec.ts',
