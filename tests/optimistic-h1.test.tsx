@@ -504,6 +504,17 @@ describe('the host op list (H1 op_list, read only)', () => {
     expect(vi.mocked(source.send).mock.calls[0][3]).toBe(15000);
   });
 
+  it('on an admission resume the header chip is their price per message; the cap is the ceiling behind ⓘ', async () => {
+    const { source } = deferredSource();
+    source.opList = vi.fn(async () => ops([op({ state: 'admission_resumable', paid_msat: 2000, cap_msat: 15000 })])) as never;
+    await open(source);
+    await vi.waitFor(() => expect($('[data-restored-state]')?.textContent).toContain('same message'));
+    // Their own price per message, without the network fee: never the 15-sat cap.
+    const perMessage = Math.ceil((quote.peer_msat) / 1000);
+    await vi.waitFor(() => expect($('.track-head [data-head-chip]')?.textContent?.trim()).toBe(`${perMessage} sat${perMessage === 1 ? '' : 's'}`));
+    expect($('.track-head [data-head-ceiling]')?.textContent).toBe('At most 15 sats with network fee');
+  });
+
   it('an unknown card learns the host\'s record when the chat is read again', async () => {
     const { source, pending } = deferredSource();
     let list = ops([]);
