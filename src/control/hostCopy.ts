@@ -10,6 +10,8 @@ import { HOST_COPY_MONEY_DA } from './hostMoneyCopy';
  * `tests/host-copy.test.ts` checks this list against the host's source.
  */
 /** The host's one quote refusal with its own plain advice (control.rs, `price_cap_unavailable`). */
+/** The host's words for a send refused because the contact is offline (`act::RECIPIENT_OFFLINE`). */
+export const RECIPIENT_OFFLINE = 'They’re offline. Nothing was sent or paid.';
 export const UPGRADE_FOR_ALL_IN = 'Upgrade the node to enforce an all-in message ceiling.';
 
 export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
@@ -57,7 +59,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['This call belongs to another node identity. Nothing was paid.', 'Dette opkald hører til en anden boks’ identitet. Intet blev betalt.'],
   ['This call record belongs to another node identity. Nothing was acknowledged or paid.', 'Denne opkaldspost hører til en anden boks’ identitet. Intet blev kvitteret eller betalt.'],
   ["Your node's channel cannot hold this call's reservation right now. Nothing was paid. If your node just restarted, wait a minute and call again. If this keeps happening, add outbound capacity.", 'Din boks’ kanal kan ikke rumme reservationen til dette opkald lige nu. Intet blev betalt. Hvis din boks lige er genstartet, så vent et minut og ring igen. Hvis det bliver ved, så tilføj udgående kapacitet.'],
-  ['They’re offline. Nothing was sent or paid.', 'De er offline. Intet blev sendt eller betalt.'],
+  [RECIPIENT_OFFLINE, 'De er offline. Intet blev sendt eller betalt.'],
   ["Your node could not check whether its channel can hold this call's reservation. Nothing was paid. Try again shortly.", 'Din boks kunne ikke tjekke, om kanalen kan rumme reservationen til dette opkald. Intet blev betalt. Prøv igen om lidt.'],
   ["This app is signed in to your node as its owner, not paired with a spending grant. Your node then keeps no reservation for a call's minutes, so the app cannot pay them. Pair the app with a spending grant to make calls. Nothing was paid.", 'Denne app er logget ind på din boks som ejer og ikke parret med et forbrugsbudget. Så holder din boks ingen reservation til et opkalds minutter, og appen kan ikke betale dem. Par appen med et forbrugsbudget for at ringe. Intet blev betalt.'],
   ['Calls go to contacts you have already paid. Send them a message first. Nothing was paid.', 'Du kan ringe til kontakter, du allerede har betalt. Send dem en besked først. Intet blev betalt.'],

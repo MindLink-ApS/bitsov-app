@@ -3,6 +3,8 @@ import { createStore } from 'solid-js/store';
 import type { Artifact } from './types';
 
 type UnsentCard = Extract<Artifact, { type: 'unsent' }>;
+/** Where words belong: the box and the chat of the press or key press, taken once and passed along. */
+export type Place = { box: string; chat: string };
 type Draft = { text: string; /** Written by the assistant, not by the owner. */ byAi: boolean };
 
 /**
@@ -19,7 +21,12 @@ export function createTypedText() {
   const [drafts, setDrafts] = createStore<Record<string, Draft | undefined>>({});
   const [cards, setCards] = createStore<Record<string, UnsentCard[] | undefined>>({});
   let seq = 0;
-  const at = (box: string, chat: string) => `${box.toLowerCase()}|${chat}`;
+  let unnamed = 0;
+  let live = '';
+  /** What a box that had not said its name yet turned out to be. A place taken before that stays right. */
+  const names = new Map<string, string>();
+  const boxOf = (box: string) => names.get(box) ?? box.toLowerCase();
+  const at = (box: string, chat: string) => `${boxOf(box)}|${chat}`;
   return {
     draft: (box: string, chat: string): string => drafts[at(box, chat)]?.text ?? '',
     byAi: (box: string, chat: string): boolean => drafts[at(box, chat)]?.byAi === true,
@@ -44,21 +51,32 @@ export function createTypedText() {
         if (left && left.length !== cards[key]!.length) setCards(key, left.length ? left : undefined);
       }
     },
+    /** A box that has not said who it is: a place of its own until `nameBox`. */
+    unnamedBox: () => `?${++unnamed}`,
     /** The box said who it is: what was typed before that belongs to it. */
-    nameBox(box: string) {
+    nameBox(before: string, box: string) {
+      const old = `${boxOf(before)}|`;
+      names.set(before, box.toLowerCase());
       batch(() => {
         for (const key of Object.keys(drafts)) {
-          if (!key.startsWith('|') || !drafts[key]) continue;
-          if (!drafts[box.toLowerCase() + key]) setDrafts(box.toLowerCase() + key, drafts[key]);
+          if (!key.startsWith(old) || !drafts[key]) continue;
+          const now = at(box, key.slice(old.length));
+          if (!drafts[now]) setDrafts(now, drafts[key]);
           setDrafts(key, undefined);
         }
         for (const key of Object.keys(cards)) {
-          if (!key.startsWith('|') || !cards[key]) continue;
-          setCards(box.toLowerCase() + key, (old) => [...(old ?? []), ...cards[key]!]);
+          if (!key.startsWith(old) || !cards[key]) continue;
+          const moved = cards[key]!;
+          setCards(at(box, key.slice(old.length)), (now) => [...(now ?? []), ...moved]);
           setCards(key, undefined);
         }
       });
     },
+    /** The box the app is on at this moment, as its shell knows it; '' while that is not known. */
+    setLive(box: string) { live = box; },
+    /** Money and words of this place may go out now: the box is known, and it is the one of the press. */
+    isLive: (p: Place) => live !== '' && boxOf(p.box) === boxOf(live),
+    same: (a: Place, b: Place) => at(a.box, a.chat) === at(b.box, b.chat),
     /** Something typed is not sent, in any chat on any box: quitting would lose it. */
     any: (): boolean => Object.values(drafts).some((d) => !!d?.text.trim()) || Object.values(cards).some((c) => !!c?.length),
   };

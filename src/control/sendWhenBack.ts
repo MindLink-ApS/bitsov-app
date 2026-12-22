@@ -1,5 +1,5 @@
 import { createSignal } from 'solid-js';
-import { HOST_COPY_DA } from './hostCopy';
+import { hostText, RECIPIENT_OFFLINE } from './hostCopy';
 import { recipientOffline } from './state';
 
 /**
@@ -46,6 +46,6 @@ export function createBackWatch() {
 export type BackWatch = ReturnType<typeof createBackWatch>;
 
 /** The host's own words for a send refused because they are offline (`act::RECIPIENT_OFFLINE`), in English and as shown in Danish. */
-const OFFLINE_WORDS = new Set(HOST_COPY_DA.filter(([en]) => en.startsWith('They\u2019re offline.')).flat());
+const OFFLINE_WORDS = new Set([RECIPIENT_OFFLINE, hostText(RECIPIENT_OFFLINE, 'da')]);
 /** A send refused, unpaid, because the contact is offline. */
 export const refusedAsOffline = (error: { message?: string }): boolean => recipientOffline(error) || OFFLINE_WORDS.has(error.message ?? '');

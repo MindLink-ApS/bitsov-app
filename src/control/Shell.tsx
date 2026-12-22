@@ -25,7 +25,7 @@ import { CALL_STATE_WORD, OnCallPill } from './OnCallPill';
 import { callPersonName, CallSheetHead } from './CallSheetHead';
 import { CallRingingCost, callEndButtonKey } from './callWait';
 import { createCallQuitGuard, unsentQuit } from './quitGuard';
-import { createTypedText, type TypedText } from './typedText';
+import { createTypedText, type Place, type TypedText } from './typedText';
 import { QuitConfirm } from './QuitConfirm';
 import { AmountWithExact } from './ExactAmount';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -63,7 +63,7 @@ import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
 import { QuitButton } from './QuitButton';
 import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
-import { batch, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
+import { batch, createComputed, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { HEAD_SPIN_TIMEOUT_MS, headChip, headStatus, headStatusShown, headStatusWord, type HeadStatus } from './threadHead';
 import { createStore, produce, reconcile } from 'solid-js/store';
@@ -283,6 +283,8 @@ export type Prefill = {
   unsentId?: string;
   /** A "send when back" card's Send: the ordinary send runs at once, at this shown price or not at all. */
   sendAt?: number;
+  /** With `sendAt`: the box and chat of the card. Applied only to a composer on that same place. */
+  place?: Place;
 };
 
 /** What a "send when back" card shows: its state, the contact's name, the price read now. */
@@ -293,9 +295,9 @@ type BackView = { state: (until?: number) => BackState; name: string; msat: numb
  * back only into the same composer instance, on the same track, untouched
  * since the press; anything else becomes an Unsent card on its own track.
  */
-export type SendBox = { id: number; key: () => string; revision: () => number; draft: () => string; setDraft: (text: string) => void; note: () => string | null; setNote: (text: string) => void };
+export type SendBox = { id: number; key: () => string; revision: () => number; draft: () => string; setDraft: (text: string) => void; place: () => Place; note: () => string | null; setNote: (text: string) => void };
 /** Where a press was made: the composer instance and its revision then. */
-export type PressedAt = { box: number; revision: number };
+export type PressedAt = { box: number; revision: number; place: Place };
 export type SendQueue = {
   /** One queue for the whole app, in press order, whichever composer pressed. */
   enqueue: (job: () => Promise<void>) => Promise<void>;
@@ -306,9 +308,9 @@ export type SendQueue = {
   /** One settled message send: the hold, the text's way back, the note, the announcement. */
   settled: (r: Outcome<unknown>, track: TrackRef, text: string, at: PressedAt) => void;
   /** Its turn came while held: its bubble becomes "Waiting for payment check". */
-  holdBack: (track: TrackRef, bubble: string, text: string) => void;
+  holdBack: (track: TrackRef, bubble: string, text: string, place: Place) => void;
   /** Its turn came, but what it was approved for no longer holds: its bubble becomes a "Not sent" card with `reason`. */
-  withdraw: (track: TrackRef, bubble: string, text: string, reason: string) => void;
+  withdraw: (track: TrackRef, bubble: string, text: string, reason: string, place: Place) => void;
   attach: (box: SendBox) => () => void;
   live: () => { text: string; seq: number };
 };
@@ -322,10 +324,15 @@ type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
  */
 /** One box's drafts, by chat. */
 export type ChatDrafts = {
-  text: (t: TrackRef) => string;
-  setText: (t: TrackRef, text: string) => void;
-  byAi: (t: TrackRef) => boolean;
-  setByAi: (t: TrackRef, byAi: boolean) => void;
+  /** This box and that chat, now. Taken at a press or key press; what lands later is written there, never to the box of that moment. */
+  place: (t: TrackRef) => Place;
+  same: (a: Place, b: Place) => boolean;
+  /** Asked right before a send: is the app on the box of that press now? */
+  isLive: (p: Place) => boolean;
+  text: (p: Place) => string;
+  setText: (p: Place, text: string) => void;
+  byAi: (p: Place) => boolean;
+  setByAi: (p: Place, byAi: boolean) => void;
 };
 export type Actions = {
   remote?: () => boolean;
@@ -394,7 +401,7 @@ export type Actions = {
    * a reason ends it before anything was dispatched, kept whole as Unsent;
    * an empty reason drops it (its words went back to the box).
    */
-  settleWaiting: (t: TrackRef, id: string, reason: string | null) => void;
+  settleWaiting: (t: TrackRef, id: string, reason: string | null, place: Place) => void;
   /** An Unsent card's text back into its own track's box (empty box only). */
   restoreUnsent: (t: TrackRef, id: string) => void;
   discardUnsent: (t: TrackRef, id: string) => void;
@@ -403,9 +410,9 @@ export type Actions = {
   /** This box's draft for a chat, kept above the composer (`typedText.ts`). */
   drafts?: ChatDrafts;
   /** A message that did not go and paid nothing, kept whole on its track. */
-  keepUnsent: (t: TrackRef, text: string, reason: string) => void;
+  keepUnsent: (place: Place, text: string, reason: string) => void;
   /** Typed while the contact is offline: kept on its card to send when they are back. False when 20 already wait. */
-  keepForBack?: (t: TrackRef, text: string) => boolean;
+  keepForBack?: (place: Place, text: string) => boolean;
   /** Since when this contact has been connected without a break, else null. */
   backSince?: (peer: string) => number | null;
   /** A "send when back" card's Send: its text into the box and the ordinary send, at `msat` shown. */
@@ -476,7 +483,8 @@ export type Actions = {
   /** `maxMsat`: the cap a review already showed, sent as is; without one, the all-in cap. */
   pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
   keysend: (t: TrackRef, pubkey: string, msat: number, memo: string, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
-  file: (t: TrackRef, file: File, maxMsat: number, firstContactMsat?: number) => Promise<Outcome<unknown>>;
+  /** `place`: the press's own; the file is not sent once the app is on another box. */
+  file: (t: TrackRef, file: File, maxMsat: number, firstContactMsat?: number, place?: Place) => Promise<Outcome<unknown>>;
   /** Read-only: a playable URL for a voice note in the thread. Never pays. */
   voiceUrl: (messageId: string) => Promise<string>;
   /** Read-only: fetch a received file (refuses over 1.4 MB). */
@@ -526,7 +534,7 @@ export function ControlCenter(props: Props) {
   const notifications = isTauri() ? createMessageNotifications({ mobile: isMobilePlatform(), ios: appPlatform() === 'ios' }) : null;
   const backWatch = createBackWatch();
   /** Sends pressed on a "send when back" card, by the card's own id, in press order: refused as offline, the card waits again. */
-  const backPresses = new Map<string, { chat: string; text: string; until?: number }>();
+  const backPresses = new Map<string, { place: Place; text: string; until?: number }>();
   onMount(() => { void notifications?.checkPermission(); });
   onCleanup(() => notifications?.dispose());
   const phoneLayout = createPhoneLayout();
@@ -941,11 +949,26 @@ export function ControlCenter(props: Props) {
 
   const ownId = () => props.ownId ?? overview()?.node_id ?? '';
   // Typed and unsent text belongs to the box it was typed on. A box that is briefly nameless is still the
-  // same one (another box builds this shell again), and an answer that lands after this shell is gone
-  // still names the box its press was made on.
+  // same one. Another box can come into this same shell, so this is read at a press or key press only, and
+  // that place is passed along to whatever lands later.
   const typed = props.typed ?? createTypedText();
-  const typedBox = createMemo((last: string) => ownId().toLowerCase() || last, '');
-  createEffect(on(typedBox, (box) => { if (box) typed.nameBox(box); }));
+  const unnamed = typed.unnamedBox();
+  const typedBox = createMemo((last: string) => ownId().toLowerCase() || last, unnamed);
+  createEffect(on(typedBox, (box, before) => { if (before === unnamed && box !== unnamed) typed.nameBox(unnamed, box); }));
+  // What may still be sent for a press asks this at its turn, after every wait: a shell that is gone, another
+  // box, or a box that has stopped saying who it is counts as no. A last overview is no proof of who it is now.
+  let toldId = false;
+  createComputed(() => {
+    const told = props.ownId?.toLowerCase();
+    if (told) toldId = true;
+    typed.setLive(told || (toldId ? '' : typedBox()));
+  });
+  onCleanup(() => typed.setLive(''));
+  const placeOf = (t: TrackRef): Place => ({ box: typedBox(), chat: trackKey(t) });
+  /** An unsent card, on the place its words were pressed on. */
+  const addUnsent = (place: Place, text: string, why: 'refused' | 'held' | 'back', reason: string, until?: number) => {
+    typed.addCard(place.box, place.chat, { text, why, reason, at: Date.now(), ...(until !== undefined ? { until } : {}) });
+  };
   // The hold belongs to one box and one device status: another box (one key can be
   // registered with several) or a new status asks again.
   const deviceStatusKey = createMemo(() => `${ownId().toLowerCase()}|${device()?.state ?? ''}|${device()?.fingerprint ?? ''}`);
@@ -1629,9 +1652,8 @@ export function ControlCenter(props: Props) {
 
   // ---- actions ------------------------------------------------------------
 
-  const addArtifact = (t: TrackRef, artifact: NewArtifact) => {
+  const addArtifact = (t: TrackRef, artifact: Exclude<NewArtifact, { type: 'unsent' }>) => {
     const key = trackKey(t);
-    if (artifact.type === 'unsent') return typed.addCard(typedBox(), key, { text: artifact.text, why: artifact.why, reason: artifact.reason, at: artifact.at ?? Date.now(), ...(artifact.until !== undefined ? { until: artifact.until } : {}) });
     const full = { id: `local-${artifactSeq++}`, at: artifact.at ?? Date.now(), ...artifact } as Artifact;
     setArtifacts(key, (old) => [...(old ?? []), full]);
     return full.id;
@@ -1798,41 +1820,42 @@ export function ControlCenter(props: Props) {
       }
       const here = box && box.key() === trackKey(t) ? box : null;
       // Sends go in press order: the earliest card pressed with this chat and text is this one, even with equal texts.
-      const card = [...backPresses].find(([, p]) => p.chat === trackKey(t) && p.text === text);
+      const card = [...backPresses].find(([, p]) => typed.same(p.place, at.place) && p.text === text);
       if (card) backPresses.delete(card[0]);
       const fromBack = !!card;
       const until = card?.[1].until;
       if (!r.ok && outcome === 'refused' && fromBack && refusedAsOffline(r.error)) {
         // Gone again by the time it went: nothing was paid, and the card waits for them again.
-        addArtifact(t, { type: 'unsent', text, why: 'back', reason: '', until });
+        // On the box and chat of its press, whichever box the app is on by now.
+        addUnsent(at.place, text, 'back', '', until);
         announce(tr('caMessageNotSent'));
         return;
       }
       if (!r.ok && outcome === 'refused') {
         // Back in the box only where it was typed: the same composer, untouched since the press.
-        if (here && here.id === at.box && here.revision() === at.revision && !here.draft()) {
+        if (here && here.id === at.box && here.revision() === at.revision && typed.same(here.place(), at.place) && !here.draft()) {
           here.setDraft(text);
           if (!here.note()) here.setNote(tr('caNotSentYourMessageIsBackInTheBox'));
         } else {
-          addArtifact(t, { type: 'unsent', text, why: 'refused', reason: r.error.message });
-          if (here && !here.note()) here.setNote(tr('caNotSentNothingWasPaidTheMessageIsKept'));
+          addUnsent(at.place, text, 'refused', r.error.message);
+          if (here && typed.same(here.place(), at.place) && !here.note()) here.setNote(tr('caNotSentNothingWasPaidTheMessageIsKept'));
         }
       }
       if (here && outcome === 'unknown') here.setNote(tr('caThePaymentResultIsNotKnownYetCheckPending'));
       announce(outcome === 'sent' ? tr('caMessageSent') : outcome === 'paid' ? (paidUndelivered(r) ? tr('caPaidNotDelivered') : tr('caPaidRefusedByTheirNode')) : outcome === 'unknown' ? tr('caMessagePaymentResultUnknown') : tr('caMessageNotSent'));
     },
-    holdBack: (t, bubble, text) => {
+    holdBack: (t, bubble, text, place) => {
       batch(() => {
         dropArtifact(t, bubble);
-        addArtifact(t, { type: 'unsent', text, why: 'held', reason: untrack(checkFirst) ? tr('caNotSentNothingPaidAnEarlierPaymentSResult') : holdWhy });
+        addUnsent(place, text, 'held', untrack(checkFirst) ? tr('caNotSentNothingPaidAnEarlierPaymentSResult') : holdWhy);
       });
       announce(untrack(checkFirst) ? tr('caMessageHeldAnEarlierPaymentIsNotCheckedYet') : tr('caMessageHeldAnEarlierMessageWasPaidButNot'));
     },
-    withdraw: (t, bubble, text, reason) => {
+    withdraw: (t, bubble, text, reason, place) => {
       // Checked before anything was dispatched: nothing was paid.
       batch(() => {
         dropArtifact(t, bubble);
-        addArtifact(t, { type: 'unsent', text, why: 'refused', reason });
+        addUnsent(place, text, 'refused', reason);
       });
       announce(tr('caMessageNotSent'));
     },
@@ -2687,21 +2710,23 @@ export function ControlCenter(props: Props) {
     dropSending: (t, id) => {
       if ((artifacts[trackKey(t)] ?? []).find((x) => x.id === id)?.type === 'sending') dropArtifact(t, id);
     },
-    keepUnsent: (t, text, reason) => { addArtifact(t, { type: 'unsent', text, why: 'refused', reason }); },
-    keepForBack: (t, text) => {
-      const waiting = typed.cards(typedBox(), trackKey(t)).filter((a) => a.why === 'back').length;
+    keepUnsent: (place, text, reason) => addUnsent(place, text, 'refused', reason),
+    keepForBack: (place, text) => {
+      const waiting = typed.cards(place.box, place.chat).filter((a) => a.why === 'back').length;
       if (waiting >= BACK_PER_FRIEND) return false;
-      addArtifact(t, { type: 'unsent', text, why: 'back', reason: '', until: Date.now() + BACK_KEEP_MS });
+      addUnsent(place, text, 'back', '', Date.now() + BACK_KEEP_MS);
       return true;
     },
     backSince: (peer) => backWatch.since(peer),
     sendUnsent: (t, id, msat) => {
-      const a = typed.cards(typedBox(), trackKey(t)).find((x) => x.id === id);
+      // Only a card of the box the app is on now: a card belongs to one box and is sent only through it.
+      const place = placeOf(t);
+      const a = typed.cards(place.box, place.chat).find((x) => x.id === id);
       if (a?.why !== 'back') return;
-      backPresses.set(id, { chat: trackKey(t), text: a.text, until: a.until });
-      setPrefill({ seq: ++prefillSeq, key: trackKey(t), mode: 'message', text: a.text, sats: null, unsentId: id, sendAt: msat });
+      backPresses.set(id, { place, text: a.text, until: a.until });
+      setPrefill({ seq: ++prefillSeq, key: trackKey(t), mode: 'message', text: a.text, sats: null, unsentId: id, sendAt: msat, place });
     },
-    settleWaiting: (t, id, reason) => {
+    settleWaiting: (t, id, reason, place) => {
       const a = (artifacts[trackKey(t)] ?? []).find((x) => x.id === id);
       if (a?.type !== 'sending' || !a.waiting) return;
       if (reason === null) {
@@ -2712,7 +2737,7 @@ export function ControlCenter(props: Props) {
       // An empty reason: its words went back to the box, so no card is kept.
       batch(() => {
         dropArtifact(t, id);
-        if (reason) addArtifact(t, { type: 'unsent', text: a.text, why: 'refused', reason });
+        if (reason) addUnsent(place, a.text, 'refused', reason);
       });
     },
     restoreUnsent: (t, id) => {
@@ -2725,10 +2750,13 @@ export function ControlCenter(props: Props) {
     discardUnsent: (t, id) => dropArtifact(t, id),
     queue,
     drafts: {
-      text: (t) => typed.draft(typedBox(), trackKey(t)),
-      setText: (t, text) => typed.setDraft(typedBox(), trackKey(t), text),
-      byAi: (t) => typed.byAi(typedBox(), trackKey(t)),
-      setByAi: (t, byAi) => typed.setByAi(typedBox(), trackKey(t), byAi),
+      place: placeOf,
+      same: typed.same,
+      isLive: typed.isLive,
+      text: (p) => typed.draft(p.box, p.chat),
+      setText: (p, text) => typed.setDraft(p.box, p.chat, text),
+      byAi: (p) => typed.byAi(p.box, p.chat),
+      setByAi: (p, byAi) => typed.setByAi(p.box, p.chat, byAi),
     },
     send: async (t, text, maxMsat, firstContactMsat, pendingBubble) => {
       if (t.kind !== 'peer' && t.kind !== 'room') return { ok: false, error: { code: 'invalid', message: tr('caNothingToSendTo') } };
@@ -2912,10 +2940,11 @@ export function ControlCenter(props: Props) {
       holdIfOpen(r);
       return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, true);
     },
-    file: async (t, file, maxMsat, firstContactMsat) => {
+    file: async (t, file, maxMsat, firstContactMsat, place = placeOf(t)) => {
       if (t.kind !== 'peer') return { ok: false, error: { code: 'invalid', message: tr('caFilesGoToOnePeerAtATime') } };
       const data = await readBase64(file).catch(() => null);
       if (data === null) return { ok: false, error: { code: 'invalid', message: tr('caTheFileCouldNotBeRead') } };
+      if (!typed.isLive(place)) return { ok: false, error: { code: 'invalid', message: tr('uiBoxChangedBeforeItWasSent') } };
       paymentGeneration++;
       const r = await act(() => source.fileSend(t.id, file.name, file.type, data, maxMsat, firstContactMsat));
       void loadBudget();
@@ -4531,7 +4560,7 @@ function Conversation(props: {
                 {/* Said once, before the first message: a box on this computer sleeps when it does, and so does theirs. */}
                 {/* Offline with words typed, the composer's "send when they are back" line says it instead. */}
                 <Show when={props.track.kind === 'peer' && !props.actions.remote?.()
-                  && !(props.peer?.connected === false && !!props.actions.keepForBack && !!props.actions.drafts?.text(props.track).trim())}>
+                  && !(props.peer?.connected === false && !!props.actions.keepForBack && !!props.actions.drafts?.text(props.actions.drafts.place(props.track)).trim())}>
                   <p class="hint" data-both-awake>{tr('bothMacsAwake')}</p>
                 </Show>
               </div>
@@ -7130,16 +7159,21 @@ function Composer(props: {
   const drafts: ChatDrafts = props.actions.drafts ?? (() => {
     const own = createTypedText();
     return {
-      text: (t) => own.draft('', trackKey(t)), setText: (t, text) => own.setDraft('', trackKey(t), text),
-      byAi: (t) => own.byAi('', trackKey(t)), setByAi: (t, byAi) => own.setByAi('', trackKey(t), byAi),
+      place: (t) => ({ box: '', chat: trackKey(t) }), same: own.same, isLive: () => true,
+      text: (p) => own.draft(p.box, p.chat), setText: (p, text) => own.setDraft(p.box, p.chat, text),
+      byAi: (p) => own.byAi(p.box, p.chat), setByAi: (p, byAi) => own.setByAi(p.box, p.chat, byAi),
     };
   })();
-  const draft = () => drafts.text(props.track);
-  const setDraft = (text: string) => drafts.setText(untrack(() => props.track), text);
+  const place = createMemo(() => drafts.place(props.track), undefined, { equals: (a, b) => a.box === b.box && a.chat === b.chat });
+  /** Runs when another chat, or another box, takes this composer. The box saying its name is neither. */
+  const onOtherPlace = (run: () => void) => createEffect(on(place, (now, before) => { if (before && !drafts.same(before, now)) run(); }));
+  const draft = () => drafts.text(place());
+  // What follows an await passes the place of its press; only a key press or a press itself uses the place now.
+  const setDraft = (text: string, at: Place = untrack(place)) => drafts.setText(at, text);
   // Whether the assistant filled in the message (kept with its words) or the pay or request fields (they go with the chat).
   const [fieldsByAi, setFieldsByAi] = createSignal(false);
-  const drafted = () => (mode() === 'message' ? drafts.byAi(props.track) : fieldsByAi());
-  const setDrafted = (byAi: boolean) => (untrack(mode) === 'message' ? drafts.setByAi(untrack(() => props.track), byAi) : setFieldsByAi(byAi));
+  const drafted = () => (mode() === 'message' ? drafts.byAi(place()) : fieldsByAi());
+  const setDrafted = (byAi: boolean, at: Place = untrack(place)) => (untrack(mode) === 'message' ? drafts.setByAi(at, byAi) : setFieldsByAi(byAi));
   const [paidLine, setPaidLine] = createSignal<string | null>(null);
   const [raisedFrom, setRaisedFrom] = createSignal<number | null>(null);
   createEffect(on(draft, (text) => { if (text.trim()) setPaidLine(null); }));
@@ -7356,16 +7390,16 @@ function Composer(props: {
   // this composer only presses into it and lends it its box.
   const queue = props.actions.queue;
   const boxId = ++composerSeq;
-  onCleanup(queue.attach({ id: boxId, key: () => trackKey(props.track), revision: () => composerRevision, draft, setDraft, note, setNote }));
-  const pressedAt = (revision: number): PressedAt => ({ box: boxId, revision });
+  onCleanup(queue.attach({ id: boxId, key: () => trackKey(props.track), revision: () => composerRevision, draft, setDraft, place, note, setNote }));
+  const pressedAt = (revision: number, at: Place): PressedAt => ({ box: boxId, revision, place: at });
   // Going offline invalidates undispatched approvals, not unchanged inputs
   // belonging to an operation that already reached the host and succeeds.
   let approvalRevision = 0;
   // `recipient`: approved on the owner's other device (owner_device_approval_v1);
   // the wait is for the node's first-contact grant (single use, ≤ 120 s).
-  const [ownerWait, setOwnerWait] = createSignal<{ approval: OwnerContactApproval; revision: number; send: () => Promise<void>; recipient?: string; message?: { track: TrackRef; text: string } } | null>(null);
+  const [ownerWait, setOwnerWait] = createSignal<{ approval: OwnerContactApproval; revision: number; send: () => Promise<void>; recipient?: string; message?: { place: Place; text: string } } | null>(null);
   // Owner approval v1: the request is out; the owner's other device approves it.
-  const [deviceWait, setDeviceWait] = createSignal<{ view: ApprovalView; revision: number; peer: string; cap: number; budget?: number; send: () => Promise<void>; message?: { track: TrackRef; text: string } } | null>(null);
+  const [deviceWait, setDeviceWait] = createSignal<{ view: ApprovalView; revision: number; peer: string; cap: number; budget?: number; send: () => Promise<void>; message?: { place: Place; text: string } } | null>(null);
   const contactWaiting = () => ownerWait() !== null || deviceWait() !== null;
   // A tripped spend breaker: from the last refused send, else the grant's standing pause.
   const [breakerFromSend, setBreakerFromSend] = createSignal<BreakerReason | null>(null);
@@ -7373,7 +7407,7 @@ function Composer(props: {
   const noteBreaker = (r: Outcome<unknown>) => setBreakerFromSend(r.ok ? null : breakerReason(r.error.code));
   usePairingActivity(() => busy() || paying() || review() !== null || contactWaiting());
   /** A first-contact message whose approval request is still being made (no wait object yet). */
-  let requesting: { track: TrackRef; text: string } | null = null;
+  let requesting: { place: Place; text: string } | null = null;
   /** Bumped when the owner leaves: every approval continuation checks it after each await and stops. */
   let leaveGeneration = 0;
   /** A self approval (node #818) is being made for the press in progress. */
@@ -7402,8 +7436,8 @@ function Composer(props: {
     const message = pending?.message ?? device?.message ?? asking;
     if (leaving && message) {
       // The words move to the card; the same words must not also wait in the field.
-      if (untrack(() => drafts.text(message.track)) === message.text) drafts.setText(message.track, '');
-      props.actions.keepUnsent(message.track, message.text, tr('uiYouLeftBeforeTheOwnerApprovedThisFirst'));
+      if (untrack(() => drafts.text(message.place)) === message.text) drafts.setText(message.place, '');
+      props.actions.keepUnsent(message.place, message.text, tr('uiYouLeftBeforeTheOwnerApprovedThisFirst'));
     }
   };
   /** Approved on the other device: wait for the node's grant for this recipient, then send at once. */
@@ -7508,10 +7542,7 @@ function Composer(props: {
   const room = () => props.track.kind === 'room';
   const modes = (): Mode[] => (room() ? ['message'] : ['message', 'pay', 'request', 'file']);
   // A new track starts in message mode with a clean composer; only the words typed there are kept.
-  createEffect(
-    on(
-      () => trackKey(props.track),
-      () => {
+  onOtherPlace(() => {
         cancelOwner(true);
         setOwnerExpired(false);
         setBreakerFromSend(null);
@@ -7536,10 +7567,7 @@ function Composer(props: {
         setAmount('');
         setMemo('');
         setFieldsByAi(false);
-      },
-      { defer: true },
-    ),
-  );
+  });
   createEffect(on([mode, payKind, bolt11, invoiceRead, pubkey, amount, memo, denom, () => trackKey(props.track)], () => setReview(null), { defer: true }));
   // A draft from the AI track: fill this composer once. Sending is still the
   // owner's press, with the cost shown and the spend approval unchanged.
@@ -7550,7 +7578,7 @@ function Composer(props: {
         const p = props.prefill;
         // AI drafts are for one peer; an Unsent card can be in a room too.
         if (!p || p.key !== trackKey(props.track) || (room() && !p.unsentId)) return;
-        const inTheField = drafts.text(props.track);
+        const inTheField = draft();
         if (p.unsentId ? inTheField.trim() || mode() !== 'message' : p.mode === 'message' && inTheField.trim() && inTheField !== p.text) {
           // Never over a message already there: the Unsent card, or the assistant's draft, stays where it is until the field is free.
           setNote(tr(p.unsentId ? 'uiSendOrClearTheMessageInTheBox' : 'uiSendOrClearFirst'));
@@ -7558,7 +7586,8 @@ function Composer(props: {
           return;
         }
         // Gone again at the press: the card goes on waiting, and nothing is sent or paid.
-        if (p.sendAt !== undefined && offlineNow()) { props.onPrefillUsed?.(); return; }
+        // A card's Send only into a composer on the card's own box and chat; gone again at the press: it waits on.
+        if (p.sendAt !== undefined && (!p.place || !drafts.same(p.place, untrack(place)) || !drafts.isLive(p.place) || offlineNow())) { props.onPrefillUsed?.(); return; }
         cancelOwner();
         setOwnerExpired(false);
         composerRevision++; withdrawSelf();
@@ -8220,7 +8249,7 @@ function Composer(props: {
    * (hand-off when a fresh grant read names E for this contact); `readsFrom`
    * the first budget read that started after it; `keySeen`: E was seen live.
    */
-  type Pressed = { bubble: string; track: TrackRef; text: string; msat: number; until: number; taken: boolean; kind: ApprovalKind; approved: boolean; key: string | null; requestId: string | null; keySeen: boolean; requestSeen: boolean; envelope: string | null; readsFrom: number; cancelled: boolean; cancelReason: string | null; doorPass: number | null };
+  type Pressed = { bubble: string; track: TrackRef; place: Place; text: string; msat: number; until: number; taken: boolean; kind: ApprovalKind; approved: boolean; key: string | null; requestId: string | null; keySeen: boolean; requestSeen: boolean; envelope: string | null; readsFrom: number; cancelled: boolean; cancelReason: string | null; doorPass: number | null };
   const [consent, setConsent] = createSignal<Pressed | null>(null);
   /** The host names the grant of an open window (#227): only then can grant, preset and resume continue. */
   const bindable = () => props.spend != null && 'granted_op' in props.spend;
@@ -8264,18 +8293,19 @@ function Composer(props: {
     if (!untrack(() => canContinue(kind))) return;
     const text = draft();
     const msat = shown().msat!;
+    const at = untrack(place);
     const bubble = props.actions.beginSending(props.track, text, msat, kind === 'budget' ? 'allowed' : true);
     setDraft('');
     setDrafted(false);
     // The press that waits for its approval takes the pass now; it goes with that message only.
     const doorPass = takePass(untrack(target), msat);
-    setConsent({ bubble, track: props.track, text, msat, until: Date.now() + CONTINUE_MS, taken: false, kind, approved: false, key: null, requestId: null, keySeen: false, requestSeen: false, envelope: null, readsFrom: 0, cancelled: false, cancelReason: null, doorPass });
+    setConsent({ bubble, track: props.track, place: at, text, msat, until: Date.now() + CONTINUE_MS, taken: false, kind, approved: false, key: null, requestId: null, keySeen: false, requestSeen: false, envelope: null, readsFrom: 0, cancelled: false, cancelReason: null, doorPass });
   };
   const dropConsent = (reason: string) => {
     const c = untrack(consent);
     if (!c) return;
     setConsent(null);
-    props.actions.settleWaiting(c.track, c.bubble, reason);
+    props.actions.settleWaiting(c.track, c.bubble, reason, c.place);
   };
   /**
    * Approved, but nothing binds this message to the window that opened: the
@@ -8286,13 +8316,13 @@ function Composer(props: {
     const c = untrack(consent);
     if (!c) return;
     setConsent(null);
-    if (trackKey(untrack(() => props.track)) === trackKey(c.track) && !untrack(draft)) {
-      props.actions.settleWaiting(c.track, c.bubble, '');
-      setDraft(c.text);
+    if (drafts.same(untrack(place), c.place) && !untrack(draft)) {
+      props.actions.settleWaiting(c.track, c.bubble, '', c.place);
+      setDraft(c.text, c.place);
       // The owner's own words, back in the box: never marked as an assistant's draft.
-      setDrafted(false);
+      setDrafted(false, c.place);
       if (noteText !== null) setNote(noteText);
-    } else props.actions.settleWaiting(c.track, c.bubble, reason);
+    } else props.actions.settleWaiting(c.track, c.bubble, reason, c.place);
   };
   const approvalCleared = () => !needsTouch() && (viaBudget() ? stand().kind === 'ok' || stand().kind === 'first' : !spends() || line().open);
   /**
@@ -8485,7 +8515,7 @@ function Composer(props: {
     // Another chat's price is not this message's: leaving is said as leaving (below).
     if (c && trackKey(props.track) === trackKey(c.track) && msat !== c.msat) dropConsent(tr('uiThePriceChangedWhileItWaitedForApproval'));
   }, { defer: true }));
-  createEffect(on(() => trackKey(props.track), () => { cancelHanded(); dropConsent(tr('uiYouLeftThisChatBeforeItWasApproved')); }, { defer: true }));
+  onOtherPlace(() => { cancelHanded(); dropConsent(tr('uiYouLeftThisChatBeforeItWasApproved')); });
   // The reason follows the link: a box that is unreachable, or one that is up with payments not ready (D7, 15 Dec).
   createEffect(() => { if (props.moneyBlocked) dropConsent(tr(props.linkDown ? 'uiBoxWentOfflineBeforeItWasApproved' : 'uiYourNodeWentOfflineBeforeItWasApproved')); });
   createEffect(on(consent, (c) => {
@@ -8525,7 +8555,7 @@ function Composer(props: {
     setConsent(null);
     void (async () => {
       await submit(c.msat, c);
-      if (!c.taken) props.actions.settleWaiting(c.track, c.bubble, untrack(note) ?? tr('uiItCouldNotBeSentAfterTheApproval'));
+      if (!c.taken) props.actions.settleWaiting(c.track, c.bubble, untrack(note) ?? tr('uiItCouldNotBeSentAfterTheApproval'), c.place);
     })();
   });
   /**
@@ -8636,7 +8666,7 @@ function Composer(props: {
     if (!pressed) return props.actions.beginSending(t, text, cap);
     pressed.taken = true;
     setHanded((list) => [...list, pressed]);
-    props.actions.settleWaiting(pressed.track, pressed.bubble, null);
+    props.actions.settleWaiting(pressed.track, pressed.bubble, null, pressed.place);
     return pressed.bubble;
   };
 
@@ -8767,6 +8797,7 @@ function Composer(props: {
       const submittedApprovalRevision = approvalRevision;
       const submittedPeer = target();
       const submittedTrack = props.track;
+      const submittedPlace = pressed?.place ?? place();
       const submittedText = pressed ? pressed.text : draft();
       const submittedFile = file();
       const submittedMode = mode();
@@ -8780,7 +8811,7 @@ function Composer(props: {
       const dispatch = async (bubble?: string) => {
       // A message is in the stream as "Sending…" (its bubble) by now; the box
       // was freed when it became a send and is never touched from here.
-      if (submittedMode === 'message' && bubble && queue.held()) { passed = null; queue.holdBack(submittedTrack, bubble, submittedText); return; }
+      if (submittedMode === 'message' && bubble && queue.held()) { passed = null; queue.holdBack(submittedTrack, bubble, submittedText, submittedPlace); return; }
       if (submittedMode === 'message' && bubble && pressed) await followUp(pressed);
       // Dial a read card first (pays nothing). The approval stays watched while
       // it runs, and is checked again after it: leaving the chat or a replaced
@@ -8790,13 +8821,15 @@ function Composer(props: {
         ?? await dialFirst(submittedTrack, atPress.card, atPress.dial)
         ?? (submittedMode === 'message' ? refusedAtSend(submittedPeer, cap, passed) : null);
       const unbound = submittedMode === 'message' && bubble && pressed ? stillBound(pressed) : null;
-      if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound); return; }
+      if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound, submittedPlace); return; }
+      // Nothing waits between this and the send: another box never sends or pays for this press.
+      if (submittedMode === 'message' && bubble && !drafts.isLive(submittedPlace)) { passed = null; queue.withdraw(submittedTrack, bubble, submittedText, tr('uiBoxChangedBeforeItWasSent'), submittedPlace); return; }
       // The dial failed, so send never runs and never replaces the bubble: take it away
       // here, or "Sending" stays forever and holds back restoring the host's open ops.
       if (unreachable && bubble) props.actions.dropSending(submittedTrack, bubble);
       const r = unreachable ? { ok: false as const, error: unreachable }
         : submittedMode === 'file'
-        ? await props.actions.file(submittedTrack, submittedFile!, cap, first)
+        ? await props.actions.file(submittedTrack, submittedFile!, cap, first, submittedPlace)
         : await props.actions.send(submittedTrack, submittedText, cap, first, bubble);
       const unchanged = composerRevision === submittedRevision;
       noteBreaker(r);
@@ -8829,8 +8862,8 @@ function Composer(props: {
         if (submittedMode === 'file') {
           fileGone();
         } else {
-          setDraft('');
-          setDrafted(false);
+          setDraft('', submittedPlace);
+          setDrafted(false, submittedPlace);
         }
       } else if (!r.ok && unchanged && r.error.code === 'owner_contact_expired') {
         setOwnerExpired(true);
@@ -8839,20 +8872,20 @@ function Composer(props: {
       // A file whose card could not be dialled never reached the file send, so no
       // card says why: say it here. The file stays chosen for another try.
       else if (!r.ok && unchanged && submittedMode === 'file' && unreachable) setNote(r.error.message);
-      if (submittedMode === 'message') queue.settled(r, submittedTrack, submittedText, pressedAt(submittedRevision));
+      if (submittedMode === 'message') queue.settled(r, submittedTrack, submittedText, pressedAt(submittedRevision, submittedPlace));
       };
       // The owner approved (at the node or on another device): the press becomes
       // a send now. The box still holds exactly this text (any edit cancelled the wait).
       const approvedSend = async () => {
         if (submittedMode !== 'message') { setBusy(true); try { await queue.enqueue(() => dispatch()); } finally { setBusy(false); } return; }
         const bubble = props.actions.beginSending(submittedTrack, submittedText, cap);
-        setDraft('');
-        setDrafted(false);
+        setDraft('', submittedPlace);
+        setDrafted(false, submittedPlace);
         // An earlier result is open: approved, but it waits for the check; never sent on its own.
-        if (queue.held()) { queue.holdBack(submittedTrack, bubble, submittedText); return; }
+        if (queue.held()) { queue.holdBack(submittedTrack, bubble, submittedText, submittedPlace); return; }
         await queue.enqueue(() => dispatch(bubble));
       };
-      const waitingText = submittedMode === 'message' ? { message: { track: submittedTrack, text: submittedText } } : {};
+      const waitingText = submittedMode === 'message' ? { message: { place: submittedPlace, text: submittedText } } : {};
       // A contact our node already admitted (it holds their session) is no first
       // contact at the node: no owner approval, only this app's own contact budget.
       // A re-admission still asks, and the node still refuses anything unapproved.
@@ -8969,8 +9002,8 @@ function Composer(props: {
         // free for the next message; the send itself waits its turn.
         const bubble = bubbleFor(submittedTrack, submittedText, cap, pressed);
         if (!pressed) {
-          setDraft('');
-          setDrafted(false);
+          setDraft('', submittedPlace);
+          setDrafted(false, submittedPlace);
         }
         setBusy(false);
         await queue.enqueue(() => dispatch(bubble));
@@ -9010,6 +9043,7 @@ function Composer(props: {
     }
     setBusy(true);
     const t = props.track;
+    const at = pressed?.place ?? place();
     const submittedRevision = composerRevision;
     const unchanged = () => composerRevision === submittedRevision;
     // As in the budget path: whether this send pays a door, and to whom, is
@@ -9028,19 +9062,21 @@ function Composer(props: {
         // Optimistic, as in the budget path: the bubble now, the send in turn.
         const bubble = bubbleFor(t, text, cap, pressed);
         if (!pressed) {
-          setDraft('');
-          setDrafted(false);
+          setDraft('', at);
+          setDrafted(false, at);
         }
         setBusy(false);
         const atPress = dialAtPress();
         const go = async () => {
-          if (queue.held()) { passed = null; queue.holdBack(t, bubble, text); return; }
+          if (queue.held()) { passed = null; queue.holdBack(t, bubble, text, at); return; }
           if (pressed) await followUp(pressed);
           // As in the budget path: dial, then check the approval again, then send.
           // Checked again after the dial: a refusal another press stored meanwhile counts too.
           const unreachable = refusedAtSend(peer, cap, passed) ?? await dialFirst(t, atPress.card, atPress.dial) ?? refusedAtSend(peer, cap, passed);
           const unbound = pressed ? stillBound(pressed) : null;
-          if (unbound) { queue.withdraw(t, bubble, text, unbound); return; }
+          if (unbound) { queue.withdraw(t, bubble, text, unbound, at); return; }
+          // As in the budget path: another box never sends or pays for this press.
+          if (!drafts.isLive(at)) { passed = null; queue.withdraw(t, bubble, text, tr('uiBoxChangedBeforeItWasSent'), at); return; }
           // As in the budget path: a failed dial never reaches send, which would take the bubble away.
           if (unreachable) props.actions.dropSending(t, bubble);
           const r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.send(t, text, cap, undefined, bubble);
@@ -9061,7 +9097,7 @@ function Composer(props: {
             props.actions.doorOpened(peer);
           }
           if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
-          queue.settled(r, t, text, pressedAt(submittedRevision));
+          queue.settled(r, t, text, pressedAt(submittedRevision, at));
         };
         await queue.enqueue(go);
         return;
@@ -9089,7 +9125,7 @@ function Composer(props: {
           const frozenCap = shown().msat!;
           const atPress = dialAtPress();
           const unreachable = await dialFirst(t, atPress.card, atPress.dial);
-          r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.file(t, frozenFile, frozenCap);
+          r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.file(t, frozenFile, frozenCap, undefined, at);
           // The file reached them: their card is dialled for good, as after a message.
           if (r.ok && atPress.card && t.kind === 'peer') props.actions.doorOpened(t.id);
         }
@@ -9150,11 +9186,12 @@ function Composer(props: {
     if (!inv || props.moneyBlocked || busy() || contactWaiting()) return;
     // The price on the pressed button is the only price this press may pay.
     const pressedMsat = messageShown().msat;
+    const at = untrack(place);
     setMode('message');
-    setDraft(inv.bolt11);
-    setDrafted(false);
+    setDraft(inv.bolt11, at);
+    setDrafted(false, at);
     await submit(pressedMsat);
-    if (untrack(draft) === '') setCreated(null);
+    if (untrack(() => drafts.text(at)) === '') setCreated(null);
   };
   const chatPrice = () => {
     const c = messageShown();
@@ -9249,10 +9286,12 @@ function Composer(props: {
   // Only a price Send would pay at once: one that first needs an approval is not offered on the card.
   createEffect(() => props.onShownMsat?.(mode() === 'message' && !room() ? { msat: messageShown().msat, straight: !needsTouch() && (!viaBudget() || stand().kind === 'ok') } : { msat: null, straight: false }));
   const keep = () => {
-    const text = draft();
-    if (!props.actions.keepForBack?.(props.track, text)) { setNote(tr('sendWhenBackFull', moneyWho(), String(BACK_PER_FRIEND))); return; }
+    // The press's own place: the card belongs to this box and chat.
+    const at = untrack(place);
+    const text = drafts.text(at);
+    if (!props.actions.keepForBack?.(at, text)) { setNote(tr('sendWhenBackFull', moneyWho(), String(BACK_PER_FRIEND))); return; }
     composerRevision++; withdrawSelf();
-    setDraft('');
+    setDraft('', at);
     setNote(null);
   };
   /** The recipient's node refused as offline: the header says offline whatever the peer list last said. */

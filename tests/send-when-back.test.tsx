@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createRoot } from 'solid-js';
+import { createRoot, createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
+import { createTypedText } from '../src/control/typedText';
 import { BACK_HOLD_MS, BACK_KEEP_MS, BACK_PER_FRIEND, backState, createBackWatch, refusedAsOffline } from '../src/control/sendWhenBack';
 
 // A message typed while a contact is offline waits on its card, unpaid, and is never sent by
@@ -231,5 +232,31 @@ describe('send when back', () => {
     await vi.waitFor(() => expect(cards()).toHaveLength(2));
     expect(mount.querySelector('[data-unsent="refused"]')).toBeNull();
     expect(area().value).toBe('');
+  });
+
+  it('a card belongs to its box: refused offline after the app moved to another box, it waits on its own box, not the new one', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const OTHER_BOX = 'e'.repeat(64);
+    const { source, state } = offlineSource();
+    const typed = createTypedText();
+    const [own, setOwn] = createSignal<string | null>(SAMPLE_OWN_ID);
+    mount = document.createElement('div'); document.body.appendChild(mount);
+    dispose = render(() => <ControlCenter source={source} typed={typed} active ready error={null} ownId={own()} firstRun={<span />} />, mount);
+    await vi.waitFor(() => expect($(`[data-track="peer:${A}"]`)).not.toBeNull());
+    $<HTMLElement>(`[data-track="peer:${A}"]`)!.click();
+    await vi.waitFor(() => expect($(`[data-track="peer:${A}"]`)?.getAttribute('aria-current')).toBe('true'));
+    await keep('for this box only');
+    await comeBack(state);
+    await vi.waitFor(() => expect($('[data-back-send]')).not.toBeNull());
+    const fails: ((e: unknown) => void)[] = [];
+    source.send = vi.fn(() => new Promise((_ok, fail) => fails.push(fail))) as never;
+    $<HTMLButtonElement>('[data-back-send]')!.click();
+    await vi.waitFor(() => expect(fails).toHaveLength(1));
+    setOwn(OTHER_BOX);
+    fails[0]({ code: 'not_dispatched', message: 'They’re offline. Nothing was sent or paid.' });
+    await vi.advanceTimersByTimeAsync(100);
+    const chat = `peer:${A}`;
+    expect(typed.cards(OTHER_BOX, chat)).toHaveLength(0);
+    await vi.waitFor(() => expect(typed.cards(SAMPLE_OWN_ID.toLowerCase(), chat).filter((c) => c.why === 'back').map((c) => c.text)).toEqual(['for this box only']));
   });
 });
