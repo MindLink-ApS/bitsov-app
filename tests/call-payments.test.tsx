@@ -356,6 +356,40 @@ describe('paying the minutes of one outgoing call', () => {
     expect(s.stops).toEqual([]);
   });
 
+  it('a press whose answer was lost, then applied: the host\'s raise arrives on its own, the card says gone on, and minute 21 is paid', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 20 });
+    const most = 20 * (BLOCK + FEE);
+    let host: { most: number, confirmed: number } | null = null;
+    const status = node.status;
+    node.status = () => {
+      const st = status();
+      const base = st.next_block_seq >= node.reservation!.max_call_minutes ? { ...st, next_block_due_ms: null } : st;
+      return host ? { ...base, host_most_msat: host.most, host_confirmed_msat: host.confirmed } : base;
+    };
+    const s = session(node, undefined, true, undefined, most);
+    const asked: number[] = [];
+    const applied = renewing(node, asked);
+    // The box applied the press; its answer never came back.
+    s.deps.goOn = vi.fn(async (peer: string, call: string, minutes: number) => { await applied(peer, call, minutes); return fail('call_go_on_unknown'); });
+    await s.confirmed();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(18 * 60_000);
+    await s.minutes.goOn();
+    expect(s.last()).toMatchObject({ goOnAnswer: 'unknown', heldMinutes: 20, reservationMaxMsat: most });
+    // A host read that is not the confirmed hold yet changes nothing.
+    host = { most: 2 * most, confirmed: most };
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(s.last()).toMatchObject({ goOnAnswer: 'unknown', reservationMaxMsat: most });
+    // The next minute's read found exactly the asked hold: the host raised the most and confirmed it.
+    host = { most: 2 * most, confirmed: node.reservation!.reserved_msat };
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(s.last()).toMatchObject({ goOnAnswer: 'gone_on', reservationMaxMsat: 2 * most, heldMinutes: null });
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(s.deps.pay).toHaveBeenCalledTimes(22);
+    expect(s.stops).toEqual([]);
+  });
+
   it('a lost answer keeps the minutes confirmed before the press, even if the poll replaced the hold meanwhile', async () => {
     const node = fakeNode({ now: () => Date.now(), minutes: 2 });
     const s = session(node);

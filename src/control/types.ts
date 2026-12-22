@@ -890,6 +890,12 @@ export type CallStatus = {
   next_block_seq: number;
   next_block_due_ms: number | null;
   reservation: CallReservation | null;
+  /**
+   * This app's host, not the node: the most the host lets the node hold for this call now (a
+   * pressed stretch the box applied included), and the hold the owner's confirmation names.
+   */
+  host_most_msat?: number | null;
+  host_confirmed_msat?: number | null;
 };
 /** `call_signal`: one paid call signal. `total_msat` is a ceiling, not a settled amount. */
 export type CallReceipt = {

@@ -380,7 +380,23 @@ export function createCallMinutes(opts: {
       paidUntilBlocks: status.paid_until_ms != null ? status.next_block_seq : view.paidUntilBlocks,
       blocks: Math.max(view.blocks, status.next_block_seq),
     });
+    takeHostRaise(status);
     confirmWithinAgreed();
+  };
+  /**
+   * The host raised this call's most by a pressed stretch the box applied, and confirmed that
+   * hold: also after a press whose answer was lost, once a later read found exactly the asked
+   * hold. The page follows the host: the call goes on, and the card says so.
+   */
+  const takeHostRaise = (status: CallStatus) => {
+    const most = status.host_most_msat;
+    const hold = status.reservation;
+    if (typeof most !== 'number' || !Number.isSafeInteger(most) || view.reservationMaxMsat === null || most <= view.reservationMaxMsat) return;
+    if (!hold || hold.closed || status.host_confirmed_msat !== hold.reserved_msat) return;
+    emit({
+      reservationMaxMsat: most,
+      ...(view.goOnAnswer === 'unknown' ? { goOnAnswer: 'gone_on' as const, goOnRefusal: null, heldMinutes: null } : {}),
+    });
   };
   /**
    * What the app has confirmed by itself for this call, in total. It never passes the most
