@@ -1058,7 +1058,7 @@ describe('the call engine with paid minutes', () => {
     const tracks = [{ kind: 'audio', enabled: true, stop: vi.fn() }];
     return { getTracks: () => tracks, getAudioTracks: () => tracks, getVideoTracks: () => [], addTrack: () => {}, removeTrack: () => {} } as unknown as MediaStream;
   };
-  function engine(minutes: MinutesDeps, refuse?: () => Promise<Outcome<CallReceipt>>, grant?: NodeGrantSummary) {
+  function engine(minutes: MinutesDeps, refuse?: () => Promise<Outcome<CallReceipt>>, grant?: NodeGrantSummary, more: Partial<CallDeps> = {}) {
     const views: CallView[] = [];
     const signals: { kind: number; plaintext: string; minutes?: unknown }[] = [];
     const ended: string[] = [];
@@ -1066,6 +1066,7 @@ describe('the call engine with paid minutes', () => {
       routed: true,
       minutes,
       ...(grant ? { grant: () => grant } : {}),
+      ...more,
       quote: async () => ok(QUOTE),
       signal: async (_peer, kind, plaintext, _max, consent) => {
         signals.push({ kind, plaintext, ...(consent ? { minutes: consent } : {}) });
@@ -1348,6 +1349,25 @@ describe('the call engine with paid minutes', () => {
     await e.engine.place(A, 'audio', QUOTE);
     expect(e.last().phase).not.toBe('ended');
     expect(e.last().paidFloorMsat).toBe(10_000);
+  });
+
+  it('while the box’s own channel is getting its connection, the refusal says that and never too little', async () => {
+    const host = 'Your node’s channel cannot hold this call’s reservation right now. Nothing was paid. Add outbound capacity, then call again.';
+    for (const minutes of [undefined as unknown as MinutesDeps, { status: vi.fn(async () => ok(null)), hold: vi.fn(), pay: vi.fn() }]) {
+      for (const [language, line] of [
+        ['en', 'Your box is getting its connection, so the call could not start. Nothing was paid, and your money is there.'],
+        ['da', 'Din boks er ved at få forbindelse, så opkaldet kunne ikke begynde. Intet blev betalt, og dine penge er der.'],
+      ] as const) {
+        setLanguagePref(language);
+        const e = engine(minutes, async () => fail('call_liquidity_insufficient', host), undefined, { moneyConnecting: () => true });
+        await e.engine.place(A, 'audio', QUOTE);
+        expect(e.last().phase).toBe('ended');
+        expect(e.last().error).toBe(line);
+        expect(e.last().endRaw).toBe(host);
+        expect(e.last().paidMsat).toBe(0);
+      }
+    }
+    setLanguagePref('system');
   });
 
   it('a liquidity refusal does not only ask for capacity: a node just restarted says the same, and waiting is enough', async () => {
