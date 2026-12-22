@@ -24,7 +24,7 @@ it('retains the payment, on-chain and fee meanings in Danish copy', () => {
   expect(t('uiOnChainFundsHeldForAnchorChannelClosing')).toContain('tilbageholdt til gebyrer ved lukning');
   expect(t('uiLocalOKMoneyReady')).toBe('Klar til at betale');
   expect(t('extraLocalOKMoneyReady', 'x')).toBe('Lokalt OK · Betalinger klar · x');
-  expect(t('moneyNotReady')).toBe('Betalinger er ikke klar endnu. Din boks prøver automatisk igen.');
+  expect(t('moneyNotReady')).toBe('Betalinger er ikke klar endnu. Det vises her, når de er.');
 });
 it('changes every provider card and the dismiss accessible name with the language', () => {
   setLanguagePref('en');
@@ -53,7 +53,7 @@ it('localizes the provider channel confirmation as well as its cards', () => {
   dispose = render(() => <HubChannelConfirm nodeId="danish-copy-test" onConfirm={() => {}} onCancel={() => {}} />, mount);
   expect(mount.querySelector('[data-hub-channel-ack]')?.textContent).toBe('Jeg forstår — åbn kanalen');
   expect(mount.querySelector('[data-hub-channel-cancel]')?.textContent).toBe('Ikke nu');
-  expect(mount.textContent).toContain('Indstillinger → Node');
+  expect(mount.textContent).toContain('Indstillinger → Boks');
 });
 
 it.each([['Jens', 'Jens’'], ['Lars', 'Lars’'], ['Alex', 'Alex’'], ['Luz', 'Luz’'], ['MAX', 'MAX’'], ['Robin', 'Robins']])('uses the Danish possessive for %s', (name, possessive) => {

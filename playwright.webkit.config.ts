@@ -26,6 +26,7 @@ export default defineConfig({
     'emoji-search-enter.spec.ts',
     'inputs.spec.ts',
     'money-notice-desktop.spec.ts',
+    'payment-cards.spec.ts',
     'phone-landscape.spec.ts',
     'rail-labels.spec.ts',
     'safe-areas*.spec.ts',

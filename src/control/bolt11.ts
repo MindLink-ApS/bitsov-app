@@ -80,6 +80,15 @@ function decode(raw: string): Decoded | null {
   return d;
 }
 
+/** Any network, expiry aside: enough to show a request instead of its text. Never says it can be paid. */
+export function requestIn(text: string | null | undefined): ChatInvoice | null {
+  for (const network of ['mainnet', 'testnet', 'signet', 'regtest']) {
+    const read = readChatInvoice(text, 0, network);
+    if (read?.ok) return read.invoice;
+  }
+  return null;
+}
+
 /** The payment hash of any well-formed invoice, or null. */
 export function invoicePaymentHash(text: string): string | null {
   const t = text.trim();
