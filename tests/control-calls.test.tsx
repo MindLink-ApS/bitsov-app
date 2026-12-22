@@ -1,3 +1,4 @@
+import { pageBox } from './helpers/pageBox';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setLanguagePref } from '../src/i18n';
@@ -2300,6 +2301,7 @@ function stubHost(overrides: Record<string, Reply> = {}) {
   vi.stubGlobal('__TAURI_INTERNALS__', {
     transformCallback: (cb: (e: unknown) => void) => { const id = callbacks.size + 1; callbacks.set(id, cb); return id; },
     invoke: (cmd: string, args?: Record<string, unknown>) => {
+      args = pageBox(args);
       calls.push({ cmd, args });
       const reply = REPLIES[cmd];
       if (!reply) return Promise.reject(new Error(`unexpected ${cmd}`));

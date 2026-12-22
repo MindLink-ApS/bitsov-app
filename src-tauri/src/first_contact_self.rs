@@ -250,7 +250,7 @@ pub async fn self_approve(state: &NodeState, press: Option<&SendPress>, op_id: &
     let client = owner_approval::remote_client(state)?;
     let (blob, key_id) = owner_approval::registered_key(state)?;
     self_approve_with(state, press, &client, &key_id, op_id, displayed, asked, |message, reason| {
-        device_sign(blob, message, reason)
+        device_sign_on_box(state, blob, message, reason)
     })
     .await
 }

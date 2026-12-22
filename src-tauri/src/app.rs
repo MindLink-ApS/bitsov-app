@@ -262,6 +262,58 @@ impl Drop for NodeIdGuard<'_> {
     }
 }
 
+tokio::task_local! {
+    /// The box a money or signing command is for, for the whole act: each request
+    /// and signature of it is refused once the app is on another box
+    /// ([`refuse_other_box`]). The page names the box it was showing when it asked;
+    /// that id is compared with the active one once, before anything else
+    /// ([`on_box`]), and is the act's own from then on.
+    static ACT_BOX: ActBox;
+}
+
+struct ActBox {
+    id: String,
+    /// A payment of this act has gone out: from then on "nothing was paid" is not said.
+    paying: AtomicBool,
+}
+
+/// The page's action was meant for another box than the active one.
+struct OtherBox { paying: bool }
+impl From<OtherBox> for ActionError {
+    fn from(other: OtherBox) -> Self {
+        if other.paying { return spend_journal::unknown("The app moved to another box while this was under way. Check the pending result."); }
+        ActionError::new(act::OTHER_BOX, act::OTHER_BOX_WORDS)
+    }
+}
+impl From<OtherBox> for String {
+    fn from(other: OtherBox) -> Self { ActionError::from(other).message }
+}
+
+fn is_active_box(state: &NodeState, box_id: &str) -> bool {
+    state.node_id.lock().unwrap().as_deref().is_some_and(|active| active.eq_ignore_ascii_case(box_id))
+}
+
+/// Run one spending or signing command for the box the page meant, and only there.
+/// `None` (a page that names no box) is refused too.
+async fn on_box<T, E: From<OtherBox>>(state: &NodeState, box_id: Option<&str>, act: impl std::future::Future<Output = Result<T, E>>) -> Result<T, E> {
+    match box_id {
+        Some(id) if is_active_box(state, id) =>
+            ACT_BOX.scope(ActBox { id: id.to_ascii_lowercase(), paying: AtomicBool::new(false) }, act).await,
+        _ => Err(OtherBox { paying: false }.into()),
+    }
+}
+
+/// Asked with nothing awaited between it and the request: a proven pre-dispatch
+/// refusal when the running act is for another box. Work outside such an act
+/// (reads, the app's own upkeep) is not touched.
+fn refuse_other_box(state: &NodeState) -> Result<(), OtherBox> {
+    ACT_BOX.try_with(|act| if is_active_box(state, &act.id) { Ok(()) } else { Err(OtherBox { paying: act.paying.load(Ordering::SeqCst) }) })
+        .unwrap_or(Ok(()))
+}
+
+/// The act's payment request goes out now.
+fn act_pays() { let _ = ACT_BOX.try_with(|act| act.paying.store(true, Ordering::SeqCst)); }
+
 /// The node a read is asked of, and the connection it goes over: the node's
 /// identity and how often it has changed, the remote connection and the network
 /// authority. A read bound to it is refused as soon as any of them moves on,
@@ -3187,6 +3239,8 @@ async fn call_api_gated(
     let route = path.split('?').next().unwrap_or(path);
     let still = || bound.is_none_or(|bound| bound.holds(state));
     let changed = || bound.map(|bound| bound.refusal(route)).unwrap_or_default();
+    // Before a send only: once it is out, "nothing was sent" would be false.
+    refuse_other_box(state)?;
     if !still() { return Err(changed()); }
     if allowed.is_some_and(|ok| !ok()) { return Err(refused()); }
     ensure_fresh_token(state).await;
@@ -3210,6 +3264,7 @@ async fn call_api_gated(
         // that waited never reaches a node it no longer belongs to, or arrives late.
         if !still() { return Err(changed()); }
         if allowed.is_some_and(|ok| !ok()) { return Err(refused()); }
+        refuse_other_box(state)?;
         let response = request
             .send()
             .await
@@ -4407,10 +4462,12 @@ async fn fund_state(
 async fn fund_start(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     funding_amount_sats: u32,
 ) -> Result<FundState, String> {
     reject_sealed_window(&window)?;
     drop(window);
+    on_box::<_, String>(state.inner(), box_id.as_deref(), async {
     if funding_amount_sats == 0 {
         return Err("the funding amount must be at least 1 sat".into());
     }
@@ -4428,6 +4485,7 @@ async fn fund_start(
     let mut fund: FundState = decode("/onboarding/start", status, &text)?;
     fund.funded = fund.current_step == FUNDING_SEEN;
     Ok(fund)
+    }).await
 }
 
 /// `GET /payments/funding-address` — the deposit address shown as text + QR.
@@ -4435,9 +4493,11 @@ async fn fund_start(
 async fn funding_address(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
 ) -> Result<FundingAddress, String> {
     reject_sealed_window(&window)?;
     drop(window);
+    on_box::<_, String>(state.inner(), box_id.as_deref(), async {
     let (status, body) = call_api(
         state.inner(),
         reqwest::Method::GET,
@@ -4446,6 +4506,7 @@ async fn funding_address(
     )
     .await?;
     decode("/payments/funding-address", status, &body)
+    }).await
 }
 
 /// `GET /payments/balance`.
@@ -5184,10 +5245,12 @@ async fn front_door_hash_bytes(
 async fn front_door_publish(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     fields: FrontDoorPublishArgs,
 ) -> Result<bitsov_app::front_door::FrontDoor, String> {
     reject_sealed_window(&window)?;
     drop(window);
+    on_box::<_, String>(state.inner(), box_id.as_deref(), async {
     use bitsov_app::front_door as fd;
     let status: serde_json::Value = get_json(state.inner(), "/status").await?;
     if !status["api_capabilities"]
@@ -5225,6 +5288,7 @@ async fn front_door_publish(
         return Err(format!("{path}: the link does not match the card"));
     }
     Ok(view)
+    }).await
 }
 
 /// Marks the error that asks the owner for `front_door`; the editor shows it
@@ -5444,10 +5508,11 @@ async fn do_sponsor_offer(state: &NodeState) -> Result<bitsov_app::introduction:
 async fn sponsor_offer(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
 ) -> Result<bitsov_app::introduction::DoorCard, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_sponsor_offer(state.inner()).await
+    on_box(state.inner(), box_id.as_deref(), do_sponsor_offer(state.inner())).await
 }
 
 async fn do_sponsor_candidate(state: &NodeState, request: &str) -> Result<bitsov_app::sponsor::Candidate, ActionError> {
@@ -5467,11 +5532,12 @@ async fn do_sponsor_candidate(state: &NodeState, request: &str) -> Result<bitsov
 async fn sponsor_candidate(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     request: String,
 ) -> Result<bitsov_app::sponsor::Candidate, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_sponsor_candidate(state.inner(), &request).await
+    on_box(state.inner(), box_id.as_deref(), do_sponsor_candidate(state.inner(), &request)).await
 }
 
 fn do_sponsor_owner_approval(state: &NodeState, candidate: &bitsov_app::sponsor::Candidate, code: &str) -> Result<bitsov_app::sponsor::OwnerApproval, ActionError> {
@@ -5487,12 +5553,13 @@ fn do_sponsor_owner_approval(state: &NodeState, candidate: &bitsov_app::sponsor:
 async fn sponsor_owner_approval(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     candidate: bitsov_app::sponsor::Candidate,
     code: String,
 ) -> Result<bitsov_app::sponsor::OwnerApproval, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_sponsor_owner_approval(state.inner(), &candidate, &code)
+    on_box::<_, ActionError>(state.inner(), box_id.as_deref(), async { do_sponsor_owner_approval(state.inner(), &candidate, &code) }).await
 }
 
 /// Read-authorized outcome lookup only. Never approves or dispatches a gift.
@@ -5514,11 +5581,12 @@ async fn do_sponsor_reconcile(state: &NodeState, intro_id: &str) -> Result<(), A
 async fn sponsor_reconcile(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     intro_id: String,
 ) -> Result<(), ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_sponsor_reconcile(state.inner(), &intro_id).await
+    on_box(state.inner(), box_id.as_deref(), do_sponsor_reconcile(state.inner(), &intro_id)).await
 }
 
 /// `POST /sponsor/kits/:id/cancel` — withdraw an offer before any payment.
@@ -5526,15 +5594,18 @@ async fn sponsor_reconcile(
 async fn sponsor_cancel(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     intro_id: String,
 ) -> Result<(), ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
+    on_box::<_, ActionError>(state.inner(), box_id.as_deref(), async {
     if intro_id.len() != 32 || !intro_id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(ActionError::invalid("Unknown kit."));
     }
     gated_post(state.inner(), &format!("/sponsor/kits/{intro_id}/cancel"), serde_json::json!({})).await.map_err(sponsor_error)?;
     Ok(())
+    }).await
 }
 
 async fn do_sponsor_request(state: &NodeState, text: &str) -> Result<bitsov_app::sponsor::FundingAsk, ActionError> {
@@ -5565,11 +5636,12 @@ async fn do_sponsor_request(state: &NodeState, text: &str) -> Result<bitsov_app:
 async fn sponsor_request(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     text: String,
 ) -> Result<bitsov_app::sponsor::FundingAsk, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_sponsor_request(state.inner(), &text).await
+    on_box(state.inner(), box_id.as_deref(), do_sponsor_request(state.inner(), &text)).await
 }
 
 /// `GET /sponsor/request/:hash` — has the starter bitcoin arrived?
@@ -5745,10 +5817,10 @@ async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn first_contact_request(window: WebviewWindow<impl tauri::Runtime>, state: State<'_, NodeState>, recipient: String, max_msat: u64, contact_budget_msat: Option<u64>) -> Result<Option<owner_contact::View>, ActionError> {
+async fn first_contact_request(window: WebviewWindow<impl tauri::Runtime>, state: State<'_, NodeState>, box_id: Option<String>, recipient: String, max_msat: u64, contact_budget_msat: Option<u64>) -> Result<Option<owner_contact::View>, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_first_contact_request(state.inner(), &recipient, max_msat, contact_budget_msat).await
+    on_box(state.inner(), box_id.as_deref(), do_first_contact_request(state.inner(), &recipient, max_msat, contact_budget_msat)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -6060,6 +6132,7 @@ enum Auth {
 /// A dial in flight is not one: the request waits behind it, and if it fails the
 /// proxy answers that nothing was forwarded (`remote_retry_wait`).
 fn refuse_if_connection_waiting(state: &NodeState) -> Result<(), ActionError> {
+    refuse_other_box(state)?;
     if state.remote_retry.cooling_down() {
         return Err(ActionError::new("not_ready", "Waiting for the connection. Your node will retry automatically."));
     }
@@ -6070,6 +6143,7 @@ fn refuse_if_connection_waiting(state: &NodeState) -> Result<(), ActionError> {
 /// direct-payment replay. Neither can read a proxy refusal as proven unpaid, so
 /// each also waits out a dial's anti-burst stamp rather than meet that refusal.
 fn refuse_if_connection_busy(state: &NodeState) -> Result<(), ActionError> {
+    refuse_other_box(state)?;
     if state.remote_retry.remaining().is_some() {
         return Err(ActionError::new("not_ready", "Waiting for the connection. Your node will retry automatically."));
     }
@@ -6748,6 +6822,7 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
         }
     }
     if cfg!(test) { pause_points::at(&state.api_base, "after_decision").await; }
+    act_pays();
     let response = state.http.post(format!("{}{path}", state.api_base))
         .bearer_auth(token).json(&body).timeout(state.spend_timeout).send().await
         .map_err(|_| spend_journal::unknown("The node did not return a complete response."))?;
@@ -7250,6 +7325,7 @@ async fn replay_direct_payment(state: &NodeState, journal: &Journal, pending: &m
         .map_err(|_| spend_journal::unknown("The node's network is not checked yet. Nothing was dispatched again."))?
         .ok_or_else(|| spend_journal::unknown("The node is not authenticated yet. Nothing was dispatched again."))?;
     // One attempt, no re-authentication loop: a refused sign-in sends nothing.
+    act_pays();
     let response = state.http.post(format!("{}{}", state.api_base, direct.path))
         .bearer_auth(token).json(&direct.body).timeout(state.spend_timeout).send().await
         .map_err(|_| spend_journal::unknown("Your node did not answer about this payment. It is never paid twice under its request ID."))?;
@@ -8499,6 +8575,7 @@ async fn resume_admission_send(state: &NodeState, pending_id: &str, peer: &str, 
         return Err(refused);
     }
     body["operation_id"] = serde_json::json!(id);
+    act_pays();
     let response = state.http.post(format!("{}/messages/compose", state.api_base))
         .bearer_auth(token).json(&body).timeout(state.spend_timeout).send().await
         .map_err(|_| spend_journal::unknown("The resume did not return a complete response. Check pending result."))?;
@@ -10559,6 +10636,7 @@ async fn porch_post(state: &NodeState, auth: Auth, body: serde_json::Value, max_
         unpaid_cleanup(state, &journal, &pending)?;
         return Err(e);
     }
+    act_pays();
     let response = state.http.post(format!("{}{}", state.api_base, porch::ROUTE))
         .bearer_auth(token).json(&body).timeout(state.spend_timeout).send().await
         .map_err(|_| spend_journal::unknown("The node did not return a complete response."))?;
@@ -10868,12 +10946,13 @@ async fn spend_status(
 async fn spend_request(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     budget_msat: Option<u64>,
     call_peer: Option<String>,
 ) -> Result<act::SpendView, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_spend_request(state.inner(), budget_msat, call_peer.as_deref()).await
+    on_box(state.inner(), box_id.as_deref(), do_spend_request(state.inner(), budget_msat, call_peer.as_deref())).await
 }
 
 /// Close the spend window now.
@@ -11034,6 +11113,13 @@ fn password_device_blob(key: DeviceSigningKey) -> Vec<u8> {
 
 /// Protected storage reads and the enclave signature share one operation on
 /// the blocking pool. Polls hold only public metadata, never this context.
+/// `device_sign` for an act on one box: a person who has moved to another box is never
+/// asked to sign for the one they left.
+async fn device_sign_on_box(state: &NodeState, blob: DeviceSigningKey, message: String, reason: String) -> Result<String, ActionError> {
+    refuse_other_box(state)?;
+    device_sign(blob, message, reason).await
+}
+
 async fn device_sign(blob: DeviceSigningKey, message: String, reason: String) -> Result<String, ActionError> {
     tokio::task::spawn_blocking(move || {
         #[cfg(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))))]
@@ -11344,7 +11430,7 @@ async fn do_device_key_register(state: &NodeState) -> Result<device::DeviceView,
     } else {
         "register this device with your BitSov node, so it can approve payments with biometrics"
     };
-    let proof = device_sign(blob, message, reason.into()).await?;
+    let proof = device_sign_on_box(state, blob, message, reason.into()).await?;
     let body = serde_json::json!({"public_key": record.public_key, "name": name, "proof": proof});
     let (status, text) = call_api(state, reqwest::Method::POST, "/pair/device-key", Some(body)).await.map_err(ActionError::node)?;
     if !status.is_success() {
@@ -11478,7 +11564,7 @@ async fn do_relation_approve(
     let reason = device::contact_intent_reason(&intent);
     #[cfg(all(test, desktop, not(feature = "mobile")))]
     state.relation_sign_calls.fetch_add(1, Ordering::SeqCst);
-    let signature = match device_sign(blob, message, reason).await {
+    let signature = match device_sign_on_box(state, blob, message, reason).await {
         Ok(signature) => signature,
         Err(e) => {
             forget_invalid_signing_key(&store, &e);
@@ -11532,11 +11618,12 @@ async fn do_relation_approve(
 async fn owner_approval_request(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     request: serde_json::Value,
 ) -> Result<serde_json::Value, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    owner_approval::create(state.inner(), request).await
+    on_box(state.inner(), box_id.as_deref(), owner_approval::create(state.inner(), request)).await
 }
 
 #[tauri::command]
@@ -11564,12 +11651,13 @@ async fn owner_approvals_pending(
 async fn owner_approval_approve(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     op_id: String,
     approval_message: String,
 ) -> Result<serde_json::Value, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    owner_approval::approve(state.inner(), &op_id, &approval_message).await
+    on_box(state.inner(), box_id.as_deref(), owner_approval::approve(state.inner(), &op_id, &approval_message)).await
 }
 
 /// Approve this Mac's own weekly budget request with Touch ID, on a box with
@@ -11578,12 +11666,13 @@ async fn owner_approval_approve(
 async fn weekly_budget_self_approve(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     op_id: String,
     approval_message: String,
 ) -> Result<serde_json::Value, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    weekly_budget::self_approve(state.inner(), &op_id, &approval_message).await
+    on_box(state.inner(), box_id.as_deref(), weekly_budget::self_approve(state.inner(), &op_id, &approval_message)).await
 }
 
 /// The owner pressed Send on a first message to a new contact, on a box whose
@@ -11591,9 +11680,11 @@ async fn weekly_budget_self_approve(
 /// request, then arm its single-use authority for the send that follows. Only
 /// the main window's Send makes a press; no other path calls this.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn first_contact_self_approve(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     op_id: String,
     approval_message: String,
     recipient: String,
@@ -11603,8 +11694,10 @@ async fn first_contact_self_approve(
     reject_sealed_window(&window)?;
     let press = first_contact_self::SendPress::from_caller(state.inner(), window.label());
     drop(window);
+    on_box::<_, ActionError>(state.inner(), box_id.as_deref(), async {
     let asked = first_contact_self::Asked { recipient, max_total_msat: max_msat, budget_msat };
     first_contact_self::self_approve(state.inner(), press.as_ref(), &op_id, &approval_message, asked).await
+    }).await
 }
 
 /// The main window withdraws its first-contact Send press: the owner left the
@@ -11623,10 +11716,11 @@ async fn first_contact_self_withdraw(window: WebviewWindow<impl tauri::Runtime>,
 async fn weekly_budget_open(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
 ) -> Result<act::SpendView, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    weekly_budget::open(state.inner()).await
+    on_box(state.inner(), box_id.as_deref(), weekly_budget::open(state.inner())).await
 }
 
 #[tauri::command]
@@ -11672,10 +11766,11 @@ async fn legacy_device_change(state: &NodeState, register: bool) -> Result<devic
 async fn device_key_register(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
 ) -> Result<device::DeviceView, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    legacy_device_change(state.inner(), true).await
+    on_box(state.inner(), box_id.as_deref(), legacy_device_change(state.inner(), true)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -11693,13 +11788,14 @@ async fn device_key_cancel(
 async fn relation_approve(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     peer: String,
     budget_msat: Option<u64>,
     per_act_max_msat: Option<u64>,
 ) -> Result<act::SpendView, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_relation_approve(state.inner(), &peer, budget_msat, per_act_max_msat).await
+    on_box(state.inner(), box_id.as_deref(), do_relation_approve(state.inner(), &peer, budget_msat, per_act_max_msat)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -11717,12 +11813,13 @@ async fn op_repair_call_index(
 async fn op_end_call(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     call_id: String,
     max_msat: Option<u64>,
 ) -> Result<spend_journal::OpView, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_op_end_call_when_node_ends(state.inner(), &call_id, max_msat).await
+    on_box(state.inner(), box_id.as_deref(), do_op_end_call_when_node_ends(state.inner(), &call_id, max_msat)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -11753,10 +11850,11 @@ async fn op_list(
 async fn spend_reconcile(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
 ) -> Result<String, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_spend_reconcile(state.inner()).await
+    on_box(state.inner(), box_id.as_deref(), do_spend_reconcile(state.inner())).await
 }
 
 /// `POST /messages/compose` to a peer (paid first contact included) or a room.
@@ -11765,6 +11863,7 @@ async fn spend_reconcile(
 async fn message_send(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     recipient: String,
     is_room: bool,
     plaintext: String,
@@ -11774,7 +11873,7 @@ async fn message_send(
 ) -> Result<act::SendReceipt, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_conversation_send(state.inner(), &recipient, is_room, &plaintext, max_msat, max_recipient_msat, first_contact_msat).await
+    on_box(state.inner(), box_id.as_deref(), do_conversation_send(state.inner(), &recipient, is_room, &plaintext, max_msat, max_recipient_msat, first_contact_msat)).await
 }
 
 /// Retry a paid, undelivered message through its own journal record. Without
@@ -11785,6 +11884,7 @@ async fn message_send(
 async fn message_retry(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     recipient: String,
     plaintext: String,
     approved_msat: Option<u64>,
@@ -11792,7 +11892,7 @@ async fn message_retry(
 ) -> Result<act::SendReceipt, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_message_retry_with_approval(state.inner(), &recipient, &plaintext, approved_msat, first_contact_grant_op.as_deref()).await
+    on_box(state.inner(), box_id.as_deref(), do_message_retry_with_approval(state.inner(), &recipient, &plaintext, approved_msat, first_contact_grant_op.as_deref())).await
 }
 
 /// The owner stops retrying a paid, undelivered message. Dispatches nothing.
@@ -11962,12 +12062,13 @@ async fn budget_status(
 async fn budget_approve(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     ceiling_msat: u64,
     preset: budget::PresetId,
 ) -> Result<budget::BudgetView, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_budget_approve(state.inner(), ceiling_msat, preset).await
+    on_box(state.inner(), box_id.as_deref(), do_budget_approve(state.inner(), ceiling_msat, preset)).await
 }
 
 /// Set, lower, or (0) forget one contact's or room's budget, within the daily total.
@@ -11975,15 +12076,18 @@ async fn budget_approve(
 async fn budget_set(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     target: String,
     room: bool,
     limit_msat: u64,
 ) -> Result<budget::BudgetView, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
+    on_box::<_, ActionError>(state.inner(), box_id.as_deref(), async {
     let target = budget_target(&target, room)?;
     with_book(state.inner(), true, |book| book.set_limit(&target, room, limit_msat))?;
     budget_view(state.inner())
+    }).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -12000,10 +12104,11 @@ async fn budget_pause(
 async fn budget_resume(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
 ) -> Result<budget::BudgetView, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_budget_resume(state.inner()).await
+    on_box(state.inner(), box_id.as_deref(), do_budget_resume(state.inner())).await
 }
 
 /// What one message to a room costs: each member's own price, summed.
@@ -12023,13 +12128,14 @@ async fn room_quote(
 async fn invoice_create(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     amount_msat: u64,
     note: String,
     expiry_secs: Option<u32>,
 ) -> Result<act::InvoiceView, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_invoice_create(state.inner(), amount_msat, &note, expiry_secs.unwrap_or(3600)).await
+    on_box(state.inner(), box_id.as_deref(), do_invoice_create(state.inner(), amount_msat, &note, expiry_secs.unwrap_or(3600))).await
 }
 
 /// The amount an invoice asks for, read locally before anything is paid.
@@ -12075,13 +12181,14 @@ async fn invoice_status(
 async fn payment_pay(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     bolt11: String,
     amount_msat: u64,
     max_msat: u64,
 ) -> Result<act::PaymentReceipt, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_payment_pay(state.inner(), &bolt11, amount_msat, max_msat).await
+    on_box(state.inner(), box_id.as_deref(), do_payment_pay(state.inner(), &bolt11, amount_msat, max_msat)).await
 }
 
 /// `POST /payments/keysend`.
@@ -12089,6 +12196,7 @@ async fn payment_pay(
 async fn payment_keysend(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     dest_pubkey: String,
     amount_msat: u64,
     memo: Option<String>,
@@ -12096,7 +12204,7 @@ async fn payment_keysend(
 ) -> Result<act::PaymentReceipt, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_payment_keysend(state.inner(), &dest_pubkey, amount_msat, memo.as_deref(), max_msat).await
+    on_box(state.inner(), box_id.as_deref(), do_payment_keysend(state.inner(), &dest_pubkey, amount_msat, memo.as_deref(), max_msat)).await
 }
 
 /// `POST /invites`: an invite bound to one invitee's key.
@@ -12104,13 +12212,14 @@ async fn payment_keysend(
 async fn invite_create(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     invitee: String,
     addr: String,
     hours: u64,
 ) -> Result<act::InviteView, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_invite_create(state.inner(), &invitee, &addr, hours).await
+    on_box(state.inner(), box_id.as_deref(), do_invite_create(state.inner(), &invitee, &addr, hours)).await
 }
 
 /// `POST /invites/accept`.
@@ -12118,11 +12227,12 @@ async fn invite_create(
 async fn invite_redeem(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     invite: String,
 ) -> Result<act::RedeemView, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_invite_redeem(state.inner(), &invite).await
+    on_box(state.inner(), box_id.as_deref(), do_invite_redeem(state.inner(), &invite)).await
 }
 
 /// `GET /payments/price/200`: this node's price for sending a file.
@@ -12167,13 +12277,14 @@ async fn call_status(
 async fn call_block(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     peer: String,
     call_id: String,
     seq: u32,
 ) -> Result<act::CallReceipt, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_call_block(state.inner(), &peer, &call_id, seq).await
+    on_box(state.inner(), box_id.as_deref(), do_call_block(state.inner(), &peer, &call_id, seq)).await
 }
 
 /// M6 A2: an outgoing call's node reservation, checked against the minutes
@@ -12183,13 +12294,14 @@ async fn call_block(
 async fn call_hold(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     peer: String,
     call_id: String,
     confirm_reserved_msat: Option<u64>,
 ) -> Result<control::CallStatus, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_call_hold(state.inner(), &peer, &call_id, confirm_reserved_msat).await
+    on_box(state.inner(), box_id.as_deref(), do_call_hold(state.inner(), &peer, &call_id, confirm_reserved_msat)).await
 }
 
 /// `POST /messages/compose` for one call signal (kinds 400-403).
@@ -12198,6 +12310,7 @@ async fn call_hold(
 async fn call_signal(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     peer: String,
     kind: u16,
     plaintext: String,
@@ -12207,7 +12320,7 @@ async fn call_signal(
 ) -> Result<act::CallReceipt, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_renderer_call_signal(state.inner(), &peer, kind, &plaintext, max_msat, minutes, max_hangup_msat).await
+    on_box(state.inner(), box_id.as_deref(), do_renderer_call_signal(state.inner(), &peer, kind, &plaintext, max_msat, minutes, max_hangup_msat)).await
 }
 
 /// A free reply to a ringing incoming call: its answer, or its declined
@@ -12216,13 +12329,14 @@ async fn call_signal(
 async fn call_free_reply(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     peer: String,
     kind: u16,
     plaintext: String,
 ) -> Result<act::CallReceipt, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_call_free_reply(state.inner(), &peer, kind, &plaintext).await
+    on_box(state.inner(), box_id.as_deref(), do_call_free_reply(state.inner(), &peer, kind, &plaintext)).await
 }
 
 /// `/status` capability: this node sends a callee's answer, or its declined
@@ -12384,13 +12498,14 @@ async fn porch_quote(
 async fn porch_read(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     peer: String,
     path: String,
     max_msat: u64,
 ) -> Result<porch::PorchRead, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_porch_read(state.inner(), &peer, &path, max_msat).await
+    on_box(state.inner(), box_id.as_deref(), do_porch_read(state.inner(), &peer, &path, max_msat)).await
 }
 
 /// `GET /browse/cards`: the verified cards this node holds. Never pays.
@@ -12446,6 +12561,7 @@ async fn file_save(
 async fn file_send(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    box_id: Option<String>,
     recipient: String,
     filename: String,
     mime_type: String,
@@ -12455,7 +12571,7 @@ async fn file_send(
 ) -> Result<act::FileReceipt, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_file_send(state.inner(), &recipient, &filename, &mime_type, &data_b64, max_msat, first_contact_msat).await
+    on_box(state.inner(), box_id.as_deref(), do_file_send(state.inner(), &recipient, &filename, &mime_type, &data_b64, max_msat, first_contact_msat)).await
 }
 
 // ---- AI track (main window) -------------------------------------------------
@@ -16028,6 +16144,86 @@ mod control_act_tests {
         assert!(node.posts().iter().all(|(p, _)| p != "/messages/compose"));
         assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_none());
         assert_eq!(budget_now(&node.state).unsettled_msat, 0, "the reservation is released");
+    }
+
+    /// The page asked while showing one box and the app is on another: nothing is read,
+    /// signed, reserved or sent. The same for a page that names no box.
+    #[tokio::test]
+    async fn an_act_for_another_box_does_nothing_at_all() {
+        let node = fake(AuthMode::Local, happy());
+        spend_advance(&node.state, true).await.unwrap();
+        let own = node.state.node_id.lock().unwrap().clone().expect("the fake box has an id");
+        let before = node.seen.lock().unwrap().len();
+        for meant in [Some(A), Some(""), None] {
+            let started = AtomicBool::new(false);
+            let refused = on_box::<act::SendReceipt, ActionError>(&node.state, meant, async {
+                started.store(true, Ordering::SeqCst);
+                do_message_send(&node.state, A, false, "hi", 7000, None).await
+            }).await.unwrap_err();
+            assert_eq!((refused.code, refused.message.as_str()), (act::OTHER_BOX, act::OTHER_BOX_WORDS));
+            assert!(!started.load(Ordering::SeqCst), "{meant:?}: the act never began");
+        }
+        assert_eq!(node.seen.lock().unwrap().len(), before, "no request, a read included");
+        assert_eq!(budget_now(&node.state).unsettled_msat, 0);
+        // Its own box, however the id is written: the act runs.
+        let sent = on_box(&node.state, Some(&own.to_uppercase()), do_message_send(&node.state, A, false, "hi", 7000, None)).await;
+        sent.unwrap();
+    }
+
+    /// The box changes in the middle of an act: the message is not sent to the new one. A link
+    /// to another box waits for the money lock (`remote_access_connect_at`), so this is the
+    /// second line of defence, at every step up to the send.
+    #[tokio::test]
+    async fn an_act_never_crosses_to_another_box_midway() {
+        for point in ["after_lock", "after_token", "before_dispatch"] {
+            let node = fake(AuthMode::Local, happy());
+            spend_advance(&node.state, true).await.unwrap();
+            let own = node.state.node_id.lock().unwrap().clone().expect("the fake box has an id");
+            let (arrived, release) = pause_points::arm(&node.state.api_base, point);
+            let act = on_box(&node.state, Some(&own), do_message_send(&node.state, A, false, "hi", 7000, None));
+            let (sent, ()) = tokio::join!(act, async {
+                arrive(&arrived, point).await;
+                *node.state.node_id.lock().unwrap() = Some("f".repeat(64));
+                release.notify_one();
+            });
+            let refused = sent.unwrap_err().code;
+            assert!(node.posts().iter().all(|(p, _)| p != "/messages/compose"), "{point}");
+            if point != "after_lock" { continue; }
+            // Nothing was reserved yet: the refusal is the plain one, and no record is left.
+            assert_eq!(refused, act::OTHER_BOX);
+            assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_none());
+        }
+    }
+
+    /// Once its payment is out, an act cut off by a switch never says "nothing was paid".
+    #[tokio::test]
+    async fn an_act_cut_off_after_paying_is_unknown_never_unpaid() {
+        let node = fake(AuthMode::Local, happy());
+        spend_advance(&node.state, true).await.unwrap();
+        let own = node.state.node_id.lock().unwrap().clone().expect("the fake box has an id");
+        let cut = on_box::<(), ActionError>(&node.state, Some(&own), async {
+            do_message_send(&node.state, A, false, "hi", 7000, None).await?;
+            *node.state.node_id.lock().unwrap() = Some("f".repeat(64));
+            call_api(&node.state, reqwest::Method::GET, "/status", None).await.map_err(ActionError::node)?;
+            Ok(())
+        }).await.unwrap_err();
+        assert_ne!(cut.code, act::OTHER_BOX);
+        assert!(!cut.message.contains("Nothing was sent or paid"), "{}", cut.message);
+    }
+
+    /// The other way out of the host (`call_api`: invoices, invites, approvals): not sent to
+    /// the other box either. Work that is no such act is left alone.
+    #[tokio::test]
+    async fn no_request_of_an_act_goes_to_another_box() {
+        let node = fake(AuthMode::Local, happy());
+        let own = node.state.node_id.lock().unwrap().clone().expect("the fake box has an id");
+        let refused = on_box::<_, ActionError>(&node.state, Some(&own), async {
+            *node.state.node_id.lock().unwrap() = Some("f".repeat(64));
+            do_invoice_create(&node.state, 5000, "coffee", 3600).await
+        }).await.unwrap_err();
+        assert_eq!(refused.code, act::OTHER_BOX);
+        assert!(node.posts().is_empty());
+        assert!(call_api(&node.state, reqwest::Method::GET, "/status", None).await.is_ok(), "a read outside an act");
     }
 
     /// A minute is not paid for a call this device sends no audio into: the
@@ -36066,6 +36262,103 @@ mod assistant_acl_tests {
         let admit = function_source(&source, "admit_media_send");
         assert!(admit.contains("send_order.admit("), "sends go through the order, not straight onto the queue");
         assert!(!admit.contains("uplink.push("));
+    }
+
+    /// Every command that spends, signs, or opens spending. Each takes the box the page
+    /// meant (`box_id`) and does all its work inside `on_box`.
+    const FOR_ONE_BOX: &[&str] = &[
+        "message_send", "message_retry", "file_send", "payment_pay", "payment_keysend",
+        "invoice_create", "call_signal", "call_free_reply", "call_block", "call_hold",
+        "op_end_call", "porch_read", "invite_create", "invite_redeem", "first_contact_request",
+        "first_contact_self_approve", "relation_approve", "spend_request", "spend_reconcile", "budget_approve",
+        "budget_resume", "budget_set", "weekly_budget_open", "weekly_budget_self_approve", "owner_approval_request",
+        "owner_approval_approve", "device_key_register", "sponsor_offer", "sponsor_candidate", "sponsor_owner_approval",
+        "sponsor_reconcile", "sponsor_cancel", "sponsor_request", "front_door_publish", "fund_start",
+        "funding_address",
+    ];
+
+    /// Commands that reach none of it, or that no page can mean for the wrong box.
+    /// A new command goes on one of the two lists; there is no third way.
+    const NOT_FOR_ONE_BOX: &[(&str, &[&str])] = &[
+        ("reads and local views", &[
+            "node_status", "node_overview", "peers_list", "rooms_list", "room_members", "message_delivery", "messages_list", "room_thread",
+            "price_quote", "energy_read", "membrane_read", "first_contact_quote", "introduction_mine", "introduction_read", "front_door_read",
+            "front_door_mine", "front_door_hash_bytes", "sponsor_status", "sponsor_request_status", "first_contact_status", "payments_overview",
+            "payments_balance", "fund_state", "starter_current", "spend_status", "owner_approval_status", "owner_approvals_pending",
+            "owner_device_keys", "device_key_status", "op_list", "budget_status", "room_quote", "invoice_amount", "payment_outcome",
+            "invoice_status", "file_price", "call_quote", "call_status", "porch_quote", "porch_cards", "voice_note_fetch", "file_fetch",
+            "file_save", "live_link", "pairing_status", "call_media_stats",
+        ]),
+        ("stops, withdraws or clears; never opens or pays", &[
+            "spend_lock", "spend_cancel", "budget_pause", "first_contact_cancel", "first_contact_self_withdraw", "device_key_cancel",
+            "spend_dismiss_undelivered", "op_close_call", "op_repair_call_index",
+        ]),
+        ("dials a card the owner picked; pays nothing", &["introduction_open", "front_door_open"]),
+        ("names its box in its own argument, compared in the host", &["starter_request", "trust_acknowledge"]),
+        ("a call's sound; every minute is paid by `call_block`", &[
+            "call_media_open", "call_media_send", "call_media_video_send", "call_media_close", "call_audio_session",
+            "call_seal_offer", "call_seal_answer", "call_seal_accept", "call_seal_cancel",
+        ]),
+        ("sets a box up, unlocks it or switches to it: there is no other box to mean, and a switch waits for it", &[
+            "node_unlock", "node_unlock_password", "node_unlock_remember", "remote_owner_setup", "local_owner_create", "local_owner_cancel",
+            "local_owner_finalize", "local_owner_reconcile", "node_repair_initialized", "node_setup_local", "node_repair_price_floor",
+            "identity_restore", "pairing_retry", "remote_access_preview", "remote_access_connect", "remote_access_import", "remote_access_forget",
+            "add_device", "join_device", "secure_setup_retry",
+        ]),
+        ("the app itself, no box", &["quit_hold", "app_quit", "pairing_link_take", "open_app_settings", "open_tailscale"]),
+        ("models and assistant apps, which cannot spend", &[
+            "ai_read", "ai_providers", "ai_disclose", "ai_send", "ai_cancel", "ai_local_status", "ai_local_select", "ai_local_clear",
+            "mcp_status", "mcp_set_enabled", "mcp_open_pairing", "mcp_close_pairing", "mcp_pending", "mcp_approve", "mcp_deny",
+            "mcp_clients", "mcp_revoke", "mcp_save_again", "mcp_stop_all", "mcp_audit", "mcp_reset_clients",
+        ]),
+    ];
+
+    /// The functions that pay, sign with the box or with this device's key, or open spending.
+    const SPENDS_OR_SIGNS: &[&str] = &[
+        "money_post(", "money_post_with(", "porch_post(", "gated_post(", "gated_post_auth(", "device_sign(", "do_spend_request(",
+        "do_budget_approve(", "do_budget_resume(", "do_invoice_create(", "do_call_free_reply(", "do_spend_reconcile(",
+        "do_relation_approve(", "put_front_door(", "do_sponsor_request(", "do_sponsor_reconcile(", "do_first_contact_request(",
+        "weekly_budget::open(", "weekly_budget::self_approve(", "owner_approval::create(", "owner_approval::approve(",
+        "first_contact_self::self_approve(", "set_limit(", "\"/onboarding/start\"", "\"/payments/funding-address\"",
+    ];
+
+    #[test]
+    fn every_command_that_spends_or_signs_is_for_the_box_the_page_meant() {
+        let source = production_source();
+        // Every command there is, whichever handler registers it.
+        let mut commands = std::collections::BTreeSet::new();
+        let lines: Vec<&str> = source.lines().collect();
+        for (at, _) in lines.iter().enumerate().filter(|(_, line)| line.trim_start().starts_with("#[tauri::command")) {
+            let signature = lines[at..].iter().map(|line| line.trim_start())
+                .find(|line| line.starts_with("fn ") || line.starts_with("async fn ") || line.starts_with("pub ")).expect("a command function");
+            let name = signature.split("fn ").nth(1).unwrap().split(['(', '<']).next().unwrap();
+            commands.insert(name.to_string());
+        }
+        assert!(commands.len() >= 140, "read {}", commands.len());
+        for name in handler_commands(&source) { assert!(commands.contains(&name), "{name}"); }
+
+        let exempt: std::collections::BTreeSet<&str> = NOT_FOR_ONE_BOX.iter().flat_map(|(_, names)| names.iter().copied()).collect();
+        let bound: std::collections::BTreeSet<&str> = FOR_ONE_BOX.iter().copied().collect();
+        assert_eq!(bound.intersection(&exempt).count(), 0);
+        for name in &commands {
+            assert!(bound.contains(name.as_str()) || exempt.contains(name.as_str()),
+                "{name} is new: if it spends, signs or opens spending it takes box_id, runs in on_box and goes on FOR_ONE_BOX; else on NOT_FOR_ONE_BOX with its reason");
+        }
+        for name in bound.iter().chain(&exempt) { assert!(commands.contains(*name), "{name} is listed but gone"); }
+
+        for name in FOR_ONE_BOX {
+            let body = function_source(&source, name);
+            let code: String = body.split_once(") -> ").expect("signature").1.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(body.contains("box_id: Option<String>"), "{name} takes the box the page meant");
+            let (before, checked) = code.split_once("on_box").unwrap_or_else(|| panic!("{name} runs in on_box"));
+            assert!(checked.contains("(state.inner(), box_id.as_deref(), "), "{name} compares the box the page meant");
+            assert!(before.ends_with("drop(window); ") || *name == "first_contact_self_approve", "{name}: nothing before the check but the window: {before}");
+            for spends in SPENDS_OR_SIGNS { assert!(!before.contains(spends), "{name} acts before the check"); }
+        }
+        for name in &exempt {
+            let body = function_source(&source, name);
+            for spends in SPENDS_OR_SIGNS { assert!(!body.contains(spends), "{name} calls {spends}: it is for one box"); }
+        }
     }
 
     #[test]

@@ -476,7 +476,7 @@ function AppScreen() {
             onScanRemote={canScanPairingQr ? scanPairingLink : desktopScan ? scanPairingLinkWithCamera : undefined}
             mobile={onPhone}
             phone={onPhone}
-            onRegisterDevice={async () => setDevice(await source().deviceKeyRegister())}
+            onRegisterDevice={async () => { const s = source(); setDevice(await (s.forBox?.(status().node_id) ?? s).deviceKeyRegister()); }}
             onCancelDevice={async () => setDevice(await source().deviceKeyCancel())}
           />
           </Show>

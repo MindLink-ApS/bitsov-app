@@ -10,6 +10,7 @@
  * payment stops the call ends it with a plain reason; afterwards the card says
  * what was paid and what was released.
  */
+import { pageBox } from './helpers/pageBox';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import { sourceRelativePath } from './fixtures/sourceRelativePath';
@@ -970,7 +971,7 @@ describe('the call engine with paid minutes', () => {
     expect(cmd.length).toBeLessThan(1500);
     expect(cmd.length).toBeGreaterThan(100);
     expect(cmd).toContain('reject_sealed_window(&window)?;');
-    expect(cmd).toContain('do_call_hold(state.inner(), &peer, &call_id, confirm_reserved_msat).await');
+    expect(cmd).toContain('on_box(state.inner(), box_id.as_deref(), do_call_hold(state.inner(), &peer, &call_id, confirm_reserved_msat)).await');
     // Everything do_call_hold runs: the node's call status, the kept consent, and a hangup when refused.
     const path = host.slice(host.indexOf('async fn hang_up_unpaid_call('), host.indexOf('async fn read_call_status('));
     expect(path.length).toBeLessThan(40_000);
@@ -1874,6 +1875,7 @@ function stubHost(opts: { quote?: CallQuote | Reply; peers?: string[]; grant?: N
   vi.stubGlobal('__TAURI_INTERNALS__', {
     transformCallback: (cb: (e: unknown) => void) => { const id = callbacks.size + 1; callbacks.set(id, cb); return id; },
     invoke: (cmd: string, args?: unknown) => {
+      args = pageBox(args);
       calls.push({ cmd, args });
       const reply = REPLIES[cmd];
       if (!reply) return Promise.reject(new Error(`unexpected ${cmd}`));

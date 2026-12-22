@@ -1,3 +1,4 @@
+import { pageBox } from './helpers/pageBox';
 import { waitFor } from './helpers/fake-clock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
@@ -94,6 +95,7 @@ function stubHost(overrides: Record<string, (args?: Record<string, unknown>) => 
       return id;
     },
     invoke: (cmd: string, args?: Record<string, unknown>) => {
+      args = pageBox(args);
       calls.push({ cmd, args });
       const reply = REPLIES[cmd];
       return reply ? Promise.resolve(reply(args)) : Promise.reject(new Error(`unexpected ${cmd}`));

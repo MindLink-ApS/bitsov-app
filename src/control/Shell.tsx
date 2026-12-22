@@ -549,7 +549,9 @@ export function ControlCenter(props: Props) {
     setOverviewConfirmed(false);
   };
   const live = () => props.active && (props.live ?? (props.ready && !props.retryAfterSecs));
-  const polling = pollingSource(() => props.source, live, () => props.remote === true);
+  // What this page spends or signs is meant for the box it shows now; the host refuses it on any other.
+  const boxSource = createMemo(() => props.source.forBox?.(props.ownId) ?? props.source);
+  const polling = pollingSource(boxSource, live, () => props.remote === true);
   createEffect(() => { if (live()) polling.resume(); });
   onCleanup(polling.close);
   const readySource = readinessSource(() => polling.source, moneyBlocked, () => {
@@ -1933,8 +1935,11 @@ export function ControlCenter(props: Props) {
    * waits in that member's chat, where its only safe retry lives.
    */
   const roomSend = async (room: LocalRoom, legs: LegPlan[], plaintext: string, text: string) => {
+    const place = placeOf({ kind: 'bound', id: room.id });
     const outcomes = await sendRoom(legs, plaintext, async (peer, body, maxMsat) => {
       const t: TrackRef = { kind: 'peer', id: peer };
+      // The legs go out one after another: the ones left when the box changes are not sent through the other box.
+      if (!typed.isLive(place)) return { ok: false as const, error: { code: 'other_box', message: tr('uiBoxChangedBeforeItWasSent') } };
       paymentGeneration++;
       const r = await act(() => source.send(peer, false, body, maxMsat));
       void loadBudget();
@@ -2770,6 +2775,7 @@ export function ControlCenter(props: Props) {
       if (moneyBlocked()) return { ok: false, error: { code: 'not_ready', message: MONEY_NOT_READY } };
       const submittedApprovalRevision = retryApprovalRevision;
       const submittedView = viewGeneration;
+      const place = placeOf(t);
       const key = trackKey(t);
       const a = (artifacts[key] ?? []).find((x) => x.id === artifactId);
       if (t.kind !== 'peer' || a?.type !== 'undelivered' || !a.paid.retry) {
@@ -2782,7 +2788,7 @@ export function ControlCenter(props: Props) {
       const text = a.text;
       const update = (next: Partial<Extract<Artifact, { type: 'undelivered' }>> | null) =>
         setArtifacts(key, (old) => (old ?? []).flatMap((x) => (x.id !== artifactId ? [x] : next ? [{ ...x, ...next } as Artifact] : [])));
-      const current = () => !moneyBlocked() && submittedApprovalRevision === retryApprovalRevision && submittedView === viewGeneration && (artifacts[key] ?? []).some((x) => x.id === artifactId && x.type === 'undelivered' && x.pendingId === a.pendingId);
+      const current = () => !moneyBlocked() && typed.isLive(place) && submittedApprovalRevision === retryApprovalRevision && submittedView === viewGeneration && (artifacts[key] ?? []).some((x) => x.id === artifactId && x.type === 'undelivered' && x.pendingId === a.pendingId);
       const waiting: Outcome<unknown> = { ok: false, error: { code: 'owner_only', message: tr('caApproveThisRetryAtYourNodeThenCheckApproval') } };
       if (approvedMsat !== undefined) {
         const ownerApproval = a.ownerApproval;
