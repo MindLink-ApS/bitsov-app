@@ -2884,6 +2884,9 @@ describe('budget rules', () => {
     // A relation grant's envelope maximum is not reported here: the message cap stands.
     const relation = open([], { node_grant: { ...weekly(700_000)!, envelopes: { [NEW]: T + DAY } } });
     expect(budgetStand(relation, NEW, false, 12_000).kind).toBe('grant_limited');
+    // The per-payment line names the cap that refused it: 100 sats for a first contact, 6 for a message.
+    expect(budgetStand(view, NEW, false, 100_001)).toEqual({ kind: 'grant_limited', perPaymentMsat: 100_000 });
+    expect(budgetStand(view, ROBIN, false, 12_000)).toEqual({ kind: 'grant_limited', perPaymentMsat: 6_000 });
   });
 
   it('keeps the message cap for a file to a new contact: only a message goes out under the one-time OK', () => {

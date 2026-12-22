@@ -1,4 +1,5 @@
 import { t } from '../i18n';
+import { betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimits';
 /**
  * Owner approval from an enrolled owner device (node owner-approval-v1,
  * capability `owner_device_approval_v1`, node #303). Renderer contract only:
@@ -17,6 +18,10 @@ import { t } from '../i18n';
  *                                     owner device it is (node #696, OWNER_DEVICE_WEEKLY_BUDGET_SELF): the host reads the
  *                                     op twice, checks every field against the node's bytes, signs, posts
  *   weeklyOpen()                    → weekly_budget_open       withdraws the console request and asks again inside the budget
+ *   firstContactSelfApprove(opId, message, recipient, maxMsat, budgetMsat)
+ *                                   → first_contact_self_approve  this pairing's own first_contact, on Send, on a box whose only
+ *                                     owner device it is (node #818, OWNER_DEVICE_FIRST_CONTACT_SELF): the same checks and key as
+ *                                     the weekly one, for exactly the pressed contact and cap; then arms the node's one-use grant
  *
  * approvalApprove: the host MUST
  *   1. read the op again over this device's session and refuse (code
@@ -49,6 +54,8 @@ export const OWNER_DEVICE_BREAKER_RESET = 'owner_device_approval_breaker_reset_v
 /** Sub-flags (node #696): a weekly messaging budget an owner device approves once, and its self approval on a box with one owner device. */
 export const OWNER_DEVICE_WEEKLY_BUDGET = 'owner_device_approval_weekly_budget_v1';
 export const OWNER_DEVICE_WEEKLY_BUDGET_SELF = 'owner_device_approval_weekly_budget_self_v1';
+/** Sub-flag (node #818): the box's only owner device approves its own first contact, the way it approves its weekly budget. */
+export const OWNER_DEVICE_FIRST_CONTACT_SELF = 'owner_device_approval_first_contact_self_v1';
 /** Node names each contact's relation envelope id on relation-intent approval and grant reads. */
 export const RELATION_ENVELOPE_ID_CAPABILITY = 'relation_envelope_id_v1';
 /** Node requests expire 300 s after creation; there is no decline or cancel endpoint. */
@@ -86,7 +93,21 @@ export type WeeklyBudgetTerms = {
  * choice: yes. Every number is stated in the request, so the signed numbers
  * are the ones shown.
  */
-export const WEEKLY_BUDGET_TERMS = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 } as const;
+export const WEEKLY_BUDGET_TERMS_STANDARD = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 } as const;
+/**
+ * With VITE_BETA_SPEND_LIMITS: the beta figures (6,000 sats a payment, 25,000
+ * a week) as far as the node signs a weekly budget today. The node takes a
+ * daily cap of at most 2,500 sats, a per-payment cap of at most the daily cap
+ * and a week of at most seven days of it, so this asks for exactly that.
+ * Mirrored in weekly_budget.rs `BETA`.
+ */
+export const WEEKLY_BUDGET_TERMS_BETA = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 2_500_000, days: 7 } as const;
+type WeeklyAsked = { readonly weekly_msat: number; readonly daily_msat: number; readonly per_call_max_msat: number; readonly days: number };
+/** The weekly card's terms for this build. A card already approved keeps its own numbers. */
+export function weeklyBudgetTerms(env?: BetaSpendLimitsEnv): WeeklyAsked {
+  return betaSpendLimitsEnabled(env) ? WEEKLY_BUDGET_TERMS_BETA : WEEKLY_BUDGET_TERMS_STANDARD;
+}
+export const WEEKLY_BUDGET_TERMS: WeeklyAsked = weeklyBudgetTerms();
 /** What tripped this pairing's spend grant. Only grant_paused needs a reset; the others recover with time. */
 export type BreakerTrip = 'grant_paused' | 'rate_limit_minute' | 'rate_limit_hour' | 'velocity_limit';
 /** The node's breaker state for a grant (all counts u64; `paused` is the failure pause). */
@@ -141,7 +162,7 @@ export type ApprovalView = {
   owner_action: string | null;
   /** breaker_reset only: the node's snapshot of the grant to reset (top level; absent otherwise). */
   breaker_reset?: BreakerSnapshot;
-  /** weekly_budget only: the requesting device is the box's only owner device and approves it itself (signed as a last line). */
+  /** weekly_budget and (node #818) first_contact: the requesting device is the box's only owner device and approves it itself (signed as a last line). */
   self_approval?: boolean;
 };
 

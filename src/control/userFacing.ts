@@ -1,4 +1,5 @@
 import { t as tr } from '../i18n';
+import { nodeTail } from './hostCopy';
 /**
  * Soften backend refusal codes so the UI never shows raw snake_case strings
  * as the primary message. Details stay available behind a tap.
@@ -14,6 +15,15 @@ export type SoftenedError = {
 };
 
 /**
+ * A money refusal that ends in the node's own (English) text: the host's line, and that text for Details.
+ * Null when the whole message is the host's.
+ */
+export function splitNodeText(message: string): SoftenedError | null {
+  const split = nodeTail(message.trim());
+  return split && { summary: split.line, detail: split.text, money: true };
+}
+
+/**
  * Map host/node error text to a calm summary (+ optional detail).
  * `fallback` replaces only the generic summary for technical text; money text is never replaced.
  */
@@ -21,13 +31,16 @@ export function softenError(raw: unknown, fallback?: string): SoftenedError {
   const m = String(raw ?? '').trim();
   if (!m) return { summary: tr('caSomethingWentWrong'), detail: null };
 
+  const split = splitNodeText(m);
+  if (split) return split;
+
   // Preserve the entire money warning. In particular, transport/address text
   // inside an unknown or settled outcome must not turn it into a connection error.
   // The same in Danish: the host's refusals arrive translated (`hostCopy`).
   if (/(?:^|[^\p{L}])(?:betalt|betales|betale|betalte|afregnet|afregnes)(?![\p{L}])|(?:^|[^\p{L}])betaling(?:en)? ukendt(?![\p{L}])/iu.test(m)) {
     return { summary: m, detail: null, money: true };
   }
-  if (/\b(?:payment|spend)_[a-z_]+\b|\b(?:failed_paid|undelivered_pending|price_cap_exceeded|budget_exceeded|budget_exhausted|ceiling_exhausted)\b|\b(?:paid|charged|settled)\b|\b(?:payment|spend)(?: status| outcome)? (?:is )?(?:unknown|refused|failed|uncertain)\b/i.test(m)) {
+  if (/\b(?:payment|spend)_[a-z_]+\b|\b(?:failed_paid|undelivered_pending|price_cap_exceeded|budget_exceeded|budget_exhausted|ceiling_exhausted|week_exhausted)\b|\b(?:paid|charged|settled)\b|\b(?:payment|spend)(?: status| outcome)? (?:is )?(?:unknown|refused|failed|uncertain)\b/i.test(m)) {
     return { summary: m.replace(/\b(payment_refused|spend_unknown|payment_unknown|payment_settled_undelivered)\b/g, code => code.replace(/_/g, ' ')), detail: null, money: true };
   }
 
