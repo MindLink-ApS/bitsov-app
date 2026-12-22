@@ -23,6 +23,8 @@ export type MeetFacts = {
   tailscale: TailscaleState | null;
   /** What came back from their computer on that network; null while it was not tried. */
   reach: ContactReach | null;
+  /** How long their computer has answered, look after look, without the boxes connecting, ms. */
+  answering: number;
   /** The box runs on this Mac, so this Mac's own answer about the local network can be in the way. */
   onThisMac: boolean;
   connected: boolean;
@@ -55,8 +57,10 @@ export function quoteCost(q: PriceQuote): number | null {
 
 /** How long after an accept the app waits before it says the box has not reached them. */
 export const ACCEPT_WAIT_MS = 60_000;
+/** How long their computer may answer before the app stops saying that the box tries again. */
+export const ANSWERS_WAIT_MS = 180_000;
 
-export function meetState(f: MeetFacts, name: string): { line: string; next?: string; also?: string[]; needsBudget?: true; needsTailscale?: true; canWrite: boolean } {
+export function meetState(f: MeetFacts, name: string): { line: string; next?: string; also?: string[]; needsBudget?: true; needsTailscale?: true; needsNewInvite?: true; canWrite: boolean } {
   const say = (line: string, next?: string) => ({ line, ...(next ? { next } : {}), canWrite: false });
   if (f.known && f.connected) {
     const line = tr('inviteConnectedWith', name);
@@ -84,8 +88,12 @@ export function meetState(f: MeetFacts, name: string): { line: string; next?: st
   if (f.net === 'private') {
     // Their computer answers there: the network is right, and nothing about it is worth checking.
     if (f.reach === 'no_box') return say(tr('contactNotReachedYet', name), tr('meetBoxClosed', name));
+    // Only a port that listens: another program, a new identity at theirs or an old invitation answers the
+    // same way, and then no new try helps.
+    if (f.reach === 'answers' && f.answering >= ANSWERS_WAIT_MS) return { ...say(tr('meetNotFinding'), tr('meetAskNewInvite', name)), ...also, needsNewInvite: true };
     if (f.reach === 'answers') return say(tr('contactNotReachedYet', name), tr('meetTryingAgain'));
-    const theirs = f.tailscale === 'on' ? tr('meetTailscaleTheirs', name) : tr('meetCheckTailscale');
+    // A sign-in that ran out keeps the address, so "on" here does not rule it out.
+    const theirs = f.tailscale === 'on' ? tr(f.reach === 'silent' ? 'meetTailscaleSilent' : 'meetTailscaleTheirs', name) : tr('meetCheckTailscale');
     return { ...say(f.reach === 'silent' ? tr('meetMacSilent', possessive(name)) : tr('contactNotReachedYet', name), tr('meetTailscaleSame')), also: [theirs, ...local] };
   }
   // Trying again never helps across two homes: the address exists only inside theirs.
