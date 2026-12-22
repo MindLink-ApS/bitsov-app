@@ -210,7 +210,9 @@ test('Tailscale: the same wifi needs none of it, and after a minute the two thin
   await expect(page.locator('[data-redeemed]')).toBeVisible();
   for (let i = 0; i < 8; i++) await page.clock.runFor(10_000);
   await expect(page.locator('[data-redeemed-line]')).toHaveText('Din Mac kan ikke nå Annas Mac.');
-  await expect(page.locator('[data-redeemed-next]')).toHaveText('I skal være på samme Tailscale-netværk. Har du taget imod invitationen til det?');
+  // The likely cause first (their Mac asleep or BitSov closed), then the network.
+  await expect(page.locator('[data-redeemed-next]')).toHaveText(/^Er Annas Mac tændt og vågen, og er BitSov åben\?/);
+  await expect(page.locator('[data-redeemed-also]').first()).toHaveText('I skal være på samme Tailscale-netværk. Har du taget imod invitationen til det?');
   if (shots) await page.screenshot({ path: `${shots}/ts-5-efter-et-minut.png`, animations: 'disabled' });
   await page.evaluate(() => { (window as unknown as { __reach: string }).__reach = 'answers'; });
   for (let i = 0; i < 24; i++) await page.clock.runFor(10_000);

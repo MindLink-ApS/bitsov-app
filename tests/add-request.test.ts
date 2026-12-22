@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addRequest, addRequestToken, readAddRequest } from '../src/control/addRequest';
+import { addRequest, addRequestToken, inviteText, pasteKind, readAddRequest, readInviteText } from '../src/control/addRequest';
 import shared from './fixtures/person-code.json';
 import { personCode } from '../src/control/personCode';
 
@@ -97,5 +97,27 @@ describe('the code of a person', () => {
   it('is nothing for something that is no id', () => {
     expect(personCode('abc')).toBeNull();
     expect(personCode(`${BO}0`)).toBeNull();
+  });
+});
+
+describe('an invitation link with a capital in its scheme', () => {
+  const TOKEN = 'eyJ2Ijoy_-AbC';
+  it('is the whole link: the scheme in any case, the token exactly as it came', () => {
+    for (const scheme of ['Bitsov', 'BITSOV', 'bitSov']) {
+      for (const path of ['invite', 'Invite', 'INVITE']) {
+        const pasted = `Hej! ${scheme}://${path}/${TOKEN} ses`;
+        expect(readInviteText(pasted).invite, pasted).toBe(`bitsov://invite/${TOKEN}`);
+        expect(pasteKind(pasted)).toBe('invite');
+        expect(readAddRequest(pasted, OWN)).toEqual({ ok: false, why: 'invite' });
+      }
+    }
+  });
+  it('keeps who it is from, as the lower-case one does', () => {
+    const sent = inviteText(`bitsov://invite/${TOKEN}`, BO, 'Bo');
+    const capital = sent.replace('bitsov://', 'Bitsov://');
+    expect(readInviteText(capital)).toEqual(readInviteText(sent));
+  });
+  it('a link that is really broken stays as it came, for the box to refuse', () => {
+    expect(readInviteText('Bitsov:/invite/abc').invite).toBe('Bitsov:/invite/abc');
   });
 });

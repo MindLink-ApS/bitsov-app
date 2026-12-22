@@ -260,8 +260,12 @@ it('after an accept: off here is said with its button; on, the question is about
   expect(source.contactReach).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(40_000);
   expect(text('[data-redeemed-line]')).toBe('Your Mac cannot reach Anna’s Mac.');
-  expect(text('[data-redeemed-next]')).toBe('You must be on the same Tailscale network. Have you accepted the invitation to it?');
-  expect(text('[data-redeemed-also]')).toBe('Check that Tailscale is on at Anna’s, or sign in to Tailscale again.');
+  // The likely cause first (their Mac asleep or BitSov closed), then the network.
+  expect(text('[data-redeemed-next]')).toBe('Is Anna’s Mac on and awake, and is BitSov open? Then your box keeps trying by itself.');
+  expect([...document.querySelectorAll('[data-redeemed-also]')].slice(0, 2).map((e) => e.textContent)).toEqual([
+    'You must be on the same Tailscale network. Have you accepted the invitation to it?',
+    'Check that Tailscale is on at Anna’s, or sign in to Tailscale again.',
+  ]);
   // Only the person is named; the address is the box's.
   expect(source.contactReach).toHaveBeenCalledWith(ANNA);
   mac.reach = 'no_box';
