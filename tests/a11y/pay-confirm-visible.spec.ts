@@ -21,7 +21,9 @@ sampleSource = (opts) => {
   window.__paid = [];
   s.keysend = async (pubkey, msat) => {
     window.__paid.push(msat);
-    return { payment_hash: 'cd'.repeat(32), amount_msat: msat, fee_paid_msat: 0, status: 'settled', paid_at_ms: Date.now() };
+    // A test may hold the answer back, or refuse with a host code.
+    if (window.__refuse) throw await new Promise((r) => { window.__answer = () => r({ code: window.__refuse, message: 'Host words.' }); });
+    return { method: 'keysend', amount_msat: msat, fee_paid_msat: 0, status: 'settled', paid_at_ms: Date.now() };
   };
   return s;
 };`;
@@ -160,6 +162,46 @@ for (const screen of SCREENS) {
         const hit = document.elementFromPoint((r.left + r.right) / 2, (Math.max(r.top, 0) + r.bottom) / 2);
         return !!hit && el.contains(hit);
       }), 'the receipt is in sight').toBe(true);
+    });
+
+    for (const [code, where] of [['price_changed', 'line'], ['not_ready', 'line'], ['spend_unknown', 'card']] as const) {
+      test(`after ${code} the person can see what happened to the money`, async ({ page }) => {
+        await openChat(page, screen);
+        await openReview(page);
+        await page.evaluate((c) => { (window as unknown as { __refuse: string }).__refuse = c; }, code);
+        await page.locator(CONFIRM).click();
+        const paying = page.locator('[data-composer-paying]');
+        await expect(paying).toHaveText('Betaler op til 505 sats…');
+        await page.waitForTimeout(300);
+        expect(await readable(page, '[data-composer-paying]'), 'the line about the running payment').toBe(true);
+        expect(await page.locator(PAY).isDisabled()).toBe(true);
+        await page.evaluate(() => (window as unknown as { __answer: () => void }).__answer());
+        await expect(paying).toHaveCount(0);
+        await page.waitForTimeout(400);
+        if (where === 'line') {
+          await expect(page.locator('[data-composer-note]')).toContainText('Intet blev betalt.');
+          expect(await readable(page, '[data-composer-note]'), 'nothing was paid').toBe(true);
+          await expect(page.locator('[data-composer-panel="pay"]')).toBeVisible();
+          expect(await page.evaluate(() => document.activeElement !== document.body), 'focus is not lost').toBe(true);
+        } else {
+          await expect(page.locator('[data-composer-panel="pay"]')).toBeVisible({ visible: !screen.phone });
+          await expect(page.locator('[data-stream] [data-artifact="failed"] [data-pay-unknown]')).toContainText('Betal ikke igen');
+          expect(await readable(page, '[data-stream] [data-artifact="failed"] [data-pay-unknown]'), 'not known yet, do not pay again').toBe(true);
+        }
+      });
+    }
+
+    test('large text: Pay stays on screen under the line about the money', async ({ page }) => {
+      await openChat(page, screen, screen.large);
+      await openReview(page);
+      await page.evaluate(() => { (window as unknown as { __refuse: string }).__refuse = 'price_changed'; });
+      await page.locator(CONFIRM).click();
+      await expect(page.locator('[data-composer-paying]')).toBeVisible();
+      await page.evaluate(() => (window as unknown as { __answer: () => void }).__answer());
+      await expect(page.locator('[data-composer-note]')).toBeVisible();
+      await page.waitForTimeout(400);
+      expect(await readable(page, '[data-composer-note]'), 'nothing was paid').toBe(true);
+      expect(await reachable(page, PAY), 'Pay').toBe(true);
     });
 
     test('focus follows the panel, the review and the way back', async ({ page }) => {

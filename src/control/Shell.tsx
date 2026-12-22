@@ -431,6 +431,8 @@ export type Actions = {
   /** `maxMsat`: the cap a review already showed, sent as is; without one, the all-in cap. */
   pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
   keysend: (t: TrackRef, pubkey: string, msat: number, memo: string, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
+  /** A payment refused with no card, and its chat no longer on screen to say so: a card there after all. */
+  paymentRefusedElsewhere: (t: TrackRef, error: ActionError) => void;
   file: (t: TrackRef, file: File, maxMsat: number, firstContactMsat?: number) => Promise<Outcome<unknown>>;
   /** Read-only: a playable URL for a voice note in the thread. Never pays. */
   voiceUrl: (messageId: string) => Promise<string>;
@@ -1959,7 +1961,7 @@ export function ControlCenter(props: Props) {
     if (!outcome.ok) foldMembrane((log) => membraneRefused(log, outcome.error, trackKey(t), Date.now()));
     // A message whose outcome is not proven unpaid always keeps a card with its words (`text`), whatever its code.
     const keeps = text !== undefined;
-    if (!outcome.ok && (keeps || isChainUnavailable(outcome.error) || (outcome.error.code !== 'not_ready' && !needsApproval(outcome.error) && !isBudgetStop(outcome.error) && outboundKind(outcome.error) !== 'price' && outcome.error.code !== 'readmission_capped' && outcome.error.code !== 'readmission_quoted'))) {
+    if (!outcome.ok && (keeps || (payment ? paymentRefusalHasCard(outcome.error) : refusalHasCard(outcome.error)))) {
       addArtifact(t, { type: 'failed', action: failureHeading(outcome.error.code, action, unsure), error: outcome.error, ...(text !== undefined ? { text } : {}), ...(payment ? { payment } : {}) });
     }
     return outcome;
@@ -2775,6 +2777,7 @@ export function ControlCenter(props: Props) {
       holdIfOpen(r);
       return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, true);
     },
+    paymentRefusedElsewhere: (t, error) => addArtifact(t, { type: 'failed', action: failureHeading(error.code, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent')), error: { ...error, message: paymentRefusalLine(error) }, payment: true }),
     file: async (t, file, maxMsat, firstContactMsat) => {
       if (t.kind !== 'peer') return { ok: false, error: { code: 'invalid', message: tr('caFilesGoToOnePeerAtATime') } };
       const data = await readBase64(file).catch(() => null);
@@ -5943,6 +5946,20 @@ function VoiceNote(props: { id: string; name: string; load: (messageId: string) 
  * "not sent" only when the code proves nothing was dispatched. A room's partial
  * send keeps its own heading; it names what happened to each part.
  */
+/** Refusals the chat keeps no card for: an approval, a budget rule, a moved price or a box not ready is said where the owner acts. */
+const refusalHasCard = (e: ActionError) =>
+  isChainUnavailable(e) || (e.code !== 'not_ready' && !needsApproval(e) && !isBudgetStop(e) && outboundKind(e) !== 'price' && e.code !== 'readmission_capped' && e.code !== 'readmission_quoted');
+/** A direct payment: anything not proven unpaid always has its card, with "Don't pay again" and the check. So no card means proven unpaid. */
+export const paymentRefusalHasCard = (e: ActionError) => !provenUnpaid(e.code) || refusalHasCard(e);
+
+/** A proven-unpaid refusal with no card, as one plain line: first that nothing was paid, then why. */
+export function paymentRefusalLine(e: ActionError): string {
+  if (outboundKind(e) === 'price') return tr('payNothingPriceMoved');
+  if (e.code === 'not_ready') return tr('payNothingBoxStarting');
+  if (needsApproval(e)) return tr('payNothingApproveAgain');
+  return /nothing was paid|intet (blev|er) betalt/i.test(e.message) ? e.message : `${tr('payNothingPaid')} ${e.message}`;
+}
+
 export function failureHeading(code: ActionError['code'], notSent: string, unsure: string): string {
   if (code === 'room_partial' || provenUnpaid(code)) return notSent;
   if (code === 'failed_paid') return FAILURE_LABEL.failed_paid!;
@@ -6904,7 +6921,7 @@ function Composer(props: {
   // Any edit, mode, track or denomination change drops it; nothing is paid
   // until its own button is pressed.
   const [review, setReview] = createSignal<PayReview | null>(null);
-  const [paying, setPaying] = createSignal(false);
+  const [paying, setPaying] = createSignal<{ msat: number; track: string } | null>(null);
   // The invoice a request card handed over: its review opens once its amount is read.
   let reviewWhenRead: string | null = null;
   // The invoice just created here, offered to send in chat as an ordinary message.
@@ -7109,7 +7126,7 @@ function Composer(props: {
   const [breakerFromSend, setBreakerFromSend] = createSignal<BreakerReason | null>(null);
   const breaker = (): BreakerReason | null => breakerFromSend() ?? (props.budget?.node_grant?.breakers?.paused ? 'grant_paused' : null);
   const noteBreaker = (r: Outcome<unknown>) => setBreakerFromSend(r.ok ? null : breakerReason(r.error.code));
-  usePairingActivity(() => busy() || paying() || review() !== null || contactWaiting());
+  usePairingActivity(() => busy() || paying() !== null || review() !== null || contactWaiting());
   /** A first-contact message whose approval request is still being made (no wait object yet). */
   let requesting: { track: TrackRef; text: string } | null = null;
   /** Bumped when the owner leaves: every approval continuation checks it after each await and stops. */
@@ -7937,13 +7954,23 @@ function Composer(props: {
       });
       return;
     }
-    queueMicrotask(() => {
-      // Only when the control that had focus went with the review.
-      if (!payOpen() || (document.activeElement && document.activeElement !== document.body)) return;
-      const again = composerForm?.querySelector<HTMLButtonElement>('[data-composer-panel="pay"] [data-send]');
-      (again && !again.disabled ? again : payTitle)?.focus({ preventScroll: true });
-    });
+    refocusPay();
   }, { defer: true }));
+  /** Focus back in the panel, only when the control that had it is gone. */
+  const refocusPay = () => queueMicrotask(() => {
+    if (!alive || !payOpen() || (document.activeElement && document.activeElement !== document.body)) return;
+    const again = composerForm?.querySelector<HTMLButtonElement>('[data-composer-panel="pay"] [data-send]');
+    (again && !again.disabled ? again : payTitle)?.focus({ preventScroll: true });
+  });
+  // A payment on its way says so at once, and after STILL_SENDING_MS not to pay again. Never a result.
+  const [stillPaying, setStillPaying] = createSignal(false);
+  createEffect(on(paying, (now) => {
+    setStillPaying(false);
+    if (!now) return;
+    const timer = setTimeout(() => setStillPaying(true), STILL_SENDING_MS);
+    onCleanup(() => clearTimeout(timer));
+  }, { defer: true }));
+  const payingHere = () => { const p = paying(); return p && p.track === trackKey(props.track) ? p : null; };
   // Opening, reviewing and closing are one short movement of the panel's top edge.
   const payShape = () => (payOpen() ? (review() ? 'review' : 'edit') : 'closed');
   const PAY_MOVE_MS = 160;
@@ -8860,24 +8887,33 @@ function Composer(props: {
     setReview(null);
     setNote(null);
     setBusy(true);
-    setPaying(true);
     const t = props.track;
+    setPaying({ msat: allIn(rv.msat), track: trackKey(t) });
     const submittedRevision = composerRevision;
     const r = await (rv.kind === 'invoice'
       ? props.actions.pay(t, rv.bolt11, rv.msat)
       : props.actions.keysend(t, rv.pubkey, rv.msat, rv.memo)
-    ).finally(() => setPaying(false));
+    ).finally(() => setPaying(null));
     if (composerRevision === submittedRevision) {
       if (r.ok) {
         setBolt11('');
         setAmount('');
         setMemo('');
-      } else if (isBudgetStop(r.error)) setNote(r.error.message);
-      // On a phone the panel covers the chat: step aside, so the result's card there is seen.
-      // What was typed for a payment that did not go through stays for a return.
-      if (alive && payOpen() && composerForm?.closest('[data-phone-shell="true"]') && (r.ok || !isBudgetStop(r.error))) closePay();
+      }
     }
     setBusy(false);
+    // Every result is said, whatever was edited meanwhile: by its card in the chat, or by one
+    // line here when it has none (always a payment proven unpaid).
+    const here = alive && trackKey(props.track) === trackKey(t);
+    if (r.ok || paymentRefusalHasCard(r.error)) {
+      // On a phone the panel covers the chat: step aside, so that card is seen.
+      // What was typed for a payment that did not go through stays for a return.
+      if (here && payOpen() && composerForm?.closest('[data-phone-shell="true"]')) closePay();
+      else if (here) refocusPay();
+    } else if (here) {
+      setNote(paymentRefusalLine(r.error));
+      refocusPay();
+    } else props.actions.paymentRefusedElsewhere(t, r.error);
   };
   /**
    * Send in chat: the created invoice as an ordinary message, through the
@@ -9385,6 +9421,9 @@ function Composer(props: {
       </Show>
       <Show when={blocked()}>
         <p class="err-note" data-room-blocked>{blocked()}</p>
+      </Show>
+      <Show when={payingHere()}>
+        {(p) => <p class="hint" data-composer-paying role="status">{stillPaying() ? tr('payStillPaying') : tr('payPayingUpTo', fmtAmount(p().msat, 'up'))}</p>}
       </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{note()}</p>

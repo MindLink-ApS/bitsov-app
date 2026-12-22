@@ -10,7 +10,7 @@ form.composer[data-composer][data-pay-step] {
   max-height: calc(var(--visible-height, 100dvh) * .5);
 }
 form.composer[data-composer][data-pay-step] > .composer-panel {
-  flex: 0 1 auto; min-height: 13rem; max-height: none; overflow: hidden; gap: 0; padding: 0;
+  flex: 0 1 auto; min-height: 9rem; max-height: none; overflow: hidden; gap: 0; padding: 0;
 }
 .pay-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-2) var(--s-3); }
 .pay-body > * { flex: none; }
@@ -57,3 +57,6 @@ form.composer[data-composer][data-pay-step='review'] > .composer-panel { min-hei
 form.composer[data-composer][data-moving] { overflow: hidden; justify-content: flex-end; }
 form.composer[data-composer][data-moving] > .composer-panel { flex-grow: 1; min-height: 0; }
 form.composer[data-moving] .pay-body { overflow: hidden; }
+
+/* Said over the panel, where the note about a payment also stands. */
+.composer > [data-composer-paying] { order: -1; width: min(var(--chat-max), 100%); margin: 0; }
