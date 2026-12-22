@@ -117,19 +117,19 @@ export function callHoldBounds(q: CallQuote | null, callLimitMinutes: number | n
   };
 }
 
-/**
- * The contact's remainder and the call's hold when the hold for this route is
- * higher; otherwise null. `blocks`: the remainder is below the hold the call
- * needs for sure on this route (an unknown route only warns between the least
- * and the routed hold).
- */
-export function ringBudgetShort(grant: NodeGrantSummary | null, peer: string, q: CallQuote | null, callLimitMinutes: number | null, now: number, direct: boolean | null = false): (RingBudgetShort & { blocks: boolean }) | null {
+/** What is left for this contact on a live grant; null when unknown. */
+function contactLeftMsat(grant: NodeGrantSummary | null, peer: string, now: number): number | null {
   if (!grant || grant.expires_at_ms <= now) return null;
   const left = grant.recipient_left_msat_by_recipient?.[peer.toLowerCase()];
-  if (typeof left !== 'number' || !Number.isFinite(left) || left < 0) return null;
-  const b = callHoldBounds(q, callLimitMinutes, direct);
-  if (b.most === null || b.most <= left) return null;
-  return { leftMsat: left, holdMsat: b.most, blocks: b.floor !== null && left < b.floor };
+  return typeof left === 'number' && Number.isFinite(left) && left >= 0 ? left : null;
+}
+
+/** The contact's remainder and the call's hold for this route when the hold is higher; otherwise null. */
+export function ringBudgetShort(grant: NodeGrantSummary | null, peer: string, q: CallQuote | null, callLimitMinutes: number | null, now: number, direct: boolean | null = false): RingBudgetShort | null {
+  const left = contactLeftMsat(grant, peer, now);
+  const most = callHoldBounds(q, callLimitMinutes, direct).most;
+  if (left === null || most === null || most <= left) return null;
+  return { leftMsat: left, holdMsat: most };
 }
 
 /**
@@ -138,7 +138,12 @@ export function ringBudgetShort(grant: NodeGrantSummary | null, peer: string, q:
  * flag the note only warns, as before. Unknown figures never block.
  */
 export function ringBlockedByContactBudget(grant: NodeGrantSummary | null, peer: string, q: CallQuote | null, callLimitMinutes: number | null, now: number, direct: boolean | null, env?: BetaSpendLimitsEnv): boolean {
-  return betaSpendLimitsEnabled(env) && ringBudgetShort(grant, peer, q, callLimitMinutes, now, direct)?.blocks === true;
+  if (!betaSpendLimitsEnabled(env)) return false;
+  // Off only below what the call needs for sure on this route; an unknown route may be direct,
+  // so between the least and the routed hold the note warns and Ring stays on.
+  const left = contactLeftMsat(grant, peer, now);
+  const floor = callHoldBounds(q, callLimitMinutes, direct).floor;
+  return left !== null && floor !== null && left < floor;
 }
 
 export const ringBudgetText = (name: string, s: RingBudgetShort) =>
