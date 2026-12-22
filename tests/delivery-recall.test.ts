@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { deliveryRecall, RECALL_CEILING_MS, RECALL_FIRST_MS, RECALL_NEWEST } from '../src/control/deliveryRecall';
+import { deliveryRecall, OPERATION_UNKNOWN, RECALL_CEILING_MS, RECALL_FIRST_MS, RECALL_LIST_WAIT_MS, RECALL_NEWEST } from '../src/control/deliveryRecall';
 import type { LiveEvent, OpList, OpView } from '../src/control/types';
 
 // UX-RT 498: after a restart (or once a send's 60 s watch has ended) old own bubbles showed
@@ -27,7 +27,10 @@ function setup(opts: { own: string[]; ops: OpView[]; answer: (opId: string, id: 
     final: (id: string) => id in marks,
     active: () => true,
   };
-  return { deps, marks, recall: deliveryRecall(deps) };
+  const recall = deliveryRecall(deps);
+  // The page: the chat opens (start), then its own record read ends (offer; null when it failed).
+  const open = (peer: string, records: OpList | null = null) => { recall.start(peer); recall.offer(peer, records); };
+  return { deps, marks, recall: { ...recall, open } };
 }
 
 beforeEach(() => vi.useFakeTimers());
@@ -100,7 +103,7 @@ describe('the delivery mark comes back from the box', () => {
   });
 
   it('an id the box does not know answers nothing: no mark, no guess, not asked again', async () => {
-    const { deps, marks, recall } = setup({ own: [msg(1)], ops: [op(1)], answer: async () => { throw 'operation not found'; } });
+    const { deps, marks, recall } = setup({ own: [msg(1)], ops: [op(1)], answer: async () => { throw OPERATION_UNKNOWN; } });
     recall.open(PEER); await flush();
     expect(marks).toEqual({});
     await vi.advanceTimersByTimeAsync(RECALL_CEILING_MS * 2);
@@ -148,14 +151,91 @@ describe('the delivery mark comes back from the box', () => {
     expect(marks).toEqual({});
   });
 
+  it("chat A, then chat B, with A's record read ending last: A's record is not taken and B keeps asking", async () => {
+    const A = 'a'.repeat(64);
+    const opA = op(9, { peer: A });
+    const own: Record<string, string[]> = { [PEER]: [msg(1)], [A]: [msg(9)] };
+    let arrived = false;
+    const marks: Record<string, string> = {};
+    const deps = {
+      ops: vi.fn(async (_peer: string) => list([])),
+      read: vi.fn(async (_op: string, id: string) => (arrived ? delivered(id) : null)),
+      apply: vi.fn((e: Extract<LiveEvent, { type: 'delivery' }>) => { marks[e.message_id] = e.status; }),
+      own: (peer: string) => own[peer] ?? [],
+      final: (id: string) => id in marks,
+      active: () => true,
+    };
+    const recall = deliveryRecall(deps);
+    recall.start(A);
+    recall.start(PEER);
+    recall.offer(PEER, list([op(1)])); await flush();
+    expect(deps.read.mock.calls.map((c) => c[1])).toEqual([msg(1)]);
+    recall.offer(A, list([opA])); await flush();
+    expect(deps.read.mock.calls.map((c) => c[1])).toEqual([msg(1)]);
+    // B's slow tick still runs: A's late record halted nothing.
+    arrived = true;
+    await vi.advanceTimersByTimeAsync(RECALL_FIRST_MS); await flush();
+    expect(marks).toEqual({ [msg(1)]: 'delivered' });
+    expect(deps.read.mock.calls.map((c) => c[1])).not.toContain(msg(9));
+    expect(deps.ops).not.toHaveBeenCalled();
+  });
+
+  it('a read that fails for the moment is asked again on the slow tick: one timeout, then delivered', async () => {
+    let calls = 0;
+    const { deps, marks, recall } = setup({
+      own: [msg(1)], ops: [op(1)],
+      answer: async (_op, id) => { calls += 1; if (calls === 1) throw 'request timed out'; return delivered(id); },
+    });
+    recall.open(PEER, list([op(1)])); await flush();
+    expect(marks).toEqual({});
+    await vi.advanceTimersByTimeAsync(RECALL_FIRST_MS - 1); await flush();
+    expect(deps.read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1); await flush();
+    expect(marks).toEqual({ [msg(1)]: 'delivered' });
+    await vi.advanceTimersByTimeAsync(RECALL_CEILING_MS * 2);
+    expect(deps.read).toHaveBeenCalledTimes(2);
+  });
+
+  it('other failures are not "unknown": only the fixed answer ends the asking', async () => {
+    for (const error of ['operation not found', '/messages/operations failed (503): busy', new Error('offline')]) {
+      const { deps, recall } = setup({ own: [msg(1)], ops: [op(1)], answer: async () => { throw error; } });
+      recall.open(PEER, list([op(1)])); await flush();
+      await vi.advanceTimersByTimeAsync(RECALL_FIRST_MS); await flush();
+      expect(deps.read).toHaveBeenCalledTimes(2);
+      recall.stop();
+    }
+  });
+
+  it("no record read offered for the chat: after a short wait it reads this chat's records itself", async () => {
+    const { deps, marks, recall } = setup({ own: [msg(1)], ops: [op(1)], answer: async (_op, id) => delivered(id) });
+    recall.start(PEER); await flush();
+    expect(deps.ops).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(RECALL_LIST_WAIT_MS); await flush();
+    expect(deps.ops).toHaveBeenCalledWith(PEER);
+    expect(marks).toEqual({ [msg(1)]: 'delivered' });
+  });
+
+  it('stopped (phone back, a room, a lost link): no record is taken and no tick runs', async () => {
+    const { deps, recall } = setup({ own: [msg(1)], ops: [op(1)], answer: async () => null });
+    recall.open(PEER, list([op(1)])); await flush();
+    expect(deps.read).toHaveBeenCalledTimes(1);
+    recall.stop();
+    recall.offer(PEER, list([op(1)])); await flush();
+    await vi.advanceTimersByTimeAsync(RECALL_CEILING_MS * 2);
+    expect(deps.read).toHaveBeenCalledTimes(1);
+    expect(deps.ops).not.toHaveBeenCalled();
+  });
+
   it('only reads: no send, retry or payment call exists in it', () => {
     const src = readFileSync(join(__dirname, '../src/control/deliveryRecall.ts'), 'utf8');
     expect(src).not.toMatch(/localStorage|sessionStorage|retry\(|send\(|compose|pay\(/);
     const shell = readFileSync(join(__dirname, '../src/control/Shell.tsx'), 'utf8');
-    expect(shell).toContain("if (t.kind !== 'peer') deliveryRecheck.stop();");
-    expect(shell).toContain('void source.opList().then((list) => { foldOps(t, list); deliveryRecheck.open(t.id, list); }, () => deliveryRecheck.open(t.id));');
+    expect(shell).toContain('void source.opList().then((list) => { foldOps(t, list); deliveryRecheck.offer(t.id, list); }, () => deliveryRecheck.offer(t.id, null));');
+    expect(shell).toContain("return t?.kind === 'peer' && live() ? `${ownId().toLowerCase()}|${t.id.toLowerCase()}` : null;");
+    expect(shell).toContain("if (key) deliveryRecheck.start(key.slice(key.indexOf('|') + 1)); else deliveryRecheck.stop();");
+    // One owner: nothing else starts or stops it.
+    expect(shell.match(/deliveryRecheck\.(start|stop|open)\(/g)).toEqual(['deliveryRecheck.start(', 'deliveryRecheck.stop(', 'deliveryRecheck.stop(']);
     expect(shell).toContain('ops: (peer) => source.opList(peer),');
     expect(shell).toContain('read: (operationId, messageId) => source.messageDelivery(operationId, messageId),');
-    expect(shell).toContain('deliveryRecheck.stop();\n    deliveryChecks.stop();');
   });
 });

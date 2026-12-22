@@ -1490,7 +1490,6 @@ export function ControlCenter(props: Props) {
       }
       // After the thread, so a restored send whose message is already here is not shown twice.
       loadOps(t);
-      if (t.kind !== 'peer') deliveryRecheck.stop();
       setEnergyAt(Date.now());
     });
   };
@@ -1528,8 +1527,17 @@ export function ControlCenter(props: Props) {
       if (next !== deliveries) setDeliveries(event.message_id, next[event.message_id]);
     },
   });
+  // One owner: the chat open now, on this box, while the link is up. Another chat, none
+  // (phone back), a room or a lost link ends it.
+  const recallChat = createMemo(() => {
+    const t = track();
+    return t?.kind === 'peer' && live() ? `${ownId().toLowerCase()}|${t.id.toLowerCase()}` : null;
+  });
+  createEffect(on(recallChat, (key) => {
+    if (key) deliveryRecheck.start(key.slice(key.indexOf('|') + 1)); else deliveryRecheck.stop();
+  }));
+  onCleanup(() => deliveryRecheck.stop());
   const stop = () => {
-    deliveryRecheck.stop();
     deliveryChecks.stop();
     generation += 1;
     polling.stop();
@@ -1861,8 +1869,9 @@ export function ControlCenter(props: Props) {
     if (t.kind !== 'peer') return;
     // All peers: the host's pending fence is global, so any open op may later name another send's refusal.
     // A failed read establishes nothing: the cards stay as they are.
-    // The same read also names the box's operation of each own message: their marks are asked again.
-    void source.opList().then((list) => { foldOps(t, list); deliveryRecheck.open(t.id, list); }, () => deliveryRecheck.open(t.id));
+    // The same read also names the box's operation of each own message: handed to the open chat's
+    // recall, which takes it only if this is still the chat open now.
+    void source.opList().then((list) => { foldOps(t, list); deliveryRecheck.offer(t.id, list); }, () => deliveryRecheck.offer(t.id, null));
   };
 
   // The send queue: app-level, so navigation (another chat, Discover,
