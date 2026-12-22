@@ -1,6 +1,9 @@
 import { render } from 'solid-js/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { endAttempt, HELD_AT_MOST_MS, heldPayment, heldText, heldUntilMs, resetPaymentRecords, startAttempt, type PaymentRecords } from '../src/control/paymentRecords';
+import { endAttempt, HELD_AT_MOST_MS, heldPayment, heldText, heldUntilMs, heldWhen, noteAttemptFrom, resetPaymentRecords, startAttempt, type PaymentRecords } from '../src/control/paymentRecords';
+import { PAY_REFUSAL_REASONS } from '../src/control/payOnce';
+import { provenUnpaid } from '../src/control/paymentOutcome';
+import { hostText } from '../src/control/hostCopy';
 import { RequestCard } from '../src/control/RequestCards';
 import { heldRefusalText } from '../src/control/Shell';
 import { setLanguagePref } from '../src/i18n';
@@ -46,8 +49,8 @@ describe('when the box can stop waiting', () => {
 
 describe('the words', () => {
   it.each([
-    ['en', 'Your Mac doesn’t know whether the payment of 400 sats went through. For safety you can’t pay other requests until your box knows, or until it stops waiting after ', 'Messages and calls still work.'],
-    ['da', 'Din Mac ved ikke, om betalingen på 400 sats gik igennem. Af sikkerhedsgrunde kan du ikke betale andre regninger, før din boks ved det, eller til den holder op med at vente efter ', 'Beskeder og opkald virker stadig.'],
+    ['en', 'Your Mac doesn’t know whether the payment of 400 sats went through. For safety you can’t pay other requests until your box knows, or until it stops waiting, at the earliest ', 'Messages and calls still work.'],
+    ['da', 'Din Mac ved ikke, om betalingen på 400 sats gik igennem. Af sikkerhedsgrunde kan du ikke betale andre regninger, før din boks ved det, eller til den holder op med at vente, tidligst ', 'Beskeder og opkald virker stadig.'],
   ] as const)('a known date (%s)', (lang, start, end) => {
     setLanguagePref(lang);
     const s = flat(heldText(400_000, EXPIRES + HELD_AT_MOST_MS));
@@ -95,8 +98,8 @@ describe('which payment holds the others', () => {
 
   it('the refused card says it, with the held one’s amount; no date without the box’s clock', () => {
     startAttempt(BOX, HASH, 'one', { msat: 400_000, expiresAtMs: EXPIRES });
-    expect(flat(heldRefusalText(BOX, OTHER))).toBe('Your Mac doesn’t know whether the payment of 400 sats went through. For safety you can’t pay other requests until your box knows. Messages and calls still work.');
-    expect(flat(heldRefusalText(BOX, HASH))).toContain('an earlier payment');
+    expect(flat(heldRefusalText(BOX, OTHER, {}))).toBe('Your Mac doesn’t know whether the payment of 400 sats went through. For safety you can’t pay other requests until your box knows. Messages and calls still work.');
+    expect(flat(heldRefusalText(BOX, HASH, {}))).toContain('an earlier payment');
   });
 });
 
@@ -115,7 +118,7 @@ describe('the unknown card', () => {
   it('says it under the card with the date when the box’s clock is known', () => {
     const c = card(records({ tried: true, offset: 0 }), true);
     expect(flat(c.held()!)).toContain('the payment of 400 sats');
-    expect(flat(c.held()!)).toContain('until it stops waiting after');
+    expect(flat(c.held()!)).toContain('until it stops waiting, at the earliest');
     c.dispose();
   });
 
@@ -132,5 +135,69 @@ describe('the unknown card', () => {
     c = card(records({ tried: false, offset: 0 }), true);
     expect(c.held()).toBeNull();
     c.dispose();
+  });
+});
+
+describe('what the box says itself (unknown_from, open_op_id)', () => {
+  const OP = '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0';
+  const FROM = EXPIRES + HELD_AT_MOST_MS;
+
+  it('the box’s own time is preferred, moved to this computer’s clock when the box’s is known', () => {
+    expect(heldWhen(FROM + 5000, EXPIRES, 300_000)).toBe(FROM + 5000 - 300_000);
+    // The box's time stands without its clock: it is the box's own word.
+    expect(heldWhen(FROM + 5000, EXPIRES, null)).toBe(FROM + 5000);
+    // Without it, the app's own figure, and only with the box's clock.
+    expect(heldWhen(null, EXPIRES, 0)).toBe(heldUntilMs(EXPIRES, 0));
+    expect(heldWhen(null, EXPIRES, null)).toBeNull();
+    expect(heldWhen(null, null, 0)).toBeNull();
+  });
+
+  it('known date: the refusal names this app’s own open payment, from the box’s time', () => {
+    startAttempt(BOX, HASH, 'one', { msat: 400_000, expiresAtMs: EXPIRES });
+    const s = flat(heldRefusalText(BOX, OTHER, { operation_id: OP, opens_at_ms: FROM }));
+    expect(s).toContain('the payment of 400 sats');
+    expect(s).toContain('at the earliest');
+  });
+
+  it('another device’s open payment: no amount from this app’s attempts, the box’s date still', () => {
+    startAttempt(BOX, HASH, 'one', { msat: 400_000, expiresAtMs: EXPIRES });
+    const s = flat(heldRefusalText(BOX, OTHER, { opens_at_ms: FROM }));
+    expect(s).toContain('an earlier payment');
+    expect(s).toContain('at the earliest');
+  });
+
+  it('unknown date: a box that names no time and no clock known', () => {
+    startAttempt(BOX, HASH, 'one', { msat: 400_000, expiresAtMs: EXPIRES });
+    expect(flat(heldRefusalText(BOX, OTHER, {}))).not.toContain('earliest');
+  });
+
+  it('an in-flight answer’s time is kept on the attempt and used by the card; cleared early with it', () => {
+    startAttempt(BOX, HASH, 'one', { msat: 400_000, expiresAtMs: EXPIRES });
+    noteAttemptFrom(BOX, HASH, 'one', FROM + 7000);
+    expect(heldPayment(BOX)).toEqual({ hash: HASH, msat: 400_000, expiresAtMs: EXPIRES, fromBoxMs: FROM + 7000 });
+    // Survives a reload.
+    expect(JSON.parse(localStorage.getItem('bitsov.payment-records.v1')!)[BOX].tried[HASH].one.from).toBe(FROM + 7000);
+    endAttempt(BOX, HASH, 'one', 'not_paid');
+    expect(heldPayment(BOX)).toBeNull();
+    // An attempt that is gone takes no time.
+    noteAttemptFrom(BOX, HASH, 'one', FROM);
+    expect(heldPayment(BOX)).toBeNull();
+  });
+});
+
+describe('an invoice the wallet tried before (payment_invoice_used)', () => {
+  it('is a refusal before Touch ID: unpaid for this press, with its own words in Danish', () => {
+    expect(PAY_REFUSAL_REASONS).toContain('payment_invoice_used');
+    expect(provenUnpaid('pay_refused')).toBe(true);
+    setLanguagePref('da');
+    expect(hostText('This request was tried before. Ask for a new one. Nothing was paid.')).toBe('Denne regning er allerede forsøgt betalt. Bed om en ny. Intet blev betalt.');
+  });
+
+  it('never ends or clears an older open attempt at the same request', () => {
+    startAttempt(BOX, HASH, 'old', { msat: 400_000, expiresAtMs: EXPIRES });
+    const press = startAttempt(BOX, HASH, undefined, { msat: 400_000, expiresAtMs: EXPIRES });
+    endAttempt(BOX, HASH, press, 'not_paid');
+    expect(heldPayment(BOX)).toEqual({ hash: HASH, msat: 400_000, expiresAtMs: EXPIRES });
+    expect(JSON.parse(localStorage.getItem('bitsov.payment-records.v1')!)[BOX].tried[HASH].old).toBeDefined();
   });
 });

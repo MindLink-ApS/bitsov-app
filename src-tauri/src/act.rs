@@ -1464,6 +1464,10 @@ pub struct PaymentReceipt {
     /// request id, so two identical payments never share one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_id: Option<String>,
+    /// Not final yet: the earliest the box can end it as unknown, its own
+    /// clock, Unix ms (`unknown_from` in the box's result).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_from_ms: Option<u64>,
 }
 
 impl PaymentReceipt {
@@ -1494,6 +1498,7 @@ impl PayReply {
             status: if self.preimage.is_empty() { "pending" } else { "settled" }.into(),
             paid_at_ms: now_ms,
             pending_id: None,
+            unknown_from_ms: None,
         }
     }
 }
@@ -1512,6 +1517,7 @@ impl KeysendReply {
             },
             paid_at_ms: now_ms,
             pending_id: None,
+            unknown_from_ms: None,
         }
     }
 }

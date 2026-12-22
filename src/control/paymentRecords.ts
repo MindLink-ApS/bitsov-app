@@ -31,7 +31,7 @@ export type Settled = { direction: 'sent' | 'received'; msat: number | null; at:
  * from an older one. Absent when it was not known. `shared`: another attempt at the
  * same request was open meanwhile, so a failure at the box may be that one's.
  */
-type Attempt = { at: number; boxAt?: number; shared?: true; before?: { state: 'none' | 'failed'; at: number | null }; msat?: number; exp?: number };
+type Attempt = { at: number; boxAt?: number; shared?: true; before?: { state: 'none' | 'failed'; at: number | null }; msat?: number; exp?: number; from?: number };
 /**
  * `tried`: this device's attempts, by attempt id, that may have paid. `closed`: expired, and not paid when last read.
  * `unknown`: the box's final word was "unknown": never offered again as unpaid, until the box says it settled.
@@ -58,7 +58,7 @@ function load(): Record<string, Book> {
       if (isObject(saved.tried)) for (const [hash, attempts] of Object.entries(saved.tried)) {
         if (!isObject(attempts)) continue;
         for (const [id, a] of Object.entries(attempts)) {
-          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(typeof a.boxAt === 'number' ? { boxAt: a.boxAt } : {}), ...(a.shared === true ? { shared: true as const } : {}), ...(isObject(a.before) && (a.before.state === 'none' || a.before.state === 'failed') ? { before: { state: a.before.state, at: typeof a.before.at === 'number' ? a.before.at : null } } : {}), ...(typeof a.msat === 'number' ? { msat: a.msat } : {}), ...(typeof a.exp === 'number' ? { exp: a.exp } : {}) };
+          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(typeof a.boxAt === 'number' ? { boxAt: a.boxAt } : {}), ...(a.shared === true ? { shared: true as const } : {}), ...(isObject(a.before) && (a.before.state === 'none' || a.before.state === 'failed') ? { before: { state: a.before.state, at: typeof a.before.at === 'number' ? a.before.at : null } } : {}), ...(typeof a.msat === 'number' ? { msat: a.msat } : {}), ...(typeof a.exp === 'number' ? { exp: a.exp } : {}), ...(typeof a.from === 'number' ? { from: a.from } : {}) };
         }
       }
       out[box] = book;
@@ -137,6 +137,17 @@ export function endAttempt(box: string, hash: string, id: string, outcome: 'not_
   });
 }
 /**
+ * The box said from when this attempt's payment can end as unknown (its
+ * `unknown_from`, the box's clock, ms). Kept with the attempt, gone with it.
+ */
+export function noteAttemptFrom(box: string, hash: string, id: string, fromBoxMs: number) {
+  if (!Number.isFinite(fromBoxMs) || fromBoxMs <= 0) return;
+  change(box, (b) => {
+    const a = b.tried[hash]?.[id];
+    if (a) a.from = fromBoxMs;
+  });
+}
+/**
  * A check answered with the box's final "unknown" for the payment it held:
  * every request with an attempt here that may be it is kept as unknown.
  */
@@ -175,6 +186,15 @@ export function heldUntilMs(expiresAtMs: number | null | undefined, offset: numb
   if (typeof expiresAtMs !== 'number' || !Number.isFinite(expiresAtMs) || typeof offset !== 'number') return null;
   return expiresAtMs + HELD_AT_MOST_MS + 1000 - offset;
 }
+/**
+ * When the box can stop waiting, in this computer's time: the box's own word
+ * (`fromBoxMs`, its clock) when it gave one, moved by its clock when that is
+ * known; else this app's figure from the invoice ({@link heldUntilMs}).
+ */
+export function heldWhen(fromBoxMs: number | null | undefined, expiresAtMs: number | null | undefined, offset: number | null | undefined): number | null {
+  if (typeof fromBoxMs === 'number' && Number.isFinite(fromBoxMs) && fromBoxMs > 0) return fromBoxMs - (offset ?? 0);
+  return heldUntilMs(expiresAtMs, offset);
+}
 /** The box's clock minus this computer's, from its last read that gave one. */
 export const boxOffsetOf = (box: string): number | null => boxOffsets.get(box.toLowerCase()) ?? null;
 /**
@@ -182,7 +202,7 @@ export const boxOffsetOf = (box: string): number | null => boxOffsets.get(box.to
  * an answer that is not the box's final "unknown", with what it was. Null when
  * there is none, or more than one and the app cannot tell which.
  */
-export function heldPayment(box: string, except?: string): { hash: string; msat: number; expiresAtMs: number } | null {
+export function heldPayment(box: string, except?: string): { hash: string; msat: number; expiresAtMs: number; fromBoxMs?: number } | null {
   const b = bookOf(box);
   const open = Object.entries(b.tried).filter(([hash]) => hash !== except && b.unknown[hash] === undefined);
   if (open.length !== 1) return null;
@@ -190,7 +210,8 @@ export function heldPayment(box: string, except?: string): { hash: string; msat:
   const known = Object.values(attempts).filter((a) => typeof a.msat === 'number' && typeof a.exp === 'number');
   if (!known.length) return null;
   const a = known.reduce((x, y) => (y.exp! > x.exp! ? y : x));
-  return { hash, msat: a.msat!, expiresAtMs: a.exp! };
+  const from = Object.values(attempts).map((x) => x.from).filter((f): f is number => typeof f === 'number');
+  return { hash, msat: a.msat!, expiresAtMs: a.exp!, ...(from.length ? { fromBoxMs: Math.max(...from) } : {}) };
 }
 /** What the person is told while a payment with an unknown result holds back the others. */
 export function heldText(msat: number | null, untilMs: number | null): string {
@@ -225,6 +246,8 @@ export type PaymentRecords = {
   boxNow?: (now: number) => number;
   /** The box's clock minus this computer's, from its last read that gave one; null until then. */
   boxOffset?: () => number | null;
+  /** The box's own word on from when an attempt here at this request can end as unknown (its clock, ms). */
+  heldFrom?: (hash: string) => number | null;
 };
 
 export function createPaymentRecords(opts: {
@@ -351,6 +374,10 @@ export function createPaymentRecords(opts: {
     refresh,
     boxNow: (now) => now + (offset() ?? 0),
     boxOffset: () => offset(),
+    heldFrom: (hash) => {
+      const from = Object.values(book().tried[hash] ?? {}).map((a) => a.from).filter((f): f is number => typeof f === 'number');
+      return from.length ? Math.max(...from) : null;
+    },
   };
 }
 

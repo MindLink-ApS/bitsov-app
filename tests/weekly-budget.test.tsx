@@ -290,7 +290,7 @@ describe('the weekly budget card', () => {
     const until = Date.now() + 3 * 86_400_000;
     const calls = show(true, {}, until);
     const line = $('[data-weekly-paused]')!.textContent!;
-    expect(line).toMatch(lang === 'da' ? /pause til .+fordi en enhed blev tilføjet eller fjernet/ : /paused until .+because a device was added or removed/);
+    expect(line).toMatch(lang === 'da' ? /sat på pause, fordi en enhed blev tilføjet eller fjernet\. De virker igen tidligst .+/ : /paused because a device was added or removed\. They work again at the earliest .+/);
     expect($('[data-weekly-ask]')).toBeNull();
     expect(calls).toEqual([]);
     // The box's own console stays the last resort, under Other ways.
@@ -609,7 +609,7 @@ describe('weekly budget in the app', () => {
     const host = stubHost(SELF, 1, { registered: true, pendingAtStart: true, cooldownUntil: Math.floor(Date.now() / 1000) + 3 * 86_400 });
     await openApp();
     await waitFor(() => expect($('[data-weekly-paused]')).not.toBeNull());
-    expect($('[data-weekly-paused]')!.textContent).toMatch(/paused until .+because a device was added or removed/);
+    expect($('[data-weekly-paused]')!.textContent).toMatch(/paused because a device was added or removed\. They work again at the earliest .+/);
     expect($('[data-weekly-ask]')).toBeNull();
     expect(host.used('owner_approval_request')).toHaveLength(0);
   });

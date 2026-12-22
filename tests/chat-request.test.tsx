@@ -929,8 +929,8 @@ describe('a request in chat', () => {
   });
 
   it.each([
-    ['en', true, 'Your box’s key was changed recently. For safety you can pay requests again from {0}. You can still write and call if your budget is open.'],
-    ['da', true, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde kan du først betale regninger igen {0}. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
+    ['en', true, 'Your box’s key was changed recently. For safety you can pay requests again at the earliest {0}. You can still write and call if your budget is open.'],
+    ['da', true, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde kan du tidligst betale regninger igen {0}. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
     ['en', false, 'Your box’s key was changed recently. For safety you can pay requests again later. You can still write and call if your budget is open.'],
     ['da', false, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde kan du først betale regninger igen senere. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
   ] as const)('a recent key change (%s, end time read: %s): the app’s own words, with the end time when the box gives it, and no attempt left', async (lang, readable, words) => {

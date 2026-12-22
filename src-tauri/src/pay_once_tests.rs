@@ -362,6 +362,50 @@ async fn in_flight_stays_fenced_until_the_payment_record_settles_it() {
     assert!(pending(&state).is_some());
 }
 
+/// The box says from when an open payment can end as unknown, and whether it
+/// is this app's own: carried as the box's time, never guessed here.
+#[tokio::test]
+async fn a_held_back_payment_names_the_open_one_and_from_when_it_can_end() {
+    for (body, from, own) in [
+        (json!({"reason": "payment_unresolved", "unknown_from": 1_800_000_000, "open_op_id": "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}), Some(1_800_000_000_000), Some("0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0")),
+        (json!({"reason": "payment_unresolved", "unknown_from": 1_800_000_000, "open_op_id": null}), Some(1_800_000_000_000), None),
+        (json!({"reason": "payment_unresolved"}), None, None),
+        (json!({"reason": "payment_unresolved", "unknown_from": -5, "open_op_id": "../x"}), None, None),
+        (json!({"reason": "payment_unresolved", "unknown_from": "soon", "open_op_id": 7}), None, None),
+    ] {
+        let (state, _seen, server) = scripted(vec![
+            caps(),
+            (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)),
+            (line("POST", "/pair/approval-request"), 409, body.clone()),
+        ])
+        .await;
+        let err = approve_and_pay(&state, "requester", KEY, &payment(), no_prompt).await.unwrap_err();
+        server.await.unwrap();
+        assert_eq!((err.code, err.reason.as_deref()), ("pay_refused", Some("payment_unresolved")), "{body}");
+        assert_eq!(err.opens_at_ms, from, "{body}");
+        assert_eq!(err.operation_id.as_deref(), own, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn an_in_flight_result_carries_from_when_it_can_end_as_unknown() {
+    let p = payment();
+    let mut replies = up_to_signature(&p);
+    let mut flying = settled(&p);
+    flying["result"]["status"] = json!("in_flight");
+    flying["result"]["fee_paid_msat"] = Value::Null;
+    flying["result"]["unknown_from"] = json!(1_800_000_000);
+    replies.push((approve(), 202, flying));
+    let (state, _seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    let receipt = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string())))
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(receipt.status, "inflight");
+    assert_eq!(receipt.unknown_from_ms, Some(1_800_000_000_000));
+}
+
 #[tokio::test]
 async fn a_result_for_another_payment_is_not_this_ones() {
     let p = payment();
@@ -441,7 +485,7 @@ async fn a_payment_the_box_could_not_make_is_refused_in_plain_words_before_any_t
     let reasons = [
         (400, "payment_invoice_invalid"), (400, "payment_no_amount"), (400, "payment_invoice_expired"),
         (400, "payment_own_invoice"), (400, "payment_wrong_network"), (403, "local_app_required"),
-        (409, "payment_unresolved"), (409, "payment_already_made"), (409, "payment_limit_per_payment"),
+        (409, "payment_unresolved"), (409, "payment_already_made"), (409, "payment_invoice_used"), (409, "payment_limit_per_payment"),
         (409, "payment_limit_10_minutes"), (409, "payment_limit_daily"), (409, "payment_limit_weekly"),
     ];
     let mut words = std::collections::HashSet::new();

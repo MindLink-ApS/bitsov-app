@@ -73,7 +73,7 @@ describe('the waiting panel says where to approve', () => {
   });
   it('a key-change pause is said instead', () => {
     const text = waitPanel({ kind: 'paused', untilMs: NOW + 3_600_000 }).textContent!;
-    expect(text).toContain('Approvals from your devices are paused until');
+    expect(text).toContain('They work again at the earliest');
   });
   it('unnamed devices, none or unknown keep the general line', () => {
     for (const where of [{ kind: 'devices', names: [] } as ApproveWhere, { kind: 'none' } as ApproveWhere, null]) {

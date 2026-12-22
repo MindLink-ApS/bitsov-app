@@ -51,7 +51,7 @@ describe('which way a request is paid', () => {
 
   it('every refusal before the payment is proven unpaid, and has Danish words', () => {
     for (const code of ['pay_refused', 'pay_once_unavailable', 'approval_changed', 'grant_box_limit', 'approval_key_cooldown', 'approval_off']) expect(provenUnpaid(code), code).toBe(true);
-    expect(PAY_REFUSAL_REASONS).toHaveLength(12);
+    expect(PAY_REFUSAL_REASONS).toHaveLength(13);
     for (const en of [
       "Your box can't pay requests yet. Nothing was paid.",
       'The approval ran out before your box took it. Nothing was paid. You can pay again.',

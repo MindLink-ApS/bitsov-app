@@ -792,6 +792,8 @@ export type PaymentReceipt = {
   paid_at_ms: number;
   /** While not final: this payment's ledger id in the box's budget book, for `payment_outcome`. */
   pending_id?: string;
+  /** Not final yet: the earliest the box can end it as unknown, its own clock (`unknown_from`). */
+  unknown_from_ms?: number;
 };
 /** What the box's budget book records about one payment: display only. */
 export type PaymentOutcome = { status: 'settled' | 'open' | 'unknown' };

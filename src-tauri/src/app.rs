@@ -34864,7 +34864,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     fn with_pending_id_names_the_line_only_while_open_and_unique() {
         let reply = MoneyReply { text: String::new(), operation_id: None, charge_id: Some("line".into()) };
         let receipt = |status: &str| act::PaymentReceipt { fee_paid_msat: None, max_routing_fee_msat: 0, method: "keysend",
-            amount_msat: 1, status: status.into(), paid_at_ms: 1, pending_id: None };
+            amount_msat: 1, status: status.into(), paid_at_ms: 1, pending_id: None, unknown_from_ms: None };
         for (status, open) in [("pending", true), ("inflight", true), ("settled", false), ("failed", false)] {
             assert_eq!(with_pending_id(receipt(status), &reply, true).pending_id.as_deref(), open.then_some("line"), "{status}");
             assert_eq!(with_pending_id(receipt(status), &reply, false).pending_id, None, "{status}: no unique request id");

@@ -1176,7 +1176,7 @@ export const appEn = {
   "weeklyBoxBelowBeta": "This box allows at most {0} a payment and {1} a week, less than the beta’s {2} and {3}. Its own settings decide.",
   "weeklyAskStillOpening": "Approved. Your box has not opened payments yet; this card updates when it does.",
   "weeklyAskExactTerms": "Exactly what is approved",
-  "weeklyPaused": "Approvals from your devices are paused until {0}, because a device was added or removed.",
+  "weeklyPaused": "Approvals from your devices are paused because a device was added or removed. They work again at the earliest {0}.",
 };
 
 export const appDa: Record<keyof typeof appEn, string> = {
@@ -2353,5 +2353,5 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "weeklyBoxBelowBeta": "Denne boks tillader højst {0} pr. betaling og {1} om ugen, mindre end betaens {2} og {3}. Dens egne indstillinger bestemmer.",
   "weeklyAskStillOpening": "Godkendt. Din boks har ikke åbnet for betalinger endnu; kortet opdaterer sig, når den gør.",
   "weeklyAskExactTerms": "Præcis hvad der godkendes",
-  "weeklyPaused": "Godkendelser fra dine enheder er sat på pause til {0}, fordi en enhed blev tilføjet eller fjernet.",
+  "weeklyPaused": "Godkendelser fra dine enheder er sat på pause, fordi en enhed blev tilføjet eller fjernet. De virker igen tidligst {0}.",
 };

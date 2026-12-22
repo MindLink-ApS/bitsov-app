@@ -194,6 +194,7 @@ pub(crate) fn refusal_words(reason: &str) -> Option<&'static str> {
         "local_app_required" => "Only the app on your box's own Mac can pay this way. Nothing was paid.",
         "payment_unresolved" => "An earlier payment has no final result yet. Wait for it, then pay. Nothing was paid.",
         "payment_already_made" => "This request was paid already. Nothing was paid again.",
+        "payment_invoice_used" => "This request was tried before. Ask for a new one. Nothing was paid.",
         "payment_limit_per_payment" => "This is more than one payment may cost on your box. Nothing was paid.",
         "payment_limit_10_minutes" => "This is more than may leave your box within ten minutes. Try again later. Nothing was paid.",
         "payment_limit_daily" => "This is more than may leave your box today. Messages and payments count together. Nothing was paid.",
@@ -235,6 +236,12 @@ fn refusal(status: u16, body: &str) -> ActionError {
     let plain = |s: &str| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
     if !reason.is_empty() && plain(reason) {
         error.reason = Some(reason.to_owned());
+    }
+    if reason == "payment_unresolved" {
+        // From when the open payment can end as unknown (the box's clock), and
+        // its operation when it is this app's own.
+        error.opens_at_ms = unknown_from_ms(&value["unknown_from"]);
+        error.operation_id = value["open_op_id"].as_str().filter(|id| owner_approval::operation_path(id).is_ok()).map(str::to_owned);
     }
     error
 }
@@ -301,7 +308,13 @@ fn receipt(result: &Value, stated: &Stated) -> Option<act::PaymentReceipt> {
         status: status.into(),
         paid_at_ms: now_ms(),
         pending_id: None,
+        unknown_from_ms: (status == "inflight").then(|| unknown_from_ms(&result["unknown_from"])).flatten(),
     })
+}
+
+/// The box's `unknown_from` (Unix seconds, its own clock) as ms; nothing else.
+fn unknown_from_ms(v: &Value) -> Option<u64> {
+    v.as_u64().filter(|s| *s > 0 && *s < 1 << 40).map(|s| s * 1000)
 }
 
 /// Signs (Touch ID, through `sign`) and sends the approval, which pays. The
@@ -493,6 +506,7 @@ fn failed_receipt(stated: &Stated) -> act::PaymentReceipt {
         status: "failed".into(),
         paid_at_ms: now_ms(),
         pending_id: None,
+        unknown_from_ms: None,
     }
 }
 

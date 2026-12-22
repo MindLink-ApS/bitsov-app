@@ -106,7 +106,7 @@ import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
 import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice, requestIn } from './bolt11';
 import { CopyInvoice, OwnRequestCard, OwnText, RequestCard } from './RequestCards';
-import { boxOffsetOf, type ChatRequest, createPaymentRecords, endAttempt, heldPayment, heldText, heldUntilMs, markTriedUnknown, startAttempt, type PaymentRecords } from './paymentRecords';
+import { boxOffsetOf, type ChatRequest, createPaymentRecords, endAttempt, heldPayment, heldText, heldWhen, markTriedUnknown, noteAttemptFrom, startAttempt, type PaymentRecords } from './paymentRecords';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import type { PaymentReceipt, PaymentRecord, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
 import {
@@ -2861,7 +2861,9 @@ export function ControlCenter(props: Props) {
       // The box's key was replaced recently: the app's own words, with when paying opens again if the box says.
       if (!r.ok && r.error.code === 'approval_key_cooldown') r = { ok: false, error: { ...r.error, message: await keyChangedText(() => source.deviceKeys()) } };
       // An earlier payment with no final result holds this one back: what it was, and until when.
-      if (!r.ok && r.error.code === 'pay_refused' && r.error.reason === 'payment_unresolved' && box) r = { ok: false, error: { ...r.error, message: heldRefusalText(box, hash) } };
+      if (!r.ok && r.error.code === 'pay_refused' && r.error.reason === 'payment_unresolved' && box) r = { ok: false, error: { ...r.error, message: heldRefusalText(box, hash, r.error) } };
+      // Not final yet: the box's own word on from when it can end as unknown.
+      if (r.ok && typeof r.value.unknown_from_ms === 'number' && hash && box && attempt) noteAttemptFrom(box, hash, attempt, r.value.unknown_from_ms);
       // Proof about this attempt only: another window's try at the same request keeps its own mark.
       if (hash && box && attempt) endAttempt(box, hash, attempt, !r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL ? 'unknown' : (r.ok ? r.value.status === 'failed' : provenUnpaid(r.error.code)) ? 'not_paid' : 'open');
       void loadBudget();
@@ -6109,9 +6111,13 @@ function VoiceNote(props: { id: string; name: string; load: (messageId: string) 
  * words, with that payment's amount when it was made here, and when the box can
  * stop waiting for it when both its invoice and the box's clock are known.
  */
-export function heldRefusalText(box: string, except: string | null | undefined): string {
-  const held = heldPayment(box, except ?? undefined);
-  return heldText(held?.msat ?? null, held ? heldUntilMs(held.expiresAtMs, boxOffsetOf(box)) : null);
+export function heldRefusalText(box: string, except: string | null | undefined, said: { operation_id?: string; opens_at_ms?: number }): string {
+  // A box that names the open payment's time (`unknown_from`) also says whether
+  // it is this app's (`open_op_id`); an older box says neither.
+  const tells = typeof said.opens_at_ms === 'number';
+  const held = !tells || said.operation_id ? heldPayment(box, except ?? undefined) : null;
+  const offset = boxOffsetOf(box);
+  return heldText(held?.msat ?? null, heldWhen(said.opens_at_ms ?? held?.fromBoxMs, held?.expiresAtMs, offset));
 }
 
 export async function keyChangedText(read: () => Promise<DeviceKeysView>): Promise<string> {
