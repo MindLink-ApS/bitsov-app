@@ -9,7 +9,11 @@
  *
  * After every step, for each box: its balance plus everything still payable to it is at most the
  * ceiling. At the end, once everything is settled, read and expired, the room is the whole room
- * left: nobody is locked out for good.
+ * left once the deposit targets the boxes still wait for are paid: nobody is locked out for good.
+ *
+ * A deposit target has no end of its own: the node waits for it until it is funded, or until a newer
+ * start replaces it (`/onboarding/start` keeps one record; nothing else ends or cancels it). So the
+ * model box waits for it beyond any day, and each target has its own address.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fundingGate, fundingSource, openInvoiceMsat, readWallet, reconcileFundingHolds, resetSponsorAsks, restartForTests } from '../src/control/fundingGate';
@@ -115,12 +119,12 @@ function world(seed: number, kinds?: string[]) {
         if (o === 2) return fail({ code: 'node', message: '/sponsor/request request failed: operation timed out' });
         ok({ payment_hash: id, amount_msat: msat, expires_at: Math.floor(expiresAtMs / 1000) });
       }),
-      // A deposit target: a new one replaces the box's earlier one; it waits a day.
+      // A deposit target: a new one replaces the box's earlier one; otherwise it waits until it is paid.
       fundStart: (sats: number) => later(box, (ok, fail) => {
         const o = outcome();
         if (o === 3) return fail('/onboarding/start failed (409): onboarding already started');
         for (const i of box.items) if (i.kind === 'deposit' && !i.paid) i.expiresAtMs = Math.min(i.expiresAtMs, Date.now());
-        const item: Payable = { kind: 'deposit', id: `d${counter += 1}`, msat: sats * 1000, expiresAtMs: Date.now() + 86_400_000, paid: false, learned: false };
+        const item: Payable = { kind: 'deposit', id: `d${counter += 1}`, msat: sats * 1000, expiresAtMs: Number.MAX_SAFE_INTEGER, paid: false, learned: false };
         box.items.push(item);
         if (o === 2) return fail('/onboarding/start request failed: operation timed out');
         ok(fundOf(box));
@@ -137,7 +141,7 @@ function world(seed: number, kinds?: string[]) {
   }
   function fundOf(box: Box) {
     const d = [...box.items].reverse().find((i) => i.kind === 'deposit');
-    return d ? { current_step: 'awaiting_funding', tier: 'full', funding_address: 'bc1q', funding_amount_sats_required: d.msat / 1000,
+    return d ? { current_step: d.paid ? 'funding-seen' : 'funding', tier: 'full', funding_address: `bc1q${d.id}`, funding_amount_sats_required: d.msat / 1000,
       funding_amount_sats_received: d.paid ? d.msat / 1000 : 0, funding_evidence: null, funded: d.paid } : null;
   }
   /** As the app has it: one source that reaches whichever box is current when a method is called. */
@@ -244,7 +248,7 @@ function world(seed: number, kinds?: string[]) {
         check(`${k}: ${name}`);
       }
     },
-    /** Every answer given, every payment learned, two days later: the whole room is free again. */
+    /** Every answer given, every payment learned, two days later; then the deposits still waited for paid: the whole room is free again. */
     async drain() {
       // Answer everything, including reads the calls make again, until every call has ended.
       for (let i = 0; i < 4_000 && (received.length || answers.length || open()); i++) {
@@ -271,8 +275,14 @@ function world(seed: number, kinds?: string[]) {
         logActivity([{ id: `i:${i.id}`, at: Date.now(), kind: 'invoice', direction: 'in', msat: i.msat, who: null, status: 'paid', bolt11: i.id, expiresAt: i.expiresAtMs }] as never);
       }
       const box = boxes[current];
-      const settled = readWallet(() => Promise.resolve(walletOf(box.sats)));
-      const reading = await settled;
+      await readWallet(() => Promise.resolve(walletOf(box.sats)));
+      // A box still waits for its last deposit target, if unpaid, beyond any day: its room stays held, on that box only.
+      for (const b of boxes) if (payable(b) > 0 && openInvoiceMsat(Date.now(), undefined, b.id) < payable(b)) throw new Error(`seed ${seed}: box ${b.id[0]} holds ${openInvoiceMsat(Date.now(), undefined, b.id) / 1000} for ${payable(b) / 1000} still payable\n${log.join('\n')}`);
+      // That target paid at last: every hold of the box ends with the next reading, so nobody is locked out for good.
+      for (const b of boxes) for (const i of b.items) if (!i.paid && i.expiresAtMs > Date.now()) { i.paid = true; b.sats += i.msat / 1000; }
+      check('the waiting deposits paid');
+      for (const b of boxes) await reconcileFundingHolds({ sponsorRequestStatus: async (h: string) => statusOf(b, h), fundState: async () => fundOf(b) } as never, b.id);
+      const reading = await readWallet(() => Promise.resolve(walletOf(box.sats)));
       return { box, gate: fundingGate(box.id, reading.wallet, true, CAP, openInvoiceMsat(), reading.askedSeq), log };
     },
   };
@@ -298,6 +308,62 @@ describe('the ceiling under any order of events', () => {
       expect(openInvoiceMsat()).toBe(0);
       expect(gate.roomMsat).toBe(Math.max(0, CAP - box.sats) * 1000);
     });
+  });
+
+  it('a deposit the box still waits for after a day keeps its room until it is funded, also across a restart', async () => {
+    let sats = 30_000;
+    let state: Record<string, unknown> | null = null;
+    const source = {
+      wallet: async () => walletOf(sats),
+      fundStart: async (n: number) => { state = { current_step: 'funding', tier: 'full', funding_address: 'bc1qwait', funding_amount_sats_required: n, funding_amount_sats_received: 0, funding_evidence: null, funded: false }; return state; },
+      fundState: async () => state,
+      sponsorRequestStatus: async () => null,
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: BOXES[0], exempt: true }), () => CAP);
+    await guarded.fundStart(15_000);
+    vi.setSystemTime(Date.now() + 3 * 86_400_000);
+    await guarded.wallet();
+    await reconcileFundingHolds(source, BOXES[0]);
+    await guarded.wallet();
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(15_000_000);
+    restartForTests();
+    await guarded.wallet();
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(15_000_000);
+    // The other box is not where it can arrive: its room is not touched.
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[1])).toBe(0);
+    // Paid at last: the box says funded, and the next reading frees the hold, as the balance now holds it.
+    sats = 45_000;
+    state = { ...state!, current_step: 'funding-seen', funding_amount_sats_received: 15_000, funded: true };
+    await reconcileFundingHolds(source, BOXES[0]);
+    await guarded.wallet();
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(0);
+  });
+
+  it('a deposit start with no answer waits with the box: kept while the box may wait for it, let go once the box shows another target or none', async () => {
+    let state: Record<string, unknown> | null = null;
+    const source = {
+      wallet: async () => walletOf(30_000),
+      fundStart: async () => { throw { code: 'node', message: '/onboarding/start request failed: operation timed out' }; },
+      fundState: async () => state,
+      sponsorRequestStatus: async () => null,
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: BOXES[0], exempt: true }), () => CAP);
+    await expect(guarded.fundStart(10_000)).rejects.toBeTruthy();
+    vi.setSystemTime(Date.now() + 3 * 86_400_000);
+    // The box shows a target this app never heard of: it may be this one. It stays.
+    state = { current_step: 'funding', tier: 'full', funding_address: 'bc1qunheard', funding_amount_sats_required: 10_000, funding_amount_sats_received: 0, funding_evidence: null, funded: false };
+    await reconcileFundingHolds(source, BOXES[0]);
+    await guarded.wallet();
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(10_000_000);
+    restartForTests();
+    await reconcileFundingHolds(source, BOXES[0]);
+    await guarded.wallet();
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(10_000_000);
+    // The box has no deposit record at all: the start was never made.
+    state = null;
+    await reconcileFundingHolds(source, BOXES[0]);
+    await guarded.wallet();
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(0);
   });
 
   it('a restart between a settlement and the next reading: that reading still releases the hold', async () => {

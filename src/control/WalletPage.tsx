@@ -673,8 +673,9 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
     <section class="wallet-panel wallet-receive" data-wallet-receive={how()}>
       <Show when={props.gate.words} fallback={<WordsFirst nodeId={props.gate.nodeId} />}>
       <CapLines gate={props.gate} />
-      {/* At the ceiling only new requests stop: an invoice already made stays with its QR and copy button. */}
-      <Show when={!props.gate.full} fallback={<Show when={how() === 'lightning'}><ShownInvoice /></Show>}>
+      {/* At the ceiling only new requests stop: an invoice already made stays with its QR and copy button,
+          whichever tab was open when the ceiling filled (the tabs go with the new requests). */}
+      <Show when={!props.gate.full} fallback={<ShownInvoice />}>
       <div class="modes soft" role="tablist" aria-label={t('receiveHow')}>
         <button type="button" role="tab" aria-selected={how() === 'lightning'} data-receive-how="lightning" onClick={() => setHow('lightning')}>{t('receiveLightning')}</button>
         <button type="button" role="tab" aria-selected={how() === 'onchain'} data-receive-how="onchain" onClick={() => setHow('onchain')}>{t('receiveOnChain')}</button>

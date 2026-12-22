@@ -293,7 +293,7 @@ describe('a hold is released only by a positive answer about that hold and that 
     expect(openInvoiceMsat()).toBe(5_000_000);
   });
 
-  it('deposit: still waiting keeps it; the box saying funded frees it; an empty answer counts only after the hold expires', async () => {
+  it('deposit: still waiting keeps it; the box saying funded frees it; an empty answer never ends it, not even after days', async () => {
     let state: unknown = waiting;
     const { source, guarded } = depositSource(async () => state);
     await guarded.fundStart(5_000);
@@ -309,12 +309,13 @@ describe('a hold is released only by a positive answer about that hold and that 
     await guarded.fundStart(5_000);
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
-      vi.setSystemTime(Date.now() + 86_400_000 - 1_000);
+      // The node waits for a deposit target until it is funded or replaced; nothing else ends it.
+      vi.setSystemTime(Date.now() + 3 * 86_400_000);
       await reconcileFundingHolds(source, NODE);
       await readWallet(async () => walletOf(10_000));
       expect(openInvoiceMsat()).toBe(5_000_000);
-      vi.setSystemTime(Date.now() + 2_000);
-      expect(openInvoiceMsat()).toBe(5_000_000);
+      state = funded;
+      await reconcileFundingHolds(source, NODE);
       await readWallet(async () => walletOf(10_000));
       expect(openInvoiceMsat()).toBe(0);
     } finally { vi.useRealTimers(); }
@@ -411,7 +412,7 @@ describe('only a proven "nothing was made" gives reserved room back', () => {
     expect(openInvoiceMsat()).toBe(15_000_000);
   });
 
-  it('a kept hold ends on its own: an invoice after the hour its invoice lives, a gift when the offer ends, a deposit after a day', async () => {
+  it('a kept hold ends on its own: an invoice after the hour its invoice lives, a gift when the offer ends; a deposit never does', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const start = Date.now();
@@ -431,9 +432,10 @@ describe('only a proven "nothing was made" gives reserved room back', () => {
       vi.setSystemTime(start);
       resetSponsorAsks();
       await attempt('deposit', kept[5][2]);
-      vi.setSystemTime(start + 86_400_000 + 1);
+      // The box may still wait for it: it stays until the box shows it funded or not its target.
+      vi.setSystemTime(start + 3 * 86_400_000);
       await readWallet(async () => channelWallet(30_000));
-      expect(openInvoiceMsat()).toBe(0);
+      expect(openInvoiceMsat()).toBe(15_000_000);
     } finally { vi.useRealTimers(); }
   });
 });
@@ -522,8 +524,9 @@ describe('a request that takes all the room and fails without proof', () => {
     expect(fundingGate(NODE, walletOf(40_000), false, 50_000).full).toBe(true);
     await vi.waitFor(() => expect(host!.querySelector('code.address')?.textContent).toBe(ADDR));
     expect(fetched).toHaveLength(1);
-    // Another box with no deposit of its own here is still refused at the ceiling.
-    await expect(fundingSource(() => source, () => ({ nodeId: '12'.repeat(32), exempt: true }), () => 50_000).fundingAddress()).rejects.toMatchObject({ code: BETA_CAP_REACHED });
+    // This box's deposit can arrive only here: another box's room is not taken by it.
+    expect(openInvoiceMsat(Date.now(), undefined, '12'.repeat(32))).toBe(0);
+    expect(fundingGate('12'.repeat(32), walletOf(40_000), false, 50_000).full).toBe(false);
   });
 });
 
@@ -567,6 +570,38 @@ describe('the last invoice under the ceiling', () => {
     host.querySelector<HTMLButtonElement>('[data-receive-new]')!.click();
     await flush();
     expect(host.querySelector('[data-receive-invoice]')).toBeNull();
+  });
+
+  it('the invoice stays reachable when the ceiling fills while the on-chain tab is open', async () => {
+    const [wallet, setWallet] = createSignal(channelWallet(30_000));
+    const source = {
+      wallet: async () => wallet(),
+      invoiceCreate: async (msat: number) => ({ bolt11: 'lnbc50u1ontab', amount_msat: msat, note: null, expires_at_ms: Date.now() + 600_000 }),
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    const invoice = async (msat: number) => ({ ok: true as const, value: await guarded.invoiceCreate(msat, '') });
+    const unused = async (): Promise<never> => { throw new Error('unexpected'); };
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <WalletPage tab="receive" onTab={() => {}} onClose={() => {}}
+      wallet={wallet()} moneyBlocked={false} spend={null} spendGate={null}
+      now={Date.now()} ownId={NODE} histories={[]} threadMessages={[]} nameOf={id => id}
+      actions={{ readInvoice: unused, pay: unused, keysend: unused, invoice: invoice as never, approve: unused }}
+      reads={{ messages: async () => [], fundingAddress: async () => ({ address: 'bc1qontab', network: null, note: null }), invoiceStatus: async () => ({ state: 'waiting', amount_msat: null }) }} onRefresh={() => {}}
+      fundGate={fundingGate(NODE, wallet(), false, 50_000)} />, host);
+    await flush();
+    const input = host.querySelector<HTMLInputElement>('[data-receive-amount], input[inputmode]')!;
+    input.value = '5000';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    host.querySelector<HTMLFormElement>('form.wallet-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(host!.querySelector('[data-receive-invoice] [data-bolt11]')?.textContent).toBe('lnbc50u1ontab'));
+    host.querySelector<HTMLButtonElement>('[data-receive-how="onchain"]')!.click();
+    await flush();
+    // Money arrives elsewhere and the ceiling fills while the on-chain tab is open.
+    setWallet(channelWallet(45_000));
+    await flush();
+    expect(fundingGate(NODE, wallet(), false, 50_000).full).toBe(true);
+    expect(host.querySelector('[data-receive-invoice] [data-bolt11]')?.textContent).toBe('lnbc50u1ontab');
   });
 
   it('a new amount typed by the person clears the shown invoice', async () => {
