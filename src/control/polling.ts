@@ -6,7 +6,7 @@ import type { Source } from './source';
 const reads = new Set<keyof Source>([
   'messageDelivery', 'nodeOverview', 'peers', 'rooms', 'roomMembers', 'messages', 'roomThread',
   'wallet', 'priceQuote', 'spendStatus', 'budgetStatus', 'deviceKeyStatus',
-  'energy', 'membrane', 'fundState', 'invoiceStatus', 'filePrice', 'roomQuote', 'callQuote',
+  'energy', 'membrane', 'fundState', 'invoiceStatus', 'paymentRecords', 'filePrice', 'roomQuote', 'callQuote',
 ]);
 
 /** Share two read slots across panels, including nested/multi-span reads. */

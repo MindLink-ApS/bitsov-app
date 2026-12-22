@@ -1,0 +1,291 @@
+import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from 'solid-js';
+import type { PaymentRecord } from './types';
+
+/**
+ * What this box's own payment record says about the requests in a chat, by
+ * payment hash. Never from what a contact wrote. `settled` is final at the box,
+ * so it is kept on this device per box and not read again; the rest is read:
+ * - when a chat with an open request opens, a new one arrives, the window comes
+ *   back to the front, a payment here ends, and when Pay is pressed;
+ * - every {@link POLL_MS} while the chat is on screen and one of the owner's own
+ *   requests can still be paid, or a payment is not settled yet.
+ * One read answers for up to {@link READ_MAX} cards; a chat with more gets more reads, newest first.
+ */
+export const POLL_MS = 10_000;
+/** An own request is still asked about this long after it expired: a payment may land at the last moment. */
+const AFTER_EXPIRY_MS = 60_000;
+/** This long after expiry, "not paid" is not asked about again. */
+const CLOSED_AFTER_MS = 600_000;
+/** The host's limit for one read (`PAYMENT_RECORDS_MAX`). */
+const READ_MAX = 50;
+const KEEP = 300;
+const KEY = 'bitsov.payment-records.v1';
+
+export type Settled = { direction: 'sent' | 'received'; msat: number | null; at: number | null };
+/**
+ * One try to pay a request. `before`: what the box's record last said of it before
+ * the try (`at`: that failure's own time), so a failure written since can be told
+ * from an older one. Absent when it was not known. `shared`: another attempt at the
+ * same request was open meanwhile, so a failure at the box may be that one's.
+ */
+type Attempt = { at: number; shared?: true; before?: { state: 'none' | 'failed'; at: number | null } };
+/** `tried`: this device's attempts, by attempt id, that may have paid. `closed`: expired, and not paid when last read. */
+type Book = { settled: Record<string, Settled>; tried: Record<string, Record<string, Attempt>>; closed: Record<string, number> };
+
+const empty = (): Book => ({ settled: {}, tried: {}, closed: {} });
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+function load(): Record<string, Book> {
+  const out: Record<string, Book> = {};
+  try {
+    const raw: unknown = JSON.parse(globalThis.localStorage?.getItem(KEY) ?? '{}');
+    if (!isObject(raw)) return out;
+    for (const [box, saved] of Object.entries(raw)) {
+      if (!isObject(saved)) continue;
+      const book = empty();
+      if (isObject(saved.settled)) for (const [hash, s] of Object.entries(saved.settled)) {
+        if (isObject(s) && (s.direction === 'sent' || s.direction === 'received')) {
+          book.settled[hash] = { direction: s.direction, msat: typeof s.msat === 'number' ? s.msat : null, at: typeof s.at === 'number' ? s.at : null };
+        }
+      }
+      if (isObject(saved.closed)) for (const [hash, at] of Object.entries(saved.closed)) if (typeof at === 'number') book.closed[hash] = at;
+      if (isObject(saved.tried)) for (const [hash, attempts] of Object.entries(saved.tried)) {
+        if (!isObject(attempts)) continue;
+        for (const [id, a] of Object.entries(attempts)) {
+          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(a.shared === true ? { shared: true as const } : {}), ...(isObject(a.before) && (a.before.state === 'none' || a.before.state === 'failed') ? { before: { state: a.before.state, at: typeof a.before.at === 'number' ? a.before.at : null } } : {}) };
+        }
+      }
+      out[box] = book;
+    }
+  } catch { /* unreadable: the box is asked again */ }
+  return out;
+}
+
+const store = createRoot(() => {
+  const [books, setBooks] = createSignal<Record<string, Book>>(load());
+  // Another window of this app wrote what it learned: this one shows it too.
+  globalThis.addEventListener?.('storage', (e) => { if ((e as StorageEvent).key === KEY) setBooks(load()); });
+  return { books, setBooks };
+});
+const bookOf = (box: string): Book => store.books()[box.toLowerCase()] ?? empty();
+const newest = <T,>(rows: Record<string, T>, at: (row: T) => number): Record<string, T> =>
+  Object.fromEntries(Object.entries(rows).sort((a, b) => at(b[1]) - at(a[1])).slice(0, KEEP));
+/** False once a save failed: what is saved is then older than what this window knows. */
+let saves = true;
+function change(box: string, edit: (book: Book) => void) {
+  // Read again first: another window may have written since.
+  const all = saves ? load() : { ...untrack(store.books) };
+  const id = box.toLowerCase();
+  const book = structuredClone(all[id] ?? empty());
+  edit(book);
+  // Attempts are never dropped to make room: a forgotten one could be paid again.
+  all[id] = { settled: newest(book.settled, (s) => s.at ?? 0), tried: book.tried, closed: newest(book.closed, (at) => at) };
+  store.setBooks(all);
+  try { globalThis.localStorage?.setItem(KEY, JSON.stringify(all)); } catch { saves = false; /* kept for this session */ }
+}
+
+/** The last "none" or "failed" read of each request, by box and hash. */
+const seen = new Map<string, NonNullable<Attempt['before']>>();
+const seenKey = (box: string, hash: string) => `${box.toLowerCase()} ${hash}`;
+
+/**
+ * Saved before a payment leaves: a restart in the middle still knows not to offer
+ * the request again. Every attempt has its own id (an operation id, when the
+ * payment has one). Only proof takes it away: its own answer ({@link endAttempt}),
+ * or the box's record of a payment that settled, or failed since it began. Never
+ * silence: the box writes its record just after the payment has left, so a box
+ * stopped in between has no record of a payment it did send.
+ */
+export function startAttempt(box: string, hash: string, id: string = crypto.randomUUID()): string {
+  const before = seen.get(seenKey(box, hash));
+  change(box, (b) => {
+    const attempts = (b.tried[hash] ??= {});
+    attempts[id] = { at: Date.now(), ...(before ? { before } : {}) };
+    if (Object.keys(attempts).length > 1) for (const a of Object.values(attempts)) a.shared = true;
+    delete b.closed[hash];
+  });
+  return id;
+}
+/**
+ * The attempt answered. `not_paid`: proven for this very attempt (it never left, or
+ * the box says it failed for good); says nothing about any other attempt at the same
+ * request. `open`: anything else, a settled answer too: the box's record decides,
+ * so another window never sees the attempt gone before it can see "paid".
+ */
+export function endAttempt(box: string, hash: string, id: string, outcome: 'not_paid' | 'open') {
+  if (outcome === 'open') return;
+  // What the box said before may be older than this attempt's own failure: the next attempt starts not knowing.
+  seen.delete(seenKey(box, hash));
+  change(box, (b) => {
+    const attempts = b.tried[hash];
+    if (!attempts?.[id]) return;
+    delete attempts[id];
+    if (!Object.keys(attempts).length) delete b.tried[hash];
+  });
+}
+/**
+ * This failure is the attempt's own: no other attempt was ever open beside it, and the
+ * box dates it after the attempt began and after what it said before. A failure without
+ * a time proves nothing.
+ */
+function failedSince(attempts: Record<string, Attempt> | undefined, record: PaymentRecord): boolean {
+  const open = Object.values(attempts ?? {});
+  if (open.length !== 1 || record.state !== 'failed' || record.direction !== 'sent' || record.at_ms === null) return false;
+  const [{ at, before, shared }] = open;
+  // The box dates its records in whole seconds: one in the attempt's own second is not older than it.
+  if (shared || before === undefined || record.at_ms < Math.floor(at / 1000) * 1000) return false;
+  return before.state === 'none' || (before.at !== null && record.at_ms > before.at);
+}
+/** Tests only. */
+export function resetPaymentRecords() {
+  try { globalThis.localStorage?.removeItem(KEY); } catch { /* none */ }
+  saves = true;
+  seen.clear();
+  store.setBooks({});
+}
+
+export type ChatRequest = { bolt11: string; hash: string; own: boolean; expiresAtMs: number };
+export type PaymentRecords = {
+  settled: (hash: string) => Settled | null;
+  tried: (hash: string) => boolean;
+  /** The last read this session, or "none" for one that closed unpaid; undefined before the box has answered. */
+  record: (hash: string) => PaymentRecord | undefined;
+  /** Ask the box now: for this one, or for every request in the chat that is not settled. */
+  refresh: (hash?: string) => Promise<void>;
+};
+
+export function createPaymentRecords(opts: {
+  box: () => string;
+  requests: () => ChatRequest[];
+  read: (bolt11: string[]) => Promise<PaymentRecord[]>;
+  /** The box answers at all right now. */
+  live: () => boolean;
+  /** Changes when a payment made here ended. */
+  changed?: () => unknown;
+  /** A new object each time a pending result was checked: the box's record may say more now. */
+  checked?: () => object | null;
+}): PaymentRecords {
+  const [records, setRecords] = createSignal<Record<string, PaymentRecord>>({});
+  const book = createMemo(() => bookOf(opts.box()));
+  /** Settled as kept, or as the box just said: the device keeps only the newest, and an older one is no less paid. */
+  const settledOf = (hash: string): Settled | null => {
+    const read = records()[hash];
+    return book().settled[hash] ?? (read?.state === 'settled' && read.direction !== null ? { direction: read.direction, msat: read.amount_msat, at: read.at_ms } : null);
+  };
+  /** Newest first: what is on screen is answered first. */
+  const open = () => opts.requests().filter((r) => !settledOf(r.hash) && !book().closed[r.hash]).reverse();
+  let running: Promise<void> | null = null;
+  /** Asked for since the running read began: some hashes, or everything open. */
+  let queued: Set<string> | 'all' | null = null;
+  let alive = true;
+  onCleanup(() => { alive = false; });
+
+  /** At most {@link READ_MAX} of them. False: nobody is there to hear the rest. */
+  const readBatch = async (asked: ChatRequest[]): Promise<boolean> => {
+    const box = untrack(opts.box);
+    const answers = await opts.read(asked.map((r) => r.bolt11)).catch(() => null);
+    // Another box, or the chat is gone: this answer is about something else.
+    if (!alive || untrack(opts.box) !== box) return false;
+    const got: Record<string, PaymentRecord> = {};
+    asked.forEach((r, i) => {
+      const a = answers?.[i];
+      // Only an answer for exactly this hash; anything else is no answer.
+      got[r.hash] = a && a.payment_hash === r.hash ? a : { payment_hash: r.hash, direction: null, state: 'unread', amount_msat: null, at_ms: null };
+    });
+    setRecords((old) => ({ ...old, ...got }));
+    const now = Date.now();
+    const settled = Object.values(got).filter((r) => r.state === 'settled' && r.direction !== null);
+    const closed = asked.filter((r) => r.expiresAtMs + CLOSED_AFTER_MS < now && (got[r.hash].state === 'none' || got[r.hash].state === 'failed'));
+    const failed = asked.filter((r) => failedSince(untrack(book).tried[r.hash], got[r.hash]));
+    for (const { hash } of asked) {
+      const { state, at_ms } = got[hash];
+      if (state === 'none' || state === 'failed') seen.set(seenKey(box, hash), { state, at: at_ms });
+    }
+    if (settled.length || closed.length || failed.length) change(box, (b) => {
+      for (const r of failed) if (failedSince(b.tried[r.hash], got[r.hash])) delete b.tried[r.hash];
+      for (const r of settled) { b.settled[r.payment_hash] = { direction: r.direction!, msat: r.amount_msat, at: r.at_ms }; delete b.tried[r.payment_hash]; }
+      // "Failed" may be an earlier attempt's: it closes nothing while one is not answered for.
+      for (const r of closed) if (!b.tried[r.hash]) b.closed[r.hash] = now;
+    });
+    return true;
+  };
+  /** One read at a time; a call during one gets an answer read after it was asked. */
+  const refresh = (hash?: string | string[]): Promise<void> => {
+    const hashes = hash === undefined ? null : [hash].flat();
+    queued = hashes === null || queued === 'all' ? 'all' : new Set([...(queued ?? []), ...hashes]);
+    running ??= (async () => {
+      // Never done before `running` is set: a call meanwhile is queued, and the end below is seen at once.
+      await null;
+      try {
+        while (queued && alive && untrack(opts.live)) {
+          const wanted = queued;
+          queued = null;
+          const asked = untrack(open).filter((r) => wanted === 'all' || wanted.has(r.hash));
+          // Another box meanwhile: the rest of this list is not its; what was queued for it is read next.
+          for (let i = 0; i < asked.length; i += READ_MAX) if (!await readBatch(asked.slice(i, i + READ_MAX))) break;
+        }
+      } finally { running = null; queued = null; }
+    })();
+    return running;
+  };
+
+  // A memo: a message list read again with the same requests asks nothing.
+  const wanted = createMemo(() => (opts.live() ? `${opts.box()} ${open().map((r) => r.hash).sort().join()}` : ''));
+  createEffect(on(wanted, (now, before) => {
+    // One that settled leaves the list; only a new one, another box or a box that is back is a reason to ask.
+    const had = new Set(before?.split(/[ ,]/));
+    if (now.split(/[ ,]/).some((part) => part && !had.has(part))) void refresh();
+  }));
+  const ended = createMemo(() => opts.changed?.());
+  createEffect(on(ended, () => { void refresh(); }, { defer: true }));
+  createEffect(on(() => opts.checked?.() ?? null, () => { void refresh(); }, { defer: true }));
+
+  const shown = () => document.visibilityState !== 'hidden';
+  const back = () => { if (shown()) void refresh(); };
+  document.addEventListener('visibilitychange', back);
+  window.addEventListener('focus', back);
+  const timer = setInterval(() => {
+    if (!shown()) return;
+    const now = Date.now();
+    // Only those that can change by themselves, not every open request in the chat.
+    const waits = untrack(() => open().filter((r) => r.own
+      ? now < r.expiresAtMs + AFTER_EXPIRY_MS && records()[r.hash]?.state !== 'hidden'
+      : (!!book().tried[r.hash] && now < r.expiresAtMs + CLOSED_AFTER_MS) || (records()[r.hash]?.state === 'open' && records()[r.hash]?.direction === 'sent')).map((r) => r.hash));
+    if (waits.length) void refresh(waits);
+  }, POLL_MS);
+  onCleanup(() => {
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', back);
+    window.removeEventListener('focus', back);
+  });
+
+  return {
+    settled: settledOf,
+    tried: (hash) => book().tried[hash] !== undefined,
+    record: (hash) => records()[hash]
+      ?? (book().closed[hash] ? { payment_hash: hash, direction: null, state: 'none', amount_msat: null, at_ms: null } : undefined),
+    refresh,
+  };
+}
+
+export type PayerState = 'settled' | 'unresolved' | 'untold' | 'checking' | 'expired' | 'unread' | 'payable';
+/**
+ * What the card of a request someone sent the owner may say and offer.
+ * `session`: the box's reply to a payment made here since the app started.
+ * `untold`: tried, expired, and the box has no word of how it ended.
+ * Pay is offered only when the box has no payment for it, or one that failed
+ * for good; a session that may not read payments (`hidden`) keeps the box's own
+ * refusal of a second payment as its guard.
+ */
+export function payerState(o: { settled: Settled | null; record: PaymentRecord | undefined; tried: boolean; session: string | undefined; expired: boolean }): PayerState {
+  const sent = o.record?.direction === 'sent' ? o.record.state : null;
+  if (o.settled?.direction === 'sent' || sent === 'settled' || o.session === 'settled') return 'settled';
+  if (sent === 'open') return 'unresolved';
+  // An attempt without an answer outranks "none" (the box may have stopped before it wrote
+  // its record) and "failed" (that may be an earlier attempt's).
+  if (o.tried || (sent !== 'failed' && o.session !== undefined && o.session !== 'failed')) {
+    return o.expired && o.record !== undefined && o.record.state !== 'unread' ? 'untold' : 'unresolved';
+  }
+  if (o.record === undefined) return 'checking';
+  if (o.expired) return 'expired';
+  return o.record.state === 'unread' ? 'unread' : 'payable';
+}
