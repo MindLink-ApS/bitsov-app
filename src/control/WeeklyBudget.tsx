@@ -210,7 +210,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
         </details>
       </>}>
         {(until) => <p class="spend-line" data-weekly-paused>
-          <span class="dot warn" /> <span class="line-text">{t('weeklyPaused', pausedHoursLeft(until()))}</span>
+          <span class="dot warn" /> <span class="line-text">{t('weeklyPaused', pausedHoursLeft(until(), props.now))}</span>
         </p>}
       </Show>
       </Show>

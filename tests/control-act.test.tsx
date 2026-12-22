@@ -1530,6 +1530,44 @@ describe('acting from the track', () => {
       expect(withdrawLine()).toBe('The request was withdrawn. Nothing was paid.');
     });
 
+    // Every bar that can show an approval wait uses the one own-Mac card: none says the old words.
+    const waitingBudget = () => ({
+      paused: false, waiting_for_owner: true, preset: 'careful',
+      autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null },
+      ceiling_msat: 500000, spent_msat: 0, unsettled_msat: 0, rows: [], presets: [], window_ms: WINDOW, max_daily_msat: 100000000, node_grant: null,
+    });
+    const pendingSpend = () => view('pending', { pending: { op_id: 'ab12', expires_at_ms: Date.now() + 900_000, owner_action: 'konsensus grant --op ab12', owner_can_grant: true } });
+    const OLD_WORDS = /Den, der ejer boksen|Whoever owns the box|Your box needs one yes|Din boks skal have ét ja|cannot approve it for you|kan ikke godkende for dig/;
+
+    it.each([
+      ['the chat, through the budget bar (the box waits for its owner)', true, 'chat'],
+      ['the chat, through the spend bar', false, 'chat'],
+      ['the wallet', false, 'wallet'],
+    ] as const)('%s: the own-Mac card, never the old words', async (_, viaBudget, where) => {
+      const host = box(false, 'seed_password_not_typed', false);
+      host.spend.v = pendingSpend();
+      vi.stubGlobal('__TAURI_INTERNALS__', (() => {
+        const internals = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__;
+        const invoke = internals.invoke;
+        return { ...internals, invoke: (cmd: string, args?: Record<string, unknown>) => (viaBudget && cmd === 'budget_status' ? Promise.resolve(waitingBudget()) : invoke(cmd, args)) };
+      })());
+      await openShell({ waitCost: false });
+      if (where === 'wallet') {
+        await waitFor(() => expect($('[data-profile]')).not.toBeNull());
+        $<HTMLButtonElement>('[data-profile]')!.click();
+        await waitFor(() => expect($('[data-open-wallet]')).not.toBeNull());
+        $<HTMLButtonElement>('[data-open-wallet]')!.click();
+      } else {
+        type('[data-composer] textarea', 'gm Robin');
+      }
+      await waitFor(() => expect($('[data-own-mac-off="not_started_here"]')).not.toBeNull());
+      if (viaBudget) expect($('[data-budget="waiting"] [data-own-mac-off]')).not.toBeNull();
+      await waitFor(() => expect(host.used('spend_cancel')).toHaveLength(1));
+      expect(mount.textContent).not.toMatch(OLD_WORDS);
+      expect(mount.textContent).not.toMatch(SENDS_AWAY);
+      expect($('[data-approval="pending"]')).toBeNull();
+    });
+
     it('an older host that does not say who started the box changes nothing', async () => {
       const host = box(undefined, 'seed_password_not_typed');
       await openShell();

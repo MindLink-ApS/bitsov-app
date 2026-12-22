@@ -3729,7 +3729,7 @@ export function ControlCenter(props: Props) {
               stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={<>
               {/* Node #696: after an owner device was added or removed, approvals pause; said once, plainly. */}
               <Show when={approvalsCapable() && approvalsPausedUntil()}>
-                {(until) => <p class="spend-line" data-approvals-paused><span class="dot warn" /> <span class="line-text">{tr('weeklyPaused', pausedHoursLeft(until()))}</span></p>}
+                {(until) => <p class="spend-line" data-approvals-paused><span class="dot warn" /> <span class="line-text">{tr('weeklyPaused', pausedHoursLeft(until(), now()))}</span></p>}
               </Show>
               {/* A discovery error shows on its own, even when the very first read failed. */}
               <Show when={canApprove() || (approvalsCapable() && approvalsError() !== null)}>
@@ -3828,15 +3828,18 @@ export function ControlCenter(props: Props) {
         approvalOpen={callApproval()}
         approval={<Show when={callApproval()}>
           <div data-call-approval>
+            {/* A box on this Mac that cannot approve: its own card says why and what to do; nothing here asks it again. */}
+            <Show when={!actions.ownMacOff?.()}>
             <strong>{tr(canStillAnswer() || answerCallEnded() ? 'caApproveSpendingBeforeAnswering' : 'caApproveSpendingBeforeCalling')}</strong>
             <p class="hint">{tr(answerCallEnded() ? 'caApproveAfterEndedCall' : 'caSpendingNeedsApprovalAfterApprovalPressCallOrAccept')}</p>
+            </Show>
             <Show when={callApprovalPeer() && spend()?.state === 'pending' && spend()?.pending && !callBudgetPending()}>
               <p class="hint" data-call-pending-budget-hint>{tr('caPendingRequestMayNotCoverCall')}</p>
             </Show>
             {/* On a Mac's own box with no weekly budget yet the call is paid from one: its card, not a console request. */}
             <Show when={weeklyNeeded() ? weeklyCard(actions) : null} fallback={<>
             <SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={{ ...actions, moneyBlocked: callApprovalBlocked, approve: approveCallSpending }} requestBudgetMsat={callBudgetMsat()} stays={tr(answerCallEnded() ? 'caApproveAfterEndedCall' : 'caNothingIsPaidUntilYouPressCallOrAccept')} />
-            <Show when={!spend()?.pending && spend()?.state !== 'pending' && spend()?.state !== 'unavailable'}>
+            <Show when={!actions.ownMacOff?.() && !spend()?.pending && spend()?.state !== 'pending' && spend()?.state !== 'unavailable'}>
               <Show when={callBudgetSats() !== null}>
                 <label>{tr('caBudgetToRequestSats')}
                   <input type="number" min="1" max="100000" step="1" data-call-budget-sats value={callBudgetSats() ?? ''} disabled={callApproving()} onInput={e => setCallBudgetSats(e.currentTarget.value)} />
@@ -10841,22 +10844,12 @@ const ownMacWithdrawn = (key: object) => {
   return s;
 };
 
-function SpendBar(props: { spend: SpendView | null; error: string | undefined; now: number; actions: Actions; hasPending?: boolean; pendingKey?: string; foldWhenClear?: boolean; stays?: string; requestBudgetMsat?: number }) {
-  const line = () => spendLine(props.spend, props.now);
-  const stays = () => line().open ? tr('spendWaitReplacement') : props.stays ?? spendWaitDefault();
-  const minutes = (ms: number) => Math.max(1, Math.ceil((ms - props.now) / 60_000));
-  // One Ask again at a time: a double click must not print two requests at the node.
-  const [asking, setAsking] = createSignal(false);
-  usePairingActivity(asking);
-  const askAgain = async () => {
-    if (props.actions.moneyBlocked() || asking()) return;
-    setAsking(true);
-    try {
-      await props.actions.approve(props.requestBudgetMsat);
-    } finally {
-      setAsking(false);
-    }
-  };
+/**
+ * The one card for a box on this Mac that cannot approve, used by every bar that can show an
+ * approval wait (SpendBar, BudgetBar; the call panel and the wallet show SpendBar): the true reason,
+ * one step, and the waiting request withdrawn. Nothing when the box can approve, or is elsewhere.
+ */
+function OwnMacCard(props: { spend: SpendView | null; actions: Actions }) {
   // On this Mac's own box that cannot approve: no request waits behind a card nobody can answer
   // here. Each node request is withdrawn once; the card says so and why.
   const ownOff = () => props.actions.ownMacOff?.() ?? null;
@@ -10887,15 +10880,37 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
     : w.phase === 'withdrawing' ? tr('ownMacWithdrawing')
     : tr('ownMacNotWithdrawn', new Date(w.expiresAtMs).toLocaleTimeString(language() === 'da' ? 'da-DK' : 'en-GB', { hour: '2-digit', minute: '2-digit' }));
   return (
+    <Show when={ownOff()}>
+      {(why) => (
+        <div class="approval" data-approval="own-mac-off" data-own-mac-off={why()}>
+          <p><strong>{tr(OWN_MAC_OFF_LINES[why()][0])}</strong> {tr(OWN_MAC_OFF_LINES[why()][1])}</p>
+          <Show when={withdrawn()}>{(w) => <p class="hint" role="status" data-own-mac-withdrawn={w().phase}>{withdrawLine(w())}</p>}</Show>
+        </div>
+      )}
+    </Show>
+  );
+}
+
+function SpendBar(props: { spend: SpendView | null; error: string | undefined; now: number; actions: Actions; hasPending?: boolean; pendingKey?: string; foldWhenClear?: boolean; stays?: string; requestBudgetMsat?: number }) {
+  const line = () => spendLine(props.spend, props.now);
+  const stays = () => line().open ? tr('spendWaitReplacement') : props.stays ?? spendWaitDefault();
+  const minutes = (ms: number) => Math.max(1, Math.ceil((ms - props.now) / 60_000));
+  // One Ask again at a time: a double click must not print two requests at the node.
+  const [asking, setAsking] = createSignal(false);
+  usePairingActivity(asking);
+  const askAgain = async () => {
+    if (props.actions.moneyBlocked() || asking()) return;
+    setAsking(true);
+    try {
+      await props.actions.approve(props.requestBudgetMsat);
+    } finally {
+      setAsking(false);
+    }
+  };
+  const ownOff = () => props.actions.ownMacOff?.() ?? null;
+  return (
     <div class="spend" data-spend={props.spend?.state ?? 'unknown'}>
-      <Show when={ownOff()}>
-        {(why) => (
-          <div class="approval" data-approval="own-mac-off" data-own-mac-off={why()}>
-            <p><strong>{tr(OWN_MAC_OFF_LINES[why()][0])}</strong> {tr(OWN_MAC_OFF_LINES[why()][1])}</p>
-            <Show when={withdrawn()}>{(w) => <p class="hint" role="status" data-own-mac-withdrawn={w().phase}>{withdrawLine(w())}</p>}</Show>
-          </div>
-        )}
-      </Show>
+      <OwnMacCard spend={props.spend} actions={props.actions} />
       <Show when={line().open}>
         <details class="quiet-detail passive-status" data-spend-status open={Boolean(props.spend?.pending)}>
           <summary aria-label={tr('uiSpendingStatus')} title={tr('uiSpendingStatus')}>ⓘ</summary>
@@ -11220,6 +11235,9 @@ function BudgetBar(props: {
           <p class="spend-line" data-budget-paused>
             <span class="dot warn" /> <span class="line-text">{tr('uiPaymentsArePausedNewAppPaymentsAreBlocked')}</span>
           </p>
+        </Match>
+        <Match when={props.stand.kind === 'waiting' && props.actions.ownMacOff?.()}>
+          <OwnMacCard spend={props.spend} actions={props.actions} />
         </Match>
         <Match when={props.stand.kind === 'waiting'}>
           <Show when={weeklyCard(props.actions)} fallback={
