@@ -125,3 +125,61 @@ describe('whose call the close asks about', () => {
     expect(callToEndOnHide(IDLE, [call({ phase: 'ended', state: 'ended', peer: 'robin' })])).toBeNull();
   });
 });
+
+describe('one listener for the life of the page', () => {
+  /** As the real window: a listener counts only once its promise has resolved, a moment after it was asked for. */
+  function slowWindow() {
+    const handlers = new Set<(event: { preventDefault(): void }) => void | Promise<void>>();
+    const waiting: (() => void)[] = [];
+    let asked = 0;
+    const win: ClosableWindow = {
+      onCloseRequested: (handler) => { asked += 1; return new Promise((resolve) => { waiting.push(() => { handlers.add(handler); resolve(() => { handlers.delete(handler); }); }); }); },
+      destroy: vi.fn(async () => {}),
+    };
+    const close = () => {
+      let held = false;
+      for (const handler of [...handlers]) void handler({ preventDefault: () => { held = true; } });
+      if (!held) void win.destroy();
+    };
+    return { win, handlers, close, asked: () => asked, attach: async () => { waiting.splice(0).forEach((done) => done()); await Promise.resolve(); await Promise.resolve(); } };
+  }
+  function start(name: string | null) {
+    const w = slowWindow();
+    const hide = vi.fn(async () => {});
+    const [inCall, setInCall] = createSignal(name);
+    let guard!: ReturnType<typeof createCallQuitGuard>;
+    const stop = createRoot((dispose) => { guard = createCallQuitGuard(inCall, () => w.win, () => ({ hide, endCall: async () => {} })); return dispose; });
+    return { ...w, hide, setInCall, guard, stop };
+  }
+
+  it('a close right after a call ends, or starts, never destroys the window', async () => {
+    const s = start('Robin');
+    await s.attach();
+    s.setInCall(null);
+    s.close();
+    expect(s.win.destroy).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(s.hide).toHaveBeenCalledTimes(1));
+    s.setInCall('Kim');
+    s.close();
+    expect(s.win.destroy).not.toHaveBeenCalled();
+    expect(s.guard.asking()).toBe('Kim');
+    s.stop();
+  });
+
+  it('ten calls leave the one listener there was', async () => {
+    const s = start(null);
+    await s.attach();
+    for (let i = 0; i < 10; i++) { s.setInCall('Robin'); s.setInCall(null); await s.attach(); }
+    expect(s.asked()).toBe(1);
+    expect(s.handlers.size).toBe(1);
+    s.stop();
+    expect(s.handlers.size).toBe(0);
+  });
+
+  it('a page that goes before its listener is there drops it when it comes', async () => {
+    const s = start(null);
+    s.stop();
+    await s.attach();
+    expect(s.handlers.size).toBe(0);
+  });
+});

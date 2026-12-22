@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
 import type { CallView } from './call';
 
 /** The parts of a Tauri window this guard uses (getCurrentWindow() on desktop). */
@@ -59,22 +59,26 @@ export function createCallQuitGuard(
       .catch(() => { /* The window stays; nothing else changes. */ })
       .finally(() => { ending = false; });
   };
+  createEffect(() => { if (!live()) setAsking(null); });
+  // Where the window hides, one listener lives as long as the page: a new one is only there once its
+  // promise resolves, and a close in between would destroy the window. So calls never replace it; the
+  // handler reads what is on at that moment. Elsewhere it is there during a call only.
+  const listening = createMemo(() => keeping() || live());
   createEffect(() => {
-    if (!live()) setAsking(null);
-    if (!live() && !keeping()) return;
+    if (!listening()) return;
     let w: ClosableWindow | null;
-    try { w = win(); } catch { return; /* No window API here: nothing to guard. */ }
+    try { w = untrack(win); } catch { return; /* No window API here: nothing to guard. */ }
     if (!w || typeof w.onCloseRequested !== 'function') return; /* No close events here: nothing to guard. */
     let unlisten: (() => void) | null = null;
     let disposed = false;
-    w.onCloseRequested((event) => {
+    w.onCloseRequested((event) => untrack(() => {
       const name = inCallWith();
       const k = keep();
       if (name === null && k === null) return;
       event.preventDefault();
       if (name !== null) { setAsking(name); return; }
       if (k) endAndHide(k);
-    }).then((stop) => { if (disposed) stop(); else unlisten = stop; }, () => { /* No window API: nothing to guard. */ });
+    })).then((stop) => { if (disposed) stop(); else unlisten = stop; }, () => { /* No window API: nothing to guard. */ });
     onCleanup(() => { disposed = true; unlisten?.(); });
   });
   return {
