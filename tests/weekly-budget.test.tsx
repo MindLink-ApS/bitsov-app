@@ -146,7 +146,7 @@ describe('the weekly budget card', () => {
     expect($('[data-weekly-title]')!.textContent).toBe(title);
   });
 
-  it('never prompts Touch ID for numbers other than the ones the card asked for, and shows the node numbers', async () => {
+  it('never prompts Touch ID for numbers other than the ones the card asked for, and keeps its own numbers', async () => {
     const other = weeklyView(true, { request: { kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS, daily_msat: 5_000_000, per_call_max_msat: 2_000_000 } } });
     expect(asksForOurTerms(other)).toBe(false);
     expect(asksForOurTerms(weeklyView(true))).toBe(true);
@@ -155,9 +155,9 @@ describe('the weekly budget card', () => {
     await waitFor(() => expect($('[data-weekly-error]')).not.toBeNull());
     expect(calls).toEqual(['ask']);
     expect($('[data-weekly-error]')!.textContent).toBe('Your box asked for different numbers than this card shows. Nothing was approved.');
-    // The card now states what the node asked for, not the app's numbers.
-    expect(visible()).toContain("5\u202f000 sats");
-    expect(visible()).toContain("2\u202f000 sats");
+    // Idle again, the card states its own offer: never the numbers of a request it did not take up.
+    expect(visible()).not.toContain("5\u202f000 sats");
+    expect(visible()).toContain("2\u202f500 sats");
     expect($<HTMLButtonElement>('[data-weekly-ask]')!.disabled).toBe(false);
   });
 
@@ -636,3 +636,110 @@ describe('weekly budget in the app', () => {
     expect($('[data-weekly-budget]')).toBeNull();
   });
 });
+
+describe('the weekly card shows what it asks, and asks what it shows', () => {
+  let dispose: (() => void) | undefined;
+  let mount: HTMLElement;
+  afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); setLanguagePref('en'); });
+  const SMALL = { daily_msat: 1_000_000, weekly_msat: 7_000_000, per_call_max_msat: 700_000, days: 7 };
+  const line = () => (mount.querySelector('[data-weekly-terms-line]')?.textContent ?? '').replace(/\u202f/g, ' ');
+  async function card(offer: () => import('../src/control/ownerApproval').WeeklyOffer, actions: Partial<WeeklyActions>) {
+    const asked: unknown[] = [];
+    const all: WeeklyActions = {
+      weeklyAsk: async (terms) => { asked.push(terms); return { ok: true, value: weeklyView(true) }; },
+      weeklySelfApprove: async () => ({ ok: false, error: { code: 'device_cancelled', message: 'Cancelled.' } }),
+      weeklyOpen: async () => ({ ok: false, error: { code: 'node', message: 'x' } }),
+      approvalStatus: async () => ({ ok: true, value: weeklyView(false) }),
+      ...actions,
+    };
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <WeeklyBudgetCard offer={offer()} actions={all} now={Date.now()} />, mount);
+    return asked;
+  }
+
+  it('after a cancelled approval the current offer is shown, and the next press asks exactly that', async () => {
+    const { createSignal } = await import('solid-js');
+    const [offer, setOffer] = createSignal<import('../src/control/ownerApproval').WeeklyOffer>({ self: true, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
+    const asked = await card(offer, {});
+    expect(line()).toContain('2 500 sats a day');
+    (mount.querySelector('[data-weekly-ask]') as HTMLButtonElement).click();
+    await waitFor(() => expect(mount.querySelector('[data-weekly-error]')).not.toBeNull());
+    expect(asked).toEqual([WEEKLY_BUDGET_TERMS]);
+    // The box now allows less: the idle card says so, not the cancelled request's numbers.
+    setOffer({ self: true, pausedUntilMs: null, asked: SMALL });
+    await waitFor(() => expect(line()).toContain('1 000 sats a day'));
+    (mount.querySelector('[data-weekly-ask]') as HTMLButtonElement).click();
+    await waitFor(() => expect(asked).toHaveLength(2));
+    expect(asked[1]).toEqual(SMALL);
+  });
+
+  it('a request with other numbers than the card shows is refused, and the idle line keeps the card’s own numbers', async () => {
+    const { createSignal } = await import('solid-js');
+    const [offer] = createSignal<import('../src/control/ownerApproval').WeeklyOffer>({ self: false, pausedUntilMs: null, asked: SMALL });
+    let approved = 0;
+    await card(offer, {
+      weeklyAsk: async () => ({ ok: true, value: weeklyView(false) }),
+      weeklySelfApprove: async () => { approved++; return { ok: false, error: { code: 'node', message: 'x' } }; },
+    });
+    (mount.querySelector('[data-weekly-ask]') as HTMLButtonElement).click();
+    await waitFor(() => expect(mount.querySelector('[data-weekly-error]')).not.toBeNull());
+    expect(mount.querySelector('[data-weekly-waiting]')).toBeNull();
+    expect(line()).toContain('1 000 sats a day');
+    expect(line()).not.toContain('2 500');
+    expect(approved).toBe(0);
+  });
+
+  it('a box that is quiet does not hide a request that waits on another device: both are said', async () => {
+    const { createSignal } = await import('solid-js');
+    const [offer, setOffer] = createSignal<import('../src/control/ownerApproval').WeeklyOffer>({ self: false, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
+    await card(offer, { weeklyAsk: async () => ({ ok: true, value: weeklyView(false) }) });
+    (mount.querySelector('[data-weekly-ask]') as HTMLButtonElement).click();
+    await waitFor(() => expect(mount.querySelector('[data-weekly-waiting]')).not.toBeNull());
+    setOffer({ self: false, pausedUntilMs: null, quiet: true });
+    await waitFor(() => expect(mount.querySelector('[data-weekly-quiet]')).not.toBeNull());
+    expect(mount.querySelector('[data-weekly-waiting]')).not.toBeNull();
+    // Nothing new is offered on an old report.
+    expect(mount.querySelector('[data-weekly-ask]')).toBeNull();
+  });
+
+  it('one value for the press: after a cancel and a changed offer, every state until the answer shows what is asked', async () => {
+    const { createSignal } = await import('solid-js');
+    const [offer, setOffer] = createSignal<import('../src/control/ownerApproval').WeeklyOffer>({ self: true, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
+    let release: ((v: { ok: true; value: ApprovalView }) => void) | null = null;
+    let releaseSign: ((v: { ok: false; error: ActionError }) => void) | null = null;
+    const asked: unknown[] = [];
+    const states: string[] = [];
+    const look = () => states.push(`${mount.querySelector('[data-weekly-budget]')!.getAttribute('data-weekly-budget')}:${line()}`);
+    await card(offer, {
+      weeklyAsk: (terms) => { asked.push(terms); return new Promise((r) => { release = r as never; }); },
+      weeklySelfApprove: () => new Promise((r) => { releaseSign = r as never; }),
+    });
+    const press = () => (mount.querySelector('[data-weekly-ask]') as HTMLButtonElement).click();
+    // First press, cancelled at Touch ID.
+    press();
+    await waitFor(() => expect(release).not.toBeNull());
+    release!({ ok: true, value: weeklyView(true) });
+    await waitFor(() => expect(releaseSign).not.toBeNull());
+    releaseSign!({ ok: false, error: { code: 'device_cancelled', message: 'Cancelled.' } });
+    await waitFor(() => expect(mount.querySelector('[data-weekly-error]')).not.toBeNull());
+    // The box now allows less; the second press asks it and shows it in every state until the answer.
+    setOffer({ self: true, pausedUntilMs: null, asked: SMALL });
+    await waitFor(() => expect(line()).toContain('1 000 sats a day'));
+    release = null; releaseSign = null;
+    look();
+    press();
+    look();
+    await waitFor(() => expect(release).not.toBeNull());
+    look();
+    release!({ ok: true, value: weeklyView(true, { request: { kind: 'weekly_budget', terms: { ...SMALL } } }) });
+    await waitFor(() => expect(releaseSign).not.toBeNull());
+    look();
+    releaseSign!({ ok: false, error: { code: 'device_cancelled', message: 'Cancelled.' } });
+    await waitFor(() => expect(mount.querySelector('[data-weekly-budget]')!.getAttribute('data-weekly-budget')).toBe('idle'));
+    look();
+    expect(asked[1]).toEqual(SMALL);
+    for (const st of states) expect(st, st).toContain('1 000 sats a day');
+  });
+});
+

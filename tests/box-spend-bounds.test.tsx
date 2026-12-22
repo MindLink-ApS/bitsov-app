@@ -110,6 +110,14 @@ describe('the checks before Confirm use the reported figures', () => {
     expect(sendPrecheck(input({ budget: book({ node_grant: null, spend_bounds: undefined }) }))).toBeNull();
   });
 
+  it('bounds kept from before a failed read (old) are not used to refuse: any of them may have been raised since', () => {
+    const low = { per_payment_max_msat: 3_000_000, daily_max_msat: 3_000_000, weekly_max_msat: 3_000_000, max_msat_per_10_minutes: 4_000_000 };
+    expect(sendPrecheck(input({ budget: book({ node_grant: null, spend_bounds: bounds({ ...low, old: true }) }) }))).toBeNull();
+    expect(sendPrecheck(input({ budget: book({ spend_bounds: bounds({ ...low, old: true }) }) }))).toBeNull();
+    // Read now, the same figures refuse.
+    expect(sendPrecheck(input({ budget: book({ node_grant: null, spend_bounds: bounds(low) }) }))?.code).toBe('per_payment');
+  });
+
   it('a 5 000-sat payment passes on a beta box with a beta grant', () => {
     expect(sendPrecheck(input())).toBeNull();
   });
