@@ -6951,6 +6951,8 @@ type PayReview =
  */
 /** The least height an overlay above the field stays usable at: its search row and a few rows. */
 const OVERLAY_MIN_ROOM = 180;
+/** The same least height in root text heights, so it grows with larger text. */
+const OVERLAY_MIN_ROWS_REM = 8;
 
 function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'end', clear?: HTMLElement): () => void {
   const gap = 8, edge = 8;
@@ -6971,7 +6973,9 @@ function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'e
     // the smallest phone; with very large text it is not, and the overlay may reach over the bar
     // instead of shrinking to nothing.
     const head = anchor.closest('.track')?.querySelector(':scope > .track-head')?.getBoundingClientRect();
-    const usable = Math.min(0.4 * layoutH, OVERLAY_MIN_ROOM);
+    // The least usable height grows with the text: a search row and a few rows of choices at this size.
+    const rem = parseFloat(getComputedStyle(root).fontSize) || 16;
+    const usable = Math.min(0.4 * layoutH, Math.max(OVERLAY_MIN_ROOM, OVERLAY_MIN_ROWS_REM * rem));
     const ceiling = head && top - gap - edge - head.bottom >= usable ? Math.max(viewTop, head.bottom) : viewTop;
     pop.style.setProperty('--overlay-room', `${Math.max(0, top - gap - ceiling - edge)}px`);
     pop.style.bottom = `${layoutH - (top - gap)}px`;
