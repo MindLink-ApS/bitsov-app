@@ -3204,7 +3204,7 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect($('[data-call-panel="calling"]')).not.toBeNull());
     const note = $('[data-call-panel] [data-call-network-note]');
     if (stun) expect(note).toBeNull();
-    else expect(note?.textContent).toMatch(/calls may not connect across networks/i);
+    else expect(note?.textContent).toMatch(/calls may not connect between networks/i);
     expect(mount.querySelectorAll('[data-call-network-note]').length).toBe(stun ? 0 : 1);
     $<HTMLButtonElement>('[data-call-hangup]')!.click();
   });
@@ -4402,7 +4402,7 @@ describe('calls in the shell', () => {
     $<HTMLButtonElement>('[data-open-settings]')!.click();
     $<HTMLButtonElement>('[data-tab="general"]')!.click();
     await vi.waitFor(() => expect($('[data-call-settings]')).not.toBeNull());
-    expect(text('[data-stun-note]')).toMatch(/No STUN server: calls contact no third party/);
+    expect(text('[data-stun-note]')).toMatch(/^Calls work only on the same network\. Choose a helper \(STUN\)/);
     const input = $<HTMLInputElement>('[data-stun-input]')!;
     input.value = 'turn:relay.example.org';
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -4410,7 +4410,7 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect(text('[data-stun-error]')).toMatch(/TURN relays are not supported/));
     // A typed turn: entry is refused and changes nothing.
     expect(localStorage.getItem('bitsov.stun')).toBeNull();
-    expect(text('[data-stun-note]')).toMatch(/No STUN server/);
+    expect(text('[data-stun-note]')).toMatch(/^Calls work only on the same network/);
     input.value = 'stun:own-node.example:3478';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     $<HTMLButtonElement>('[data-stun-save]')!.click();
@@ -4546,7 +4546,7 @@ describe('calls in the shell', () => {
     $<HTMLButtonElement>('[data-open-settings]')!.click();
     $<HTMLButtonElement>('[data-tab="general"]')!.click();
     await vi.waitFor(() => expect($('[data-stun-note]')?.getAttribute('data-stun-using')).toBe('none'));
-    expect(text('[data-stun-note]')).toMatch(/No STUN server: calls contact no third party/);
+    expect(text('[data-stun-note]')).toMatch(/^Calls work only on the same network\. Choose a helper \(STUN\)/);
     expect($('[data-stun-own]')).toBeNull();
     expect($('[data-stun-own-hint]')).toBeNull();
     ring('audio');
