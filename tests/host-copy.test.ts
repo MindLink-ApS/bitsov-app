@@ -52,7 +52,8 @@ describe('host refusals in Danish', () => {
     expect(missing).toEqual([]);
   });
   it('has Danish for every sentence in the host\'s plain-text errors', () => {
-    const known = new Set(HOST_COPY_DA.map(([en]) => en));
+    // A sentence the host itself words in Danish counts when it is the listed Danish of its English.
+    const known = new Set(HOST_COPY_DA.flatMap(([en, da]) => [en, da]));
     expect([...new Set([...plainErrors(), ...directErrors()])].filter((m) => !known.has(m) && !NOT_SENTENCES.test(m))).toEqual([]);
   });
   it('keeps every value, and says nothing happened wherever the host does', () => {
