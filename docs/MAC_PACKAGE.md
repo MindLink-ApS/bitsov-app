@@ -401,8 +401,16 @@ refused unless its app version is higher and its signing team the same.
 After signing, `release-mac.py image` mounts the finished DMG read-only (not
 shown in Finder) and requires its top level to be exactly the app, a link to
 exactly `/Applications`, `.background/background.png` and a `.DS_Store` that
-places the two icons and shows the picture. Anything more or other fails the
-release before the manifest is written.
+places the two icons and shows the picture. The one thing macOS adds by
+itself is allowed: `.fseventsd`, which a volume gets once it was mounted
+writable (a freshly made image has none; one converted to read-write, mounted
+and back has it). It must be a real folder of plain, non-executable files with
+the names macOS gives them (`fseventsd-uuid` and 16-digit hex ids); a link, a
+subfolder, an executable or another name in it fails. `.Trashes`,
+`.Spotlight-V100` and any other name were not seen on such a volume and fail.
+Anything more or other fails the release before the manifest is written. The
+Mac Package job runs these checks on real `hdiutil` images; Linux runs them on
+a copied folder.
 
 A release log never names the signing identity or team: the signing output
 is copied through `release-mac.py redact`, and the closing `codesign -dvv` is

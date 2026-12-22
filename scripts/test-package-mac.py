@@ -899,6 +899,85 @@ class LayoutTests(unittest.TestCase):
             (root / ".DS_Store").write_bytes(b"\0" * 64)
             self.assertTrue(any("not a .DS_Store" in p or "unreadable" in p for p in self.m.problems(root, "BitSov Beta.app")))
 
+    def fseventsd(self, root):
+        """What macOS leaves after one writable mount: a private folder of event logs."""
+        d = root / ".fseventsd"
+        d.mkdir(mode=0o700)
+        (d / "fseventsd-uuid").write_bytes(b"0" * 36)
+        (d / "000000000d08a73b").write_bytes(b"x" * 70)
+        return d
+
+    def test_what_the_system_makes_on_a_volume_is_allowed_only_as_what_it_is(self):
+        app = "BitSov Beta.app"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.image(Path(tmp))
+            self.fseventsd(root)
+            self.assertEqual(self.m.problems(root, app), [])
+        bad = (
+            ("a link", lambda d: (d.rename(d.with_name("x")), d.symlink_to("/tmp"))),
+            ("a file", lambda d: (__import__("shutil").rmtree(d), d.write_bytes(b"x"))),
+            ("an executable inside", lambda d: ((d / "fseventsd-uuid").chmod(0o755),)),
+            ("a link inside", lambda d: ((d / "run").symlink_to("/bin/sh"),)),
+            ("a folder inside", lambda d: ((d / "sub").mkdir(),)),
+            ("a name it does not make", lambda d: ((d / "payload.sh").write_bytes(b"x"),)),
+        )
+        for what, spoil in bad:
+            with self.subTest(what=what), tempfile.TemporaryDirectory() as tmp:
+                root = self.image(Path(tmp))
+                spoil(self.fseventsd(root))
+                self.assertTrue(any(p.startswith(".fseventsd ") for p in self.m.problems(root, app)), what)
+        # Not made by a mount as the release makes and reads it: refused like any other.
+        for name in (".Trashes", ".Spotlight-V100", ".TemporaryItems", ".VolumeIcon.icns", ".hidden"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = self.image(Path(tmp))
+                (root / name).mkdir()
+                self.assertIn("unexpected item in the image: %s" % name, self.m.problems(root, app))
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("hdiutil"), "needs hdiutil (the Mac job)")
+    def test_a_real_image_mounted_as_the_check_mounts_it(self):
+        """Made with the release's hdiutil arguments, read-only as the check reads it,
+        and again after it was once mounted writable (which leaves .fseventsd)."""
+        app = "BitSov Beta.app"
+
+        def hd(*args):
+            subprocess.run(["hdiutil", *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def mounted(dmg, mount, *flags):
+            hd("attach", *flags, "-noautoopen", "-mountpoint", str(mount), str(dmg))
+            return mount
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            root = self.image(tmp / "image", app)
+            (root / app / "Contents/MacOS").mkdir()
+            (root / app / "Contents/MacOS/stub").write_bytes(b"#!/bin/sh\n")
+            (root / app / "Contents/MacOS/stub").chmod(0o755)
+            hd("create", "-srcfolder", str(root), "-volname", "BitSov", "-format", "UDZO", str(tmp / "a.dmg"))
+            m = mounted(tmp / "a.dmg", tmp / "m", "-readonly", "-nobrowse")
+            try:
+                self.assertEqual(self.m.problems(m, app), [])
+            finally:
+                hd("detach", str(m))
+            hd("convert", str(tmp / "a.dmg"), "-format", "UDRW", "-o", str(tmp / "rw.dmg"))
+            # As a person's Finder mounts it: the system keeps its event log there.
+            w = mounted(tmp / "rw.dmg", tmp / "w")
+            try:
+                (w / app).touch()
+                import time
+                time.sleep(3)
+            finally:
+                hd("detach", str(w))
+            hd("convert", str(tmp / "rw.dmg"), "-format", "UDZO", "-o", str(tmp / "b.dmg"))
+            m = mounted(tmp / "b.dmg", tmp / "m2", "-readonly", "-nobrowse")
+            try:
+                found = self.m.problems(m, app)
+                names = sorted(p.name for p in m.iterdir())
+            finally:
+                hd("detach", str(m))
+            self.assertIn(".fseventsd", names, "the case this test is for")
+            self.assertEqual(found, [], names)
+            self.assertTrue(set(names) <= {app, "Applications", ".background", ".DS_Store", ".fseventsd"}, names)
+
     def test_the_layout_reads_back_whatever_the_app_is_called(self):
         for app in ("BitSov.app", "BitSov Beta.app", "BitSov Remote Test.app"):
             with self.subTest(app=app), tempfile.TemporaryDirectory() as tmp:

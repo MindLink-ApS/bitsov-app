@@ -10,7 +10,9 @@ The picture has no words, so nothing in it needs translating. Python's
 standard library only: no display, no Finder and nothing from the network,
 so it works the same on a build server.
 """
+import os
 import plistlib
+import re
 import struct
 import sys
 import zlib
@@ -263,12 +265,44 @@ def write(folder, app_name):
     (folder / ".DS_Store").write_bytes(ds_store(app_name))
 
 
+# The file system event log macOS keeps on a volume mounted writable: a folder of
+# plain files named by a 16-digit hex event id, and its own id file.
+FSEVENTS_NAME = re.compile(r"\A(?:[0-9a-f]{16}|fseventsd-uuid)\Z")
+
+
+def fseventsd_problems(path):
+    """`.fseventsd` as macOS makes it, and nothing put there: a real folder of
+    plain, non-executable files with the names it uses."""
+    import stat
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode):
+            return [".fseventsd is not a folder"]
+        entries = list(os.scandir(path))
+    except OSError:
+        return [".fseventsd cannot be read"]
+    out = []
+    for entry in sorted(entries, key=lambda e: e.name):
+        st = entry.stat(follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode):
+            out.append(".fseventsd holds something other than a plain file: %s" % entry.name)
+        elif st.st_mode & 0o111:
+            out.append(".fseventsd holds an executable file: %s" % entry.name)
+        elif not FSEVENTS_NAME.match(entry.name):
+            out.append(".fseventsd holds a file macOS does not make: %s" % entry.name)
+    return out
+
+
 def problems(folder, app_name):
     """What is wrong with an image's top level: the app, the link, the layout and nothing else."""
     folder = Path(folder)
     out = []
     expected = {app_name, "Applications", ".background", ".DS_Store"}
     names = {p.name for p in folder.iterdir()}
+    # What macOS itself leaves on a volume once mounted writable: allowed only as what it is.
+    if ".fseventsd" in names:
+        out += fseventsd_problems(folder / ".fseventsd")
+        names.discard(".fseventsd")
     for extra in sorted(names - expected):
         out.append("unexpected item in the image: %s" % extra)
     for missing in sorted(expected - names):
