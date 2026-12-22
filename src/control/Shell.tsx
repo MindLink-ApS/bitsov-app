@@ -4543,23 +4543,34 @@ function Conversation(props: {
     onCleanup(() => ro.disconnect());
   });
   // Messages from others that came in below the view since it left the end (not cards, not call lines).
-  let counted: { track: string; keys: Set<string>; last: string | undefined } | null = null;
+  // Compared as sets of keys, never by the last row's place: a card on its way, a retry card, a kept
+  // unsent card or a call line sorts last, and a message from a friend lands above it.
+  let counted: { track: string; keys: Set<string>; sending: Map<string, string> } | null = null;
   createEffect(on([() => trackKey(props.track), items], ([track, rows]) => {
     const keys = rows.map((row) => row.type === 'message' ? `message:${row.message.id}` : `artifact:${row.artifact.id}`);
+    const sending = new Map(rows.flatMap((row, i) => row.type === 'artifact' && row.artifact.type === 'sending' ? [[keys[i], row.artifact.text] as [string, string]] : []));
     if (counted?.track !== track) {
       // Another thread opened: it starts at its end (or its "N new" line), nothing counted.
       if (counted) { following = true; anchor = null; setBelow(0); setFarUp(false); }
     } else if (!following) {
-      const after = counted.last === undefined ? -1 : keys.indexOf(counted.last);
-      if (after >= 0 || counted.last === undefined) {
-        const seen = counted.keys;
-        const fresh = rows.filter((row, i) => i > after && row.type === 'message' && !seen.has(keys[i]));
-        // Something the person sent (here or from another device of theirs): back to the newest, where it shows.
-        if (fresh.some((row) => row.type === 'message' && isOutgoing(row.message, props.ownId))) { following = true; anchor = null; setBelow(0); setFarUp(false); }
-        else if (fresh.length > 0) setBelow((n) => n + fresh.length);
-      }
+      const seen = counted.keys;
+      // Older history read in lands above every row already shown; a new message lands after one of them.
+      const first = keys.findIndex((key) => seen.has(key));
+      // A card on its way that is gone now became its sent message: that is not new, and nothing moves.
+      const settled = [...counted.sending].filter(([key]) => !sending.has(key)).map(([, text]) => text);
+      const fresh = first < 0 ? [] : rows.filter((row, i) => {
+        if (i <= first || row.type !== 'message' || seen.has(keys[i])) return false;
+        if (!isOutgoing(row.message, props.ownId)) return true;
+        const was = settled.indexOf(row.message.plaintext ?? '');
+        if (was < 0) return true;
+        settled.splice(was, 1);
+        return false;
+      });
+      // Something the person sent from another device of theirs: back to the newest, where it shows.
+      if (fresh.some((row) => row.type === 'message' && isOutgoing(row.message, props.ownId))) { following = true; anchor = null; setBelow(0); setFarUp(false); }
+      else if (fresh.length > 0) setBelow((n) => n + fresh.length);
     }
-    counted = { track, keys: new Set(keys), last: keys[keys.length - 1] };
+    counted = { track, keys: new Set(keys), sending };
   }));
   createEffect(on(() => props.unreadFrom?.id ?? null, (id) => {
     holdAt = id;

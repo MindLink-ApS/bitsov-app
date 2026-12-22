@@ -1,7 +1,7 @@
 // Day three of a thread: reading older messages, the view stays exactly where it is. New messages
 // from the friend are counted on one "↓ N new messages" pill above the composer; a press, or reaching
 // the end, takes it away. Near the end, after opening the thread or after sending, it follows the newest.
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import { setLanguagePref } from '../src/i18n';
 const native = vi.hoisted(() => ({ isFocused: vi.fn(), isPermissionGranted: vi.fn(), requestPermission: vi.fn(), sendNotification: vi.fn(), onAction: vi.fn(), registerActionTypes: vi.fn(), show: vi.fn(), unminimize: vi.fn(), setFocus: vi.fn(), setBadgeCount: vi.fn(), requestUserAttention: vi.fn() }));
@@ -198,4 +198,61 @@ it.each(['en', 'da'] as const)('a picture pasted into the message box says how t
   // Typing again takes the line away.
   box.value = 'hi'; box.dispatchEvent(new Event('input', { bubbles: true })); await flush();
   expect(root.querySelector('[data-paste-not-yet]')).toBeNull();
+});
+
+describe('with a paid send still on its way at the end of the thread', () => {
+  const quote = { kind: 0, own_msat: 9000, peer_msat: 2250, peer_age_secs: 30, peer_stale: false, max_routing_fee_msat: 7500 };
+  const pending: { settle: (value: unknown) => void }[] = [];
+  const tune = (source: Parameters<NonNullable<Parameters<typeof shell>[0]>>[0]) => {
+    pending.length = 0;
+    source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600000, pending: null, window_ms: 600000 }) as never;
+    source.priceQuote = async () => quote as never;
+    source.send = vi.fn(() => new Promise((settle) => pending.push({ settle }))) as never;
+  };
+  /** Sends "on its way", leaves the card last in the thread, then reads older messages. */
+  async function sendingThenReading() {
+    const s = await thread(tune);
+    const area = s.root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;
+    area.value = 'on its way'; area.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.waitFor(() => expect(s.root.querySelector('[data-send-price]')?.textContent).toMatch(/^up to/));
+    s.root.querySelector<HTMLButtonElement>('[data-send]')!.click();
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    await settled();
+    const column = s.root.querySelector('[data-stream] .chat-column')!;
+    expect(column.lastElementChild?.querySelector('[data-sending]') ?? column.lastElementChild?.matches('[data-sending]')).toBeTruthy();
+    await scrollTo(s.root, 1000);
+    scrolls = [];
+    return s;
+  }
+
+  it('a message from the friend that lands above the card is counted, and nothing moves', async () => {
+    const { live, root } = await sendingThenReading();
+    live({ id: 'friend-1', sender: robin, timestamp: Date.now() + 1 }); await settled();
+    expect(pill(root)?.getAttribute('data-thread-newer')).toBe('1');
+    expect(scrolls).toEqual([]);
+    live({ id: 'friend-2', sender: robin, timestamp: Date.now() + 2 }); await settled();
+    expect(pill(root)?.getAttribute('data-thread-newer')).toBe('2');
+    expect(scrolls).toEqual([]);
+  });
+
+  it('a message of mine from another device goes back to the newest', async () => {
+    const { live, root } = await sendingThenReading();
+    const { SAMPLE_OWN_ID } = await import('../src/control/sample');
+    live({ id: 'other-device', sender: SAMPLE_OWN_ID, recipient: robin, plaintext: 'from my phone', timestamp: Date.now() + 1 }); await settled();
+    expect(scrolls).toEqual([5000]);
+    expect(pill(root)).toBeNull();
+  });
+
+  it('the card turning into the sent message is not new and does not move the view', async () => {
+    const { live, root } = await sendingThenReading();
+    live({ id: 'friend-1', sender: robin, timestamp: Date.now() + 1 }); await settled();
+    expect(pill(root)?.getAttribute('data-thread-newer')).toBe('1');
+    pending[0].settle({ message_id: 'sent-1', recipient: robin, is_room: false, delivered: true, amount_msat: 2250, fee_paid_msat: 0, max_routing_fee_msat: 7500, total_msat: 9750, sent_at_ms: Date.now() });
+    await vi.waitFor(() => expect(root.querySelector('[data-sending]')).toBeNull());
+    await settled();
+    expect([...root.querySelectorAll('.msg.out')].some((m) => m.textContent?.includes('on its way'))).toBe(true);
+    expect(pill(root)?.getAttribute('data-thread-newer')).toBe('1');
+    expect(scrolls).toEqual([]);
+    expect(stream(root).scrollTop).toBe(1000);
+  });
 });
