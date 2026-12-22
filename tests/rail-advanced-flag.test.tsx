@@ -35,7 +35,7 @@ it('keeps the fold by default and shows Add someone under Contacts, outside it',
   expect(document.querySelector('[data-rail-advanced]')).not.toBeNull();
   expect(document.querySelector('[data-rail-advanced] [data-assistants]')).not.toBeNull();
   expect(document.querySelector('[data-rail-advanced] [data-track="porch"]')).not.toBeNull();
-  const add = document.querySelectorAll<HTMLButtonElement>('[data-track="discover"]');
+  const add = document.querySelectorAll<HTMLButtonElement>('[data-track="add"]');
   expect(add).toHaveLength(1);
   expect(add[0].closest('[data-rail-advanced]')).toBeNull();
   expect(contactsGroup()?.contains(add[0])).toBe(true);
@@ -48,7 +48,7 @@ it.each(['off', '0'])('hides the fold when VITE_RAIL_ADVANCED=%s and keeps Add s
   expect(document.querySelector('[data-assistants]')).toBeNull();
   expect(document.querySelector('[data-track="porch"]')).toBeNull();
   expect(document.querySelector('[data-track="ai"]')).toBeNull();
-  const add = document.querySelector<HTMLButtonElement>('[data-track="discover"]');
+  const add = document.querySelector<HTMLButtonElement>('[data-track="add"]');
   expect(add).not.toBeNull();
   expect(contactsGroup()?.contains(add)).toBe(true);
   // The whole label, with no tag beside it to crowd it out.
@@ -56,7 +56,7 @@ it.each(['off', '0'])('hides the fold when VITE_RAIL_ADVANCED=%s and keeps Add s
   expect(add!.querySelector('.meta')).toBeNull();
   add!.click();
   await tick();
-  expect(document.querySelector('[data-track="discover"]')?.getAttribute('aria-current')).toBe('true');
+  expect(document.querySelector('[data-track="add"]')?.getAttribute('aria-current')).toBe('true');
 });
 
 it('beta Mac packages and TestFlight builds turn the fold off', () => {
