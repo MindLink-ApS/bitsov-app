@@ -761,6 +761,30 @@ describe('from the first screen, press by press', () => {
     expect(source.inviteOwnApprove).not.toHaveBeenCalled();
   }, 20_000);
 
+  it('one door: the side list, + New and the first card all lead to the same two ways; the card way is folded there', async () => {
+    await start();
+    const ways = () => [...mount.querySelectorAll('[data-meet-choice] [data-meet-job]')].map((b) => b.textContent);
+    for (const door of ['[data-track="add"]', '[data-track="new"]']) {
+      press(door);
+      await vi.waitFor(() => expect(ways()).toEqual(['Invite a friend', 'I have a code or link from a friend']));
+      expect($(door)!.getAttribute('aria-current')).toBe('true');
+      expect($('[data-open-cards]')!.closest('details:not([open])')).not.toBeNull();
+      press('[data-open-cards]');
+      await vi.waitFor(() => expect($('[data-panel="discover"]')).not.toBeNull());
+    }
+    // Inside one way there is only that.
+    press('[data-track="add"]');
+    await pick('added');
+    expect($('[data-open-cards]')).toBeNull();
+  });
+
+  it('with no name to be had from this Mac the name field starts empty', async () => {
+    await start((s) => { s.accountFirstName = async () => null; });
+    press('[data-welcome-meet="added"]');
+    await vi.waitFor(() => expect($<HTMLInputElement>('[data-own-name]')?.value).toBe(''));
+    expect($('[data-own-name-line]')).toBeNull();
+  });
+
   it('a finished invitation is still there after going back', async () => {
     await start();
     press('[data-welcome-meet="paste"]');

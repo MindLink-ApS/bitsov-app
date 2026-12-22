@@ -3300,6 +3300,7 @@ export function ControlCenter(props: Props) {
                     onInviteForTaken={() => setInviteFor(null)}
                     blockedWhy={!moneyBlocked() ? null : !live() ? 'meetWaitBox' : overview()?.readiness?.state === 'synchronizing' ? 'meetWaitBitcoin' : 'meetWaitReady'}
                     startJob={startJob()}
+                    onCards={() => setTrack({ kind: 'discover' })}
                     onStartJobTaken={() => setStartJob(null)}
                     oldInvites={oldInvites()}
                     budgetCard={() => <Show when={weeklyCard(actions)} fallback={
@@ -4111,9 +4112,9 @@ function Rail(props: {
           {/* Here, not under Advanced, so it stays reachable when a build leaves Advanced out. */}
           <button
             class="track-link"
-            data-track="discover"
-            aria-current={props.openKey === 'discover'}
-            onClick={() => props.onOpen({ kind: 'discover' })}
+            data-track="add"
+            aria-current={props.openKey === 'new' || props.openKey === 'discover'}
+            onClick={() => props.onOpen({ kind: 'new' })}
           >
             <span class="name">+ {tr('railAddFromCard')}</span>
           </button>
@@ -11001,6 +11002,8 @@ function NewTrack(props: {
   onInviteForTaken?: () => void;
   /** The way in that was pressed on the first screen; taken once. */
   startJob?: 'added' | 'paste' | null;
+  /** The older way, by a person's card. */
+  onCards?: () => void;
   onStartJobTaken?: () => void;
   /** This box takes no signed invites from this app: the old way, whole. Not before that is known. */
   oldInvites?: boolean;
@@ -12406,6 +12409,14 @@ function NewTrack(props: {
           </form>
           </Show>
         </div>
+        {/* One page for every way to reach someone: the older way, by a card, stays here, folded. */}
+        <Show when={(old() || job() === null) && props.onCards}>
+          <details class="quiet-detail meet-cards" data-meet-cards>
+            <summary>{tr('railAdvanced')}</summary>
+            <p class="hint">{tr('caPasteAProfileCardToPreviewItCameraScanning')}</p>
+            <button type="button" class="soft" data-open-cards onClick={() => props.onCards?.()}>{tr('caPasteAContactSCard')}</button>
+          </details>
+        </Show>
         <Show when={old() || props.invitesOnTheBoxOnly || !props.nodeRooms}>
           <p class="send-next">
             <Show when={old() || props.invitesOnTheBoxOnly}>{tr('caInvitesChangeYourNodeSoTheyUseTheSame')}{' '}</Show>

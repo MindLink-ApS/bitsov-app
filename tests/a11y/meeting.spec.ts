@@ -71,7 +71,7 @@ const first = async (page: Page, own: string, other: string, name: string, caps 
 };
 const open = async (page: Page, own: string, other: string) => {
   await first(page, own, other, 'Bo');
-  await page.locator('[data-track="new"]').first().click();
+  await page.locator('[data-track="add"]').first().click();
   await expect(page.locator('[data-meet-job]')).toHaveCount(2);
 };
 const viewport = { width: 1280, height: 800 };
@@ -168,6 +168,7 @@ test('a box that does not take the new way shows one line and the old way whole'
 test('the choice works from the keyboard and is named for a screen reader', async ({ browser, baseURL }) => {
   const page = await (await browser.newContext({ baseURL, viewport })).newPage();
   await open(page, BO, ANNA);
+  if (shots) await page.screenshot({ path: `${shots}/meet-tilfoej-en-person.png`, animations: 'disabled' });
   const choice = page.getByRole('navigation', { name: 'Hvad vil du?' });
   await expect(choice.getByRole('listitem')).toHaveCount(2);
   await choice.getByRole('button', { name: 'Jeg har en kode eller et link fra en ven' }).focus();

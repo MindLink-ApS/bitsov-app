@@ -4907,11 +4907,22 @@ fn account_first_name(window: WebviewWindow<impl tauri::Runtime>) -> Result<Opti
     Ok(None)
 }
 
-/// The first word of a full name, when it reads like a name at all.
+/// The first word of the account's full name, when it is a person's name: not a role, a machine
+/// or a mail address. Anything in doubt is nothing, and the person writes it themselves.
 #[cfg(any(test, all(target_os = "macos", not(feature = "mobile"))))]
 fn first_name(full: &str) -> Option<String> {
+    const NOT_A_PERSON: &[&str] = &[
+        "admin", "administrator", "apple", "bruger", "brugernavn", "computer", "contact", "default", "demo", "ejer", "family", "familie",
+        "guest", "gæst", "hello", "hjem", "home", "imac", "info", "kontakt", "kontor", "mac", "macbook", "mail", "office",
+        "owner", "post", "root", "sales", "salg", "staff", "support", "system", "test", "tester", "the", "unknown", "user", "username",
+    ];
+    if full.chars().any(|c| matches!(c, '@' | '_' | '/' | '\\') || c.is_numeric()) {
+        return None;
+    }
     let first = full.split_whitespace().next()?;
-    (first.chars().count() <= 32 && first.chars().all(|c| c.is_alphabetic() || c == '-' || c == '\'')).then(|| first.to_owned())
+    let letters = first.chars().next().is_some_and(char::is_alphabetic)
+        && first.chars().all(|c| c.is_alphabetic() || c == '-' || c == '\'' || c == '’');
+    (letters && first.chars().count() <= 32 && !NOT_A_PERSON.contains(&first.to_lowercase().as_str())).then(|| first.to_owned())
 }
 
 #[cfg(all(desktop, not(feature = "mobile"), unix))]
@@ -35838,7 +35849,9 @@ mod stop_adapter_tests {
     #[test]
     fn the_name_field_starts_with_a_first_name_or_nothing() {
         for (full, want) in [("Anna Berg", Some("Anna")), ("  Åse-Marie  N ", Some("Åse-Marie")), ("王小明", Some("王小明")),
-            ("", None), ("   ", None), ("admin1", None), ("root;x", None)] {
+            ("O'Brien", Some("O'Brien")), ("", None), ("   ", None), ("admin1", None), ("root;x", None), ("Admin", None),
+            ("Administrator Account", None), ("user", None), ("Info", None), ("Test User", None), ("Gæst", None),
+            ("anna@example.org", None), ("Anna anna@example.org", None), ("anna.berg", None), ("-", None)] {
             assert_eq!(first_name(full).as_deref(), want, "{full:?}");
         }
         assert_eq!(first_name(&"a".repeat(33)), None);

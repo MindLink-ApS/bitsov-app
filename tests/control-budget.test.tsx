@@ -1109,8 +1109,8 @@ describe('invisible payments in the composer and the context panel', () => {
     // This box takes no signed invites: one line, and the older way whole.
     expect(text('[data-old-box]')).toBe('The new way does not work with your box yet. Here is the old one.');
     expect($('[data-meet-choice]')).toBeNull();
-    expect(text('.send-next')).toContain('Browse');
-    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    expect(text('.send-next')).toContain('Advanced');
+    $<HTMLButtonElement>('[data-track="add"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
     await waitFor(() => expect($('[data-panel="discover"]')).not.toBeNull());
     expect(text('[data-panel="discover"]')).toMatch(/profile/i);
     expect(text('[data-browse-porch-hint]')).toContain('Porch');

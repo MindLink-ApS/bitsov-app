@@ -1386,6 +1386,7 @@ button.danger { background: var(--err); color: var(--err-ink); border: none; }
 .welcome-cards article:hover { border-color: var(--line-strong); }
 .welcome-cards h2 { font-size: var(--t-lg); }
 .welcome-cards button { margin-top: auto; align-self: flex-start; }
+.meet-cards { width: min(480px, 100%); margin: var(--s-5) auto 0; }
 .welcome-meet { display: flex; flex-wrap: wrap; gap: var(--s-3); }
 .soft-error .quiet-detail p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .spinner { display: inline-block; flex-shrink: 0; }

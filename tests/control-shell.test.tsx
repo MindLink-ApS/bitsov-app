@@ -1595,7 +1595,7 @@ describe('control center shell', () => {
     await waitFor(() => expect(mount.querySelector('[data-send]')?.textContent).toBe('Send'));
     click('[data-track="new"]');
     await waitFor(() => expect(mount.querySelector('[data-old-own-id]')?.textContent).toContain('Your id'));
-    expect(mount.querySelector('.send-next')?.textContent).toContain('Browse');
+    expect(mount.querySelector('.send-next')?.textContent).toContain('Advanced');
     expect(mount.querySelector('[data-intro-mine]')).toBeNull();
     expect(mount.querySelector('[data-intro-open]')).toBeNull();
     click('[data-track="ai"]');

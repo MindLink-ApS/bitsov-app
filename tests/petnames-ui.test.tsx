@@ -131,8 +131,8 @@ it('marks front-door display names as self-claimed suggestions', async () => {
     () => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />,
     mount,
   );
-  await vi.waitFor(() => expect($('[data-track="discover"]')).not.toBeNull());
-  $<HTMLButtonElement>('[data-track="discover"]').click();
+  await vi.waitFor(() => expect($('[data-track="add"]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-track="add"]').click(); $<HTMLButtonElement>('[data-open-cards]').click();
   await vi.waitFor(() => expect($('[data-discover-paste]')).not.toBeNull());
   const paste = $<HTMLTextAreaElement>('[data-discover-paste]');
   paste.value = SAMPLE_FRONT_DOOR_LINK;

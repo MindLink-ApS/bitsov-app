@@ -264,7 +264,7 @@ describe('acting from the track', () => {
     await waitFor(() => expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin'));
   });
 
-  it.each([['another chat', `room:${ROOM}`], ['Discover (the composer unmounts)', 'discover']])('Approve & send: leaving to %s before the grant ends it unsent; a later grant sends nothing', async (_where, key) => {
+  it.each([['another chat', `room:${ROOM}`], ['+ Add someone (the composer unmounts)', 'add']])('Approve & send: leaving to %s before the grant ends it unsent; a later grant sends nothing', async (_where, key) => {
     const host = stubHost();
     await openShell();
     await pressWaiting(host);
@@ -378,7 +378,7 @@ describe('acting from the track', () => {
     submit();
     await waitFor(() => expect(host.used('spend_request')).toHaveLength(1));
     await waitFor(() => expect(mount.querySelectorAll('[data-sending=""]').length).toBe(2));
-    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    $<HTMLButtonElement>('[data-track="add"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
     release();
     await vi.advanceTimersByTimeAsync(500);
     expect(sent).toEqual(['one']);
