@@ -11,6 +11,8 @@ import { resetActivityLog } from '../src/control/wallet';
 import { resetPaymentRecords } from '../src/control/paymentRecords';
 import { setLanguagePref } from '../src/i18n';
 import { provenUnpaid } from '../src/control/paymentOutcome';
+import { unsignedOnOneApproval } from '../src/control/payOnce';
+import { readFileSync } from 'node:fs';
 
 // Demo gap 6: Request's invoice travels as an ordinary paid chat message, and
 // a received one renders as a request card whose Pay only opens the review.
@@ -946,6 +948,65 @@ describe('a request in chat', () => {
     await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
     await vi.waitFor(() => expect(tried()[hash]).toBeUndefined());
     await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('payable'));
+  });
+
+  // The host's boundary (pay_once.rs, NotSent): every failure before the signed approval
+  // is sent ends as one of these codes. Each must free this attempt on this route.
+  const notSentCodes = (() => {
+    const src = readFileSync('src-tauri/src/pay_once.rs', 'utf8');
+    const list = /const NOT_SENT_KEPT: &\[&str\] = &\[([^\]]*)\]/.exec(src)![1];
+    return ['not_dispatched', ...[...list.matchAll(/"([a-z_]+)"/g)].map((m) => m[1])];
+  })();
+
+  it('every code the host gives before the approval is sent proves this attempt unpaid', () => {
+    expect(notSentCodes.length).toBeGreaterThan(5);
+    for (const code of notSentCodes) expect(provenUnpaid(code) || unsignedOnOneApproval(code), code).toBe(true);
+  });
+
+  async function payCard(bolt11: string, fail: { code: string; message: string }) {
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_pay_once: () => { throw fail; },
+    }));
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+  }
+  async function restart() {
+    dispose?.();
+    mount.remove();
+    await openShell();
+  }
+
+  // The connection to the box dropped during the ask or the read after it: nothing was
+  // signed or sent. Pay comes back, and stays back after a restart.
+  it('lost before the approval was sent (not_dispatched): Pay again, also after a restart', async () => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    await payCard(bolt11, { code: 'not_dispatched', message: 'Could not reach your box. Nothing was paid.' });
+    await vi.waitFor(() => expect(tried()[hash]).toBeUndefined());
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('payable'));
+    await restart();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('payable'));
+    expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull();
+  });
+
+  // From the send onwards a lost answer proves nothing: the card never offers Pay again
+  // on its own, also after a restart.
+  it.each(['spend_unknown', 'node'])('lost once the approval was sent (%s): no Pay, also after a restart', async (code) => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    await payCard(bolt11, { code, message: 'The payment went to your box, but its result did not come back. Do not pay again: the app checks it with your box.' });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(Object.keys(tried()[hash] ?? {})).toHaveLength(1);
+    expect($('[data-message="in-1"] [data-request-pay]')).toBeNull();
+    await restart();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')).not.toBeNull());
+    expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).not.toBe('payable');
+    expect($('[data-message="in-1"] [data-request-pay]')).toBeNull();
   });
 
   it('a device code on another route stays as it was: not proof by itself', () => {

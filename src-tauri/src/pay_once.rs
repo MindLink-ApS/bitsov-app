@@ -318,6 +318,41 @@ pub(crate) fn unavailable() -> ActionError {
 const UNKNOWN: &str = "The payment went to your box, but its result did not come back. Do not pay again: the app checks it with your box.";
 const USED: &str = "The payment did not go through, and this approval is used up. The app checks with your box before you pay again.";
 
+/// The one line between "nothing was sent" and "it may have paid": the
+/// signed approval leaving for the box. Every step before it returns
+/// `NotSent`, and this type's only way out (`From<NotSent> for ActionError`)
+/// is a code the page reads as proof that this attempt was not sent. A lost
+/// connection on the way (the ask, or the re-read after it) is on this side:
+/// nothing was signed or sent, and nothing is journaled. From the send onwards
+/// an error stays what it is, uncertain unless the box proves otherwise.
+#[derive(Debug)]
+pub(crate) struct NotSent(ActionError);
+
+impl From<ActionError> for NotSent {
+    fn from(error: ActionError) -> Self {
+        NotSent(error)
+    }
+}
+
+impl From<NotSent> for ActionError {
+    fn from(NotSent(mut error): NotSent) -> Self {
+        if !NOT_SENT_KEPT.contains(&error.code) {
+            error.code = "not_dispatched";
+        }
+        error
+    }
+}
+
+/// Codes from before the send that keep their own name, because the page
+/// already reads each as "not sent" on this route and acts on it (a refusal's
+/// reason, the key-change pause, Touch ID cancelled). Everything else becomes
+/// `not_dispatched`, with its words kept.
+pub(crate) const NOT_SENT_KEPT: &[&str] = &[
+    "pay_refused", "pay_once_unavailable", "approval_changed", "approval_key_cooldown", "approval_off",
+    "approval_forbidden", "invalid", "budget_paused",
+    "device_cancelled", "device_unavailable", "device_biometry", "device_invalid", "device_key",
+];
+
 /// A request with the status kept: `None` when no answer came back at all.
 async fn exchange(state: &NodeState, method: reqwest::Method, path: &str, body: Option<Value>) -> Option<(u16, String)> {
     call_api(state, method, path, body).await.ok().map(|(s, t)| (s.as_u16(), t))
@@ -414,6 +449,24 @@ where
     F: FnOnce(String, String) -> Fut,
     Fut: std::future::Future<Output = Result<String, ActionError>>,
 {
+    let ready = ready_to_send(state, client, key_id, payment, who, sign).await?;
+    send(state, key_id, ready).await
+}
+
+/// Everything up to the send, and nothing after it: asked, checked, signed,
+/// the attempt journaled and held in the book. Fails only as [`NotSent`].
+async fn ready_to_send<'a, F, Fut>(
+    state: &'a NodeState,
+    client: &str,
+    key_id: &str,
+    payment: &Payment,
+    who: &Who,
+    sign: F,
+) -> Result<Ready<'a>, NotSent>
+where
+    F: FnOnce(String, String) -> Fut,
+    Fut: std::future::Future<Output = Result<String, ActionError>>,
+{
     let (op_id, message, stated) = prepare(state, client, key_id, payment).await?;
     let path = owner_approval::operation_path(&op_id)?;
     // Named only from what this host checked: the box's statement of the payee
@@ -422,7 +475,7 @@ where
     let signature = sign(message, prompt(payment, &stated, name.as_deref(), who.lang)).await?;
     // The pairing may have been refreshed during the prompt: never send under another.
     if self::client(state).ok().as_deref() != Some(client) {
-        return Err(changed());
+        return Err(changed().into());
     }
     let _money = state.money.lock().await;
     refuse_if_paused(state)?;
@@ -443,8 +496,26 @@ where
     pending.budgeted = true;
     if let Err(e) = journal.save(&pending) {
         release_own_reservation(state, pending.charge_id())?;
-        return Err(e);
+        return Err(e.into());
     }
+    Ok(Ready { _money, journal, pending, path, op_id, signature, stated })
+}
+
+/// An attempt ready to send: the money lock held, the attempt journaled.
+pub(crate) struct Ready<'a> {
+    _money: tokio::sync::MutexGuard<'a, ()>,
+    journal: Journal,
+    pending: spend_journal::Pending,
+    path: String,
+    op_id: String,
+    signature: String,
+    stated: Stated,
+}
+
+/// Sends the signed approval, which pays, and reads what came of it. The only
+/// place the approval leaves: from here on nothing is proven by a lost answer.
+async fn send(state: &NodeState, key_id: &str, ready: Ready<'_>) -> Result<act::PaymentReceipt, ActionError> {
+    let Ready { _money, journal, mut pending, path, op_id, signature, stated } = ready;
     let sent = exchange(
         state,
         reqwest::Method::POST,
@@ -755,12 +826,17 @@ fn client(state: &NodeState) -> Result<String, ActionError> {
 
 /// The whole press: one review, one Touch ID, the box pays.
 pub(crate) async fn pay(state: &NodeState, bolt11: &str, amount_msat: u64, max_msat: u64, who: &Who) -> Result<act::PaymentReceipt, ActionError> {
-    let payment = Payment::decode(bolt11, amount_msat, max_msat)?;
+    let payment = Payment::decode(bolt11, amount_msat, max_msat).map_err(NotSent::from)?;
+    let (client, (blob, key_id)) = before_asking(state)?;
+    approve_and_pay_as(state, &client, &key_id, &payment, who, |message, reason| device_sign(blob, message, reason)).await
+}
+
+/// The host's own checks before the box is asked: before the send, so [`NotSent`].
+pub(crate) fn before_asking(state: &NodeState) -> Result<(String, (DeviceSigningKey, String)), NotSent> {
     refuse_if_paused(state)?;
     no_pending_spend(state)?;
     let client = client(state)?;
-    let (blob, key_id) = owner_approval::registered_key(state)?;
-    approve_and_pay_as(state, &client, &key_id, &payment, who, |message, reason| device_sign(blob, message, reason)).await
+    Ok((client, owner_approval::registered_key(state)?))
 }
 
 #[cfg(test)]

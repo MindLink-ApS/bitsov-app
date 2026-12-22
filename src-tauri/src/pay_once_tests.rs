@@ -970,3 +970,100 @@ async fn the_wallets_silence_is_never_unpaid() {
     assert!(pending(&state).is_some());
     assert_eq!(wallet_row(&json!({}), &p.payment_hash, max), Proven::Open);
 }
+
+/// The same box data after the app restarts: a fresh host on the same folder.
+fn restarted(dir: &tempfile::TempDir) -> NodeState {
+    let fresh = NodeState::for_api("http://127.0.0.1:9/api/v1");
+    *fresh.app_dir.lock().unwrap() = Some(dir.path().to_path_buf());
+    *fresh.node_id.lock().unwrap() = Some("02".to_owned() + &"cd".repeat(32));
+    fresh
+}
+
+fn not_sent_code(code: &str) -> bool {
+    code == "not_dispatched" || NOT_SENT_KEPT.contains(&code)
+}
+
+/// Every failure before the signed approval leaves for the box proves that
+/// nothing was sent: a code the page reads as unpaid, nothing journaled,
+/// nothing held in the book, Pay free again, and so after a restart too. A
+/// connection lost on the way (the ask, or the re-read after it) is such a failure.
+#[tokio::test]
+async fn every_failure_before_the_approval_is_sent_proves_nothing_was_sent_also_after_a_restart() {
+    let p = payment();
+    let full = up_to_signature(&p);
+    type Sign = fn(String, String) -> std::future::Ready<Result<String, ActionError>>;
+    let signs: Sign = |_, _| std::future::ready(Ok("3045".to_string()));
+    let cancelled: Sign = |_, _| std::future::ready(Err(ActionError::new("device_cancelled", "Biometric approval was cancelled. Nothing was approved.")));
+    let odd: Sign = |_, _| std::future::ready(Err(ActionError::node("The signer stopped.")));
+    let mut ask_502 = full[..2].to_vec();
+    ask_502.push((line("POST", "/pair/approval-request"), 502, json!({})));
+    let mut reread_502 = full[..3].to_vec();
+    reread_502.push((approval(), 502, json!({})));
+    let cases: Vec<(&str, Vec<(String, u16, Value)>, Sign)> = vec![
+        // The box stops answering at the next request: the connection is gone.
+        ("the capability read is lost", vec![], signs),
+        ("the device list read is lost", full[..1].to_vec(), signs),
+        ("the ask is lost", full[..2].to_vec(), signs),
+        ("the ask gets a gateway error", ask_502, signs),
+        ("the re-read after the ask is lost", full[..3].to_vec(), signs),
+        ("the re-read gets a gateway error", reread_502, signs),
+        ("Touch ID is cancelled", full.clone(), cancelled),
+        ("the signer fails with another code", full.clone(), odd),
+    ];
+    for (what, replies, sign) in cases {
+        let (state, seen, server) = scripted(replies).await;
+        let dir = with_journal(&state);
+        let err = approve_and_pay(&state, "requester", KEY, &p, sign).await.unwrap_err();
+        server.abort();
+        assert!(not_sent_code(err.code), "{what}: {} ({})", err.code, err.message);
+        assert!(!err.message.contains("Do not pay again"), "{what}: {}", err.message);
+        assert!(seen.lock().unwrap().iter().all(|(l, _)| *l != approve()), "{what}: the approval was sent");
+        assert!(pending(&state).is_none(), "{what}: journaled");
+        assert_eq!(book(&state), vec![], "{what}: held in the book");
+        assert!(no_pending_spend(&state).is_ok(), "{what}: Pay stays fenced");
+        let fresh = restarted(&dir);
+        assert!(pending(&fresh).is_none(), "{what}: journaled after a restart");
+        assert_eq!(book(&fresh), vec![], "{what}: held after a restart");
+        assert!(no_pending_spend(&fresh).is_ok(), "{what}: fenced after a restart");
+    }
+}
+
+/// The host's own checks before the box is asked are on the same side.
+#[tokio::test]
+async fn the_hosts_own_checks_before_asking_prove_nothing_was_sent() {
+    // An earlier payment still open: this one is not sent, and says so.
+    let (state, _seen, _server) = scripted(vec![]).await;
+    let _dir = with_journal(&state);
+    let journal = spend_journal(&state).unwrap();
+    let body = json!({"bolt11": "x"});
+    let mut open = journal.begin_operation("02cd", "/payments/pay", &body, 5, None).unwrap();
+    open.dispatched_at = Some(now_ms());
+    journal.save(&open).unwrap();
+    drop(journal);
+    let err = ActionError::from(before_asking(&state).map(|_| ()).unwrap_err());
+    assert!(not_sent_code(err.code), "{} ({})", err.code, err.message);
+    // Not paired: not sent.
+    let unpaired = NodeState::for_api("http://127.0.0.1:9/api/v1");
+    let err = ActionError::from(before_asking(&unpaired).map(|_| ()).unwrap_err());
+    assert!(not_sent_code(err.code), "{} ({})", err.code, err.message);
+}
+
+/// From the send onwards nothing is proven by a lost answer: the attempt
+/// stays journaled and fenced, also after a restart.
+#[tokio::test]
+async fn a_connection_lost_at_the_send_stays_uncertain_also_after_a_restart() {
+    let p = payment();
+    // The box stops answering at the approval itself, and its record cannot be read.
+    let (state, seen, server) = scripted(up_to_signature(&p)).await;
+    let dir = with_journal(&state);
+    let err = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap_err();
+    server.abort();
+    assert!(!not_sent_code(err.code), "{} ({})", err.code, err.message);
+    assert_eq!(err.code, "spend_unknown");
+    assert_eq!(seen.lock().unwrap().len(), 4, "the approval itself got no answer");
+    assert!(pending(&state).is_some());
+    let fresh = restarted(&dir);
+    assert!(pending(&fresh).is_some(), "the attempt outlives a restart");
+    assert!(no_pending_spend(&fresh).is_err(), "Pay stays fenced after a restart");
+    assert_eq!(book(&fresh), vec![(p.amount_msat + p.max_fee_msat, false)]);
+}
