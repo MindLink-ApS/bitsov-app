@@ -413,6 +413,8 @@ export type Actions = {
    * owner device). Null keeps today's card.
    */
   weeklyOffer?: () => WeeklyOffer | null;
+  /** This Mac on its own box could approve its own weekly budget, and nothing lets the app pay yet. */
+  weeklyNeeded?: () => boolean;
   /** Where this device's approval request can be approved (owner devices by name). */
   approveWhere?: () => ApproveWhere | null;
   weeklyAsk?: WeeklyActions['weeklyAsk'];
@@ -1918,6 +1920,27 @@ export function ControlCenter(props: Props) {
     if (b?.paused) return false;
     return (!!b && !b.waiting_for_owner && b.autopay.state === 'open') || spendLine(spend(), now()).open;
   };
+  /**
+   * This Mac on its own box can approve its own weekly budget (node #820) and
+   * nothing lets the app pay yet: no open budget, window or live grant. The
+   * card is offered once after setup, stays under Budget, and the first Send
+   * says so in one line instead of failing.
+   */
+  const weeklyNeeded = () => {
+    if (!localSelf() || roomCanSpend()) return false;
+    if (!weeklyOffer(overview()?.capabilities, deviceKeys(), device()?.state === 'registered', now())?.self) return false;
+    const g = budget()?.node_grant;
+    return !(g && g.expires_at_ms > now() && g.remaining_msat > 0);
+  };
+  const weeklyLaterKey = () => `bitsov.weeklyLater.${(props.ownId ?? '').toLowerCase()}`;
+  const [weeklyLater, setWeeklyLater] = createSignal(false);
+  createEffect(on(() => props.ownId, () => {
+    try { setWeeklyLater(localStorage.getItem(weeklyLaterKey()) === '1'); } catch { setWeeklyLater(false); }
+  }));
+  const putWeeklyOff = () => {
+    try { localStorage.setItem(weeklyLaterKey(), '1'); } catch { /* kept for this session only */ }
+    setWeeklyLater(true);
+  };
   /** Why the app may not pay now: never set up, paused, or set up but its approval is not open. */
   const roomSpendBlock = (): 'unset' | 'paused' | 'closed' | null => {
     if (roomCanSpend()) return null;
@@ -2521,6 +2544,7 @@ export function ControlCenter(props: Props) {
     approvalRequest: (request) => act(() => source.approvalRequest(request)),
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
     weeklyOffer: () => weeklyOffer(overview()?.capabilities, keysReadable() ? deviceKeys() : null, device()?.state === 'registered', now()),
+    weeklyNeeded,
     approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
     weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS } })),
     weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
@@ -3029,6 +3053,15 @@ export function ControlCenter(props: Props) {
                 <button type="button" class="link" onClick={() => setIntroNotice(null)}>
                   {tr('ownerApprovalDismiss')}</button>
               </p>
+            )}
+          </Show>
+          <Show when={weeklyNeeded() && !weeklyLater() ? weeklyCard(actions) : null}>
+            {(w) => (
+              <div class="weekly-home" data-weekly-home>
+                <WeeklyBudgetCard offer={w().offer} actions={w().actions} now={now()}
+                  stays={<p class="hint" data-weekly-later-where>{tr('weeklyLaterWhere')}{' '}
+                    <button type="button" class="link" data-weekly-later onClick={putWeeklyOff}>{tr('weeklyLater')}</button></p>} />
+              </div>
             )}
           </Show>
           <Show when={track()} fallback={
@@ -6847,6 +6880,7 @@ function Composer(props: {
   createEffect(on(draft, (text) => { if (text.trim()) setPaidLine(null); }));
   const [busy, setBusy] = createSignal(false);
   const [note, setNote] = createSignal<string | null>(null);
+  const [weeklyHere, setWeeklyHere] = createSignal(false);
   // pay
   const [payKind, setPayKind] = createSignal<'invoice' | 'keysend'>('invoice');
   const [bolt11, setBolt11] = createSignal('');
@@ -8393,6 +8427,13 @@ function Composer(props: {
       setNote(tr('uiTheMessagePriceChangedSinceYouPressedNothing'));
       return;
     }
+    // On a Mac's own box with no weekly budget yet: one line and its card,
+    // never an envelope or a failed send. The words stay; nothing is sent.
+    if (!room() && (mode() === 'message' || mode() === 'file') && props.actions.weeklyNeeded?.()) {
+      setWeeklyHere(true);
+      setNote(tr('weeklyFirstSend'));
+      return;
+    }
     if (budgetChoice && !needsFirstSpend()) return;
     if (!pressed && needsFirstSpend() && !budgetChoice) {
       if (!ready()) return;
@@ -9373,6 +9414,10 @@ function Composer(props: {
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{note()}</p>
       </Show>
+      <Show when={weeklyHere() && props.actions.weeklyNeeded?.() ? weeklyCard(props.actions) : null}>
+        {(w) => <div data-weekly-composer><WeeklyBudgetCard offer={w().offer} actions={w().actions} now={props.now}
+          stays={<p class="hint" data-weekly-stays="draft">{tr('uiYourDraftIsKeptNothingIsSentUntil')}</p>} /></div>}
+      </Show>
       <Show when={waitShown() && props.paidWaiting}>
         {(w) => (
           <PaidWaitingNote
@@ -10133,6 +10178,9 @@ function BudgetPanel(props: {
   return (
     <div class="panel" data-panel="budget">
       <h2>{tr('caAppPaymentBudget')}</h2>
+      <Show when={props.actions.weeklyNeeded?.() ? weeklyCard(props.actions) : null}>
+        {(w) => <div data-weekly-in-budget><WeeklyBudgetCard offer={w().offer} actions={w().actions} now={props.now} /></div>}
+      </Show>
       {/* What the limit covers stays in view; only how the tally is counted folds (UX-RT 82). */}
       <div class="hint" data-budget-scope>
         <p data-budget-covers><strong>{tr('caAppAllInRolling24H')}</strong>{' '}{tr('caBudgetCovers')}</p>

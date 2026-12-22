@@ -61,7 +61,7 @@ export const pausedUntilText = (ms: number) =>
  * does. During a key-change pause it says so in one plain line; the console
  * card stays only under Other ways, as the owner's last resort.
  */
-export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyActions; now: number; stays?: JSX.Element; other: JSX.Element }) {
+export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyActions; now: number; stays?: JSX.Element; other?: JSX.Element }) {
   const mobile = isMobilePlatform();
   const device = () => (mobile ? (deviceWord() === 'iPad' ? 'iPad' : t('phone')) : t('uiMac'));
   const tap = () => (mobile ? t('biometrics') : t('uiTouchID'));
@@ -139,6 +139,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
       daily_msat: node?.daily_msat ?? WEEKLY_BUDGET_TERMS.daily_msat,
       per_call_max_msat: node?.per_call_max_msat ?? WEEKLY_BUDGET_TERMS.per_call_max_msat,
       days: node?.days ?? WEEKLY_BUDGET_TERMS.days,
+      weekly_msat: node?.weekly_msat ?? WEEKLY_BUDGET_TERMS.weekly_msat,
     };
   };
   return (
@@ -148,6 +149,8 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
           <strong>{t('weeklyAskTitle')}.</strong>{' '}
           {t('weeklyAskTerms', approvalSats(terms().daily_msat), approvalSats(terms().per_call_max_msat), terms().days)}
         </p>
+        {/* The card states on its own all that is approved: with one press no sheet may repeat it. */}
+        <p class="hint" data-weekly-total>{t('weeklyAskTotal', approvalSats(terms().weekly_msat), terms().days)}</p>
         <p class="hint" data-weekly-hint>{props.offer.self ? t('weeklyAskSelfHint', device()) : t('weeklyAskOtherHint')}</p>
         <Show when={phase() === 'waiting' && view()}>
           {(v) => <>
@@ -183,10 +186,12 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
         <p class="err-note" role="alert" data-weekly-error>{error()}</p>
       </Show>
       <Show when={props.stays}>{props.stays}</Show>
-      <details class="other-ways" data-other-ways open={props.offer.pausedUntilMs ? true : undefined}>
-        <summary>{t('uiOtherWays')}</summary>
-        {props.other}
-      </details>
+      <Show when={props.other}>
+        <details class="other-ways" data-other-ways open={props.offer.pausedUntilMs ? true : undefined}>
+          <summary>{t('uiOtherWays')}</summary>
+          {props.other}
+        </details>
+      </Show>
     </div>
   );
 }
