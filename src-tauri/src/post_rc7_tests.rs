@@ -942,6 +942,7 @@ async fn a_slow_box_is_waited_for_and_said_slow_and_never_started_twice() {
     assert!(!waiting.is_finished(), "it is still this app's running box");
     let status = state.status_snapshot();
     assert!(status.error.is_none() && !status.box_stopped);
+    assert!(status.box_started_here, "this app's own running box");
     assert!(Arc::ptr_eq(state.child.lock().unwrap().as_ref().unwrap(), &child));
     child.kill().unwrap();
     child.wait().unwrap();
@@ -949,6 +950,7 @@ async fn a_slow_box_is_waited_for_and_said_slow_and_never_started_twice() {
     assert!(waiting.await.unwrap().is_err());
     let status = state.status_snapshot();
     assert!(!status.box_slow && status.box_stopped);
+    assert!(!status.box_started_here, "its process ended");
 }
 
 #[cfg(unix)]
@@ -958,6 +960,8 @@ async fn a_box_that_ends_by_itself_is_not_ready_and_a_stop_of_ours_is_no_surpris
     let state = NodeState::for_api("http://127.0.0.1:1/api/v1");
     *state.ready.lock().unwrap() = true;
     assert!(state.status_snapshot().ready, "no box of ours: nothing changes");
+    // A box answers, and this app never started one: it was started some other way.
+    assert!(!state.status_snapshot().box_started_here);
 
     let child = state.spawn_child(&mut box_script(dir.path(), "exit 0")).unwrap();
     child.wait().unwrap();

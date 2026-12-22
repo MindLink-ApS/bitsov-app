@@ -1110,9 +1110,9 @@ impl NodeState {
         #[cfg(any(mobile, feature = "mobile"))]
         let local_setup_needed = false;
         #[cfg(all(desktop, not(feature = "mobile")))]
-        let (box_stopped, restarting) = (self.box_stopped(), self.box_keeper.restarting());
+        let (box_stopped, restarting, box_started_here) = (self.box_stopped(), self.box_keeper.restarting(), self.child_running());
         #[cfg(any(mobile, feature = "mobile"))]
-        let (box_stopped, restarting) = (false, false);
+        let (box_stopped, restarting, box_started_here) = (false, false, false);
         let (unlock_state, pending_device) = home_unlock::locked_view(self);
         // A signed Mac package carries the private Keychain entitlement; an
         // unsigned development build does not and says so in owner setup.
@@ -1142,6 +1142,7 @@ impl NodeState {
             box_slow: self.box_slow.load(Ordering::SeqCst),
             setup_box_starting: self.setup_box_starting.load(Ordering::SeqCst),
             box_stopped,
+            box_started_here,
             #[cfg(all(desktop, not(feature = "mobile")))]
             box_end: self.box_keeper.shown(),
             // A transport cooldown pauses reads; it does not revoke pairing. A box whose
@@ -1344,6 +1345,9 @@ struct Status {
     setup_box_starting: bool,
     /// The box this app started has ended by itself and is not started again yet.
     box_stopped: bool,
+    /// This app started the box and its process still runs: a box on this computer that
+    /// answers while this is false was started some other way, and this app never stops it.
+    box_started_here: bool,
     /// What becomes of a box that ended: being started again, or why it is not (`box_restart`).
     #[cfg(all(desktop, not(feature = "mobile")))]
     box_end: Option<box_restart::Shown>,

@@ -34,6 +34,9 @@ export const restarting = (end: BoxEnd | null | undefined) => end === 'starting'
 /** A box that ended with no more known than that (an older host, a setup) keeps the plain line. */
 const known = (end: BoxEnd | null | undefined) => end && end !== 'starting' && end !== 'again' ? ENDS[end] : undefined;
 
+/** Whether pressing "Start the box again" can help with this end (the host refuses it otherwise). */
+export const startHelps = (end: BoxEnd | null | undefined) => known(end)?.press === 'start';
+
 export const boxEndLine = (end: BoxEnd | null | undefined) => t(end === 'again' ? 'boxEndAgain' : known(end)?.line ?? 'causeStopped');
 
 /** The one thing to do about a box that stays ended. */

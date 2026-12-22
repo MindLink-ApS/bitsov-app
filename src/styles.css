@@ -2247,6 +2247,10 @@ html[data-platform='ios'] .first-spend-sheet { container: first-spend / inline-s
 }
 .waiting-calls .call-panel { position: relative; right: auto; bottom: auto; }
 .call-panel[data-call-approval-open] { z-index: 52; max-height: calc(100dvh - 48px); overflow-y: auto; }
+/* A flex column that scrolls must not squeeze its rows: they would be cut, not scrolled to (the last
+   button, Close, sat half hidden). The bottom keeps room for the last row above the safe area. */
+.call-panel[data-call-approval-open] > * { flex-shrink: 0; }
+.call-panel[data-call-approval-open] { padding-bottom: max(var(--s-4), env(safe-area-inset-bottom, 0px)); }
 /* The call card sits above the open chat's composer (--call-composer-clear, measured while the
    card shows), never over Send, + or the microphone, and shrinks to the room left above it. Hang-up
    (Accept, Approve) stays in view at the card's foot while the rest of a tall card scrolls. */

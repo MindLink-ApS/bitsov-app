@@ -71,6 +71,8 @@ export type NodeStatus = {
   setup_box_starting?: boolean;
   /** The box this app started has ended by itself and is not running yet again. */
   box_stopped?: boolean;
+  /** This app started the box and it still runs; absent from an older host. */
+  box_started_here?: boolean;
   /** What becomes of a box that ended: being started again, or why it is not. */
   box_end?: BoxEnd | null;
   ready: boolean;

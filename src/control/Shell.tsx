@@ -70,7 +70,7 @@ import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
 import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
-import { BoxEndButton, boxEndLine, restarting, type BoxEnd } from './boxEnd';
+import { BoxEndButton, boxEndLine, restarting, startHelps, type BoxEnd } from './boxEnd';
 import { QuitButton } from './QuitButton';
 import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
@@ -101,6 +101,7 @@ import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, typ
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { starterChannels, starterWaitLine } from './starterWait';
 import { plainDialFailure } from './dialFailure';
+import { ownMacOff, OWN_MAC_OFF_LINES, type OwnMacOff } from './ownMacOff';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, rememberUsable, sameBox, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
@@ -260,6 +261,8 @@ import type {
 const REFRESH_MS = { overview: 10_000, peers: 15_000, wallet: 20_000, rooms: 30_000, door: 30_000, energy: 30_000, membrane: 30_000, clock: 5_000, spend: 3_000 } as const;
 
 type Props = {
+  /** The host's own word: this app started the box on this computer and it still runs. Absent: not known. */
+  boxStartedHere?: boolean;
   onWatchSamples?: (read: (() => WatchSamples) | null) => void;
   watchUpdates?: WatchUpdates;
   watchError?: string | null;
@@ -368,10 +371,20 @@ export type Actions = {
   lock: () => Promise<void>;
   /** Withdraw the pending request at the node. */
   cancelSpend: () => Promise<void>;
+  /** Withdraws the waiting node request; true only when the box answered that it is withdrawn. */
+  withdrawSpend?: () => Promise<boolean>;
   /** Bumped each time the owner's Cancel request succeeds: waits bound to a node request end with it. */
   spendCancels: () => number;
   /** This Mac's Touch ID approvals, as last read. */
   device: () => DeviceView | null;
+  /** The box runs on this computer and cannot approve with Touch ID: why, in the host's words (`ownMacOff`). */
+  ownMacOff?: () => OwnMacOff | null;
+  /** What the host says of this computer's own box after its start (`box_end`), and its one press. */
+  boxEnd?: () => BoxEnd | null;
+  startBox?: () => Promise<void>;
+  appQuit?: () => Promise<void>;
+  /** A key-change pause the box reported, unix ms; null without one. */
+  approvalsPausedUntil?: () => number | null;
   registerDevice: () => Promise<void>;
   /** Touch ID approvals live in Settings → Node; other places link there. */
   openNodeSettings?: () => void;
@@ -2705,6 +2718,11 @@ export function ControlCenter(props: Props) {
     if (!r.ok && r.error.code === 'retry_unavailable' && hostPending() !== null) void actions.reconcile();
   };
   const actions: Actions = {
+    approvalsPausedUntil: () => approvalsPausedUntil(),
+    ownMacOff: () => ownMacOff({ remote: props.remote === true, startedHere: props.boxStartedHere, device: device() }),
+    boxEnd: () => props.boxEnd ?? null,
+    startBox: () => startBox(),
+    appQuit: () => source.appQuit(),
     remote: () => props.remote === true,
     localApproval: () => props.localApproval === true,
     spendScoped: () => props.spendScoped === true,
@@ -2775,6 +2793,15 @@ export function ControlCenter(props: Props) {
       setErrors('spend', undefined);
       const r = await act(() => source.spendLock());
       if (r.ok) setSpend(r.value);
+    },
+    withdrawSpend: async () => {
+      const r = await act(() => source.spendCancel());
+      if (r.ok) {
+        setSpendCancels((n) => n + 1);
+        setSpend(r.value);
+      }
+      void loadBudget();
+      return r.ok;
     },
     cancelSpend: async () => {
       clearContactApprovalError();
@@ -3366,6 +3393,7 @@ export function ControlCenter(props: Props) {
   // The Wallet pays only through the composer's own actions; its receipts go to the `wallet` key.
   const WALLET: TrackRef = { kind: 'wallet' };
   const walletActions: WalletActions = {
+    approvalsPausedUntil: () => approvalsPausedUntil(),
     readInvoice: (bolt11) => actions.readInvoice(bolt11),
     pay: (bolt11, msat, maxMsat) => actions.pay(WALLET, bolt11, msat, maxMsat),
     keysend: (pubkey, msat, memo, maxMsat) => actions.keysend(WALLET, pubkey, msat, memo, maxMsat),
@@ -3892,6 +3920,7 @@ export function ControlCenter(props: Props) {
               onPauseAll={() => void actions.pauseAll()}
               resumeBlocked={moneyBlocked()}
               onResume={() => void actions.resume()}
+              ownMacOff={actions.ownMacOff?.() ?? null}
             />
           </Match>
           <Match when={tab() === 'node'}>
@@ -3998,6 +4027,8 @@ export function ControlCenter(props: Props) {
         approvalOpen={callApproval()}
         approval={<Show when={callApproval()}>
           <div data-call-approval>
+            {/* A box on this Mac that cannot approve: its own card says why and what to do; nothing here asks it again. */}
+            <Show when={!actions.ownMacOff?.()}>
             <strong>{tr(canStillAnswer() || answerCallEnded() ? 'caApproveSpendingBeforeAnswering' : 'caApproveSpendingBeforeCalling')}</strong>
             {/* One reason: a placed call that waits on the weekly budget or its contact's budget says that alone. */}
             <Show when={canStillAnswer() || answerCallEnded() || !(weeklyNeeded() || (callApprovalPeer() && callApprovalMost() !== null))}>
@@ -4007,13 +4038,14 @@ export function ControlCenter(props: Props) {
             <Show when={callApprovalPeer() && callApprovalMost() !== null ? callApprovalMost() : null}>
               {(most) => <p class="hint" data-call-approval-most={most()}>{tr('callApproveOnce', peerPlainName(callApprovalPeer()!), fmtAmount(most(), 'up'))} <TestMoneyMark /></p>}
             </Show>
+            </Show>
             <Show when={callApprovalPeer() && spend()?.state === 'pending' && spend()?.pending && !callBudgetPending()}>
               <p class="hint" data-call-pending-budget-hint>{tr('caPendingRequestMayNotCoverCall')}</p>
             </Show>
             {/* On a Mac's own box with no weekly budget yet the call is paid from one: its card, not a console request. */}
             <Show when={weeklyNeeded() ? weeklyCard(actions) : null} fallback={<>
             <SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={{ ...actions, moneyBlocked: callApprovalBlocked, approve: approveCallSpending }} requestBudgetMsat={callBudgetMsat()} stays={tr(answerCallEnded() ? 'caApproveAfterEndedCall' : 'caNothingIsPaidUntilYouPressCallOrAccept')} />
-            <Show when={!spend()?.pending && spend()?.state !== 'pending' && spend()?.state !== 'unavailable'}>
+            <Show when={!actions.ownMacOff?.() && !spend()?.pending && spend()?.state !== 'pending' && spend()?.state !== 'unavailable'}>
               <Show when={callBudgetSats() !== null}>
                 <label>{tr('caBudgetToRequestSats')}
                   <input type="number" min="1" max="100000" step="1" data-call-budget-sats value={callBudgetSats() ?? ''} disabled={callApproving()} onInput={e => setCallBudgetSats(e.currentTarget.value)} />
@@ -10375,6 +10407,7 @@ function Composer(props: {
     return sendPrecheck({
       ready: !props.moneyBlocked && !queue.blocked(),
       cooldown: false,
+      cooldownUntilMs: props.actions.approvalsPausedUntil?.() ?? null,
       allInMsat: allIn(msat),
       spendableSats: props.spendableSats ?? null,
       budget: props.budget ?? null,
@@ -11359,6 +11392,74 @@ function NodeApprovalSteps(props: { command?: string | null }) {
 }
 
 
+/**
+ * The last node request withdrawn because this Mac's own box cannot approve it: one cancel per
+ * request across every bar of one control center (keyed by its own cancel action).
+ */
+type OwnMacWithdraw = { op: string; phase: 'withdrawing' | 'withdrawn' | 'failed'; expiresAtMs: number };
+const ownMacWithdrawnBy = new WeakMap<object, ReturnType<typeof createSignal<OwnMacWithdraw | null>>>();
+const ownMacWithdrawn = (key: object) => {
+  let s = ownMacWithdrawnBy.get(key);
+  if (!s) { s = createSignal<OwnMacWithdraw | null>(null); ownMacWithdrawnBy.set(key, s); }
+  return s;
+};
+
+/**
+ * The one card for a box on this Mac that cannot approve, used by every bar that can show an
+ * approval wait (SpendBar, BudgetBar; the call panel and the wallet show SpendBar): the true reason,
+ * one step, and the waiting request withdrawn. Nothing when the box can approve, or is elsewhere.
+ */
+function OwnMacCard(props: { spend: SpendView | null; actions: Actions }) {
+  // On this Mac's own box that cannot approve: no request waits behind a card nobody can answer
+  // here. Each node request is withdrawn once; the card says so and why.
+  const ownOff = () => props.actions.ownMacOff?.() ?? null;
+  // "Withdrawn" is said only once the box answered so, or once it no longer reports that request;
+  // until then "withdrawing". A failed answer is tried once more; then the true line: the request
+  // ends by itself at the time the box gave, and nothing is paid without the owner's yes.
+  const withdraw = props.actions.withdrawSpend;
+  const [withdrawn, setWithdrawn] = ownMacWithdrawn(withdraw ?? props.actions);
+  const settle = (op: string, phase: OwnMacWithdraw['phase']) => {
+    const w = untrack(withdrawn);
+    // A late answer for an earlier request, or after the box already said, changes nothing.
+    if (w?.op === op && w.phase !== 'withdrawn') setWithdrawn({ ...w, phase });
+  };
+  createEffect(() => {
+    const p = props.spend?.pending;
+    const w = untrack(withdrawn);
+    // The box reports no such request any more: it is gone, which is what was asked.
+    if (w && w.phase !== 'withdrawn' && props.spend && p?.op_id !== w.op) settle(w.op, 'withdrawn');
+    if (!ownOff() || !p || !withdraw || w?.op === p.op_id) return;
+    const op = p.op_id;
+    setWithdrawn({ op, phase: 'withdrawing', expiresAtMs: p.expires_at_ms });
+    void (async () => {
+      const done = (await withdraw().catch(() => false)) || (await withdraw().catch(() => false));
+      settle(op, done ? 'withdrawn' : 'failed');
+    })();
+  });
+  const withdrawLine = (w: OwnMacWithdraw) => w.phase === 'withdrawn' ? tr('ownMacWithdrawn')
+    : w.phase === 'withdrawing' ? tr('ownMacWithdrawing')
+    : tr('ownMacNotWithdrawn', new Date(w.expiresAtMs).toLocaleTimeString(language() === 'da' ? 'da-DK' : 'en-GB', { hour: '2-digit', minute: '2-digit' }));
+  return (
+    <Show when={ownOff()}>
+      {(why) => (
+        <div class="approval" data-approval="own-mac-off" data-own-mac-off={why()}>
+          {/* BitSov's own box could not start beside the one that runs, for a reason the host knows and a
+              press can help with (another BitSov, its port): that line and its button. Only where nothing
+              else is known does the card send the owner to restart the Mac. */}
+          <Show when={why() === 'not_started_here' && startHelps(props.actions.boxEnd?.()) ? props.actions.boxEnd?.() : null} fallback={
+            <p><strong>{tr(OWN_MAC_OFF_LINES[why()][0])}</strong> {tr(OWN_MAC_OFF_LINES[why()][1])}</p>}>
+            {(end) => <>
+              <p data-own-mac-box-end={end()}><strong>{tr(OWN_MAC_OFF_LINES[why()][0])}</strong> {boxEndLine(end())}</p>
+              <BoxEndButton end={end()} onStart={() => props.actions.startBox?.() ?? Promise.resolve()} onQuit={() => props.actions.appQuit?.() ?? Promise.resolve()} />
+            </>}
+          </Show>
+          <Show when={withdrawn()}>{(w) => <p class="hint" role="status" data-own-mac-withdrawn={w().phase}>{withdrawLine(w())}</p>}</Show>
+        </div>
+      )}
+    </Show>
+  );
+}
+
 function SpendBar(props: { spend: SpendView | null; error: string | undefined; now: number; actions: Actions; hasPending?: boolean; pendingKey?: string; foldWhenClear?: boolean; stays?: string; requestBudgetMsat?: number }) {
   const line = () => spendLine(props.spend, props.now);
   const stays = () => line().open ? tr('spendWaitReplacement') : props.stays ?? spendWaitDefault();
@@ -11375,6 +11476,7 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
       setAsking(false);
     }
   };
+  const ownOff = () => props.actions.ownMacOff?.() ?? null;
   return (
     <div class="spend" data-spend={props.spend?.state ?? 'unknown'}>
       <Show when={line().open}>
@@ -11395,6 +11497,11 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
         </details>
       </Show>
       <Switch>
+        {/* This Mac's own box cannot approve: the card is the only thing said, whatever the state.
+            No "waiting for you", no "one approval covers", no Ask again that the card would withdraw. */}
+        <Match when={ownOff()}>
+          <OwnMacCard spend={props.spend} actions={props.actions} />
+        </Match>
         <Match when={(props.spend?.state === 'pending' || (props.spend?.state === 'open' && props.spend.pending?.owner_can_grant)) && props.spend.pending}>
           {(p) => (
             <Show when={weeklyCard(props.actions)} fallback={
@@ -11465,7 +11572,7 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
         </Match>
       </Switch>
       {/* Not said twice: a pending request above already leads with the Touch ID offer. */}
-      <Show when={(props.actions.remote?.() || props.actions.device()?.state === 'off') && touchIdOffersShown() === 0}>
+      <Show when={!ownOff() && (props.actions.remote?.() || props.actions.device()?.state === 'off') && touchIdOffersShown() === 0}>
         <DeviceSetup device={props.actions.device()} now={props.now} actions={props.actions} />
       </Show>
       <Reconcile actions={props.actions} hasPending={props.hasPending || Boolean(props.spend?.pending)} pendingKey={props.pendingKey} foldWhenClear={props.foldWhenClear} />
@@ -11705,6 +11812,9 @@ function BudgetBar(props: {
           <p class="spend-line" data-budget-paused>
             <span class="dot warn" /> <span class="line-text">{tr('uiPaymentsArePausedNewAppPaymentsAreBlocked')}</span>
           </p>
+        </Match>
+        <Match when={props.stand.kind === 'waiting' && props.actions.ownMacOff?.()}>
+          <OwnMacCard spend={props.spend} actions={props.actions} />
         </Match>
         <Match when={props.stand.kind === 'waiting'}>
           <Show when={weeklyCard(props.actions)} fallback={

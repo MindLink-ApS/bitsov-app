@@ -1344,6 +1344,8 @@ export const appEn = {
   "macAwakeMeanwhile": "Your Mac must be on and awake meanwhile.",
   "awakeHour": "1 hour",
   "awakeHours": "{0} hours",
+  "pauseOneHour": "1 hour",
+  "pauseHours": "{0} hours",
 };
 
 export const appDa: Record<keyof typeof appEn, string> = {
@@ -2688,4 +2690,6 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "macAwakeMeanwhile": "Mac’en skal være tændt og vågen imens.",
   "awakeHour": "1 time",
   "awakeHours": "{0} timer",
+  "pauseOneHour": "1 time",
+  "pauseHours": "{0} timer",
 };
