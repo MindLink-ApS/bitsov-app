@@ -142,6 +142,7 @@ describe('app shell pairing wiring', () => {
     pending = 'bitsov://pair/hostile';
     await vi.advanceTimersByTimeAsync(750);
     expect(mount.querySelector('[data-local-owner]')).toBe(ceremony);
+    ceremony.querySelector<HTMLButtonElement>('[data-words-show]')!.click();
     expect([...ceremony.querySelectorAll('.recovery-phrase li')].map((li) => li.textContent)).toEqual(['1. private', '2. recovery', '3. phrase']);
     expect(mount.textContent).toContain('queued');
     expect(mount.querySelector<HTMLButtonElement>('[data-review-pairing]')!.disabled).toBe(true);
@@ -297,6 +298,8 @@ describe('app shell pairing wiring', () => {
     press('Set up this box');
     await vi.waitFor(() => expect(ceremony.textContent).toContain('Do these match the box page?'));
     press('Match');
+    await vi.waitFor(() => expect(ceremony.querySelector('[data-words-show]')).not.toBeNull());
+    press('Nobody can see my screen');
     await vi.waitFor(() => expect(ceremony.textContent).toContain('Write down your recovery phrase'));
     press('I wrote it down');
     await vi.waitFor(() => expect(ceremony.querySelectorAll('[data-backup]')).toHaveLength(3));
