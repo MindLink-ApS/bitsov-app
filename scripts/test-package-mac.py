@@ -659,6 +659,7 @@ class ReleaseTests(unittest.TestCase):
         self.refused(*self.release(BITSOV_APP_VERSION=None)[:2], "BITSOV_APP_VERSION must be")
         self.refused(*self.release(BITSOV_APP_VERSION="0.4")[:2], "BITSOV_APP_VERSION must be")
         self.refused(*self.release(BITSOV_APP_VERSION="0.0.1")[:2], "BITSOV_APP_VERSION is still 0.0.1")
+        self.refused(*self.release(BITSOV_APP_VERSION="0.0.0")[:2], "BITSOV_APP_VERSION 0.0.0 is lower than 0.0.1")
 
     def test_release_refuses_an_uncommitted_checkout(self):
         self.refused(*self.release(dirty=True)[:2], "the checkout has uncommitted changes")
