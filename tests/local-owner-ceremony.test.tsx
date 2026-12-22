@@ -7,7 +7,12 @@ const pending = () => ({ ceremony_id: 'c'.repeat(32), node_id: 'a'.repeat(64), m
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); document.body.innerHTML = ''; });
 const tick = async () => { await new Promise(r => setTimeout(r, 0)); };
-const click = async (text: string) => { [...document.querySelectorAll('button')].find(b => b.textContent === text)!.click(); await tick(); };
+const type = (values: string[]) => document.querySelectorAll<HTMLInputElement>('[data-backup-word]').forEach((input, i) => { input.value = values[i]; input.dispatchEvent(new Event('input', { bubbles: true })); });
+const typed = () => [...document.querySelectorAll<HTMLInputElement>('[data-backup-word]')].map(i => i.value);
+const click = async (text: string) => {
+  // The three words are asked for before the confirm goes on; a test that is not about them types any.
+  if (text.startsWith('Confirm')) type(typed().map(word => word || 'abandon'));
+  [...document.querySelectorAll('button')].find(b => b.textContent === text)!.click(); await tick(); };
 function mount(overrides: Partial<OwnerApi> = {}, props: { start?: 'create' | 'restore' | null; touchId?: boolean; keychainProtected?: boolean; onStartUsed?: () => void } = {}) {
   const api: OwnerApi = { create: vi.fn(async () => pending()), cancel: vi.fn(async () => {}), finalize: vi.fn(async () => {}), reconcile: vi.fn(async () => {}), restore: vi.fn(async () => {}), ...overrides };
   dispose = render(() => <LocalOwnerCeremony api={api} onComplete={() => {}} {...props} />, document.body);
@@ -85,17 +90,17 @@ it('the phrase step says nothing is saved until the words are confirmed, and its
   await click('Create identity');
   expect(document.body.textContent).toContain('abandon');
   expect(document.body.textContent).toContain('Nothing is saved until you confirm the words on the next step.');
-  // Product ruling: the panel header says to keep the phrase safe, not "identity"; what the phrase
-  // brings back is said once, by obPhraseBringsBack (with the channel caveat). The step has no "identity".
-  expect(document.body.textContent).toContain('Keep your recovery phrase safe.');
+  // Product ruling: what the phrase brings back is said once, by obPhraseBringsBack (with the channel
+  // caveat). The step has no "identity", and no password the person never chose.
+  expect(document.body.textContent).not.toMatch(/password|Keychain protects/i);
   expect(document.body.textContent).not.toContain('Your recovery phrase brings back');
   expect(document.body.textContent).not.toMatch(/\bidentity\b|identitet/i);
   for (const k of ['obRecoveryControlsIdentity', 'obRecoveryControlsIdentityNoTouchId'] as const) {
-    expect(enCopy[k].startsWith('Keep your recovery phrase safe. This Mac keeps the password that protects it in Keychain')).toBe(true);
-    expect(daCopy[k].startsWith('Pas godt på din sætning. Denne Mac gemmer adgangskoden, der beskytter den, i Nøglering')).toBe(true);
-    expect(enCopy[k] + daCopy[k]).not.toMatch(/identit|\u2014/i);
+    expect(enCopy[k].startsWith('Keep your recovery phrase safe.')).toBe(true);
+    expect(daCopy[k].startsWith('Pas godt på din sætning.')).toBe(true);
+    expect(enCopy[k] + daCopy[k]).not.toMatch(/identit|password|adgangskode|\u2014/i);
   }
-  expect(daCopy.obRecoveryShownOnce).toBe('Den vises kun denne ene gang. Intet gemmes, før du har bekræftet ordene på næste trin. Tag ikke et skærmbillede.');
+  expect(daCopy.obRecoveryShownOnce).toBe('Skriv ordene på papir med deres numre. De vises kun denne ene gang. Intet gemmes, før du har bekræftet ordene på næste trin. Tag ikke et skærmbillede.');
   expect(enCopy.obRecoveryShownOnce + daCopy.obRecoveryShownOnce).not.toMatch(/identit|\u2014/i);
 });
 it('start="create" with Touch ID creates once on mount and shows the recovery phrase', async () => {
@@ -238,4 +243,63 @@ it('a finalize that fails still ends on "not confirmed" with the check button', 
   expect(document.querySelector('[data-owner-finishing]')).toBeNull();
   expect(document.body.textContent).toContain(enCopy.obLocalSetupUncertain);
   expect(daCopy.obLocalSetupFinishing).toBe('Din boks bliver sat op. Det kan tage op til to minutter. Hold BitSov åben.');
+});
+
+const alerts = () => [...document.querySelectorAll('[role=alert]')].map(e => e.textContent);
+it('numbers the words, and asks for them by the same numbers', async () => {
+  mount();
+  await click('Create identity');
+  expect([...document.querySelectorAll('.recovery-phrase li')].map(li => li.textContent)).toEqual(phrase.split(' ').map((word, i) => `${i + 1}. ${word}`));
+  await click('I wrote it down');
+  expect(document.querySelector('.recovery-phrase')).toBeNull();
+});
+it('a missing word is named by its number, and nothing is sent', async () => {
+  const api = mount();
+  await click('Create identity'); await click('I wrote it down');
+  type(['abandon', ' ', '']);
+  document.querySelector<HTMLButtonElement>('[data-backup-confirm]')!.click(); await tick();
+  expect(alerts()).toEqual(['Word 5 is missing.', 'Word 10 is missing.']);
+  expect(api.finalize).not.toHaveBeenCalled();
+});
+it.each([
+  ['a misspelt word is named', 'backup_word_misspelt:0,2', ['Word 1 looks misspelled. Compare it with your paper.', 'Word 10 looks misspelled. Compare it with your paper.']],
+  ['a real word that is not the one', 'Local owner setup refused (HTTP 400, backup_check_failed). No completion is confirmed. Check the node or cancel this attempt before starting again.', [enCopy.obWordsNotMatching]],
+])('%s: said on the same page, and the words can be confirmed again', async (_name, refusal, said) => {
+  let refuse = true;
+  const failed = vi.fn(), complete = vi.fn();
+  const api = mount({ finalize: vi.fn(async () => { if (refuse) { refuse = false; throw refusal; } }) }, { onFinishFailed: failed, onComplete: complete } as object);
+  await click('Create identity'); await click('I wrote it down');
+  type(['abandun', 'above', 'abuze']);
+  await click('Confirm with Touch ID'); await tick();
+  expect(alerts()).toEqual(said);
+  expect(document.body.textContent).not.toMatch(/HTTP|backup_|not confirmed/);
+  expect(typed()).toEqual(['abandun', 'above', 'abuze']);
+  expect(failed).toHaveBeenCalledTimes(1);
+  expect(api.create).toHaveBeenCalledTimes(1);
+  type(['abandon', 'above', 'abuse']);
+  await click('Confirm with Touch ID'); await tick();
+  expect(api.finalize).toHaveBeenCalledTimes(2);
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(document.querySelectorAll('input')).toHaveLength(0);
+});
+it('a phrase the box no longer holds says so and starts again, with nothing left of it', async () => {
+  mount({ finalize: vi.fn(async () => { throw 'Local owner setup refused (HTTP 410, ceremony_lost). No completion is confirmed. Check the node or cancel this attempt before starting again.'; }) });
+  await click('Create identity'); await click('I wrote it down');
+  await click('Confirm with Touch ID'); await tick();
+  expect(alerts()).toEqual([enCopy.obPhraseGone]);
+  expect(document.querySelector('[data-setup-time-left]')).toBeNull();
+  expect([...document.querySelectorAll('button')].some(b => b.textContent === 'Create identity')).toBe(true);
+});
+it('tells the page when it needs all of it, and gives it back', async () => {
+  const whole: boolean[] = [];
+  mount({}, { onWholePage: (on: boolean) => { if (whole[whole.length - 1] !== on) whole.push(on); } } as object);
+  expect(whole).toEqual([false]);
+  await click('Create identity');
+  expect(whole).toEqual([false, true]);
+  await click('Cancel setup');
+  expect(whole[whole.length - 1]).toBe(false);
+  await click('Create identity');
+  expect(whole[whole.length - 1]).toBe(true);
+  dispose!();
+  expect(whole[whole.length - 1]).toBe(false);
 });

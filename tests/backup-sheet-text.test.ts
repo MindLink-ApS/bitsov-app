@@ -1,22 +1,24 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { setLanguagePref, t } from '../src/i18n';
-import { BACKUP_TOUCH_ID_REASON } from '../src/onboarding/backupSheet';
+import { describe, expect, it } from 'vitest';
+import { onboardingDa, onboardingEn } from '../src/onboarding/onboardingCopy';
 
-afterEach(() => setLanguagePref('en'));
+const read = (file: string) => readFileSync(join(__dirname, '..', file), 'utf8');
 
-describe('the backup Touch ID sheet, shown on the screen before the press', () => {
-  it('is the exact reason the host passes to Touch ID', () => {
-    const src = readFileSync(join(__dirname, '../src-tauri/src/local_owner.rs'), 'utf8');
-    const host = src.match(/device::registration_message\([\s\S]*?\),\s*"([^"]+)"/)?.[1];
-    expect(host).toBe(BACKUP_TOUCH_ID_REASON);
+describe('the Touch ID sheet at the end of the Mac setup', () => {
+  it('shows one of two fixed lines, picked by the host alone from the Mac’s own language', () => {
+    const host = read('src-tauri/src/local_owner.rs');
+    expect(host).toMatch(/device::registration_message\([\s\S]*?\),\s*backup_reason\(system_language\(\)\.as_deref\(\)\)\.into\(\)/);
+    expect(host).toContain('const BACKUP_REASON_EN: &str = "set up this Mac as the owner device for your new BitSov identity";');
+    expect(host).toContain('const BACKUP_REASON_DA: &str = "gøre denne Mac til ejerenhed for din nye BitSov-identitet";');
+    // The renderer sends the three words and nothing else.
+    expect(read('src/onboarding/LocalOwnerCeremony.tsx')).toContain("invoke('local_owner_finalize', { backup_words })");
   });
 
-  it('is quoted word for word in both languages (macOS shows it in English)', () => {
-    for (const lang of ['en', 'da'] as const) {
-      setLanguagePref(lang);
-      expect(t('obBackupTouchIdAsks', BACKUP_TOUCH_ID_REASON)).toContain(BACKUP_TOUCH_ID_REASON);
-    }
+  it('is explained on the page before it: what it asks and what for, never a quote', () => {
+    expect(onboardingEn.obBackupTouchIdAsks).toMatch(/fingerprint.*this Mac the owner device/);
+    expect(onboardingDa.obBackupTouchIdAsks).toMatch(/fingeraftryk.*denne Mac bliver ejerenhed/);
+    for (const line of [onboardingEn.obBackupTouchIdAsks, onboardingDa.obBackupTouchIdAsks]) expect(line).not.toMatch(/[»«"“”]|engelsk|\{0\}/);
+    expect(Object.values(onboardingDa).filter((line) => /set up this Mac|på engelsk/i.test(line))).toEqual([]);
   });
 });

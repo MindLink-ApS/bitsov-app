@@ -56,7 +56,6 @@ export const DANISH_LONGER: Record<string, number> = {
   extraAcrossAllMembers: 7,
   notificationMute: 7,
   obApprovalLapsed: 9,
-  obBackupTouchIdAsks: 17,
   obImportUnavailable: 8,
   obJoiningAnotherDevice: 7,
   obLocalSecurityLimit: 9,
