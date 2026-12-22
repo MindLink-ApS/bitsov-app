@@ -1,3 +1,4 @@
+import { TestMoneyMark } from './testMoney';
 import { isTauri } from '@tauri-apps/api/core';
 import { createApprovalNotifications } from './ownerApprovalNotification';
 import { createEffect, createSignal, createUniqueId, onCleanup, onMount, Show, untrack } from 'solid-js';
@@ -138,6 +139,7 @@ function OwnerApprovalSheet(props: Props & { view: ApprovalView; count: number; 
       <Show when={!outcome()?.ok && props.count > 1}><p class="hint" data-owner-approval-queue>{t('ownerApprovalQueue', props.count)}</p></Show>
       <h2 id={title}>{t('ownerApprovalTitle')}</h2>
       <p class="hint">{t('ownerApprovalRequesterShort', shortKey(props.view.client_pubkey))}</p>
+      <TestMoneyMark />
       {/* termLines() is English even when the sheet is Danish. Shown verbatim, including U+202F amounts. */}
       <p class="owner-sheet-terms" lang="en" data-owner-sheet-terms>{approvalReason(props.view)}</p>
       <Show when={language() === 'da'}><p class="hint">{t('ownerApprovalTermsLanguage')}</p></Show>

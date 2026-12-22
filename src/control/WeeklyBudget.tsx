@@ -1,3 +1,4 @@
+import { TestMoneyMark } from './testMoney';
 import { createEffect, createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
 import { language, t } from '../i18n';
 import { deviceWord, isMobilePlatform } from '../platform';
@@ -167,7 +168,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
         {/* One heading, the amounts, one button; the rest under Details. The card states on its own all
             that is approved: with one press no sheet may repeat it. */}
         {/* Where this Mac approves it itself nobody is asked: the heading names the budget, not a request. */}
-        <p><strong data-weekly-title>{props.offer.self ? t('weeklySelfTitle') : t('weeklyAskTitle')}</strong></p>
+        <p><strong data-weekly-title>{props.offer.self ? t('weeklySelfTitle') : t('weeklyAskTitle')}</strong> <TestMoneyMark /></p>
         <p data-weekly-terms-line>
           {t('weeklyAskTerms', approvalSats(terms().daily_msat), approvalSats(terms().weekly_msat), approvalSats(terms().per_call_max_msat), terms().days)}
         </p>
