@@ -180,16 +180,26 @@ function noteLoggedSettlements(): void {
 /** One wallet reading, with the order it was asked in. */
 export type WalletReading = { askedSeq: number; askedAtMs: number; wallet: WalletOverview | null; error?: unknown };
 
+/** The refusal for an answer that arrived after the box changed: it is not this box's. */
+const boxChanged = () => ({ code: BETA_CAP_UNREAD, message: t('fundCapUnread') });
+
 /**
  * Reads the wallet and, with that reading, releases every hold whose end was known before it was
  * asked (settled earlier, or expired before it). Readings asked earlier become stale.
+ *
+ * `sameBox`: whether the box the caller began with is still the current one. The source reaches
+ * whichever box is current when it is called, so it is checked as the read is sent and again on the
+ * answer. A reading that is not that box's does nothing at all: it releases nothing, makes no other
+ * reading stale and gives no wallet (no room, no balance on screen).
  */
-export async function readWallet(read: () => Promise<WalletOverview>): Promise<WalletReading> {
+export async function readWallet(read: () => Promise<WalletOverview>, sameBox: () => boolean = () => true): Promise<WalletReading> {
   noteLoggedSettlements();
   const askedSeq = ++askSeq;
   const askedAtMs = Date.now();
+  if (!sameBox()) return { askedSeq, askedAtMs, wallet: null, error: boxChanged() };
   let error: unknown;
   const wallet = await read().catch((e: unknown) => { error = e; return null; });
+  if (wallet && !sameBox()) return { askedSeq, askedAtMs, wallet: null, error: boxChanged() };
   if (wallet) {
     const ends = (h: Hold) => !inFlight.has(h.id) && ((h.settledSeq !== undefined && h.settledSeq < askedSeq) || h.expiresAtMs <= askedAtMs);
     if (holds().some(ends)) {
@@ -411,10 +421,10 @@ export function fundingSource(
       if (key === 'wallet') {
         return async () => {
           const box = norm(scope().nodeId);
-          const reading = await readWallet(() => get().wallet());
+          const reading = await readWallet(() => get().wallet(), () => norm(scope().nodeId) === box);
           if (!reading.wallet) throw reading.error;
           const w = reading.wallet;
-          if (norm(scope().nodeId) === box && holds().length && Date.now() - lastReconcile >= 20_000) {
+          if (holds().length && Date.now() - lastReconcile >= 20_000) {
             lastReconcile = Date.now();
             void reconcileFundingHolds(get(), box, () => scope().nodeId);
           }
@@ -432,7 +442,7 @@ export function fundingSource(
         if (limit === null) return call();
         const box = norm(nodeId);
         const sameBox = () => norm(scope().nodeId) === box;
-        const changed = () => ({ code: BETA_CAP_UNREAD, message: t('fundCapUnread') });
+        const changed = boxChanged;
         // Every read and request reaches the box current when it is sent: check it then, as well as on the answer
         // (the box may change and change back while an answer is out).
         const ask = <T,>(send: () => Promise<T>): Promise<T> => (sameBox() ? send() : Promise.reject(changed()));
@@ -449,10 +459,10 @@ export function fundingSource(
         let giftEndsMs: number | null = null;
         const amount = await inQueue(async () => {
           // The room comes from a reading asked after the last release; a stale one is read again.
-          let reading = await readWallet(() => ask(() => get().wallet()));
-          for (let tries = 0; tries < 3 && reading.wallet && !readingCurrent(reading.askedSeq); tries++) reading = await readWallet(() => ask(() => get().wallet()));
-          // A reading that ended on another box is not this box's room.
-          if (!sameBox()) throw changed();
+          // A reading that is not this box's does nothing (`readWallet`); the call then stops.
+          let reading = await readWallet(() => get().wallet(), sameBox);
+          for (let tries = 0; tries < 3 && reading.wallet && !readingCurrent(reading.askedSeq); tries++) reading = await readWallet(() => get().wallet(), sameBox);
+          if (!reading.wallet && !sameBox()) throw changed();
           // An earlier deposit target of this box still counts: it may have been paid after the reading above was asked.
           const gate = fundingGate(nodeId, reading.wallet, true, limit, openInvoiceMsat(), reading.askedSeq);
           if (gate.heldSats === null) throw { code: BETA_CAP_UNREAD, message: t('fundCapUnread') };

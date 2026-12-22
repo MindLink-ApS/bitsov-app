@@ -597,3 +597,42 @@ describe('the last invoice under the ceiling', () => {
     expect(host.querySelector('[data-receive-invoice]')).toBeNull();
   });
 });
+
+describe('a wallet answer that arrives after the box changed', () => {
+  it('does nothing at all: no release, no room, no balance to show', async () => {
+    const OTHER = 'cd'.repeat(32);
+    markWordsSaved(OTHER);
+    let box = NODE;
+    const answers: (() => void)[] = [];
+    const source = {
+      wallet: () => new Promise<WalletOverview>((ok) => { answers.push(() => ok(walletOf(10_000))); }),
+      invoiceCreate: async (msat: number) => ({ bolt11: 'lnbc1x', amount_msat: msat, note: null, expires_at_ms: Date.now() + 3_600_000 }),
+      fundState: async () => null,
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: box, exempt: false }), () => 50_000);
+    // An invoice for this box takes its hold; its hour passes, so the next reading of this box would release it.
+    const first = guarded.invoiceCreate(20_000_000, '');
+    await tick(); answers.shift()!();
+    await first;
+    expect(openInvoiceMsat()).toBe(20_000_000);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 2 * 3_600_000);
+      // A refresh and a funding call ask this box; the box changes while their readings are out.
+      const refresh = guarded.wallet();
+      const call = guarded.invoiceCreate(5_000_000, '');
+      await tick();
+      expect(answers).toHaveLength(2);
+      box = OTHER;
+      for (const answer of answers.splice(0)) answer();
+      await expect(refresh).rejects.toMatchObject({ code: 'beta_cap_unread' });
+      await expect(call).rejects.toMatchObject({ code: 'beta_cap_unread' });
+      expect(openInvoiceMsat()).toBe(20_000_000);
+      // A reading of the box that is current now is the one that releases it.
+      const next = guarded.wallet();
+      await tick(); answers.shift()!();
+      await next;
+      expect(openInvoiceMsat()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+});

@@ -26,7 +26,7 @@ function rng(seed: number) {
 
 type Payable = { kind: 'invoice' | 'gift' | 'deposit'; id: string; msat: number; expiresAtMs: number; paid: boolean; learned: boolean };
 type Box = { id: string; sats: number; items: Payable[]; source: Source };
-type Deferred = { box: Box; run: number; settle: () => void };
+type Deferred = { box: Box; run: number; settle: () => void; wallet?: boolean };
 
 function world(seed: number) {
   const pick = rng(seed);
@@ -46,15 +46,17 @@ function world(seed: number) {
       .map((h) => h.id.slice(0, 10) + '/' + h.msat / 1000 + '@' + mins(h.expiresAtMs) + (h.settledSeq !== undefined ? 'S' : '')).join(',') + ` def=${deferred.length}`;
   const offerEnds = new Map<string, number>();
   // The box acts when the test lets it; the answer reaches the app only if the app is still the run that asked.
-  const later = <T,>(box: Box, act: (ok: (v: T) => void, fail: (e: unknown) => void) => void) =>
-    new Promise<T>((ok, fail) => { const asked = run; deferred.push({ box, run: asked, settle: () => (asked === run ? act(ok, fail) : act(() => {}, () => {})) }); });
+  const later = <T,>(box: Box, act: (ok: (v: T) => void, fail: (e: unknown) => void) => void, wallet = false) =>
+    new Promise<T>((ok, fail) => { const asked = run; deferred.push({ box, run: asked, wallet, settle: () => (asked === run ? act(ok, fail) : act(() => {}, () => {})) }); });
+  // A wallet answer from a box that is no longer current is not this box's: it must do nothing at all.
+  const foreign: string[] = [];
 
   const boxes: Box[] = BOXES.map((id) => {
     const box = { id, sats: 30_000 + 1_000 * (BOXES.indexOf(id) * 3), items: [] } as unknown as Box;
     const outcome = () => pick(4); // 0, 1: answered; 2: timed out (made anyway); 3: refused (nothing made)
     box.source = {
       // The balance when asked; the answer comes when the test lets it.
-      wallet: () => { const snap = box.sats; return later(box, (ok) => ok(walletOf(snap))); },
+      wallet: () => { const snap = box.sats; return later(box, (ok) => ok(walletOf(snap)), true); },
       // The offer link carries its gift amount, so the box makes exactly the gift the app read.
       introductionRead: async (link: string) => {
         if (!offerEnds.has(link)) offerEnds.set(link, Math.floor(Date.now() / 1000) + 3_600);
@@ -117,6 +119,7 @@ function world(seed: number) {
       const end = box.sats * 1000 + payable(box);
       if (end > CAP * 1000) throw new Error(`seed ${seed}: box ${box.id[0]} can end with ${end / 1000} sats > ${CAP} after ${step}\n${log.join('\n')}`);
     }
+    if (foreign.length) throw new Error(`seed ${seed}: ${foreign[0]} after ${step}\n${log.join('\n')}`);
   };
   const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
 
@@ -124,8 +127,20 @@ function world(seed: number) {
     invoice: () => start(guarded.invoiceCreate((1 + pick(30)) * 1_000_000, '')),
     gift: () => start(guarded.sponsorRequest(`bitsov://introduce#${(5 + pick(20)) * 1_000_000}.${counter += 1}`)),
     deposit: () => start(guarded.fundStart(1_000 * (1 + pick(20)))),
-    read: () => start(guarded.wallet()),
-    answer: () => { if (deferred.length) deferred.splice(pick(deferred.length), 1)[0].settle(); },
+    // The wallet refresh: what it returns is shown, so it must be the current box's.
+    read: () => {
+      const asked = boxes[current];
+      start(guarded.wallet().then(() => { if (boxes[current] !== asked) foreign.push(`a refresh asked on ${asked.id[0]} showed a balance on ${boxes[current].id[0]}`); }));
+    },
+    answer: async () => {
+      if (!deferred.length) return;
+      const d = deferred.splice(pick(deferred.length), 1)[0];
+      const elsewhere = d.wallet && d.box !== boxes[current];
+      const before = localStorage.getItem('bitsov.funding-holds');
+      d.settle();
+      await flush();
+      if (elsewhere && localStorage.getItem('bitsov.funding-holds') !== before) foreign.push(`a wallet answer from ${d.box.id[0]} changed the holds on ${boxes[current].id[0]}`);
+    },
     pay: () => {
       const open = boxes.flatMap((b) => b.items.filter((i) => !i.paid && i.expiresAtMs > Date.now()).map((i) => [b, i] as const));
       if (!open.length) return;
