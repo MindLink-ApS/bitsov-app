@@ -1036,6 +1036,8 @@ class LayoutTests(unittest.TestCase):
             view = plistlib.loads(layout[(".", b"icvp")])
             self.assertEqual((view["backgroundType"], view["iconSize"], view["arrangeBy"]), (2, 128.0, "none"))
             self.assertEqual(self.m.alias_posix_path(view["backgroundImageAlias"]), "/.background/background.png")
+            # Icon view whatever view the person's Finder prefers: otherwise no arrangement is seen.
+            self.assertEqual(layout[(".", b"vstl")], b"icnv")
             window = plistlib.loads(layout[(".", b"bwsp")])
             self.assertFalse(window["ShowToolbar"] or window["ShowSidebar"])
             self.assertEqual(self.m.png_size((root / ".background/background.png").read_bytes()), (640, 400))
@@ -1099,6 +1101,10 @@ class LayoutTests(unittest.TestCase):
             (root / ".DS_Store").write_bytes(self.m.ds_store("Other.app"))
             found = self.m.problems(root, "BitSov Beta.app")
             self.assertIn("the layout names an item not in the image: Other.app", found)
+            # A layout that does not open in icon view: a list or column Finder shows no arrangement.
+            for style in (None, b"Nlsv", b"clmv"):
+                (root / ".DS_Store").write_bytes(self.m.ds_store("BitSov Beta.app", view_style=style))
+                self.assertIn("the window does not open in icon view", self.m.problems(root, "BitSov Beta.app"), style)
             (root / ".DS_Store").write_bytes(b"\0" * 64)
             self.assertTrue(any("not a .DS_Store" in p or "unreadable" in p for p in self.m.problems(root, "BitSov Beta.app")))
 

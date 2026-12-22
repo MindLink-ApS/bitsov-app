@@ -132,6 +132,8 @@ def _record(name, code, kind, value):
         return out + struct.pack(">I", len(value)) + value
     if kind == b"long":
         return out + struct.pack(">I", value)
+    if kind == b"type" and len(value) == 4:
+        return out + value
     raise ValueError(kind)
 
 
@@ -151,8 +153,13 @@ def _free_lists(used, start=0, size=1 << 31):
     return lists
 
 
-def ds_store(app_name):
-    """A .DS_Store for the image's top folder: one leaf of records."""
+def ds_store(app_name, view_style=b"icnv"):
+    """A .DS_Store for the image's top folder: one leaf of records.
+
+    `vstl` icnv opens the window in icon view whatever view the person's Finder
+    prefers; without it a list or column Finder shows none of the arrangement.
+    `view_style` exists only so the check can be shown another one.
+    """
     window = {
         "ContainerShowSidebar": False, "ShowPathbar": False, "ShowSidebar": False,
         "ShowStatusBar": False, "ShowTabView": False, "ShowToolbar": False, "SidebarWidth": 0,
@@ -173,6 +180,7 @@ def ds_store(app_name):
         (".", b"bwsp", b"blob", plistlib.dumps(window, fmt=plistlib.FMT_BINARY)),
         (".", b"icvp", b"blob", plistlib.dumps(view, fmt=plistlib.FMT_BINARY)),
         (".", b"vSrn", b"long", 1),
+        *([(".", b"vstl", b"type", view_style)] if view_style else []),
         ("Applications", b"Iloc", b"blob", at(*APPLICATIONS_AT)),
         (app_name, b"Iloc", b"blob", at(*APP_AT)),
     ]
@@ -240,8 +248,10 @@ def read_ds_store(data):
                 if kind == b"blob":
                     size = struct.unpack(">I", page[at:at + 4])[0]
                     value, at = page[at + 4:at + 4 + size], at + 4 + size
-                elif kind in (b"long", b"shor", b"type"):
+                elif kind in (b"long", b"shor"):
                     value, at = struct.unpack(">I", page[at:at + 4])[0], at + 4
+                elif kind == b"type":
+                    value, at = bytes(page[at:at + 4]), at + 4
                 elif kind == b"bool":
                     value, at = page[at] != 0, at + 1
                 else:
@@ -362,6 +372,8 @@ def layout_problems(layout, app_name):
         got = layout.get((name, b"Iloc"))
         if got is None or struct.unpack(">II", got[:8]) != want:
             out.append("%s is not placed at %s" % (name, want))
+    if layout.get((".", b"vstl")) != b"icnv":
+        out.append("the window does not open in icon view")
     try:
         view = plistlib.loads(layout[(".", b"icvp")])
         if view.get("backgroundType") != 2 or alias_posix_path(view.get("backgroundImageAlias", b"")) != "/" + BACKGROUND:

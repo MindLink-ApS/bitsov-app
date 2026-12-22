@@ -227,6 +227,8 @@ What the script does:
    `scripts/mac_dmg_layout.py` writes the picture (`.background/background.png`)
    and the Finder layout (`.DS_Store`) with Python's standard library only: no
    Finder, no display and nothing downloaded, so CI builds the same image.
+   The layout sets icon view, so a Finder set to list or column view still
+   shows the arrangement.
    There is no Tauri DMG generation before signing.
    Build, signing, signature verification and image failures are fatal.
 
@@ -402,7 +404,7 @@ refused unless its app version is higher and its signing team the same.
 After signing, `release-mac.py image` mounts the finished DMG read-only (not
 shown in Finder) and requires its top level to be exactly the app, a link to
 exactly `/Applications`, `.background/background.png` and a `.DS_Store` that
-places the two icons and shows the picture. The one thing macOS adds by
+opens in icon view, places the two icons and shows the picture. The one thing macOS adds by
 itself is allowed: `.fseventsd`, which a volume gets once it was mounted
 writable (a freshly made image has none; one converted to read-write, mounted
 and back has it). It must be a real folder of plain, non-executable files with
