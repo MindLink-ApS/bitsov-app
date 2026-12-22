@@ -211,6 +211,25 @@ describe('the request someone sent the owner', () => {
       expect($('[data-request-card] [data-spend-reconcile]')).not.toBeNull();
     });
 
+  // The host half: src-tauri `a_check_of_a_payment_the_wallet_never_listed_stays_unknown_and_held`.
+  it('a check the box answers "in flight" while its list is empty changes nothing: not settled, no Pay', async () => {
+    setLanguagePref('da');
+    startAttempt(SAMPLE_OWN_ID, HASH);
+    const spendReconcile = vi.fn(async () => { throw { code: 'spend_unknown', message: 'Outcome unknown; another spend is blocked until reconciled. Your node reports this payment still in flight. Check again shortly. It is never paid twice under its request ID.' }; });
+    const { source, reads } = box(received(), new Map(), { spendReconcile: spendReconcile as never });
+    await open(source);
+    for (const times of [1, 2]) {
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-request-card] [data-spend-reconcile]')?.disabled).toBe(false));
+      const before = reads.mock.calls.length;
+      $<HTMLButtonElement>('[data-request-card] [data-spend-reconcile]')!.click();
+      await vi.waitFor(() => expect(spendReconcile).toHaveBeenCalledTimes(times));
+      // The list is read again after the check, and is still empty.
+      await vi.waitFor(() => expect(reads.mock.calls.length).toBeGreaterThan(before));
+      expect(text('[data-request-unresolved]')).toBe('Betalingen er ikke afklaret. Betal ikke igen.');
+      expect($('[data-request-pay]')).toBeNull();
+    }
+  });
+
   it('an unknown result keeps Pay away, also after a restart', async () => {
     const pay = vi.fn(async () => { throw { code: 'spend_unknown', message: 'Outcome unknown; another spend is blocked until reconciled. The node did not return a complete response.' }; });
     const { source } = box(received(), new Map(), { pay: pay as never });

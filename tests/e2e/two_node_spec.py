@@ -201,10 +201,10 @@ def run(r):
         r.ui('click', selector='[data-composer-mode="request"]')
         r.ui('fill', selector='input[data-request-amount]', value='5')
         r.ui_try('fill', selector='input[data-request-note]', value='UI-E2E request')
-        r.ui('click', text='Create invoice', role='button')
-        bolt = r.ui_try('wait', selector='[data-artifact="invoice"] code[data-bolt11]', timeoutMs=20000)
+        r.ui('click', text='Make request', role='button')
+        bolt = r.ui_try('wait', selector='[data-artifact="invoice"] [data-own-request]', timeoutMs=20000)
         s.snap('request-invoice')
-        s.check('request: invoice + QR created on node A', bolt and r.ui_try('exists', selector='svg.qr[aria-label="Invoice as a QR code"]'))
+        s.check('request: request card + QR created on node A', bolt and r.ui_try('exists', selector='svg.qr[aria-label="Request as a QR code"]'))
         before_pay = app_tally()
         # Pay: B's owner hands A an invoice (made on B for this test).
         inv = r.api('b', 'POST', '/payments/invoice', {'amount_msat': 3000, 'description': 'UI-E2E pay'}, expect=200)[1]

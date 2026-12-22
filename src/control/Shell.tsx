@@ -6344,6 +6344,8 @@ const DELIVERY_TEXT: Record<Delivery['status'], string> = {
 
 /** A paid message still sending after this long says so (and not to send it again). A UI cue, not a result. */
 export const STILL_SENDING_MS = 10_000;
+/** A press whose answer takes this long says that it is slower than usual. */
+export const SLOW_WORK_MS = 10_000;
 /** When each bubble was first seen sending, by its id; an entry goes when its bubble does. */
 const sendingSince = new Map<string, number>();
 /** How many bubbles' send times are kept (for the pin that a finished bubble leaves none behind). */
@@ -7329,6 +7331,23 @@ function Composer(props: {
   // until its own button is pressed.
   const [review, setReview] = createSignal<PayReview | null>(null);
   const [paying, setPaying] = createSignal<{ msat: number; track: string } | null>(null);
+  /**
+   * What a press is doing while the box takes its time, in the words its button shows:
+   * `ask`, an approval or a price it needs first; `make`, a request; `send`, a send that is not in the stream yet.
+   */
+  const [work, setWork] = createSignal<'ask' | 'make' | 'send'>('ask');
+  const doing = createMemo(() => (busy() && !paying() ? work() : null));
+  const DOING = { ask: 'uiAskingBox', make: 'uiMakingRequest', send: 'uiSendingNow' } as const;
+  /** The same wait for {@link SLOW_WORK_MS}: one more line. It says nothing about how it ends. */
+  const [slow, setSlow] = createSignal(false);
+  createEffect(on(doing, (now) => {
+    setSlow(false);
+    if (now === null) return;
+    const timer = setTimeout(() => setSlow(true), SLOW_WORK_MS);
+    onCleanup(() => clearTimeout(timer));
+  }));
+  /** The invoice of the request card whose Pay opened this review: a request, not a pasted invoice. */
+  const [requested, setRequested] = createSignal<string | null>(null);
   // The invoice a request card handed over: its review opens once its amount is read.
   let reviewWhenRead: string | null = null;
   // The invoice just created here, offered to send in chat as an ordinary message.
@@ -7782,6 +7801,7 @@ function Composer(props: {
         setMode('pay');
         setPayKind('invoice');
         reviewWhenRead = p.bolt11;
+        setRequested(p.bolt11);
         // Re-set even when unchanged, so the amount is read (and reviewed) again.
         setBolt11('');
         setBolt11(p.bolt11);
@@ -8323,6 +8343,7 @@ function Composer(props: {
 
   const label = () => {
     if (paying()) return tr('uiPaying');
+    if (doing()) return tr(DOING[doing()!]);
     if (deviceWait()) return tr('uiWaitingForYourOtherDevice');
     if (ownerWait()) return tr('uiWaitingForContactApproval');
     if (needsTouch()) {
@@ -8348,11 +8369,12 @@ function Composer(props: {
       return canContinue('grant') ? tr('uiApproveSend') : tr('uiSend');
     }
     const price = labelPrice();
-    return { message: tr('uiSend'), pay: tr('uiPay'), request: tr('uiCreateInvoice'), file: tr('uiSendFile') }[mode()] + (mode() === 'request' ? '' : price);
+    return { message: tr('uiSend'), pay: tr('uiPay'), request: tr('uiMakeRequest'), file: tr('uiSendFile') }[mode()] + (mode() === 'request' ? '' : price);
   };
 
   /** The Send button's text, title and accessible name: what this press does. */
   const sendTitle = () => {
+    if (doing()) return tr(DOING[doing()!]);
     if (props.budgetStale) return tr('uiSend');
     if (liveGrantRemaining() !== null) return tr('uiSend');
     if (!needsTouch() && !viaBudget() && spends() && !line().open && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable' && canContinue('grant')) {
@@ -8963,6 +8985,7 @@ function Composer(props: {
       const samePress = () => alive && untrack(() => composerRevision === atPress.revision && approvalRevision === atPress.approvalRevision
         && trackKey(props.track) === atPress.track && mode() === atPress.mode && file() === atPress.file
         && (pressed ? pressed.text : draft()) === atPress.text);
+      setWork('ask');
       setBusy(true);
       let fresh: FirstContactQuote | null = null;
       let error: unknown;
@@ -9022,6 +9045,7 @@ function Composer(props: {
       const continuing = canContinue('touch');
       if (continuing) startWaiting('touch');
       const started = continuing ? untrack(consent) : null;
+      setWork('ask');
       setBusy(true);
       const approved = await props.actions.approveContact(target(), msat);
       if (continuing) {
@@ -9044,6 +9068,7 @@ function Composer(props: {
         const continuing = asks && canContinue('budget');
         if (continuing) startWaiting('budget');
         const started = continuing ? untrack(consent) : null;
+        setWork('ask');
         setBusy(true);
         let approved: ApprovalResult = { ok: false, requestId: null, grantedOp: null, bindable: false, waiting: false };
         if (st.kind === 'paused') approved = await props.actions.resume();
@@ -9060,6 +9085,7 @@ function Composer(props: {
         setNote((pressed ? pressed.text : draft()).trim() ? tr('uiTheMessagePriceIsNotReadyYetNothing') : tr('uiTypeAMessageFirst'));
         return;
       }
+      setWork('send');
       setBusy(true);
       const submittedRevision = composerRevision;
       const submittedApprovalRevision = approvalRevision;
@@ -9148,7 +9174,7 @@ function Composer(props: {
       // The owner approved (at the node or on another device): the press becomes
       // a send now. The box still holds exactly this text (any edit cancelled the wait).
       const approvedSend = async () => {
-        if (submittedMode !== 'message') { setBusy(true); try { await queue.enqueue(() => dispatch()); } finally { setBusy(false); } return; }
+        if (submittedMode !== 'message') { setWork('send'); setBusy(true); try { await queue.enqueue(() => dispatch()); } finally { setBusy(false); } return; }
         const bubble = props.actions.beginSending(submittedTrack, submittedText, cap);
         setDraft('');
         setDrafted(false);
@@ -9189,6 +9215,8 @@ function Composer(props: {
         }
         // Owner approval v1: the owner approves on their other device instead of at the node.
         // Captured before the await: leaving while the request is out keeps the text on its chat.
+        // Where this press is itself the approval, the message goes right after it; else someone is asked first.
+        if (!selfFirst) setWork('ask');
         requesting = waitingText.message ?? null;
         const asked = leaveGeneration;
         const request = await props.actions.approvalRequest({ kind: 'first_contact', terms: { recipient: submittedPeer, max_total_msat: cap, ...(first ? { budget_msat: first } : {}) } });
@@ -9237,6 +9265,7 @@ function Composer(props: {
         return;
       }
       if (first !== undefined && !room() && !admitted) {
+        setWork('ask');
         requesting = waitingText.message ?? null;
         const asked = leaveGeneration;
         const request = await props.actions.ownerRequest(submittedPeer, cap, first);
@@ -9289,6 +9318,7 @@ function Composer(props: {
       // The one tap asks the node for a spending window. Where the host names the
       // request or the grant it armed, the message then goes once (Approve & send).
       startWaiting('grant');
+      setWork('ask');
       setBusy(true);
       const approved = await props.actions.approve();
       afterApproval(approved);
@@ -9312,6 +9342,7 @@ function Composer(props: {
       );
       return;
     }
+    setWork(mode() === 'request' ? 'make' : 'send');
     setBusy(true);
     const t = props.track;
     const submittedRevision = composerRevision;
@@ -9944,7 +9975,7 @@ function Composer(props: {
                   return (
                     <div class="pay-review" ref={(el) => { reviewBox = el; }} tabindex="-1" role="group" aria-labelledby={`${reviewId}-title`} aria-describedby={`${reviewId}-payee ${reviewId}-sums`}
                       data-pay-review data-review-msat={rv().msat} data-review-max-msat={allIn(rv().msat)}>
-                      <p class="pay-review-title" id={`${reviewId}-title`}>{rv().kind === 'invoice' ? tr('uiPayThisLightningInvoice') : tr('uiPayALightningNodeDirectly')}</p>
+                      <p class="pay-review-title" id={`${reviewId}-title`}>{rv().kind === 'keysend' ? tr('uiPayALightningNodeDirectly') : tr((rv() as { bolt11: string }).bolt11 === requested() ? 'uiPayThisRequest' : 'uiPayThisLightningInvoice')}</p>
                       <div class="pay-review-payee">
                         <span id={`${reviewId}-payee`}><PayeeLine payee={payee()} peer={target()} name={moneyWho()} /></span>
                         <CopyButton text={payee()} label={tr('payCopyId')} />
@@ -10022,7 +10053,7 @@ function Composer(props: {
               {(inv) => (
                 <div class="composer-bar" data-request-created>
                   <span class="basis">
-                    {tr('uiInvoiceFor')} <AmountWithExact msat={inv().amount_msat} round="down" /> {tr('uiIsReadySendItTo')} {moneyWho()} {tr('uiAsAChatMessageItPaysLikeAny')}{' '}
+                    {tr('uiRequestOf')} <AmountWithExact msat={inv().amount_msat} round="down" /> {tr('uiIsReadySendItTo')} {moneyWho()} {tr('uiAsAChatMessageItPaysLikeAny')}{' '}
                     <span data-request-final>{requestFinal(inv().expires_at_ms, props.now)}</span>
                   </span>
                   <button type="button" class="primary soft money" data-send-in-chat disabled={props.moneyBlocked || busy() || contactWaiting()} onClick={() => void sendInChat()}>
@@ -10222,6 +10253,8 @@ function Composer(props: {
         {/* Red only for what went wrong; the weekly budget just approved is good news, said in the calm text colour. */}
         <p classList={{ 'err-note': !noteCalm(), 'calm-note': noteCalm() }} data-composer-note data-note-calm={noteCalm() ? '' : undefined} role="status">{plainLine(note()!)}</p>
         <NodeText message={note()!} />
+      </Show>
+      <Show when={slow()}><p class="hint" role="status" data-send-slow>{tr('uiTakesLongerThanUsual')}</p>
       </Show>
       {/* Written to by card: their box does not let them answer until they are listed, and no box can be
           told so by the first message yet (a signed admit-reply line waits on the owner). Said before the

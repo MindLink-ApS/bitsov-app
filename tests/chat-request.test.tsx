@@ -516,7 +516,7 @@ describe('a request in chat', () => {
     $<HTMLButtonElement>('[data-request-pay]')!.click();
     await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
     const review = text('[data-pay-review]');
-    expect(text('[data-pay-review] .pay-review-title')).toBe('Pay this Lightning invoice');
+    expect(text('[data-pay-review] .pay-review-title')).toBe('Pay this request');
     expect(text('[data-pay-review] [data-payee]')).toBe(`Pays Lightning node ${short}, not verified as Robin.`);
     expect(review).not.toContain('Pay Robin');
     expect(review).not.toContain('their invoice');
