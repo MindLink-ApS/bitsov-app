@@ -1,11 +1,12 @@
 import { t } from '../i18n';
 import { hostText } from '../control/hostCopy';
-import { createSignal, For, onCleanup, onMount, Show, untrack } from 'solid-js';
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { usePairingActivity } from '../pairingActivity';
 import { invoke } from '@tauri-apps/api/core';
 import { LocalTrustDisclosure } from './LocalTrustDisclosure';
 import { trustInSetup } from './trustInSetup';
-import { BACKUP_TOUCH_ID_REASON } from './backupSheet';
+import { backupRefusal } from './backupCheck';
+import './setupPage.css';
 export interface PendingOwner {
   ceremony_id: string; node_id: string; mnemonic: string;
   backup_check: number[]; expires_at: number;
@@ -55,6 +56,8 @@ export function LocalOwnerCeremony(props: {
   onFinishing?: () => void;
   /** Called when that call rejects, mounted or not. */
   onFinishFailed?: () => void;
+  /** True while the phrase, its check or the wait after it is the whole page: nothing else shows beside it. */
+  onWholePage?: (whole: boolean) => void;
 }) {
   usePairingActivity(() => true);
   const api = props.api ?? ownerApi;
@@ -71,6 +74,10 @@ export function LocalOwnerCeremony(props: {
   // The confirm is out: the box is being written and restarted. Say so, not "not confirmed".
   const [finishing, setFinishing] = createSignal(false);
   const [error, setError] = createSignal('');
+  // What is wrong with each typed word, by its place; and that the three are not from this phrase.
+  const [wordErrors, setWordErrors] = createSignal<Partial<Record<number, 'missing' | 'misspelt'>>>({});
+  const [mismatch, setMismatch] = createSignal(false);
+  const [creating, setCreating] = createSignal(false);
   let words = ['', '', ''];
   let ceremonyId: string | undefined;
   let pendingNodeId: string | undefined;
@@ -107,11 +114,15 @@ export function LocalOwnerCeremony(props: {
   const create = () => run(async () => {
     clear();
     expired = false;
-    const reply = await api.create();
+    setMismatch(false); setWordErrors({});
+    setCreating(true);
+    let reply: PendingOwner;
+    try { reply = await api.create(); } catch (e) { if (alive) setCreating(false); throw e; }
     if (alive) {
       ceremonyId = reply.ceremony_id;
       pendingNodeId = reply.node_id?.trim() ? reply.node_id : undefined;
-      setIndices(reply.backup_check); setPhrase(reply.mnemonic); setStep('phrase');
+      // The step first, so the page is never given back in between.
+      setIndices(reply.backup_check); setPhrase(reply.mnemonic); setStep('phrase'); setCreating(false);
       disarmExpiry();
       // One clock sample for the limit, the deadline and the first display.
       const at = Date.now();
@@ -140,12 +151,51 @@ export function LocalOwnerCeremony(props: {
     ceremonyId = undefined;
     if (alive) { disarmExpiry(); setStep('start'); setError(t('obLocalSetupCancelled')); }
   });
+  const field = (at: number) => root?.querySelectorAll<HTMLInputElement>('[data-backup-word]')[at];
+  // One thing at a time: the page starts at its top, and a screen reader at its title.
+  const whole = () => creating() || !['start', 'restore'].includes(step());
+  createEffect(() => props.onWholePage?.(whole()));
+  onCleanup(() => props.onWholePage?.(false));
+  // After the step's own work: a field takes no focus while it is still switched off.
+  let arrived = false;
+  createEffect(on(step, () => { arrived = true; }, { defer: true }));
+  createEffect(on([step, busy], ([now, working]) => {
+    if (!arrived || (working && now !== 'uncertain')) return;
+    arrived = false;
+    if (!whole()) return;
+    queueMicrotask(() => {
+      const page = root?.closest('.first-run');
+      if (page) page.scrollTop = 0;
+      const wrong = [0, 1, 2].find(i => wordErrors()[i]);
+      (now === 'backup' ? field(wrong ?? 0) : root?.querySelector<HTMLElement>('h1'))?.focus({ preventScroll: true });
+    });
+  }, { defer: true }));
+  /** Enter goes to the next word, then to the button. It never confirms: the notice is confirmed by the button alone. */
+  const nextWord = (event: KeyboardEvent, at: number) => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (at < 2) field(at + 1)?.focus();
+    else root?.querySelector<HTMLElement>('[data-backup-confirm]')?.focus();
+  };
+  const confirmWords = () => {
+    if (busy()) return;
+    const missing = [0, 1, 2].filter(i => !words[i].trim());
+    if (missing.length) {
+      setMismatch(false);
+      setWordErrors(Object.fromEntries(missing.map(i => [i, 'missing' as const])));
+      field(missing[0])?.focus();
+      return;
+    }
+    void finalize();
+  };
   const finalize = () => run(async () => {
     const disclosureShown = step() === 'backup' && showTrustDisclosure();
     const nodeId = pendingNodeId;
     const trustNodeId = disclosureShown && !expired ? nodeId : undefined;
     const submitted = words.map(w => w.trim().toLowerCase());
-    clear(); setStep('uncertain'); setFinishing(true);
+    clear(); setWordErrors({}); setMismatch(false);
+    setStep('uncertain'); setFinishing(true);
     try {
       if (trustNodeId) props.onTrustPending?.(trustNodeId);
       props.onFinishing?.();
@@ -164,7 +214,20 @@ export function LocalOwnerCeremony(props: {
       // screen while the call is out, and the pending trust read must not
       // outlive a finalize that failed.
       if (trustNodeId) props.onTrustPendingCancelled?.();
-      throw e;
+      const refused = backupRefusal(String(e));
+      if (!refused || !alive || expired) throw e;
+      if (refused.kind === 'gone') {
+        disarmExpiry(); ceremonyId = undefined;
+        setStep('start'); setError(t('obPhraseGone'));
+        return;
+      }
+      // Nothing was set up and the box still holds this phrase: the page as it was before the
+      // press, with what was typed, to compare with the paper.
+      words = [...submitted];
+      pendingNodeId = nodeId;
+      if (refused.kind === 'mismatch') setMismatch(true);
+      else setWordErrors(Object.fromEntries(refused.at.map(i => [i, 'misspelt' as const])));
+      setStep('backup');
     } finally { submitted.fill(''); if (alive) setFinishing(false); }
   });
   // The phrase is read once, cleared from the field at once, and handed to the
@@ -181,14 +244,32 @@ export function LocalOwnerCeremony(props: {
       props.onComplete();
     });
   };
-  return <section ref={root} class="panel" aria-label={t('obSetupMacOwner')} data-local-owner>
-    <h2>{t('obSetupMacOwner')}</h2>
-    <p>{touchId() ? t('obRecoveryControlsIdentity') : t('obRecoveryControlsIdentityNoTouchId')}</p>
-    <Show when={!touchId()}><p role="note" data-owner-no-touch-id>{t('obOwnerNoTouchId')}</p></Show>
-    <Show when={props.keychainProtected !== true}><p data-owner-unsigned-note>{t('obUnsignedPreview')}</p></Show>
-    <Show when={step() === 'start'}>
+  const timeLeft = () => <Show when={minutesLeft() !== null}>
+    <p class="hint" role="timer" aria-live="off" data-setup-time-left>{minutesLeft()! > 1 ? t('obTimeLeftMinutes', minutesLeft()!) : t('obTimeLeftLastMinute')}</p>
+  </Show>;
+  const notes = () => <>
+    <Show when={!touchId()}><p role="note" class="hint" data-owner-no-touch-id>{t('obOwnerNoTouchId')}</p></Show>
+    <Show when={props.keychainProtected !== true}><p class="hint" data-owner-unsigned-note>{t('obUnsignedPreview')}</p></Show>
+  </>;
+  const confirmButton = (label: 'obConfirmBackup' | 'obConfirmBackupTouchId') =>
+    <button type="button" class="primary" data-backup-confirm disabled={busy()} onKeyDown={e => { if (e.repeat) e.preventDefault(); }} onClick={confirmWords}>{t(label)}</button>;
+  const head = (title: string, lede?: string) => <header class="ob-head">
+    <h1 tabindex="-1">{title}</h1>
+    <Show when={lede}><p class="lede">{lede}</p></Show>
+  </header>;
+  return <section ref={root} classList={{ panel: !whole(), 'setup-page': whole() }} aria-label={t('obSetupMacOwner')} data-local-owner>
+    <Show when={!whole()}>
+      <h2>{t('obSetupMacOwner')}</h2>
+      <p>{touchId() ? t('obRecoveryControlsIdentity') : t('obRecoveryControlsIdentityNoTouchId')}</p>
+      {notes()}
+    </Show>
+    <Show when={creating()}>
+      {head(t('obSetUpMacTitle'))}
+      <p role="status" data-owner-creating>{t('obMakingPhrase')}</p>
+    </Show>
+    <Show when={step() === 'start' && !creating()}>
       <p>{t('obCreateIdentityHint')}</p>
-      <button disabled={busy()} onClick={create}>{t('obCreateIdentity')}</button>
+      <button type="button" class="primary" disabled={busy()} onClick={create}>{t('obCreateIdentity')}</button>
       <p class="hint">{t('obOwnerRestoreHint')}</p>
       <button class="quiet" data-owner-restore-open disabled={busy()} onClick={() => { setError(''); setStep('restore'); }}>
         {t('obRestoreIdentity')}</button>
@@ -207,59 +288,64 @@ export function LocalOwnerCeremony(props: {
           {t('obCancel')}</button>
       </form>
     </Show>
-    <Show when={step() === 'phrase'}>
-      <h3>{t('obWriteRecovery')}</h3>
-      <p>{t('obRecoveryShownOnce')}</p>
+    <Show when={step() === 'phrase' && !creating()}>
+      {head(t('obWriteRecovery'), t('obRecoveryShownOnce'))}
+      {/* In rows of six, read downwards; the numbers are the ones the next page asks for. */}
+      <ol class="recovery-phrase" role="list" style={{ '--rows': Math.ceil(phrase().split(/\s+/).length / 2) }}>
+        <For each={phrase().split(/\s+/).filter(Boolean)}>{(word, i) => <li><span class="nr">{i() + 1}.</span> {word}</li>}</For>
+      </ol>
       <p data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
       <p class="hint" data-never-restore-folder>{t('obNeverRestoreFolderNote')}</p>
-      <Show when={minutesLeft() !== null}>
-        <p class="hint" role="timer" aria-live="off" data-setup-time-left>{minutesLeft()! > 1 ? t('obTimeLeftMinutes', minutesLeft()!) : t('obTimeLeftLastMinute')}</p>
-      </Show>
-      <p class="recovery-phrase" style={{ 'user-select': 'none', 'overflow-wrap': 'anywhere', 'line-height': '2' }}>{phrase()}</p>
-      <button disabled={busy()} onClick={() => { clearSecrets(); setStep('backup'); }}>{t('obWroteItDown')}</button>
+      {timeLeft()}
+      <button type="button" class="primary" data-words-written disabled={busy()} onClick={() => { clearSecrets(); setStep('backup'); }}>{t('obWroteItDown')}</button>
     </Show>
     <Show when={step() === 'backup'}>
-      <p>{t('obEnterThreeOrdered')}</p>
-      <Show when={minutesLeft() !== null}>
-        <p class="hint" role="timer" aria-live="off" data-setup-time-left>{minutesLeft()! > 1 ? t('obTimeLeftMinutes', minutesLeft()!) : t('obTimeLeftLastMinute')}</p>
-      </Show>
-      <For each={indices()}>{(index, i) => <div>
-        <label for={`backup-${i()}`}>{t('obBackupWord', index + 1)}</label>
-        {/* Visible on purpose: the owner checks the words they typed. The full phrase is already cleared. */}
-        <input id={`backup-${i()}`} data-backup-word type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck={false}
-          onInput={e => { words[i()] = (e.target as HTMLInputElement).value; }} disabled={busy()} />
-      </div>}</For>
+      {head(t('obCheckWords'), t('obEnterThreeOrdered'))}
+      <div class="word-fields">
+        <For each={indices()}>{(index, i) => <div>
+          <label for={`backup-${i()}`}>{t('obBackupWord', index + 1)}</label>
+          {/* Visible on purpose: the owner checks the words they typed. The full phrase is already cleared. */}
+          <input id={`backup-${i()}`} data-backup-word type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck={false}
+            value={words[i()]} aria-invalid={wordErrors()[i()] ? 'true' : undefined} aria-describedby={wordErrors()[i()] ? `backup-${i()}-error` : undefined}
+            onKeyDown={e => nextWord(e, i())}
+            onInput={e => { words[i()] = e.currentTarget.value; if (wordErrors()[i()]) setWordErrors(old => ({ ...old, [i()]: undefined })); }} disabled={busy()} />
+          <Show when={wordErrors()[i()]}>
+            {why => <p class="err-note" role="alert" id={`backup-${i()}-error`}>{t(why() === 'missing' ? 'obWordMissing' : 'obWordMisspelt', index + 1)}</p>}
+          </Show>
+        </div>}</For>
+      </div>
+      <Show when={mismatch()}><p class="err-note" role="alert" data-words-mismatch>{t('obWordsNotMatching')}</p></Show>
       <Show when={showTrustDisclosure()} fallback={<p data-custody-sentence>{t('obLocalTrustShort')}</p>}>
         <LocalTrustDisclosure data-gate="g6-local-trust-in-setup">
           <p>{t('obLocalTrustInSetup')}</p>
         </LocalTrustDisclosure>
       </Show>
-      <Show when={touchId()} fallback={<button type="button" data-backup-confirm disabled={busy()} onClick={finalize}>{t('obConfirmBackup')}</button>}>
-        {/* One button. The sheet's own words are on this screen, so the sheet is not a second decision. There is no way past it here: on a Mac set up with Touch ID the host always asks. */}
+      {timeLeft()}
+      <Show when={touchId()} fallback={confirmButton('obConfirmBackup')}>
+        {/* What the sheet is for, in this app's words: macOS shows its own, in the Mac's language. One button, and no way past it here: on a Mac set up with Touch ID the host always asks. */}
         <div data-touch-id-offer>
-          <p data-backup-sheet-text>{t('obBackupTouchIdAsks', BACKUP_TOUCH_ID_REASON)}</p>
-          <p data-touch-id-once>{t('obTouchIdOnce')}</p>
-          <div class="form-actions">
-            <button type="button" data-backup-confirm disabled={busy()} onClick={finalize}>{t('obConfirmBackupTouchId')}</button>
-          </div>
+          <p class="hint" data-backup-sheet-text>{t('obBackupTouchIdAsks')}</p>
+          {confirmButton('obConfirmBackupTouchId')}
         </div>
       </Show>
     </Show>
-    <Show when={step() === 'uncertain' && finishing()}>
-      <p role="status" data-owner-finishing>{t('obLocalSetupFinishing')}</p>
+    <Show when={step() === 'uncertain'}>
+      {head(t('obSetUpMacTitle'))}
+      <Show when={!finishing()} fallback={<p role="status" data-owner-finishing>{t('obLocalSetupFinishing')}</p>}>
+        <p>{t('obLocalSetupUncertain')}</p>
+        <button type="button" class="primary" disabled={busy()} onClick={() => run(async () => {
+          props.onFinishing?.();
+          try { await api.reconcile(); } catch (e) { props.onFinishFailed?.(); throw e; }
+          if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
+        })}>{t('obCheckNodeContinue')}</button>
+      </Show>
     </Show>
-    <Show when={step() === 'uncertain' && !finishing()}>
-      <p>{t('obLocalSetupUncertain')}</p>
-      <button disabled={busy()} onClick={() => run(async () => {
-        props.onFinishing?.();
-        try { await api.reconcile(); } catch (e) { props.onFinishFailed?.(); throw e; }
-        if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
-      })}>{t('obCheckNodeContinue')}</button>
+    <Show when={step() !== 'start' && step() !== 'restore' && step() !== 'done' && !finishing()}>
+      {/* It can stand where the button of the page before stood: the second press of a double click never throws the phrase away. */}
+      <button type="button" class="quiet" disabled={busy()} onClick={e => { if (e.detail <= 1) void cancel(); }}>{t('obCancelSetup')}</button>
     </Show>
-    <Show when={step() !== 'start' && step() !== 'restore' && step() !== 'done'}>
-      <button class="quiet" disabled={busy()} onClick={cancel}>{t('obCancelSetup')}</button>
-    </Show>
-    <Show when={step() === 'done'}><p>{t('obIdentitySaved')}</p></Show>
-    <Show when={error()}><p role="alert">{error()}</p></Show>
+    <Show when={whole() && ['phrase', 'backup'].includes(step())}>{notes()}</Show>
+    <Show when={step() === 'done'}>{head(t('obSetUpMacTitle'))}<p>{t('obIdentitySaved')}</p></Show>
+    <Show when={error()}><p class="err-note" role="alert">{error()}</p></Show>
   </section>;
 }

@@ -1564,11 +1564,11 @@ export function ControlCenter(props: Props) {
   createEffect(on(() => props.active && caps().energy, (on) => void (on && loadEnergy()), { defer: false }));
   createEffect(on(() => props.active && caps().membrane, (on) => void (on && loadMembrane()), { defer: false }));
 
-  // Opening a track: clear its unread count, load history, quote its cost.
+  // Opening a track: load history, quote its cost. Its unread count is cleared by the effect
+  // above, and only once someone looks: a chat picked at a background start stays unread.
   createEffect(
     on(track, (t) => {
       if (!t || !props.active) return;
-      readTrack(trackKey(t));
       quoteRead++;
       setQuote(null);
       setQuoteError(undefined);
@@ -2048,11 +2048,16 @@ export function ControlCenter(props: Props) {
   /** The most answering costs, as each ringing call's card shows it (none on a free reply or before its price is read). */
   const shownCeilings = new Map<string, number | null>();
   /** `undefined`: the card is still reading it; `null`: the card shows no figure (free reply, or no price could be read). */
-  const shownCeiling = (callId: string, msat: number | null | undefined) => { if (msat === undefined) shownCeilings.delete(callId); else shownCeilings.set(callId, msat); };
+  // Keyed by caller and call id, as calls are told apart: two callers may use the same call id.
+  const shownCeiling = (peer: string, callId: string, msat: number | null | undefined) => {
+    const key = `${peer}:${callId}`;
+    if (msat === undefined) shownCeilings.delete(key); else shownCeilings.set(key, msat);
+  };
   /** For a call's banner: the card's figure at the moment the banner is sent, or nothing. */
-  const shownCeilingOf = (callId: string) => (): string | null | undefined => {
-    if (!shownCeilings.has(callId)) return undefined;
-    const msat = shownCeilings.get(callId);
+  const shownCeilingOf = (peer: string, callId: string) => (): string | null | undefined => {
+    const key = `${peer}:${callId}`;
+    if (!shownCeilings.has(key)) return undefined;
+    const msat = shownCeilings.get(key);
     return msat == null ? null : fmtAmount(msat, 'up');
   };
   const revealIncoming = (id: string, peer: string) => {
@@ -2259,7 +2264,7 @@ export function ControlCenter(props: Props) {
       const stopping = callStoppingId(view);
       if (stopping) notifications?.callStopping(stopping, () => callStoppingLive(callView(), stopping, Date.now()));
       notifications?.callSettled();
-      if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.callId));
+      if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.peer, view.callId));
     },
     onMissed: call => {
       missedCalls.add(call, openKey() === `peer:${call.peer}` && document.hasFocus() && !contextOpen() && walletTab() === null);
@@ -2269,7 +2274,7 @@ export function ControlCenter(props: Props) {
       setWaitingCalls(views);
       notifications?.callSettled();
       for (const view of views) if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) {
-        notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.callId));
+        notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.peer, view.callId));
       }
     },
     onStreams: (local, remote) => setCallStreams({ local, remote }),
@@ -5174,7 +5179,7 @@ export function openPeerKeepingDraft(current: TrackRef | null, peer: string, ope
 export function CallPanel(props: {
   waiting?: boolean;
   /** Reports the most answering costs as this card shows it, so a banner can say the same figure. */
-  shownCeiling?: (callId: string, msat: number | null | undefined) => void;
+  shownCeiling?: (peer: string, callId: string, msat: number | null | undefined) => void;
   answerBlocked?: boolean;
   /** A phone that cannot spend: Answer waits with these words, and Decline only stops the ring here. */
   answerGate?: string | null;
@@ -5296,7 +5301,7 @@ export function CallPanel(props: {
     if (most !== null) return most;
     return noPrice() ? null : undefined;
   };
-  createEffect(() => { const id = v().callId; const most = bannerCeiling(); if (id) props.shownCeiling?.(id, most); });
+  createEffect(() => { const id = v().callId; const peer = v().peer; const most = bannerCeiling(); if (id && peer) props.shownCeiling?.(peer, id, most); });
   /** The owner's own name for them, or Unknown contact: never a remote claim or an id on the card. */
   const person = () => callPersonName(v().peer);
   const who = () => person().name;

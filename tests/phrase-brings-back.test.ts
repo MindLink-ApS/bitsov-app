@@ -28,7 +28,7 @@ it('says what the phrase brings back and that channel money needs a helper and d
 // line at restore and at the phrase steps; it stays within the card budget (≤12 words).
 it('says never to copy or restore the box folder from a backup, at restore and at the phrase', () => {
   setLanguagePref('da');
-  expect(t('obNeverRestoreFolderNote')).toBe('Kopiér eller gendan aldrig boksens mappe fra en backup — brug sætningen.');
+  expect(t('obNeverRestoreFolderNote')).toBe('Kopiér eller gendan aldrig boksens mappe fra en backup. Brug sætningen.');
   setLanguagePref('en');
   expect(t('obNeverRestoreFolderNote')).toBe('Never copy or restore your box’s folder from backup. Use the phrase.');
   for (const lang of ['da', 'en'] as const) {
