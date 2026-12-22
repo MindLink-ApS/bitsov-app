@@ -336,6 +336,55 @@ validation; offline tests only cover its command flow. `APPLE_*` environment
 variables do not opt this script into signing/notarization: Tauri runs with
 `--no-sign`, and the final stage uses the explicit `BITSOV_MAC_*` settings.
 
+## Signet beta release DMG (`--release`)
+
+`--release` (with `--beta --dmg`) builds the DMG that goes to testers. It
+refuses to build, before anything is fetched or built (exit 2), unless every
+input is set and real. All values come from the environment of the person who
+builds; none is in this repository.
+
+```
+BITSOV_APP_VERSION=<X.Y.Z, bumped for each drop> \
+BITSOV_EXPECT_NODE_TAG=<the box tag this checkout pins> \
+BITSOV_STARTER_HUB_NODE_ID=<hub mesh id, 64 hex> \
+BITSOV_STARTER_HUB_ADDR=<hub ip:port> \
+BITSOV_STARTER_HUB_LN_PUBKEY=<hub Lightning key, 66 hex> \
+BITSOV_STARTER_HUB_LN_ADDR=<hub host:port> \
+VITE_STARTER_BALANCE=1 VITE_STARTER_AUTO=1 VITE_BETA_SPEND_LIMITS=1 \
+VITE_BETA_FUNDING_CAP_SATS=<sats per box> \
+BITSOV_MAC_SIGNING_IDENTITY=<identity> BITSOV_MAC_PROVISION_PROFILE=<path> \
+BITSOV_MAC_NOTARY_PROFILE=<profile> \
+bash scripts/package-mac.sh --beta --dmg --release
+```
+
+Refused inputs (`scripts/release-mac.py inputs`):
+
+- a missing hub value; a hub id or Lightning key of the wrong shape;
+- a hub address that no tester's Mac can reach: documentation and benchmark
+  ranges (the CI placeholders among them), loopback, unspecified, link-local,
+  multicast, reserved, and `.invalid`, `.test`, `.example`, `.localhost` and
+  `example.*` names. A private address or `.local` name passes only with
+  `BITSOV_HUB_PRIVATE_OK=1`, for a hub on the testers' own network;
+- the starter balance, its auto step or the beta spend limits not exactly `1`;
+- a funding ceiling that is not a whole number of sats from 1 to 50000 (the owner's ceiling per box), written as the app reads it: ASCII digits, no leading zero, nothing around them;
+- `BITSOV_EXPECT_NODE_TAG` missing or not the tag `scripts/fetch-node-sidecar.sh` pins;
+- `BITSOV_APP_VERSION` missing, not `X.Y.Z`, or still the repository's version;
+- uncommitted changes in the checkout.
+
+After the build and the bundle checks, and before signing or imaging
+(`release-mac.py inspect`, exit 1 on any miss): the app binary carries the
+four hub values, the frontend's `build-flags.json` (written by
+`vite.config.ts` for a release build only) shows the flags asked for, and the
+bundled box is the pinned build of the expected tag (by its pinned sha256; the
+box is never run). The app version is a build input: the bundle, the DMG name
+and the version the app shows (Copy versions) follow it.
+
+Beside the DMG, `BitSov_<version>_<arch>.dmg.manifest.txt` lists the DMG
+sha256, arch, app commit and version, box tag and sha256, network, the hub id
+(first 12 characters), the flags, whether it was notarized, and the date. It
+holds no address, key, path or name. Without `--release` nothing changes: the
+CI nightly's `--beta` build with no hub still builds with the starter balance off.
+
 ## Bundle checks
 
 `scripts/check-mac-bundle.sh --arch arm64|x86_64 [--app PATH] [--sidecar PATH] [--dist PATH]`
