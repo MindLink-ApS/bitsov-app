@@ -131,6 +131,7 @@ import {
 } from './prefs';
 import { petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
 import { addressNote, addressRefusal, startAddress, usableAddress } from './inviteAddress';
+import { recipientOffline, refusalLine, type Reach } from './offlineWords';
 import { markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
 import { selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
@@ -141,7 +142,6 @@ import {
   asActionError,
   peerNotReadyMessage,
   quoteProblemMessage,
-  recipientOffline,
   admissionCopy,
   undeliveredCopy,
   appRoomLeft,
@@ -309,12 +309,10 @@ export type Actions = {
   moneyBlocked: () => boolean;
   /** The box is not reachable right now: what is held waits for the connection, not for payments. */
   linkDown?: () => boolean;
-  /** An invite brought this person and the box has not reached them since. */
-  neverReached?: (peer: string) => boolean;
-  /** The box lists them as connected now. */
+  /** The box's contacts list has them as connected. */
   connected?: (peer: string) => boolean;
-  /** A refused send in words, from what is known when they are shown. `peer` is null for a room. */
-  refusalWords?: (peer: string | null, error: ActionError) => string;
+  /** What is known about them now, for words about an earlier refusal (`offlineWords`). */
+  reach?: (peer: string) => Reach;
   /** The request was made (open, or pending at the node), with the host's ids for it (#227). */
   approve: (callPeerOrBudget?: string | number) => Promise<ApprovalResult>;
   lock: () => Promise<void>;
@@ -692,9 +690,11 @@ export function ControlCenter(props: Props) {
     setQuoteError(undefined);
     try {
       const q = await source.priceQuote((t as { id: string }).id);
+      if (recipientOffline(q.send_unavailable)) sawOffline();
       if (read === quoteRead && track() && trackKey(track()!) === trackKey(t)) setQuote(q);
     } catch (error) {
       if (read === quoteRead && track() && trackKey(track()!) === trackKey(t)) setQuoteError({ error });
+      if (recipientOffline(error)) sawOffline();
     }
   };
   const [roomQuote, setRoomQuote] = createSignal<RoomQuote | null>(null);
@@ -943,6 +943,7 @@ export function ControlCenter(props: Props) {
     return peersKnown() && !peer?.connected && peer?.session !== true
       && !(threads.t[trackKey({ kind: 'peer', id })]?.length) && notReachedSinceInvite(ownId(), id);
   };
+  const reach = (key: string): Reach => ({ connected: peersKnown() && peersAfterRefusal() && connectedNow(key), reached: !neverReached(key) });
   const openKey = () => (phoneShell() && phoneTab() !== 'chats') ? null : (track() ? trackKey(track()!) : null);
   /**
    * Desktop: someone is looking at the window (shown and in front). While nobody looks, the open
@@ -1087,11 +1088,25 @@ export function ControlCenter(props: Props) {
       if (touchSendFirstEnabled() && revision === overviewRevision) setOverviewConfirmed(false);
     }, () => revision === overviewRevision);
   };
-  const loadPeers = () => attempt('peers', () => source.peers(), (value) => {
+  // The list may be older than a refusal: "connected now" is said only from a read begun after the last one.
+  let offlineRefusals = 0;
+  let refusalReadAt = 0;
+  const [peersAfterRefusal, setPeersAfterRefusal] = createSignal(true);
+  const sawOffline = () => {
+    offlineRefusals++;
+    setPeersAfterRefusal(false);
+    // At most one extra read in five seconds: a read can lead to a quote that is refused again.
+    // The regular read does the rest.
+    if (Date.now() - refusalReadAt < 5000) return;
+    refusalReadAt = Date.now();
+    void loadPeers();
+  };
+  const loadPeers = (): Promise<void> => { const seen = offlineRefusals; return attempt('peers', () => source.peers(), (value) => {
     setPeers(value);
+    setPeersAfterRefusal(seen === offlineRefusals);
     setPeersLoaded(true);
     if (!track() && !phoneLayout()) openAtStart(value);
-  });
+  }); };
   /**
    * Opens where the owner left off on this node: the saved person while they are
    * still a contact, or the saved room only once this node is known to take rooms.
@@ -1851,6 +1866,7 @@ export function ControlCenter(props: Props) {
       return { ok: true, value: await run() };
     } catch (e) {
       const error = asActionError(e);
+      if (recipientOffline(error)) sawOffline();
       if (needsApproval(error) || error.code === 'spend_refused' || error.code === 'grant_ended') void loadSpend();
       // Only the box's own refusal holds Send. spend_locked is this app's local approval
       // (closed or changed mid-send); approving again changes nothing in the hold key, so
@@ -2335,10 +2351,8 @@ export function ControlCenter(props: Props) {
     spendScoped: () => props.spendScoped === true,
     moneyBlocked,
     linkDown: () => !live(),
-    neverReached,
     connected: connectedNow,
-    // "They're offline" is not said of a person the box has never reached.
-    refusalWords: (peer, error) => (error.recipient_offline && peer !== null && neverReached(peer) ? tr('contactNotReachedUnsent', nameOf(peer)) : error.message),
+    reach,
     callQuote: (peer) => act(() => source.callQuote(peer)),
     placeCallByRing: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true); },
     callView,
@@ -2537,7 +2551,7 @@ export function ControlCenter(props: Props) {
       void loadBudget();
       return { ...approvalResult(r), readsFrom };
     },
-    doorQuote: (peer) => source.firstContactQuote(peer),
+    doorQuote: (peer) => source.firstContactQuote(peer).catch((error) => { if (recipientOffline(error)) sawOffline(); throw error; }),
     dialDoor: async (step) => {
       try {
         await source.frontDoorOpen(step.link, false);
@@ -3491,7 +3505,7 @@ export function ControlCenter(props: Props) {
         videoCanvas={routedVideo ? callVideoCanvas() : null}
         videoStatus={routedVideo ? callVideoStatus() : null}
         nameOf={nameOf}
-        quote={actions.callQuote} connected={connectedNow}
+        quote={actions.callQuote} reach={reach}
         answerGate={answerGate(callView().peer)}
         accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused' || answerGate(callView().peer)) return; void calls.accept(shown); }}
         decline={(shown) => void calls.decline(shown)}
@@ -4691,12 +4705,14 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const [quote, setQuote] = createSignal<CallQuote | null>(null);
   // The failed read and the plain line for one the app has no words for: said when shown.
   const [failure, setFailure] = createSignal<{ error: unknown; plain: CopyKey } | null>(null);
-  const why = () => { const f = failure(); return f && (quoteProblemMessage(f.error, props.name) ?? tr(f.plain)); };
+  const why = () => { const f = failure(); return f && (quoteProblemMessage(f.error, props.name, props.actions.reach?.(props.peer)) ?? tr(f.plain)); };
   const [refreshing, setRefreshing] = createSignal(false);
   // Only the latest read counts: one begun while they were offline can answer after the one begun when they came back.
   let dialogRead = 0;
   // An unconnected contact's node gives no live call price: read it again when they are back.
-  createEffect(on([() => props.peer, () => props.offline], ([peer]) => {
+  const peerNow = createMemo(() => props.peer);
+  const offlineNow = createMemo(() => props.offline);
+  createEffect(on([peerNow, offlineNow], ([peer]) => {
     const read = ++dialogRead;
     onCleanup(() => { dialogRead++; });
     setRefreshing(false);
@@ -5143,8 +5159,8 @@ export function CallPanel(props: {
   /** H2: end the earlier call the host still holds open to this contact. */
   endStuck: () => void;
   callAgain: (peer: string, media: CallMedia, quote: CallQuote) => void;
-  /** The box lists them as connected now. */
-  connected?: (peer: string) => boolean;
+  /** What is known about them now (`offlineWords`). */
+  reach?: (peer: string) => Reach;
   /** Why "Call again" cannot ring with this price right now (the 10-minute spending window), or null. */
   ringShort?: (quote: CallQuote) => string | null;
   /** Close this ended card and go to that chat's text field. Sends nothing. */
@@ -5169,12 +5185,11 @@ export function CallPanel(props: {
   const [noPrice, setNoPrice] = createSignal(false);
   const [again, setAgain] = createSignal<CallQuote | null>(null);
   const [againFailure, setAgainError] = createSignal<string | { error: unknown; peer: string } | null>(null);
-  /** A failed read in words, from what is known now: "offline" is not said of someone who is back. */
+  /** A failed read in words, from what is known now. */
   const againError = (): string | null => {
     const f = againFailure();
     if (f === null || typeof f === 'string') return f;
-    if (recipientOffline(f.error) && props.connected?.(f.peer)) return null;
-    return quoteProblemMessage(f.error, props.nameOf(f.peer)) ?? tr('caCallPriceUnreadNothingPaid');
+    return quoteProblemMessage(f.error, props.nameOf(f.peer), props.reach?.(f.peer)) ?? tr('caCallPriceUnreadNothingPaid');
   };
   createEffect(on(() => props.view.callId, () => { setAgain(null); setAgainError(null); }));
   const againGateId = createUniqueId();
@@ -6138,7 +6153,13 @@ function DoorView(props: { card: DoorCard; at: number; nameOf: (id: string) => s
 }
 
 function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: Artifact; /** The person this thread is with; null in a room. */ peer?: string | null; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void }) {
-  const words = (error: ActionError) => props.callActions?.refusalWords?.(props.peer ?? null, error) ?? error.message;
+  const words = (error: ActionError) => {
+    const now = reachNow();
+    return now ? refusalLine(error, now, peerPlainName(props.peer!)) : error.message;
+  };
+  const reachNow = () => (props.peer ? props.callActions?.reach?.(props.peer) : undefined);
+  /** An offline refusal of a person who is connected again: the words can go back and be sent. */
+  const backNow = (error: ActionError | undefined) => !!error && recipientOffline(error) && reachNow()?.connected === true;
   return (
     <Switch>
       <Match when={props.a.type === 'call-line' && props.a}>
@@ -6169,10 +6190,11 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
             <article class="msg out unsent" data-unsent={u().why}>
               <div class="bubble">{u().text}</div>
               <div class="stamp">
-                <span class="sats" data-unsent-reason>{u().why === 'held' ? tr('chatWaitingForPaymentCheck') : tr('chatNotSentNothingPaid')}{u().error ? words(u().error!) : u().reason}</span>
+                <span class="sats" data-unsent-reason>{/* An offline refusal says itself that nothing was sent or paid. */}
+                  {u().why === 'held' ? tr('chatWaitingForPaymentCheck') : u().error?.recipient_offline ? '' : tr('chatNotSentNothingPaid')}{u().error ? words(u().error!) : u().reason}</span>
               </div>
               <div class="unsent-actions">
-                <button type="button" class="link" data-unsent-restore onClick={() => props.onRestore?.(u().id)}>{tr('chatPutBackInTheBox')}</button>
+                <button type="button" class="link" data-unsent-restore onClick={() => props.onRestore?.(u().id)}>{tr(backNow(u().error) ? 'offlinePutBackToSend' : 'chatPutBackInTheBox')}</button>
                 <button type="button" class="link" data-unsent-discard onClick={() => props.onDiscard?.(u().id)}>{tr('chatDiscard')}</button>
               </div>
             </article>
@@ -6932,7 +6954,9 @@ function Composer(props: {
   const [noteSaid, setNote] = createSignal<string | ActionError | null>(null);
   const note = (): string | null => {
     const said = noteSaid();
-    return said !== null && typeof said === 'object' ? props.actions.refusalWords?.(props.track.kind === 'peer' ? target() : null, said) ?? said.message : said;
+    if (said === null || typeof said === 'string') return said;
+    const now = reachNow();
+    return now ? refusalLine(said, now, moneyWho()) : said.message;
   };
   // pay
   const [payKind, setPayKind] = createSignal<'invoice' | 'keysend'>('invoice');
@@ -7686,8 +7710,9 @@ function Composer(props: {
    * status codes never show under the composer: a refusal the app has no
    * words for says the price can't be read, and its detail stays behind ⓘ.
    */
+  const reachNow = () => (room() ? undefined : props.actions.reach?.(target()));
   const sendUnavailableLine = (reason: string): string => {
-    const known = quoteProblemMessage(reason, moneyWho(), !room() && props.actions.neverReached?.(target()) === true);
+    const known = quoteProblemMessage(reason, moneyWho(), reachNow());
     if (known) return known;
     if (reason === UPGRADE_FOR_ALL_IN) return tr('uiPriceUnavailable', hostText(reason));
     return tr('caPriceCannotBeReadNow');
@@ -7704,7 +7729,7 @@ function Composer(props: {
     if (!room() && !cardPriced()) {
       // Priced live, but the send would dial this expired card first.
       if (cardExpired()) return tr('uiTheirCardHasExpired');
-      if (props.quoteError) return quoteProblemMessage(props.quoteError.error, moneyWho(), !room() && props.actions.neverReached?.(target()) === true) ?? tr('caPriceUnavailableCouldNotReadPeerPrice');
+      if (props.quoteError) return quoteProblemMessage(props.quoteError.error, moneyWho(), reachNow()) ?? tr('caPriceUnavailableCouldNotReadPeerPrice');
       if (!props.quote) return tr('uiPriceLoading');
       if (props.quote.send_unavailable) return sendUnavailableLine(props.quote.send_unavailable);
     }
@@ -7713,7 +7738,7 @@ function Composer(props: {
     if (doorWanted() && door()) {
       const d = door()!;
       if (d.loading) return tr('uiPriceLoading');
-      if (!d.quote) return quoteProblemMessage(d.error, moneyWho(), props.actions.neverReached?.(target()) === true) ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
+      if (!d.quote) return quoteProblemMessage(d.error, moneyWho(), reachNow()) ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
       if (!Number.isSafeInteger(d.quote.total_msat) || d.quote.total_msat <= 0) return tr('uiPriceUnavailableInvalidPrice');
       // An expired quote is read again when Send is pressed (doorLapsed), with no
       // line of its own; a read card's own quote cannot be read again.
@@ -7795,7 +7820,9 @@ function Composer(props: {
   };
 
   // A price refused because they were offline says nothing once they are connected: read it again.
-  createEffect(on(() => !room() && props.actions.connected?.(target()) === true, (connected) => {
+  // A memo: a contacts read that changes nothing must not read the price again.
+  const targetConnected = createMemo(() => !room() && props.actions.connected?.(target()) === true);
+  createEffect(on(targetConnected, (connected) => {
     if (connected && [props.quoteError?.error, props.quote?.send_unavailable, door()?.error].some(recipientOffline)) retryPrice();
   }, { defer: true }));
 

@@ -17,7 +17,7 @@ it('drops "offline" on the ended card when they are connected again', async () =
   const noop = () => {};
   dispose = render(() => (
     <CallPanel payment={null} panelRef={noop} approvalOpen={false} approval={null} blocked={false} view={view}
-      streams={{ local: null, remote: null }} nameOf={() => 'Robin'} connected={connected}
+      streams={{ local: null, remote: null }} nameOf={() => 'Robin'} reach={() => ({ connected: connected(), reached: true })}
       quote={(async () => ({ ok: false, error: { code: 'node', message: '/pricing failed (400): Recipient is offline. Message will be queued' } })) as never}
       accept={noop} decline={noop} ignore={noop} hangup={noop} mute={noop} camera={noop}
       dismiss={noop} closeAgain={noop} endStuck={noop} callAgain={noop} />
@@ -26,6 +26,7 @@ it('drops "offline" on the ended card when they are connected again', async () =
   document.querySelector<HTMLButtonElement>('[data-call-again]')!.click();
   await vi.waitFor(() => expect(document.body.textContent).toContain(line));
   setConnected(true);
-  expect(document.body.textContent).not.toContain(line);
+  expect(document.body.textContent).not.toContain('offline');
+  expect(document.body.textContent).toContain('Robin is connected now. Try again.');
   expect(document.querySelector<HTMLButtonElement>('[data-call-again]')!.disabled).toBe(false);
 });

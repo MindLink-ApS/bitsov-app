@@ -537,7 +537,9 @@ describe('accepting and making invites', () => {
     }, 20_000);
 
     it('a refused send kept in the thread follows what is known later', async () => {
+      const peers = { list: [robin, inviter(false)] };
       await openInviter({}, true, {
+        peers_list: () => peers.list,
         price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
         message_send: () => { throw offline; },
         spend_status: () => openView(),
@@ -549,7 +551,69 @@ describe('accepting and making invites', () => {
         host.emitLive({ type: 'message', message: { id: 'c1', kind: 0, sender: C, recipient: OWN, timestamp: Date.now(), plaintext: 'hi', payment_amount_msat: null } } as LiveEvent);
         await waitFor(() => expect(text('[data-failed-reason]')).toContain('They’re offline. Nothing was sent or paid.'));
         expect(mount.textContent).not.toContain('has not reached Anna');
+        // They connect: the card says what was true then and what is true now. Nothing is sent by itself.
+        peers.list = [robin, inviter(true)];
+        await vi.advanceTimersByTimeAsync(16_000);
+        await waitFor(() => expect(text('[data-failed-reason]')).toContain('Anna was offline. Nothing was sent or paid. They are connected now.'));
+        expect(mount.textContent).not.toContain('They’re offline');
+        expect(host.used('message_send')).toHaveLength(1);
       });
+    }, 20_000);
+
+    it('an unsent card says they are connected now, and its button only puts the words back', async () => {
+      const peers = { list: [robin, inviter(false)] };
+      let refuse: () => void = () => {};
+      const host = await openInviter({}, false, {
+        peers_list: () => peers.list,
+        price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
+        message_send: () => new Promise((_done, fail) => { refuse = () => fail(offline); }),
+        spend_status: () => openView(),
+      });
+      type('[data-message-draft]', 'first');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false), { timeout: 8000 });
+      $<HTMLButtonElement>('[data-send]')!.click();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5000 });
+      type('[data-message-draft]', 'second');
+      refuse();
+      await waitFor(() => expect(text('[data-unsent-reason]')).toBe('They’re offline. Nothing was sent or paid.'));
+      expect(text('[data-unsent-restore]')).toBe('Put back to edit');
+      peers.list = [robin, inviter(true)];
+      await vi.advanceTimersByTimeAsync(16_000);
+      await waitFor(() => expect(text('[data-unsent-reason]')).toBe('Anna was offline. Nothing was sent or paid. They are connected now.'));
+      expect(text('[data-unsent-restore]')).toBe('Put back to send');
+      type('[data-message-draft]', '');
+      $<HTMLButtonElement>('[data-unsent-restore]')!.click();
+      await waitFor(() => expect($<HTMLTextAreaElement>('[data-message-draft]')!.value).toBe('first'));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(host.used('message_send')).toHaveLength(1);
+    }, 20_000);
+
+    it('a refused quote does not start a round of reads', async () => {
+      const refused = () => { throw '/pricing failed (400): Recipient is offline. Message will be queued'; };
+      const host = await openInviter({}, false, { price_quote: refused, call_quote: refused, first_contact_quote: refused });
+      await vi.advanceTimersByTimeAsync(1000);
+      const count = (cmd: string) => host.used(cmd).length;
+      const before = { call: count('call_quote'), price: count('price_quote'), peers: count('peers_list') };
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(count('call_quote')).toBe(before.call);
+      // Only the regular contacts reads.
+      expect(count('peers_list') - before.peers).toBeLessThanOrEqual(5);
+      expect(count('price_quote') - before.price).toBeLessThanOrEqual(2);
+    }, 20_000);
+
+    it('does not call them connected from a list read before the refusal', async () => {
+      const peers = { list: [robin, inviter(true)], hold: false };
+      const host = await openInviter({}, false, {
+        peers_list: () => (peers.hold ? new Promise(() => {}) : peers.list),
+        price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
+        message_send: () => { peers.hold = true; throw offline; },
+        spend_status: () => openView(),
+      });
+      type('[data-message-draft]', 'hello');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false), { timeout: 8000 });
+      $<HTMLButtonElement>('[data-send]')!.click();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5000 });
+      await waitFor(() => expect(text('[data-failed-reason]')).toBe('They’re offline. Nothing was sent or paid.'));
     }, 20_000);
 
     it('says the same when a send is refused', async () => {
