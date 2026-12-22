@@ -376,6 +376,12 @@ where
             None => (None, None),
         },
     };
+    // Final for the person, with no proof either way: counted at its most,
+    // other payments free again, never offered as unpaid.
+    if answer.as_ref().is_some_and(|a| proven(a, &stated.payment_hash, stated.max_total_msat) == Proven::Unknown) {
+        finish(state, &journal, &mut pending, Proven::Unknown)?;
+        return Err(unknown_final());
+    }
     let Some(receipt) = answer.as_ref().and_then(|a| receipt(&a["result"], &stated)) else {
         if let Some(words) = not_taken(refused.as_ref(), answer.as_ref(), read_status, &op_id, &stated.payment_hash) {
             finish(state, &journal, &mut pending, Proven::Unpaid)?;
@@ -387,7 +393,7 @@ where
         // call is over.
         if record_silent(answer.as_ref(), read_status) {
             match by_hash(state, &stated.payment_hash, stated.max_total_msat, answered).await {
-                Proven::Open => {}
+                Proven::Open | Proven::Unknown => {}
                 Proven::Unpaid => {
                     finish(state, &journal, &mut pending, Proven::Unpaid)?;
                     return Ok(failed_receipt(&stated));
@@ -416,6 +422,16 @@ pub(crate) enum Proven {
     Unpaid,
     /// Not known yet.
     Open,
+    /// The box's final word is "unknown" (it stopped looking): no proof that
+    /// nothing left. Counted at its most; frees other payments; never unpaid.
+    Unknown,
+}
+
+pub(crate) const UNKNOWN_FINAL: &str = "Your box can't tell whether the payment went through. Ask the recipient before you pay again.";
+
+/// The box's final "unknown": not proven unpaid, nothing held any more.
+pub(crate) fn unknown_final() -> ActionError {
+    ActionError::new("payment_unknown_final", UNKNOWN_FINAL)
 }
 
 /// The approval's record says nothing about the payment: used without a
@@ -550,6 +566,7 @@ pub(crate) fn proven(view: &Value, hash: &str, max_msat: u64) -> Proven {
         }
         return match result["status"].as_str() {
             Some("failed") => Proven::Unpaid,
+            Some("unknown") => Proven::Unknown,
             Some("settled") => {
                 let Some(amount) = result["amount_msat"].as_u64() else { return Proven::Open };
                 let fee = result["fee_paid_msat"].as_u64();
@@ -579,6 +596,8 @@ pub(crate) fn finish(state: &NodeState, journal: &Journal, pending: &mut spend_j
             release_own_reservation(state, pending.charge_id())?;
             journal.clear()
         }
+        // Counted as if it left at its most; the record is released for other payments.
+        Proven::Unknown => finish(state, journal, pending, Proven::Settled { msat: pending.max_msat, fee_known: false }),
         Proven::Settled { msat, fee_known } => {
             pending.paid = Some(budget::Paid { msat, fee_unknown: !fee_known });
             pending.accounting_msat = Some(msat);
@@ -610,6 +629,7 @@ pub(crate) async fn settle(state: &NodeState, journal: &Journal, pending: &mut s
         Proven::Settled { .. } => Some("Previous payment settled. Nothing was dispatched again.".into()),
         Proven::Unpaid => Some("Not paid: your box proves the previous payment did not go through. Nothing was dispatched again. You can pay again.".into()),
         Proven::Open => None,
+        Proven::Unknown => return Err(unknown_final()),
     })
 }
 

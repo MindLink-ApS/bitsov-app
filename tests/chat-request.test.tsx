@@ -925,6 +925,31 @@ describe('a request in chat', () => {
     await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('payable'));
   });
 
+  it('the box’s final “unknown”: the card never offers Pay again, also after a check finds nothing in the wallet', async () => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_pay_once: () => { throw { code: 'payment_unknown_final', message: 'Your box can’t tell whether the payment went through. Ask the recipient before you pay again.' }; },
+    }));
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+    await vi.waitFor(() => expect(text('[data-message="in-1"] [data-request-unknown]')).toBe('Your box can’t tell whether the payment went through. Ask the recipient before you pay again.'));
+    expect($('[data-message="in-1"] [data-request-pay]')).toBeNull();
+    // Kept on this device as unknown, whatever the wallet's record says (here: nothing).
+    expect(JSON.parse(localStorage.getItem('bitsov.payment-records.v1') ?? '{}')[OWN].unknown[hash]).toBeTypeOf('number');
+    setLanguagePref('da');
+    try {
+      await vi.waitFor(() => expect(text('[data-message="in-1"] [data-request-unknown]')).toBe('Boksen kan ikke se, om betalingen gik igennem. Spørg modtageren, før du betaler igen.'));
+    } finally {
+      setLanguagePref('en');
+    }
+  });
+
   it('a request expires by the box’s clock from the same read, not this computer’s', async () => {
     const bolt11 = invoice({ purpose: 'tacos', expiry: 3600 });
     const ahead = (ms: number): Reply => (args) => (args!.bolt11 as string[]).map((b) => ({ ...noRecord(hostDecode(b).payment_hash), box_now_ms: Date.now() + ms }));

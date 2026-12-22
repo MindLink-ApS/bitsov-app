@@ -248,7 +248,7 @@ async fn the_attempt_is_saved_before_the_approval_leaves_and_a_lost_answer_stays
     assert_eq!(err.code, "spend_unknown");
     assert!(err.message.contains("Do not pay again"), "{}", err.message);
     let kept = pending(&state).expect("the attempt stays until the box settles it");
-    assert_eq!(kept.target, Some(spend_journal::Target::Payment { hash: p.payment_hash.clone() }));
+    assert!(matches!(&kept.target, Some(spend_journal::Target::Payment { hash }) if *hash == p.payment_hash), "{:?}", kept.target);
     assert_eq!(kept.max_msat, p.amount_msat + p.max_fee_msat);
     assert!(kept.dispatched_at.is_some());
     // Fenced: no other payment goes until it is settled, and the book holds it at its most.
@@ -683,4 +683,83 @@ fn a_wallet_row_proves_only_this_sent_payment_at_most_its_cost() {
     assert_eq!(wallet_row(&incoming, &p.payment_hash, max, true), Proven::Open);
     assert_eq!(wallet_row(&wallet(&p, "Settled", Some(2)), &"ff".repeat(32), max, true), Proven::Open);
     assert!(record_silent(None, Some(404)) && !record_silent(None, Some(500)) && !record_silent(None, None));
+}
+
+/// The box's final "unknown" (it stopped looking, after 14 days): never
+/// unpaid, counted at its most, and other payments are free again.
+#[tokio::test]
+async fn a_final_unknown_frees_other_payments_but_is_never_unpaid() {
+    let p = payment();
+    let max = p.amount_msat + p.max_fee_msat;
+    let mut unknown = settled(&p);
+    unknown["result"] = json!({"status": "unknown", "payment_hash": p.payment_hash, "amount_msat": p.amount_msat});
+    assert_eq!(proven(&unknown, &p.payment_hash, max), Proven::Unknown);
+
+    // Live: the approval's answer says unknown.
+    let mut replies = up_to_signature(&p);
+    replies.push((approve(), 202, unknown.clone()));
+    let (state, _seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    let err = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap_err();
+    server.await.unwrap();
+    assert_eq!((err.code, err.message.as_str()), ("payment_unknown_final", UNKNOWN_FINAL));
+    assert!(pending(&state).is_none(), "other payments are free again");
+    assert!(no_pending_spend(&state).is_ok());
+    assert_eq!(book(&state), vec![(max, true)], "counted at its most, never released");
+
+    // After a restart: the same.
+    let mut replies = up_to_signature(&p);
+    replies.push((approve(), 502, json!({})));
+    replies.push((approval(), 200, statement(&p)));
+    replies.push((approval(), 200, unknown));
+    let (state, _seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap_err();
+    let journal = spend_journal(&state).unwrap();
+    let mut open = journal.pending().unwrap().unwrap();
+    let err = settle(&state, &journal, &mut open).await.unwrap_err();
+    server.await.unwrap();
+    assert_eq!(err.code, "payment_unknown_final");
+    assert!(pending(&state).is_none());
+    assert_eq!(book(&state), vec![(max, true)]);
+}
+
+/// The wallet sends first and writes its record after: its silence about a
+/// hash (not found) is never read as unpaid, live or after a restart.
+#[tokio::test]
+async fn the_wallets_silence_is_never_unpaid() {
+    let p = payment();
+    let max = p.amount_msat + p.max_fee_msat;
+    let mut used = statement(&p);
+    used["status"] = json!("consumed");
+    let not_found = json!({"error": format!("payment not found: {}", p.payment_hash), "code": 502});
+    for record in [(200, used.clone()), (404, json!({"error": "unknown"}))] {
+        let mut replies = up_to_signature(&p);
+        replies.push((approve(), 409, json!({"error": "x", "reason": "approval_used"})));
+        replies.push((approval(), record.0, record.1));
+        replies.push((by_hash_line(&p), 502, not_found.clone()));
+        let (state, _seen, server) = scripted(replies).await;
+        let _dir = with_journal(&state);
+        let err = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap_err();
+        server.await.unwrap();
+        assert_eq!(err.code, "spend_unknown");
+        assert!(pending(&state).is_some());
+        assert_eq!(book(&state), vec![(max, false)]);
+    }
+    // Long after it left, the wallet still does not know the hash: kept.
+    let mut replies = up_to_signature(&p);
+    replies.push((approve(), 502, json!({})));
+    replies.push((approval(), 200, statement(&p)));
+    replies.push((approval(), 200, used));
+    replies.push((by_hash_line(&p), 404, json!({"error": "not found"})));
+    let (state, _seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap_err();
+    let journal = spend_journal(&state).unwrap();
+    let mut open = journal.pending().unwrap().unwrap();
+    open.dispatched_at = Some(now_ms() - PAY_CALL_OVER_MS - 1);
+    assert_eq!(settle(&state, &journal, &mut open).await.unwrap(), None);
+    server.await.unwrap();
+    assert!(pending(&state).is_some());
+    assert_eq!(wallet_row(&json!({}), &p.payment_hash, max, true), Proven::Open);
 }

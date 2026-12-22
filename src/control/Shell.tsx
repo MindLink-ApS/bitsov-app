@@ -16,7 +16,7 @@ import { FirstSpendSheet, type FirstSpendChoice } from './FirstSpendSheet';
 import { createAmountDraft } from './amountDraft';
 import { t as tr, possessive, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
 import { CallRepairs } from './CallRepairs';
-import { checkFacts, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
+import { checkFacts, PAYMENT_UNKNOWN_FINAL, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
 import { hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
 import { AddDevice } from '../onboarding/AddDevice';
 import { PairWords } from '../onboarding/PairWords';
@@ -104,7 +104,7 @@ import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
 import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice, requestIn } from './bolt11';
 import { CopyInvoice, OwnRequestCard, OwnText, RequestCard } from './RequestCards';
-import { type ChatRequest, createPaymentRecords, endAttempt, startAttempt, type PaymentRecords } from './paymentRecords';
+import { type ChatRequest, createPaymentRecords, endAttempt, markTriedUnknown, startAttempt, type PaymentRecords } from './paymentRecords';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import type { PaymentReceipt, PaymentRecord, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
 import {
@@ -2521,6 +2521,8 @@ export function ControlCenter(props: Props) {
         return { ok: false, error: { code: 'spend_unknown', message: tr('caANewerPaymentStartedCheckPendingResultAgain') } };
       }
       const facts = checkFacts(r);
+      // The box's final "unknown" for the payment the host held: kept, before any check can end the attempts.
+      if (!r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL && props.ownId) markTriedUnknown(props.ownId);
       setLastCheck({ fenceCleared: facts.fenceCleared, since });
       if (facts.paymentKnown) {
         if (facts.fenceCleared) setReconciled((v) => v + 1);
@@ -2852,7 +2854,7 @@ export function ControlCenter(props: Props) {
       const payOnce = source.payOnce;
       const r = await act(() => path === 'one_approval' && payOnce ? payOnce(bolt11, msat, maxMsat ?? allIn(msat)) : source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
       // Proof about this attempt only: another window's try at the same request keeps its own mark.
-      if (hash && box && attempt) endAttempt(box, hash, attempt, (r.ok ? r.value.status === 'failed' : provenUnpaid(r.error.code)) ? 'not_paid' : 'open');
+      if (hash && box && attempt) endAttempt(box, hash, attempt, !r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL ? 'unknown' : (r.ok ? r.value.status === 'failed' : provenUnpaid(r.error.code)) ? 'not_paid' : 'open');
       void loadBudget();
       if (r.ok) {
         addArtifact(t, { type: 'payment', receipt: r.value, invoice: bolt11, at: r.value.paid_at_ms });
@@ -10048,9 +10050,13 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
         <Match when={!line().open}>
           <p class="spend-line">
             <span class="dot" /> {line().text}.{' '}
-            {props.spend?.state === 'expired'
-              ? tr('uiApproveAgainToKeepSending')
-              : tr('uiSendingSpendsSatsFromYourNodeOneApproval')}
+            {/* The ten-minute approval only where a console can grant it: on the box's own Mac, or where
+                the weekly budget is approved here, it leads nowhere, so the weekly budget's words. */}
+            {props.actions.oneMac?.() === true || weeklyCard(props.actions) !== null
+              ? <span data-spend-weekly>{tr('spendLineWeekly')}</span>
+              : props.spend?.state === 'expired'
+                ? tr('uiApproveAgainToKeepSending')
+                : tr('uiSendingSpendsSatsFromYourNodeOneApproval')}
           </p>
         </Match>
       </Switch>

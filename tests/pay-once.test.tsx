@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import App from '../src/App';
-import { setLanguagePref } from '../src/i18n';
+import { setLanguagePref, t } from '../src/i18n';
 import type { PairingView } from '../src/onboarding/pairing';
 import type { BudgetView, SpendView } from '../src/control/types';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { resetActivityLog } from '../src/control/wallet';
 import { setDenom } from '../src/control/prefs';
 import { PAY_INVOICE_CAPABILITY, PAY_REFUSAL_REASONS, payPath } from '../src/control/payOnce';
-import { provenUnpaid } from '../src/control/paymentOutcome';
+import { checkFacts, provenUnpaid, sendFacts } from '../src/control/paymentOutcome';
+import { payerState } from '../src/control/paymentRecords';
 import { hostText } from '../src/control/hostCopy';
 
 // Paying a request on the box's own Mac: one review, one Touch ID (in the
@@ -31,6 +32,23 @@ describe('which way a request is paid', () => {
     expect(payPath(CAPS, false)).toBe('window');
     expect(payPath([], false)).toBe('window');
   });
+  it('the box’s final “unknown” is never unpaid, yet holds nothing; and the in-flight words', () => {
+    expect(provenUnpaid('payment_unknown_final')).toBe(false);
+    expect(checkFacts({ ok: false, error: { code: 'payment_unknown_final' } })).toEqual({ paymentKnown: true, fenceCleared: true });
+    expect(sendFacts('payment_unknown_final')).toEqual({ paymentKnown: true, fenceCleared: true });
+    const none = { payment_hash: 'ab', direction: null, state: 'none' as const, amount_msat: null, at_ms: null };
+    expect(payerState({ settled: null, record: none, tried: false, session: undefined, expired: false, unknown: true })).toBe('unknown');
+    expect(payerState({ settled: { direction: 'sent', msat: 1, at: 1 }, record: none, tried: false, session: undefined, expired: false, unknown: true })).toBe('settled');
+    expect(hostText("Your box can't tell whether the payment went through. Ask the recipient before you pay again.", 'da'))
+      .toBe('Boksen kan ikke se, om betalingen gik igennem. Spørg modtageren, før du betaler igen.');
+    setLanguagePref('da');
+    try {
+      expect(t('payInFlight')).toBe('Betalingen er ikke afklaret endnu. Beløbet er reserveret, og du kan ikke betale en ny regning, før den er afklaret. Du kan stadig skrive og ringe. Betal ikke den samme regning igen.');
+    } finally {
+      setLanguagePref('en');
+    }
+  });
+
   it('every refusal before the payment is proven unpaid, and has Danish words', () => {
     for (const code of ['pay_refused', 'pay_once_unavailable', 'approval_changed', 'grant_box_limit', 'approval_key_cooldown', 'approval_off']) expect(provenUnpaid(code), code).toBe(true);
     expect(PAY_REFUSAL_REASONS).toHaveLength(12);
@@ -218,6 +236,24 @@ describe('paying a request on the box’s own Mac', () => {
   } as BudgetView);
   const BOUNDS = { reported: true, per_payment_max_msat: 6_010_000, daily_max_msat: 25_000_000, weekly_max_msat: 25_000_000, max_msat_per_10_minutes: 12_100_000 };
 
+  it.each([
+    ['en', 'Your box pays for messages by itself within the weekly budget.'],
+    ['da', 'Din boks betaler beskeder selv inden for ugebudgettet.'],
+  ] as const)('%s: on the box’s own Mac the spend line never offers a ten-minute approval that leads nowhere', async (locale, line) => {
+    stubHost({ localOwner: true, caps: CAPS });
+    await openComposerPay();
+    setLanguagePref(locale);
+    await vi.waitFor(() => expect(text('[data-spend-weekly]')).toBe(line));
+    expect(mount.textContent).not.toMatch(/ten minutes|ti minutter/);
+  });
+
+  it('where a console can grant it, the ten-minute line stays', async () => {
+    stubHost({ localOwner: false, caps: CAPS });
+    await openComposerPay();
+    await vi.waitFor(() => expect(mount.textContent).toContain('One approval covers the next ten minutes'));
+    expect($('[data-spend-weekly]')).toBeNull();
+  });
+
   it('a used-up message budget never blocks one payment: Wallet Send and the composer both pay', async () => {
     const host = stubHost({ localOwner: true, caps: CAPS }, { budget_status: () => usedUp() });
     await openWalletSend();
@@ -293,8 +329,8 @@ describe('paying a request on the box’s own Mac', () => {
   });
 
   it.each([
-    ['en', 'Your box can’t pay a node directly yet. Ask them for a request instead.', 'Your box can’t send on-chain yet. This app sends over Lightning only.'],
-    ['da', 'Din boks kan ikke betale direkte til en node endnu. Bed dem om en anmodning i stedet.', 'Din boks kan ikke sende på kæden endnu. Denne app sender kun over Lightning.'],
+    ['en', 'Your box can’t pay to an id yet. Ask them for a request instead.', 'Your box can’t send on-chain yet. This app sends over Lightning only.'],
+    ['da', 'Din boks kan ikke betale til et id endnu. Bed dem om en anmodning i stedet.', 'Din boks kan ikke sende på kæden endnu. Denne app sender kun over Lightning.'],
   ] as const)('%s: on the box’s own Mac the Wallet offers no direct or on-chain send that cannot work', async (locale, direct, onchain) => {
     setLanguagePref(locale);
     const host = stubHost({ localOwner: true, caps: CAPS });
@@ -319,7 +355,7 @@ describe('paying a request on the box’s own Mac', () => {
     await vi.waitFor(() => expect($('[data-pay-pubkey]')).not.toBeNull());
     type('[data-pay-pubkey]', PAYEE);
     type('[data-pay-amount]', '1');
-    await vi.waitFor(() => expect(text('[data-pay-cannot]')).toBe('Your box can’t pay a node directly yet. Ask them for a request instead.'));
+    await vi.waitFor(() => expect(text('[data-pay-cannot]')).toBe('Your box can’t pay to an id yet. Ask them for a request instead.'));
     expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
     expect(text('[data-send]')).not.toMatch(/approve/i);
     $<HTMLFormElement>('form[data-composer]')?.requestSubmit();

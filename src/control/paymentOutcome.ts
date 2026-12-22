@@ -55,12 +55,18 @@ const UNKNOWN: PaymentFacts = { paymentKnown: false, fenceCleared: false };
 
 /** Paid and refused for good: the host accounts it and clears its record. */
 const PAID_AND_CLOSED = 'failed_paid';
+/**
+ * The box's final "unknown": the host counted it at its most and holds no
+ * record, so nothing is blocked; but it is never proven unpaid, so the request
+ * is never offered again as unpaid.
+ */
+export const PAYMENT_UNKNOWN_FINAL = 'payment_unknown_final';
 /** Paid, not delivered: the host keeps the record until a delivery, "Stop retrying" or End. */
 const PAID_AND_HELD = new Set(['payment_settled_undelivered', 'undelivered_pending']);
 
 /** The host's refusal of a send. A proven-unpaid refusal leaves no record that holds anything. */
 export function sendFacts(code: string): PaymentFacts {
-  if (provenUnpaid(code) || code === PAID_AND_CLOSED) return CLEAR;
+  if (provenUnpaid(code) || code === PAID_AND_CLOSED || code === PAYMENT_UNKNOWN_FINAL) return CLEAR;
   return PAID_AND_HELD.has(code) ? HELD : UNKNOWN;
 }
 
@@ -70,6 +76,6 @@ export function sendFacts(code: string): PaymentFacts {
  * Any other failure says nothing about the record, whatever its code.
  */
 export function checkFacts(outcome: { ok: true } | { ok: false; error: { code: string } }): PaymentFacts {
-  if (outcome.ok || outcome.error.code === PAID_AND_CLOSED) return CLEAR;
+  if (outcome.ok || outcome.error.code === PAID_AND_CLOSED || outcome.error.code === PAYMENT_UNKNOWN_FINAL) return CLEAR;
   return PAID_AND_HELD.has(outcome.error.code) ? HELD : UNKNOWN;
 }

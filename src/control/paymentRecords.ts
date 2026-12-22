@@ -26,10 +26,13 @@ const KEY = 'bitsov.payment-records.v1';
 export type Settled = { direction: 'sent' | 'received'; msat: number | null; at: number | null };
 /** One try to pay a request. `ended`: its call answered, without proof that nothing left. */
 type Attempt = { at: number; ended?: number };
-/** `tried`: this device's attempts, by attempt id, that may have paid. `closed`: expired, and not paid when last read. */
-type Book = { settled: Record<string, Settled>; tried: Record<string, Record<string, Attempt>>; closed: Record<string, number> };
+/**
+ * `tried`: this device's attempts, by attempt id, that may have paid. `closed`: expired, and not paid when last read.
+ * `unknown`: the box's final word was "unknown": never offered again as unpaid, until the box says it settled.
+ */
+type Book = { settled: Record<string, Settled>; tried: Record<string, Record<string, Attempt>>; closed: Record<string, number>; unknown: Record<string, number> };
 
-const empty = (): Book => ({ settled: {}, tried: {}, closed: {} });
+const empty = (): Book => ({ settled: {}, tried: {}, closed: {}, unknown: {} });
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 function load(): Record<string, Book> {
   const out: Record<string, Book> = {};
@@ -45,6 +48,7 @@ function load(): Record<string, Book> {
         }
       }
       if (isObject(saved.closed)) for (const [hash, at] of Object.entries(saved.closed)) if (typeof at === 'number') book.closed[hash] = at;
+      if (isObject(saved.unknown)) for (const [hash, at] of Object.entries(saved.unknown)) if (typeof at === 'number') book.unknown[hash] = at;
       if (isObject(saved.tried)) for (const [hash, attempts] of Object.entries(saved.tried)) {
         if (!isObject(attempts)) continue;
         for (const [id, a] of Object.entries(attempts)) {
@@ -75,7 +79,8 @@ function change(box: string, edit: (book: Book) => void) {
   const book = structuredClone(all[id] ?? empty());
   edit(book);
   // Attempts are never dropped to make room: a forgotten one could be paid again.
-  all[id] = { settled: newest(book.settled, (s) => s.at ?? 0), tried: book.tried, closed: newest(book.closed, (at) => at) };
+  // Like attempts, an unknown is never dropped to make room: forgetting it would offer Pay again.
+  all[id] = { settled: newest(book.settled, (s) => s.at ?? 0), tried: book.tried, closed: newest(book.closed, (at) => at), unknown: book.unknown };
   store.setBooks(all);
   try { globalThis.localStorage?.setItem(KEY, JSON.stringify(all)); } catch { saves = false; /* kept for this session */ }
 }
@@ -98,20 +103,33 @@ export function startAttempt(box: string, hash: string, id: string = crypto.rand
  * request. `open`: anything else, a settled answer too: the box's record decides,
  * so another window never sees the attempt gone before it can see "paid".
  */
-export function endAttempt(box: string, hash: string, id: string, outcome: 'not_paid' | 'open') {
+export function endAttempt(box: string, hash: string, id: string, outcome: 'not_paid' | 'open' | 'unknown') {
   change(box, (b) => {
     const attempts = b.tried[hash];
     if (!attempts?.[id]) return;
-    if (outcome === 'open') attempts[id].ended = Date.now();
+    // The box's final "unknown": kept as such, never offered again as unpaid.
+    if (outcome === 'unknown') b.unknown[hash] = Date.now();
+    if (outcome === 'open' || outcome === 'unknown') attempts[id].ended = Date.now();
     else delete attempts[id];
     if (!Object.keys(attempts).length) delete b.tried[hash];
   });
 }
+/**
+ * A check answered with the box's final "unknown" for the payment it held:
+ * every request with an attempt here that may be it is kept as unknown.
+ */
+export function markTriedUnknown(box: string) {
+  change(box, (b) => {
+    for (const hash of Object.keys(b.tried)) b.unknown[hash] = Date.now();
+  });
+}
+
 /** A check that began at `since` found nothing of this app's pending: the attempts it can speak for are over. */
 function checkedAttempts(box: string, hash: string, since: number) {
   change(box, (b) => {
     const attempts = b.tried[hash];
-    if (!attempts) return;
+    // An unknown is never ended by silence: the wallet writes its record only after it sends.
+    if (!attempts || b.unknown[hash]) return;
     for (const [id, a] of Object.entries(attempts)) {
       // One whose call may still be on its way (another window's, just started) is not one of them.
       if (a.ended !== undefined ? a.ended <= since : a.at + ATTEMPT_MAX_MS <= since) delete attempts[id];
@@ -130,6 +148,8 @@ export type ChatRequest = { bolt11: string; hash: string; own: boolean; expiresA
 export type PaymentRecords = {
   settled: (hash: string) => Settled | null;
   tried: (hash: string) => boolean;
+  /** The box's final word on a payment of it here was "unknown". */
+  unknown?: (hash: string) => boolean;
   /** The last read this session, or "none" for one that closed unpaid; undefined before the box has answered. */
   record: (hash: string) => PaymentRecord | undefined;
   /** Ask the box now: for this one, or for every request in the chat that is not settled. */
@@ -255,6 +275,7 @@ export function createPaymentRecords(opts: {
   return {
     settled: (hash) => book().settled[hash] ?? null,
     tried: (hash) => book().tried[hash] !== undefined,
+    unknown: (hash) => book().unknown[hash] !== undefined,
     record: (hash) => records()[hash]
       ?? (book().closed[hash] ? { payment_hash: hash, direction: null, state: 'none', amount_msat: null, at_ms: null } : undefined),
     refresh,
@@ -262,7 +283,7 @@ export function createPaymentRecords(opts: {
   };
 }
 
-export type PayerState = 'settled' | 'unresolved' | 'checking' | 'expired' | 'unread' | 'payable';
+export type PayerState = 'settled' | 'unknown' | 'unresolved' | 'checking' | 'expired' | 'unread' | 'payable';
 /**
  * What the card of a request someone sent the owner may say and offer.
  * `session`: the box's reply to a payment made here since the app started.
@@ -270,9 +291,11 @@ export type PayerState = 'settled' | 'unresolved' | 'checking' | 'expired' | 'un
  * for good; a session that may not read payments (`hidden`) keeps the box's own
  * refusal of a second payment as its guard.
  */
-export function payerState(o: { settled: Settled | null; record: PaymentRecord | undefined; tried: boolean; session: string | undefined; expired: boolean }): PayerState {
+export function payerState(o: { settled: Settled | null; record: PaymentRecord | undefined; tried: boolean; session: string | undefined; expired: boolean; unknown?: boolean }): PayerState {
   const sent = o.record?.direction === 'sent' ? o.record.state : null;
   if (o.settled?.direction === 'sent' || sent === 'settled' || o.session === 'settled') return 'settled';
+  // The box's final "unknown": no Pay, whatever the wallet says or does not say.
+  if (o.unknown) return 'unknown';
   if (sent === 'open') return 'unresolved';
   // An attempt without an answer outranks "failed": that may be an earlier attempt's.
   if (o.tried || (sent !== 'failed' && o.session !== undefined && o.session !== 'failed')) return 'unresolved';
