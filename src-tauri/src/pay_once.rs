@@ -262,8 +262,8 @@ pub(crate) fn refusal_words(reason: &str) -> Option<&'static str> {
         "payment_invoice_used" => "This request was tried before. Ask for a new one. Nothing was paid.",
         "payment_limit_per_payment" => "This is more than one payment may cost on your box. Nothing was paid.",
         "payment_limit_10_minutes" => "This is more than may leave your box within ten minutes. Try again later. Nothing was paid.",
-        "payment_limit_daily" => "This is more than may leave your box today. Messages and payments count together. Nothing was paid.",
-        "payment_limit_weekly" => "This is more than may leave your box this week. Messages and payments count together. Nothing was paid.",
+        "payment_limit_daily" => "This is more than may leave your box in the last 24 hours. Messages and payments count together. Nothing was paid.",
+        "payment_limit_weekly" => "This is more than may leave your box in the last seven days. Messages and payments count together. Nothing was paid.",
         _ => return None,
     })
 }

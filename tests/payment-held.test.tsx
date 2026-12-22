@@ -67,8 +67,19 @@ describe('the words', () => {
     expect(flat(heldText(400_000, null))).toBe(words);
   });
 
+  it.each([
+    ['en', 'An earlier payment isn’t resolved yet: your Mac doesn’t know whether it went through. For safety you can’t pay other requests until your box knows. Messages and calls still work.'],
+    ['da', 'En tidligere betaling er ikke afklaret endnu: din Mac ved ikke, om den gik igennem. Af sikkerhedsgrunde kan du ikke betale andre regninger, før din boks ved det. Beskeder og opkald virker stadig.'],
+  ] as const)('a box that names no time for it (unknown_from null): not resolved yet, no date (%s)', (lang, words) => {
+    setLanguagePref(lang);
+    // The box answered payment_unresolved with unknown_from and open_op_id null; nothing of it was made here.
+    const text = flat(heldRefusalText(BOX, HASH, {}));
+    expect(text).toBe(words);
+    expect(text).not.toMatch(/\d/);
+  });
+
   it('no amount known: an earlier payment', () => {
-    expect(flat(heldText(null, null))).toBe('Your Mac doesn’t know whether an earlier payment went through. For safety you can’t pay other requests until your box knows. Messages and calls still work.');
+    expect(flat(heldText(null, null))).toBe('An earlier payment isn’t resolved yet: your Mac doesn’t know whether it went through. For safety you can’t pay other requests until your box knows. Messages and calls still work.');
   });
 });
 
@@ -99,7 +110,7 @@ describe('which payment holds the others', () => {
   it('the refused card says it, with the held one’s amount; no date without the box’s clock', () => {
     startAttempt(BOX, HASH, 'one', { msat: 400_000, expiresAtMs: EXPIRES });
     expect(flat(heldRefusalText(BOX, OTHER, {}))).toBe('Your Mac doesn’t know whether the payment of 400 sats went through. For safety you can’t pay other requests until your box knows. Messages and calls still work.');
-    expect(flat(heldRefusalText(BOX, HASH, {}))).toContain('an earlier payment');
+    expect(flat(heldRefusalText(BOX, HASH, {}))).toContain('An earlier payment isn’t resolved yet');
   });
 });
 
@@ -162,7 +173,7 @@ describe('what the box says itself (unknown_from, open_op_id)', () => {
   it('another device’s open payment: no amount from this app’s attempts, the box’s date still', () => {
     startAttempt(BOX, HASH, 'one', { msat: 400_000, expiresAtMs: EXPIRES });
     const s = flat(heldRefusalText(BOX, OTHER, { opens_at_ms: FROM }));
-    expect(s).toContain('an earlier payment');
+    expect(s).toContain('An earlier payment isn’t resolved yet');
     expect(s).toContain('at the earliest');
   });
 

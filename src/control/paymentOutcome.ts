@@ -109,7 +109,9 @@ export const CODE_CLASSES = {
     'approval_forbidden', 'approval_budget_exceeded', 'approval_expired', 'approval_unknown', 'approval_rate_limited',
     'approval_invalid', 'approval_unsaved', 'approval_self', 'weekly_budget_unknown',
     'words_not_saved', 'beta_cap_reached', 'beta_cap_unread', 'budget_not_armed', 'call_not_found', 'hangup_in_flight',
-    // Own invitations (#983): no money moves, so never proof of anything about a payment.
-    'invite_unknown', 'invite_not_done',
+    // Own invitations (#983, #999): no money moves, so never proof of anything about a payment.
+    'invite_unknown', 'invite_not_done', 'invite_pending', 'invite_wait',
+    // A weekly budget not asked on an old report of the box's terms: an approval, not a payment.
+    'box_quiet',
   ],
 } as const;

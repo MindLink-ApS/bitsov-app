@@ -916,7 +916,7 @@ describe('a request in chat', () => {
     const hash = hostDecode(bolt11).payment_hash;
     const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
       messages_list: () => [msg('in-1', bolt11)],
-      payment_pay_once: () => { throw { code: 'pay_refused', message: 'This is more than may leave your box today. Messages and payments count together. Nothing was paid.', reason: 'payment_limit_daily' }; },
+      payment_pay_once: () => { throw { code: 'pay_refused', message: 'This is more than may leave your box in the last 24 hours. Messages and payments count together. Nothing was paid.', reason: 'payment_limit_daily' }; },
     }));
     await openShell();
     await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());

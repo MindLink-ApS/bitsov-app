@@ -57,11 +57,11 @@ describe('which way a request is paid', () => {
       'The approval ran out before your box took it. Nothing was paid. You can pay again.',
       'Your box has taken too many approvals this hour. Nothing was paid. Try again later.',
       'Your box no longer takes approvals from this device. Nothing was paid.',
-      'This is more than may leave your box today. Messages and payments count together. Nothing was paid.',
-      'Your box has spent what it may today. Payments and messages count together. You can write and call again tomorrow. Nothing was sent.',
+      'This is more than may leave your box in the last 24 hours. Messages and payments count together. Nothing was paid.',
+      'Your box has spent what it may in the last 24 hours. Payments and messages count together. It frees up as that spending grows older than 24 hours. Nothing was sent.',
     ]) expect(hostText(en, 'da'), en).not.toBe(en);
-    expect(hostText('Your box has spent what it may today. Payments and messages count together. You can write and call again tomorrow. Nothing was sent.', 'da'))
-      .toBe('Din boks har brugt det, den må i dag. Betalinger og beskeder tæller sammen. Du kan skrive og ringe igen i morgen. Intet blev sendt.');
+    expect(hostText('Your box has spent what it may in the last 24 hours. Payments and messages count together. It frees up as that spending grows older than 24 hours. Nothing was sent.', 'da'))
+      .toBe('Din boks har brugt det, den må de sidste 24 timer. Betalinger og beskeder tæller sammen. Der bliver plads igen, efterhånden som forbruget bliver ældre end 24 timer. Intet blev sendt.');
   });
 });
 
@@ -276,6 +276,23 @@ describe('paying a request on the box’s own Mac', () => {
     await vi.waitFor(() => expect(again.used('payment_pay_once')).toHaveLength(1));
   });
 
+  it('pay-once asks nothing of the weekly budget: none set up, the box quiet about its terms, its day and week used', async () => {
+    const weeklyCaps = [...CAPS, 'owner_device_approval_weekly_budget_v1', 'owner_device_approval_weekly_budget_self_v1', 'spend_bounds_v1'];
+    const quiet = (): BudgetView => ({ ...usedUp(), node_grant: null, spend_bounds: { ...BOUNDS, old: true },
+      box_budget: { daily_msat: 12_500_000, day_left_msat: 0, weekly_msat: 25_000_000, week_left_msat: 0 } } as BudgetView);
+    const host = stubHost({ localOwner: true, caps: weeklyCaps }, { budget_status: quiet });
+    await openWalletSend();
+    type('[data-send-to]', INVOICE);
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(false));
+    click('[data-send-review]');
+    await vi.waitFor(() => expect($('[data-wallet-review]')).not.toBeNull());
+    expect($('[data-send-precheck]')).toBeNull();
+    click('[data-wallet-confirm]');
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+    // Nothing about a weekly budget was asked, approved or read for it.
+    for (const cmd of ['approval_request', 'weekly_budget_self_approve']) expect(host.used(cmd)).toHaveLength(0);
+  });
+
   it('the box’s own per-payment bound still stops it before anything is pressed', async () => {
     const host = stubHost({ localOwner: true, caps: CAPS }, { budget_status: () => ({ ...usedUp(), spend_bounds: { ...BOUNDS, per_payment_max_msat: 5_000 } }) });
     await openWalletSend();
@@ -304,7 +321,7 @@ describe('paying a request on the box’s own Mac', () => {
 
   it('a refusal from the box is said in plain words and leaves no unknown payment behind', async () => {
     const host = stubHost({ localOwner: true, caps: CAPS }, {
-      payment_pay_once: () => { throw { code: 'pay_refused', reason: 'payment_limit_daily', message: 'This is more than may leave your box today. Messages and payments count together. Nothing was paid.' }; },
+      payment_pay_once: () => { throw { code: 'pay_refused', reason: 'payment_limit_daily', message: 'This is more than may leave your box in the last 24 hours. Messages and payments count together. Nothing was paid.' }; },
     });
     await openWalletSend();
     type('[data-send-to]', INVOICE);
@@ -312,7 +329,7 @@ describe('paying a request on the box’s own Mac', () => {
     click('[data-send-review]');
     await vi.waitFor(() => expect($('[data-wallet-confirm]')).not.toBeNull());
     click('[data-wallet-confirm]');
-    await vi.waitFor(() => expect(text('[data-send-result="failed"]')).toMatch(/more than may leave your box today/));
+    await vi.waitFor(() => expect(text('[data-send-result="failed"]')).toMatch(/more than may leave your box in the last 24 hours/));
     expect(host.used('payment_pay_once')).toHaveLength(1);
   });
 
