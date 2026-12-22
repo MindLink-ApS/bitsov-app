@@ -12973,7 +12973,7 @@ impl NodeState {
         *self.token.lock().unwrap() = None;
         box_restart::end_paid_minutes(self);
         // Decided before the end is visible, so no status read finds one without the other.
-        box_restart::ended(self, end);
+        box_restart::ended(self, child, end);
         self.sidecar_terminated.store(true, Ordering::SeqCst);
     }
 
@@ -12991,6 +12991,7 @@ impl NodeState {
             return false;
         };
         self.box_stop_expected.store(true, Ordering::SeqCst);
+        self.box_keeper.stopped();
         stop_supervised_node(&child, budget);
         let mut slot = self.child.lock().unwrap();
         if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &child)) {
@@ -13006,6 +13007,7 @@ impl NodeState {
         let child = {
             let mut slot = self.child.lock().unwrap();
             self.quitting.store(true, Ordering::SeqCst);
+            self.box_keeper.stopped();
             slot.take()
         };
         child.map(|child| stop_supervised_node(&child, budget))

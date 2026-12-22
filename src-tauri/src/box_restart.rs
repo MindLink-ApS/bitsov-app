@@ -50,13 +50,21 @@ impl End {
 #[serde(rename_all = "snake_case")]
 pub(super) enum Shown { Starting, Again, Tries, Closed, NotStarted, Busy, Disk, Newer, Updated, Password, Data, Config }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Default)]
 enum Phase {
     /// Nothing to say: the box runs, or its end belongs to a setup, a repair or a restore.
     #[default]
     Idle,
-    Restarting { pressed: bool },
+    /// `ended` is being started again, from its end until the new box is signed in to. About that
+    /// one box only: once anybody else starts one, it is over (`Keeper::started`).
+    Restarting { ended: Arc<SharedChild>, pressed: bool },
     Ended(End),
+}
+
+impl Phase {
+    fn restarts(&self, box_: &Arc<SharedChild>) -> bool {
+        matches!(self, Phase::Restarting { ended, .. } if Arc::ptr_eq(ended, box_))
+    }
 }
 
 /// Size, time and (Unix) inode of a file.
@@ -65,6 +73,8 @@ type Print = (u64, Option<SystemTime>, u64);
 #[derive(Default)]
 struct Book {
     phase: Phase,
+    /// The start under way is this task's own.
+    starting: bool,
     tries: usize,
     started: Option<Awake>,
     first_end: Option<Awake>,
@@ -93,7 +103,26 @@ impl Keeper {
         Changing(self)
     }
 
-    pub(super) fn started(&self) { self.book.lock().unwrap().started = Some(Awake::now()); }
+    /// A box was started, by whomever. Under the slot's lock, so nobody sees it without this.
+    pub(super) fn started(&self) {
+        let mut book = self.book.lock().unwrap();
+        book.started = Some(Awake::now());
+        if !book.starting { (book.phase, book.first_end, book.tries) = (Phase::Idle, None, 0); }
+    }
+
+    /// The app itself stops the box, to quit or to start another: nothing here goes on.
+    pub(super) fn stopped(&self) { self.book.lock().unwrap().phase = Phase::Idle; }
+
+    fn restarts(&self, ended: &Arc<SharedChild>) -> bool { self.book.lock().unwrap().phase.restarts(ended) }
+
+    /// The restart of `ended` is over without a box to show for it.
+    fn give_up(&self, state: &NodeState, ended: &Arc<SharedChild>) {
+        // A box that is still there, ended, can be started by a press.
+        let left = state.box_stopped() && !state.quitting.load(Ordering::SeqCst)
+            && state.child.lock().unwrap().as_ref().is_some_and(|current| Arc::ptr_eq(current, ended));
+        let mut book = self.book.lock().unwrap();
+        if book.phase.restarts(ended) { book.phase = if left { Phase::Ended(End::Closed) } else { Phase::Idle }; }
+    }
 
     /// The files this box runs from, as they are now that it is started.
     pub(super) fn runs(&self, program: &Path) {
@@ -125,7 +154,11 @@ impl Keeper {
 
     pub(super) fn restarting(&self) -> bool { matches!(self.book.lock().unwrap().phase, Phase::Restarting { .. }) }
 
-    fn set(&self, phase: Phase) { self.book.lock().unwrap().phase = phase; }
+    /// The restart of `ended` failed for a reason of its own, unless somebody else took over.
+    fn failed(&self, ended: &Arc<SharedChild>, end: End) {
+        let mut book = self.book.lock().unwrap();
+        if book.phase.restarts(ended) { book.phase = Phase::Ended(end); }
+    }
 }
 
 /// The box's program and this app's own, as they are on disk now.
@@ -197,7 +230,7 @@ fn ours_to_start(state: &NodeState) -> bool {
 }
 
 /// The registered box has ended. Called with its slot held, before the end is visible.
-pub(super) fn ended(state: &NodeState, end: End) {
+pub(super) fn ended(state: &NodeState, child: &Arc<SharedChild>, end: End) {
     let ours = ours_to_start(state);
     let mut book = state.box_keeper.book.lock().unwrap();
     book.phase = if !ours {
@@ -210,7 +243,7 @@ pub(super) fn ended(state: &NodeState, end: End) {
             book.first_end = None;
         }
         book.first_end.get_or_insert_with(Awake::now);
-        if book.tries < TRY_AFTER.len() { Phase::Restarting { pressed: false } } else { Phase::Ended(End::Crashed) }
+        if book.tries < TRY_AFTER.len() { Phase::Restarting { ended: child.clone(), pressed: false } } else { Phase::Ended(End::Crashed) }
     };
     drop(book);
     state.box_keeper.due.notify_one();
@@ -229,10 +262,11 @@ pub(super) fn end_paid_minutes(state: &NodeState) {
 /// "Start the box again". Claims the start for the one task; a second press is refused.
 pub(super) fn press(state: &NodeState) -> Result<(), String> {
     if !state.box_stopped() || !ours_to_start(state) { return Err("There is no stopped box to start.".into()); }
+    let Some(child) = state.child.lock().unwrap().clone() else { return Err("There is no stopped box to start.".into()) };
     let mut book = state.box_keeper.book.lock().unwrap();
     match book.phase {
         Phase::Ended(end) if end.may_press() => {
-            book.phase = Phase::Restarting { pressed: true };
+            book.phase = Phase::Restarting { ended: child, pressed: true };
             book.tries = 0;
             book.first_end = Some(Awake::now());
         }
@@ -250,24 +284,20 @@ pub(super) async fn keep_running(app: AppHandle<impl tauri::Runtime>) {
     while !state.quitting.load(Ordering::SeqCst) {
         state.box_keeper.due.notified().await;
         while let Some((child, after)) = next(&state) {
-            if wait(&state, &child, after).await {
-                start(&app, &child).await;
-            } else if state.box_keeper.restarting() {
-                state.box_keeper.set(Phase::Idle);
-            }
+            if wait(&state, &child, after).await { start(&app, &child).await; }
+            // Whatever way out that took, this box's restart is over. A new box that ended meanwhile
+            // has a restart of its own, which stays.
+            state.box_keeper.give_up(&state, &child);
         }
     }
 }
 
 fn next(state: &NodeState) -> Option<(Arc<SharedChild>, Duration)> {
-    let child = state.child.lock().unwrap().clone();
-    let mut book = state.box_keeper.book.lock().unwrap();
-    let Phase::Restarting { pressed } = book.phase else { return None };
-    let Some(child) = child else {
-        book.phase = Phase::Idle;
-        return None;
-    };
-    Some((child, if pressed { Duration::ZERO } else { paced(TRY_AFTER[book.tries.min(TRY_AFTER.len() - 1)]) }))
+    // An end is decided on under the slot's lock and visible once that is free.
+    drop(state.child.lock().unwrap());
+    let book = state.box_keeper.book.lock().unwrap();
+    let Phase::Restarting { ended, pressed } = &book.phase else { return None };
+    Some((ended.clone(), if *pressed { Duration::ZERO } else { paced(TRY_AFTER[book.tries.min(TRY_AFTER.len() - 1)]) }))
 }
 
 /// Still that very box, still ended, still ours: nothing else started or stopped one meanwhile.
@@ -281,8 +311,6 @@ fn slept(clock: Duration, awake: Duration) -> bool { clock > awake + Duration::f
 
 /// `after` in one stretch awake. A sleep in between starts the count again at the wake.
 async fn wait(state: &NodeState, child: &Arc<SharedChild>, after: Duration) -> bool {
-    // The exit is decided on a moment before it is visible.
-    while state.box_keeper.restarting() && state.child_running() { tokio::time::sleep(Duration::from_millis(10)).await; }
     let mut left = after;
     while !left.is_zero() {
         if !still_due(state, child) { return false; }
@@ -299,10 +327,10 @@ async fn wait(state: &NodeState, child: &Arc<SharedChild>, after: Duration) -> b
 async fn start(app: &AppHandle<impl tauri::Runtime>, child: &Arc<SharedChild>) {
     let state = app.state::<NodeState>();
     let keeper = &state.box_keeper;
-    if keeper.replaced() { return keeper.set(Phase::Ended(End::Updated)); }
+    if keeper.replaced() { return keeper.failed(child, End::Updated); }
     // Whoever answers at this box's address now is not this box.
-    if health_ok(&state).await { return keeper.set(Phase::Ended(End::Busy)); }
-    let Some(config) = state.config.lock().unwrap().clone() else { return keeper.set(Phase::Idle) };
+    if health_ok(&state).await { return keeper.failed(child, End::Busy); }
+    let Some(config) = state.config.lock().unwrap().clone() else { return };
     let known = state.node_id.lock().unwrap().clone();
     let spawned = {
         // A payment or a hang-up still being settled with the box that is gone ends first.
@@ -310,16 +338,25 @@ async fn start(app: &AppHandle<impl tauri::Runtime>, child: &Arc<SharedChild>) {
         if !still_due(&state, child) { return; }
         stop_media_session(&state);
         *state.error.lock().unwrap() = None;
-        keeper.book.lock().unwrap().tries += 1;
-        spawn_node(app, &config)
+        {
+            let mut book = keeper.book.lock().unwrap();
+            book.tries += 1;
+            book.starting = true;
+        }
+        let spawned = spawn_node(app, &config);
+        keeper.book.lock().unwrap().starting = false;
+        spawned
     };
     if let Err(error) = spawned {
         set_error(&state, error);
-        return keeper.set(Phase::Ended(End::NotStarted));
+        return keeper.failed(child, End::NotStarted);
     }
     // If it ends again, its exit has already decided what comes next (`ended`).
     if wait_while_starting(&state).await.is_err() { return; }
+    // Somebody else's box answers: signing in to it is theirs.
+    if !keeper.restarts(child) { return; }
     finish_auth(&state, config.parent().unwrap_or(&config)).await;
+    if !keeper.restarts(child) { return; }
     let now = state.node_id.lock().unwrap().clone();
     if known.is_some() && now != known {
         drop_grant(&state);
@@ -327,9 +364,8 @@ async fn start(app: &AppHandle<impl tauri::Runtime>, child: &Arc<SharedChild>) {
         *state.token.lock().unwrap() = None;
         set_error(&state, "The box that came back is not the one that stopped. Nothing is sent through it.");
     }
-    let running = state.child_running();
     let mut book = keeper.book.lock().unwrap();
-    if running && matches!(book.phase, Phase::Restarting { .. }) {
+    if book.phase.restarts(child) {
         book.phase = Phase::Idle;
         book.first_end = None;
     }

@@ -571,6 +571,7 @@ export function createCallEngine(deps: CallDeps) {
     note: (message: string) => void;
     dismiss: () => void;
     endLocal: () => void;
+    boxStopped: () => void;
     takeIncoming: () => IncomingOffer | null;
   }>();
   const publishWaiting = () => {
@@ -910,12 +911,12 @@ export function createCallEngine(deps: CallDeps) {
   /** Local teardown validates identity only; op_end_call performs node-confirmed cleanup. */
   /** `end` is tearing the call down (its own media close reports back meanwhile). */
   let ending = false;
-  const end = (reason: HangupReason | null, error: string | null = null, opts: { record?: boolean; endAtHost?: boolean; confirmed?: string; errorKey?: EndKey; words?: () => string; raw?: string } = {}) => {
+  const end = (reason: HangupReason | null, error: string | null = null, opts: { record?: boolean; missed?: boolean; endAtHost?: boolean; confirmed?: string; errorKey?: EndKey; words?: () => string; raw?: string } = {}) => {
     ending = true;
     try { endNow(reason, error, opts); } finally { ending = false; }
   };
-  const endNow = (reason: HangupReason | null, error: string | null, opts: { record?: boolean; endAtHost?: boolean; confirmed?: string; errorKey?: EndKey; words?: () => string; raw?: string }) => {
-    if (view.phase === 'incoming' && !view.silenced && reason !== 'declined' && view.callId && view.peer) {
+  const endNow = (reason: HangupReason | null, error: string | null, opts: { record?: boolean; missed?: boolean; endAtHost?: boolean; confirmed?: string; errorKey?: EndKey; words?: () => string; raw?: string }) => {
+    if (view.phase === 'incoming' && !view.silenced && reason !== 'declined' && opts.missed !== false && view.callId && view.peer) {
       deps.onMissed?.({ callId: view.callId, peer: view.peer, media: view.media, at: incomingAt });
     }
     const { record = true, endAtHost = true, confirmed } = opts;
@@ -1939,12 +1940,16 @@ export function createCallEngine(deps: CallDeps) {
       }
     },
 
-    /** Our own box ended: no call goes on without it, and no signal can be paid. Never tried again by itself. */
+    /**
+     * Our own box ended: no call goes on without it, and no signal can be paid. Never tried again
+     * by itself. The cards say so, waiting ones too: nobody here missed a call, and nothing is
+     * written at a host whose box is gone.
+     */
     boxStopped: () => {
-      for (const call of waiting.values()) call.endLocal();
+      for (const call of waiting.values()) call.boxStopped();
       if (!active()) return;
       if (view.phase === 'calling') cancelled = view.callId;
-      end(null, tr('caCallEndBoxStopped'), { errorKey: 'caCallEndBoxStopped', endAtHost: false });
+      end(null, tr('caCallEndBoxStopped'), { errorKey: 'caCallEndBoxStopped', endAtHost: false, record: false, missed: false });
     },
 
     /** End without paying anything (the window is closing). The peer's side times out. */

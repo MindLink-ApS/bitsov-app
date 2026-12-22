@@ -133,10 +133,14 @@ describe('a call when the box ends', () => {
     const signal = vi.fn(async (_peer: string, kind: number) => ({ ok: true as const, value: { operation_id: `op-${kind}`, message_id: 'm', kind, amount_msat: 1,
       total_msat: 1, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: 0 } }));
     const endCall = vi.fn();
+    const closeAdmission = vi.fn(async () => ({}));
+    const onMissed = vi.fn();
+    let waitingCards: CallView[] = [];
     const pay = vi.fn();
     const track = { kind: 'audio', enabled: true, stop: vi.fn() };
     const engine = createCallEngine({
-      routed: true, callLimitMinutes: () => 60, nameOf: () => 'Maya', quote: async () => ({ ok: true, value: quote }), signal, endCall,
+      routed: true, callLimitMinutes: () => 60, nameOf: () => 'Maya', quote: async () => ({ ok: true, value: quote }), signal, endCall, closeAdmission, onMissed,
+      onWaiting: (views: CallView[]) => { waitingCards = views; },
       minutes: { status: vi.fn(async () => ({ ok: true, value: null })), hold: vi.fn(() => new Promise(() => {})), pay },
       getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track], getVideoTracks: () => [] }),
       peerConnection: () => {
@@ -149,16 +153,22 @@ describe('a call when the box ends', () => {
     } as unknown as CallDeps);
     await engine.place(A, 'audio', quote);
     expect(view.phase).toBe('ringing');
+    // A second person rings meanwhile and waits.
+    await engine.receive({ sender: 'b'.repeat(64), kind: 400, message_id: 'w', plaintext: JSON.stringify({ v: 1, call_id: 'f'.repeat(32), sdp: 'x', media: 'audio' }) } as never, '1'.repeat(64));
+    expect(waitingCards.map((v) => v.phase)).toEqual(['incoming']);
     const sent = signal.mock.calls.length;
     expect(sent).toBe(1);
     engine.boxStopped();
     expect(view.phase).toBe('ended');
     expect(callEndLine(view, 'Maya').text).toBe(t('caCallEndBoxStopped'));
+    expect(waitingCards.map((v) => [v.phase, callEndLine(v, 'Bo').text])).toEqual([['ended', t('caCallEndBoxStopped')]]);
     // Whatever a minute met in the same moment says less than the box being gone.
     expect(callEndLine({ ...view, minutes: { stop: { code: 'unpaid' } } } as unknown as CallView, 'Maya').text).toBe(t('caCallEndBoxStopped'));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(signal.mock.calls).toHaveLength(sent);
     expect(endCall).not.toHaveBeenCalled();
+    expect(closeAdmission).not.toHaveBeenCalled();
+    expect(onMissed).not.toHaveBeenCalled();
     expect(pay).not.toHaveBeenCalled();
     expect(track.stop).toHaveBeenCalled();
     engine.boxStopped();
