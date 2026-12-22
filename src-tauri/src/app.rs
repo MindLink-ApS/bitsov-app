@@ -411,6 +411,10 @@ struct NodeState {
     box_slow: AtomicBool,
     /// A setup's identity is committed on disk and the first start of its box is waited for.
     setup_box_starting: AtomicBool,
+    /// Tests whose stand-in API is a thread of the test process, not the child: its answer is
+    /// taken as the child's. Off in the tests of that proof (`own_answer`).
+    #[cfg(test)]
+    test_unproven_answer_ok: AtomicBool,
     /// This app is stopping its own box to start it again: its exit is no surprise.
     #[cfg(all(desktop, not(feature = "mobile")))]
     box_stop_expected: AtomicBool,
@@ -1075,6 +1079,8 @@ impl NodeState {
             link_unreadable: AtomicBool::new(false),
             box_slow: AtomicBool::new(false),
             setup_box_starting: AtomicBool::new(false),
+            #[cfg(test)]
+            test_unproven_answer_ok: AtomicBool::new(true),
             #[cfg(all(desktop, not(feature = "mobile")))]
             box_stop_expected: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
@@ -1682,7 +1688,9 @@ async fn wait_for_health_for(state: &NodeState, polls: u32) -> Result<(), String
         }
         let responding = health_ok(state).await
             || bootstrap_restore_available(state).await.ok().flatten().is_some();
-        if responding && !state.sidecar_terminated.load(Ordering::SeqCst) {
+        // Whoever else answers at the box's address is not waited for: this box cannot take
+        // the port, and its end says so (`box_restart::port_end`).
+        if responding && !state.sidecar_terminated.load(Ordering::SeqCst) && own_answer(state) {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1732,6 +1740,27 @@ async fn wait_while_starting(state: &NodeState) -> Result<(), String> {
     };
     state.box_slow.store(false, Ordering::SeqCst);
     result
+}
+
+/// The answer at the box's address is this app's own running child: the one process that
+/// listens there, of this user, running this box's config (`verified_local_node`). A box
+/// elsewhere (a saved link) or a node the developer runs is trusted by its own means instead.
+/// Checked before a session, a phrase, a backup check or a device key goes to the box.
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn own_answer(state: &NodeState) -> bool {
+    #[cfg(test)]
+    if state.test_unproven_answer_ok.load(Ordering::SeqCst) { return true; }
+    state.remote_mode.load(Ordering::SeqCst)
+        || state.external_node.lock().unwrap().is_some()
+        || verified_local_node(state)
+}
+
+#[cfg(all(desktop, not(feature = "mobile")))]
+const NOT_OWN_BOX: &str = "Something else answers at your box's address on this Mac. Nothing was sent to it.";
+
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn require_own_answer(state: &NodeState) -> Result<(), String> {
+    if own_answer(state) { Ok(()) } else { Err(NOT_OWN_BOX.into()) }
 }
 
 /// Whether somebody already has a box behind this app: a saved link to a box at home whose
@@ -2577,6 +2606,9 @@ async fn prepare_operation_history(data_dir: &Path) -> Result<(), ActionError> {
 async fn finish_auth(state: &NodeState, data_dir: &Path) {
     if state.signet_only { *state.ready.lock().unwrap() = false; }
     if state.require_local_peer().is_err() { return; }
+    // A session is asked of this app's own box only.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    if let Err(error) = require_own_answer(state) { return set_error(state, error); }
     if let Err(error) = prepare_operation_history(data_dir).await {
         return set_error(state, error.message);
     }
@@ -4545,6 +4577,8 @@ async fn identity_restore(
         return Ok(outcome);
     }
     let _changing = state.box_keeper.changing();
+    // The phrase goes to this app's own box only.
+    require_own_answer(state.inner())?;
     let restored = request_identity_restore(state.inner(), phrase).await?;
 
     // The node writes the phrase to its data dir and reports restart_required; the

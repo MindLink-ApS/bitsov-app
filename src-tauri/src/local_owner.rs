@@ -474,6 +474,9 @@ async fn request(
     body: Option<&str>,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
     guard(state)?;
+    // Words, a backup check and a device key go to this app's own running box only, checked
+    // at each request: a box that ended may have left its port to another.
+    require_own_answer(state)?;
     state.require_network_authority(&method, path)?;
     ensure_fresh_token(state).await;
     let token = state

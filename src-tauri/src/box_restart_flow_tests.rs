@@ -358,3 +358,31 @@ async fn a_setup_hands_over_a_box_still_starting_and_it_is_signed_in_when_it_ans
     b.ready(1).await;
     assert_eq!(state.status_snapshot().node_id.as_deref(), Some(OWN));
 }
+
+/// Something that is not this app's child answers at the box's address (a stand-in here, in
+/// the place of another BitSov). It is asked whether it is up and nothing else: no session,
+/// no words, no phrase, no backup check, no device key.
+#[tokio::test]
+async fn a_box_that_is_not_this_apps_child_is_asked_only_whether_it_is_up() {
+    let b = boxed("up", Arc::new(|_: &str, _: &str, _: &str| (200, r#"{"state":"bootstrap","can_restore":true}"#.into()))).await;
+    b.up().await;
+    let state = b.state();
+    // The proof is the real one: the stand-in API is a thread of this test, not the child.
+    state.test_unproven_answer_ok.store(false, Ordering::SeqCst);
+    state.owner.active.store(true, Ordering::SeqCst);
+    state.owner.no_touch_id.store(true, Ordering::SeqCst);
+    *state.token.lock().unwrap() = Some("tok.stand-in".into());
+    b.seen.lock().unwrap().clear();
+
+    assert!(wait_for_health_for(&state, 3).await.is_err(), "its answer is not this box starting");
+    finish_auth(&state, &b.dir).await;
+    assert_eq!(state.status_snapshot().error.as_deref(), Some(NOT_OWN_BOX));
+    assert!(!state.status_snapshot().ready);
+    assert_eq!(local_owner::create(&state).await.err().as_deref(), Some(NOT_OWN_BOX));
+    let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    assert_eq!(local_owner::restore(b.app.handle(), &state, phrase).await.err().as_deref(), Some(NOT_OWN_BOX));
+
+    let asked: Vec<_> = b.seen.lock().unwrap().iter().map(|(m, t, ..)| format!("{m} {t}")).collect();
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(|r| r == "GET /api/v1/health"), "{asked:?}");
+}
