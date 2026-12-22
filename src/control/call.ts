@@ -917,12 +917,25 @@ export function createCallEngine(deps: CallDeps) {
   /** Local teardown validates identity only; op_end_call performs node-confirmed cleanup. */
   /** `end` is tearing the call down (its own media close reports back meanwhile). */
   let ending = false;
+  /**
+   * An incoming call is missed when it ends before its answer went out, whatever phase it ended
+   * in (ringing, or answered and waiting for the microphone): the ring ran out or the caller gave
+   * up. It is not missed when the owner declined it or hung up themself, nor when the app refused
+   * the owner's own Answer press with its reason on the card in front of them. These mark which
+   * call's answer was handed to the box, which call the owner ended, and which Answer was refused.
+   */
+  let answerOut: string | null = null;
+  let ownerEnded: string | null = null;
+  let answerRefused: string | null = null;
+  const missedNow = (reason: HangupReason | null): boolean => !!view.callId && !!view.peer && !view.outgoing && !view.silenced
+    && view.phase !== 'idle' && view.phase !== 'ended' && reason !== 'declined'
+    && answerOut !== view.callId && ownerEnded !== view.callId && answerRefused !== view.callId;
   const end = (reason: HangupReason | null, error: string | null = null, opts: { record?: boolean; endAtHost?: boolean; confirmed?: string; errorKey?: EndKey; words?: () => string; raw?: string } = {}) => {
     ending = true;
     try { endNow(reason, error, opts); } finally { ending = false; }
   };
   const endNow = (reason: HangupReason | null, error: string | null, opts: { record?: boolean; endAtHost?: boolean; confirmed?: string; errorKey?: EndKey; words?: () => string; raw?: string }) => {
-    if (view.phase === 'incoming' && !view.silenced && reason !== 'declined' && view.callId && view.peer) {
+    if (missedNow(reason) && view.callId && view.peer) {
       deps.onMissed?.({ callId: view.callId, peer: view.peer, media: view.media, at: incomingAt });
     }
     const { record = true, endAtHost = true, confirmed } = opts;
@@ -1576,7 +1589,7 @@ export function createCallEngine(deps: CallDeps) {
       const q = await deps.quote(view.peer!);
       if (view.callId !== callId || !active()) return;
       const refused = answerRefusal(shown!, q);
-      if (refused !== null || !q.ok) { endSaying(() => answerRefusal(shown!, q) ?? tr('caCallEndAnswerFailed')); return; }
+      if (refused !== null || !q.ok) { answerRefused = callId; endSaying(() => answerRefusal(shown!, q) ?? tr('caCallEndAnswerFailed')); return; }
       quote = q.value;
     }
     let conn: RTCPeerConnection;
@@ -1602,6 +1615,8 @@ export function createCallEngine(deps: CallDeps) {
         ringTimer = setTimeout(() => { if (view.callId === callId && view.phase === 'incoming') end('timeout'); }, left);
         return;
       }
+      // Refused as the ring ended is said on the card; a dialog nobody answered is a missed call.
+      if (!waitedOut) answerRefused = callId;
       endSaying(() => tr('caNothingWasPaid', mediaError(error, media)));
       set({ mediaDenied: mediaDenied(error), micWait: false });
       return;
@@ -1617,6 +1632,7 @@ export function createCallEngine(deps: CallDeps) {
     } catch (error) {
       if (view.callId !== callId || !active()) return;
       const media = view.media;
+      answerRefused = callId;
       endSaying(() => tr('caNothingWasPaid', mediaError(error, media)));
       set({ mediaDenied: mediaDenied(error) });
       return;
@@ -1625,10 +1641,11 @@ export function createCallEngine(deps: CallDeps) {
     // Checked again at the paid step: preparing media takes time, and the approval may have changed meanwhile.
     if (deps.minutes) {
       const late = windowShort();
-      if (late !== null) { endSaying(() => tr('caCallWindowShortAnswer', late)); return; }
+      if (late !== null) { answerRefused = callId; endSaying(() => tr('caCallWindowShortAnswer', late)); return; }
     }
     noteGrantEnd(callId);
     negotiated = true; // The peer may see the answer before our host receipt.
+    answerOut = callId ?? null; // Handed to the box: from here the call was answered, not missed.
     if (free) freeAnswered = callId;
     // Both nodes take free replies: the answer goes out free, and a refusal is never retried paid.
     const r = free
@@ -1932,6 +1949,7 @@ export function createCallEngine(deps: CallDeps) {
       const mine = new Set(deps.endCall ? own : []);
       const owner = { peer: view.peer, callId }; // Keep late cleanup bound to this peer.
       cancelled = callId;
+      ownerEnded = callId;
       // Every hangup owed is pending before the call ends, not one by one as each is sent.
       if (notify) ids.filter(id => !mine.has(id)).forEach(() => owe(signalCost(notify)));
       const unpricedIds = unpriced ? ids.filter(id => !mine.has(id)) : [];
