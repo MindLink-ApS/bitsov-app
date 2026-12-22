@@ -120,9 +120,10 @@ for (const lang of ['da', 'en'] as const) for (const size of SIZES) {
     expect(at[5].x).toBe(at[0].x);
     expect(at[6].y).toBe(at[0].y);
     expect(await items.first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(19);
-    // A further line under them still leaves the button in sight.
-    await page.locator('[data-phrase-brings-back]').evaluate((el) => { const p = document.createElement('p'); p.className = 'hint'; p.textContent = 'Kopiér eller gendan aldrig boksens mappe fra en backup. Brug sætningen.'; el.after(p); });
-    expect(await inSight(page, WROTE), 'the button, with one more line on the page').toBe(true);
+    // The one line after what the words bring back (never copy or restore the box folder)
+    // is on the page, and the button is still in sight with it.
+    expect(await page.locator('[data-phrase-brings-back] + [data-never-restore-folder]').textContent()).toBe(COPY[lang].obNeverRestoreFolderNote);
+    expect(await inSight(page, WROTE), 'the button, with that line on the page').toBe(true);
   });
 
   test(`${lang} ${size.width}×${size.height}: the check, whole and alone on the page, with the money notice read first`, async ({ page }) => {

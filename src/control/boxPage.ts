@@ -1,4 +1,5 @@
 import type { NodeStatus } from '../onboarding/pairing';
+import { restarting } from './boxEnd';
 import { transientNodeError } from './state';
 import { softenError } from './userFacing';
 
@@ -36,6 +37,8 @@ export function boxPage({ status: s, lastRead: last, held, remote }: BoxPageInpu
   if (boxOffline(s)) return 'svarer_ikke';
   if (last?.link_unreadable) return 'link_ulaeseligt';
   if (s.local_setup_needed) return 'skal_saettes_op';
+  // The app is starting it again by itself: the page says so too, and there is nothing to press.
+  if (restarting(last?.box_end)) return 'starter';
   if (last?.box_stopped) return 'stoppet';
   if (s.ready) return 'koerer';
   // The host's own error for a box on this computer is a box that ended (the start page and the

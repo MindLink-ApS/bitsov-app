@@ -31,6 +31,7 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::box_http::BoxProof;
 use super::freshness::parse_as_of;
 use super::route::{self, PeerKey, Query, ReadRoute};
 use super::{Fetched, NodeMarks, NodeRead, RawRead, ReadFault};
@@ -89,13 +90,21 @@ pub struct BaseUrlRejected;
 
 /// A bearer token. `Debug` redacts it and there is no `Display`. Only visible
 /// ASCII is accepted, so it cannot split the request's header block.
-pub struct BearerToken(String);
+pub struct BearerToken(String, Option<Arc<dyn BoxProof>>);
 
 impl BearerToken {
     pub fn new(token: String) -> Option<Self> {
         let printable = !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic());
-        printable.then_some(Self(token))
+        printable.then_some(Self(token, None))
     }
+
+    /// The box this token is for is asked for right before each use (`crate::box_http`).
+    pub fn proven_by(mut self, proof: Arc<dyn BoxProof>) -> Self {
+        self.1 = Some(proof);
+        self
+    }
+
+    fn may_go(&self) -> bool { self.1.as_ref().is_none_or(|proof| proof.stands(false)) }
 }
 
 impl fmt::Debug for BearerToken {
@@ -212,6 +221,7 @@ impl LocalNodeRead {
         query: Option<Query>,
         peer: Option<PeerKey>,
     ) -> Option<(RawRead, MarksRead)> {
+        if !self.token.may_go() { return None; }
         let mut stream = TcpStream::connect_timeout(&self.addr, CONNECT_TIMEOUT).ok()?;
         stream.set_read_timeout(Some(IO_TIMEOUT)).ok()?;
         stream.set_write_timeout(Some(IO_TIMEOUT)).ok()?;

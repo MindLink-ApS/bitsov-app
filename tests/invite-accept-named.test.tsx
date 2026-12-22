@@ -182,12 +182,12 @@ describe('accepting and making invites', () => {
     return $('[data-redeemed]')!;
   }
 
-  it('on accept says one plain line with a short name, never the raw key or address, and names the contact', async () => {
+  it('on accept says one plain line, never the raw key or address; with no name the contact stays unnamed', async () => {
     const host = stubHost();
     await openNewTrack(host);
     const done = await accept();
     const line = done.querySelector('[data-redeemed-line]')!;
-    expect(line.textContent).toBe(`${C.slice(0, 8)} is saved, but not connected yet.`);
+    expect(line.textContent).toBe('New contact is saved, but not connected yet.');
     const seen = visible(done);
     expect(seen).not.toContain(C);
     expect(seen).not.toContain(INVITER_ADDR);
@@ -198,8 +198,9 @@ describe('accepting and making invites', () => {
     expect(details.open).toBe(false);
     expect(details.textContent).toContain(C);
     expect(details.textContent).toContain(INVITER_ADDR);
-    // The contact is kept under that name.
-    expect(petnameOf(C)).toBe(C.slice(0, 8));
+    // No part of the key becomes a name: the contact stays unnamed, so the thread asks who it is.
+    expect(seen).not.toContain(C.slice(0, 8));
+    expect(petnameOf(C)).toBe(null);
   }, 10_000);
 
   it('on accept keeps the name the owner already gave that person', async () => {
@@ -252,7 +253,7 @@ describe('accepting and making invites', () => {
     expect($('[data-join-notice]')).toBeNull();
   }, 10_000);
 
-  it('names the invited person by a short key when the invite had no name, and says it in Danish', async () => {
+  it('leaves the invited person unnamed when the invite had no name, and says it in Danish', async () => {
     setLanguagePref('da');
     const host = stubHost();
     await openShell();
@@ -266,8 +267,8 @@ describe('accepting and making invites', () => {
     await waitFor(() => expect(text('[data-invite-link]')).toContain('bitsov://invite/tok'));
     host.emitLive(message('m1'));
     await waitFor(() => expect($('[data-join-notice]')).not.toBeNull());
-    expect(text('[data-join-notice-line]')).toBe(`${B.slice(0, 8)} er kommet med`);
-    expect(petnameOf(B)).toBe(B.slice(0, 8));
+    expect(text('[data-join-notice-line]')).toBe('Ny kontakt er kommet med');
+    expect(petnameOf(B)).toBe(null);
   }, 10_000);
 
   it('shows every invited person who first appears in the same refresh, not only the last', async () => {

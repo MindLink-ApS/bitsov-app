@@ -90,7 +90,7 @@ describe('one job at a time', () => {
   it('starts with two rows and nothing else to fill in', async () => {
     await open(null);
     const rows = [...mount.querySelectorAll<HTMLButtonElement>('[data-meet-job]')];
-    expect(rows.map((r) => r.textContent)).toEqual(['Invite a friend', 'I have a code or link from a friend']);
+    expect(rows.map((r) => r.textContent)).toEqual(['Write to a friend who has BitSov', 'I have a code or link from a friend']);
     expect(fields()).toEqual([]);
     expect([...mount.querySelectorAll('[data-meet-page] input, [data-meet-page] textarea')].filter((el) => !el.closest('details:not([open])'))).toEqual([]);
     // Named for a screen reader; each row is a plain button, so Tab and Enter work.
@@ -104,7 +104,7 @@ describe('one job at a time', () => {
     await open(null);
     const h1 = () => [...mount.querySelectorAll('.track h1')].map((h) => h.textContent);
     expect(h1()).toEqual(['Start something']);
-    for (const [job, title] of [['added', 'Invite a friend'], ['paste', 'I have a code or link from a friend']] as const) {
+    for (const [job, title] of [['added', 'Write to a friend who has BitSov'], ['paste', 'I have a code or link from a friend']] as const) {
       await pick(job);
       expect(h1()).toEqual([title]);
       expect([...mount.querySelectorAll('[data-meet-page] h2')].map((h) => h.textContent)).toEqual([]);
@@ -664,8 +664,8 @@ describe('from the first screen, press by press', () => {
   };
 
   it.each([
-    ['en', ['Invite a friend', 'Copy my message', 'The code matches, approve with Touch ID']],
-    ['da', ['Invitér en ven', 'Kopiér min besked', 'Koden passer, godkend med Touch ID']],
+    ['en', ['Write to a friend who has BitSov', 'Copy my message', 'The code matches, approve with Touch ID']],
+    ['da', ['Skriv til en ven, der har BitSov', 'Kopiér min besked', 'Koden passer, godkend med Touch ID']],
   ] as const)('the one who starts: three presses and a paste (%s)', async (lang, words) => {
     setLanguagePref(lang);
     const source = await start();
@@ -766,7 +766,7 @@ describe('from the first screen, press by press', () => {
     const ways = () => [...mount.querySelectorAll('[data-meet-choice] [data-meet-job]')].map((b) => b.textContent);
     for (const door of ['[data-track="add"]', '[data-track="new"]']) {
       press(door);
-      await vi.waitFor(() => expect(ways()).toEqual(['Invite a friend', 'I have a code or link from a friend']));
+      await vi.waitFor(() => expect(ways()).toEqual(['Write to a friend who has BitSov', 'I have a code or link from a friend']));
       expect($(door)!.getAttribute('aria-current')).toBe('true');
       expect($('[data-open-cards]')!.closest('details:not([open])')).not.toBeNull();
       press('[data-open-cards]');

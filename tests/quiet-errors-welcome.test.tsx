@@ -192,7 +192,7 @@ describe('welcome home', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     // The older way stays, folded; the first card is the meeting.
     expect(button('Paste a contact’s card').closest('details:not([open])')).not.toBeNull();
-    expect(welcome.querySelector('[data-welcome-next]')!.textContent).toBe('Write with a friendInvite a friendI have a code or link from a friend');
+    expect(welcome.querySelector('[data-welcome-next]')!.textContent).toBe('Write with a friendWrite to a friend who has BitSovI have a code or link from a friend');
     button('Paste a contact’s card').click();
     await vi.waitFor(() => expect(mount.querySelector('[data-discover-paste]')).not.toBeNull());
     expect(send).not.toHaveBeenCalled();

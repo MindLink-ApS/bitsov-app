@@ -24,6 +24,8 @@ const host = (me: { own: string; other: string; name: string; caps: string[]; sh
     peers_list: () => [...(w.__linked ? [{ node_id: me.other, addr: null, label: null, connected: true, fingerprint: null, session: true }] : [])],
     rooms_list: () => [], messages_list: () => [], room_thread: () => [],
     price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 1000, peer_age_secs: 30, max_routing_fee_msat: 5000, peer_stale: false }),
+    // Their box's signed first-contact quote, as a real box gives it: admission, the message and the fee ceiling.
+    first_contact_quote: (a) => ({ recipient: a.peer, admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 5000, total_msat: 7000, expires_at: Math.floor(Date.now() / 1000) + 60 }),
     payments_overview: () => ({ balance_msat: 100000000, lightning_outbound_msat: 50000000, channels: [{ channel_id: 'c1', peer_pubkey: `02${'c1'.repeat(32)}`, capacity_msat: 100000000, local_balance_msat: 50000000, remote_balance_msat: 40000000, active: true }] }),
     fund_state: () => null, file_price: () => ({ principal_msat: 1000, max_routing_fee_msat: 5000, total_msat: 6000 }),
     spend_status: () => (paid() ? { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600000, pending: null, window_ms: 600000 } : { state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600000 }),
@@ -92,10 +94,10 @@ test('two people meet, one job on the screen at a time, with the code in view at
   const presses = { bo: 0, anna: 0 };
   const tap = async (who: 'bo' | 'anna', selector: string) => { presses[who]++; await (who === 'bo' ? bo : anna).locator(selector).first().click(); };
 
-  await inView(bo, '[data-welcome-meet="paste"]', '[data-welcome-meet="added"]', '[data-weekly-ask]');
+  await inView(bo, '[data-welcome-meet="paste"]', '[data-welcome-meet="added"]');
+  // Nobody to write to yet: no amount is asked for.
+  await expect(bo.locator('[data-weekly-ask]:visible')).toHaveCount(0);
   await shot(bo, 'foerste-skaerm');
-  // The amount for the week can wait: "Ikke nu" is not part of the meeting, and nothing is lost by it.
-  await bo.locator('[data-weekly-home] summary').click(); await bo.locator('[data-weekly-later]').click();
 
   await tap('bo', '[data-welcome-meet="added"]');
   await expect(bo.locator('[data-own-name-line]')).toContainText('Bo');
@@ -130,7 +132,7 @@ test('two people meet, one job on the screen at a time, with the code in view at
   await expect(bo.locator('[data-redeemed]')).toBeVisible();
   await shot(bo, 'bo-gemt');
   for (const p of [bo, anna]) await p.evaluate(() => { (window as unknown as { __linked: boolean }).__linked = true; });
-  // What is missing stands with its button, also after "Ikke nu".
+  // What is missing stands with its button, the first time it is asked for.
   await expect(bo.locator('[data-redeemed-approve] [data-weekly-ask]')).toBeVisible({ timeout: 40_000 });
   await expect(bo.locator('[data-weekly-ask]:visible')).toHaveCount(1);
   await inView(bo, '[data-redeemed-next]', '[data-redeemed-approve] [data-weekly-ask]');
@@ -208,7 +210,9 @@ test('Tailscale: the same wifi needs none of it, and after a minute the two thin
   await expect(page.locator('[data-redeemed]')).toBeVisible();
   for (let i = 0; i < 8; i++) await page.clock.runFor(10_000);
   await expect(page.locator('[data-redeemed-line]')).toHaveText('Din Mac kan ikke nå Annas Mac.');
-  await expect(page.locator('[data-redeemed-next]')).toHaveText('I skal være på samme Tailscale-netværk. Har du taget imod invitationen til det?');
+  // The likely cause first (their Mac asleep or BitSov closed), then the network.
+  await expect(page.locator('[data-redeemed-next]')).toHaveText(/^Er Annas Mac tændt og vågen, og er BitSov åben\?/);
+  await expect(page.locator('[data-redeemed-also]').first()).toHaveText('I skal være på samme Tailscale-netværk. Har du taget imod invitationen til det?');
   if (shots) await page.screenshot({ path: `${shots}/ts-5-efter-et-minut.png`, animations: 'disabled' });
   await page.evaluate(() => { (window as unknown as { __reach: string }).__reach = 'answers'; });
   for (let i = 0; i < 24; i++) await page.clock.runFor(10_000);

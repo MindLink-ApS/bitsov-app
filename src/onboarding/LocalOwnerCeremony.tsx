@@ -1,14 +1,20 @@
 import { composingKey } from '../composingKey';
 import { t } from '../i18n';
 import { hostText } from '../control/hostCopy';
+import { DelayedSpinner } from '../control/DelayedSpinner';
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { usePairingActivity } from '../pairingActivity';
 import { invoke } from '@tauri-apps/api/core';
 import { LocalTrustDisclosure } from './LocalTrustDisclosure';
 import { trustInSetup } from './trustInSetup';
-import { backupRefusal } from './backupCheck';
+import { backupRefusal, type NotCommitted } from './backupCheck';
+import { clearSetupBegun, markSetupBegun, setupBegunBefore } from './setupBegun';
 import { createWordsCover, ScreenSeen, WordsCovered } from './wordsCover';
 import './setupPage.css';
+/** One plain line per fixed reason the host gave for a confirm that stopped before the commit. */
+const NOT_COMMITTED_LINE = {
+  cancelled: 'obTouchIdCancelled', unavailable: 'obTouchIdUnavailable', locked: 'obTouchIdLocked', refused: 'obTouchIdKeyNotSaved',
+} as const satisfies Record<NotCommitted, string>;
 export interface PendingOwner {
   ceremony_id: string; node_id: string; mnemonic: string;
   backup_check: number[]; expires_at: number;
@@ -31,6 +37,10 @@ export const ownerApi: OwnerApi = {
 
 /** The longest a pending phrase may wait before it is discarded. */
 const SETUP_LIMIT_MS = 30 * 60 * 1000;
+/** While the box is waited for: from here the page says it is taking longer. A UI cue, not a result. */
+export const SETUP_LONGER_MS = 20_000;
+/** From here a box whose identity is committed is said to miss the network, if the computer is offline. */
+export const SETUP_NO_CHAIN_MS = 70_000;
 
 /** The only renderer surface allowed to receive a newly generated phrase.
  * No persistence, logging or clipboard. JS/IPC copies cannot be physically zeroized. */
@@ -58,6 +68,13 @@ export function LocalOwnerCeremony(props: {
   onFinishing?: () => void;
   /** Called when that call rejects, mounted or not. */
   onFinishFailed?: () => void;
+  /** The host says the identity is committed on this Mac and its box is starting (`setup_box_starting`). */
+  boxCommitted?: boolean;
+  /**
+   * The host says no box and no identity is on this computer (`returning` false). Only then may
+   * the start page say that the paper of an unfinished set-up is worthless; in doubt, nothing.
+   */
+  noBoxHere?: boolean;
   /** True while the phrase, its check or the wait after it is the whole page: nothing else shows beside it. */
   onWholePage?: (whole: boolean) => void;
 }) {
@@ -76,12 +93,36 @@ export function LocalOwnerCeremony(props: {
   // The confirm is out: the box is being written and restarted. Say so, not "not confirmed".
   const [finishing, setFinishing] = createSignal(false);
   const [error, setError] = createSignal('');
+  // How long the box has been waited for: words that change, never a count.
+  const [waited, setWaited] = createSignal<0 | 1 | 2>(0);
+  let waitTimers: ReturnType<typeof setTimeout>[] = [];
+  const stopWaiting = () => { waitTimers.forEach(clearTimeout); waitTimers = []; setWaited(0); };
+  const startWaiting = () => {
+    stopWaiting();
+    waitTimers = [setTimeout(() => setWaited(1), SETUP_LONGER_MS), setTimeout(() => setWaited(2), SETUP_NO_CHAIN_MS)];
+  };
+  // The one network failure this page can see: the computer itself says that it is offline. A box
+  // that takes long may as well have a slow disk, so without that the line stays neutral.
+  const [offline, setOffline] = createSignal(navigator.onLine === false);
+  const lookOnline = () => setOffline(navigator.onLine === false);
+  for (const event of ['online', 'offline']) window.addEventListener(event, lookOnline);
+  onCleanup(() => { for (const event of ['online', 'offline']) window.removeEventListener(event, lookOnline); });
+  const waitingLine = () => waited() === 2 && props.boxCommitted && offline() ? 'obLocalSetupNoChain' as const
+    : waited() >= 1 ? 'obLocalSetupLonger' as const : 'obLocalSetupFinishing' as const;
   // What is wrong with each typed word, by its place; and that the three are not from this phrase.
   const [wordErrors, setWordErrors] = createSignal<Partial<Record<number, 'missing' | 'misspelt'>>>({});
   const [mismatch, setMismatch] = createSignal(false);
   const [creating, setCreating] = createSignal(false);
   // How often the box said no to the words of this phrase: a paper that is wrong never fits.
   const [refusals, setRefusals] = createSignal(0);
+  // A set-up here showed its words and was not finished: the paper from then fits nothing.
+  const [begunBefore, setBegunBefore] = createSignal(setupBegunBefore());
+  // Said only when it is known: the words were never sent, and the host has no box or identity here.
+  const sayBegunBefore = () => begunBefore() && props.noBoxHere === true && props.boxCommitted !== true;
+  // Once: shown, the flag is gone, so a later start does not repeat it.
+  createEffect(() => { if (sayBegunBefore()) clearSetupBegun(); });
+  // Nothing was set up and the time ran out while Touch ID was asking: only the expired page.
+  const [lapsed, setLapsed] = createSignal(false);
   const wordsCover = createWordsCover(() => step() === 'phrase');
   let words = ['', '', ''];
   let ceremonyId: string | undefined;
@@ -109,7 +150,7 @@ export function LocalOwnerCeremony(props: {
     clearSecrets();
     pendingNodeId = undefined;
   };
-  onCleanup(() => { alive = false; disarmExpiry(); clear(); });
+  onCleanup(() => { alive = false; disarmExpiry(); stopWaiting(); clear(); });
   const run = async (action: () => Promise<void>) => {
     if (busy()) return;
     setBusy(true); setError('');
@@ -119,7 +160,7 @@ export function LocalOwnerCeremony(props: {
   const create = () => run(async () => {
     clear();
     expired = false;
-    setMismatch(false); setWordErrors({}); setRefusals(0);
+    setMismatch(false); setWordErrors({}); setRefusals(0); setBegunBefore(false); setLapsed(false);
     setCreating(true);
     let reply: PendingOwner;
     try { reply = await api.create(); } catch (e) { if (alive) setCreating(false); throw e; }
@@ -128,6 +169,8 @@ export function LocalOwnerCeremony(props: {
       pendingNodeId = reply.node_id?.trim() ? reply.node_id : undefined;
       // The step first, so the page is never given back in between.
       setIndices(reply.backup_check); setPhrase(reply.mnemonic); setStep('phrase'); setCreating(false);
+      // Only that words were shown here: a quit before the end makes them worthless.
+      markSetupBegun();
       disarmExpiry();
       // One clock sample for the limit, the deadline and the first display.
       const at = Date.now();
@@ -135,7 +178,10 @@ export function LocalOwnerCeremony(props: {
       setNowMs(at); setDeadline(at + left);
       tick = setInterval(() => setNowMs(Date.now()), 15_000);
       expiryTimer = setTimeout(() => {
-        expired = true; disarmExpiry(); clear(); setStep('uncertain'); setError(t('obLocalSetupExpired'));
+        expired = true; disarmExpiry();
+        // The words are out and the box may hold them: its answer says what became of them.
+        if (finishing()) return;
+        clear(); setStep('uncertain'); setError(t('obLocalSetupExpired'));
       }, left);
     }
     reply.mnemonic = '';
@@ -151,9 +197,10 @@ export function LocalOwnerCeremony(props: {
     if (initialStart === 'create' && untrack(touchId)) void create();
   });
   const cancel = () => run(async () => {
-    clear(); setStep('uncertain');
+    clear(); setLapsed(false); setStep('uncertain');
     await api.cancel(ceremonyId);
     ceremonyId = undefined;
+    clearSetupBegun();
     if (alive) { disarmExpiry(); setStep('start'); setError(t('obLocalSetupCancelled')); }
   });
   const field = (at: number) => root?.querySelectorAll<HTMLInputElement>('[data-backup-word]')[at];
@@ -205,10 +252,12 @@ export function LocalOwnerCeremony(props: {
     const trustNodeId = disclosureShown && !expired ? nodeId : undefined;
     const submitted = words.map(w => w.trim().toLowerCase());
     clear(); setWordErrors({}); setMismatch(false);
-    setStep('uncertain'); setFinishing(true);
+    setStep('uncertain'); setFinishing(true); startWaiting();
     try {
       if (trustNodeId) props.onTrustPending?.(trustNodeId);
       props.onFinishing?.();
+      // From here the words may be valid: only the host's proven "not committed" says otherwise.
+      clearSetupBegun();
       await api.finalize(submitted);
       if (alive) {
         disarmExpiry();
@@ -225,9 +274,14 @@ export function LocalOwnerCeremony(props: {
       // outlive a finalize that failed.
       if (trustNodeId) props.onTrustPendingCancelled?.();
       const refused = backupRefusal(String(e));
+      // Proven: nothing was sent from this Mac, so these words fit nothing if the set-up stops here.
+      if (refused?.kind === 'notCommitted') markSetupBegun();
+      // Refused, so nothing was set up, and the time ran out while the words were out: now it is so.
+      // Only the expired page with its one button (Cancel), never "not confirmed yet, check".
+      if (refused && alive && expired) { setLapsed(true); setError(t('obLocalSetupExpired')); return; }
       if (!refused || !alive || expired) throw e;
       if (refused.kind === 'gone') {
-        disarmExpiry(); ceremonyId = undefined;
+        disarmExpiry(); ceremonyId = undefined; clearSetupBegun();
         setStep('start'); setError(t('obPhraseGone'));
         return;
       }
@@ -235,11 +289,18 @@ export function LocalOwnerCeremony(props: {
       // press, with what was typed, to compare with the paper.
       words = [...submitted];
       pendingNodeId = nodeId;
+      // Stopped on this Mac before anything was sent (Touch ID cancelled, not usable, or
+      // the key not kept): the same words are confirmed again with one press, and the time
+      // left goes on. Not a refusal of the paper, so it does not count towards one.
+      if (refused.kind === 'notCommitted') {
+        setStep('backup'); setError(t(NOT_COMMITTED_LINE[refused.why]));
+        return;
+      }
       if (refused.kind === 'mismatch') setMismatch(true);
       else setWordErrors(Object.fromEntries(refused.at.map(i => [i, 'misspelt' as const])));
       setRefusals(n => n + 1);
       setStep('backup');
-    } finally { submitted.fill(''); if (alive) setFinishing(false); }
+    } finally { submitted.fill(''); if (alive) { setFinishing(false); stopWaiting(); } }
   });
   // The phrase is read once, cleared from the field at once, and handed to the
   // host, which passes it to the node only. Nothing keeps or logs it.
@@ -251,6 +312,7 @@ export function LocalOwnerCeremony(props: {
     void run(async () => {
       props.onFinishing?.();
       try { await api.restore(value); } catch (e) { props.onFinishFailed?.(); throw e; }
+      clearSetupBegun();
       if (alive) { disarmExpiry(); setStep('done'); }
       props.onComplete();
     });
@@ -279,6 +341,7 @@ export function LocalOwnerCeremony(props: {
       <p role="status" data-owner-creating>{t('obMakingPhrase')}</p>
     </Show>
     <Show when={step() === 'start' && !creating()}>
+      <Show when={sayBegunBefore()}><p role="note" data-setup-begun-before>{t('obSetupBegunBefore')}</p></Show>
       <p>{t('obCreateIdentityHint')}</p>
       <button type="button" class="primary" disabled={busy()} onClick={create}>{t('obCreateIdentity')}</button>
       <p class="hint">{t('obOwnerRestoreHint')}</p>
@@ -293,6 +356,7 @@ export function LocalOwnerCeremony(props: {
         <ScreenSeen />
         <p class="hint">{t('obOwnerRestoreNote')}</p>
         <p class="hint" data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
+        <p class="hint" data-never-restore-folder>{t('obNeverRestoreFolderNote')}</p>
         <button type="submit" class="quiet" data-owner-restore-submit disabled={busy()}>
           {busy() ? t('obRestoring') : t('obRestore')}</button>
         <button type="button" class="quiet" disabled={busy()} onClick={() => { clear(); setError(''); setStep('start'); }}>
@@ -308,6 +372,7 @@ export function LocalOwnerCeremony(props: {
         <For each={phrase().split(/\s+/).filter(Boolean)}>{(word, i) => <li><span class="nr">{i() + 1}.</span> {word}</li>}</For>
       </ol>
       <p data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
+      <p class="hint" data-never-restore-folder>{t('obNeverRestoreFolderNote')}</p>
       {timeLeft()}
       <button type="button" class="primary" data-words-written disabled={busy()} onClick={e => { if (e.detail > 1) return; clearSecrets(); setStep('backup'); }}>{t('obWroteItDown')}</button>
     </Show>
@@ -346,14 +411,20 @@ export function LocalOwnerCeremony(props: {
     </Show>
     <Show when={step() === 'uncertain'}>
       {head(t('obSetUpMacTitle'))}
-      <Show when={!finishing()} fallback={<p role="status" data-owner-finishing>{t('obLocalSetupFinishing')}</p>}>
+      <Show when={!lapsed()}><Show when={!finishing()} fallback={<div class="state" data-owner-waiting>
+        <DelayedSpinner decorative />
+        <p role="status" data-owner-finishing>{t(waitingLine())}</p>
+      </div>}>
         <p>{t('obLocalSetupUncertain')}</p>
         <button type="button" class="primary" disabled={busy()} onClick={() => run(async () => {
           props.onFinishing?.();
+          setFinishing(true); startWaiting();
           try { await api.reconcile(); } catch (e) { props.onFinishFailed?.(); throw e; }
+          finally { if (alive) { setFinishing(false); stopWaiting(); } }
+          clearSetupBegun();
           if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
         })}>{t('obCheckNodeContinue')}</button>
-      </Show>
+      </Show></Show>
     </Show>
     <Show when={step() !== 'start' && step() !== 'restore' && step() !== 'done' && !finishing()}>
       {/* It can stand where the button of the page before stood: the second press of a double click never throws the phrase away. */}

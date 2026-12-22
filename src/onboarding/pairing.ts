@@ -1,3 +1,4 @@
+import type { BoxEnd } from '../control/boxEnd';
 import { hostText } from '../control/hostCopy';
 import { t } from '../i18n';
 
@@ -37,6 +38,8 @@ export type ConnectionError = {
 
 export type NetworkRefusal = 'none' | 'mainnet' | 'unknown' | 'other' | 'local_unavailable';
 
+export type LiveStoreBackup = 'excluded' | 'not_yet' | 'failed';
+
 export type NodeStatus = {
   /** Host has inspected the saved descriptor; null means startup is unresolved. */
   phone_setup?: boolean | null;
@@ -66,8 +69,20 @@ export type NodeStatus = {
   link_unreadable?: boolean;
   /** The box on this computer is starting and has taken longer than a minute. */
   box_slow?: boolean;
-  /** The box this app started has ended by itself; nothing starts it again meanwhile. */
+  /** A setup's identity is committed on this Mac and its box is starting for the first time. */
+  setup_box_starting?: boolean;
+  /**
+   * Whether the live stores of the box on this computer are out of Time Machine: `excluded`
+   * once Time Machine reports every one excluded; `not_yet` while one does not exist; `failed`
+   * when the exclusion was refused or not confirmed. Absent for a box elsewhere and off macOS.
+   */
+  live_store_backup?: LiveStoreBackup | null;
+  /** The box this app started has ended by itself and is not running yet again. */
   box_stopped?: boolean;
+  /** This app started the box and it still runs; absent from an older host. */
+  box_started_here?: boolean;
+  /** What becomes of a box that ended: being started again, or why it is not. */
+  box_end?: BoxEnd | null;
   ready: boolean;
   node_id: string | null;
   error: string | null;

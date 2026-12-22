@@ -19,6 +19,7 @@ import { freshness } from './state';
 import type { LinkState, PrePaymentRefusals } from './types';
 import { RefusalCounts } from './RefusalCounts';
 import { onEscape } from './escapeStack';
+import { OWN_MAC_OFF_LINES, type OwnMacOff } from './ownMacOff';
 
 /** One real event brightens its row for this long, then decays. Nothing moves otherwise. */
 const PULSE_MS = 400;
@@ -153,6 +154,8 @@ export type OrganismProps = {
   onPauseAll: () => void;
   onResume: () => void;
   resumeBlocked?: boolean;
+  /** The box on this Mac cannot approve (`ownMacOff`): nothing here asks for an approval it cannot give. */
+  ownMacOff?: OwnMacOff | null;
 };
 
 /**
@@ -536,6 +539,9 @@ function SetpointsOrgan(props: OrganismProps) {
             {tr('caPausedNewAppPaymentsAreBlockedInFlightPayments')}{' '}
             <button type="button" class="link" disabled={props.resumeBlocked} onClick={() => props.onResume()}>{tr('caResume')}</button>
           </p>
+        </Match>
+        <Match when={h().state === 'waiting' && props.ownMacOff}>
+          {(why) => <p class="organ-line" data-setpoint-waiting data-own-mac-off-line={why()}>{tr(OWN_MAC_OFF_LINES[why()][0])}</p>}
         </Match>
         <Match when={h().state === 'waiting'}>
           <p class="organ-line" data-setpoint-waiting>{tr('caWaitingForYourApprovalAtTheNode')}</p>

@@ -646,7 +646,9 @@ async fn send(state: &NodeState, key_id: &str, ready: Ready<'_>) -> Result<act::
         Some(&open),
     )
     .await;
-    if held_back.load(Ordering::SeqCst) {
+    // The sender itself found no box of ours to send to (`box_http`): nothing left this app.
+    let no_box = sent.as_ref().is_err_and(|e| e.ends_with(NOT_PROVEN));
+    if no_box || held_back.load(Ordering::SeqCst) {
         // Never sent: at most an earlier try the box refused for its token,
         // which it did not act on. Saved as never sent first, so the next
         // check on this box clears it if the undo below fails or cannot run.
@@ -658,7 +660,8 @@ async fn send(state: &NodeState, key_id: &str, ready: Ready<'_>) -> Result<act::
         if saved && same_box {
             let _ = undo(state, &journal, &pending);
         }
-        let why = refuse_if_paused(state).err().filter(|e| e.code == "budget_paused").unwrap_or_else(stopped_before_send);
+        let why = refuse_if_paused(state).err().filter(|e| e.code == "budget_paused")
+            .unwrap_or_else(|| if no_box { ActionError::new("not_dispatched", NOT_PROVEN) } else { stopped_before_send() });
         return Err(NotSent::from(why).into());
     }
     let sent = sent.ok().map(|(s, t)| (s.as_u16(), t));

@@ -2,6 +2,9 @@ import { copy, language } from '../i18n';
 import { markText, textMark } from '../textMark';
 import { HOST_COPY_MONEY_DA } from './hostMoneyCopy';
 
+/** The host's refusal for a contact the box has not let in (app.rs `confirm_first_contact`). */
+export const HOST_APPROVE_CONTACT_FIRST = 'Approve this contact at your node first. Nothing was sent.';
+
 /**
  * Danish for the host's refusals, matched on the host's exact English text.
  * `{}` stands for a value the host filled in. Danish `{0}`, `{1}` take them in
@@ -92,6 +95,16 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Payments are paused. Resume them to send.', 'Betalinger er sat på pause. Genoptag dem for at sende.'],
   ['Your budget file could not be read or written ({}). Automatic payments are off.', 'Din budgetfil kunne ikke læses eller skrives ({0}). Automatiske betalinger er slået fra.'],
   ['Your node expects another minute of this call. Nothing was paid for this one.', 'Din boks venter et andet minut af dette opkald. Intet blev betalt for dette.'],
+  ['Your box cannot make a call longer. The call ends at its agreed time. Nothing was paid.', 'Din boks kan ikke forlænge et opkald. Opkaldet slutter til den aftalte tid. Intet blev betalt.'],
+  ['A call can only be made longer in its last two minutes. Nothing was paid.', 'Et opkald kan kun forlænges i de sidste to minutter. Intet blev betalt.'],
+  ['the minutes to go on are out of range', 'Antallet af minutter at fortsætte med er uden for det tilladte.'],
+  ['Going on would pass the most agreed before Ring. Nothing was paid.', 'At fortsætte ville gå over det højeste, du sagde ja til. Intet blev betalt.'],
+  ['Spending from this device is closed or paused. The call ends at its agreed time. Nothing was paid.', 'Betalinger fra dette apparat er lukket eller sat på pause. Opkaldet slutter til den aftalte tid. Intet blev betalt.'],
+  ['This call can no longer be made longer. Nothing was paid.', 'Dette opkald kan ikke længere forlænges. Intet blev betalt.'],
+  ['Your box does not allow calls longer than this. The call ends at its agreed time. Nothing was paid.', 'Din boks tillader ikke længere opkald end dette. Opkaldet slutter til den aftalte tid. Intet blev betalt.'],
+  ['It is not known whether your box made the call longer. Until it says so, the call ends at its agreed time. Nothing was paid for it.', 'Det vides ikke, om din boks forlængede opkaldet. Indtil den siger det, slutter opkaldet til den aftalte tid. Intet blev betalt for det.'],
+  ['Your box said yes, but does not show the longer call yet. Until it does, the call ends at its agreed time. Nothing was paid for it.', 'Boksen sagde ja, men viser ikke det længere opkald endnu. Indtil da slutter opkaldet til den aftalte tid. Intet blev betalt for det.'],
+  ['Your box did not make the call longer. The call ends at its agreed time. Nothing was paid.', 'Din boks forlængede ikke opkaldet. Opkaldet slutter til den aftalte tid. Intet blev betalt.'],
   ['Too many calls are still open at your node. Nothing was paid.', 'For mange opkald er stadig åbne på din boks. Intet blev betalt.'],
   ['Too many earlier calls are still open or settling at your node. End them, or wait a moment, then call again. Nothing was paid.', 'For mange tidligere opkald er stadig åbne eller ved at blive afregnet på din boks. Afslut dem, eller vent lidt, og ring så igen. Intet blev betalt.'],
   ["Your node's hold for this call is not the one you confirmed. Nothing was paid; check the hold and confirm again.", 'Din boks’ reservation til dette opkald er ikke den, du bekræftede. Intet blev betalt; tjek reservationen, og bekræft igen.'],
@@ -193,6 +206,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ["The device's Noise session is not connected.", 'Enhedens krypterede forbindelse er ikke oprettet.'],
   ['Your node returned an invalid grant expiry.', 'Din boks svarede med en ugyldig udløbstid for budgettet.'],
   ['Your node returned an unreadable approval response.', 'Din boks svarede med et ulæseligt godkendelsessvar.'],
+  ['Your node returned an unreadable device list.', 'Din boks svarede med en ulæselig liste over enheder.'],
   ['Your node returned an unreadable pending approval list.', 'Din boks svarede med en ulæselig liste over ventende godkendelser.'],
   ['Your node returned no approval requester.', 'Din boks oplyste ikke, hvem der beder om godkendelsen.'],
   ['Your node returned unreadable approval terms.', 'Din boks svarede med ulæselige godkendelsesvilkår.'],
@@ -202,7 +216,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Contact approval expired. Get a fresh quote and request approval again. Nothing was sent.', 'Godkendelsen af kontakten er udløbet. Hent en ny pris, og bed om godkendelse igen. Intet blev sendt.'],
   ['Remote contact approval status is not available: this may be an older node, owner control may be off, or the budget operation may have ended. Check the node and request approval again. Nothing was sent.', 'Status for godkendelsen af kontakten er ikke tilgængelig: boksen kan være ældre, ejerkontrol kan være slået fra, eller budgethandlingen kan være afsluttet. Tjek boksen, og bed om godkendelse igen. Intet blev sendt.'],
   ['This contact approval was already used. Check the pending message result. Nothing was sent.', 'Denne godkendelse af kontakten er allerede brugt. Kontrollér beskedens afventende resultat. Intet blev sendt.'],
-  ['Approve this contact at your node first. Nothing was sent.', 'Godkend først denne kontakt på din boks. Intet blev sendt.'],
+  [HOST_APPROVE_CONTACT_FIRST, 'Godkend først denne kontakt på din boks. Intet blev sendt.'],
   ['Approve this contact at your node. Nothing was sent.', 'Godkend denne kontakt på din boks. Intet blev sendt.'],
   ['The owner approval receipt is expired or does not match this contact and cap. Request approval again.', 'Ejerens godkendelse er udløbet eller passer ikke til denne kontakt og dette loft. Bed om godkendelse igen.'],
   ['This contact approval was cancelled.', 'Denne godkendelse af kontakten blev annulleret.'],
@@ -211,7 +225,6 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['This Mac has no Touch ID that BitSov can use, so it cannot approve spending. Your recovery phrase still controls your identity.', 'Denne Mac har ikke Touch ID, som BitSov kan bruge, så den kan ikke godkende betalinger. Din gendannelsessætning giver stadig kontrol over din identitet.'],
   ['Your identity was restored from its recovery phrase. Touch ID approvals are not set up on this Mac, so it cannot approve spending.', 'Din identitet blev gendannet fra gendannelsessætningen. Godkendelse med Touch ID er ikke sat op på denne Mac, så den kan ikke godkende betalinger.'],
   ['Touch ID is not available on this Mac right now, so setup did not start and nothing was created. Turn on Touch ID, or quit BitSov (Cmd-Q) and open it again to set up this Mac without Touch ID approvals.', 'Touch ID er ikke tilgængelig på denne Mac lige nu, så opsætningen startede ikke, og intet blev oprettet. Slå Touch ID til, eller afslut BitSov (Cmd-Q), og åbn den igen for at sætte denne Mac op uden godkendelse med Touch ID.'],
-  ['Touch ID cannot be used on this Mac right now (for example, the lid is closed, no fingerprint is added, or Touch ID is locked after failed tries). Nothing was set up. Open the lid, add a fingerprint in System Settings → Touch ID & Password, or unlock the Mac with its login password if Touch ID is locked. Then confirm again, or cancel setup.', 'Touch ID kan ikke bruges på denne Mac lige nu (for eksempel fordi låget er lukket, der ikke er tilføjet et fingeraftryk, eller Touch ID er låst efter mislykkede forsøg). Intet blev sat op. Åbn låget, tilføj et fingeraftryk i Systemindstillinger → Touch ID og adgangskode, eller lås Mac\'en op med dens login-adgangskode, hvis Touch ID er låst. Bekræft så igen, eller annuller opsætningen.'],
   ['The recovery phrase was not accepted. Check that it has all 12 or 24 words, spelled right and in order. Nothing was restored.', 'Gendannelsessætningen blev ikke godkendt. Tjek, at den har alle 12 eller 24 ord, stavet rigtigt og i den rigtige rækkefølge. Intet blev gendannet.'],
   ['This node is not accepting a restore. Nothing was restored.', 'Denne boks tager ikke imod en gendannelse. Intet blev gendannet.'],
   ['This Mac is not added as an owner device yet. Ask the person who set up your box to add it; setup cannot reopen on a box that is already set up.', 'Denne Mac er ikke tilføjet som ejerenhed endnu. Bed den, der har sat din boks op, om at tilføje den; opsætningen kan ikke åbnes igen på en boks, der allerede er sat op.'],

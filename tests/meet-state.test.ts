@@ -89,9 +89,25 @@ describe('Tailscale on this Mac, seen by looking', () => {
 
 describe('whether their computer answers on that network', () => {
   const late = { ...ready, connected: false, reached: false, net: 'private', waited: ACCEPT_WAIT_MS, tailscale: 'on' } as const;
-  it('nothing comes back: said as it is, with the network first', () => {
-    const state = meetState({ ...late, reach: 'silent' }, 'Anna');
-    expect([state.line, state.next, state.also![0]]).toEqual(['Your Mac cannot reach Anna’s Mac.', 'You must be on the same Tailscale network. Have you accepted the invitation to it?', 'Check that Tailscale is on at Anna’s, or sign in to Tailscale again.']);
+  // Most often their Mac sleeps or BitSov is closed there: asked first, then the network as before.
+  it.each([
+    ['en', 'Anna', 'Your Mac cannot reach Anna’s Mac.', 'Is Anna’s Mac on and awake, and is BitSov open? Then your box keeps trying by itself.',
+      'You must be on the same Tailscale network. Have you accepted the invitation to it?', 'Check that Tailscale is on at Anna’s, or sign in to Tailscale again.'],
+    ['da', 'Anna', 'Din Mac kan ikke nå Annas Mac.', 'Er Annas Mac tændt og vågen, og er BitSov åben? Så prøver din boks selv igen.',
+      'I skal være på samme Tailscale-netværk. Har du taget imod invitationen til det?', 'Se, om Tailscale er tændt hos Anna, eller log ind i Tailscale igen.'],
+    ['da', 'Jens', 'Din Mac kan ikke nå Jens’ Mac.', 'Er Jens’ Mac tændt og vågen, og er BitSov åben? Så prøver din boks selv igen.',
+      'I skal være på samme Tailscale-netværk. Har du taget imod invitationen til det?', 'Se, om Tailscale er tændt hos Jens, eller log ind i Tailscale igen.'],
+  ] as const)('nothing comes back: is their Mac awake and BitSov open, then the network (%s, %s)', (lang, name, line, next, same, theirs) => {
+    setLanguagePref(lang);
+    const state = meetState({ ...late, reach: 'silent' }, name);
+    expect([state.line, state.next, state.also![0], state.also![1]]).toEqual([line, next, same, theirs]);
+  });
+  it.each([
+    ['en', 'Is Anna’s Mac on and awake, and is BitSov open?'],
+    ['da', 'Er Annas Mac tændt og vågen, og er BitSov åben?'],
+  ] as const)('a box that does not dial by itself does not say it tries again (%s)', (lang, next) => {
+    setLanguagePref(lang);
+    expect(meetState({ ...late, reach: 'silent', keepsDialing: false }, 'Anna').next).toBe(next);
   });
   it.each([['no_box', 'Their Mac answers. Is BitSov open at Anna’s?'], ['answers', 'Their Mac answers. Your box tries again by itself.']] as const)('%s: nothing about the network is asked', (reach, next) => {
     expect(meetState({ ...late, reach }, 'Anna')).toEqual({ line: 'Your box has not reached Anna yet.', next, canWrite: false });
@@ -114,7 +130,7 @@ describe('whether their computer answers on that network', () => {
   });
   it('in Danish: silent, with Tailscale on here', () => {
     setLanguagePref('da');
-    expect(meetState({ ...late, reach: 'silent' }, 'Anna').also![0]).toBe('Se, om Tailscale er tændt hos Anna, eller log ind i Tailscale igen.');
+    expect(meetState({ ...late, reach: 'silent' }, 'Anna').also![1]).toBe('Se, om Tailscale er tændt hos Anna, eller log ind i Tailscale igen.');
     // Not tried yet: only asked about their side.
     expect(meetState({ ...late, reach: null }, 'Anna').also![0]).toBe('Er Tailscale tændt hos Anna?');
   });

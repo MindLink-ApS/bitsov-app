@@ -42,7 +42,10 @@
     ],
     "macOS": {
       "minimumSystemVersion": "11.0",
-      "entitlements": "Entitlements.plist"
+      "entitlements": "Entitlements.plist",
+      "files": {
+        "Resources/da.lproj/InfoPlist.strings": "macos/da.lproj/InfoPlist.strings"
+      }
     }
   }
 }

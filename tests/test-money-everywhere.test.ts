@@ -45,10 +45,11 @@ const EXEMPT: Record<string, [number, string]> = {
   'control/SettledPayment.tsx SettledPayment': [2, INSIDE],
   'control/Shell.tsx AmountField': [2, WORDS],
   'control/Shell.tsx ArtifactView': [4, PRICE],
+  'control/HelpPage.tsx lostCapText': [1, LIMIT],
   'control/Shell.tsx BudgetBar': [14, LIMIT],
   // The buttons' own words and tooltips, Call back's spoken price among them; the question they open has the mark.
-  'control/Shell.tsx CallButtons': [16, PRICE],
-  'control/Shell.tsx CallMinutesLine': [18, INSIDE],
+  'control/Shell.tsx CallButtons': [18, PRICE],
+  'control/Shell.tsx CallMinutesLine': [20, INSIDE],
   'control/Shell.tsx CallPanel': [13, INSIDE],
   'control/Shell.tsx Composer': [39, PRICE],
   'control/Shell.tsx ControlCenter': [2, WORDS],

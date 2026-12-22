@@ -403,6 +403,9 @@ label.field input {
 .file-panel .file-chip { min-width: 0; padding: 0; }
 .file-panel .file-chip > .hint:last-child { flex-basis: 100%; margin: 0; }
 .file-panel .file-chip .file-name { min-width: 0; }
+.file-panel .photo-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.file-panel .photo-preview { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; flex: none; }
+.file-panel .photo-chip .hint { flex-basis: 100%; margin: 0; }
 /* The picker opens over the chat, not under the bar, so nothing moves. */
 .composer-emoji-wrap { position: relative; flex: none; display: flex; }
 /* Fixed over the chat, outside the composer's scroll box; Shell places it above the emoji button. */
@@ -2247,6 +2250,10 @@ html[data-platform='ios'] .first-spend-sheet { container: first-spend / inline-s
 }
 .waiting-calls .call-panel { position: relative; right: auto; bottom: auto; }
 .call-panel[data-call-approval-open] { z-index: 52; max-height: calc(100dvh - 48px); overflow-y: auto; }
+/* A flex column that scrolls must not squeeze its rows: they would be cut, not scrolled to (the last
+   button, Close, sat half hidden). The bottom keeps room for the last row above the safe area. */
+.call-panel[data-call-approval-open] > * { flex-shrink: 0; }
+.call-panel[data-call-approval-open] { padding-bottom: max(var(--s-4), env(safe-area-inset-bottom, 0px)); }
 /* The call card sits above the open chat's composer (--call-composer-clear, measured while the
    card shows), never over Send, + or the microphone, and shrinks to the room left above it. Hang-up
    (Accept, Approve) stays in view at the card's foot while the rest of a tall card scrolls. */
@@ -2270,6 +2277,8 @@ html[data-platform='ios'] .call-panel[data-call-panel]:not(.waiting-calls .call-
 }
 /* Only the floating card: a waiting-call card in the stack keeps its actions in place. */
 .call-panel[data-call-panel]:not(.waiting-calls .call-panel) > .call-actions { position: sticky; bottom: 0; z-index: 1; margin-block: calc(-1 * var(--s-2)); padding-block: var(--s-2); background: inherit; }
+/* An approval card has no call buttons yet: the empty sticky bar would cover its own buttons' lower edge. */
+.call-panel > .call-actions:empty { display: none; }
 
 /* The node's approval, step by step. */
 .approval-steps { margin: var(--s-2) 0; padding-left: 1.4em; list-style: decimal; }

@@ -44,7 +44,7 @@ const directErrors = () => rust('src-tauri/src').filter((f) => !BUILD_ONLY.has(f
 });
 // Not read as they stand: the renderer words these itself (`asActionError`), or they aren't refusals a person sees.
 /** The list's length today; lower it when the list shrinks, never raise it. */
-const UNTRANSLATED_AT_MOST = 50;
+const UNTRANSLATED_AT_MOST = 49;
 const NOT_SENTENCES = /^(Hanging up this call|Money is not ready|This permission covers|Send a message first|No pending spend|Synthetic fault for this test only)|konsensus /;
 
 /** `ActionError::invalid` and `ActionError::node` text, and the host's `Display` arms (`write!(f, …)`, `f.write_str(…)`). */

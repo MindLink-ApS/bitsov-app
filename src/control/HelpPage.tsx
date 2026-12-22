@@ -1,7 +1,9 @@
 import { createSignal, createUniqueId, For, onCleanup, onMount, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { t, type CopyKey } from '../i18n';
-import { currentHelpReport, helpStatusLine } from './helpFacts';
+import { amount } from './format';
+import type { LiveStoreBackup } from '../onboarding/pairing';
+import { currentHelpReport, helpStatusLine, refreshHelpMic } from './helpFacts';
 
 /**
  * Plain answers to the questions people ask whoever set up their box. No links
@@ -16,13 +18,27 @@ export const HELP_SECTIONS: { title: CopyKey; body: CopyKey; id: string }[] = [
   { id: 'cost', title: 'helpCostTitle', body: 'helpCost' },
 ];
 /** Every key the Help page shows: the guard reads exactly these. */
-export const HELP_KEYS: CopyKey[] = ['helpTitle', 'helpLede', ...HELP_SECTIONS.flatMap((s) => [s.title, s.body]), 'helpSeeDevices'];
+export const HELP_KEYS: CopyKey[] = ['helpTitle', 'helpLede', ...HELP_SECTIONS.flatMap((s) => [s.title, s.body]), 'helpSeeDevices', 'helpLostCap', 'helpQuitTitle', 'helpQuit', 'helpBackupKept', 'helpBackupNotKept'];
+
+/**
+ * The weekly cap of THIS device's own pairing (the only figure the app can read): said as this
+ * device's, never as a lost device's. A lost device has its own limit, which this app cannot read.
+ */
+export const lostCapText = (weeklyMsat: number | null | undefined) =>
+  (typeof weeklyMsat === 'number' && weeklyMsat > 0 ? t('helpLostCap', amount(weeklyMsat, 'down')) : null);
 
 /**
  * In Settings, onDevices opens the Devices page from the lost-phone answer, so the list is one tap
  * away. Over a step (HelpLink) there is no Settings to open, so no button shows there.
+ * weeklyMsat: the live weekly figure a lost device may still spend; null or absent shows no sentence.
+ * localBox: this computer runs the box, so quitting the app stops it; the quit answer shows only then.
+ * liveStoreBackup: whether Time Machine leaves out the box's live payment state. Only `excluded`
+ * says it does; anything else known says it may still copy it; unknown says nothing.
  */
-export function HelpPage(props: { headingId?: string; onDevices?: () => void; copy?: (text: string) => Promise<void> }) {
+export function HelpPage(props: {
+  headingId?: string; onDevices?: () => void; weeklyMsat?: number | null; localBox?: boolean; liveStoreBackup?: LiveStoreBackup | null;
+  copy?: (text: string) => Promise<void>;
+}) {
   return (
     <section class="panel help-page" data-help-page aria-labelledby={props.headingId}>
       <h3 id={props.headingId}>{t('helpTitle')}</h3>
@@ -34,12 +50,21 @@ export function HelpPage(props: { headingId?: string; onDevices?: () => void; co
           <div class="help-section" data-help-section={s.id}>
             <h4>{t(s.title)}</h4>
             <p>{t(s.body)}</p>
+            <Show when={s.id === 'lost' && lostCapText(props.weeklyMsat)}>{(line) => <p data-help-lost-cap>{line()}</p>}</Show>
+            <Show when={s.id === 'new-box' && props.localBox && props.liveStoreBackup}>{(found) =>
+              <p data-help-live-store-backup={found()}>{t(found() === 'excluded' ? 'helpBackupKept' : 'helpBackupNotKept')}</p>}</Show>
             <Show when={s.id === 'lost' && props.onDevices}>
               {(open) => <button type="button" class="soft" data-help-see-devices onClick={() => open()()}>{t('helpSeeDevices')}</button>}
             </Show>
           </div>
         )}
       </For>
+      <Show when={props.localBox}>
+        <div class="help-section" data-help-section="quit">
+          <h4>{t('helpQuitTitle')}</h4>
+          <p>{t('helpQuit')}</p>
+        </div>
+      </Show>
     </section>
   );
 }
@@ -54,6 +79,8 @@ function HelpDetailsCard(props: { copy?: (text: string) => Promise<void> }) {
   const [said, setSaid] = createSignal<'helpCopied' | 'helpCopyFailed' | null>(null);
   const copy = async () => {
     const write = props.copy ?? ((text: string) => navigator.clipboard.writeText(text));
+    // The system's microphone answer is read now, so the copy says it as it is at this moment.
+    await refreshHelpMic();
     try { await write(currentHelpReport()); setSaid('helpCopied'); } catch { setSaid('helpCopyFailed'); }
   };
   return (

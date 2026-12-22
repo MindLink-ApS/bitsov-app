@@ -18,8 +18,14 @@ fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
 }
 
+/// These tests are about the pairing itself, not about whose box answers.
+fn elsewhere() -> bitsov_app::box_http::BoxHttp {
+    let client = reqwest::Client::new();
+    bitsov_app::box_http::BoxHttp::new(client.clone(), client, std::sync::Arc::new(bitsov_app::box_http::Elsewhere))
+}
+
 fn client(server: &Server, node_dir: &Path) -> PairingClient {
-    PairingClient::new(reqwest::Client::new(), server.api_base())
+    PairingClient::new(elsewhere(), server.api_base())
         .expect_challenge_dir(node_dir.join("pairing"))
         .with_code_wait(Duration::from_millis(500))
 }
@@ -186,7 +192,7 @@ async fn unreachable_node_is_a_failure_not_a_fallback() {
         .port();
     let app_dir = tempfile::tempdir().unwrap();
     let key = ClientKey::generate_ephemeral().unwrap();
-    let client = PairingClient::new(reqwest::Client::new(), format!("http://127.0.0.1:{port}/api/v1"));
+    let client = PairingClient::new(elsewhere(), format!("http://127.0.0.1:{port}/api/v1"));
     let err = pairing::establish(&client, &key, app_dir.path(), NAME, &PrintedCodes::default())
         .await
         .expect_err("no node");
@@ -317,7 +323,7 @@ async fn bootstrap_node_is_detected_and_grants_identity_during_first_run() {
 }
 
 fn client_for(server: &Server) -> PairingClient {
-    PairingClient::new(reqwest::Client::new(), server.api_base())
+    PairingClient::new(elsewhere(), server.api_base())
 }
 
 #[test]
