@@ -38,7 +38,14 @@ afterEach(() => {
 });
 
 const tick = async () => { await new Promise(r => setTimeout(r, 0)); };
+/** The three words are asked for before the confirm goes on; tests that are not about them type any. */
+const anyWords = (root: ParentNode) => root.querySelectorAll<HTMLInputElement>('[data-backup-word]').forEach((input) => {
+  if (input.value) return;
+  input.value = 'abandon';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+});
 const clickButton = async (root: ParentNode, text: string) => {
+  if (text.startsWith('Confirm')) anyWords(root);
   [...root.querySelectorAll('button')].find(b => b.textContent === text)!.click();
   await tick();
 };
@@ -282,7 +289,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
 
     // Confirming calls onTrustReadInSetup once with the created node id, only after finalize resolves.
     expect(onTrustReadInSetup).not.toHaveBeenCalled();
-    confirm.click();
+    anyWords(mount!); confirm.click();
     await tick();
     expect(onTrustReadInSetup).toHaveBeenCalledTimes(1);
     expect(onTrustReadInSetup).toHaveBeenCalledWith(CREATED_NODE_ID);
@@ -381,7 +388,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     );
     await clickButton(mount!, 'Create identity');
     await clickButton(mount!, 'I wrote it down');
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await tick();
     expect(onUnmountTrust).not.toHaveBeenCalled();
     dispose!();
@@ -413,7 +420,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     await clickButton(mount!, 'Create identity');
     await clickButton(mount!, 'I wrote it down');
     expect(onPendingMounted).not.toHaveBeenCalled();
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await tick();
     expect(onPendingMounted).toHaveBeenCalledTimes(1);
     expect(onPendingMounted).toHaveBeenCalledWith(CREATED_NODE_ID);
@@ -442,7 +449,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     );
     await clickButton(mount!, 'Create identity');
     await clickButton(mount!, 'I wrote it down');
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await tick();
     expect(onPendingUnmounted).toHaveBeenCalledTimes(1);
     dispose!();
@@ -460,7 +467,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     );
     await clickButton(mount!, 'Create identity');
     await clickButton(mount!, 'I wrote it down');
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await tick();
     dispose!();
     dispose = undefined;
@@ -485,7 +492,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
       );
       await clickButton(mount!, 'Create identity');
       await clickButton(mount!, 'I wrote it down');
-      mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+      anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
       await tick();
       expect(onPendingIneligible).not.toHaveBeenCalled();
       expect(onCancelledIneligible).not.toHaveBeenCalled();
@@ -505,12 +512,12 @@ describe('App trust-in-setup end-to-end flow', () => {
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
 
     await vi.waitFor(() => expect(mount!.textContent).toContain('abandon'));
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
 
     await vi.waitFor(() => expect(mount!.querySelectorAll('[data-local-owner] input')).toHaveLength(3));
     expect(mount!.querySelector('[data-gate="g6-local-trust-in-setup"]')).toBeNull();
     fillBackupWords(mount!);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
 
     // Status settles to IdentityGate; trust_acknowledge has NOT been called yet.
     await vi.waitFor(() => expect(mount!.querySelector('[data-gate="g6-local-trust"]')).not.toBeNull());
@@ -535,7 +542,7 @@ describe('App trust-in-setup end-to-end flow', () => {
     await vi.advanceTimersByTimeAsync(1);
 
     expect(mount!.textContent).toContain('abandon');
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
 
     const panel = mount!.querySelector('[data-gate="g6-local-trust-in-setup"]');
@@ -544,7 +551,7 @@ describe('App trust-in-setup end-to-end flow', () => {
     expect(trustCalls(invoke)).toHaveLength(0);
 
     fillBackupWords(mount!);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
 
     // Still restarting (not settled yet): trustAcknowledge must not fire prematurely.
@@ -585,11 +592,11 @@ describe('App trust-in-setup end-to-end flow', () => {
       await vi.advanceTimersByTimeAsync(1);
       mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
       await vi.advanceTimersByTimeAsync(1);
-      mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+      anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
       await vi.advanceTimersByTimeAsync(1);
 
       fillBackupWords(mount!);
-      mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+      anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
       await vi.advanceTimersByTimeAsync(1);
       expect(trustCalls(invoke)).toHaveLength(0);
 
@@ -618,12 +625,12 @@ describe('App trust-in-setup end-to-end flow', () => {
     await vi.advanceTimersByTimeAsync(1);
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
     await vi.advanceTimersByTimeAsync(1);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
     expect(mount!.querySelector('[data-gate="g6-local-trust-in-setup"]')).not.toBeNull();
 
     fillBackupWords(mount!);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
     expect(trustCalls(invoke)).toHaveLength(0);
 
@@ -658,11 +665,11 @@ describe('App trust-in-setup end-to-end flow', () => {
     await vi.advanceTimersByTimeAsync(1);
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
     await vi.advanceTimersByTimeAsync(1);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
 
     fillBackupWords(mount!);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
 
     expect(trustCalls(invoke)).toHaveLength(0);
@@ -685,11 +692,11 @@ describe('App trust-in-setup end-to-end flow', () => {
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
 
     await vi.waitFor(() => expect(mount!.textContent).toContain('abandon'));
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
 
     await vi.waitFor(() => expect(mount!.querySelector('[data-gate="g6-local-trust-in-setup"]')).not.toBeNull());
     fillBackupWords(mount!);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
 
     await vi.waitFor(() => expect(mount!.textContent).toContain('Outcome unknown'));
     expect(trustCalls(invoke)).toHaveLength(0);
@@ -738,15 +745,15 @@ describe('App trust-in-setup end-to-end flow', () => {
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
 
     await vi.waitFor(() => expect(mount!.querySelector('[data-owner-no-touch-id]')).not.toBeNull());
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
 
     await vi.waitFor(() => expect(mount!.textContent).toContain('abandon'));
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
 
     await vi.waitFor(() => expect(mount!.querySelectorAll('[data-local-owner] input')).toHaveLength(3));
     expect(mount!.querySelector('[data-gate="g6-local-trust-in-setup"]')).toBeNull();
     fillBackupWords(mount!);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
 
     await vi.waitFor(() => expect(mount!.querySelector('[data-gate="g6-local-trust"]')).not.toBeNull());
     expect(mount!.querySelector('[data-trust-continue]')).not.toBeNull();
@@ -764,12 +771,12 @@ describe('App trust-in-setup end-to-end flow', () => {
       await vi.advanceTimersByTimeAsync(1);
       mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
       await vi.advanceTimersByTimeAsync(1);
-      mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+      anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
       await vi.advanceTimersByTimeAsync(1);
       expect(mount!.querySelector('[data-gate="g6-local-trust-in-setup"]')).not.toBeNull();
 
       fillBackupWords(mount!);
-      mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+      anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
       await vi.advanceTimersByTimeAsync(1);
 
       // Called once on settle; failure leaves IdentityGate with its manual continue button.
@@ -855,12 +862,12 @@ describe('App trust-in-setup end-to-end flow', () => {
     await vi.advanceTimersByTimeAsync(1);
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
     await vi.advanceTimersByTimeAsync(1);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
     expect(mount!.querySelector('[data-gate="g6-local-trust-in-setup"]')).not.toBeNull();
 
     fillBackupWords(mount!);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
     expect(finalizeControl.resolve).toBeTypeOf('function');
     expect(mount!.querySelector('[data-local-owner]')).not.toBeNull();
@@ -898,12 +905,12 @@ describe('App trust-in-setup end-to-end flow', () => {
     await vi.advanceTimersByTimeAsync(1);
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
     await vi.advanceTimersByTimeAsync(1);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
     expect(mount!.querySelector('[data-gate="g6-local-trust-in-setup"]')).not.toBeNull();
 
     fillBackupWords(mount!);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
     expect(finalizeControl.reject).toBeTypeOf('function');
     expect(mount!.querySelector('[data-local-owner]')).not.toBeNull();
@@ -937,11 +944,11 @@ describe('App trust-in-setup end-to-end flow', () => {
     await vi.advanceTimersByTimeAsync(1);
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
     await vi.advanceTimersByTimeAsync(1);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
 
     fillBackupWords(mount!);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
     expect(finalizeControl.resolve).toBeTypeOf('function');
 
@@ -971,12 +978,12 @@ describe('App trust-in-setup end-to-end flow', () => {
     await vi.advanceTimersByTimeAsync(1);
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
     await vi.advanceTimersByTimeAsync(1);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
     expect(mount!.querySelector('[data-gate="g6-local-trust-in-setup"]')).toBeNull();
 
     fillBackupWords(mount!);
-    mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
+    anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
     expect(finalizeControl.resolve).toBeTypeOf('function');
 

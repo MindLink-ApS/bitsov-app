@@ -142,7 +142,7 @@ describe('app shell pairing wiring', () => {
     pending = 'bitsov://pair/hostile';
     await vi.advanceTimersByTimeAsync(750);
     expect(mount.querySelector('[data-local-owner]')).toBe(ceremony);
-    expect(ceremony.textContent).toContain('private recovery phrase');
+    expect([...ceremony.querySelectorAll('.recovery-phrase li')].map((li) => li.textContent)).toEqual(['1. private', '2. recovery', '3. phrase']);
     expect(mount.textContent).toContain('queued');
     expect(mount.querySelector<HTMLButtonElement>('[data-review-pairing]')!.disabled).toBe(true);
     expect(mount.querySelector('[data-pairing-link-screen]')).toBeNull();
