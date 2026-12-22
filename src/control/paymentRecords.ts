@@ -152,7 +152,8 @@ function failedSince(attempts: Record<string, Attempt> | undefined, record: Paym
   const open = Object.values(attempts ?? {});
   if (open.length !== 1 || record.state !== 'failed' || record.direction !== 'sent' || record.at_ms === null) return false;
   const [{ at, boxAt, before, shared }] = open;
-  if (shared || before === undefined || record.at_ms < (boxAt ?? at)) return false;
+  // The box dates its records in whole seconds: one in the attempt's own second is not older than it.
+  if (shared || before === undefined || record.at_ms < Math.floor((boxAt ?? at) / 1000) * 1000) return false;
   return before.state === 'none' || (before.at !== null && record.at_ms > before.at);
 }
 /** Tests only. */
