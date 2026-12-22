@@ -18,6 +18,7 @@ import {
   CALL_ANSWER, CALL_HANGUP, CALL_ICE, CALL_OFFER, CONNECT_TIMEOUT_MS, DISCONNECT_GRACE_MS, GATHER_MS, RING_MS,
   callCost, gathered, newCallId, parseSignal, signalCost,
   type CallDeps, type CallMedia, type Signal,
+  SIGNAL_TIMEOUT_MS,
 } from './call';
 import type { CallQuote, Message } from './types';
 import { asActionError } from './state';
@@ -397,13 +398,18 @@ export function createMeetingEngine(deps: MeetingDeps) {
       if (legs.includes(l)) publish();
     };
     let r: SignalOutcome;
+    // Bounded, as a call's own signals are: one that never answers is not known, and the next person is still told.
+    let late: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<SignalOutcome>((resolve) => {
+      late = setTimeout(() => resolve({ ok: false, error: { code: 'spend_unknown', message: tr('caTheNodeDidNotAnswerInTimeThePayment') } }), SIGNAL_TIMEOUT_MS);
+    });
     try {
-      r = await deps.signal(l.peer, kind, JSON.stringify({ v: 1, call_id: l.callId!, ...body }), maxMsat, undefined, maxHangupMsat);
+      r = await Promise.race([deps.signal(l.peer, kind, JSON.stringify({ v: 1, call_id: l.callId!, ...body }), maxMsat, undefined, maxHangupMsat), timeout]);
     } catch (error) {
       // A rejection after dispatch may still have paid: counted, then rethrown unchanged.
       tally(null, asActionError(error).code);
       throw error;
-    }
+    } finally { clearTimeout(late); }
     if (r.ok) l.paidMsat += r.value.total_msat;
     tally(r, r.ok ? '' : r.error.code);
     return r;
@@ -520,7 +526,7 @@ export function createMeetingEngine(deps: MeetingDeps) {
     publish();
   });
 
-  return {
+  const api = {
     view: () => view,
     active,
 
@@ -655,7 +661,17 @@ export function createMeetingEngine(deps: MeetingDeps) {
       publish();
     },
 
-    /** End without paying anything (the window is closing). Their legs time out. */
+    /**
+     * The owner closed the window (the Mac hides it while the box runs on): the same as Leave, whose
+     * capture is off before this returns; the hangups follow by themselves, each bounded in time. An
+     * invite that only rings is left as Ignore leaves it: nothing is paid.
+     */
+    endForClose: () => {
+      if (view.phase === 'active') void api.leave().catch(() => { /* What was sent stands in the tally. */ });
+      else api.endLocal();
+    },
+
+    /** End without paying anything (the box stopped, the page is locked or gone). Their legs time out. */
     endLocal: () => {
       if (active()) finish();
     },
@@ -792,4 +808,5 @@ export function createMeetingEngine(deps: MeetingDeps) {
       }
     },
   };
+  return api;
 }

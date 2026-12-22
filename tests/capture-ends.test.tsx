@@ -63,11 +63,11 @@ async function shell() {
   const { ControlCenter } = await import('../src/control/Shell');
   const { sampleSource, SAMPLE_OWN_ID } = await import('../src/control/sample');
   const source = sampleSource({ firstLiveMs: 1e9 });
-  const signals: number[] = [];
+  const signals: number[] = [], neverAnswer: number[] = [];
   let live!: Parameters<typeof source.onLive>[0];
   source.onLive = async callback => { live = callback; return () => {}; };
   source.callQuote = async () => QUOTE as never;
-  source.callSignal = (async (_peer: string, kind: number) => { signals.push(kind); return { operation_id: `op${signals.length}`, message_id: 'm', kind, amount_msat: 1, total_msat: 1, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: 0 }; }) as never;
+  source.callSignal = (async (_peer: string, kind: number) => { signals.push(kind); if (neverAnswer.includes(kind)) return new Promise(() => {}); return { operation_id: `op${signals.length}`, message_id: 'm', kind, amount_msat: 1, total_msat: 1, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: 0 }; }) as never;
   source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 6e6, pending: null, window_ms: 6e6 }) as never;
   source.pairingStatus = async () => ({ state: 'paired', scopes: ['read', 'receive', 'spend'], short_code: 'ABCD-EFGH', code_from_node: true, reason: null, remote: false, bootstrap: null }) as never;
   const overview = source.nodeOverview;
@@ -84,7 +84,7 @@ async function shell() {
   const send = (kind: number, sender: string, body: Record<string, unknown>) => live({ type: 'message', room_id: null, message: { id: `${kind}-${sender}-${Math.random()}`, kind, sender, recipient: SAMPLE_OWN_ID, timestamp: Date.now(), plaintext: JSON.stringify({ v: 1, ...body }), payment_amount_msat: 2000 } as never });
   const $ = <T extends HTMLElement = HTMLElement>(s: string) => mount.querySelector<T>(s) ?? document.querySelector<T>(s);
   const press = async (s: string) => { await vi.waitFor(() => { const b = $<HTMLButtonElement>(s); expect(b, s).not.toBeNull(); expect(b!.disabled, s).toBeFalsy(); }); $(s)!.click(); await tick(); };
-  return { $, press, send, signals, people, own: SAMPLE_OWN_ID, setOwn, setStopped, async close() {
+  return { $, press, send, signals, neverAnswer, people, own: SAMPLE_OWN_ID, setOwn, setStopped, async close() {
     await win.onCloseRequested.mock.calls[0][0]({ preventDefault: () => {} }); await tick();
     if ($('[data-quit-yes]')) await press('[data-quit-yes]');
     await vi.waitFor(() => expect(invoked).toContain('window_hide'));
@@ -164,6 +164,18 @@ it('a meeting asks before the window hides, as a call does, and names who is in 
   await s.press('[data-quit-stay]');
   expect(mics.some((m) => !m.stopped())).toBe(true);
   expect(invoked).not.toContain('window_hide');
+});
+
+it('closing the window in a meeting tells the others, and hides without waiting for a hangup that never answers', async () => {
+  const s = await shell();
+  await holders['a meeting'](s);
+  await vi.waitFor(() => expect(s.signals).toContain(401));
+  await tick(40);
+  s.neverAnswer.push(403);
+  const known = s.signals.length;
+  await s.close();
+  expect(mics.every((m) => m.stopped())).toBe(true);
+  expect(s.signals.slice(known)).toEqual([403]);
 });
 
 it('every microphone, camera and screen capture opens through the one door that these ways close', () => {

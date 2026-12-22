@@ -3,7 +3,7 @@ import { render } from 'solid-js/web';
 import App from '../src/App';
 import type { PairingView } from '../src/onboarding/pairing';
 import type { BudgetView, CallQuote, CallReceipt, LiveEvent, Message, SpendView } from '../src/control/types';
-import { createCallEngine, DISCONNECT_GRACE_MS, RING_MS } from '../src/control/call';
+import { createCallEngine, DISCONNECT_GRACE_MS, RING_MS, SIGNAL_TIMEOUT_MS } from '../src/control/call';
 import { createMeetingEngine, inviteCost, joinCost, validRoster, type MeetingDeps, type MeetingView } from '../src/control/meeting';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 
@@ -290,6 +290,56 @@ describe('meeting engine', () => {
     // A's paid offer gets its hangup; B was never rung and costs nothing.
     expect(sent.map((s) => [s.peer, s.kind])).toEqual([[A, 400], [A, 403]]);
     expect(last().phase).toBe('ended');
+  });
+});
+
+describe('the window is closed during a meeting of three', () => {
+  beforeEach(() => { FakePc.made = []; vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('ends it as Leave does: capture off at once, then one hangup to each, and nothing opens again', async () => {
+    const { e, sent, captures, last } = engine();
+    await e.invite([A, B], 'video', SHOWN);
+    await e.receive(sig(401, A, cid(1), { sdp: 'v=0 answer' }), OWN);
+    FakePc.made[0].connect();
+    e.endForClose();
+    // Before anything was sent or answered.
+    expect(last().phase).toBe('ended');
+    expect(captures[0].getTracks().every((t) => vi.mocked(t.stop).mock.calls.length > 0)).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent.filter((s) => s.kind === 403).map((s) => [s.peer, s.body.reason, s.max])).toEqual([[A, 'hangup', 6_000], [B, 'hangup', 6_000]]);
+    expect(captures).toHaveLength(1);
+    expect(FakePc.made).toHaveLength(2);
+    e.endForClose();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent.filter((s) => s.kind === 403)).toHaveLength(2);
+  });
+
+  it('a hangup that never answers holds nothing: the microphone is off, and the other one is still told in time', async () => {
+    const kinds: [string, number][] = [];
+    const { e, captures, last } = engine({
+      signal: async (peer, kind) => {
+        kinds.push([peer, kind]);
+        if (kind === 403 && peer === A) return new Promise(() => {});
+        return { ok: true, value: { message_id: 'm', kind, amount_msat: 1_000, total_msat: 6_000, max_routing_fee_msat: 5_000, delivered: true, accepted: true, sent_at_ms: 0 } };
+      },
+    });
+    await e.invite([A, B], 'audio', SHOWN);
+    e.endForClose();
+    expect(captures[0].getTracks()[0].stop).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(SIGNAL_TIMEOUT_MS + 100);
+    expect(kinds.filter(([, k]) => k === 403)).toEqual([[A, 403], [B, 403]]);
+    // What did not answer is not known, never called unpaid.
+    expect(last()).toMatchObject({ phase: 'ended', pendingCount: 0, unknownCount: 1 });
+  });
+
+  it('an invite that only rings is left without paying, like Ignore', async () => {
+    const { e, sent, last } = engine();
+    await e.receive(offer(A, cid(9), [A, OWN, B]), OWN);
+    e.endForClose();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(last().phase).toBe('ended');
+    expect(sent).toEqual([]);
   });
 });
 

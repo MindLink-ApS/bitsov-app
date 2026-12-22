@@ -3202,7 +3202,13 @@ export function ControlCenter(props: Props) {
       return (v.phase === 'live' || v.phase === 'reconnecting') && v.peer ? callNameOf(v.peer) : null;
     },
     () => (isTauri() && !isMobilePlatform() ? getCurrentWindow() : null),
-    () => (keepRunning ? { hide: () => closeNotice.hide(), endCall: () => { const meeting = meetingOn(); meetings.endLocal(); return calls.endForClose(meeting); } } : null),
+    () => (keepRunning ? { hide: () => closeNotice.hide(), endCall: async () => {
+      // The microphone and camera are off, and every ring is stopped, before this returns. The hangups that
+      // tell the others go on by themselves: the window does not wait for a box that answers late.
+      const meeting = meetingOn();
+      meetings.endForClose();
+      void calls.endForClose(meeting).catch(() => { /* End reports on the call card. */ });
+    } } : null),
     unsentQuit(typed),
   );
   /** Resolve only an unambiguous mapping reported by the node. */
