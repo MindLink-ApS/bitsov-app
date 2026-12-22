@@ -100,7 +100,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
     if (r.value.state !== 'open') { setStillOpening(true); setPhase('idle'); }
   };
   const ask = async () => {
-    if (phase() !== 'idle' || props.offer.pausedUntilMs) return;
+    if (phase() !== 'idle' || props.offer.pausedUntilMs || props.offer.quiet) return;
     setError(null);
     setStillOpening(false);
     setPhase('busy');
@@ -158,6 +158,11 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
   };
   return (
     <div class="approval weekly-budget" data-weekly-budget={phase()}>
+      {/* The box did not answer its terms just now: no old figures, and no button that would approve on them. */}
+      <Show when={props.offer.quiet && !props.offer.pausedUntilMs}>
+        <p class="hint" role="status" data-weekly-quiet>{t('weeklyBoxQuiet')}</p>
+      </Show>
+      <Show when={!props.offer.quiet || props.offer.pausedUntilMs}>
       <Show when={props.offer.pausedUntilMs} fallback={<>
         {/* One heading, the amounts, one button; the rest under Details. The card states on its own all
             that is approved: with one press no sheet may repeat it. */}
@@ -204,6 +209,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
         {(until) => <p class="spend-line" data-weekly-paused>
           <span class="dot warn" /> <span class="line-text">{t('weeklyPaused', pausedUntilText(until()))}</span>
         </p>}
+      </Show>
       </Show>
       <Show when={error()}>
         <p class="err-note" role="alert" data-weekly-error>{error()}</p>

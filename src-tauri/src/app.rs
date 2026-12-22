@@ -445,9 +445,10 @@ struct NodeState {
     /// under, as last read. `Some` means every paid request re-reads it first.
     /// Memory only, like `spend`.
     node_grant: Mutex<Option<NodeGrant>>,
-    /// The box's spend bounds as last read (`spend_bounds_v1`); None: this
-    /// version's defaults (`grant::SpendBounds::DEFAULT`). Memory only.
-    spend_bounds: Mutex<Option<grant::SpendBounds>>,
+    /// The box's spend bounds as last read (`spend_bounds_v1`), for the box
+    /// and pairing that read them (`KeptBounds`); None, or another box or
+    /// pairing: this version's defaults (`grant::SpendBounds::DEFAULT`). Memory only.
+    spend_bounds: Mutex<Option<KeptBounds>>,
     /// This pairing's live weekly budget at the box as last read (its day and
     /// week left); None without one. Memory only.
     box_budget: Mutex<Option<budget::BoxBudgetView>>,
@@ -7648,26 +7649,94 @@ async fn read_grant_with_envelope_ids(state: &NodeState, envelope_ids: bool) -> 
 /// reply is not as such a box reports it), and → `allowance`, this pairing's
 /// live weekly budget (None without one). One read, only from a box that
 /// offers either.
-async fn read_box_terms(state: &NodeState) -> (Option<grant::SpendBounds>, Option<budget::BoxBudgetView>) {
+async fn read_box_terms(state: &NodeState) -> BoxTermsRead {
     let bounds = node_offers(state, grant::SPEND_BOUNDS_CAPABILITY).await;
     if !bounds && !node_offers(state, weekly_budget::CAPABILITY).await {
-        return (None, None);
+        // An older box: it reports neither, so its terms are the defaults.
+        return BoxTermsRead::Read { bounds: None, weekly: None };
     }
+    read_box_grant_terms(state, bounds).await
+}
+
+/// `GET /pair/grant` on a box that reports its terms there; `bounds`: it says
+/// it reports spend bounds (`spend_bounds_v1`), so a reply without readable
+/// bounds is a failed read, never "no bounds".
+async fn read_box_grant_terms(state: &NodeState, bounds: bool) -> BoxTermsRead {
     let Ok((status, body)) = call_api(state, reqwest::Method::GET, "/pair/grant", None).await else {
-        return (None, None);
+        return BoxTermsRead::Failed;
     };
     if !status.is_success() {
-        return (None, None);
+        return BoxTermsRead::Failed;
+    }
+    let reported = grant::parse_spend_bounds(&body);
+    if bounds && reported.is_none() {
+        return BoxTermsRead::Failed;
     }
     let now_s = (now_ms() / 1000) as i64;
     let weekly = grant::parse_allowance(&body).ok().flatten().and_then(|a| budget::BoxBudgetView::of(&a, now_s));
-    (bounds.then(|| grant::parse_spend_bounds(&body)).flatten(), weekly)
+    BoxTermsRead::Read { bounds: reported.filter(|_| bounds), weekly }
 }
 
-/// The bounds in effect: what the box reported, or this version's defaults.
-fn spend_bounds(state: &NodeState) -> grant::SpendBounds {
-    state.spend_bounds.lock().unwrap().unwrap_or(grant::SpendBounds::DEFAULT)
+/// One read of the box's terms (`GET /pair/grant`). `Failed` (no answer, or an
+/// error answer) is not "no bounds": it says nothing about what the box allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoxTermsRead {
+    /// Read: the bounds the box reports (None: it reports none, an older box) and this pairing's weekly budget.
+    Read { bounds: Option<grant::SpendBounds>, weekly: Option<budget::BoxBudgetView> },
+    Failed,
 }
+
+/// The bounds a box reported to one pairing. `old`: its last read failed, so
+/// these are kept from before; nothing is approved on them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeptBounds {
+    key: String,
+    bounds: Option<grant::SpendBounds>,
+    old: bool,
+}
+
+/// Whose report this is: this box and this pairing. Another box, another
+/// pairing or a reset makes another key, and the report is forgotten.
+fn box_terms_key(state: &NodeState) -> Option<String> {
+    let node = state.node_id.lock().unwrap().clone()?;
+    let client = match &*state.auth.lock().unwrap() {
+        AuthMode::Paired(session) => session.client_id.clone(),
+        AuthMode::Local => "local".to_owned(),
+        AuthMode::Unauthenticated => return None,
+    };
+    Some(format!("{}|{client}", node.to_ascii_lowercase()))
+}
+
+/// Keep what a read says: a read replaces the report; a failed read keeps the
+/// last report for this box and pairing, marked old (another one's is not
+/// kept), and forgets the weekly figures, which are live counts.
+fn keep_box_terms(state: &NodeState, read: BoxTermsRead) {
+    let key = box_terms_key(state);
+    let mut kept = state.spend_bounds.lock().unwrap();
+    match read {
+        BoxTermsRead::Read { bounds, weekly } => {
+            *kept = key.map(|key| KeptBounds { key, bounds, old: false });
+            *state.box_budget.lock().unwrap() = weekly;
+        }
+        BoxTermsRead::Failed => {
+            let same = kept.as_ref().zip(key.as_ref()).is_some_and(|(k, key)| &k.key == key);
+            if same {
+                if let Some(k) = kept.as_mut() { k.old = true; }
+            } else {
+                *kept = key.map(|key| KeptBounds { key, bounds: None, old: true });
+            }
+            *state.box_budget.lock().unwrap() = None;
+        }
+    }
+}
+
+/// The report for this box and pairing, if any.
+fn kept_bounds(state: &NodeState) -> Option<KeptBounds> {
+    let key = box_terms_key(state)?;
+    state.spend_bounds.lock().unwrap().clone().filter(|k| k.key == key)
+}
+
+
 
 /// Before opening anything on a paired node: `Ok(None)` on a pre-G1 node, the
 /// live grant on a G1 node, or an error that opens nothing (`grant_ended` when
@@ -11949,7 +12018,8 @@ fn budget_view(state: &NodeState) -> Result<budget::BudgetView, ActionError> {
     };
     let waiting = state.wants.lock().unwrap().budget.is_some() && state.spend.lock().unwrap().view(now).pending.is_some();
     let node_grant = state.node_grant.lock().unwrap().as_ref().filter(|g| g.live(now)).map(grant::GrantSummary::from);
-    let spend_bounds = budget::SpendBoundsView::of(*state.spend_bounds.lock().unwrap());
+    let kept = kept_bounds(state);
+    let spend_bounds = budget::SpendBoundsView::kept(kept.as_ref().and_then(|k| k.bounds), kept.is_some_and(|k| k.old));
     let box_budget = *state.box_budget.lock().unwrap();
     with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, spend_bounds, box_budget, ..budget::view(book, autopay, waiting, now) }))
 }
@@ -12039,9 +12109,8 @@ async fn do_budget_status(state: &NodeState) -> Result<budget::BudgetView, Actio
     let mut node = read_grant(state).await?.filter(|g| g.live(now_ms()));
     // The box's spend bounds, only from a box that says it reports them, and
     // this pairing's live weekly budget, its day and week left.
-    let (bounds, weekly) = read_box_terms(state).await;
-    *state.spend_bounds.lock().unwrap() = bounds;
-    *state.box_budget.lock().unwrap() = weekly;
+    let read = read_box_terms(state).await;
+    keep_box_terms(state, read);
     if !state.approvals_restored.load(Ordering::SeqCst) && node.is_some()
         && matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(s) if !s.scopes.iter().any(|s| s == "spend")) {
         // Only startup restoration reissues a token here. During a session,
