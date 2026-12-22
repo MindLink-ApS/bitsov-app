@@ -7,9 +7,14 @@ import { usePairingActivity } from '../pairingActivity';
 import { invoke } from '@tauri-apps/api/core';
 import { LocalTrustDisclosure } from './LocalTrustDisclosure';
 import { trustInSetup } from './trustInSetup';
-import { backupRefusal } from './backupCheck';
+import { backupRefusal, type NotCommitted } from './backupCheck';
+import { clearSetupBegun, markSetupBegun, setupBegunBefore } from './setupBegun';
 import { createWordsCover, ScreenSeen, WordsCovered } from './wordsCover';
 import './setupPage.css';
+/** One plain line per fixed reason the host gave for a confirm that stopped before the commit. */
+const NOT_COMMITTED_LINE = {
+  cancelled: 'obTouchIdCancelled', unavailable: 'obTouchIdUnavailable', locked: 'obTouchIdLocked', refused: 'obTouchIdKeyNotSaved',
+} as const satisfies Record<NotCommitted, string>;
 export interface PendingOwner {
   ceremony_id: string; node_id: string; mnemonic: string;
   backup_check: number[]; expires_at: number;
@@ -105,6 +110,8 @@ export function LocalOwnerCeremony(props: {
   const [creating, setCreating] = createSignal(false);
   // How often the box said no to the words of this phrase: a paper that is wrong never fits.
   const [refusals, setRefusals] = createSignal(0);
+  // A set-up here showed its words and was not finished: the paper from then fits nothing.
+  const [begunBefore, setBegunBefore] = createSignal(setupBegunBefore());
   const wordsCover = createWordsCover(() => step() === 'phrase');
   let words = ['', '', ''];
   let ceremonyId: string | undefined;
@@ -142,7 +149,7 @@ export function LocalOwnerCeremony(props: {
   const create = () => run(async () => {
     clear();
     expired = false;
-    setMismatch(false); setWordErrors({}); setRefusals(0);
+    setMismatch(false); setWordErrors({}); setRefusals(0); setBegunBefore(false);
     setCreating(true);
     let reply: PendingOwner;
     try { reply = await api.create(); } catch (e) { if (alive) setCreating(false); throw e; }
@@ -151,6 +158,8 @@ export function LocalOwnerCeremony(props: {
       pendingNodeId = reply.node_id?.trim() ? reply.node_id : undefined;
       // The step first, so the page is never given back in between.
       setIndices(reply.backup_check); setPhrase(reply.mnemonic); setStep('phrase'); setCreating(false);
+      // Only that words were shown here: a quit before the end makes them worthless.
+      markSetupBegun();
       disarmExpiry();
       // One clock sample for the limit, the deadline and the first display.
       const at = Date.now();
@@ -180,6 +189,7 @@ export function LocalOwnerCeremony(props: {
     clear(); setStep('uncertain');
     await api.cancel(ceremonyId);
     ceremonyId = undefined;
+    clearSetupBegun();
     if (alive) { disarmExpiry(); setStep('start'); setError(t('obLocalSetupCancelled')); }
   });
   const field = (at: number) => root?.querySelectorAll<HTMLInputElement>('[data-backup-word]')[at];
@@ -236,6 +246,7 @@ export function LocalOwnerCeremony(props: {
       if (trustNodeId) props.onTrustPending?.(trustNodeId);
       props.onFinishing?.();
       await api.finalize(submitted);
+      clearSetupBegun();
       if (alive) {
         disarmExpiry();
         setStep('done');
@@ -255,7 +266,7 @@ export function LocalOwnerCeremony(props: {
       if (refused && alive && expired) { setError(t('obLocalSetupExpired')); return; }
       if (!refused || !alive || expired) throw e;
       if (refused.kind === 'gone') {
-        disarmExpiry(); ceremonyId = undefined;
+        disarmExpiry(); ceremonyId = undefined; clearSetupBegun();
         setStep('start'); setError(t('obPhraseGone'));
         return;
       }
@@ -263,6 +274,13 @@ export function LocalOwnerCeremony(props: {
       // press, with what was typed, to compare with the paper.
       words = [...submitted];
       pendingNodeId = nodeId;
+      // Stopped on this Mac before anything was sent (Touch ID cancelled, not usable, or
+      // the key not kept): the same words are confirmed again with one press, and the time
+      // left goes on. Not a refusal of the paper, so it does not count towards one.
+      if (refused.kind === 'notCommitted') {
+        setStep('backup'); setError(t(NOT_COMMITTED_LINE[refused.why]));
+        return;
+      }
       if (refused.kind === 'mismatch') setMismatch(true);
       else setWordErrors(Object.fromEntries(refused.at.map(i => [i, 'misspelt' as const])));
       setRefusals(n => n + 1);
@@ -279,6 +297,7 @@ export function LocalOwnerCeremony(props: {
     void run(async () => {
       props.onFinishing?.();
       try { await api.restore(value); } catch (e) { props.onFinishFailed?.(); throw e; }
+      clearSetupBegun();
       if (alive) { disarmExpiry(); setStep('done'); }
       props.onComplete();
     });
@@ -307,6 +326,7 @@ export function LocalOwnerCeremony(props: {
       <p role="status" data-owner-creating>{t('obMakingPhrase')}</p>
     </Show>
     <Show when={step() === 'start' && !creating()}>
+      <Show when={begunBefore()}><p role="note" data-setup-begun-before>{t('obSetupBegunBefore')}</p></Show>
       <p>{t('obCreateIdentityHint')}</p>
       <button type="button" class="primary" disabled={busy()} onClick={create}>{t('obCreateIdentity')}</button>
       <p class="hint">{t('obOwnerRestoreHint')}</p>
@@ -384,6 +404,7 @@ export function LocalOwnerCeremony(props: {
           setFinishing(true); startWaiting();
           try { await api.reconcile(); } catch (e) { props.onFinishFailed?.(); throw e; }
           finally { if (alive) { setFinishing(false); stopWaiting(); } }
+          clearSetupBegun();
           if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
         })}>{t('obCheckNodeContinue')}</button>
       </Show>
