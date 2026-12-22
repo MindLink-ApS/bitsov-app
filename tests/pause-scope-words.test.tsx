@@ -29,6 +29,7 @@ const WORDS = {
   caPausedNewAppPaymentsBlocked: ['Paused here · new payments from this device blocked', 'Sat på pause her · nye betalinger fra dette apparat blokeres'],
   uiPauseAppPayments: ['Pause payments from this device', 'Sæt dette apparats betalinger på pause'],
   caSpendingIsPausedAfterFailedPayments: ['Spending from this device is paused after failed payments.', 'Forbrug fra dette apparat er sat på pause efter mislykkede betalinger.'],
+  precheckPaused: ['Payments from this device are paused.', 'Betalinger fra dette apparat er sat på pause.'],
   caNothingMoreIsPaidUntilItIsReset: ['Nothing more is paid from it until the pause is reset.', 'Der betales ikke mere fra det, før pausen nulstilles.'],
 } as const;
 
