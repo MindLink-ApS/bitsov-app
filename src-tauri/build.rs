@@ -130,6 +130,8 @@ fn main() {
             "weekly_budget_self_approve",
             "first_contact_self_approve",
             "first_contact_self_withdraw",
+            "invite_own_ask",
+            "invite_own_approve",
             "weekly_budget_open",
             "owner_device_keys",
             "add_device",

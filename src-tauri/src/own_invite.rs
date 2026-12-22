@@ -1,0 +1,341 @@
+//! Invites on a Mac that runs its own box (node capability
+//! `owner_device_approval_local_invites_v1`): creating, accepting and
+//! cancelling an invite is one signed owner approval each, made by the box's
+//! only owner device, this Mac, on the box's local API.
+//!
+//! Two steps, both from a press in the main window:
+//! - `ask`: the box states the act as its own signed lines (`invite_address`,
+//!   `invite_expiry_unix`, `invite`, and the other node as `recipient`). The
+//!   host reads the view strictly, checks it is exactly what was asked, and
+//!   returns those fields; the renderer shows only them. Asking changes
+//!   nothing at the box.
+//! - `approve`: on the next press the host reads the request again, checks it
+//!   is unchanged and exactly what was shown, signs the box's bytes with
+//!   Touch ID (the sheet names the same node, address and end) and posts
+//!   them. Approving is what carries out the act.
+//!
+//! The renderer never shapes or signs the bytes. A box without the capability
+//! keeps today's owner-only routes.
+use super::*;
+use serde_json::Value;
+
+pub(crate) const CAPABILITY: &str = "owner_device_approval_local_invites_v1";
+
+/// What the owner asked for, in the box's request terms.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "kind", content = "terms", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Asked {
+    InviteCreate { invitee_pubkey: String, addr: String, expiry_unix: u64 },
+    InviteAccept { token: String },
+    InviteCancel { invite_id: String },
+}
+
+impl Asked {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::InviteCreate { .. } => "invite_create",
+            Self::InviteAccept { .. } => "invite_accept",
+            Self::InviteCancel { .. } => "invite_cancel",
+        }
+    }
+    fn body(&self) -> Value {
+        serde_json::to_value(self).expect("plain terms")
+    }
+}
+
+/// The invite lines the box signs, supplied by the box.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Terms {
+    pub peer: String,
+    pub address: String,
+    pub expiry_unix: u64,
+    pub invite: String,
+}
+
+/// A node invite ApprovalView, read strictly.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+struct View {
+    op_id: String,
+    node: String,
+    client_id: String,
+    client_pubkey: String,
+    epoch: u64,
+    grant_op: Option<String>,
+    invite: Terms,
+    request: Asked,
+    nonce: String,
+    expires_at: i64,
+    #[serde(default)]
+    self_approval: bool,
+    approval_message: String,
+    status: String,
+    #[serde(default, rename = "owner_action")]
+    _owner_action: Option<String>,
+}
+
+impl View {
+    /// The bytes the box signs for exactly these fields (owner approval v1).
+    fn expected_message(&self) -> String {
+        format!(
+            "bitsov-owner-approval-v1\nnode:{}\nkind:{}\nclient:{}\nclient_pubkey:{}\nepoch:{}\ngrant_op:-\nrecipient:{}\nmax_total_msat:0\nbudget_msat:-\nper_call_max_msat:-\nwindow_secs:-\nop_id:{}\nnonce:{}\nexpires_at:{}\ninvite_address:{}\ninvite_expiry_unix:{}\ninvite:{}{}",
+            self.node,
+            self.request.kind(),
+            self.client_id,
+            self.client_pubkey,
+            self.epoch,
+            self.invite.peer,
+            self.op_id,
+            self.nonce,
+            self.expires_at,
+            self.invite.address,
+            self.invite.expiry_unix,
+            self.invite.invite,
+            if self.self_approval { "\nself_approval:true" } else { "" },
+        )
+    }
+}
+
+/// What the renderer shows before the second press: only the signed fields.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Ask {
+    pub op_id: String,
+    pub approval_message: String,
+    /// What was asked, passed back unchanged with the second press.
+    pub asked: Asked,
+    pub kind: String,
+    pub peer: String,
+    pub address: String,
+    pub expiry_unix: u64,
+}
+
+/// What an approved invite act did.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Done {
+    InviteCreate { invite_id: String, invite_link: String, invitee: String, expires_at_ms: u64 },
+    InviteAccept { inviter_pubkey: String, addr: String },
+    InviteCancel { invite_id: String },
+}
+
+/// The box uses up the signed operation before it carries out the act: when
+/// the act then fails, nothing was done and a new signature is needed. The
+/// app never asks or signs again by itself; the next press asks anew.
+pub(crate) fn not_done(asked: &Asked, cause: &ActionError) -> ActionError {
+    let mut error = ActionError::new("invite_not_done", match asked {
+        Asked::InviteCreate { .. } => "No invite was made. Press again to ask your box anew.",
+        Asked::InviteAccept { .. } => "The invite was not accepted. Press again to ask your box anew.",
+        Asked::InviteCancel { .. } => "The invite was not cancelled. Press again to ask your box anew.",
+    });
+    error.reason = Some(cause.code.to_string());
+    error
+}
+
+fn changed() -> ActionError {
+    ActionError::new("approval_changed", "The invite changed after it was shown. Nothing was signed.")
+}
+
+/// A box without the capability: the words say what is true on this Mac.
+pub(crate) fn needs_update() -> ActionError {
+    ActionError::new("owner_only", "Your box needs an update before this Mac can make or accept invites.")
+}
+
+fn plain(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic())
+}
+
+fn node_id(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Every check on a node view before it is shown or signed: this pairing's
+/// own pending self approval, bound to no grant, for exactly `asked`, its
+/// invite lines exactly what was asked (the other node for an existing
+/// invite as `expected_peer` says), and its bytes exactly its fields.
+fn checked(value: &Value, client: &str, asked: &Asked, expected_peer: Option<&str>) -> Result<View, ActionError> {
+    let view: View = serde_json::from_value(value.clone()).map_err(|_| changed())?;
+    let t = &view.invite;
+    let lines = match asked {
+        Asked::InviteCreate { invitee_pubkey, addr, expiry_unix } => {
+            t.peer == *invitee_pubkey && t.address == *addr && t.expiry_unix == *expiry_unix && t.invite == "-"
+        }
+        Asked::InviteAccept { token } => t.invite == blake3::hash(token.as_bytes()).to_hex().as_str(),
+        Asked::InviteCancel { invite_id } => t.invite == *invite_id,
+    };
+    if !lines
+        || view.request != *asked
+        || !view.self_approval
+        || view.client_id != client
+        || view.status != "pending"
+        || view.grant_op.is_some()
+        || !node_id(&t.peer)
+        || !plain(&t.address)
+        || expected_peer.is_some_and(|p| !p.eq_ignore_ascii_case(&t.peer))
+        || view.approval_message.as_bytes() != view.expected_message().as_bytes()
+    {
+        return Err(changed());
+    }
+    Ok(view)
+}
+
+/// The Touch ID text, built only from the box's signed fields.
+pub(crate) fn prompt(kind: &str, t: &Terms) -> String {
+    let end = chrono::DateTime::from_timestamp(t.expiry_unix as i64, 0)
+        .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_else(|| "-".into());
+    let peer = owner_approval::short_key(&t.peer);
+    match kind {
+        "invite_create" => format!("Invite box {peer} · It dials {} · Until {end}", t.address),
+        "invite_accept" => format!("Accept the invite from box {peer} · Your box dials {} · Until {end}", t.address),
+        _ => format!("Cancel the invite for box {peer}"),
+    }
+}
+
+/// The local pairing that holds the box's only owner key, on a box that
+/// takes signed invites from it.
+async fn own_client(state: &NodeState) -> Result<(String, DeviceSigningKey, String), ActionError> {
+    if state.remote_mode.load(Ordering::SeqCst) || !node_offers(state, CAPABILITY).await {
+        return Err(needs_update());
+    }
+    let client = match &*state.auth.lock().unwrap() {
+        AuthMode::Paired(session) => session.client_id.clone(),
+        _ => return Err(needs_update()),
+    };
+    let (blob, key_id) = owner_approval::registered_key(state)?;
+    weekly_budget::check_single_owner(state, &key_id, (now_ms() / 1000) as i64).await?;
+    Ok((client, blob, key_id))
+}
+
+/// This Mac may make its own invites: a local pairing with an enrolled owner
+/// key on a box that takes them. Read before choosing the route.
+pub(crate) async fn offered(state: &NodeState) -> bool {
+    !state.remote_mode.load(Ordering::SeqCst)
+        && owner_approval::registered_key(state).is_ok()
+        && node_offers(state, CAPABILITY).await
+}
+
+/// The other node of an existing invite of this box, from its own list.
+async fn invitee_of(state: &NodeState, invite_id: &str) -> Result<String, ActionError> {
+    let list: Vec<Value> = get_json(state, "/invites").await.map_err(ActionError::node)?;
+    list.iter()
+        .find(|i| i["invite_id"] == invite_id)
+        .and_then(|i| i["invitee_pubkey"].as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| ActionError::invalid("That invite is no longer listed. Nothing was changed."))
+}
+
+/// The create terms from the form, as the owner-only route takes them.
+pub(crate) fn create_terms(invitee: &str, addr: &str, hours: u64) -> Result<Asked, ActionError> {
+    let body = act::invite_body(invitee, addr, hours, now_ms() / 1000)?;
+    Ok(Asked::InviteCreate {
+        invitee_pubkey: body["invitee_pubkey"].as_str().unwrap_or_default().to_owned(),
+        addr: body["addr"].as_str().unwrap_or_default().to_owned(),
+        expiry_unix: body["expiry_unix"].as_u64().unwrap_or_default(),
+    })
+}
+
+/// The accept terms from a pasted link or token.
+pub(crate) fn accept_terms(invite: &str) -> Result<Asked, ActionError> {
+    Ok(Asked::InviteAccept { token: act::invite_token(invite)? })
+}
+
+/// Ask the box to state the act. Nothing is created, accepted or cancelled.
+pub(crate) async fn ask(state: &NodeState, asked: Asked) -> Result<Ask, ActionError> {
+    let (client, _, _) = own_client(state).await?;
+    ask_with(state, &client, asked).await
+}
+
+pub(crate) async fn ask_with(state: &NodeState, client: &str, asked: Asked) -> Result<Ask, ActionError> {
+    let expected = match &asked {
+        Asked::InviteCancel { invite_id } => Some(invitee_of(state, invite_id).await?),
+        _ => None,
+    };
+    let value = owner_approval::create(state, asked.body()).await?;
+    let view = checked(&value, client, &asked, expected.as_deref())?;
+    Ok(Ask {
+        op_id: view.op_id,
+        approval_message: view.approval_message,
+        kind: asked.kind().into(),
+        asked,
+        peer: view.invite.peer,
+        address: view.invite.address,
+        expiry_unix: view.invite.expiry_unix,
+    })
+}
+
+pub(crate) async fn approve(state: &NodeState, op_id: &str, displayed: &str, asked: Asked) -> Result<Done, ActionError> {
+    let (client, blob, key_id) = own_client(state).await?;
+    approve_with(state, &client, &key_id, op_id, displayed, asked, |message, reason| device_sign(blob, message, reason)).await
+}
+
+/// The approval with an injected signer: tests pass a software key.
+pub(crate) async fn approve_with<F, Fut>(
+    state: &NodeState,
+    client: &str,
+    key_id: &str,
+    op_id: &str,
+    displayed: &str,
+    asked: Asked,
+    sign: F,
+) -> Result<Done, ActionError>
+where
+    F: FnOnce(String, String) -> Fut,
+    Fut: std::future::Future<Output = Result<String, ActionError>>,
+{
+    let path = owner_approval::operation_path(op_id)?;
+    let expected = match &asked {
+        Asked::InviteCancel { invite_id } => Some(invitee_of(state, invite_id).await?),
+        _ => None,
+    };
+    // Read twice: any change in between, and nothing is signed.
+    let first = checked(&owner_approval::status(state, op_id).await?, client, &asked, expected.as_deref())?;
+    let again = checked(&owner_approval::status(state, op_id).await?, client, &asked, expected.as_deref())?;
+    if first.op_id != op_id
+        || again.approval_message != first.approval_message
+        || first.approval_message.as_bytes() != displayed.as_bytes()
+    {
+        return Err(changed());
+    }
+    let signature = sign(first.approval_message.clone(), prompt(asked.kind(), &first.invite)).await?;
+    let now_client = match &*state.auth.lock().unwrap() {
+        AuthMode::Paired(session) => Some(session.client_id.clone()),
+        _ => None,
+    };
+    if now_client.as_deref() != Some(client) {
+        return Err(changed());
+    }
+    let answer = owner_approval::post_approve(state, &path, key_id, &signature).await
+        .map_err(|e| not_done(&asked, &e))?;
+    carried_out(&answer["result"], asked, &first.invite)
+}
+
+/// What the box reports it did, checked against what was signed.
+fn carried_out(result: &Value, asked: Asked, signed: &Terms) -> Result<Done, ActionError> {
+    let kept = asked.clone();
+    let text = |name: &str| result[name].as_str().map(str::to_owned)
+        .ok_or_else(|| not_done(&kept, &ActionError::node("Your box returned an unreadable invite.")));
+    Ok(match asked {
+        Asked::InviteCreate { invitee_pubkey, expiry_unix, .. } => Done::InviteCreate {
+            invite_id: text("invite_id")?,
+            invite_link: text("invite_link")?,
+            invitee: invitee_pubkey,
+            expires_at_ms: expiry_unix * 1000,
+        },
+        Asked::InviteAccept { .. } => {
+            let inviter = text("inviter_pubkey")?;
+            let addr = text("addr")?;
+            // What was accepted is what was signed and shown.
+            if !inviter.eq_ignore_ascii_case(&signed.peer) || addr != signed.address {
+                return Err(ActionError::node("Your box accepted a different invite than the one shown."));
+            }
+            Done::InviteAccept { inviter_pubkey: inviter, addr }
+        }
+        Asked::InviteCancel { invite_id } => {
+            if result["revoked"] != Value::Bool(true) {
+                return Err(not_done(&kept, &ActionError::node("Your box did not cancel the invite.")));
+            }
+            Done::InviteCancel { invite_id }
+        }
+    })
+}

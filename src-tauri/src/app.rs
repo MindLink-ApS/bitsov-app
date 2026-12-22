@@ -119,6 +119,7 @@ mod owner_approval;
 mod weekly_budget;
 #[path = "first_contact_self.rs"]
 mod first_contact_self;
+mod own_invite;
 #[path = "owner_contact.rs"]
 mod owner_contact;
 
@@ -8765,7 +8766,30 @@ async fn do_payment_keysend(
     act::with_op(Fallback(existing_operation.as_deref()), result)
 }
 
+/// A refusal for want of the owner, on a Mac that holds its own box's owner
+/// key: "ask the person who set it up" is not true there, the box is too old.
+fn own_box_refusal(state: &NodeState, error: ActionError) -> ActionError {
+    if error.code == "owner_only" && !state.remote_mode.load(Ordering::SeqCst) && owner_approval::registered_key(state).is_ok() {
+        return own_invite::needs_update();
+    }
+    error
+}
+
 async fn do_invite_create(state: &NodeState, invitee: &str, addr: &str, hours: u64) -> Result<act::InviteView, ActionError> {
+    match do_invite_create_admin(state, invitee, addr, hours).await {
+        Err(e) => Err(own_box_refusal(state, e)),
+        ok => ok,
+    }
+}
+
+async fn do_invite_redeem(state: &NodeState, invite: &str) -> Result<act::RedeemView, ActionError> {
+    match do_invite_redeem_admin(state, invite).await {
+        Err(e) => Err(own_box_refusal(state, e)),
+        ok => ok,
+    }
+}
+
+async fn do_invite_create_admin(state: &NodeState, invitee: &str, addr: &str, hours: u64) -> Result<act::InviteView, ActionError> {
     state.spend.lock().unwrap().check(now_ms())?;
     let now = now_ms();
     let body = act::invite_body(invitee, addr, hours, now / 1000)?;
@@ -8781,7 +8805,7 @@ async fn do_invite_create(state: &NodeState, invitee: &str, addr: &str, hours: u
     })
 }
 
-async fn do_invite_redeem(state: &NodeState, invite: &str) -> Result<act::RedeemView, ActionError> {
+async fn do_invite_redeem_admin(state: &NodeState, invite: &str) -> Result<act::RedeemView, ActionError> {
     state.spend.lock().unwrap().check(now_ms())?;
     let token = act::invite_token(invite)?;
     let text = gated_post(state, "/invites/accept", serde_json::json!({ "token": token })).await?;
@@ -11937,6 +11961,45 @@ async fn invite_create(
     do_invite_create(state.inner(), &invitee, &addr, hours).await
 }
 
+/// Node #821, first press: the box states the invite act as its signed
+/// lines; nothing changes at the box. `kind` is create, accept or cancel.
+#[tauri::command(rename_all = "snake_case")]
+async fn invite_own_ask(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    kind: String,
+    invitee: Option<String>,
+    addr: Option<String>,
+    hours: Option<u64>,
+    invite: Option<String>,
+    invite_id: Option<String>,
+) -> Result<own_invite::Ask, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    let asked = match (kind.as_str(), invitee, addr, hours, invite, invite_id) {
+        ("create", Some(invitee), Some(addr), Some(hours), None, None) => own_invite::create_terms(&invitee, &addr, hours)?,
+        ("accept", None, None, None, Some(invite), None) => own_invite::accept_terms(&invite)?,
+        ("cancel", None, None, None, None, Some(invite_id)) => own_invite::Asked::InviteCancel { invite_id },
+        _ => return Err(ActionError::invalid("Invalid invite request.")),
+    };
+    own_invite::ask(state.inner(), asked).await
+}
+
+/// Node #821, second press: sign the box's exact bytes for what was shown
+/// (Touch ID) and post them on the local API; approving carries out the act.
+#[tauri::command(rename_all = "snake_case")]
+async fn invite_own_approve(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    op_id: String,
+    approval_message: String,
+    asked: own_invite::Asked,
+) -> Result<own_invite::Done, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    own_invite::approve(state.inner(), &op_id, &approval_message, asked).await
+}
+
 /// `POST /invites/accept`.
 #[tauri::command(rename_all = "snake_case")]
 async fn invite_redeem(
@@ -13612,6 +13675,8 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             weekly_budget_self_approve,
             first_contact_self_approve,
             first_contact_self_withdraw,
+            invite_own_ask,
+            invite_own_approve,
             weekly_budget_open,
             owner_device_keys,
             add_device,
@@ -31987,6 +32052,192 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(do_message_send_with(&node.state, C, false, "again", 10000, None, Some(50_000)).await.is_err());
     }
 
+    const INV_OP: &str = "12345678-1234-1234-1234-12345678abcd";
+    const D: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+    const INV_ADDR: &str = "203.0.113.5:9735";
+
+    /// The bytes a box signs for one invite act (node #821), written out here
+    /// on their own so the app's reading of them is pinned independently.
+    fn inv_message(kind: &str, peer: &str, address: &str, expiry: u64, invite: &str, expires_at: i64) -> String {
+        format!("bitsov-owner-approval-v1\nnode:fp\nkind:{kind}\nclient:c1\nclient_pubkey:{}\nepoch:1\ngrant_op:-\nrecipient:{peer}\nmax_total_msat:0\nbudget_msat:-\nper_call_max_msat:-\nwindow_secs:-\nop_id:{INV_OP}\nnonce:{}\nexpires_at:{expires_at}\ninvite_address:{address}\ninvite_expiry_unix:{expiry}\ninvite:{invite}\nself_approval:true",
+            "ef".repeat(32), "22".repeat(16))
+    }
+
+    /// A Mac's own box taking signed invites (`offered`). `inviter` is the
+    /// node an accepted invite names; `tamper` changes what the box states.
+    fn inv_node(offered: bool, inviter: &'static str, tamper: Option<fn(&mut serde_json::Value)>, fail_act: bool) -> (Fake, tempfile::TempDir) {
+        let view = Arc::new(Mutex::new(serde_json::Value::Null));
+        let current = view.clone();
+        let route: Routes = Arc::new(move |m, p, b| {
+            let now = now_unix() as i64;
+            let reply = |v: &serde_json::Value| (200, v.to_string());
+            match m {
+                "GET" if p == "/status" => {
+                    let mut caps = vec!["owner_device_approval_v1", owner_approval::LOCAL_SELF_CAPABILITY];
+                    if offered { caps.push(own_invite::CAPABILITY); }
+                    reply(&serde_json::json!({"api_capabilities": caps}))
+                }
+                "GET" if p == "/invites" => reply(&serde_json::json!([{"invite_id": "inv-1", "invitee_pubkey": C, "state": "pending"}])),
+                "POST" if p == "/pair/approval-request" => {
+                    let asked: serde_json::Value = serde_json::from_str(b).unwrap();
+                    let terms = &asked["terms"];
+                    let (kind, peer, address, expiry, invite) = match asked["kind"].as_str().unwrap() {
+                        "invite_create" => ("invite_create", terms["invitee_pubkey"].as_str().unwrap().to_owned(), terms["addr"].as_str().unwrap().to_owned(), terms["expiry_unix"].as_u64().unwrap(), "-".to_owned()),
+                        "invite_accept" => ("invite_accept", inviter.to_owned(), INV_ADDR.to_owned(), 1_900_000_000, blake3::hash(terms["token"].as_str().unwrap().as_bytes()).to_hex().to_string()),
+                        _ => ("invite_cancel", C.to_owned(), INV_ADDR.to_owned(), 1_900_000_000, terms["invite_id"].as_str().unwrap().to_owned()),
+                    };
+                    let mut v = serde_json::json!({"op_id": INV_OP, "node": "fp", "client_id": "c1", "client_pubkey": "ef".repeat(32),
+                        "epoch": 1, "grant_op": null, "request": asked, "nonce": "22".repeat(16), "expires_at": now + 300,
+                        "invite": {"peer": peer, "address": address, "expiry_unix": expiry, "invite": invite},
+                        "self_approval": true, "status": "pending", "owner_action": "Approve on this Mac"});
+                    v["approval_message"] = inv_message(kind, &peer, &address, expiry, &invite, now + 300).into();
+                    if let Some(change) = tamper { change(&mut v); }
+                    *current.lock().unwrap() = v.clone();
+                    reply(&v)
+                }
+                "GET" if p == format!("/pair/approval/{INV_OP}") => reply(&current.lock().unwrap()),
+                "POST" if p == format!("/pair/approval/{INV_OP}/approve") => {
+                    // The box uses up the operation, then the act fails.
+                    if fail_act {
+                        current.lock().unwrap()["status"] = "consumed".into();
+                        return (409, r#"{"error":"invite already exists"}"#.into());
+                    }
+                    let mut v = current.lock().unwrap().clone();
+                    v["status"] = "consumed".into();
+                    v["result"] = match v["request"]["kind"].as_str().unwrap() {
+                        "invite_create" => serde_json::json!({"invite_id": "inv-2", "invite_token_b64": "tok", "invite_link": "bitsov://invite/tok"}),
+                        "invite_accept" => serde_json::json!({"inviter_pubkey": v["invite"]["peer"], "addr": INV_ADDR, "channel_size_hint": null}),
+                        _ => serde_json::json!({"revoked": true}),
+                    };
+                    reply(&v)
+                }
+                _ => (0, String::new()),
+            }
+        });
+        let (node, dir, _) = g1_node_with(&["read", "receive"], Some(route));
+        (node, dir)
+    }
+
+    fn inv_signed(node: &Fake) -> usize {
+        node.targets().iter().filter(|t| t.starts_with("POST /pair/approval/")).count()
+    }
+
+    /// Create on a Mac's own box: the box states the invite as signed lines,
+    /// the app shows exactly those, Touch ID names the same node, address
+    /// and end, and the box's exact bytes are signed once.
+    #[tokio::test]
+    async fn own_box_invite_create_signs_exactly_what_is_shown() {
+        let (node, _dir) = inv_node(true, D, None, false);
+        let asked = own_invite::create_terms(C, INV_ADDR, 72).unwrap();
+        let own_invite::Asked::InviteCreate { expiry_unix, .. } = asked.clone() else { unreachable!() };
+        let shown = own_invite::ask_with(&node.state, "c1", asked.clone()).await.unwrap();
+        assert_eq!((shown.kind.as_str(), shown.peer.as_str(), shown.address.as_str(), shown.expiry_unix), ("invite_create", C, INV_ADDR, expiry_unix));
+        assert_eq!(inv_signed(&node), 0, "asking signs and creates nothing");
+        let signed = Arc::new(Mutex::new(None));
+        let record = signed.clone();
+        let done = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked.clone(), |message, reason| {
+            *record.lock().unwrap() = Some((message, reason));
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap();
+        assert_eq!(done, own_invite::Done::InviteCreate { invite_id: "inv-2".into(), invite_link: "bitsov://invite/tok".into(), invitee: C.into(), expires_at_ms: expiry_unix * 1000 });
+        let (message, reason) = signed.lock().unwrap().clone().unwrap();
+        assert_eq!(message, shown.approval_message);
+        assert!(message.ends_with(&format!("\ninvite_address:{INV_ADDR}\ninvite_expiry_unix:{expiry_unix}\ninvite:-\nself_approval:true")), "{message}");
+        assert!(reason.starts_with("Invite box cccccc…cccccc · It dials 203.0.113.5:9735 · Until "), "{reason}");
+        assert_eq!(inv_signed(&node), 1);
+    }
+
+    /// A box that states another address, node or end than asked: nothing is
+    /// shown, signed or posted.
+    #[tokio::test]
+    async fn own_box_invite_with_other_lines_signs_nothing() {
+        for change in [
+            (|v: &mut serde_json::Value| v["invite"]["address"] = "198.51.100.9:9735".into()) as fn(&mut serde_json::Value),
+            |v| v["invite"]["peer"] = D.into(),
+            |v| v["approval_message"] = v["approval_message"].as_str().unwrap().replace("\nself_approval:true", "").into(),
+            |v| v["grant_op"] = "ab12".into(),
+        ] {
+            let (node, _dir) = inv_node(true, D, Some(change), false);
+            let asked = own_invite::create_terms(C, INV_ADDR, 72).unwrap();
+            assert_eq!(own_invite::ask_with(&node.state, "c1", asked.clone()).await.unwrap_err().code, "approval_changed");
+            // Nor on the second press, whatever the renderer passes back.
+            let prompted = Arc::new(AtomicBool::new(false));
+            let flag = prompted.clone();
+            let r = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, "x", asked, move |_, _| {
+                flag.store(true, Ordering::SeqCst);
+                std::future::ready(Ok("3045".to_string()))
+            }).await;
+            assert!(r.is_err());
+            assert!(!prompted.load(Ordering::SeqCst), "no Touch ID");
+            assert_eq!(inv_signed(&node), 0);
+        }
+    }
+
+    /// Accept: the signed `invite` line is the token's digest and the shown
+    /// inviter and address are the box's; the box must accept that very one.
+    #[tokio::test]
+    async fn own_box_invite_accept_shows_the_signed_inviter() {
+        let (node, _dir) = inv_node(true, D, None, false);
+        let asked = own_invite::accept_terms("bitsov://invite/tok-abc").unwrap();
+        assert_eq!(asked, own_invite::Asked::InviteAccept { token: "tok-abc".into() });
+        let shown = own_invite::ask_with(&node.state, "c1", asked).await.unwrap();
+        assert_eq!((shown.peer.as_str(), shown.address.as_str()), (D, INV_ADDR));
+        assert!(shown.approval_message.contains(&format!("\ninvite:{}\n", blake3::hash(b"tok-abc").to_hex())));
+        let done = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked, |_, reason| {
+            assert!(reason.starts_with("Accept the invite from box dddddd…dddddd · Your box dials 203.0.113.5:9735 · Until 2030-03-17"), "{reason}");
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap();
+        assert_eq!(done, own_invite::Done::InviteAccept { inviter_pubkey: D.into(), addr: INV_ADDR.into() });
+    }
+
+    /// Cancel names the invite and its invitee from the box's own list.
+    #[tokio::test]
+    async fn own_box_invite_cancel_is_for_the_listed_invitee() {
+        let (node, _dir) = inv_node(true, D, None, false);
+        let asked = own_invite::Asked::InviteCancel { invite_id: "inv-1".into() };
+        let shown = own_invite::ask_with(&node.state, "c1", asked).await.unwrap();
+        assert_eq!(shown.peer, C);
+        let done = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap();
+        assert_eq!(done, own_invite::Done::InviteCancel { invite_id: "inv-1".into() });
+        // Not in the list: nothing is asked.
+        let before = node.targets().len();
+        assert_eq!(own_invite::ask_with(&node.state, "c1", own_invite::Asked::InviteCancel { invite_id: "gone".into() }).await.unwrap_err().code, "invalid");
+        assert!(node.targets()[before..].iter().all(|t| t == "GET /invites"));
+    }
+
+    /// The box used up the signature and the act failed: the app says no
+    /// invite was made and never asks or signs again by itself.
+    #[tokio::test]
+    async fn own_box_invite_failed_after_signing_asks_for_a_new_press() {
+        let (node, _dir) = inv_node(true, D, None, true);
+        let shown = own_invite::ask_with(&node.state, "c1", own_invite::create_terms(C, INV_ADDR, 72).unwrap()).await.unwrap();
+        let e = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked.clone(), |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap_err();
+        assert_eq!(e.code, "invite_not_done");
+        assert_eq!(e.message, "No invite was made. Press again to ask your box anew.");
+        assert_eq!(inv_signed(&node), 1, "one post, no retry");
+        assert_eq!(node.targets().iter().filter(|t| *t == "POST /pair/approval-request").count(), 1, "not asked again by itself");
+        // The used-up operation is not signed again: a second press on it is refused before Touch ID.
+        assert!(own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked, |_, _| -> std::future::Ready<Result<String, ActionError>> { unreachable!("no Touch ID for a used-up operation") }).await.is_err());
+        assert_eq!(inv_signed(&node), 1);
+    }
+
+    /// Without the capability (today's box) nothing is asked or signed, and
+    /// the words say the box needs an update; another device never signs an
+    /// invite act through the ordinary owner approval.
+    #[tokio::test]
+    async fn own_box_invite_needs_the_capability_and_its_own_device() {
+        let (node, _dir) = inv_node(false, D, None, false);
+        let before = node.targets().len();
+        let e = own_invite::ask(&node.state, own_invite::create_terms(C, INV_ADDR, 72).unwrap()).await.unwrap_err();
+        assert_eq!(e.code, "owner_only");
+        assert!(e.message.contains("needs an update"), "{}", e.message);
+        assert!(node.targets()[before..].iter().all(|t| t == "GET /status"), "{:?}", &node.targets()[before..]);
+        let (node, _dir) = inv_node(true, D, None, false);
+        let shown = own_invite::ask_with(&node.state, "c1", own_invite::create_terms(C, INV_ADDR, 72).unwrap()).await.unwrap();
+        let view = owner_approval::status(&node.state, INV_OP).await.unwrap();
+        assert_eq!(owner_approval::checked_approval(&view, "other", &shown.approval_message).unwrap_err().code, "approval_changed");
+    }
+
     /// A box that takes its own app's approval locally (node #820): the app
     /// paired with its own box is the approving pairing, with no Noise session;
     /// without the capability it is refused before anything is read or signed.
@@ -35280,6 +35531,8 @@ mod assistant_acl_tests {
                 "weekly_budget_self_approve",
                 "first_contact_self_approve",
                 "first_contact_self_withdraw",
+                "invite_own_ask",
+                "invite_own_approve",
                 "weekly_budget_open",
                 "owner_device_keys",
                 "add_device",

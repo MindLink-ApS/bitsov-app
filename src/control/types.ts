@@ -766,6 +766,24 @@ export type PaymentReceipt = {
 export type PaymentOutcome = { status: 'settled' | 'open' | 'unknown' };
 export type InviteView = { invite_id: string; invite_link: string; invitee: string; expires_at_ms: number };
 export type RedeemView = { inviter_pubkey: string; addr: string };
+/**
+ * Node #821: an invite act on a Mac's own box, asked first. The box states it as
+ * signed lines; `peer`, `address` and `expiry_unix` are those lines, the only
+ * things shown before the Touch ID press. `asked` goes back unchanged.
+ */
+export type InviteOwnAsked =
+  | { kind: 'invite_create'; terms: { invitee_pubkey: string; addr: string; expiry_unix: number } }
+  | { kind: 'invite_accept'; terms: { token: string } }
+  | { kind: 'invite_cancel'; terms: { invite_id: string } };
+export type InviteOwnAsk = { op_id: string; approval_message: string; asked: InviteOwnAsked; kind: InviteOwnAsked['kind']; peer: string; address: string; expiry_unix: number };
+export type InviteOwnDone =
+  | ({ kind: 'invite_create' } & InviteView)
+  | ({ kind: 'invite_accept' } & RedeemView)
+  | { kind: 'invite_cancel'; invite_id: string };
+export type InviteOwnRequest =
+  | { kind: 'create'; invitee: string; addr: string; hours: number }
+  | { kind: 'accept'; invite: string }
+  | { kind: 'cancel'; invite_id: string };
 export type FileReceipt = {
   readmission_msat?: number;
   fee_paid_msat?: number;

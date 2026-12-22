@@ -57,6 +57,8 @@ export const OWNER_DEVICE_WEEKLY_BUDGET_SELF = 'owner_device_approval_weekly_bud
 export const OWNER_DEVICE_FIRST_CONTACT_SELF = 'owner_device_approval_first_contact_self_v1';
 /** Node #820: the app paired with its own box on the same machine approves its own (self-marked) requests on the box's local API. */
 export const OWNER_DEVICE_LOCAL_SELF = 'owner_device_approval_local_self_v1';
+/** Node #821: the app on its own box creates, accepts and cancels invites with one signed approval each. */
+export const OWNER_DEVICE_LOCAL_INVITES = 'owner_device_approval_local_invites_v1';
 /** Node names each contact's relation envelope id on relation-intent approval and grant reads. */
 export const RELATION_ENVELOPE_ID_CAPABILITY = 'relation_envelope_id_v1';
 /** Node requests expire 300 s after creation; there is no decline or cancel endpoint. */

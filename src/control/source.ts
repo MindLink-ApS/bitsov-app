@@ -46,6 +46,10 @@ import type {
   InvoiceStatus,
   InvoiceView,
   InviteView,
+  InviteOwnAsk,
+  InviteOwnAsked,
+  InviteOwnDone,
+  InviteOwnRequest,
   PaymentReceipt,
   RedeemView,
   RoomQuote,
@@ -269,6 +273,10 @@ export interface Source {
   keysend(destPubkey: string, amountMsat: number, memo: string | null, maxMsat: number): Promise<PaymentReceipt>;
   inviteCreate(invitee: string, addr: string, hours: number): Promise<InviteView>;
   inviteRedeem(invite: string): Promise<RedeemView>;
+  /** Node #821, first press: the box states the invite act; nothing changes there. */
+  inviteOwnAsk(request: InviteOwnRequest): Promise<InviteOwnAsk>;
+  /** Node #821, second press: Touch ID signs exactly what was shown, and the box carries it out. */
+  inviteOwnApprove(opId: string, approvalMessage: string, asked: InviteOwnAsked): Promise<InviteOwnDone>;
   filePrice(): Promise<PaymentQuote>;
   fileSend(recipient: string, filename: string, mimeType: string, dataB64: string, maxMsat: number, firstContactMsat?: number): Promise<FileReceipt>;
   /** Read-only: a received voice note (kind 200, audio/*) by its message id. Never pays. */
@@ -447,6 +455,10 @@ export const hostSource: Source = {
     invoke<PaymentReceipt>('payment_keysend', { dest_pubkey: destPubkey, amount_msat: amountMsat, memo, max_msat: maxMsat }),
   inviteCreate: (invitee, addr, hours) => invoke<InviteView>('invite_create', { invitee, addr, hours }),
   inviteRedeem: (invite) => invoke<RedeemView>('invite_redeem', { invite }),
+  inviteOwnAsk: (request) => invoke<InviteOwnAsk>('invite_own_ask', request.kind === 'create'
+    ? { kind: 'create', invitee: request.invitee, addr: request.addr, hours: request.hours }
+    : request.kind === 'accept' ? { kind: 'accept', invite: request.invite } : { kind: 'cancel', invite_id: request.invite_id }),
+  inviteOwnApprove: (opId, approvalMessage, asked) => invoke<InviteOwnDone>('invite_own_approve', { op_id: opId, approval_message: approvalMessage, asked }),
   filePrice: () => invoke<PaymentQuote>('file_price'),
   fileSend: (recipient, filename, mimeType, dataB64, maxMsat, firstContactMsat) =>
     invoke<FileReceipt>('file_send', { recipient, filename, mime_type: mimeType, data_b64: dataB64, max_msat: maxMsat, first_contact_msat: firstContactMsat ?? null }),

@@ -39,7 +39,7 @@ import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQr
 import { appPlatform, deviceWord, isMobilePlatform } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
-import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
+import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
 import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
@@ -97,7 +97,7 @@ import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
-import type { PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
+import type { InviteOwnAsk, PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
 import {
   doorCard,
   gateWords,
@@ -3075,6 +3075,9 @@ export function ControlCenter(props: Props) {
                     moneyBlocked={moneyBlocked()}
                     ownId={ownId()}
                     remote={props.remote === true}
+                    ownInvites={props.remote !== true && device()?.state === 'registered'
+                      && overview()?.capabilities?.includes(OWNER_DEVICE_LOCAL_INVITES) === true}
+                    invitesOnTheBoxOnly={props.remote === true && overview()?.capabilities?.includes(OWNER_DEVICE_LOCAL_INVITES) === true}
                     connectedNow={connectedNow}
                     peersKnown={peersKnown()}
                     contacts={() => (peersLoaded() ? peerById() : null)}
@@ -10281,6 +10284,14 @@ function NewTrack(props: {
   connectedNow: (key: string) => boolean;
   /** The app reaches its box over the network: reopening the app does not restart the box. */
   remote: boolean;
+  /**
+   * Node #821: this Mac holds its own box's owner key and the box takes signed
+   * invites from it. Each invite act is asked, shown as the box states it, and
+   * approved with Touch ID on a second press; no spending window is involved.
+   */
+  ownInvites?: boolean;
+  /** Node #821 takes invites only from the app on the box's own computer: a phone or a Mac over the link is refused. */
+  invitesOnTheBoxOnly?: boolean;
   /** `connectedNow` is the box's current answer. */
   peersKnown: boolean;
   /** Everyone the box has now, by key. Null until its list is read. */
@@ -10604,8 +10615,14 @@ function NewTrack(props: {
     });
   }));
   const [hours, setHours] = createSignal(72);
-  const [made, setMade] = createSignal<{ link: string; until: number } | null>(null);
+  const [made, setMade] = createSignal<{ link: string; until: number; id?: string; invitee?: string } | null>(null);
+  // An invite act the box stated and the owner has not yet approved. Any edit
+  // or leaving the panel drops it; only the next press signs it.
+  const [ownAsk, setOwnAsk] = createSignal<{ which: 'create' | 'redeem'; ask: InviteOwnAsk } | null>(null);
+  const [cancelled, setCancelled] = createSignal(false);
   const [token, setToken] = createSignal('');
+  // An edit withdraws a stated act that was not yet approved.
+  createEffect(on([invitee, addr, hours, token], () => setOwnAsk(null), { defer: true }));
   const [inviteeName, setInviteeName] = createSignal('');
   const [redeemed, setRedeemed] = createSignal<{ inviter: string; addr: string; name: string; at: number } | null>(null);
   const [errs, setErrs] = createStore<{ create?: string; redeem?: string }>({});
@@ -10617,17 +10634,82 @@ function NewTrack(props: {
     setErrs(which, undefined);
     setBusy(true);
     try {
-      if (!open()) await props.actions.approve();
+      if (props.ownInvites) await action();
+      else if (!open()) await props.actions.approve();
       else await action();
     } catch (e) {
       const err = asActionError(e);
       setErrs(which, err.message);
-      if (needsApproval(err)) await props.actions.approve();
+      if (!props.ownInvites && needsApproval(err)) await props.actions.approve();
     }
     setBusy(false);
   };
+  /** Invites need no spending window on a Mac's own box: each act is its own approval. */
+  const ready = () => props.ownInvites === true || open();
   const button = (what: string) =>
     open() ? what : props.spend?.state === 'pending' ? tr('uiWaitingForApproval') : tr('caApproveFirst');
+  /** An invite button: money (Approve first) only where invites still need the window. */
+  const inviteButton = (what: string) => (ready() ? what : button(what));
+  /** Second press: Touch ID signs exactly the stated act, and the box carries it out. */
+  const approveOwn = (which: 'create' | 'redeem') => {
+    const pending = ownAsk();
+    if (!pending || pending.which !== which) return;
+    const a = pending.ask;
+    void run(which, async () => {
+      const known = a.kind === 'invite_create' ? props.contacts()?.has(a.peer.toLowerCase()) ?? true : true;
+      const before = props.contacts();
+      // The box uses up the stated act when it is approved: whatever happens, the
+      // next press asks anew. Nothing is asked or signed again by itself.
+      let done;
+      try { done = await props.source.inviteOwnApprove(a.op_id, a.approval_message, a.asked); } finally { setOwnAsk(null); }
+      if (done.kind === 'invite_create') {
+        rememberInvite(props.ownId, done.invitee, inviteeName(), done.expires_at_ms, { made: Date.now(), present: props.connectedNow(done.invitee), known });
+        setCancelled(false);
+        setMade({ link: done.invite_link, until: done.expires_at_ms, id: done.invite_id, invitee: done.invitee });
+      } else if (done.kind === 'invite_accept') {
+        rememberAccepted(props.ownId, done.inviter_pubkey, { known: before?.has(done.inviter_pubkey.toLowerCase()) ?? true });
+        setRedeemed({ inviter: done.inviter_pubkey, addr: done.addr, name: nameInvitedContact(done.inviter_pubkey), at: Date.now() });
+        props.onAccepted();
+        setToken('');
+      } else {
+        setMade(null);
+        setCancelled(true);
+      }
+    });
+  };
+  /** Cancelling the invite just made: asked and shown like creating it. */
+  const askCancel = () => {
+    const m = made();
+    if (!m?.id) return;
+    const id = m.id;
+    void run('create', async () => {
+      setOwnAsk({ which: 'create', ask: await props.source.inviteOwnAsk({ kind: 'cancel', invite_id: id }) });
+    });
+  };
+  /** The stated act, in the box's own signed fields. */
+  const OwnConfirm = (p: { which: 'create' | 'redeem' }) => (
+    <Show when={ownAsk()?.which === p.which ? ownAsk()!.ask : null}>
+      {(a) => (
+        <div class="approval" data-invite-own-confirm={a().kind}>
+          <p data-invite-own-lines>
+            {a().kind === 'invite_create'
+              ? tr('inviteOwnCreateLines', a().address, day(a().expiry_unix * 1000))
+              : a().kind === 'invite_accept'
+                ? tr('inviteOwnAcceptLines', a().address, day(a().expiry_unix * 1000))
+                : tr('inviteOwnCancelLines')}
+          </p>
+          <code class="address" data-invite-own-peer>{a().peer}</code>
+          <p class="hint">{tr('inviteOwnTouchNext')}</p>
+          <span class="row" style={{ gap: 'var(--s-2)' }}>
+            <button type="button" class="primary" data-invite-own-approve disabled={busy()} onClick={() => approveOwn(p.which)}>
+              {a().kind === 'invite_create' ? tr('inviteOwnCreate') : a().kind === 'invite_accept' ? tr('inviteOwnAccept') : tr('inviteOwnCancel')}
+            </button>
+            <button type="button" class="quiet" data-invite-own-back disabled={busy()} onClick={() => setOwnAsk(null)}>{tr('cancel')}</button>
+          </span>
+        </div>
+      )}
+    </Show>
+  );
   const waiting = () => props.spend?.state === 'pending' || props.spend?.state === 'unavailable';
   const inviterConnected = () => { const r = redeemed(); return !!r && props.peersKnown && props.connectedNow(r.inviter); };
   /**
@@ -10974,6 +11056,7 @@ function NewTrack(props: {
           </form>
           </Show>
 
+          <Show when={!props.invitesOnTheBoxOnly} fallback={<p class="hint" data-invite-on-box>{tr('inviteOnTheBoxComputer')}</p>}>
           <form
             class="panel"
             data-invite-create
@@ -10982,6 +11065,12 @@ function NewTrack(props: {
               setAddrChecked(true);
               // Before the approval: an address that cannot work is not worth one.
               if (addrRefused()) return;
+              if (props.ownInvites) {
+                void run('create', async () => {
+                  setOwnAsk({ which: 'create', ask: await props.source.inviteOwnAsk({ kind: 'create', invitee: invitee(), addr: addr().trim(), hours: hours() }) });
+                });
+                return;
+              }
               void run('create', async () => {
                 const known = props.contacts()?.has(invitee().trim().toLowerCase()) ?? true;
                 const v = await props.source.inviteCreate(invitee(), addr().trim(), hours());
@@ -11009,17 +11098,24 @@ function NewTrack(props: {
                 <option value={168}>{tr('ca7Days')}</option>
               </select>
             </label>
-            <button type="submit" class="primary" classList={{ money: !open() }} data-invite-create-submit disabled={props.moneyBlocked || busy() || (open() ? !invitee() || !addr() : waiting())}>
-              {button(tr('caCreateInvite'))}
+            <button type="submit" class="primary" classList={{ money: !ready() }} data-invite-create-submit disabled={props.moneyBlocked || busy() || (ready() ? !invitee() || !addr() : waiting())}>
+              {inviteButton(tr('caCreateInvite'))}
             </button>
+            <OwnConfirm which="create" />
             <Show when={made()}>
               {(m) => (
                 <div class="artifact" data-invite-link>
                   <span class="kind">{tr('caInviteUntil')}{' '}{day(m().until)}</span>
                   <code class="address">{m().link}</code>
                   <span class="hint">{tr('caSendItToThemYourselfTheAppSendsNothing')}</span>
+                  <Show when={props.ownInvites && m().id && !ownAsk()}>
+                    <button type="button" class="quiet" data-invite-own-cancel disabled={busy()} onClick={askCancel}>{tr('inviteOwnCancelThis')}</button>
+                  </Show>
                 </div>
               )}
+            </Show>
+            <Show when={cancelled()}>
+              <p class="hint" role="status" data-invite-cancelled>{tr('inviteOwnCancelled')}</p>
             </Show>
             <Show when={errs.create && errs.create !== MONEY_NOT_READY ? errs.create : null}>
               {(e) => <SoftError message={e()} data="invite-create-error" />}
@@ -11031,6 +11127,12 @@ function NewTrack(props: {
             data-invite-redeem
             onSubmit={(e) => {
               e.preventDefault();
+              if (props.ownInvites) {
+                void run('redeem', async () => {
+                  setOwnAsk({ which: 'redeem', ask: await props.source.inviteOwnAsk({ kind: 'accept', invite: token() }) });
+                });
+                return;
+              }
               void run('redeem', async () => {
                 // Read before the accept: the box adds the inviter to its contacts with it.
                 const before = props.contacts();
@@ -11047,9 +11149,10 @@ function NewTrack(props: {
             <h2>{tr('caAcceptAnInvite')}</h2>
             <p class="hint">{tr('caPasteABitsovInviteLinkSomeoneSentYouYour')}</p>
             <textarea data-invite-token rows={3} placeholder="bitsov://invite/…" value={token()} onInput={(e) => setToken(e.currentTarget.value)} aria-label={tr('caInviteLink')} />
-            <button type="submit" class="primary" classList={{ money: !open() }} data-invite-accept-submit disabled={props.moneyBlocked || busy() || (open() ? !token().trim() : waiting())}>
-              {button(tr('caAcceptInvite'))}
+            <button type="submit" class="primary" classList={{ money: !ready() }} data-invite-accept-submit disabled={props.moneyBlocked || busy() || (ready() ? !token().trim() : waiting())}>
+              {inviteButton(tr('caAcceptInvite'))}
             </button>
+            <OwnConfirm which="redeem" />
             <Show when={redeemed()}>
               {(r) => (
                 <div class={inviterConnected() ? 'ok-note' : 'hint'} data-redeemed role="status">
@@ -11067,6 +11170,7 @@ function NewTrack(props: {
               {(e) => <SoftError message={e()} data="invite-redeem-error" />}
             </Show>
           </form>
+          </Show>
         </div>
         <p class="send-next">
           {tr('caInvitesChangeYourNodeSoTheyUseTheSame')}<Show when={!props.nodeRooms}>{' '}{tr('uiThisNodeDoesNotSupportRoomsYet')}</Show>

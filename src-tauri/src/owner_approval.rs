@@ -327,6 +327,14 @@ enum ApprovalRequest {
         per_call_max_msat: Option<u64>,
         days: Option<u32>,
     },
+    /// Node #821. Asked and signed only by this Mac on its own box
+    /// (`own_invite`), never approved for another device here.
+    #[allow(dead_code)]
+    InviteCreate { invitee_pubkey: String, addr: String, expiry_unix: u64 },
+    #[allow(dead_code)]
+    InviteAccept { token: String },
+    #[allow(dead_code)]
+    InviteCancel { invite_id: String },
 }
 
 pub(crate) fn checked_approval(view: &Value, client: &str, displayed: &str) -> Result<String, ActionError> {
@@ -364,6 +372,13 @@ pub(crate) fn checked_approval(view: &Value, client: &str, displayed: &str) -> R
     // Renderer approvalReason / termLines, without petnames. Both use UTC for
     // expiry so locale and timezone differences cannot change the prompt.
     let lines = match terms.request {
+        // An invite is signed only by the Mac on its own box, for its own act.
+        ApprovalRequest::InviteCreate { .. } | ApprovalRequest::InviteAccept { .. } | ApprovalRequest::InviteCancel { .. } => {
+            return Err(ActionError::new(
+                "approval_changed",
+                "This request is for the requesting device itself. Nothing was signed.",
+            ));
+        }
         ApprovalRequest::BreakerReset {} => breaker_lines(view, Some(available))?,
         ApprovalRequest::WeeklyBudget { .. } => {
             // Every field read strictly, and the message exactly the node's
