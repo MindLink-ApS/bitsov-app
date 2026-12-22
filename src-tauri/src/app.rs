@@ -448,6 +448,8 @@ struct NodeState {
     /// still going to rewrite. Held across awaits, hence async.
     money: tokio::sync::Mutex<()>,
     owner_contact: Mutex<Option<owner_contact::Pending>>,
+    /// This device's own first-contact approval for a message, until a message uses it or it expires.
+    first_contact_armed: Mutex<Option<owner_contact::Armed>>,
     /// Bumped when the main window withdraws a first-contact Send press (the
     /// owner left the chat or changed the draft during the prompt): a self
     /// approval still being made posts nothing after it (`first_contact_self`).
@@ -1059,6 +1061,7 @@ impl NodeState {
             autopay: Mutex::new(budget::Autopay::default()),
             wants: Mutex::new(Wants::default()),
             owner_contact: Mutex::new(None),
+            first_contact_armed: Mutex::new(None),
             first_contact_self_press: std::sync::atomic::AtomicU64::new(0),
             front_door_ask: Mutex::new(None),
             device_policy: Mutex::new(device_key::Policy::Biometry),
@@ -3924,6 +3927,7 @@ async fn remote_access_connect_at<R: tauri::Runtime>(
     *state.all_in_caps_node.lock().unwrap() = None;
     *state.readmission_ask.lock().unwrap() = None;
     *state.owner_contact.lock().unwrap() = None;
+    *state.first_contact_armed.lock().unwrap() = None;
     *state.front_door_ask.lock().unwrap() = None;
     // Config fallbacks describe the old node; the remint cooldown also gates
     // paired auth. Neither its policy/network nor its cooldown transfers.
@@ -5580,6 +5584,10 @@ async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64
         return Err(ActionError::new("owner_only", "This contact approval was cancelled."));
     }
     *pending = None;
+    drop(pending);
+    // A message used this device's own approval (a file is refused before it gets here): the mark goes with it.
+    let mut armed = state.first_contact_armed.lock().unwrap();
+    if armed.as_ref().is_some_and(|a| a.recipient.eq_ignore_ascii_case(recipient)) { *armed = None; }
     Ok(true)
     }.await;
     // Discard this attempt's device guard on every return; a newer handoff keeps its own id.
@@ -5628,16 +5636,8 @@ async fn do_first_contact_status_for(state: &NodeState, id: &str, recipient: Opt
     }
     if approval_fence(state) != fence { return Err(fence_broken()); }
     if view.ready {
-        let mut slot = state.owner_contact.lock().unwrap();
-        // A re-read of the same authority this device armed for a message keeps that mark.
-        // The same operation (grant operation, contact, total). Its contact
-        // budget figure may move once the node writes the approved budget.
-        let same = |p: &owner_contact::Pending| p.view.request.grant_op_id == pending.view.request.grant_op_id && p.view.request.recipient == pending.view.request.recipient
-            && p.view.request.max_total_msat == pending.view.request.max_total_msat;
-        let self_armed = slot.as_ref().is_some_and(|p| p.self_armed && same(p));
-        let mut pending = pending;
-        pending.self_armed = self_armed;
-        *slot = Some(pending);
+        // A message-only mark this device armed lives apart (`first_contact_armed`): replacing this record keeps it.
+        *state.owner_contact.lock().unwrap() = Some(pending);
     }
     Ok(view)
 }
@@ -32090,6 +32090,38 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(first_contact_self::refuse_file(&node.state, C).unwrap_err().code, "owner_only", "still this device's own");
         // Spent by the message: the mark goes with it.
         do_message_send_with(&node.state, C, false, "hello", 10000, None, Some(50_000)).await.unwrap();
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
+    }
+
+    /// Asking for the same contact again replaces the pending record, and a re-read
+    /// replaces it again: the message-only mark of this device's live approval stays
+    /// apart, so a file to that contact within the same cap is still refused.
+    #[tokio::test]
+    async fn first_contact_self_mark_survives_a_replaced_pending_record() {
+        let (node, _dir, _approved) = fc_self_node(true, &[FC_KEY]);
+        g1_approved(&node, 500_000).await;
+        let view = owner_approval::create(&node.state, fc_request()).await.unwrap();
+        let shown = view["approval_message"].as_str().unwrap().to_owned();
+        let press = first_contact_self::SendPress::for_test(&node.state);
+        let armed = first_contact_self::self_approve_with(&node.state, Some(&press), "c1", FC_KEY, FC_OP, &shown, fc_asked(), |_, _| {
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap();
+        assert!(armed.ready);
+        // Replace the pending record: a new request for the same contact and cap, then a re-read.
+        assert!(do_first_contact_request(&node.state, C, 10000, Some(50_000)).await.unwrap().is_some(), "replaced");
+        assert!(do_first_contact_status_for(&node.state, "", Some(C), Some(10000)).await.unwrap().ready);
+        assert_eq!(first_contact_self::refuse_file(&node.state, C).unwrap_err().code, "owner_only", "the mark stays");
+        let refused = do_file_send(&node.state, C, "a.txt", "text/plain", "aGk=", 10000, Some(50_000)).await.unwrap_err();
+        assert_eq!(refused.code, "owner_only");
+        assert!(refused.message.contains("Send the message first"), "{}", refused.message);
+        assert!(compose_bodies(&node).is_empty());
+        // The message still uses it, once; then the mark is gone.
+        first_contact_self::withdraw(&node.state);
+        do_message_send_with(&node.state, C, false, "first words", 10000, None, Some(50_000)).await.unwrap();
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
+        // An expired mark refuses nothing.
+        *node.state.first_contact_armed.lock().unwrap() = Some(owner_contact::Armed {
+            grant_op_id: "g".into(), recipient: C.into(), max_total_msat: 10000, expires_at_ms: now_ms().saturating_sub(1) });
         assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
     }
 

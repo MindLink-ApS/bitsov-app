@@ -38,7 +38,7 @@ const armed = { id: 'g-fc', ready: true, expires_at_ms: Date.now() + 120_000, ow
   request: { client_id: 'this-mac', grant_op_id: 'g-fc', recipient: A, max_total_msat: 14000, contact_budget_msat: 14000 } };
 const LOCAL = [OWNER_DEVICE_APPROVAL, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_SELF];
 
-function setup(caps: string[], newContact = true, localOwner = true) {
+function setup(caps: string[], newContact = true, localOwner = true, remote?: boolean) {
   const source = sampleSource({ firstLiveMs: 1e9 });
   source.budgetStatus = async () => budget();
   source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + WINDOW, pending: null, window_ms: WINDOW });
@@ -58,7 +58,7 @@ function setup(caps: string[], newContact = true, localOwner = true) {
   source.relationApprove = vi.fn(async () => { throw new Error('no contact envelope is asked for'); }) as never;
   source.send = vi.fn(async (recipient: string) => ({ message_id: 'sent-own', recipient, is_room: false, delivered: true, amount_msat: 14000, sent_at_ms: Date.now() })) as never;
   mount = document.createElement('div'); document.body.appendChild(mount);
-  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} remote={remote} />, mount);
   return source;
 }
 const press = async (text: string) => {
@@ -202,4 +202,31 @@ it('writing first to someone not invited: before the press it says they can answ
   element<HTMLButtonElement>('[data-card-make-invite]').click();
   // New opens with them filled in as the invitee; nothing is made until its own presses.
   await vi.waitFor(() => expect(mount.querySelector<HTMLInputElement>('[data-invitee]')?.value).toBe(A));
+});
+
+// Every combination ends in a working approval or in plain words: never a branch the box refuses.
+// Offered only with both node capabilities and, on a Mac's own box (remote={false}), the local one
+// and this start's owner device; over a remote pairing the tunnel takes it.
+const PLAIN = 'Approve this contact at your box first. Nothing was sent.';
+const TABLE = [false, true].flatMap((remote) => [false, true].flatMap((fc) => [false, true].flatMap((local) => [false, true].map((flag) => ({ remote, fc, local, flag })))));
+it.each(TABLE)('remote=$remote first-contact=$fc local=$local owner-device=$flag: an approval that works, or plain words', async ({ remote, fc, local, flag }) => {
+  const caps = [OWNER_DEVICE_APPROVAL, ...(fc ? [OWNER_DEVICE_FIRST_CONTACT_SELF] : []), ...(local ? [OWNER_DEVICE_LOCAL_SELF] : [])];
+  const source = setup(caps, true, flag, remote);
+  const send = source.send;
+  // The host refuses a first contact sent without an approval in plain words.
+  source.send = vi.fn(async (...args: Parameters<typeof send>) => {
+    if (args[5] === undefined) throw { code: 'owner_only', message: PLAIN };
+    return send(...args);
+  }) as never;
+  await press('table words');
+  const offered = fc && (remote || (local && flag));
+  if (offered) {
+    await vi.waitFor(() => expect(source.firstContactSelfApprove).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(vi.mocked(source.send).mock.calls.some((c) => c[5] === 14000)).toBe(true));
+  } else {
+    await vi.waitFor(() => expect(mount.textContent).toContain(PLAIN));
+    expect(source.firstContactSelfApprove).not.toHaveBeenCalled();
+    expect(source.approvalRequest).not.toHaveBeenCalled();
+  }
+  dispose?.(); mount.remove();
 });
