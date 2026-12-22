@@ -196,13 +196,17 @@ async fn named_payee(state: &NodeState, who: &Who, payee: &str) -> Option<String
 /// The Touch ID text: this host's decode, with the cost the box signs (never
 /// above the reviewed one). The amount first, then who, then the most it can
 /// cost. Who is the contact's name only when the box proved the payee is
-/// theirs (`named_payee`), else the payee key short. No description: the payee wrote that.
+/// theirs (`named_payee`), said beside the payee key short, which is always
+/// said: the key is the box's, the name only the page's. No description: the payee wrote that.
 pub(crate) fn prompt(payment: &Payment, stated: &Stated, name: Option<&str>, lang: Lang) -> String {
     let sats = bitsov_app::format::grouped_amount;
     let payee = &payment.payee;
+    // The key is the box's own statement of the payee, so it is always said;
+    // a name, which only the page gives, goes beside it and never replaces it.
+    let key = format!("{}…{}", &payee[..8.min(payee.len())], &payee[payee.len().saturating_sub(4)..]);
     let who = match name {
-        Some(name) => name.to_owned(),
-        None => format!("{}…{}", &payee[..8.min(payee.len())], &payee[payee.len().saturating_sub(4)..]),
+        Some(name) => format!("{name} ({key})"),
+        None => key,
     };
     let (amount, most) = (sats(payment.amount_msat), sats(stated.max_total_msat));
     match lang {
@@ -478,6 +482,13 @@ where
     F: FnOnce(String, String) -> Fut,
     Fut: std::future::Future<Output = Result<String, ActionError>>,
 {
+    // The press: the box, its connection and every stop of spending as they
+    // are now. The send goes out only while all three still hold.
+    let stops = spend_stops(state);
+    let bound = {
+        let node = state.node_id.lock().unwrap().clone();
+        node.and_then(|node| NodeBound::now(state, &node, None))
+    };
     let (op_id, message, stated) = prepare(state, client, key_id, payment).await?;
     let path = owner_approval::operation_path(&op_id)?;
     // Named only from what this host checked: the box's statement of the payee
@@ -492,6 +503,7 @@ where
     refuse_if_paused(state)?;
     let journal = locked_spend_journal(state)?;
     let node_id = state.node_id.lock().unwrap().clone().ok_or_else(|| ActionError::new("app_not_ready", "No node identity."))?;
+    let bound = bound.filter(|bound| bound.holds(state)).ok_or_else(stopped_before_send)?;
     let body = serde_json::json!({"bolt11": payment.bolt11, "approval_op": op_id});
     // The whole record, built before anything is written: never a half-made row.
     let mut pending = journal.unsaved(&node_id, "/payments/pay", &body, stated.max_total_msat)?;
@@ -508,7 +520,7 @@ where
         }
         return Err(e.into());
     }
-    Ok(Ready { _money, journal, pending, path, op_id, signature, stated })
+    Ok(Ready { _money, journal, pending, path, op_id, signature, stated, stops, bound })
 }
 
 /// The writes before the send, in this order, under the money lock:
@@ -620,19 +632,59 @@ pub(crate) struct Ready<'a> {
     op_id: String,
     signature: String,
     stated: Stated,
+    /// `NodeState::spend_stops` at the press.
+    stops: u64,
+    /// The box and its connection at the press.
+    bound: NodeBound,
+}
+
+/// Payments were stopped (Pause all, or the box refused this app's token), or
+/// the box or its connection changed, after the press and before the send.
+pub(crate) const STOPPED_BEFORE_SEND: &str = "Payments were stopped, or your box or its connection changed, before this payment left. Nothing was paid.";
+
+fn stopped_before_send() -> ActionError {
+    ActionError::new("not_dispatched", STOPPED_BEFORE_SEND)
 }
 
 /// Sends the signed approval, which pays, and reads what came of it. The only
 /// place the approval leaves: from here on nothing is proven by a lost answer.
 async fn send(state: &NodeState, key_id: &str, ready: Ready<'_>) -> Result<act::PaymentReceipt, ActionError> {
-    let Ready { _money, journal, mut pending, path, op_id, signature, stated } = ready;
-    let sent = exchange(
+    let Ready { _money, journal, mut pending, path, op_id, signature, stated, stops, bound } = ready;
+    // Asked right before the bytes leave, and again before a retry after a
+    // new token: payments not paused, not stopped since the press, and the
+    // same box over the same connection. Pause all does not wait for the
+    // money lock, so only this check, at the send itself, binds it.
+    let held_back = std::sync::atomic::AtomicBool::new(false);
+    let open = || {
+        let open = spend_stops(state) == stops && bound.holds(state) && budget_paused(state).is_ok_and(|paused| !paused);
+        if !open { held_back.store(true, Ordering::SeqCst); }
+        open
+    };
+    let sent = call_api_gated(
         state,
+        None,
         reqwest::Method::POST,
         &format!("{path}/approve"),
         Some(serde_json::json!({"approver_key_id": key_id, "signature": signature})),
+        Some(&open),
     )
     .await;
+    if held_back.load(Ordering::SeqCst) {
+        // Never sent: at most an earlier try the box refused for its token,
+        // which it did not act on. Saved as never sent first, so the next
+        // check on this box clears it if the undo below fails or cannot run.
+        // The book entry is the press-time box's: taken back here only while
+        // that box is still the one in use, else when it is again.
+        pending.dispatched_at = None;
+        let saved = journal.save(&pending).is_ok();
+        let same_box = state.node_id.lock().unwrap().as_deref() == Some(pending.node_id.as_str());
+        if saved && same_box {
+            let _ = undo(state, &journal, &pending);
+        }
+        let why = refuse_if_paused(state).err().filter(|e| e.code == "budget_paused").unwrap_or_else(stopped_before_send);
+        return Err(NotSent::from(why).into());
+    }
+    let sent = sent.ok().map(|(s, t)| (s.as_u16(), t));
     let mut used = false;
     // The box answered this approval with a refusal: its handler is done.
     let mut refused: Option<(u16, String)> = None;

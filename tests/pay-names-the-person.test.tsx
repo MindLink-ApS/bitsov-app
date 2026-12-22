@@ -96,6 +96,15 @@ describe('one short form of a payee key', () => {
     const key = `02${'5a'.repeat(31)}cd`;
     expect(shortPayee(key)).toBe(`${key.slice(0, head)}…${key.slice(-tail)}`);
   });
+
+  it('a name is said beside the key, in the review as in Touch ID: “Robin (025a5a5a…5a5a)”', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync('src-tauri/src/pay_once.rs', 'utf8');
+    expect(src, 'Touch ID no longer says the key beside the name').toContain('Some(name) => format!("{name} ({key})"),');
+    const copy = readFileSync('src/appCopy.ts', 'utf8');
+    expect(copy).toContain('"payeeTheirs": "Pays {0} ({1}).",');
+    expect(copy).toContain('"payeeTheirs": "Betaler til {0} ({1}).",');
+  });
 });
 
 describe('paying a friend from the chat', () => {
@@ -155,7 +164,7 @@ describe('paying a friend from the chat', () => {
 
   it('the box proved the key: the review names the friend, no warning, and the host is told whom', async () => {
     const host = await review(stubHost({ localOwner: true, caps: CAPS }, { peers_list: peers(PAYEE) }));
-    expect(text('[data-payee="theirs"]')).toBe('Pays Robin’s box.');
+    expect(text('[data-payee="theirs"]')).toBe('Pays Robin (025a5a5a…5a5a).');
     expect($('.payee.unverified')).toBeNull();
     click('[data-pay-confirm]');
     await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));

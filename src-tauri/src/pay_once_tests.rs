@@ -126,8 +126,9 @@ fn the_touch_id_text_is_the_host_decode_and_never_the_payees_words() {
     assert_eq!(text, format!("Pay 1 sat to {short}, at most {most} with the fee. This payment only."));
     // In the app's language, amount first, then who, then the most it can cost.
     assert_eq!(prompt(&p, &stated, None, Lang::Da), format!("Betal 1 sat til {short}, højst {most} med gebyr. Kun denne betaling."));
-    assert_eq!(prompt(&p, &stated, Some("Anna"), Lang::Da), format!("Betal 1 sat til Anna, højst {most} med gebyr. Kun denne betaling."));
-    assert_eq!(prompt(&p, &stated, Some("Anna"), Lang::En), format!("Pay 1 sat to Anna, at most {most} with the fee. This payment only."));
+    // A name, which only the page gives, goes beside the key the box stated, never in its place.
+    assert_eq!(prompt(&p, &stated, Some("Anna"), Lang::Da), format!("Betal 1 sat til Anna ({short}), højst {most} med gebyr. Kun denne betaling."));
+    assert_eq!(prompt(&p, &stated, Some("Anna"), Lang::En), format!("Pay 1 sat to Anna ({short}), at most {most} with the fee. This payment only."));
     assert_eq!(Lang::from_tag(Some("da")), Lang::Da);
     assert_eq!(Lang::from_tag(Some("da-DK")), Lang::Da);
     for tag in [Some("en"), Some("de"), Some(""), None, Some("da\nPay")] {
@@ -190,8 +191,10 @@ async fn the_touch_id_text_names_the_contact_only_for_the_key_the_box_proved() {
         server.await.unwrap();
         let said = said.lock().unwrap().clone();
         assert!(said.starts_with("Betal 1 sat til "), "{said}");
-        assert_eq!(said.contains("til Anna,"), named, "{peers} → {said}");
-        assert_eq!(said.contains("0324653e…"), !named, "{said}");
+        assert_eq!(said.contains("til Anna ("), named, "{peers} → {said}");
+        // The payee's own key, from the box's statement, named or not.
+        let short = format!("0324653e…{}", &p.payee[p.payee.len() - 4..]);
+        assert!(said.contains(&format!(" {short}")) || said.contains(&format!("({short})")), "{said}");
     }
     // A name that is not plain is never looked up and never said.
     let mut replies = up_to_signature(&p);
@@ -1170,4 +1173,134 @@ async fn a_stop_after_the_last_save_is_settled_only_by_the_boxs_record() {
     server.await.unwrap();
     assert!(pending(&later).is_none());
     assert_eq!(book(&later), vec![]);
+}
+
+/// What can happen between the press and the bytes leaving, while the host
+/// waits there (taking its credential, or after a new one).
+#[derive(Debug, Clone, Copy)]
+enum Gap { PauseAll, SpendingStopped, OtherBox, Reconnected }
+
+fn happens(state: &NodeState, gap: Gap) {
+    match gap {
+        Gap::PauseAll => { do_budget_pause(state).unwrap(); }
+        Gap::SpendingStopped => stop_spending(state),
+        Gap::OtherBox => *state.node_id.lock().unwrap() = Some("03".to_owned() + &"ef".repeat(32)),
+        Gap::Reconnected => *state.network_auth_epoch.lock().unwrap() += 1,
+    }
+}
+
+/// Not sent, and nothing kept: no row, no book entry, Pay free again, also
+/// after a restart. When another box came in, the attempt is the press-time
+/// box's: kept as never sent, and that box's next check clears it asking nobody.
+async fn nothing_kept(state: &NodeState, dir: &tempfile::TempDir, gap: Gap, what: &str) {
+    let fresh = restarted(dir);
+    if matches!(gap, Gap::OtherBox) {
+        let kept = pending(state).expect("kept for the press-time box");
+        assert!(kept.dispatched_at.is_none(), "{what}: a row that looks sent");
+        do_spend_reconcile(&fresh).await.unwrap();
+    } else {
+        assert!(pending(state).is_none(), "{what}: journaled");
+        assert_eq!(book(state), vec![], "{what}: held in the book");
+    }
+    assert!(pending(&fresh).is_none(), "{what}: journaled after a restart");
+    assert_eq!(book(&fresh), vec![], "{what}: held after a restart");
+    assert!(no_pending_spend(&fresh).is_ok(), "{what}: fenced after a restart");
+}
+
+async fn reaches(arrived: &tokio::sync::Notify, what: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), arrived.notified())
+        .await
+        .unwrap_or_else(|_| panic!("{what}: the send was never checked right before it left"));
+}
+
+/// Pause all, a stop of spending, another box or a new connection, landing
+/// after the last check under the money lock and before the signed approval
+/// leaves: it never leaves, and the attempt is taken back as never sent.
+#[tokio::test]
+async fn a_stop_or_a_change_right_before_the_send_keeps_the_approval_here() {
+    let p = payment();
+    for gap in [Gap::PauseAll, Gap::SpendingStopped, Gap::OtherBox, Gap::Reconnected] {
+        let what = format!("{gap:?}");
+        let (state, seen, server) = scripted(up_to_signature(&p)).await;
+        let dir = with_journal(&state);
+        let (arrived, release) = pause_points::arm(&state.api_base, "gated_before_send");
+        let paying = { let state = state.clone(); let p = p.clone(); tokio::spawn(async move { approve_and_pay(&state, "requester", KEY, &p, signs).await }) };
+        reaches(&arrived, &what).await;
+        happens(&state, gap);
+        release.notify_one();
+        let err = paying.await.unwrap().unwrap_err();
+        server.await.unwrap();
+        assert!(not_sent_code(err.code), "{what}: {} ({})", err.code, err.message);
+        let words = if matches!(gap, Gap::PauseAll) { "Payments are paused. Resume them to send." } else { STOPPED_BEFORE_SEND };
+        assert_eq!(err.message, words, "{what}");
+        assert!(seen.lock().unwrap().iter().all(|(l, _)| *l != approve()), "{what}: the approval was sent");
+        nothing_kept(&state, &dir, gap, &what).await;
+    }
+}
+
+/// The box refuses the first try for its token; the app gets a new one and
+/// tries again. The same check runs before that second try, so Pause all (or
+/// any change) during the re-authentication keeps the approval here too.
+#[tokio::test]
+async fn a_stop_or_a_change_during_the_re_authentication_keeps_the_approval_here() {
+    let p = payment();
+    for gap in [Gap::PauseAll, Gap::SpendingStopped, Gap::OtherBox, Gap::Reconnected] {
+        let what = format!("{gap:?}");
+        let mut replies = up_to_signature(&p);
+        replies.push((approve(), 401, json!({"error": "unauthorized"})));
+        replies.push((line("POST", "/auth/local"), 200, json!({"token": "test-new-token"})));
+        // This app's credential is a local one here, so the retry gets a new token from the box.
+        let hook: Box<dyn FnOnce(&NodeState) + Send> = Box::new(|state| *state.auth.lock().unwrap() = AuthMode::Local);
+        let (state, seen, server) = crate::app::weekly_budget::tests::scripted_hook(replies, Some((4, hook))).await;
+        let dir = with_journal(&state);
+        let (_, first) = pause_points::arm(&state.api_base, "gated_before_send");
+        first.notify_one();
+        let (arrived, release) = pause_points::arm(&state.api_base, "gated_before_send");
+        let paying = { let state = state.clone(); let p = p.clone(); tokio::spawn(async move { approve_and_pay(&state, "requester", KEY, &p, signs).await }) };
+        reaches(&arrived, &what).await;
+        happens(&state, gap);
+        release.notify_one();
+        let err = paying.await.unwrap().unwrap_err();
+        server.await.unwrap();
+        assert!(not_sent_code(err.code), "{what}: {} ({})", err.code, err.message);
+        let sent = seen.lock().unwrap().iter().filter(|(l, _)| *l == approve()).count();
+        assert_eq!(sent, 1, "{what}: only the try the box refused for its token");
+        nothing_kept(&state, &dir, gap, &what).await;
+    }
+}
+
+/// A page that names someone else for a payee: the name is the page's and the
+/// host cannot know it is wrong, so Touch ID always says the key the box
+/// stated beside it. Whatever name or contact the page sends, the key said is
+/// the payee's, and no other key is ever said.
+#[tokio::test]
+async fn a_forged_name_never_hides_whom_the_payment_goes_to() {
+    let p = payment();
+    let short = format!("{}…{}", &p.payee[..8], &p.payee[p.payee.len() - 4..]);
+    let other = format!("02{}", "5a".repeat(32));
+    let contact = "a".repeat(64);
+    for name in ["Robin", "Mum", "Anna-Marie O'Neil", "Zoë"] {
+        for lang in [Lang::En, Lang::Da] {
+            let mut replies = up_to_signature(&p);
+            // The box proved this contact's key is the payee: the page's name is said.
+            replies.push((line("GET", "/peers"), 200, json!([{"node_id": contact, "proven_ln_pubkey": p.payee}])));
+            replies.push((approve(), 200, settled(&p)));
+            let (state, _seen, server) = scripted(replies).await;
+            let _dir = with_journal(&state);
+            let said = Arc::new(Mutex::new(String::new()));
+            let keep = said.clone();
+            let who = Who { contact: Some(contact.clone()), name: Some(name.into()), lang };
+            approve_and_pay_as(&state, "requester", KEY, &p, &who, move |_, reason| {
+                *keep.lock().unwrap() = reason;
+                std::future::ready(Ok("3045".to_string()))
+            })
+            .await
+            .unwrap();
+            server.await.unwrap();
+            let said = said.lock().unwrap().clone();
+            assert!(said.contains(&format!("{name} ({short}),")), "{said}");
+            assert!(!said.contains(&other[..8]), "{said}");
+            assert_eq!(said.matches('…').count(), 1, "one key only: {said}");
+        }
+    }
 }

@@ -319,6 +319,25 @@ describe('paying a request on the box’s own Mac', () => {
     for (const cmd of [...OTHER_MONEY, 'payment_pay_once']) expect(host.used(cmd), cmd).toHaveLength(0);
   });
 
+  it.each([
+    ['en', 'The payment is not settled yet. The amount is held, and you can’t pay a new bill until it is settled.', 'Do not pay the same bill again.'],
+    ['da', 'Betalingen er ikke afklaret endnu. Beløbet er reserveret, og du kan ikke betale en ny regning, før den er afklaret.', 'Betal ikke den samme regning igen.'],
+  ] as const)('%s: Wallet Send, a payment under way: the held amount and not to pay again, never the plain waiting line', async (locale, held, again) => {
+    setLanguagePref(locale);
+    stubHost({ localOwner: true, caps: CAPS }, {
+      payment_pay_once: (args) => ({ method: 'invoice', amount_msat: args!.amount_msat, max_routing_fee_msat: 5000, status: 'in_flight' }),
+    });
+    await openWalletSend();
+    type('[data-send-to]', INVOICE);
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(false));
+    click('[data-send-review]');
+    await vi.waitFor(() => expect($('[data-wallet-confirm]')).not.toBeNull());
+    click('[data-wallet-confirm]');
+    await vi.waitFor(() => expect($('[data-send-result]')).not.toBeNull());
+    expect(text('[data-send-result]')).toContain(held);
+    expect(text('[data-send-result]')).toContain(again);
+  });
+
   it('a refusal from the box is said in plain words and leaves no unknown payment behind', async () => {
     const host = stubHost({ localOwner: true, caps: CAPS }, {
       payment_pay_once: () => { throw { code: 'pay_refused', reason: 'payment_limit_daily', message: 'This is more than may leave your box in the last 24 hours. Messages and payments count together. Nothing was paid.' }; },

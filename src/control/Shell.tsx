@@ -5042,7 +5042,7 @@ function PayeeLine(props: { payee: string; peer: string; name: string; direct?: 
   const said = () => plainName(petnameOf(props.peer));
   return (
     <span class="payee" classList={{ unverified: v().kind === 'not_theirs' }} data-payee={v().kind} title={props.payee}>
-      {v().kind === 'theirs' ? (said() ? tr('payeeTheirs', possessive(said()!)) : tr('payeeTheirsKey', shortPayee(props.payee)))
+      {v().kind === 'theirs' ? (said() ? tr('payeeTheirs', said()!, shortPayee(props.payee)) : tr('payeeTheirsKey', shortPayee(props.payee)))
         : v().kind === 'not_theirs' ? tr('payeeNotTheirs', possessive(v().name))
         : v().kind === 'direct' ? tr('payeeDirect', shortPayee(props.payee))
         : tr('payeeNoName', shortPayee(props.payee))}

@@ -863,6 +863,8 @@ function SendView(props: {
   const confirm = async () => {
     const rv = review();
     if (!rv || props.moneyBlocked || props.hold || busy() || windowClosed() || way() === 'cannot' || precheck() !== null) return;
+    // The route it went by, read now: clearing the form below would read it as a plain window.
+    const path = way();
     // Consumed at dispatch: one review pays at most once.
     setReview(null);
     setBusy(true);
@@ -878,7 +880,7 @@ function SendView(props: {
         const knownFee = receipt.fee_paid_msat !== undefined && Number.isSafeInteger(receipt.fee_paid_msat) && receipt.fee_paid_msat >= 0;
         setResult({ ok: true, settledMsat: receipt.amount_msat, text: knownFee ? t('extraNetworkFee', fmtAmount(receipt.fee_paid_msat!, 'up')) : t('extraNetworkFeeUnknown') });
       } else {
-        setResult({ ok: receipt.status !== 'failed', text: receipt.status === 'failed' ? t('extraPaymentFailed') : way() === 'one_approval' ? t('payInFlight') : t('extraPaymentInProgressSettlementIsNotConfirmedYet') });
+        setResult({ ok: receipt.status !== 'failed', text: receipt.status === 'failed' ? t('extraPaymentFailed') : path === 'one_approval' ? t('payInFlight') : t('extraPaymentInProgressSettlementIsNotConfirmedYet') });
       }
     } else {
       setResult({ ok: false, text: r.error.message });

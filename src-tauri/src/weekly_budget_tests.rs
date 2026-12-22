@@ -201,7 +201,7 @@ type Hook = (usize, Box<dyn FnOnce(&NodeState) + Send>);
 
 /// `scripted`, running `hook` on the state right before the reply to request
 /// number `hook.0` (counted from 0) is sent.
-async fn scripted_hook(replies: Vec<(String, u16, Value)>, hook: Option<Hook>) -> (Arc<NodeState>, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
+pub(crate) async fn scripted_hook(replies: Vec<(String, u16, Value)>, hook: Option<Hook>) -> (Arc<NodeState>, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
