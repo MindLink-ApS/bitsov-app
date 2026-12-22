@@ -164,6 +164,16 @@ impl Keeper {
     /// The start was refused before there was a process.
     pub(super) fn refused(&self, end: End) { self.book.lock().unwrap().phase = Phase::Ended(end); }
 
+    /// The box that replaced `ended` is signed in to. Asked and written under one lock, and by the
+    /// box the restart belongs to: if the new one has ended too, its own end stands.
+    fn came_back(&self, ended: &Arc<SharedChild>) {
+        let mut book = self.book.lock().unwrap();
+        if book.phase.restarts(ended) {
+            book.phase = Phase::Idle;
+            book.first_end = None;
+        }
+    }
+
     /// The restart of `ended` failed for a reason of its own, unless somebody else took over.
     fn failed(&self, ended: &Arc<SharedChild>, end: End) {
         let mut book = self.book.lock().unwrap();
@@ -379,11 +389,7 @@ async fn start(app: &AppHandle<impl tauri::Runtime>, child: &Arc<SharedChild>) {
         *state.token.lock().unwrap() = None;
         set_error(&state, "The box that came back is not the one that stopped. Nothing is sent through it.");
     }
-    let mut book = keeper.book.lock().unwrap();
-    if book.phase.restarts(child) {
-        book.phase = Phase::Idle;
-        book.first_end = None;
-    }
+    keeper.came_back(child);
 }
 
 #[cfg(test)]

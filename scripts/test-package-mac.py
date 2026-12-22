@@ -3,10 +3,12 @@
 import datetime
 import hashlib
 import json
+import os
 import plistlib
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -70,8 +72,15 @@ elif name == "npm":
     shutil.copy2("src-tauri/bin/konsensus-aarch64-apple-darwin", app / "Contents/MacOS/konsensus")
     shutil.copy2("src-tauri/bin/bitsov-mcp-aarch64-apple-darwin", app / "Contents/MacOS/bitsov-mcp")
     (app / "Contents/Resources/icon.icns").write_bytes(b"icns")
+    # Tauri writes the configured version (the release config's, for a release) into Info.plist.
+    version = json.loads(pathlib.Path("src-tauri/tauri.conf.json").read_text())["version"]
+    if release:
+        version = json.loads(pathlib.Path("src-tauri/target/release-version.conf.json").read_text())["version"]
+    if scenario == "plist-version-wrong":
+        version = "0.0.1"
     with (app / "Contents/Info.plist").open("wb") as f:
-        plistlib.dump({"LSMinimumSystemVersion": "11.0", "CFBundleIdentifier": "org.example.client"}, f)
+        plistlib.dump({"LSMinimumSystemVersion": "11.0", "CFBundleIdentifier": "org.example.client",
+                       "CFBundleShortVersionString": version, "CFBundleVersion": version}, f)
     pathlib.Path("dist").mkdir(exist_ok=True)
     pathlib.Path("dist/index.html").write_text("release")
     flags_file = pathlib.Path("dist/build-flags.json")
@@ -82,7 +91,8 @@ elif name == "npm":
         e = os.environ
         cap = e.get("VITE_BETA_FUNDING_CAP_SATS", "")
         flags_file.write_text(json.dumps({
-            "app_version": e.get("BITSOV_APP_VERSION", ""), "network": e.get("BITSOV_BUILD_NETWORK", ""),
+            "app_version": {"shows-version-wrong": "0.4.1", "shows-version-null": None, "shows-version-empty": ""}.get(
+                scenario, e.get("BITSOV_APP_VERSION", "")), "network": e.get("BITSOV_BUILD_NETWORK", ""),
             "starter_balance": "1" if e.get("VITE_STARTER_BALANCE") == "1" else "0",
             "starter_auto": "1" if e.get("VITE_STARTER_AUTO") == "1" else "0",
             "spend_limits": "1" if e.get("VITE_BETA_SPEND_LIMITS") == "1" and scenario != "flags-wrong" else "0",
@@ -90,6 +100,10 @@ elif name == "npm":
             "call_video": "node" if e.get("VITE_CALL_VIDEO") == "node" else "off",
             "call_seal": "sealed" if e.get("VITE_CALL_SEAL") == "sealed" else "off",
             "rail_advanced": "off" if e.get("VITE_RAIL_ADVANCED") in ("0", "off") else "on"}))
+        if scenario == "shows-version-absent":
+            written = json.loads(flags_file.read_text())
+            del written["app_version"]
+            flags_file.write_text(json.dumps(written))
     if scenario == "invalid-app":
         binary.unlink()
     framework = app / "Contents/Frameworks/Example.framework/Versions/A"
@@ -147,6 +161,11 @@ elif name == "codesign":
                 f.write(b"signature")
     elif args == ["-dv", "--verbose=4", str(app)]:
         print("TeamIdentifier=ABCDE12345", file=sys.stderr)
+    elif args[:1] == ["-dvv"]:
+        identity = os.environ.get("BITSOV_MAC_SIGNING_IDENTITY", "-")
+        print("Identifier=org.example.client", file=sys.stderr)
+        print("Authority=" + ("adhoc" if identity == "-" else identity), file=sys.stderr)
+        print("TeamIdentifier=ABCDE12345", file=sys.stderr)
     elif any(a.startswith("--extract-certificates") for a in args):
         # Real codesign takes the prefix only as --extract-certificates=PREFIX; a
         # separate word is read as the file to display and fails.
@@ -177,6 +196,8 @@ elif name == "spctl":
     assert args == ["-a", "-vv", "-t", "exec", str(app)], args
     if os.environ["BITSOV_MAC_NOTARY_PROFILE"] and scenario != "gatekeeper-fail":
         print("accepted", file=sys.stderr)
+        print("source=Notarized Developer ID", file=sys.stderr)
+        print("origin=" + os.environ["BITSOV_MAC_SIGNING_IDENTITY"], file=sys.stderr)
         sys.exit(0)
     print("rejected (ad-hoc signature)", file=sys.stderr)
     sys.exit(3)
@@ -187,6 +208,10 @@ elif name == "ditto":
         assert args[0] == str(app), args
         shutil.copytree(args[0], args[1], symlinks=True)
 elif name == "xcrun":
+    if args[:2] == ["stapler", "validate"]:
+        # A ticket is there only after a notarization that stapled it.
+        stapled = os.environ.get("BITSOV_MAC_NOTARY_PROFILE") and scenario != "not-stapled"
+        sys.exit(0 if stapled else 65)
     if scenario == "notary-fail":
         sys.exit(42)
 elif name not in ("otool",):
@@ -549,6 +574,17 @@ class ReleaseTests(unittest.TestCase):
             ("BITSOV_STARTER_HUB_ADDR", "127.0.0.1:9736", "an address no other Mac can reach"),
             ("BITSOV_STARTER_HUB_ADDR", "0.0.0.0:9736", "an address no other Mac can reach"),
             ("BITSOV_STARTER_HUB_ADDR", "[::1]:9736", "an address no other Mac can reach"),
+            # IPv4 inside IPv6 (mapped, NAT64, 6to4) is judged as that IPv4 address.
+            ("BITSOV_STARTER_HUB_ADDR", "[::ffff:127.0.0.1]:9736", "an address no other Mac can reach"),
+            ("BITSOV_STARTER_HUB_ADDR", "[::ffff:7f00:1]:9736", "an address no other Mac can reach"),
+            ("BITSOV_STARTER_HUB_ADDR", "[::ffff:192.0.2.1]:9736", "a documentation or test address"),
+            ("BITSOV_STARTER_HUB_ADDR", "[::ffff:198.18.0.5]:9736", "a documentation or test address"),
+            ("BITSOV_STARTER_HUB_ADDR", "[64:ff9b::c000:201]:9736", "a documentation or test address"),
+            ("BITSOV_STARTER_HUB_ADDR", "[2002:7f00:1::1]:9736", "an address no other Mac can reach"),
+            ("BITSOV_STARTER_HUB_ADDR", "[::ffff:10.1.2.3]:9736", "a private address"),
+            ("BITSOV_STARTER_HUB_ADDR", "[3fff::5]:9736", "a documentation or test address"),
+            ("BITSOV_STARTER_HUB_ADDR", "[2001:2::5]:9736", "a documentation or test address"),
+            ("BITSOV_STARTER_HUB_ADDR", "192.0.0.8:9736", "a documentation or test address"),
             ("BITSOV_STARTER_HUB_ADDR", "10.1.2.3:9736", "a private address"),
             ("BITSOV_STARTER_HUB_ADDR", "172.16.4.5:9736", "a private address"),
             ("BITSOV_STARTER_HUB_ADDR", "hub.starter-beta.zz:9736", "BITSOV_STARTER_HUB_ADDR must be ip:port"),
@@ -575,6 +611,15 @@ class ReleaseTests(unittest.TestCase):
         # Never what no other Mac can reach, even then.
         self.refused(*self.release(BITSOV_STARTER_HUB_ADDR="127.0.0.1:9736", BITSOV_HUB_PRIVATE_OK="1")[:2],
                      "an address no other Mac can reach")
+        # Nor a loopback, test or documentation address dressed as IPv6.
+        for value, words in (("[::ffff:127.0.0.1]:9736", "an address no other Mac can reach"),
+                             ("[::ffff:192.0.2.1]:9736", "a documentation or test address"),
+                             ("[64:ff9b::7f00:1]:9736", "an address no other Mac can reach"),
+                             ("[::ffff:198.51.100.7]:9736", "a documentation or test address")):
+            with self.subTest(value=value):
+                self.refused(*self.release(BITSOV_STARTER_HUB_ADDR=value, BITSOV_HUB_PRIVATE_OK="1")[:2], words)
+        ok = self.release(BITSOV_STARTER_HUB_ADDR="[::ffff:10.1.2.3]:9736", BITSOV_HUB_PRIVATE_OK="1")[0]
+        self.assertEqual(ok.returncode, 0, ok.stdout)
 
     def test_release_refuses_the_starter_balance_off(self):
         for name in ("VITE_STARTER_BALANCE", "VITE_STARTER_AUTO"):
@@ -633,6 +678,49 @@ class ReleaseTests(unittest.TestCase):
                 self.assertFalse(any(e[0] == "hdiutil" or (e[0] == "codesign" and "--sign" in e[1]) for e in events))
                 self.assertFalse(any(k.endswith(".manifest.txt") for k in kept))
 
+    def test_the_drops_version_is_everywhere_a_tester_sees_it(self):
+        result, _, _ = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        for scenario, words in (("plist-version-wrong", "the built app's Info.plist CFBundleShortVersionString is '0.0.1', not BITSOV_APP_VERSION '0.4.2'"),
+                                ("shows-version-wrong", "the app shows version '0.4.1', not '0.4.2'"),
+                                # Missing, null or empty is not this version: it fails, never skips.
+                                ("shows-version-absent", "the app shows version None, not '0.4.2'"),
+                                ("shows-version-null", "the app shows version None, not '0.4.2'"),
+                                ("shows-version-empty", "the app shows version '', not '0.4.2'")):
+            with self.subTest(scenario=scenario):
+                result, events, kept = self.release(scenario)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(words, result.stdout)
+                self.assertFalse(any(e[0] == "hdiutil" for e in events))
+                self.assertFalse(any(k.endswith(".manifest.txt") for k in kept))
+
+    def test_a_release_log_never_names_the_signing_identity(self):
+        identity = "Developer ID Application: Test Person (ABCDE12345)"
+        result, events, kept = self.release(BITSOV_MAC_SIGNING_IDENTITY=identity, BITSOV_MAC_NOTARY_PROFILE="test-profile")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        # It was signed with it, and nothing printed names it or its team.
+        self.assertTrue(any(e[0] == "codesign" and identity in e[1] for e in events))
+        for words in (identity, "Test Person", "ABCDE12345", "Authority=", "origin="):
+            self.assertNotIn(words, result.stdout)
+        self.assertIn("signature: verified (signing identity not printed in a release)", result.stdout)
+        self.assertIn("SIGN: PASS", result.stdout)
+        manifest = next(v for k, v in kept.items() if k.endswith(".manifest.txt"))
+        self.assertIn("notarized: yes\n", manifest)
+        self.assertNotIn(identity, manifest)
+
+    def test_notarized_in_the_manifest_is_what_the_stapler_found(self):
+        identity = "Developer ID Application: Test Person (ABCDE12345)"
+        # A notary profile was set, but no ticket is on the image: not notarized.
+        result, _, kept = self.release("not-stapled", BITSOV_MAC_SIGNING_IDENTITY=identity, BITSOV_MAC_NOTARY_PROFILE="test-profile")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        manifest = next(v for k, v in kept.items() if k.endswith(".manifest.txt"))
+        self.assertIn("notarized: no\n", manifest)
+
+    def test_a_failed_signing_still_fails_a_release(self):
+        result, events, kept = self.release("signature-invalid")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(any(k.endswith(".manifest.txt") for k in kept))
+
     def test_without_release_a_beta_build_is_as_before(self):
         # A stray release environment changes nothing: no flags record, no version input.
         kept = {}
@@ -643,6 +731,42 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("src-tauri/target/release-version.conf.json", build[1])
         self.assertEqual((build[7], build[8]), ("0", "0"), result.stdout)
         self.assertNotIn("RELEASE", result.stdout)
+
+class RedactTests(unittest.TestCase):
+    """release-mac.py redact: a failed release still says why, without who signed it."""
+
+    def redact(self, text, identity="Developer ID Application: Test Person (ABCDE12345)"):
+        env = dict(os.environ, BITSOV_MAC_SIGNING_IDENTITY=identity)
+        return subprocess.run([sys.executable, str(ROOT / "scripts/release-mac.py"), "redact"], input=text, env=env,
+                              text=True, capture_output=True, check=True).stdout
+
+    def test_a_codesign_error_keeps_its_reason(self):
+        log = ("Developer ID Application: Test Person (ABCDE12345): no identity found\n"
+               "Developer ID Application: Test Person (ABCDE12345): ambiguous (matches \"Developer ID Application: "
+               "Test Person (ABCDE12345)\" and \"Developer ID Application: Test Person (ABCDE12345)\" in login.keychain-db)\n"
+               "src/BitSov Beta.app: errSecInternalComponent\n"
+               "error: The timestamp service is not available. (team ABCDE12345)\n")
+        out = self.redact(log)
+        self.assertEqual(out, "[signing identity]: no identity found\n"
+                              "[signing identity]: ambiguous (matches \"[signing identity]\" and \"[signing identity]\" in login.keychain-db)\n"
+                              "src/BitSov Beta.app: errSecInternalComponent\n"
+                              "error: The timestamp service is not available. (team [team])\n")
+
+    def test_lines_that_are_only_the_signer_are_dropped(self):
+        log = ("Executable=/x/BitSov Beta.app/Contents/MacOS/bitsov-app\n"
+               "Authority=Developer ID Application: Test Person (ABCDE12345)\n"
+               "Authority=Developer ID Certification Authority\n"
+               "TeamIdentifier=ABCDE12345\n"
+               "origin=Developer ID Application: Test Person (ABCDE12345)\n"
+               "src/BitSov Beta.app: valid on disk\n")
+        self.assertEqual(self.redact(log), "Executable=/x/BitSov Beta.app/Contents/MacOS/bitsov-app\n"
+                                           "src/BitSov Beta.app: valid on disk\n")
+
+    def test_another_signer_named_in_a_line_is_hidden_too(self):
+        out = self.redact("Apple Development: Someone Else (ZYXWV98765): this identity cannot be used\n")
+        self.assertEqual(out, "[signing identity]: this identity cannot be used\n")
+        self.assertNotIn("ZYXWV98765", out)
+
 
 if __name__ == "__main__":
     unittest.main()
