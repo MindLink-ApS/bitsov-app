@@ -339,6 +339,8 @@ where
     )
     .await;
     let mut used = false;
+    // The box answered this approval with a refusal: its handler is done.
+    let mut refused: Option<(u16, String)> = None;
     let answer = match sent {
         Some((s, text)) if (200..300).contains(&s) => serde_json::from_str::<Value>(&text).ok(),
         Some((s, text)) => {
@@ -352,16 +354,31 @@ where
             // `approval_used`: it failed after the approval. Only the box's
             // record of it (below) proves nothing left; until then it is unknown.
             used = reason == "approval_used";
+            // Only the box's own refusal: never a gateway's, and never one
+            // that may have saved the approval as used (`maybe_saved`).
+            let from_box = (400..500).contains(&s)
+                || (s == 500 && reason == "not_saved")
+                || (s == 503 && value["error"].is_string());
+            if !used && from_box {
+                refused = Some((s, text));
+            }
             None
         }
         None => None,
     };
     // No readable answer: the box's own record of the approval.
-    let answer = match answer {
-        Some(a) => Some(a),
-        None => read_approval(state, &op_id).await,
+    let (answer, read_status) = match answer {
+        Some(a) => (Some(a), None),
+        None => match read_record(state, &op_id).await {
+            Some((s, view)) => (view, Some(s)),
+            None => (None, None),
+        },
     };
     let Some(receipt) = answer.as_ref().and_then(|a| receipt(&a["result"], &stated)) else {
+        if let Some(words) = not_taken(refused.as_ref(), answer.as_ref(), read_status, &op_id, &stated.payment_hash) {
+            finish(state, &journal, &mut pending, Proven::Unpaid)?;
+            return Err(words);
+        }
         return Err(spend_journal::unknown(if used { USED } else { UNKNOWN }));
     };
     let proven = proven(answer.as_ref().unwrap(), &stated.payment_hash, stated.max_total_msat);
@@ -384,11 +401,65 @@ pub(crate) enum Proven {
 
 /// `GET /pair/approval/{op}`: the box's record, or nothing.
 async fn read_approval(state: &NodeState, op_id: &str) -> Option<Value> {
+    read_record(state, op_id).await.and_then(|(_, view)| view)
+}
+
+/// `GET /pair/approval/{op}` with its status kept: `None` when no answer came.
+async fn read_record(state: &NodeState, op_id: &str) -> Option<(u16, Option<Value>)> {
     let path = owner_approval::operation_path(op_id).ok()?;
-    match exchange(state, reqwest::Method::GET, &path, None).await {
-        Some((s, text)) if (200..300).contains(&s) => serde_json::from_str::<Value>(&text).ok(),
-        _ => None,
-    }
+    let (s, text) = exchange(state, reqwest::Method::GET, &path, None).await?;
+    Some((s, if (200..300).contains(&s) { serde_json::from_str::<Value>(&text).ok() } else { None }))
+}
+
+const RAN_OUT: &str = "The approval ran out before your box took it. Nothing was paid. You can pay again.";
+const TOO_MANY: &str = "Your box has taken too many approvals this hour. Nothing was paid. Try again later.";
+const NOT_THIS_DEVICE: &str = "Your box no longer takes approvals from this device. Nothing was paid.";
+
+/// The box refused the approval itself, and its record proves the approval
+/// was never used: nothing could have left, and nobody else can use it.
+/// `None` whenever that is not proven: no refusal came back (the approval
+/// may still be on its way), it was used (`consumed`), or a result exists.
+pub(crate) fn not_taken(
+    refused: Option<&(u16, String)>,
+    view: Option<&Value>,
+    read_status: Option<u16>,
+    op_id: &str,
+    hash: &str,
+) -> Option<ActionError> {
+    let (status, body) = refused?;
+    let gone = |s: u16| matches!(s, 401 | 403 | 404);
+    let ran_out = match view {
+        Some(view) => {
+            if !view["result"].is_null()
+                || view["op_id"].as_str() != Some(op_id)
+                || view["payment"]["payment_hash"].as_str() != Some(hash)
+            {
+                return None;
+            }
+            match view["status"].as_str() {
+                Some("expired") => true,
+                // Refused and still unused: it pays nothing unless signed and sent again.
+                Some("pending") => false,
+                _ => return None,
+            }
+        }
+        // No record for this pairing, and the box refused the approval
+        // before it looked any further (unknown, or this pairing removed).
+        None if gone(*status) && read_status.is_some_and(gone) => *status == 404,
+        None => return None,
+    };
+    let general = owner_approval::refusal(*status, body);
+    let mut error = match *status {
+        _ if matches!(general.code, "approval_off" | "approval_key_cooldown") => return Some(general),
+        _ if ran_out => ActionError::new("pay_refused", RAN_OUT),
+        409 if general.code == "approval_expired" => ActionError::new("pay_refused", RAN_OUT),
+        404 => ActionError::new("pay_refused", RAN_OUT),
+        429 => ActionError::new("pay_refused", TOO_MANY),
+        401 | 403 => ActionError::new("pay_refused", NOT_THIS_DEVICE),
+        _ => ActionError::new("pay_refused", CANT_NOW),
+    };
+    error.reason = general.reason.or_else(|| Some(general.code.to_owned()));
+    Some(error)
 }
 
 /// The box's record of the approval, read for exactly this hash and at most

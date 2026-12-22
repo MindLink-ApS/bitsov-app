@@ -817,6 +817,7 @@ function SendView(props: {
       target: p.kind === 'invoice' ? INVOICE_PAYMENTS_TARGET : KEYSEND_PAYMENTS_TARGET,
       nowMs: props.now,
       invoiceOk: p.kind !== 'invoice' || (inv !== null && inv.amount_msat === p.msat && inv.expires_at_ms > props.now),
+      oneApproval: way() === 'one_approval',
     });
   };
   // Not ready and an unknown result already have their own line below.

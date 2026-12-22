@@ -507,3 +507,77 @@ fn a_payment_approval_is_never_one_that_skips_touch_id() {
     assert!(own.contains("device_sign(blob, message, reason)"));
     assert!(!own.contains("presence::") && !own.contains("Unlocked"));
 }
+
+/// The box refused the approval at the signature for a reason of its own (it
+/// ran out during Touch ID, a key-change pause, too many attempts, a revoked
+/// key, a removed pairing): its record proves the approval unused, so the
+/// attempt ends cleared with plain words. A used approval is never cleared.
+#[tokio::test]
+async fn a_box_refusal_of_the_approval_itself_ends_cleared_unless_the_approval_was_used() {
+    let p = payment();
+    let unused = |status: &str| {
+        let mut v = statement(&p);
+        v["status"] = json!(status);
+        v
+    };
+    let cases: Vec<(&str, (u16, Value), (u16, Value), &str, Option<&str>)> = vec![
+        ("ran out during Touch ID", (409, json!({"error": "expired"})), (200, unused("expired")), "pay_refused", Some(RAN_OUT)),
+        ("ran out and pruned", (404, json!({"error": "unknown operation"})), (404, json!({"error": "unknown operation"})), "pay_refused", Some(RAN_OUT)),
+        ("key-change pause", (409, json!({"error": "paused", "reason": "approval_key_cooldown"})), (200, unused("pending")), "approval_key_cooldown", None),
+        ("too many attempts", (429, json!({"error": "too many"})), (200, unused("pending")), "pay_refused", Some(TOO_MANY)),
+        ("revoked key", (403, json!({"error": "unknown key"})), (200, unused("pending")), "pay_refused", Some(NOT_THIS_DEVICE)),
+        ("removed pairing", (401, json!({"error": "unauthorized"})), (401, json!({"error": "unauthorized"})), "pay_refused", Some(NOT_THIS_DEVICE)),
+        ("not saved", (500, json!({"error": "x", "reason": "not_saved"})), (200, unused("pending")), "pay_refused", Some(CANT_NOW)),
+        ("wallet not ready", (503, json!({"error": "not ready"})), (200, unused("pending")), "pay_refused", Some(CANT_NOW)),
+    ];
+    for (case, refused, record, code, words) in cases {
+        let mut replies = up_to_signature(&p);
+        replies.push((approve(), refused.0, refused.1));
+        replies.push((approval(), record.0, record.1));
+        let (state, _seen, server) = scripted(replies).await;
+        let _dir = with_journal(&state);
+        let err = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string())))
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert_eq!(err.code, code, "{case}: {}", err.message);
+        if let Some(words) = words {
+            assert_eq!(err.message, words, "{case}");
+        }
+        assert!(err.message.contains("Nothing was paid") || code == "approval_key_cooldown", "{case}: {}", err.message);
+        assert!(pending(&state).is_none(), "{case}: a clear way out, nothing left fencing");
+        assert!(book(&state).is_empty(), "{case}: {:?}", book(&state));
+        assert!(no_pending_spend(&state).is_ok(), "{case}");
+    }
+
+    // Never cleared while the approval may have been used, or no box refusal came back.
+    let mut used = statement(&p);
+    used["status"] = json!("consumed");
+    let kept: Vec<(&str, (u16, Value), (u16, Value))> = vec![
+        ("maybe saved, now used", (500, json!({"error": "x", "reason": "maybe_saved"})), (200, used.clone())),
+        ("refused, yet the record says used", (409, json!({"error": "expired"})), (200, used.clone())),
+        ("revoked key, yet the record says used", (403, json!({"error": "x"})), (200, used.clone())),
+        ("a gateway, not the box", (502, json!({})), (200, unused("pending"))),
+        ("a refusal, but the record unread", (429, json!({"error": "x"})), (500, json!({"error": "x"}))),
+        ("pruned, but the record not proven gone", (404, json!({"error": "x"})), (500, json!({"error": "x"}))),
+        ("a record of another payment", (409, json!({"error": "expired"})), (200, {
+            let mut v = unused("expired");
+            v["payment"]["payment_hash"] = json!("ff".repeat(32));
+            v
+        })),
+    ];
+    for (case, refused, record) in kept {
+        let mut replies = up_to_signature(&p);
+        replies.push((approve(), refused.0, refused.1));
+        replies.push((approval(), record.0, record.1));
+        let (state, _seen, server) = scripted(replies).await;
+        let _dir = with_journal(&state);
+        let err = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string())))
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert_eq!(err.code, "spend_unknown", "{case}: {}", err.message);
+        assert!(pending(&state).is_some(), "{case}: kept until the box's record settles it");
+        assert_eq!(book(&state), vec![(p.amount_msat + p.max_fee_msat, false)], "{case}");
+    }
+}

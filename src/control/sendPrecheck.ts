@@ -23,6 +23,12 @@ export type SendPrecheckInput = {
   nowMs: number;
   /** The invoice was read, has not expired, and its amount is this amount (true for a direct payment). */
   invoiceOk: boolean;
+  /**
+   * Paid by one approval for exactly this request (payOnce.ts): no messaging
+   * grant or message budget applies, only the box's own bounds and what can
+   * be sent. The box checks its day and week itself before anything is signed.
+   */
+  oneApproval?: boolean;
 };
 
 export type SendPrecheckCode =
@@ -39,7 +45,7 @@ const satsDown = (msat: number) => groupDigits(String(Math.floor(Math.max(0, msa
 export function sendPrecheck(i: SendPrecheckInput): SendPrecheck | null {
   const fail = (code: SendPrecheckCode, line: string): SendPrecheck => ({ code, line });
   const b = i.budget;
-  const g = b?.node_grant && b.node_grant.expires_at_ms > i.nowMs ? b.node_grant : null;
+  const g = !i.oneApproval && b?.node_grant && b.node_grant.expires_at_ms > i.nowMs ? b.node_grant : null;
   // 1. The box is ready, not paused, no cooldown.
   if (!i.ready) return fail('not_ready', t('precheckNotReady'));
   const br = g?.breakers;
@@ -77,11 +83,11 @@ export function sendPrecheck(i: SendPrecheckInput): SendPrecheck | null {
   // book's rolling week, then of the app's own day (and this row's). A week
   // whose spending is not known makes no claim.
   if (g && i.allInMsat > g.remaining_msat) return fail('grant_left', t('precheckGrantLeft', satsDown(g.remaining_msat)));
-  if (b && b.week_msat !== undefined && b.week_accounted_msat !== undefined) {
+  if (!i.oneApproval && b && b.week_msat !== undefined && b.week_accounted_msat !== undefined) {
     const weekLeft = b.week_msat - b.week_accounted_msat;
     if (i.allInMsat > weekLeft) return fail('week_left', t('precheckWeekLeft', satsDown(weekLeft)));
   }
-  if (b) {
+  if (!i.oneApproval && b) {
     const total = b.accounted_msat ?? b.spent_msat + b.unsettled_msat;
     let left = b.ceiling_msat - total;
     const row = b.rows.find((r) => !r.room && r.target === i.target);

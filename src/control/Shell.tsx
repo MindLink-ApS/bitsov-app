@@ -9067,6 +9067,7 @@ function Composer(props: {
       target: kind === 'invoice' ? INVOICE_PAYMENTS_TARGET : KEYSEND_PAYMENTS_TARGET,
       nowMs: props.now,
       invoiceOk: kind !== 'invoice' || !inv || inv.expires_at_ms > props.now,
+      oneApproval: payWay() === 'one_approval',
     });
   };
   // Not ready and an unknown result already have their own words.

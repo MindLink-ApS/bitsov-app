@@ -32,10 +32,13 @@ describe('which way a request is paid', () => {
     expect(payPath([], false)).toBe('window');
   });
   it('every refusal before the payment is proven unpaid, and has Danish words', () => {
-    for (const code of ['pay_refused', 'pay_once_unavailable', 'approval_changed', 'grant_box_limit']) expect(provenUnpaid(code), code).toBe(true);
+    for (const code of ['pay_refused', 'pay_once_unavailable', 'approval_changed', 'grant_box_limit', 'approval_key_cooldown', 'approval_off']) expect(provenUnpaid(code), code).toBe(true);
     expect(PAY_REFUSAL_REASONS).toHaveLength(12);
     for (const en of [
       "Your box can't pay requests yet. Nothing was paid.",
+      'The approval ran out before your box took it. Nothing was paid. You can pay again.',
+      'Your box has taken too many approvals this hour. Nothing was paid. Try again later.',
+      'Your box no longer takes approvals from this device. Nothing was paid.',
       'This is more than may leave your box today. Messages and payments count together. Nothing was paid.',
       'Your box has spent what it may today. Payments and messages count together. You can write and call again tomorrow. Nothing was sent.',
     ]) expect(hostText(en, 'da'), en).not.toBe(en);
@@ -203,6 +206,50 @@ describe('paying a request on the box’s own Mac', () => {
     await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
     expect(host.used('payment_pay_once')[0].args).toEqual({ bolt11: INVOICE, amount_msat: 2000, max_msat: 7000 });
     for (const cmd of OTHER_MONEY) expect(host.used(cmd), cmd).toHaveLength(0);
+  });
+
+  /** A messaging grant and message budget used up to the last sat: nothing to do with one payment. */
+  const usedUp = (): BudgetView => ({
+    ...budget(), spent_msat: 500_000, week_msat: 25_000_000, week_accounted_msat: 25_000_000,
+    rows: [{ target: A, room: false, limit_msat: 50_000, spent_msat: 50_000 }],
+    node_grant: { expires_at_ms: Date.now() + 86_400_000, budget_msat: 25_000_000, remaining_msat: 0, per_call_max_msat: 1_000,
+      breakers: { limits: { max_payments_per_minute: 5, max_payments_per_hour: 60, max_consecutive_failures: 3, max_msat_per_10_minutes: 12_100_000 },
+        payments_last_minute: 5, payments_last_hour: 60, reserved_msat_last_10_minutes: 12_100_000, consecutive_failures: 0, unresolved_payments: 0, paused: false } },
+  } as BudgetView);
+  const BOUNDS = { reported: true, per_payment_max_msat: 6_010_000, daily_max_msat: 25_000_000, weekly_max_msat: 25_000_000, max_msat_per_10_minutes: 12_100_000 };
+
+  it('a used-up message budget never blocks one payment: Wallet Send and the composer both pay', async () => {
+    const host = stubHost({ localOwner: true, caps: CAPS }, { budget_status: () => usedUp() });
+    await openWalletSend();
+    type('[data-send-to]', INVOICE);
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(false));
+    click('[data-send-review]');
+    await vi.waitFor(() => expect($('[data-wallet-review]')).not.toBeNull());
+    expect($('[data-send-precheck]')).toBeNull();
+    expect($<HTMLButtonElement>('[data-wallet-confirm]')!.disabled).toBe(false);
+    click('[data-wallet-confirm]');
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+    dispose?.(); mount.remove(); vi.unstubAllGlobals();
+    const again = stubHost({ localOwner: true, caps: CAPS }, { budget_status: () => usedUp() });
+    await openComposerPay();
+    type('[data-pay-invoice]', INVOICE);
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-send]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    click('[data-pay-confirm]');
+    await vi.waitFor(() => expect(again.used('payment_pay_once')).toHaveLength(1));
+  });
+
+  it('the box’s own per-payment bound still stops it before anything is pressed', async () => {
+    const host = stubHost({ localOwner: true, caps: CAPS }, { budget_status: () => ({ ...usedUp(), spend_bounds: { ...BOUNDS, per_payment_max_msat: 5_000 } }) });
+    await openWalletSend();
+    type('[data-send-to]', INVOICE);
+    await vi.waitFor(() => expect($('[data-send-precheck="per_payment"]')).not.toBeNull());
+    expect(text('[data-send-precheck]')).toBe('One payment can be at most 5 sats.');
+    expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(true);
+    $<HTMLFormElement>('[data-wallet-send] form')!.requestSubmit();
+    await vi.waitFor(() => true);
+    expect(host.used('payment_pay_once')).toHaveLength(0);
   });
 
   it('the composer on a box that cannot pay a request: one plain line, Pay off, no approval card', async () => {
