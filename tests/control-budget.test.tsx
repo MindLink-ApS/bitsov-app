@@ -2784,6 +2784,55 @@ describe('invisible payments in the composer and the context panel', () => {
     });
   });
 
+
+  // The thread header and the line under the composer, state by state: what a sighted owner
+  // reads must be true, and must say why Send is off. Kept to one short line, only when Send is off.
+  describe('header truth', () => {
+    const chip = () => text('.track-head [data-head-chip]').trim();
+    const statusOf = () => $<HTMLElement>('.track-head [data-head-status]');
+    const shownReason = () => {
+      const r = $('[data-send-disabled-reason]');
+      return r && !r.classList.contains('sr-only') ? r.textContent : null;
+    };
+
+    it('Send off because the contact budget is used up: the reason is in sight', async () => {
+      stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 50_000 }]));
+      await openShell();
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true));
+      expect(shownReason()).toBe('Budget used up');
+    });
+
+    it('Send off while the budget waits for approval at the box: the reason is in sight', async () => {
+      stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }], { waiting_for_owner: true, autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null } }));
+      await openShell();
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true));
+      expect(shownReason()).toBe('Waiting for approval');
+    });
+
+    it('nothing is said under the input when Send is on, or before anything is typed', async () => {
+      stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]));
+      await openShell();
+      expect(shownReason()).toBeNull();
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      expect(shownReason()).toBeNull();
+    });
+
+    it('a room never claims online: it shows its members, not a reachability it does not know', async () => {
+      stubHost(open([{ target: ROOM, room: true, limit_msat: 50_000, spent_msat: 0 }]), {
+        room_quote: () => ({ room_id: ROOM, members: [{ node_id: ROBIN, msat: 2000, max_routing_fee_msat: 0, advertised: true, connected: false }],
+          total_msat: 2000, max_routing_fee_msat: 0, unreachable: [ROBIN], estimate: false }),
+      });
+      await openShell();
+      $<HTMLButtonElement>(`[data-track="room:${ROOM}"]`)!.click();
+      await waitFor(() => expect(chip()).toBe('2 sats · 1 member'));
+      expect(statusOf()?.dataset.headStatus).not.toBe('online');
+      expect(text('.track-head [data-composer-info] > summary')).not.toMatch(/online/);
+    });
+  });
+
 });
 
 describe('budget rules', () => {

@@ -4,7 +4,8 @@ import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import type { Source } from '../src/control/source';
 
-// Under the composer: one short line about the price or send state, at most one action.
+// The price's state is one short line, now in the thread header (behind its ⓘ, with its refresh);
+// under the composer only what asks something of the owner stays in sight.
 const A = 'a'.repeat(64);
 let dispose: (() => void) | undefined;
 let mount: HTMLElement;
@@ -44,6 +45,8 @@ const everyoneAway = (source: ReturnType<typeof sourceForSend>) => {
   source.peers = async () => (await read()).map((p) => ({ ...p, connected: false }));
 };
 const count = (text: string, part: string) => text.split(part).length - 1;
+/** The header's line for the price, behind its ⓘ. */
+const headLine = () => mount.querySelector('.track-head [data-head-problem]')?.textContent ?? '';
 
 it.each([
   ['en-US', `Quote unavailable: ${OFFLINE}`, 'Robin is offline. Try again when they are online.'],
@@ -57,8 +60,9 @@ it.each([
   await open(source);
   await vi.waitFor(() => expect(line()).toBe(expected));
   const shown = visibleUnderComposer();
-  expect(count(shown, expected)).toBe(1);
-  expect(shown).not.toMatch(/\/messages|failed \(|\(400\)|Quote unavailable/);
+  expect(count(shown, expected)).toBe(0);
+  expect(headLine()).toBe(expected);
+  expect(shown + headLine()).not.toMatch(/\/messages|failed \(|\(400\)|Quote unavailable/);
   expect(mount.querySelectorAll('[data-price-retry]').length).toBe(1);
   expect($<HTMLButtonElement>('[data-send]').disabled).toBe(true);
 });
@@ -69,8 +73,9 @@ it('says the price cannot be read, never the host text, for any other quote fail
   await open(source);
   await vi.waitFor(() => expect(line()).toBe('The price can’t be read right now.'));
   const shown = visibleUnderComposer();
-  expect(shown).not.toMatch(/\/messages|failed \(|502|bad gateway/);
-  expect(count(shown, 'The price can’t be read right now.')).toBe(1);
+  expect(shown + headLine()).not.toMatch(/\/messages|failed \(|502|bad gateway/);
+  expect(count(shown, 'The price can’t be read right now.')).toBe(0);
+  expect(headLine()).toBe('The price can’t be read right now.');
   expect(mount.querySelectorAll('[data-price-retry]').length).toBe(1);
   // The detail stays behind the ⓘ, folded away.
   expect($('[data-composer-info] [data-price-detail]')?.textContent).toContain('bad gateway');
@@ -85,8 +90,9 @@ it('names an offline contact when their own first-contact quote is refused', asy
   await open(source);
   await vi.waitFor(() => expect(line()).toBe('Robin is offline. Try again when they are online.'));
   const shown = visibleUnderComposer();
-  expect(count(shown, 'Robin is offline.')).toBe(1);
-  expect(shown).not.toMatch(/\/messages|failed \(/);
+  expect(count(shown, 'Robin is offline.')).toBe(0);
+  expect(headLine()).toBe('Robin is offline. Try again when they are online.');
+  expect(shown + headLine()).not.toMatch(/\/messages|failed \(/);
   expect(mount.querySelectorAll('[data-price-retry]').length).toBe(1);
 });
 
