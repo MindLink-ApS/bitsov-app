@@ -7,6 +7,8 @@ import './boxStarting.css';
 
 /** How long an ordinary start may take before the page says it is slow. A UI cue, not a result. */
 export const START_SLOW_MS = 20_000;
+/** From here waiting is no longer the only thing on offer, whatever the host has said. */
+export const START_STUCK_MS = 60_000;
 
 /**
  * The page a returning owner meets while the box starts: never the setup. The messages and
@@ -25,14 +27,19 @@ export function BoxStarting(props: {
   signInFailed: boolean;
   onRetrySignIn: () => void | Promise<void>;
   onQuit: () => Promise<void>;
+  /** Opens the setup, where a new link can be scanned or pasted (a box elsewhere). */
+  onChangeBox: () => void;
 }) {
   const [late, setLate] = createSignal(false);
   const timer = setTimeout(() => setLate(true), START_SLOW_MS);
-  onCleanup(() => clearTimeout(timer));
+  const [stuck, setStuck] = createSignal(false);
+  const stuckTimer = setTimeout(() => setStuck(true), START_STUCK_MS);
+  onCleanup(() => { clearTimeout(timer); clearTimeout(stuckTimer); });
+  const verySlow = () => props.slow || stuck();
   const [retrying, setRetrying] = createSignal(false);
-  const state = () => props.stopped || (props.error !== null && !props.signInFailed) ? 'failed' as const
+  const state = () => props.stopped || (props.error !== null && !props.signInFailed) || (props.remote && props.signInFailed) ? 'failed' as const
     : props.signInFailed ? 'sign-in' as const
-    : props.slow || late() ? 'slow' as const : 'starting' as const;
+    : verySlow() || late() ? 'slow' as const : 'starting' as const;
   let title!: HTMLHeadingElement;
   // A change for the worse is read out; the first page is not pulled into focus.
   createEffect((before: string | undefined) => {
@@ -43,7 +50,7 @@ export function BoxStarting(props: {
   return (
     <section class="box-starting" data-box-starting={state()} aria-label={t('startTitle')}>
       <h1 ref={title} tabindex="-1">{t(state() === 'failed' ? (props.remote ? 'startStoppedTitleRemote' : 'startStoppedTitle') : state() === 'sign-in' ? 'startSignInTitle' : props.remote ? 'startTitleRemote' : 'startTitle')}</h1>
-      <p role="status">{t(state() === 'failed' ? (props.remote ? 'startStoppedRemote' : 'startStopped') : state() === 'sign-in' ? 'startSignIn' : state() === 'slow' ? (props.slow ? 'startVerySlow' : 'startSlow') : 'startSoon')}</p>
+      <p role="status">{t(state() === 'failed' ? (props.remote ? 'startStoppedRemote' : 'startStopped') : state() === 'sign-in' ? 'startSignIn' : state() === 'slow' ? (verySlow() && !props.remote ? 'startVerySlow' : 'startSlow') : 'startSoon')}</p>
       <Show when={state() === 'starting' || state() === 'slow'}><DelayedSpinner /></Show>
       <Show when={state() === 'sign-in' || (state() === 'failed' && props.remote)}>
         <button type="button" class="primary" data-start-retry disabled={retrying()} onClick={async () => {
@@ -51,8 +58,11 @@ export function BoxStarting(props: {
           try { await props.onRetrySignIn(); } finally { setRetrying(false); }
         }}>{t('obTryAgain')}</button>
       </Show>
-      <Show when={!props.remote && (state() === 'failed' || (state() === 'slow' && props.slow))}>
+      <Show when={!props.remote && (state() === 'failed' || (state() === 'slow' && verySlow()))}>
         <QuitButton primary={state() === 'failed'} onQuit={props.onQuit} />
+      </Show>
+      <Show when={props.remote && state() !== 'starting'}>
+        <button type="button" class="quiet" data-start-change onClick={props.onChangeBox}>{t('obUseDifferentNode')}</button>
       </Show>
       <Show when={(state() === 'failed' || state() === 'sign-in') && props.error}>
         {(error) => <details class="quiet-detail" data-start-detail><summary>{t('uiDetails')}</summary><p class="hint">{hostText(error())}</p></details>}

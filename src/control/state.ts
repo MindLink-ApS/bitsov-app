@@ -676,7 +676,7 @@ export const NOT_ANSWERING_AFTER_MS = 5_000;
 export const STALE_OVERVIEW_NOT_ANSWERING_MS = 180_000;
 
 /** Host errors that mean "could not reach the node right now", not a verdict from it. */
-const TRANSIENT_NODE_ERROR = /connection[ _](refused|lost|closed)|ECONN|network[ _]error|failed to fetch|timed?[ _]out|unreachable|remote unavailable|remote handshake limit or endpoint unavailable|remote_handshake_unavailable/i;
+const TRANSIENT_NODE_ERROR = /connection[ _](refused|lost|closed)|\bECONN|network[ _]error|failed to fetch|timed?[ _]out|unreachable|remote unavailable|remote handshake limit or endpoint unavailable|remote_handshake_unavailable/i;
 
 export function transientNodeError(error: string | null | undefined): boolean {
   return !!error && TRANSIENT_NODE_ERROR.test(error);

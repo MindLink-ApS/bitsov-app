@@ -368,13 +368,16 @@ function AppScreen() {
   // (for example across the box's restart after setup) keeps its state and
   // its polling, and continues when the box is back. A repair prompt is never hidden.
   const [changeNode, setChangeNode] = createSignal(false);
-  createEffect(() => { if (!offline()) setChangeNode(false); });
+  createEffect(() => { if (!offline() && status().ready) setChangeNode(false); });
   const repairing = () => !!status().initialization_repair && status().initialization_repair !== 'none';
   // Somebody who has a box meets its start, never the setup. The setup returns only for what
   // it alone can do: a step that was not finished (terms, identity) or a repair to agree to.
   // Until the host has looked (a moment after launch) neither page is shown.
   const startUnknown = () => !onPhone && status().returning === null && !status().error;
-  const returningStart = () => status().returning === true && !trustAck() && !showIdentityGate() && !repairing()
+  // Nor for a box that said no to this app, or a Mac that cannot keep its key: no start can
+  // succeed then, and the setup has the way on (a new link).
+  const startCannotSucceed = () => pairing().refused === true || status().connection_error?.kind === 'secure_storage_unavailable';
+  const returningStart = () => status().returning === true && !startCannotSucceed() && !trustAck() && !showIdentityGate() && !repairing()
     && !networkRefused() && !status().locked && !offline() && !changeNode();
   const setupHidden = () => (offline() && !changeNode() && !repairing());
   const phoneOnboarding = () => <PhoneOnboarding
@@ -401,7 +404,7 @@ function AppScreen() {
       <Show when={returningStart()}>
         <BoxStarting remote={pairing().remote} slow={!!status().box_slow} stopped={!!status().box_stopped}
           signInFailed={pairing().state === 'failed'} error={pairing().state === 'failed' ? pairing().reason : status().error}
-          onRetrySignIn={retryPairing} onQuit={() => source().appQuit()} />
+          onRetrySignIn={retryPairing} onQuit={() => source().appQuit()} onChangeBox={() => setChangeNode(true)} />
       </Show>
       <div class="setup-steps" data-setup-steps hidden={setupHidden() || returningStart() || startUnknown()}>
 

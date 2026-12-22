@@ -5,7 +5,7 @@ import { boxCause, boxCauseLine, causeNeedsReopen, type BoxCause } from '../src/
 import { nodePill } from '../src/control/state';
 import { appDa, appEn } from '../src/appCopy';
 import { setLanguagePref } from '../src/i18n';
-import { START_SLOW_MS } from '../src/onboarding/BoxStarting';
+import { START_SLOW_MS, START_STUCK_MS } from '../src/onboarding/BoxStarting';
 import type { NodeOverview } from '../src/control/types';
 
 // Every start: somebody who has a box meets its start, never the setup; somebody who has none
@@ -139,6 +139,52 @@ describe('the start of the app', () => {
     await open({ ...starting, status: { ...starting.status, initialization_repair: 'required' } });
     expect(calm()).toBeNull();
     expect($('.stepper')).toBeNull();
+  });
+});
+
+describe('every state of pairing and box ends in a page with a way on', () => {
+  const pairings = ['starting', 'pending', 'paired', 'failed', 'fallback'];
+  const secure = { kind: 'secure_storage_unavailable', detail: 'kept' };
+  const wall = 'this app\'s pairing was refused; pair again from an enrolled device';
+  type Row = [what: string, remote: boolean, state: string, pairing: object, status: object, page: string, action: string];
+  const rows: Row[] = [
+    // A box elsewhere: waiting is never the only choice for long, and a no is met with a new link.
+    ...pairings.filter((s) => s !== 'failed').map((s): Row => [`elsewhere, ${s}, no answer`, true, s, {}, {}, 'slow', '[data-start-change]']),
+    ['elsewhere, sign-in failed', true, 'failed', { reason: 'transport failed' }, {}, 'failed', '[data-start-retry]'],
+    ['elsewhere, sign-in failed, another box', true, 'failed', { reason: 'transport failed' }, {}, 'failed', '[data-start-change]'],
+    ['elsewhere, not reached yet', true, 'pending', {}, { error: 'Tap Try again to confirm it\'s you and reconnect.' }, 'failed', '[data-start-retry]'],
+    ['elsewhere, refused', true, 'failed', { refused: true, reason: wall }, {}, 'setup', '[data-pair-again]'],
+    ['elsewhere, refused, forget it', true, 'failed', { refused: true, reason: wall }, {}, 'setup', '[data-use-local]'],
+    ['elsewhere, refused, with an error', true, 'failed', { refused: true, reason: wall }, { error: wall }, 'setup', '[data-pair-again]'],
+    ['elsewhere, no place for the key', true, 'failed', { reason: 'x' }, { error: 'x', connection_error: secure }, 'setup', '[data-use-local]'],
+    ['elsewhere, offline', true, 'failed', { reason: 'x' }, { error: 'connection refused' }, 'offline', '[data-offline-change]'],
+    ['elsewhere, waiting to retry', true, 'pending', {}, { retry_after_secs: 9 }, 'offline', '[data-offline-change]'],
+    // The box on this computer.
+    ...pairings.filter((s) => s !== 'failed').map((s): Row => [`here, ${s}, no answer`, false, s, {}, {}, 'slow', '[data-app-quit]']),
+    ['here, slow', false, 'starting', {}, { box_slow: true }, 'slow', '[data-app-quit]'],
+    ['here, sign-in failed', false, 'failed', { reason: 'x' }, {}, 'sign-in', '[data-start-retry]'],
+    ...pairings.map((s): Row => [`here, ${s}, ended`, false, s, {}, { box_stopped: true }, 'failed', '[data-app-quit]']),
+    ['here, could not start', false, 'starting', {}, { error: 'node start failed' }, 'failed', '[data-app-quit]'],
+    ['here, repair', false, 'starting', {}, { initialization_repair: 'required', error: 'x' }, 'setup', 'button'],
+  ];
+  it.each(rows)('%s', async (_what, remote, state, pairing, status, page, action) => {
+    await open({ status: { ...starting.status, ...status }, pairing: { ...starting.pairing, remote, state, ...pairing } });
+    await vi.advanceTimersByTimeAsync(START_STUCK_MS);
+    expect(calm() ?? (shown('[data-node-offline]') ? 'offline' : shown('[data-setup-steps]') ? 'setup' : 'nothing')).toBe(page);
+    const way = [...mount.querySelectorAll<HTMLButtonElement>(action)].filter((b) => !b.closest('[hidden]') && !b.disabled);
+    expect(way, action).not.toHaveLength(0);
+  });
+
+  it('another box: the calm page gives way to the link field, and stays away while a link is entered', async () => {
+    await open({ ...starting, pairing: { ...starting.pairing, remote: true, state: 'failed', reason: 'transport failed' } });
+    $<HTMLButtonElement>('[data-start-change]')!.click();
+    await poll();
+    expect(calm()).toBeNull();
+    expect(shown('#remote-pairing-link')).toBe(true);
+    host = { ...host, pairing: { ...host.pairing, state: 'pending', reason: null } };
+    await poll();
+    expect(calm()).toBeNull();
+    expect(shown('#remote-pairing-link')).toBe(true);
   });
 });
 

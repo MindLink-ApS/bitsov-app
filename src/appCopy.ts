@@ -2011,7 +2011,7 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "uiNodeRunning": "Boksen er tændt · tjekker",
   "uiNodeNotAnswering": "Boksen svarer ikke",
   "uiLocalOKMoneyReady": "Klar til at betale",
-  "pillWaitingForNextBlock": "Gør sig klar til betaling",
+  "pillWaitingForNextBlock": "Gør klar til betaling",
   "pillPaymentsPaused": "Betalinger på pause",
   "uiConnectedToYourNode": "Boksen er online",
   "uiNodeUpLiveFeedReconnecting": "Forbundet · genopretter",
