@@ -32921,7 +32921,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let route: Routes = Arc::new(move |m, p, b| {
             let mut bx = b28.lock().unwrap();
             let refused = |code: u16, error: &str| (code, serde_json::json!({"error": error, "code": code}).to_string());
-            let now = now_unix();
+            let now = now_unix() as u64;
             if m == "GET" && p == "/status" {
                 return (200, serde_json::json!({"api_capabilities": ["owner_device_approval_v1", owner_approval::LOCAL_SELF_CAPABILITY, own_invite::CAPABILITY]}).to_string());
             }
@@ -33067,11 +33067,11 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     #[tokio::test]
     async fn the_open_invites_are_read_with_their_links() {
         let (node, _dir, bx) = rc28_node(&[]);
-        let later = now_unix() + 3600;
+        let later = now_unix() as u64 + 3600;
         bx.lock().unwrap().invites = vec![
             rc28_invite("a", C, INV_ADDR, later, "pending", 10),
             rc28_invite("b", D, INV_ADDR, later, "revoked", 11),
-            rc28_invite("c", D, INV_ADDR, now_unix() - 1, "pending", 12),
+            rc28_invite("c", D, INV_ADDR, now_unix() as u64 - 1, "pending", 12),
             rc28_invite("d", D, "198.51.100.9:9736", later, "pending", 13),
             rc28_invite("e", "not an id", INV_ADDR, later, "pending", 14),
         ];
