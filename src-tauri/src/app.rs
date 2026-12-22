@@ -33717,6 +33717,9 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             (0, String::new())
         });
         let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(sessions));
+        // A box that quotes a first contact before paying (as the message test's box).
+        *g1.first_contact.lock().unwrap() =
+            Some((200, serde_json::json!({"recipient": A, "max_total_msat": 9000, "expires_at": now_unix() + 120})));
         g1.grant.lock().unwrap()["message_per_payment_max_msat"] = 7_000.into();
         g1_approved(&node, 500_000).await;
         *g1.quote.lock().unwrap() = Some(serde_json::json!({"recipient": A, "admission_msat": 1_000, "message_msat": 1_000,

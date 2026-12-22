@@ -6,6 +6,7 @@ import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF } from '../src/control/ownerApproval';
 import type { InviteOwnAsk, InviteOwnAsked } from '../src/control/types';
 import { notReachedSinceInvite, resetSentInvitesForTests } from '../src/control/inviteJoin';
+import vectors from './fixtures/person-code.json';
 
 // A Mac that runs its own box (node #821): invite, accept and cancel are each one
 // signed approval of this Mac. The first press asks the box to state the act; the
@@ -369,3 +370,18 @@ it.each([
     await vi.waitFor(() => expect(notReachedSinceInvite(SAMPLE_OWN_ID, B)).toBe(notReached));
   } finally { vi.useRealTimers(); }
 }, 20_000);
+
+it('own box: the confirmation shows the person code the Touch ID sheet shows; the whole id under Details', async () => {
+  // A shared vector: the host puts the same code on the Touch ID sheet (own_invite::person_code).
+  const c = vectors.cases.find((v) => v.code !== null && /^[0-9a-f]{64}$/.test(v.id) && new Set(v.id).size > 4)!;
+  setup(OWN);
+  await openNew();
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Create invite'));
+  type('[data-invitee]', c.id);
+  type('[data-addr]', ADDR);
+  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull());
+  expect(text('[data-invite-own-confirm] [data-person-code]')).toBe(c.code);
+  expect($('[data-invite-own-full]')!.hasAttribute('open')).toBe(false);
+  expect($('[data-invite-own-full] [data-invite-own-peer]')!.textContent).toBe(c.id);
+});
