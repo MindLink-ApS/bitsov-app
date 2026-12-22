@@ -219,6 +219,18 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; channels: () 
     downSince = null;
     if (since() !== null) { try { localStorage.setItem(downKey, String(downMs() + gone)); } catch { /* the half hour then counts it */ } }
   };
+  /**
+   * A closed lid: nobody was asked and nothing could come, so it is no part of the starter box's half
+   * hour either. Looked at before and after everything that is waited for, as the lid can close inside a
+   * read or an ask. Each look starts where the last one ended, so no sleep is taken off twice; while the
+   * own box is silent, that stretch already holds the sleep (`ownBoxAnswered`).
+   */
+  let lookedAt = Date.now();
+  const lidOpened = () => {
+    const slept = clockJump(lookedAt, Date.now(), AUTO_POLL_MS, SLEPT_MS);
+    lookedAt = Date.now();
+    if (slept && downSince === null && since() !== null) { try { localStorage.setItem(downKey, String(downMs() + slept)); } catch { /* the half hour then counts it */ } }
+  };
   // Refused for good: the reason (one of the node's fixed codes), once this request ended so.
   let final: { reason: StarterFinalReason | null } | null = null;
   /** The staying line after a final refusal, unless there is money to send, or (given once already) a channel. */
@@ -274,6 +286,7 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; channels: () 
     }
     held = null;
     const result = await writeAheadRequest(key, props.api, nextId);
+    lidOpened();
     if (!alive || stopped) return;
     if (result.ok) {
       reconcileStoredRequest(key, result.status);
@@ -291,12 +304,8 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; channels: () 
       publish(held.word);
     } else publish(next.word);
   };
-  let polledAt = Date.now();
   const poll = async () => {
-    // A closed lid: nobody was asked and nothing could come, so it is no part of the starter box's half hour either.
-    const slept = clockJump(polledAt, Date.now(), AUTO_POLL_MS, SLEPT_MS);
-    polledAt = Date.now();
-    if (slept && downSince === null && since() !== null) { try { localStorage.setItem(downKey, String(downMs() + slept)); } catch { /* the half hour then counts it */ } }
+    lidOpened();
     if (!alive || stopped || working) return;
     if (get(declined) != null) { stop(null); return; }
     // Money to send: nothing to wait for, and nothing to ask. Not for good: if it goes, so does this.
@@ -312,10 +321,12 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; channels: () 
       catch {
         // The person's own box did not answer this read: said as that (never the starter box, never the
         // person who invited them), and kept off the starter box's half hour. The reads go on as before.
+        lidOpened();
         downSince ??= Date.now();
         if (since() !== null || starterWait()?.nodeId === props.nodeId) publish('boks_svarer_ikke');
         return;
       }
+      lidOpened();
       ownBoxAnswered();
       if (!alive || stopped) return;
       if (props.channels() === 'funded') { publish(null); return; }

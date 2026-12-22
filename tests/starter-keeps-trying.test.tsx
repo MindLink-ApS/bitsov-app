@@ -233,6 +233,96 @@ describe('the automatic starter request keeps trying for reasons that pass by th
     expect(starterWait()?.late, 'half an hour awake').toBe(true);
   });
 
+  describe('a lid closed while the box is being asked', () => {
+    const TWO_HOURS = 2 * 3_600_000;
+    const lid = (ms = TWO_HOURS) => vi.setSystemTime(Date.now() + ms);
+    /** Ten minutes awake with nothing yet; from then on each read waits for the test when `hold` is set. */
+    async function tenMinutesIn() {
+      const b = box(host({ state: 'refused', request_id: 'r', reason: 'hub_busy' }));
+      b.answer(async (id) => host({ state: 'refused', request_id: id, reason: 'hub_busy' }));
+      mount(b);
+      await minutes(10);
+      const answer = b.api.current.getMockImplementation()!;
+      const held: { ok: () => void; fail: () => void }[] = [];
+      const state = { hold: false };
+      b.api.current.mockImplementation(() => (state.hold
+        ? new Promise((yes, no) => { held.push({ ok: () => { void answer().then(yes); }, fail: () => no(new Error('the box slept')) }); })
+        : answer()));
+      return { b, held, hold: async () => { state.hold = true; while (!held.length) await minutes(0.1); state.hold = false; } };
+    }
+    /** Awake for about eleven minutes so far: not late now, and late once half an hour awake has passed. */
+    async function countsAwakeTimeOnly() {
+      expect(starterWait()?.late, 'right after the lid opened').toBe(false);
+      await minutes(15);
+      expect(starterWait()?.late, 'about 26 minutes awake').toBe(false);
+      await minutes(6);
+      expect(starterWait()?.late, 'over half an hour awake').toBe(true);
+    }
+
+    it('a read that then fails', async () => {
+      const t = await tenMinutesIn();
+      await t.hold(); lid();
+      t.held[0].fail(); await flush();
+      expect(starterWait()?.late).toBe(false);
+      await minutes(1); // The box answers again: only now is its own silence taken off, and not the sleep twice.
+      await countsAwakeTimeOnly();
+    });
+
+    it('a read that then succeeds', async () => {
+      const t = await tenMinutesIn();
+      await t.hold(); lid();
+      t.held[0].ok(); await flush();
+      await countsAwakeTimeOnly();
+    });
+
+    it('a timer that fires before the read is back counts the sleep once', async () => {
+      const t = await tenMinutesIn();
+      await t.hold(); lid();
+      await vi.advanceTimersByTimeAsync(6_000);
+      t.held[0].ok(); await flush();
+      await countsAwakeTimeOnly();
+    });
+
+    it('two sleeps in a row, one of them inside a read', async () => {
+      const t = await tenMinutesIn();
+      lid(); await vi.advanceTimersByTimeAsync(5_000);
+      await t.hold(); lid();
+      t.held[0].fail(); await flush();
+      expect(starterWait()?.late).toBe(false);
+      await minutes(0.6);
+      await countsAwakeTimeOnly();
+    });
+
+    it('between two reads', async () => {
+      await tenMinutesIn();
+      lid(); await minutes(0.6);
+      await countsAwakeTimeOnly();
+    });
+
+    it('while the box had already stopped answering: its silence and the sleep are one stretch', async () => {
+      const t = await tenMinutesIn();
+      t.b.api.current.mockImplementationOnce(async () => { throw new Error('gone'); });
+      await minutes(0.6); lid(); await minutes(0.6);
+      await countsAwakeTimeOnly();
+    });
+
+    it('during the ask itself', async () => {
+      const t = await tenMinutesIn();
+      let done!: () => void;
+      const asked = t.b.asks.length;
+      t.b.answer((id) => new Promise((yes) => { done = () => yes(host({ state: 'refused', request_id: id, reason: 'hub_busy' })); }));
+      while (t.b.asks.length === asked) await minutes(0.1);
+      t.b.answer(async (id) => host({ state: 'refused', request_id: id, reason: 'hub_busy' }));
+      const awake = 30 - (Date.now() - Number(localStorage.getItem(MARKER))) / 60_000;
+      lid(); done(); await flush();
+      expect(starterWait()?.late).toBe(false);
+      await minutes(Math.max(0, awake - 1));
+      expect(starterWait()?.late).toBe(false);
+      await minutes(2);
+      expect(starterWait()?.late).toBe(true);
+    });
+  });
+
   it('never two at once: a send that hangs holds every later ask', async () => {
     const b = box();
     let release!: () => void;
