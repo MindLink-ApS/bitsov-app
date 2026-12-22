@@ -34819,6 +34819,51 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         }
     }
 
+    /// A payment left, its reply was lost, and the box stopped before its wallet wrote it
+    /// down: the box's ledger answers "in flight" for good and its payment list is empty.
+    /// The check stays unknown and keeps everything held, however often it is asked and
+    /// after a restart, and the list's silence is read as `none`, never as "failed".
+    #[tokio::test]
+    async fn a_check_of_a_payment_the_wallet_never_listed_stays_unknown_and_held() {
+        let posts = Arc::new(AtomicUsize::new(0));
+        let seen = posts.clone();
+        let node = fake(AuthMode::Local, Arc::new(move |m, p, b| match p {
+            "/status" => (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "direct_payment_operations_v1"]}).to_string()),
+            "/payments?limit=100" => (200, "[]".into()),
+            "/payments/pay" => {
+                let body: serde_json::Value = serde_json::from_str(b).unwrap();
+                match seen.fetch_add(1, Ordering::SeqCst) {
+                    // Lost with the box, and once more while it starts: then its record of the request answers.
+                    0 | 2 => (503, r#"{"error":"unavailable","code":503}"#.to_string()),
+                    _ => (202, serde_json::json!({"status": "in_flight", "request_id": body["request_id"], "operation_id": "pay:owner:x", "replayed": true,
+                        "max_routing_fee_msat": 5000, "payment_hash": test_invoice_hash(), "amount_msat": 1000, "preimage": ""}).to_string()),
+                }
+            }
+            _ => happy()(m, p, b),
+        }));
+        spend_advance(&node.state, true).await.unwrap();
+        assert_eq!(do_payment_pay(&node.state, act::TEST_INVOICE_1000, 1000, 6000).await.unwrap_err().code, "spend_unknown");
+        let held = pending(&node).expect("saved before it left");
+        let restarted = reopen(&node);
+        // In flight, no answer (so the empty list is read), in flight again after a restart.
+        for state in [&node.state, &node.state, &restarted] {
+            assert_eq!(do_spend_reconcile(state).await.unwrap_err().code, "spend_unknown");
+            assert_eq!(pending(&node).map(|p| p.id), Some(held.id.clone()));
+            assert!(reservation_held(&node, held.charge_id()));
+            // What the card reads: silence, with no direction and no time.
+            assert_eq!(do_payment_records(state, &[act::TEST_INVOICE_1000.to_string()]).await.unwrap(),
+                [act::PaymentRecord::without(&test_invoice_hash(), "none")]);
+        }
+        assert_eq!(posts.load(Ordering::SeqCst), 4, "one payment and three checks");
+        // Every check repeated the first request under its own key: never a second payment.
+        let ids: std::collections::BTreeSet<String> = node.posts().into_iter().filter(|(p, _)| p == "/payments/pay")
+            .map(|(_, b)| b["request_id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(ids.len(), 1);
+        // And no new payment starts while it is open.
+        assert_eq!(do_payment_pay(&node.state, act::TEST_INVOICE_1000, 1000, 6000).await.unwrap_err().code, "spend_unknown");
+        assert_eq!(posts.load(Ordering::SeqCst), 4);
+    }
+
     /// A receipt whose result is not final names its ledger id, and the read-only
     /// `payment_outcome` follows that line: open while held, settled once the
     /// check accounts it. The read saves nothing to the book or the journal.
