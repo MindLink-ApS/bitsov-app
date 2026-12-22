@@ -672,6 +672,9 @@ export type BudgetView = BudgetAccounting & {
   max_daily_msat: number;
   /** The live G1 node grant (`GET /pair/grant`) bounding this session's approvals. */
   node_grant: NodeGrantSummary | null;
+  /** VITE_BETA_SPEND_LIMITS: the book's rolling seven-day limit, and what it holds now. Absent without one. */
+  week_msat?: number;
+  week_accounted_msat?: number;
   /** Too many unresolved sends to track another: the host refuses every paid send. Absent on older hosts. */
   ledger_full?: boolean;
 };

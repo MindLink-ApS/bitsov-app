@@ -1,6 +1,7 @@
 import { cleanSelfName, shownSelfName } from './selfName';
 import { hostText } from './hostCopy';
 import { t as tr } from '../i18n';
+import { betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimits';
 import { t, possessive } from '../i18n';
 import { isChainUnavailable, MONEY_NOT_READY } from './readiness';
 import { feeCeiling } from './format';
@@ -477,6 +478,10 @@ export function budgetStand(view: BudgetView | null, target: string, room: boole
 
 /** The daily budget a first Send gives a new contact or room (100 sats), unless that very message costs more. */
 export const FIRST_CONTACT_DEFAULT_MSAT = 100_000;
+/** With VITE_BETA_SPEND_LIMITS: 500 sats, so a first call's hold fits. A cap on what may be spent, never a spend. */
+export const BETA_FIRST_CONTACT_DEFAULT_MSAT = 500_000;
+export const firstContactDefaultMsat = (env?: BetaSpendLimitsEnv): number =>
+  betaSpendLimitsEnabled(env) ? BETA_FIRST_CONTACT_DEFAULT_MSAT : FIRST_CONTACT_DEFAULT_MSAT;
 
 /**
  * The budget a first Send gives a new contact (or room), with no picker:
@@ -488,7 +493,7 @@ export const FIRST_CONTACT_DEFAULT_MSAT = 100_000;
  */
 export function firstBudgetDefault(st: Extract<BudgetStand, { kind: 'first' }>, view: Pick<BudgetView, 'node_grant'> | null, costMsat: number | null): number {
   if (st.again) return st.suggest;
-  return Math.min(Math.max(FIRST_CONTACT_DEFAULT_MSAT, costMsat ?? 0), st.ceiling, view?.node_grant?.budget_msat ?? Infinity);
+  return Math.min(Math.max(firstContactDefaultMsat(), costMsat ?? 0), st.ceiling, view?.node_grant?.budget_msat ?? Infinity);
 }
 
 /** A budget in the recipient's own price as the unit: "about 25 messages". */

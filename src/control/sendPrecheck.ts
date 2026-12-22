@@ -26,7 +26,7 @@ export type SendPrecheckInput = {
 };
 
 export type SendPrecheckCode =
-  | 'not_ready' | 'paused' | 'cooldown' | 'spendable' | 'per_payment' | 'speed' | 'week_left' | 'day_left' | 'invoice';
+  | 'not_ready' | 'paused' | 'cooldown' | 'spendable' | 'per_payment' | 'speed' | 'speed_wait' | 'week_left' | 'day_left' | 'invoice';
 export type SendPrecheck = { code: SendPrecheckCode; line: string };
 
 export const INVOICE_PAYMENTS_TARGET = 'app:invoice-payments';
@@ -50,11 +50,15 @@ export function sendPrecheck(i: SendPrecheckInput): SendPrecheck | null {
   // 3. All-in against the signed per-payment limit, and the node's 10-minute room.
   if (g && i.allInMsat > g.per_call_max_msat) return fail('per_payment', t('precheckPerPayment', satsDown(g.per_call_max_msat)));
   if (g?.breakers) {
-    const room = g.breakers.limits.max_msat_per_10_minutes - g.breakers.reserved_msat_last_10_minutes;
-    if (i.allInMsat > Math.max(0, room)) return fail('speed', t('precheckSpeed', satsDown(g.breakers.limits.max_msat_per_10_minutes)));
+    const most = g.breakers.limits.max_msat_per_10_minutes;
+    // Larger than the whole 10-minute room: waiting never helps, so it is never said.
+    if (i.allInMsat > most) return fail('speed', t('precheckSpeed', satsDown(most)));
+    if (i.allInMsat > Math.max(0, most - g.breakers.reserved_msat_last_10_minutes)) return fail('speed_wait', t('precheckSpeedWait'));
   }
-  // 4. All-in against what is left: the grant's week, then the app's own day (and this row's).
-  if (g && i.allInMsat > g.remaining_msat) return fail('week_left', t('precheckWeekLeft', satsDown(g.remaining_msat)));
+  // 4. All-in against what is left: the grant's week and the book's rolling week, then the app's own day (and this row's).
+  const bookWeekLeft = b && b.week_msat !== undefined ? b.week_msat - (b.week_accounted_msat ?? 0) : Infinity;
+  const weekLeft = Math.min(g ? g.remaining_msat : Infinity, bookWeekLeft);
+  if (i.allInMsat > weekLeft) return fail('week_left', t('precheckWeekLeft', satsDown(weekLeft)));
   if (b) {
     const total = b.accounted_msat ?? b.spent_msat + b.unsettled_msat;
     let left = b.ceiling_msat - total;

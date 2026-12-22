@@ -7,7 +7,7 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { MicAccessNote } from './MicAccessNote';
-import { currentCallLimit, directChannelTo, knownCallLimit, RingBudgetNote, ringVelocityShort } from './ringBudget';
+import { currentCallLimit, directChannelTo, knownCallLimit, ringBlockedByContactBudget, RingBudgetNote, ringVelocityShort } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
@@ -4583,6 +4583,8 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // The Ring button's own click: the one place that marks a call as placed by Ring.
   // The node's 10-minute spending window cannot take even this call's least hold: said before Ring, and Ring waits.
   const velocity = () => priceReady() && ringVelocityShort(props.actions.callGrant?.() ?? null, quote(), props.actions.callLimitMinutes?.() ?? null, Date.now());
+  // Beta builds: a call this contact's budget cannot hold is not rung; RingBudgetNote says why in one line.
+  const contactShort = () => priceReady() && nodeRoutedAudio() && ringBlockedByContactBudget(props.actions.callGrant?.() ?? null, props.peer, quote(), props.actions.callLimitMinutes?.() ?? null, Date.now());
   const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCallByRing(props.peer, media, q); };
   // A call pays and rings someone, so one tap only asks: the call/video button
   // opens a small confirm with the price, and Ring places it. A mis-tap on the
@@ -4696,7 +4698,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             </details>
             <div class="call-confirm-actions">
               <button type="button" class="soft" data-call-confirm-cancel onClick={() => disarm()}>{tr('uiCancel')}</button>
-              <button ref={ringBtn} type="button" class="primary soft money" data-call-confirm={media()} disabled={off() || !priceReady() || velocity()} onClick={() => { if (off() || !priceReady() || velocity()) return; const m = media(); setArmed(null); place(m); }}>{tr('uiRing')}</button>
+              <button ref={ringBtn} type="button" class="primary soft money" data-call-confirm={media()} disabled={off() || !priceReady() || velocity() || contactShort()} onClick={() => { if (off() || !priceReady() || velocity() || contactShort()) return; const m = media(); setArmed(null); place(m); }}>{tr('uiRing')}</button>
             </div>
           </div>
         )}

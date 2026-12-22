@@ -944,8 +944,9 @@ describe('the call engine with paid minutes', () => {
     expect(again[0]).toContain('data-call-again-confirm');
     // And that place() runs only from the header confirm's Ring button.
     expect(shell.match(/[^.\w]place\(m\)/g)).toHaveLength(1);
-    // Ring also waits while the node's 10-minute spending window cannot take the call (a stricter check, never a looser one).
-    expect(shell).toContain('data-call-confirm={media()} disabled={off() || !priceReady() || velocity()} onClick={() => { if (off() || !priceReady() || velocity()) return; const m = media(); setArmed(null); place(m); }}');
+    // Ring also waits while the node's 10-minute spending window cannot take the call (a stricter check, never a looser one),
+    // and in a beta build while this contact's budget cannot hold the call.
+    expect(shell).toContain('data-call-confirm={media()} disabled={off() || !priceReady() || velocity() || contactShort()} onClick={() => { if (off() || !priceReady() || velocity() || contactShort()) return; const m = media(); setArmed(null); place(m); }}');
   });
 
   it('one action: the host’s hold confirmation can never raise a Touch ID or approval prompt (it would appear while it rings)', async () => {

@@ -5,6 +5,9 @@ import {
   BETA_BOOK_CEILING_MSAT,
   BETA_PER_PAYMENT_MSAT,
   BETA_WEEK_MSAT,
+  NODE_BREAKER_MSAT_PER_10_MINUTES,
+  NODE_WEEKLY_MAX_DAILY_MSAT,
+  NODE_WEEKLY_MAX_DAYS,
   betaSpendLimitsEnabled,
 } from '../src/control/betaSpendLimits';
 import { WEEKLY_BUDGET_TERMS, WEEKLY_BUDGET_TERMS_BETA, WEEKLY_BUDGET_TERMS_STANDARD, weeklyBudgetTerms } from '../src/control/ownerApproval';
@@ -51,20 +54,27 @@ describe('build flag VITE_BETA_SPEND_LIMITS', () => {
     expect(WEEKLY_BUDGET_TERMS).toEqual(WEEKLY_BUDGET_TERMS_STANDARD);
   });
 
-  it('flag on: the weekly card asks for the beta figures as far as the node signs them', () => {
+  it('flag on: every number the card asks the node to sign is within the node’s bounds, and the conflict is stated', () => {
     expect(BETA_PER_PAYMENT_MSAT).toBe(6_000_000);
     expect(BETA_WEEK_MSAT).toBe(25_000_000);
-    expect(BETA_BOOK_CEILING_MSAT).toBe(BETA_WEEK_MSAT);
     const t = weeklyBudgetTerms({ VITE_BETA_SPEND_LIMITS: '1' });
     expect(t).toEqual(WEEKLY_BUDGET_TERMS_BETA);
-    // The node signs a weekly budget only with a daily cap of at most 2 500
-    // sats, a per-payment cap of at most the daily cap, and a week of at most
-    // the daily cap times the days.
-    expect(t.daily_msat).toBeLessThanOrEqual(2_500_000);
-    expect(t.per_call_max_msat).toBeLessThanOrEqual(t.daily_msat);
-    expect(t.weekly_msat).toBeLessThanOrEqual(t.daily_msat * t.days);
-    expect(t.per_call_max_msat).toBe(Math.min(BETA_PER_PAYMENT_MSAT, 2_500_000));
-    expect(t.weekly_msat).toBe(Math.min(BETA_WEEK_MSAT, 2_500_000 * 7));
+    for (const card of [WEEKLY_BUDGET_TERMS_STANDARD, WEEKLY_BUDGET_TERMS_BETA, WEEKLY_BUDGET_TERMS]) {
+      expect(card.daily_msat).toBeLessThanOrEqual(NODE_WEEKLY_MAX_DAILY_MSAT);
+      expect(card.per_call_max_msat).toBeLessThanOrEqual(card.daily_msat);
+      expect(card.days).toBeLessThanOrEqual(NODE_WEEKLY_MAX_DAYS);
+      expect(card.weekly_msat).toBeLessThanOrEqual(card.daily_msat * card.days);
+    }
+    // The requested beta figures are above what the node signs and lets
+    // through today. The card asks for the node's own ceiling, and the checks
+    // before Confirm say the node's number, never the requested one.
+    expect(BETA_PER_PAYMENT_MSAT).toBeGreaterThan(NODE_WEEKLY_MAX_DAILY_MSAT);
+    expect(BETA_PER_PAYMENT_MSAT).toBeGreaterThan(NODE_BREAKER_MSAT_PER_10_MINUTES);
+    expect(BETA_WEEK_MSAT).toBeGreaterThan(NODE_WEEKLY_MAX_DAILY_MSAT * NODE_WEEKLY_MAX_DAYS);
+    expect(t.per_call_max_msat).toBe(NODE_WEEKLY_MAX_DAILY_MSAT);
+    expect(t.weekly_msat).toBe(NODE_WEEKLY_MAX_DAILY_MSAT * NODE_WEEKLY_MAX_DAYS);
+    const signed = { ...betaBook({ per_call_max_msat: t.per_call_max_msat, remaining_msat: t.weekly_msat }) };
+    expect(sendPrecheck(input({ budget: signed }))?.line).toBe('One payment can be at most 2\u202f500 sats.');
     // Never lower than what the card asked before.
     expect(t.per_call_max_msat).toBeGreaterThanOrEqual(WEEKLY_BUDGET_TERMS_STANDARD.per_call_max_msat);
     expect(t.weekly_msat).toBeGreaterThanOrEqual(WEEKLY_BUDGET_TERMS_STANDARD.weekly_msat);
@@ -123,10 +133,29 @@ describe('the checks before Confirm', () => {
 
   it('the breaker room counts what was already sent in the last 10 minutes', () => {
     const used = { ...breakers(), limits: { ...breakers().limits, max_msat_per_10_minutes: 12_000_000 }, reserved_msat_last_10_minutes: 8_000_000 };
+    setLanguagePref('da');
+    expect(sendPrecheck(input({ budget: betaBook({ breakers: used }) }))?.line).toBe('Din boks har sendt sit maks for 10 minutter. Vent lidt.');
+    setLanguagePref('en');
     const r = sendPrecheck(input({ budget: betaBook({ breakers: used }) }));
-    expect(r?.code).toBe('speed');
-    expect(r?.line).toBe('Your box sends at most 12 000 sats per 10 minutes.');
+    expect(r?.code).toBe('speed_wait');
+    expect(r?.line).toBe('Your box has sent its most for 10 minutes. Wait a little.');
     expect(sendPrecheck(input({ budget: betaBook({ breakers: { ...used, reserved_msat_last_10_minutes: 0 } }) }))).toBeNull();
+  });
+
+  it('an amount larger than the whole 10-minute room never says to wait or try again', () => {
+    for (const lang of ['en', 'da'] as const) {
+      setLanguagePref(lang);
+      const r = sendPrecheck(input({ budget: betaBook({ breakers: breakers() }) }));
+      expect(r?.code).toBe('speed');
+      expect(r?.line).not.toMatch(/again|shortly|wait|igen|om lidt|vent/i);
+    }
+  });
+
+  it('the book’s rolling week is checked with the grant’s, whichever is less', () => {
+    const r = sendPrecheck(input({ budget: { ...betaBook(), week_msat: BETA_WEEK_MSAT, week_accounted_msat: 22_000_000 } }));
+    expect(r?.code).toBe('week_left');
+    expect(r?.line).toBe('At most 3 000 sats are left to send this week.');
+    expect(sendPrecheck(input({ budget: { ...betaBook(), week_msat: BETA_WEEK_MSAT, week_accounted_msat: 19_000_000 } }))).toBeNull();
   });
 
   it('the day counts what the book already holds', () => {

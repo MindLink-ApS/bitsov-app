@@ -20,6 +20,7 @@ import { Show } from 'solid-js';
 import { t as tr } from '../i18n';
 import { amount as fmtAmount } from './format';
 import { velocityShort } from './state';
+import { betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimits';
 import type { CallQuote, Channel, NodeGrantSummary } from './types';
 
 /** The node's minimum closing reserve: a hold always funds at least this for its hangup. */
@@ -101,6 +102,15 @@ export function ringBudgetShort(grant: NodeGrantSummary | null, peer: string, q:
   const hold = callHoldMsat(q, callLimitMinutes);
   if (hold === null || hold <= left) return null;
   return { leftMsat: left, holdMsat: hold };
+}
+
+/**
+ * With VITE_BETA_SPEND_LIMITS, Ring is off while a known hold is above what is
+ * left for this contact: the node would refuse it after the press. Without the
+ * flag the note only warns, as before. Unknown figures never block.
+ */
+export function ringBlockedByContactBudget(grant: NodeGrantSummary | null, peer: string, q: CallQuote | null, callLimitMinutes: number | null, now: number, env?: BetaSpendLimitsEnv): boolean {
+  return betaSpendLimitsEnabled(env) && ringBudgetShort(grant, peer, q, callLimitMinutes, now) !== null;
 }
 
 export const ringBudgetText = (name: string, s: RingBudgetShort) =>
