@@ -8,6 +8,7 @@ use box_restart::{press, Shown};
 /// `mute` runs and never answers.
 const STAND_IN: &str = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 9
+[ -f old-runs ] && touch two
 n=$(( $(cat runs 2>/dev/null || echo 0) + 1 )); echo $n > runs
 case "$(sed -n "${n}p" plan)" in
   kill) kill -KILL $$ ;;
@@ -53,6 +54,13 @@ impl Drop for Boxed {
 
 /// The app with its box as an ordinary launch leaves it: started here, not through startup.
 async fn boxed(plan: &str, routes: Routes) -> Boxed {
+    let b = before_start(plan, routes);
+    *b.state().ready.lock().unwrap() = true;
+    spawn_node(b.app.handle(), &b.dir.join("konsensus.toml")).unwrap();
+    b
+}
+
+fn before_start(plan: &str, routes: Routes) -> Boxed {
     use std::os::unix::fs::PermissionsExt;
     let place = Arc::new(Mutex::new(PathBuf::new()));
     let up = place.clone();
@@ -73,11 +81,10 @@ async fn boxed(plan: &str, routes: Routes) -> Boxed {
     std::fs::write(dir.join("konsensus.toml"), format!("[identity]\nmnemonic_file = {:?}\n", dir.join("identity.enc"))).unwrap();
     *state.test_sidecar.lock().unwrap() = Some(program);
     *state.returning.lock().unwrap() = Some(true);
-    *state.ready.lock().unwrap() = true;
+    state.owner.test_older_first_run.store(true, Ordering::SeqCst);
     let app = tauri::test::mock_builder().manage(state)
         .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
     tokio::spawn(box_restart::keep_running(app.handle().clone()));
-    spawn_node(app.handle(), &dir.join("konsensus.toml")).unwrap();
     Boxed { app, seen, dir, _dir }
 }
 
@@ -132,7 +139,7 @@ async fn a_second_start_is_refused_while_the_box_runs() {
 async fn a_box_that_refuses_is_never_tried_again_and_says_why() {
     for (line, shown, again) in [
         ("Error: state_generation_newer: data generation 9, binary supports 3", Shown::Newer, false),
-        ("Error: state_generation_busy: Resource temporarily unavailable (os error 35)", Shown::Busy, true),
+        ("Error: state_generation_busy: Resource temporarily unavailable (os error 35)", Shown::Busy, false),
         ("Error: state_generation_invalid", Shown::Data, false),
         ("Error: decryption failed — wrong password or corrupted file", Shown::Password, false),
         ("Error: failed to prepare startup from konsensus.toml", Shown::Config, false),
@@ -227,7 +234,7 @@ async fn somebody_else_at_the_boxs_address_is_never_joined() {
     b.die();
     b.until("ended", |s| s.box_stopped()).await;
     std::fs::write(b.dir.join("up"), "").unwrap();
-    b.ended(Shown::Busy).await;
+    b.ended(Shown::OtherBox).await;
     assert_eq!(b.runs(), 1);
 }
 
@@ -472,4 +479,170 @@ async fn a_box_that_is_not_this_apps_child_is_asked_only_whether_it_is_up() {
     let asked: Vec<_> = b.seen.lock().unwrap().iter().map(|(m, t, ..)| format!("{m} {t}")).collect();
     assert!(!asked.is_empty());
     assert!(asked.iter().all(|r| r == "GET /api/v1/health"), "{asked:?}");
+}
+
+// ---- a box left behind by an app that crashed ------------------------------
+
+/// Runs with no parent of ours. `polite` ends when asked; `paying` first settles what it has in
+/// hand; `stubborn` does not end. `old-runs` is there exactly while it runs.
+const LEFTOVER: &str = r#"#!/bin/bash
+cd "$(dirname "$0")" || exit 9
+touch old-runs
+case "$1" in
+  polite) trap 'touch asked; rm -f old-runs; exit 0' TERM ;;
+  paying) trap 'touch asked; sleep 0.15; touch settled; rm -f old-runs; exit 0' TERM ;;
+  stubborn) trap 'touch asked' TERM ;;
+esac
+while [ ! -f old-end ]; do sleep 0.02; done
+rm -f old-runs
+"#;
+
+struct Leftover { b: Boxed, pid: u32 }
+
+impl Leftover {
+    async fn new(kind: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let b = before_start("up up", happy());
+        let old = b.dir.join("old-box");
+        std::fs::write(&old, LEFTOVER).unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // The shell that starts it ends at once, as the crashed app did.
+        let out = std::process::Command::new("/bin/sh").args(["-c", "\"$0\" \"$1\" >/dev/null 2>&1 & echo $!"]).arg(&old).arg(kind).output().unwrap();
+        let pid = String::from_utf8(out.stdout).unwrap().trim().parse().unwrap();
+        b.until("leftover runs", |_| b.dir.join("old-runs").exists()).await;
+        Self { b, pid }
+    }
+    fn config(&self) -> PathBuf { self.b.dir.join("konsensus.toml") }
+    fn has(&self, name: &str) -> bool { self.b.dir.join(name).exists() }
+    async fn launch(&self) { run_local_node(self.b.app.handle(), &self.b.state(), &self.b.dir, &self.config(), None).await; }
+}
+
+impl Drop for Leftover {
+    fn drop(&mut self) { let _ = std::fs::write(self.b.dir.join("old-end"), ""); std::thread::sleep(Duration::from_millis(60)); }
+}
+
+#[tokio::test]
+async fn a_leftover_of_ours_ends_when_asked_and_the_box_starts_after_it() {
+    for kind in ["polite", "paying"] {
+        let old = Leftover::new(kind).await;
+        leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _, _| {});
+        old.launch().await;
+        assert!(old.has("asked") && !old.has("two"), "{kind}: never two boxes");
+        assert_eq!(old.has("settled"), kind == "paying", "{kind}: what it had in hand was finished");
+        assert!(old.b.state().status_snapshot().ready, "{kind}");
+        assert_eq!((old.b.runs(), old.b.end()), (1, None), "{kind}");
+        assert_eq!(leftover_box::test::noted(&old.config()), [old.b.state().child.lock().unwrap().as_ref().unwrap().id()], "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn one_that_does_not_end_is_never_killed_and_no_box_is_started_beside_it() {
+    let old = Leftover::new("stubborn").await;
+    leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _, _| {});
+    let began = Instant::now();
+    old.launch().await;
+    assert!(began.elapsed() >= Duration::from_millis(350), "as long as an ordinary quit may take");
+    assert!(old.has("asked") && old.has("old-runs"), "asked, and left running");
+    assert_eq!((old.b.runs(), old.b.end()), (0, Some(Shown::Busy)));
+    assert!(press(&old.b.state()).is_err(), "no start in a circle");
+    old.b.nothing_more().await;
+    assert!(old.has("old-runs"));
+    assert_eq!(old.b.runs(), 0);
+}
+
+#[tokio::test]
+async fn a_process_not_proven_to_be_ours_is_never_touched() {
+    type Change = fn(&mut u64, &mut PathBuf, &mut PathBuf);
+    let cases: [(&str, Change); 3] = [
+        ("the pid is somebody else's now", |started, _, _| *started -= 1),
+        ("another program", |_, program, _| *program = "/usr/bin/true".into()),
+        ("another data folder", |_, _, data| *data = "/elsewhere".into()),
+    ];
+    for (what, change) in cases {
+        let old = Leftover::new("polite").await;
+        leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, change);
+        old.launch().await;
+        assert!(!old.has("asked") && old.has("old-runs"), "{what}");
+        // Whether a box may run beside it is for the data lock to say, not for this app.
+        assert_eq!(old.b.runs(), 1, "{what}");
+    }
+    // Nothing written down at all, and a note that cannot be read.
+    for damaged in [false, true] {
+        let old = Leftover::new("polite").await;
+        if damaged {
+            std::fs::create_dir_all(old.b.dir.join(PAIRING_STORE_DIR)).unwrap();
+            std::fs::write(old.b.dir.join(PAIRING_STORE_DIR).join("box-starts.json"), "{").unwrap();
+        }
+        old.launch().await;
+        assert!(!old.has("asked") && old.has("old-runs"));
+    }
+}
+
+#[tokio::test]
+async fn the_box_of_an_app_that_still_runs_is_no_leftover_and_its_note_stays() {
+    let old = Leftover::new("polite").await;
+    // Noted by this very process, which is alive.
+    leftover_box::note(&old.config(), old.pid);
+    old.launch().await;
+    assert!(!old.has("asked") && old.has("old-runs"));
+    // This start is noted beside the other one, so either is known if its app goes.
+    assert!(leftover_box::test::noted(&old.config()).contains(&old.pid));
+    assert_eq!(leftover_box::test::noted(&old.config()).len(), 2);
+}
+
+/// Two BitSov were open; the other one crashes after this one's box was refused. Its box is a
+/// leftover from then on, so the press ends it and starts this one, instead of a circle.
+#[tokio::test]
+async fn a_press_ends_a_leftover_that_became_one_after_launch() {
+    let old = Leftover::new("polite").await;
+    std::fs::write(old.b.dir.join("plan"), "bind\nup\n").unwrap();
+    // While its app lives it is no leftover, and is not asked.
+    leftover_box::note(&old.config(), old.pid);
+    old.launch().await;
+    old.b.ended(Shown::Port).await;
+    assert!(!old.has("asked"));
+    leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _, _| {});
+    press(&old.b.state()).unwrap();
+    old.b.ready(2).await;
+    assert!(old.has("asked") && !old.has("old-runs"));
+}
+
+/// The set-up's own new box is starting while a leftover is asked to end: only the leftover is
+/// asked, the set-up's box goes on, and nothing else is started.
+#[tokio::test]
+async fn a_leftover_ends_while_a_setup_waits_and_the_setups_box_is_left_alone() {
+    let old = Leftover::new("paying").await;
+    let state = old.b.state();
+    std::fs::write(old.b.dir.join("plan"), "mute\n").unwrap();
+    let _setup = state.box_keeper.changing();
+    spawn_node(old.b.app.handle(), &old.config()).unwrap();
+    old.b.until("the setup's box", |s| old.b.runs() == 1 && s.child_running()).await;
+    let own = state.child.lock().unwrap().clone().unwrap();
+    leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _, _| {});
+    let waiting = wait_for_setup_box(&state, true);
+    let ending = leftover_box::clear(&state, &old.config());
+    let (waited, clear) = tokio::join!(tokio::time::timeout(Duration::from_millis(1_500), waiting), ending);
+    assert!(clear && old.has("settled") && !old.has("old-runs"));
+    assert!(waited.is_err(), "the setup still waits for its own box");
+    assert!(state.child_running() && Arc::ptr_eq(state.child.lock().unwrap().as_ref().unwrap(), &own));
+    assert_eq!((old.b.runs(), old.b.end()), (1, None));
+}
+
+/// A leftover of ours answers at the box's address with this very data folder. It is not this
+/// app's child, so it is given nothing; it is still found by its note and asked to end.
+#[tokio::test]
+async fn a_leftover_that_answers_is_not_trusted_and_is_still_found() {
+    let old = Leftover::new("polite").await;
+    let state = old.b.state();
+    state.test_unproven_answer_ok.store(false, Ordering::SeqCst);
+    *state.config.lock().unwrap() = Some(old.config());
+    std::fs::write(old.b.dir.join("up"), "").unwrap();
+    assert!(health_ok(&state).await, "it answers");
+    assert!(!own_answer(&state), "with no child of ours");
+    finish_auth(&state, &old.b.dir).await;
+    assert_eq!(state.status_snapshot().error.as_deref(), Some(NOT_OWN_BOX));
+    assert!(old.b.seen.lock().unwrap().iter().all(|(_, t, ..)| t.ends_with("/health")));
+    leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _, _| {});
+    assert!(leftover_box::clear(&state, &old.config()).await);
+    assert!(old.has("asked") && !old.has("old-runs"));
 }

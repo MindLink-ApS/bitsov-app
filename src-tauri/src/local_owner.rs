@@ -1006,7 +1006,8 @@ pub fn hand_over(app: &AppHandle<impl tauri::Runtime>, state: &NodeState) -> boo
         });
     } else if let Some(end) = state.box_keeper.last_end() {
         // Decided again now that nobody else is starting it: started again, or said why not.
-        box_restart::ended(state, end);
+        let slot = state.child.lock().unwrap();
+        if let Some(child) = slot.as_ref() { box_restart::ended(state, child, end); }
     }
     true
 }

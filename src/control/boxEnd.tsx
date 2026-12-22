@@ -6,21 +6,24 @@ import { QuitButton } from './QuitButton';
  * What becomes of the box on this computer after its process ended, as the host says it
  * (`Status::box_end`): being started again, or the one known reason it is not.
  */
-export type BoxEnd = 'starting' | 'again' | 'tries' | 'closed' | 'not_started' | 'busy' | 'disk' | 'port' | 'other_box' | 'newer' | 'updated' | 'password' | 'data' | 'config';
+export type BoxEnd = 'starting' | 'again' | 'tries' | 'closed' | 'not_started' | 'busy' | 'disk' | 'port' | 'other_box' | 'newer' | 'updated' | 'password' | 'key_missing' | 'moved' | 'data' | 'config';
 
 const ENDS: Record<Exclude<BoxEnd, 'starting' | 'again'>, { line: CopyKey; press: 'start' | 'quit' }> = {
   tries: { line: 'boxEndTries', press: 'start' },
   closed: { line: 'boxEndClosed', press: 'start' },
   not_started: { line: 'boxEndNotStarted', press: 'start' },
-  busy: { line: 'boxEndBusy', press: 'start' },
   disk: { line: 'boxEndDisk', press: 'start' },
   // It could not take its port; "another BitSov" only when one answers at the box's address.
   port: { line: 'boxEndPort', press: 'start' },
   other_box: { line: 'boxEndOtherBox', press: 'start' },
   // Starting again cannot help these, and the host refuses it.
+  busy: { line: 'boxEndBusy', press: 'quit' },
   newer: { line: 'boxEndNewer', press: 'quit' },
   updated: { line: 'boxEndUpdated', press: 'quit' },
   password: { line: 'boxEndPassword', press: 'quit' },
+  // Never an offer that could run the same box in two places.
+  key_missing: { line: 'boxEndKeyMissing', press: 'quit' },
+  moved: { line: 'boxEndMoved', press: 'quit' },
   data: { line: 'boxEndData', press: 'quit' },
   config: { line: 'boxEndConfig', press: 'quit' },
 };

@@ -15,7 +15,7 @@ const RAN_WELL: Duration = Duration::from_secs(600);
 const QUIET: Duration = Duration::from_secs(10);
 
 /// Tests run the same steps a hundred times faster.
-const fn paced(time: Duration) -> Duration { if cfg!(test) { Duration::from_millis(time.as_millis() as u64 / 100) } else { time } }
+pub(super) const fn paced(time: Duration) -> Duration { if cfg!(test) { Duration::from_millis(time.as_millis() as u64 / 100) } else { time } }
 
 /// Why the box's process ended, from its exit status and its last words (v0.3.0-rc25).
 /// Ordered: when an error names several, the later one says more.
@@ -26,12 +26,17 @@ pub(super) enum End {
     Config,
     Data,
     Password,
+    /// Nothing in this Mac's Keychain unlocks it.
+    KeyMissing,
     Disk,
     /// It could not take its port: something else on this computer holds it.
     Port,
     /// It could not take its port, and another box answers at this box's address.
     OtherBox,
+    /// Another box holds the data (a second BitSov, or a leftover that does not end).
     Busy,
+    /// Its data came from another Mac or disk: the original may still run there.
+    Moved,
     /// Its data was written by a newer box than this one.
     Newer,
     /// Killed by a signal nobody sends politely, or a panic.
@@ -45,14 +50,14 @@ pub(super) enum End {
 impl End {
     /// A press can help: what stood in the way is outside the box and may be gone now.
     fn may_press(self) -> bool {
-        matches!(self, End::Closed | End::Disk | End::Port | End::OtherBox | End::Busy | End::Crashed | End::NotStarted)
+        matches!(self, End::Closed | End::Disk | End::Port | End::OtherBox | End::Crashed | End::NotStarted)
     }
 }
 
 /// What the page shows of it (`Status::box_end`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Shown { Starting, Again, Tries, Closed, NotStarted, Busy, Disk, Port, OtherBox, Newer, Updated, Password, Data, Config }
+pub(super) enum Shown { Starting, Again, Tries, Closed, NotStarted, Busy, Disk, Port, OtherBox, Newer, Updated, Password, KeyMissing, Moved, Data, Config }
 
 #[derive(Default)]
 enum Phase {
@@ -155,6 +160,8 @@ impl Keeper {
             Phase::Ended(End::Newer) => Shown::Newer,
             Phase::Ended(End::Updated) => Shown::Updated,
             Phase::Ended(End::Password) => Shown::Password,
+            Phase::Ended(End::KeyMissing) => Shown::KeyMissing,
+            Phase::Ended(End::Moved) => Shown::Moved,
             Phase::Ended(End::Data) => Shown::Data,
             Phase::Ended(End::Config) => Shown::Config,
         })
@@ -164,6 +171,9 @@ impl Keeper {
     pub(super) fn last_end(&self) -> Option<End> { self.book.lock().unwrap().last }
 
     pub(super) fn restarting(&self) -> bool { matches!(self.book.lock().unwrap().phase, Phase::Restarting { .. }) }
+
+    /// The start was refused before there was a process.
+    pub(super) fn refused(&self, end: End) { self.book.lock().unwrap().phase = Phase::Ended(end); }
 
     /// The box that replaced `ended` is signed in to. Asked and written under one lock, and by the
     /// box the restart belongs to: if the new one has ended too, its own end stands.
@@ -207,8 +217,9 @@ impl LastWords {
 }
 
 fn reason(line: &str) -> Option<End> {
-    const SAID: [(End, &[&str]); 7] = [
+    const SAID: [(End, &[&str]); 8] = [
         (End::Newer, &["state_generation_newer", "newer than this binary", "missing in the resolved migrations"]),
+        (End::Moved, &["host_binding_mismatch"]),
         (End::Busy, &["state_generation_busy", "database is locked"]),
         (End::Disk, &["(os error 28)", "database or disk is full"]),
         (End::Port, &["Address already in use", "could not be resolved or bound", "failed to start transport listener"]),
@@ -221,6 +232,9 @@ fn reason(line: &str) -> Option<End> {
     ];
     SAID.iter().find(|(_, words)| words.iter().any(|w| line.contains(w))).map(|(end, _)| *end)
 }
+
+/// This app could not start the process, for a reason with words of its own.
+pub(super) fn never_started(error: &str) -> Option<End> { (error == owner_password::MISSING).then_some(End::KeyMissing) }
 
 /// A reason it gave wins over how it ended. Only a signal nobody sends politely (a fault, an
 /// abort, a kill) or Rust's own panic exit is a crash: every refusal of the box's own is an
@@ -375,9 +389,12 @@ async fn start(app: &AppHandle<impl tauri::Runtime>, child: &Arc<SharedChild>) {
     let state = app.state::<NodeState>();
     let keeper = &state.box_keeper;
     if keeper.replaced() { return keeper.failed(child, End::Updated); }
-    // Whoever answers at this box's address now is not this box.
-    if health_ok(&state).await { return keeper.failed(child, End::Busy); }
     let Some(config) = state.config.lock().unwrap().clone() else { return };
+    // Another BitSov may have been open at launch and have crashed since: its box ends first.
+    #[cfg(unix)]
+    if !leftover_box::clear(&state, &config).await { return keeper.failed(child, End::Busy); }
+    // Whoever answers at this box's address now is not this box, nor one this app may end.
+    if health_ok(&state).await { return keeper.failed(child, End::OtherBox); }
     let known = state.node_id.lock().unwrap().clone();
     let spawned = {
         // A payment or a hang-up still being settled with the box that is gone ends first.
@@ -395,8 +412,9 @@ async fn start(app: &AppHandle<impl tauri::Runtime>, child: &Arc<SharedChild>) {
         spawned
     };
     if let Err(error) = spawned {
+        let end = never_started(&error).unwrap_or(End::NotStarted);
         set_error(&state, error);
-        return keeper.failed(child, End::NotStarted);
+        return keeper.failed(child, end);
     }
     // If it ends again, its exit has already decided what comes next (`ended`).
     if wait_while_starting(&state).await.is_err() { return; }
