@@ -7,7 +7,7 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { MicAccessNote } from './MicAccessNote';
-import { currentCallLimit, directChannelTo, knownCallLimit, ringBlockedByContactBudget, ringBudgetShort, ringBudgetText, RingBudgetNote, ringVelocityShort } from './ringBudget';
+import { callFit, callWaitText, currentCallLimit, directChannelTo, knownCallLimit, ringBudgetShort, ringVelocityShort, type ReportedBounds } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
@@ -66,6 +66,8 @@ import { createStore, produce, reconcile } from 'solid-js/store';
 import { qrSvg } from '../qr';
 import type { Proposal } from './ai';
 import { AiTrack, createAiSession } from './AiTrack';
+import { betaSpendLimitsEnabled } from './betaSpendLimits';
+import { markMicAsked, micLineFirst } from './micFirst';
 import { amount as fmtAmount, shownTotal, estimatedSats, exactAmount, wholeSats, paidAmount, paidLineAfterRefusal, budgetNote, allIn, clock, day, feeCeiling, routingFee, sats, satsWhole, satUnit, shortId, uptime, type Rounding } from './format';
 import { ambiguousThousands, amountText, inPaymentBounds, MAX_PAYMENT_MSAT, MIN_PAYMENT_MSAT, parseAmount } from './amountInput';
 import { Organism } from './BodyPanel';
@@ -473,7 +475,9 @@ export type Actions = {
    * button showed, so the app may confirm such a hold itself. Anything else that ever places a
    * call (an assistant, a link, a notification) must not use this action.
    */
-  placeCallByRing: (peer: string, media: CallMedia, quote: CallQuote) => void;
+  placeCallByRing: (peer: string, media: CallMedia, quote: CallQuote) => void | Promise<void>;
+  /** Cancel a Ring whose call is not up yet (the box has not answered): nothing is sent after it. */
+  cancelPlacing?: () => void;
   callActive: () => boolean;
   /** Read-only, display only: the current node grant for the call confirm's contact-budget line; null when unknown or stale. */
   callGrant?: () => NodeGrantSummary | null;
@@ -483,6 +487,11 @@ export type Actions = {
   callDirect?: (peer: string, quote: CallQuote) => boolean | null;
   /** Our node keeps an admitted call after its grant ends (`call_continuity_v1`). */
   callContinuity?: () => boolean;
+  /** Read-only: the spend bounds the box reports (`spend_bounds_v1`), for sizing a call before Ring. */
+  spendBounds?: () => ReportedBounds;
+  /** A Ring confirm to open again for this contact after an approval; taken once by its call button. */
+  ringAgainFor?: () => string | null;
+  ringAgainTaken?: () => void;
   callView?: () => CallView;
   /** Open the meeting planner with this contact picked. Pays nothing. */
   planMeeting: (peer: string) => void;
@@ -2110,25 +2119,41 @@ export function ControlCenter(props: Props) {
   /**
    * Why Ring would be refused before anything is reserved, or null. Every way of placing
    * a call (the header's confirm, Call again, a missed call, a banner) goes through
-   * `ringCall`, which asks this first: the contact's budget (beta builds), then the
-   * node's 10-minute spending window. The confirm shows the same words.
+   * `ringCall`, which asks this first: the call at the box's own limit does not fit what
+   * the box takes now (`callFit`, said with when it will), then the node's 10-minute
+   * spending window. The confirm shows the same words.
    */
   const ringRefusal = (peer: string, q: CallQuote): string | null => {
     const grant = shownCallGrant();
     const limit = callLimitMinutes();
     const now = Date.now();
-    const direct = callDirect(peer, q);
-    if (nodeRoutedAudio() && ringBlockedByContactBudget(grant, peer, q, limit, now, direct)) {
-      const short = ringBudgetShort(grant, peer, q, limit, now, direct);
-      return short ? ringBudgetText(peerPlainName(peer), short) : tr('caCallVelocityBeforeRing');
-    }
+    const ring = callCost(q);
+    const fit = nodeRoutedAudio() ? callFit(q, limit, ring === null ? null : 2 * ring, grant, budget()?.spend_bounds, now, callDirect(peer, q)) : null;
+    if (fit && fit.untilMs !== null) return callWaitText(fit);
     return ringVelocityShort(grant, q, limit, now) ? tr('caCallVelocityBeforeRing') : null;
   };
+  /**
+   * What is left for this contact may not hold the call (a contact met by card keeps its
+   * first-contact budget in the window it was approved in). Ring then asks one approval
+   * sized for this call, here, instead of a refusal after the press.
+   */
+  const contactShortFor = (peer: string, q: CallQuote) =>
+    nodeRoutedAudio() && ringBudgetShort(shownCallGrant(), peer, q, callLimitMinutes(), Date.now(), callDirect(peer, q)) !== null;
   /** The one place a call is placed by Ring. */
   const ringCall = (peer: string, media: CallMedia, q: CallQuote) => {
     if (moneyBlocked() || ringRefusal(peer, q) !== null) return;
-    void calls.place(peer, media, q, true);
+    if (contactShortFor(peer, q)) {
+      const ring = callCost(q);
+      const fit = callFit(q, callLimitMinutes(), ring === null ? null : 2 * ring, shownCallGrant(), budget()?.spend_bounds, Date.now(), callDirect(peer, q));
+      openCallApproval();
+      setCallApprovalPeer(peer);
+      setCallApprovalMost(fit?.mostMsat ?? null);
+      return;
+    }
+    return calls.place(peer, media, q, true);
   };
+  /** After an approval: the Ring confirm for this contact opens again (`CallButtons`), never a call by itself. */
+  const [ringAgain, setRingAgain] = createSignal<string | null>(null);
   const [waitingCalls, setWaitingCalls] = createSignal<CallView[]>([]);
   const waitingPanels = new Map<string, HTMLElement>();
   const isIncoming = (peer: string, id: string) => [callView(), ...waitingCalls()].some(v => v.peer === peer && v.callId === id && v.phase === 'incoming' && !v.silenced);
@@ -2155,6 +2180,8 @@ export function ControlCenter(props: Props) {
   const [callStreams, setCallStreams] = createSignal<{ local: MediaStream | null; remote: MediaStream | null }>({ local: null, remote: null });
   const [callApproval, setCallApproval] = createSignal(false);
   const [callApprovalPeer, setCallApprovalPeer] = createSignal<string>();
+  /** The true most of the call the approval is asked for (beta: a contact budget too small for it); null when none. */
+  const [callApprovalMost, setCallApprovalMost] = createSignal<number | null>(null);
   const [callBudgetRequest, setCallBudgetRequest] = createSignal<{ peer: string; opId: string } | null>(null);
   const callBudgetPending = () => {
     const request = callBudgetRequest();
@@ -2174,21 +2201,30 @@ export function ControlCenter(props: Props) {
   const canStillAnswer = () => [callView(), ...waitingCalls()].some(view => view.phase === 'incoming');
   const answerCallEnded = () => callBudgetSats() === null && callView().phase === 'ended' && !callView().outgoing && !canStillAnswer();
   let callApprovalFrom: string | null = null;
-  const closeCallApproval = () => {
+  const closeCallApproval = (refocus = true) => {
     const key = callApprovalFrom;
     callApprovalFrom = null;
     clearCallApprovalPeer();
+    setCallApprovalMost(null);
     setCallBudgetSats(null);
     if (!callApproval()) return;
     setCallApproval(false);
-    queueMicrotask(() => {
+    if (refocus) queueMicrotask(() => {
       const panel = (key && waitingPanels.get(key)) || callPanel;
       if (panel?.isConnected) (panel.querySelector<HTMLElement>('[data-call-accept]:not(:disabled)') ?? panel).focus();
     });
   };
+  /** Approved for a call this app was about to place: back to that contact's Ring confirm. */
+  const closeCallApprovalToRing = () => {
+    const peer = callApprovalPeer();
+    const placing = callApprovalFrom === null && ['idle', 'ended'].includes(callView().phase);
+    closeCallApproval(!(peer && placing));
+    if (peer && placing) setRingAgain(peer);
+  };
   const openCallApproval = (key: string | null = null) => {
     callApprovalFrom = key;
     clearCallApprovalPeer();
+    setCallApprovalMost(null);
     setCallBudgetSats(null);
     setCallApproval(true);
     queueMicrotask(() => (callPanel?.querySelector<HTMLElement>('[data-call-approve]') ?? callPanel)?.focus());
@@ -2205,7 +2241,11 @@ export function ControlCenter(props: Props) {
   };
   // A replacement can finish while the original spend window remains open.
   createEffect(on(() => [spendLine(spend(), now()).open, spend()?.pending?.op_id] as const, ([open, pending], previous) => {
-    if (open && !pending && previous && (!previous[0] || !!previous[1])) closeCallApproval();
+    if (open && !pending && previous && (!previous[0] || !!previous[1])) closeCallApprovalToRing();
+  }, { defer: true }));
+  // The weekly budget approved on this Mac from the call's card: straight back to Ring.
+  createEffect(on(weeklyNeeded, (need, was) => {
+    if (was && !need && callApproval() && callApprovalPeer()) closeCallApprovalToRing();
   }, { defer: true }));
   const showCallBudgetRequest = (amountMsat: number | null) => {
     callApprovalFrom = null;
@@ -2222,7 +2262,7 @@ export function ControlCenter(props: Props) {
     setCallApproving(true);
     try {
       const result = await actions.approve(callBudgetMsat() ?? callApprovalPeer());
-      if (result.ok && spendLine(spend(), now()).open && !spend()?.pending) closeCallApproval();
+      if (result.ok && spendLine(spend(), now()).open && !spend()?.pending) closeCallApprovalToRing();
       return result;
     } finally { setCallApproving(false); }
   };
@@ -2245,6 +2285,7 @@ export function ControlCenter(props: Props) {
   const callMinutes: MinutesDeps | undefined = routedCalls ? {
     status: (peer, callId) => act(() => source.callStatus(peer, callId)),
     hold: (peer, callId, confirmReservedMsat) => act(() => source.callHold(peer, callId, confirmReservedMsat)),
+    goOn: (peer, callId, minutes) => act(() => source.callGoOn(peer, callId, minutes)),
     pay: async (peer, callId, seq) => {
       const r = await act(() => source.callBlock(peer, callId, seq));
       if (!r.ok && (needsApproval(r.error) || r.error.code === 'spend_refused')) setCallApproval(true);
@@ -2293,7 +2334,8 @@ export function ControlCenter(props: Props) {
     directChannel: (peer, q) => callDirect(peer, q),
     // Only by the exact names our node and the caller's node advertise; an older node lists neither.
     callContinuity: () => callContinuity(overview()?.capabilities),
-    holdRenew: () => holdRenewal(overview()?.capabilities),
+    // The beta agrees no renewal before Ring: the call ends at its agreed time unless the owner presses to go on.
+    holdRenew: () => !betaSpendLimitsEnabled() && holdRenewal(overview()?.capabilities),
     freeReply: (peer) => freeReplies(overview()?.capabilities, peerById().get(peer.toLowerCase())),
     sendFree: (peer, kind, plaintext) => act(() => source.callFreeReply(peer, kind, plaintext)),
     quote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
@@ -2307,7 +2349,7 @@ export function ControlCenter(props: Props) {
       return r;
     },
     getUserMedia: (c) => navigator.mediaDevices?.getUserMedia
-      ? navigator.mediaDevices.getUserMedia(c)
+      ? (markMicAsked(), navigator.mediaDevices.getUserMedia(c))
       : Promise.reject(Object.assign(new Error(tr('caNoMediaDevicesInThisWebview')), { name: NO_MEDIA_DEVICES })),
     peerConnection: routedCalls
       ? () => createNodeRoutedConnection({
@@ -2420,7 +2462,7 @@ export function ControlCenter(props: Props) {
       return r;
     },
     getUserMedia: (c) => navigator.mediaDevices?.getUserMedia
-      ? navigator.mediaDevices.getUserMedia(c)
+      ? (markMicAsked(), navigator.mediaDevices.getUserMedia(c))
       : Promise.reject(Object.assign(new Error(tr('caNoMediaDevicesInThisWebview')), { name: NO_MEDIA_DEVICES })),
     peerConnection: (config) => new RTCPeerConnection(config),
     ownId: () => ownId(),
@@ -2467,12 +2509,16 @@ export function ControlCenter(props: Props) {
     reach,
     callQuote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
     placeCallByRing: (peer, media, quote) => ringCall(peer, media, quote),
+    cancelPlacing: () => calls.cancelPlacing(),
     callView,
     callActive: () => !['idle', 'ended'].includes(callView().phase) || meetingOn(),
     callLimitMinutes,
     callDirect: (peer, q) => callDirect(peer, q),
     callContinuity: () => callContinuity(overview()?.capabilities),
     callGrant: shownCallGrant,
+    spendBounds: () => budget()?.spend_bounds ?? null,
+    ringAgainFor: () => ringAgain(),
+    ringAgainTaken: () => setRingAgain(null),
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
     planMeeting: (peer) => {
       if (meetingOn() || routedCalls) return;
@@ -3635,6 +3681,10 @@ export function ControlCenter(props: Props) {
           <div data-call-approval>
             <strong>{tr(canStillAnswer() || answerCallEnded() ? 'caApproveSpendingBeforeAnswering' : 'caApproveSpendingBeforeCalling')}</strong>
             <p class="hint">{tr(answerCallEnded() ? 'caApproveAfterEndedCall' : 'caSpendingNeedsApprovalAfterApprovalPressCallOrAccept')}</p>
+            {/* One approval sized for the call, with its true most: the contact's own budget cannot hold it. */}
+            <Show when={callApprovalPeer() && callApprovalMost() !== null ? callApprovalMost() : null}>
+              {(most) => <p class="hint" data-call-approval-most={most()}>{tr('callApproveOnce', peerPlainName(callApprovalPeer()!), fmtAmount(most(), 'up'))}</p>}
+            </Show>
             <Show when={callApprovalPeer() && spend()?.state === 'pending' && spend()?.pending && !callBudgetPending()}>
               <p class="hint" data-call-pending-budget-hint>{tr('caPendingRequestMayNotCoverCall')}</p>
             </Show>
@@ -3656,7 +3706,7 @@ export function ControlCenter(props: Props) {
                 <WeeklyBudgetCard offer={w().offer} actions={w().actions} now={now()} />
               </div>}
             </Show>
-            <button type="button" class="soft" onClick={closeCallApproval}>{tr('uiClose')}</button>
+            <button type="button" class="soft" onClick={() => closeCallApproval()}>{tr('uiClose')}</button>
           </div>
         </Show>}
         payment={<Show when={callView().callId} keyed>{(callId) =>
@@ -3696,6 +3746,7 @@ export function ControlCenter(props: Props) {
         writeInstead={(peer) => { closeCallApproval(); calls.dismiss(); setWalletTab(null); setContextOpen(false); if (phoneShell()) setPhoneTab('chats'); openPeerKeepingDraft(track(), peer, setTrack); setWriteSeq((n) => n + 1); queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-message-draft]:not(:disabled)')?.focus()); }}
         callGate={callGate()}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
+        goOnMinutes={() => { if (!moneyBlocked()) void calls.goOnMinutes(); }}
       />
       <Show when={quitGuard.asking()}>
         {(name) => <QuitConfirm name={name()} onStay={() => quitGuard.stay()} onClose={() => quitGuard.quit()} />}
@@ -4954,10 +5005,40 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // The Ring button's own click: the one place that marks a call as placed by Ring.
   // The node's 10-minute spending window cannot take even this call's least hold: said before Ring, and Ring waits.
   const velocity = () => priceReady() && ringVelocityShort(props.actions.callGrant?.() ?? null, quote(), props.actions.callLimitMinutes?.() ?? null, Date.now());
-  // Beta builds: a call this contact's budget cannot hold is not rung; RingBudgetNote says why in one line.
+  // A call this contact's budget may not hold asks one approval sized for it when Ring is pressed (`ringCall`).
   const routeDirect = () => { const q = quote(); return q ? props.actions.callDirect?.(props.peer, q) ?? null : null; };
-  const contactShort = () => priceReady() && nodeRoutedAudio() && ringBlockedByContactBudget(props.actions.callGrant?.() ?? null, props.peer, quote(), props.actions.callLimitMinutes?.() ?? null, Date.now(), routeDirect());
-  const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCallByRing(props.peer, media, q); };
+  const contactShort = () => priceReady() && nodeRoutedAudio() && ringBudgetShort(props.actions.callGrant?.() ?? null, props.peer, quote(), props.actions.callLimitMinutes?.() ?? null, Date.now(), routeDirect()) !== null;
+  // The call at the box's own limit, sized against what the box takes now; one that does not fit says when it will.
+  const fit = () => (priceReady() && nodeRoutedAudio() ? callFit(quote(), props.actions.callLimitMinutes?.() ?? null, cost(), props.actions.callGrant?.() ?? null, props.actions.spendBounds?.() ?? null, Date.now(), routeDirect()) : null);
+  const waits = () => { const f = fit(); return f && f.untilMs !== null ? f : null; };
+  // Offline: the phone icon still answers a press, with why and what to do, instead of doing nothing.
+  const offlineOnly = () => props.offline === true && phoneGate() === null && !props.blocked && !props.actions.callActive();
+  const [offlineSaid, setOfflineSaid] = createSignal(false);
+  /**
+   * A switched-off call button: the one true reason, for its label (a screen reader hears no
+   * price for a call that cannot be placed). Null while the button works.
+   */
+  const offWhy = (): string | null => {
+    if (!buttonOff() || props.actions.callActive()) return null;
+    if (phoneGate() !== null) return phoneGate();
+    if (props.blocked) return tr(props.actions.linkDown?.() ? 'callWaitsForConnection' : 'callWaitsForPayments');
+    if (props.offline) return tr('caContactOfflineCannotRing', props.name);
+    return why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession')
+      : quote() && cost() === null ? tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name)) : null);
+  };
+  // From the Ring press until the call's own card is up (the box may take a moment to answer):
+  // the call stays in view with Cancel. Nothing is said about payment before it is known.
+  const [placing, setPlacing] = createSignal(false);
+  const placingShown = () => placing() && ['idle', 'ended'].includes(props.actions.callView?.().phase ?? 'idle');
+  // Once the call's own card is up, it is the one in view (and stays so until the call ends).
+  createEffect(() => { const phase = props.actions.callView?.().phase; if (placing() && phase && !['idle', 'ended'].includes(phase)) setPlacing(false); });
+  createEffect(on([() => props.peer, () => props.offline], () => setOfflineSaid(false), { defer: true }));
+  const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) return props.actions.placeCallByRing(props.peer, media, q); };
+  /** Ring pressed: in view at once, until the call's card (or an approval, or a refusal) takes over. */
+  const placeInView = (media: CallMedia) => {
+    setPlacing(true);
+    void Promise.resolve(place(media)).finally(() => setPlacing(false));
+  };
   // A call pays and rings someone, so one tap only asks: the call/video button
   // opens a small confirm with the price, and Ring places it. A mis-tap on the
   // header costs nothing.
@@ -4968,6 +5049,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // Never closes by itself while the price is fetched: only Cancel, outside, Escape, or a read that rules the call out.
   createEffect(() => { if (buttonOff()) setArmed(null); });
   const arm = (media: CallMedia) => {
+    if (buttonOff() && offlineOnly()) { setOfflineSaid(true); return; }
     if (buttonOff()) return;
     if (armed() === media) { disarm(false); return; }
     setArmed(media);
@@ -4995,6 +5077,12 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     setArmed(null);
     if (refocus && media) wrap?.querySelector<HTMLButtonElement>(`[data-call="${media}"]`)?.focus();
   };
+  // Back from an approval asked for this contact's call: the Ring confirm opens again, once.
+  createEffect(() => {
+    if (props.callbackMedia || props.actions.ringAgainFor?.() !== props.peer) return;
+    props.actions.ringAgainTaken?.();
+    if (armed() !== 'audio') arm('audio');
+  });
   createEffect(() => {
     if (!armed()) return;
     // Anything else pressed or focused (the contact name, settings, You, the
@@ -5015,7 +5103,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   return (
     <>
     <div class="call-buttons" data-call-buttons ref={wrap}>
-      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} disabled={buttonOff()} aria-describedby={gateDescribed()} title={title()} aria-label={props.callbackMedia ? tr('incomingCallBack') : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) + minuteSpoken() : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
+      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} data-call-offline={offlineOnly() && buttonOff() ? '' : undefined} aria-disabled={offlineOnly() && buttonOff() ? 'true' : undefined} disabled={buttonOff() && !offlineOnly()} aria-describedby={gateDescribed()} title={title()} aria-label={props.callbackMedia ? tr('incomingCallBack') : offWhy() ? `${tr('uiCall95', props.name, '')}. ${offWhy()}` : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) + minuteSpoken() : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" /></svg>
         <Show when={props.callbackMedia}>{tr('incomingCallBack')}</Show>
       </button>
@@ -5059,10 +5147,14 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
               <CallReadyLine grant={props.actions.callGrant?.() ?? null} continuity={props.actions.callContinuity?.() === true} limitMinutes={props.actions.callLimitMinutes?.() ?? null} />
             </Show>
             <Show when={priceReady() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
-              <MinutesConsent quote={q()} ringMsat={cost()} limitMinutes={props.actions.callLimitMinutes?.() ?? null} />
-              <RingBudgetNote grant={props.actions.callGrant?.() ?? null} peer={props.peer} name={props.name} quote={q()} callLimitMinutes={props.actions.callLimitMinutes?.() ?? null} direct={routeDirect()} />
+              <MinutesConsent quote={q()} ringMsat={cost()} limitMinutes={props.actions.callLimitMinutes?.() ?? null}
+                oneLine={betaSpendLimitsEnabled() ? fit() : null} />
+              <Show when={contactShort()}><p class="hint" role="note" data-call-contact-approve>{tr('callContactApproveFirst', props.name)}</p></Show>
             </>}</Show>
-            <Show when={velocity()}><p class="hint" role="status" data-call-velocity>{tr('caCallVelocityBeforeRing')}</p></Show>
+            <Show when={waits()} fallback={<Show when={velocity()}><p class="hint" role="status" data-call-velocity>{tr('caCallVelocityBeforeRing')}</p></Show>}>
+              {(w) => <p class="hint" role="status" data-call-wait={w().why ?? ''}>{callWaitText(w())}</p>}
+            </Show>
+            <Show when={priceReady() && !waits() && micLineFirst()}><p class="hint" data-call-mic-first>{tr('callMicFirst')}</p></Show>
             {/* The route finder's address is technical: only under Details. */}
             <details class="quiet-detail" data-call-stun-detail>
               <summary>{tr('uiDetails')}</summary>
@@ -5070,7 +5162,10 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             </details>
             <div class="call-confirm-actions">
               <button type="button" class="soft" data-call-confirm-cancel onClick={() => disarm()}>{tr('uiCancel')}</button>
-              <button ref={ringBtn} type="button" class="primary soft money" data-call-confirm={media()} disabled={off() || !priceReady() || velocity() || contactShort()} onClick={() => { if (off() || !priceReady() || velocity() || contactShort()) return; const m = media(); setArmed(null); place(m); }}>{tr('uiRing')}</button>
+              {/* A call that does not fit yet has no Ring to press: the line above says when it will. */}
+              <Show when={!waits()}>
+                <button ref={ringBtn} type="button" class="primary soft money" data-call-confirm={media()} disabled={off() || !priceReady() || velocity()} onClick={() => { if (off() || !priceReady() || velocity() || waits()) return; const m = media(); setArmed(null); placeInView(m); }}>{tr('uiRing')}</button>
+              </Show>
             </div>
           </div>
         )}
@@ -5079,6 +5174,17 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     {/* Once, under the contact's own row: the call-back button on an ended call adds none. */}
     <Show when={!props.gateId ? phoneGate() : null}>
       {(words) => <p class="hint" role="status" id={gateId} data-call-phone-gate>{words()}</p>}
+    </Show>
+    <Show when={placingShown()}>
+      <div class="call-confirm" role="status" aria-live="polite" data-call-placing>
+        <p class="call-confirm-text"><strong>{tr('callPlacing', props.name)}</strong></p>
+        <div class="call-confirm-actions">
+          <button type="button" class="soft" data-call-placing-cancel onClick={() => { props.actions.cancelPlacing?.(); setPlacing(false); }}>{tr('uiCancel')}</button>
+        </div>
+      </div>
+    </Show>
+    <Show when={offlineSaid() && offlineOnly()}>
+      <p class="hint" role="status" data-call-offline-why>{tr('callOfflineWhy', props.name, possessive(props.name))}</p>
     </Show>
     {/* Why the price could not be read: visible, since a phone has no hover for the title. */}
     <Show when={whyShown()}>
@@ -5123,7 +5229,7 @@ function holdLength(q: CallQuote): string {
   return tr('callLimitMinutes', String(minutes));
 }
 
-function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; limitMinutes?: number | null }) {
+function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; limitMinutes?: number | null; oneLine?: { minutes: number; mostMsat: number } | null }) {
   // What a call takes on this box: its call limit's minutes (price and routing) plus the ring.
   // This is what the call's approval is sized to, said as "at most" before Ring.
   const onThisBox = () => {
@@ -5149,7 +5255,19 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
       </Show>
     </>
   );
+  // No renewal agreed (the beta): the call lasts the box's own limit, so its true most is that one
+  // line (price, routing, the ring with its one recovery, and the closing); the rest under Details.
+  const one = () => props.oneLine ?? null;
   return (
+    <Show when={!one()} fallback={<>
+      <p class="call-cost-line" data-call-cost-one={one()!.mostMsat}>{tr('callCostOne', fmtAmount(props.quote.block_msat!, 'up'), fmtAmount(one()!.mostMsat, 'up'), String(one()!.minutes))}</p>
+      <Show when={isMobilePlatform()}><p class="hint" data-call-leave-note="before">{tr('callLeaveEndsHold')}</p></Show>
+      <details class="quiet-detail" data-call-cost-detail>
+        <summary>{tr('uiDetails')}</summary>
+        <p class="hint" data-call-cost-parts>{tr('callCostParts', fmtAmount(props.quote.block_max_routing_fee_msat ?? 0, 'up'), fmtAmount(props.ringMsat ?? 0, 'up'), String(one()!.minutes))}</p>
+        {rules()}
+      </details>
+    </>}>
     <Show when={whole()} fallback={rules()}>
       {(w) => (
         <>
@@ -5168,6 +5286,7 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
         </>
       )}
     </Show>
+    </Show>
   );
 }
 
@@ -5176,10 +5295,37 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
  * it ended. Every amount is the node's (its reservation on the call status);
  * a node without a reservation is described by its block receipts, "up to".
  */
-function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?: () => void; inTotal?: boolean }) {
+function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?: () => void; goOn?: () => void; inTotal?: boolean }) {
   const m = () => props.minutes;
   const hold = () => m().reservation;
+  // No renewal agreed before Ring (the beta): about two minutes before the agreed time ends, one line
+  // and one press to go on for that time again, with its most. Nothing is paid past it without the press.
+  const goOnOffer = () => {
+    const h = hold();
+    if (!props.goOn || props.ended || m().renews || !m().confirmed || m().stop || !h || h.closed) return null;
+    if (h.max_call_minutes - m().blocks > 2) return null;
+    const adds = renewalMinutes(h, m().firstMinutes ?? null, m().reservationMaxMsat);
+    return adds > 0 ? { left: Math.max(1, h.max_call_minutes - m().blocks), adds, msat: adds * (h.per_block_msat + h.per_block_fee_msat) } : null;
+  };
+  const goOnLine = () => (
+    <Switch>
+      <Match when={goOnOffer()}>
+        {(o) => (
+          <div data-call-go-on>
+            <p class="hint" aria-live="polite" data-call-go-on-line={o().msat}>{tr('callGoOnLine', String(o().left), String(o().adds), fmtAmount(o().msat, 'up'))}</p>
+            <button type="button" class="primary money" data-call-go-on-press disabled={m().goingOn === true} onClick={() => props.goOn?.()}>{tr('callGoOn')}</button>
+            <Show when={m().goOnAnswer === 'refused'}><p class="hint" role="status" data-call-go-on-refused>{tr('callGoOnRefused')}</p></Show>
+          </div>
+        )}
+      </Match>
+      <Match when={!props.ended && m().goOnAnswer === 'gone_on' && m().firstMinutes}>
+        {(n) => <p class="hint" role="status" data-call-gone-on>{tr('callGoneOn', String(n()))}</p>}
+      </Match>
+    </Switch>
+  );
   return (
+    <>
+    {goOnLine()}
     <Switch>
       {/* The node's exact hold, under its own call limit: no minute is paid before the owner confirms it. */}
       <Match when={!props.ended && !m().confirmed && !m().stop && hold() && !hold()!.closed ? hold() : null}>
@@ -5235,6 +5381,7 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
         <p class="hint" data-call-minutes="reserving">{tr('uiMinutesReserving', fmtAmount(m().reservationMaxMsat!, 'up'))}</p>
       </Match>
     </Switch>
+    </>
   );
 }
 
@@ -5373,6 +5520,7 @@ export function CallPanel(props: {
   callGate?: string | null;
   /** M6 A2: confirm the node's hold for this outgoing call before its first minute is paid. */
   confirmMinutes?: () => void;
+  goOnMinutes?: () => void;
   /** Opens Settings → General, where the STUN server is chosen. */
   openCallSettings?: () => void;
   /** The main card only: Escape quiets the ringtone of a ringing call, or closes a fully settled ended card. It never answers, pays or hangs up. */
@@ -5696,7 +5844,7 @@ export function CallPanel(props: {
         {/* M6: the call's paid minutes, from the node's own figures; after the call, what was paid and released.
             Before it is answered the running figures wait under Details, unless the node's hold needs the owner's confirm now. */}
         <Show when={props.routed && v().outgoing && v().minutes && (!preLive() || holdNeedsConfirm()) ? v().minutes : null}>
-          {(m) => <CallMinutesLine minutes={m()} ended={v().phase === 'ended'} confirm={props.confirmMinutes} inTotal={totalShown()} />}
+          {(m) => <CallMinutesLine minutes={m()} ended={v().phase === 'ended'} confirm={props.confirmMinutes} goOn={props.goOnMinutes} inTotal={totalShown()} />}
         </Show>
         {/* Said only once nothing about this call can still be paid: every payment settled, the host closed it, and any minutes hold is settled. */}
         <Show when={nothingMore()}>
@@ -5797,7 +5945,7 @@ export function CallPanel(props: {
             <Show when={answerCeiling()}>{(m) => <p class="hint" data-call-answer-cost>{tr('caCallAnswerCostNote', fmtAmount(m(), 'up'))}</p>}</Show>
             {/* The minutes stay one tap away until the call is answered. */}
             <Show when={props.routed && v().outgoing && v().minutes && preLive() && !holdNeedsConfirm() ? v().minutes : null}>
-              {(m) => <CallMinutesLine minutes={m()} ended={false} confirm={props.confirmMinutes} />}
+              {(m) => <CallMinutesLine minutes={m()} ended={false} confirm={props.confirmMinutes} goOn={props.goOnMinutes} />}
             </Show>
             {/* Not on the ended card: it promises a recovery that can no longer happen. */}
             <Show when={!props.routed}>

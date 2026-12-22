@@ -4092,9 +4092,11 @@ describe('calls in the shell', () => {
     });
     await openShell();
     await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('title')).toBe('Robin is offline, so you can’t call them right now.'));
-    expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(true);
+    // Offline, the icon still takes a press, to say why (`data-call-offline`); it rings nobody.
+    expect($('[data-call="audio"]')!.hasAttribute('data-call-offline')).toBe(true);
+    expect($('[data-call="audio"]')!.getAttribute('aria-disabled')).toBe('true');
     connected = true;
-    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false), { timeout: 20_000 });
+    await vi.waitFor(() => expect($('[data-call="audio"]:not([data-call-offline]):not(:disabled)')).not.toBeNull(), { timeout: 20_000 });
     expect($('[data-call="audio"]')!.getAttribute('title')).not.toMatch(/offline|does not take calls/);
     expect(host.used('call_quote').length).toBeGreaterThan(1);
   }, 30_000);
@@ -4111,9 +4113,9 @@ describe('calls in the shell', () => {
     host.emitLive({ type: 'message', room_id: null, message: msg(403, { reason: 'hangup' }) });
     await vi.waitFor(() => expect($('[data-missed-call] [data-call-back]')).not.toBeNull());
     await vi.waitFor(() => expect($('[data-call-back]')!.getAttribute('title')).toBe('Robin is offline, so you can’t call them right now.'));
-    expect($<HTMLButtonElement>('[data-call-back]')!.disabled).toBe(true);
+    expect($('[data-call-back]')!.hasAttribute('data-call-offline')).toBe(true);
     connected = true;
-    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-back]')!.disabled).toBe(false), { timeout: 20_000 });
+    await vi.waitFor(() => expect($('[data-call-back]:not([data-call-offline]):not(:disabled)')).not.toBeNull(), { timeout: 20_000 });
     expect($('[data-call-back]')!.getAttribute('title')).not.toMatch(/offline|does not take calls/);
     expect(host.used('call_quote').length).toBeGreaterThan(2);
   }, 30_000);
@@ -4136,7 +4138,7 @@ describe('calls in the shell', () => {
     await openShell();
     await vi.waitFor(() => expect(host.used('call_quote').length).toBeGreaterThan(0));
     connected = true;
-    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false), { timeout: 20_000 });
+    await vi.waitFor(() => expect($('[data-call="audio"]:not([data-call-offline]):not(:disabled)')).not.toBeNull(), { timeout: 20_000 });
     const online = $('[data-call="audio"]')!.getAttribute('title');
     answerOffline();
     await new Promise((resolve) => setTimeout(resolve, 20));

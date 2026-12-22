@@ -1828,6 +1828,10 @@ export function createCallEngine(deps: CallDeps) {
 
     /** M6 A2: the owner confirms the node's hold for this outgoing call (as the card shows it). */
     confirmMinutes: async () => { if (view.outgoing && active()) await minutes?.confirm(); },
+    /** Ring was pressed but the call is not up yet (its approval is being read): nothing is sent after this. */
+    cancelPlacing: () => { if (!active()) mediaGeneration++; },
+    /** The owner's press to go on for the agreed time again, near its end (beta: no renewal is agreed before Ring). */
+    goOnMinutes: async () => { if (view.outgoing && active()) await minutes?.goOn(); },
 
     /**
      * Decline the ringing call. When our node and theirs both take free

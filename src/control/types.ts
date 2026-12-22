@@ -684,6 +684,18 @@ export type BudgetView = BudgetAccounting & {
   week_accounted_msat?: number;
   /** Too many unresolved sends to track another: the host refuses every paid send. Absent on older hosts. */
   ledger_full?: boolean;
+  /** What an owner device may approve on this box (`spend_bounds_v1`), or this version's defaults (`reported` false). Absent on older hosts. */
+  spend_bounds?: SpendBoundsView;
+};
+
+/** The box's spend bounds, msat. `max_msat_per_10_minutes` is the bound, not the room left. */
+export type SpendBoundsView = {
+  per_payment_max_msat: number;
+  daily_max_msat: number;
+  weekly_max_msat: number;
+  max_msat_per_10_minutes: number;
+  /** The box reported these; false: the compiled-in defaults, which never refuse a send here. */
+  reported: boolean;
 };
 
 /** What the node reports about its budget grant. No credentials or authority. */

@@ -307,6 +307,8 @@ export interface Source {
   callBlock(peer: string, callId: string, seq: number): Promise<CallReceipt>;
   /** M6: the host checks the node's hold against the agreed minutes (hangs up above them); with an amount, the owner confirms that hold. */
   callHold(peer: string, callId: string, confirmReservedMsat: number | null): Promise<CallStatus>;
+  /** `call_go_on`: renew this call's hold once by `minutes` (the owner's press); true when the node did. */
+  callGoOn(peer: string, callId: string, minutes: number): Promise<boolean>;
   // AI track: the host reads through its broker; a remote model gets only a body the owner saw
   aiRead(topic: AiTopic, sinceMs: number | null, assistant?: AssistantId): Promise<TopicRead>;
   aiLocalTurn(assistant: AssistantId, question: string, draftText: string): Promise<LocalTurn>;
@@ -485,6 +487,7 @@ export const hostSource: Source = {
   callStatus: (peer, callId) => invoke<CallStatus | null>('call_status', { peer, call_id: callId }),
   callBlock: (peer, callId, seq) => invoke<CallReceipt>('call_block', { peer, call_id: callId, seq }),
   callHold: (peer, callId, confirmReservedMsat) => invoke<CallStatus>('call_hold', { peer, call_id: callId, ...(confirmReservedMsat === null ? {} : { confirm_reserved_msat: confirmReservedMsat }) }),
+  callGoOn: (peer, callId, minutes) => invoke<boolean>('call_go_on', { peer, call_id: callId, minutes }),
   aiRead: (topic, sinceMs, assistant) => invoke<TopicRead>('ai_read', { topic, since_ms: sinceMs, ...(assistant ? { assistant } : {}) }),
   aiLocalTurn: (assistant, question, draftText) => invoke<LocalTurn>('ai_read', { assistant, local_turn: { question, draft_text: draftText } }),
   aiWatchPoll: (assistant, sample, revision) => invoke<WatchUpdate | null>('ai_read', { assistant, watch: { sample, revision } }),

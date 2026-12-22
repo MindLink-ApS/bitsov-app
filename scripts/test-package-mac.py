@@ -58,6 +58,8 @@ elif name == "npm":
     shutil.copy2("src-tauri/bin/konsensus-aarch64-apple-darwin", app / "Contents/MacOS/konsensus")
     shutil.copy2("src-tauri/bin/bitsov-mcp-aarch64-apple-darwin", app / "Contents/MacOS/bitsov-mcp")
     (app / "Contents/Resources/icon.icns").write_bytes(b"icns")
+    (app / "Contents/Resources/da.lproj").mkdir()
+    (app / "Contents/Resources/da.lproj/InfoPlist.strings").write_text('"NSMicrophoneUsageDescription" = "x";\n')
     with (app / "Contents/Info.plist").open("wb") as f:
         plistlib.dump({"LSMinimumSystemVersion": "11.0", "CFBundleIdentifier": "org.example.client"}, f)
     pathlib.Path("dist").mkdir(exist_ok=True)

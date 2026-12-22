@@ -18,7 +18,7 @@
  */
 import { Show } from 'solid-js';
 import { t as tr } from '../i18n';
-import { amount as fmtAmount } from './format';
+import { amount as fmtAmount, clock, day } from './format';
 import { velocityShort } from './state';
 import { betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimits';
 import type { CallQuote, Channel, NodeGrantSummary } from './types';
@@ -169,4 +169,45 @@ export function RingBudgetNote(props: { grant: NodeGrantSummary | null; peer: st
 export function ringVelocityShort(grant: NodeGrantSummary | null, q: CallQuote | null, callLimitMinutes: number | null, now: number): boolean {
   if (!grant || grant.expires_at_ms <= now || !q || q.offer_msat == null) return false;
   return velocityShort(grant.breakers, callMinHoldMsat(q, callLimitMinutes) ?? q.offer_msat);
+}
+
+/** A call's room is counted in the box's 10-minute window: what it set aside there is free again within this. */
+export const TEN_MINUTES_MS = 10 * 60_000;
+
+/** The spend bounds the box reports (`spend_bounds_v1`), as the host passes them on; only `reported` ones count here. */
+export type ReportedBounds = { max_msat_per_10_minutes: number; reported: boolean } | null | undefined;
+
+/**
+ * Before Ring: does this call, at the box's own call limit, fit what the box
+ * takes now? The call's most is the ring (offer and hangup, with the one
+ * recovery: `ringMsat`) plus every minute at its price and routing allowance;
+ * the box sets the minutes' hold aside at once, in its 10-minute window and in
+ * what is left of the approval. The 10-minute bound is the live grant's own
+ * breaker, else the bound the box reports, else unknown (never blocks).
+ * Not fitting says when it will: the 10-minute window frees within ten
+ * minutes; an approval that has too little left, when it ends. The node
+ * holds a call for its whole limit, never fewer minutes, so a call that does
+ * not fit at that limit waits. Null while the limit or the price is unknown.
+ */
+export function callFit(
+  q: CallQuote | null, boxMinutes: number | null, ringMsat: number | null,
+  grant: NodeGrantSummary | null, bounds: ReportedBounds, now: number, direct: boolean | null,
+): { minutes: number; mostMsat: number; untilMs: number | null; why: 'ten_minutes' | 'approval' | null } | null {
+  const minutes = knownCallLimit(boxMinutes);
+  const hold = callHoldBounds(q, minutes, direct).checked;
+  if (!q || minutes === null || hold === null || ringMsat === null || q.block_msat == null) return null;
+  const mostMsat = ringMsat + minutes * (q.block_msat + (q.block_max_routing_fee_msat ?? 0));
+  const live = grant && grant.expires_at_ms > now ? grant : null;
+  const tenMinutes = live?.breakers?.limits.max_msat_per_10_minutes ?? (bounds?.reported ? bounds.max_msat_per_10_minutes : null);
+  const setAside = live?.breakers?.reserved_msat_last_10_minutes ?? 0;
+  if (live && Math.max(q.call_total_msat ?? 0, hold) > live.remaining_msat) return { minutes, mostMsat, untilMs: live.expires_at_ms, why: 'approval' };
+  // More than the whole window: waiting never helps, and the engine says so after Ring.
+  if (tenMinutes !== null && hold <= tenMinutes && hold > tenMinutes - setAside) return { minutes, mostMsat, untilMs: now + TEN_MINUTES_MS, why: 'ten_minutes' };
+  return { minutes, mostMsat, untilMs: null, why: null };
+}
+
+/** A call that does not fit yet, in words: why, and when it will. Nothing is paid. */
+export function callWaitText(f: { untilMs: number | null; why: 'ten_minutes' | 'approval' | null }): string {
+  if (f.untilMs === null) return '';
+  return f.why === 'approval' ? tr('callWaitApproval', `${day(f.untilMs)} ${clock(f.untilMs)}`) : tr('callWaitTenMinutes', clock(f.untilMs));
 }

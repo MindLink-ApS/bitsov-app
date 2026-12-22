@@ -62,6 +62,12 @@ export type MinutesDeps = {
   hold: (peer: string, callId: string, confirmReservedMsat: number | null) => Promise<Outcome<CallStatus>>;
   /** `call_block`: pay block `seq`. The host takes the amount from the node's reservation. */
   pay: (peer: string, callId: string, seq: number) => Promise<Outcome<CallReceipt>>;
+  /**
+   * `call_go_on`: the owner's one press near the end of the agreed time. The host asks the
+   * node to renew this call's hold once by `minutes` at its pinned price, within the most
+   * agreed before Ring; true when the node did. Absent: no going on.
+   */
+  goOn?: (peer: string, callId: string, minutes: number) => Promise<Outcome<boolean>>;
 };
 
 /** The host refused the node's hold for this call (and hung up where it was above the consent): nothing is paid. */
@@ -209,6 +215,12 @@ export type MinutesView = {
   paidUntilBlocks: number;
   /** Minutes paid so far (the node's next block sequence). */
   blocks: number;
+  /** The minutes of the first hold: the agreed time, and what one press to go on adds. */
+  firstMinutes?: number | null;
+  /** The press to go on is with the host. */
+  goingOn?: boolean;
+  /** How the last press to go on ended: the node renewed the hold, or it did not. */
+  goOnAnswer?: 'gone_on' | 'refused' | null;
   /** Sum of block receipts (each a ceiling), for a node that keeps no reservation (an owner session). */
   receiptsMsat: number;
   /** A block payment is in flight. */
@@ -244,6 +256,8 @@ export type CallMinutes = {
   finish: () => void;
   /** Stop everything (no further reads). */
   dispose: () => void;
+  /** The owner's press to go on for the agreed time again (`MinutesDeps.goOn`). */
+  goOn: () => Promise<void>;
 };
 
 export const STOP_MESSAGE: Record<MinutesStopCode, () => string> = {
@@ -322,6 +336,7 @@ export function createCallMinutes(opts: {
   // The node's latest view replaces the last one: a reservation it no longer reports is not shown as still held.
   const apply = (status: CallStatus) => {
     emit({
+      ...(view.firstMinutes == null && status.reservation ? { firstMinutes: status.reservation.max_call_minutes } : {}),
       reservation: status.reservation ?? null,
       paidUntilMs: status.paid_until_ms ?? view.paidUntilMs,
       paidUntilBlocks: status.paid_until_ms != null ? status.next_block_seq : view.paidUntilBlocks,
@@ -520,10 +535,23 @@ export function createCallMinutes(opts: {
     else if (r.error.code === 'call_hold_changed') void checkHold(0);
   };
 
+  const goOn = async (): Promise<void> => {
+    const minutes = view.firstMinutes ?? null;
+    if (!deps.goOn || !payable() || !view.confirmed || view.goingOn || minutes === null) return;
+    emit({ goingOn: true, goOnAnswer: null });
+    let r: Outcome<boolean>;
+    try { r = await deps.goOn(peer, callId, minutes); } catch (error) { r = { ok: false, error: asActionError(error) }; }
+    if (disposed) return;
+    emit({ goingOn: false, goOnAnswer: r.ok && r.value ? 'gone_on' : 'refused' });
+    // The renewed hold is read at once: its next minute is due as before.
+    if (r.ok && r.value && running && !inFlight && !reading) { clearTimeout(timer); timer = undefined; void tick(); }
+  };
+
   return {
     view: () => view,
     refresh: () => checkHold(0),
     confirm,
+    goOn,
     start: () => {
       if (running || disposed || settling || stopped) return;
       running = true;

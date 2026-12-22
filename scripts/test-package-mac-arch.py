@@ -59,6 +59,8 @@ elif name == "npm":
     shutil.copy2("src-tauri/bin/konsensus-" + triple, app / "Contents/MacOS/konsensus")
     shutil.copy2("src-tauri/bin/bitsov-mcp-" + triple, app / "Contents/MacOS/bitsov-mcp")
     (app / "Contents/Resources/icon.icns").write_bytes(b"icns")
+    (app / "Contents/Resources/da.lproj").mkdir(exist_ok=True)
+    (app / "Contents/Resources/da.lproj/InfoPlist.strings").write_text('"NSMicrophoneUsageDescription" = "x";\n')
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"LSMinimumSystemVersion": "11.0"}))
     pathlib.Path("dist").mkdir(exist_ok=True)
     pathlib.Path("dist/index.html").write_text("release")
@@ -360,6 +362,8 @@ elif name == "npm":
         exe.write_text("app fixture")
         exe.chmod(0o755)
         (app / "Contents/Resources/icon.icns").write_bytes(b"icns")
+        (app / "Contents/Resources/da.lproj").mkdir(exist_ok=True)
+        (app / "Contents/Resources/da.lproj/InfoPlist.strings").write_text("x")
         plist = {"CFBundleIdentifier": "tech.mindlink.bitsov.remotetest",
                  "CFBundleName": "BitSov Remote Test", "LSMinimumSystemVersion": "11.0"}
         if scenario == "wrong-identifier":

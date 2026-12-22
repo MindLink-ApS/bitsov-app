@@ -177,6 +177,7 @@ fn main() {
             "call_status",
             "call_block",
             "call_hold",
+            "call_go_on",
             "call_media_open",
             "call_media_send",
             "call_media_video_send",
