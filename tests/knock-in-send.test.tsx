@@ -419,7 +419,7 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     await readCard(host);
     sendButton().click();
     await waitFor(() => expect(host.used('front_door_open')).toHaveLength(1), { timeout: 5_000 });
-    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    $<HTMLButtonElement>('[data-track="add"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
     await vi.advanceTimersByTimeAsync(100);
     releaseDial();
     await vi.advanceTimersByTimeAsync(5_000);
@@ -890,7 +890,7 @@ describe('first message to a read card, Knock folded into "Approve & send"', () 
     await readCard(host);
     // They hand over a local card instead; it is read and knocked on.
     reach = 'local';
-    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    $<HTMLButtonElement>('[data-track="add"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
     await waitFor(() => expect($('[data-discover-paste]')).not.toBeNull());
     type($<HTMLTextAreaElement>('[data-discover-paste]')!, CARD_LINK);
     $<HTMLButtonElement>('[data-discover-read]')!.click();

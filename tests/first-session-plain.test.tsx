@@ -297,8 +297,8 @@ describe('P1-16: plain sidebar words, developer sections under Advanced', () => 
       expect(group.querySelector(sel), sel).not.toBeNull();
     }
     // "Add someone" sits under Contacts, outside the fold.
-    expect(group.querySelector('[data-track="discover"]')).toBeNull();
-    expect($('.rail [data-track="discover"]')).not.toBeNull();
+    expect(group.querySelector('[data-track="add"]')).toBeNull();
+    expect($('.rail [data-track="add"]')).not.toBeNull();
     const rail = $('.rail')!.textContent!;
     for (const w of plain) expect(rail).toContain(w);
     for (const w of jargon) expect(rail).not.toContain(w);

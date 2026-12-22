@@ -122,7 +122,7 @@ it.each([['iPhone', IPHONE], ['Android', ANDROID]])('assistant, Browse and Walle
   await vi.waitFor(() => expect(mount.textContent).toMatch(/this phone/));
   const all = mount.textContent ?? '';
   expect(all.match(/.{0,80}(this computer|this Mac).{0,40}/g)).toBeNull();
-  $<HTMLButtonElement>('[data-track="discover"]')!.click();
+  $<HTMLButtonElement>('[data-track="add"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
   await vi.waitFor(() => expect($('[data-panel="discover"]')).not.toBeNull());
   expect($('[data-panel="discover"]')!.textContent).not.toMatch(/desktop app/);
   $<HTMLButtonElement>('[data-phone-tab="wallet"]')!.click();

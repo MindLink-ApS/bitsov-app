@@ -29,7 +29,7 @@ describe('start screen "Add a contact" card', () => {
     const onAddContact = vi.fn();
     dispose = render(() => (
       <WelcomeHome overview={null} moneyBlocked={false} walletReady={false}
-        onShare={() => {}} onAddContact={onAddContact} onAddSats={() => {}} onReadCard={onReadCard} />
+        onShare={() => {}} onMeet={() => {}} onAddContact={onAddContact} onAddSats={() => {}} onReadCard={onReadCard} />
     ), mount);
     return onAddContact;
   };
