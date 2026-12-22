@@ -486,6 +486,8 @@ export type Actions = {
   callDirect?: (peer: string, quote: CallQuote) => boolean | null;
   /** Our node keeps an admitted call after its grant ends (`call_continuity_v1`). */
   callContinuity?: () => boolean;
+  /** Our node renews a call's hold as it goes on (`call_hold_renew_v1`): the first hold is not the whole call. */
+  callHoldRenew?: () => boolean;
   callView?: () => CallView;
   /** Open the meeting planner with this contact picked. Pays nothing. */
   planMeeting: (peer: string) => void;
@@ -2476,6 +2478,7 @@ export function ControlCenter(props: Props) {
     callLimitMinutes,
     callDirect: (peer, q) => callDirect(peer, q),
     callContinuity: () => callContinuity(overview()?.capabilities),
+    callHoldRenew: () => holdRenewal(overview()?.capabilities),
     callGrant: shownCallGrant,
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
     planMeeting: (peer) => {
@@ -5074,7 +5077,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
               <CallReadyLine grant={props.actions.callGrant?.() ?? null} continuity={props.actions.callContinuity?.() === true} limitMinutes={props.actions.callLimitMinutes?.() ?? null} />
             </Show>
             <Show when={priceReady() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
-              <MinutesConsent quote={q()} ringMsat={cost()} limitMinutes={props.actions.callLimitMinutes?.() ?? null} />
+              <MinutesConsent quote={q()} ringMsat={cost()} limitMinutes={props.actions.callLimitMinutes?.() ?? null} renews={props.actions.callHoldRenew?.() === true} />
               <RingBudgetNote grant={props.actions.callGrant?.() ?? null} peer={props.peer} name={props.name} quote={q()} callLimitMinutes={props.actions.callLimitMinutes?.() ?? null} direct={routeDirect()} />
             </>}</Show>
             <Show when={velocity()}><p class="hint" role="status" data-call-velocity>{tr('caCallVelocityBeforeRing')}</p></Show>
@@ -5138,7 +5141,7 @@ function holdLength(q: CallQuote): string {
   return tr('callLimitMinutes', String(minutes));
 }
 
-function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; limitMinutes?: number | null }) {
+function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; limitMinutes?: number | null; renews?: boolean }) {
   // What a call takes on this box: its call limit's minutes (price and routing) plus the ring.
   // This is what the call's approval is sized to, said as "at most" before Ring.
   const onThisBox = () => {
@@ -5174,7 +5177,11 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
               ? tr('callCostMinuteFee', fmtAmount(props.quote.block_msat!, 'up'), fmtAmount(props.quote.block_max_routing_fee_msat!, 'up'))
               : tr('callCostMinute', fmtAmount(props.quote.block_msat!, 'up')), fmtAmount(w(), 'up'), fmtAmount(props.ringMsat!, 'up'), holdLength(props.quote))}
           </p>
-          <Show when={onThisBox()}>{(b) => <p class="hint" data-call-box-ceiling={b().msat}>{tr('callBoxCeiling', String(b().minutes), fmtAmount(b().msat, 'up'))}</p>}</Show>
+          {/* A box that renews the hold lets the call go on past its call limit, up to the most above:
+              there the box's figure is only the first hold's, and says so. */}
+          <Show when={onThisBox()}>{(b) => <p class="hint" data-call-box-ceiling={b().msat} data-call-box-first={props.renews ? '' : undefined}>
+            {props.renews ? tr('callBoxFirstHold', String(b().minutes), fmtAmount(b().msat, 'up'), fmtAmount(w(), 'up')) : tr('callBoxCeiling', String(b().minutes), fmtAmount(b().msat, 'up'))}
+          </p>}</Show>
           <Show when={isMobilePlatform()}><p class="hint" data-call-leave-note="before">{tr('callLeaveEndsHold')}</p></Show>
           <details class="quiet-detail" data-call-cost-detail>
             <summary>{tr('uiDetails')}</summary>
@@ -11620,6 +11627,8 @@ function NewTrack(props: {
                 ? tr('inviteOwnAcceptLines', a().address, day(a().expiry_unix * 1000))
                 : tr('inviteOwnCancelLines', who(name()))}
           </p>
+          {/* The sheet names the person by this code, for a cancel too. */}
+          <Show when={cancels()}><PersonCode id={a().peer} /></Show>
           <Show when={taken()}><p class="err-note" role="note" data-meet-name-taken>{tr('contactNameClash')}</p></Show>
           <Show when={cancels() || prompts()}><p class="hint">{tr('inviteOwnTouchNext')}</p></Show>
           <div class="meet-choices">
@@ -11631,7 +11640,7 @@ function NewTrack(props: {
             </Show>
             <button type="button" class="quiet" data-invite-own-back disabled={busy()} onClick={() => (cancels() ? setOwnAsk(null) : edit(p.which))}>{tr('cancel')}</button>
           </div>
-          <details>
+          <details data-invite-own-full>
             <summary>{tr('uiDetails')}</summary>
             <code class="address" data-invite-own-peer>{a().peer}</code>
           </details>
