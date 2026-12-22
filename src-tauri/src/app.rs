@@ -449,9 +449,6 @@ struct NodeState {
     /// and pairing that read them (`KeptBounds`); None, or another box or
     /// pairing: this version's defaults (`grant::SpendBounds::DEFAULT`). Memory only.
     spend_bounds: Mutex<Option<KeptBounds>>,
-    /// This pairing's live weekly budget at the box as last read (its day and
-    /// week left); None without one. Memory only.
-    box_budget: Mutex<Option<budget::BoxBudgetView>>,
     /// This run observed the fee-aware quote contract for this node identity.
     all_in_caps_node: Mutex<Option<String>>,
     /// The contact's re-admission quote the owner was last asked about
@@ -1122,7 +1119,6 @@ impl NodeState {
             held_calls: Mutex::new(HeldCalls::default()),
             node_grant: Mutex::new(None),
             spend_bounds: Mutex::new(None),
-            box_budget: Mutex::new(None),
             all_in_caps_node: Mutex::new(None),
             readmission_ask: Mutex::new(None),
             budget_io: Mutex::new(()),
@@ -7793,6 +7789,9 @@ struct KeptBounds {
     key: String,
     bounds: Option<grant::SpendBounds>,
     old: bool,
+    /// This pairing's live weekly budget at the box as read with them (its day and week left);
+    /// None without one, and after a failed read (live counts are never kept old).
+    weekly: Option<budget::BoxBudgetView>,
 }
 
 /// Whose report this is: this box and this pairing. Another box, another
@@ -7815,19 +7814,22 @@ fn keep_box_terms(state: &NodeState, read: BoxTermsRead) {
     let mut kept = state.spend_bounds.lock().unwrap();
     match read {
         BoxTermsRead::Read { bounds, weekly } => {
-            *kept = key.map(|key| KeptBounds { key, bounds, old: false });
-            *state.box_budget.lock().unwrap() = weekly;
+            *kept = key.map(|key| KeptBounds { key, bounds, old: false, weekly });
         }
         BoxTermsRead::Failed => {
             let same = kept.as_ref().zip(key.as_ref()).is_some_and(|(k, key)| &k.key == key);
             if same {
-                if let Some(k) = kept.as_mut() { k.old = true; }
+                if let Some(k) = kept.as_mut() { k.old = true; k.weekly = None; }
             } else {
-                *kept = key.map(|key| KeptBounds { key, bounds: None, old: true });
+                *kept = key.map(|key| KeptBounds { key, bounds: None, old: true, weekly: None });
             }
-            *state.box_budget.lock().unwrap() = None;
         }
     }
+}
+
+/// This pairing's day and week left at this box, as last read; never another box's or pairing's.
+fn box_week(state: &NodeState) -> Option<budget::BoxBudgetView> {
+    kept_bounds(state).and_then(|k| k.weekly)
 }
 
 /// The report for this box and pairing, if any.
@@ -12120,7 +12122,7 @@ fn budget_view(state: &NodeState) -> Result<budget::BudgetView, ActionError> {
     let node_grant = state.node_grant.lock().unwrap().as_ref().filter(|g| g.live(now)).map(grant::GrantSummary::from);
     let kept = kept_bounds(state);
     let spend_bounds = budget::SpendBoundsView::kept(kept.as_ref().and_then(|k| k.bounds), kept.is_some_and(|k| k.old));
-    let box_budget = *state.box_budget.lock().unwrap();
+    let box_budget = box_week(state);
     with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, spend_bounds, box_budget, ..budget::view(book, autopay, waiting, now) }))
 }
 

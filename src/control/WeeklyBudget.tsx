@@ -11,8 +11,8 @@ import {
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
 
 export type WeeklyActions = {
-  /** POST /pair/approval-request with WEEKLY_BUDGET_TERMS (the renderer never shapes signed bytes). */
-  weeklyAsk: () => Promise<Outcome<ApprovalView>>;
+  /** POST /pair/approval-request for exactly the terms the card shows at the press (the renderer never shapes signed bytes). */
+  weeklyAsk: (terms: WeeklyBudgetTerms) => Promise<Outcome<ApprovalView>>;
   /** The host checks, re-reads, signs and posts this pairing's own request (self approval only). */
   weeklySelfApprove: (opId: string, approvalMessage: string) => Promise<Outcome<ApprovalView>>;
   /** After approval: the host withdraws the console request and asks again inside the budget. */
@@ -103,14 +103,16 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
     if (phase() !== 'idle' || props.offer.pausedUntilMs || props.offer.quiet) return;
     setError(null);
     setStillOpening(false);
+    // What is on the card at this press is what is asked; a request for anything else is not taken up.
+    const onScreen = terms();
     setPhase('busy');
-    const r = await props.actions.weeklyAsk();
+    const r = await props.actions.weeklyAsk(onScreen);
     if (!alive) return;
     if (!r.ok) { setError(said(r.error)); setPhase('idle'); return; }
+    // Never prompt for, or wait on, numbers other than the ones this card showed and asked for.
+    if (!asksForOurTerms(r.value, onScreen)) { setError(t('weeklyAskTermsDiffer')); setPhase('idle'); return; }
     setShown(r.value);
     if (r.value.self_approval === true) {
-      // Never prompt for numbers other than the ones this card asked for.
-      if (!asksForOurTerms(r.value, props.offer.asked)) { setError(t('weeklyAskTermsDiffer')); setPhase('idle'); return; }
       const a = await props.actions.weeklySelfApprove(r.value.op_id, r.value.approval_message);
       if (!alive) return;
       if (!a.ok) { setError(said(a.error)); setPhase('idle'); return; }
@@ -146,7 +148,8 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
   });
 
   const terms = () => {
-    const node = viewTerms(shown());
+    // The node's request is said only while it is the one under way; when idle the card shows its offer now.
+    const node = phase() !== 'idle' || stillOpening() ? viewTerms(shown()) : null;
     // Before the node's request: what this card asks on this box, never more than it allows.
     const ours = props.offer.asked ?? WEEKLY_BUDGET_TERMS;
     return {
@@ -162,7 +165,8 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
       <Show when={props.offer.quiet && !props.offer.pausedUntilMs}>
         <p class="hint" role="status" data-weekly-quiet>{t('weeklyBoxQuiet')}</p>
       </Show>
-      <Show when={!props.offer.quiet || props.offer.pausedUntilMs}>
+      {/* A request already under way (one waiting on another device, say) is still said beside it. */}
+      <Show when={!props.offer.quiet || props.offer.pausedUntilMs || phase() !== 'idle' || stillOpening()}>
       <Show when={props.offer.pausedUntilMs} fallback={<>
         {/* One heading, the amounts, one button; the rest under Details. The card states on its own all
             that is approved: with one press no sheet may repeat it. */}
@@ -192,7 +196,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
         <Show when={phase() === 'idle' && stillOpening()}>
           <p class="hint" role="status" data-weekly-still-opening>{t('weeklyAskStillOpening')}</p>
         </Show>
-        <Show when={phase() === 'idle' || phase() === 'busy'}>
+        <Show when={(phase() === 'idle' && !props.offer.quiet) || phase() === 'busy'}>
           <div class="form-actions">
             <button type="button" class="primary soft money" data-weekly-ask data-weekly-prompts={prompts() ? 'yes' : 'no'} disabled={phase() !== 'idle'} onClick={() => void ask()}>
               {props.offer.self ? (prompts() ? t('weeklyAskSelfButton', tap()) : t('weeklyAskSelfButtonPlain')) : t('weeklyAskOtherButton')}
