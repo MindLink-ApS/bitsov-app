@@ -9288,9 +9288,12 @@ function Composer(props: {
     return p && p !== tr('uiPriceLoading') ? p : null;
   };
   const headLoading = () => priceProblem() === tr('uiPriceLoading');
-  /** The recipient's node refused as offline: the header says offline whatever the peer list last said. */
+  /**
+   * The recipient's node refused as offline, and no contacts list read since has them connected:
+   * the newest of the two is told, the same as the line behind ⓘ says (`offlineWords`).
+   */
   const headOffline = () =>
-    !room() && (recipientOffline(props.quote?.send_unavailable) || recipientOffline(door()?.error) || headProblem() === tr('caContactOfflineTryWhenOnline', moneyWho()));
+    !room() && [props.quoteError?.error, props.quote?.send_unavailable, door()?.error].some(recipientOffline) && reachNow()?.connected !== true;
   // A room's members each have their own reachability, which the header does not know: it never
   // claims online for a room, and shows its member count (in the chip) instead.
   const status = (): HeadStatus => room()
