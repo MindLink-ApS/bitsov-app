@@ -3,6 +3,8 @@ import { copyPlainText } from '../assistant/copy';
 import { HelpLink, HelpPage } from './HelpPage';
 import brandMark from '../assets/bitsov-mark.png';
 import { createMissedCalls } from './missedCalls';
+import { createDoNotRing, createRepeatRings, foldMissed, WAITING_CARDS_SHOWN } from './doNotRing';
+import { DoNotRingOn, DoNotRingSettings, linkDoNotRingToMenuBar } from './DoNotRingPanel';
 import { createMicOffer, MicOfferPanel } from './MicOffer';
 import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab } from './PhoneShell';
 import { MediaView } from './CallMedia';
@@ -12,6 +14,7 @@ import { currentCallLimit, directChannelTo, knownCallLimit, ringBlockedByContact
 import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { OwnerApprovalSheets } from './OwnerApprovalSheet';
 import { FirstSpendSheet, type FirstSpendChoice } from './FirstSpendSheet';
 import { createAmountDraft } from './amountDraft';
@@ -501,7 +504,14 @@ export const quoteRetryAfterMs = (error: unknown): number | null => {
 };
 
 export function ControlCenter(props: Props) {
-  const notifications = isTauri() ? createMessageNotifications({ mobile: isMobilePlatform(), ios: appPlatform() === 'ios' }) : null;
+  /** "Ring ikke" on this device, and the limit on repeated calls from one person (UX-RT 467). */
+  const doNotRing = createDoNotRing();
+  const repeatRings = createRepeatRings();
+  /** Asked only for incoming calls: the first ask of a call records it. */
+  const repeatQuiet = (peer: string, callId: string) => repeatRings.quiet(peer, callId);
+  const notifications = isTauri() ? createMessageNotifications({ mobile: isMobilePlatform(), ios: appPlatform() === 'ios', callsQuiet: () => doNotRing.on() }) : null;
+  // The Mac menu-bar item (shown while the window is hidden) can turn it on for an hour, or end it.
+  if (isTauri() && keepsRunningOnClose()) linkDoNotRingToMenuBar(doNotRing, { invoke: (cmd, args) => invoke(cmd, args), listen: (event, handler) => listen(event, handler) });
   const micOffer = createMicOffer({
     enabled: macSettingsButton(),
     getUserMedia: (c) => navigator.mediaDevices?.getUserMedia ? navigator.mediaDevices.getUserMedia(c) : Promise.reject(new DOMException('', 'NotFoundError')),
@@ -2271,16 +2281,16 @@ export function ControlCenter(props: Props) {
       const stopping = callStoppingId(view);
       if (stopping) notifications?.callStopping(stopping, () => callStoppingLive(callView(), stopping, Date.now()));
       notifications?.callSettled();
-      if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.peer, view.callId));
+      if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer && !repeatQuiet(view.peer, view.callId)) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.peer, view.callId));
     },
     onMissed: call => {
       missedCalls.add(call, openKey() === `peer:${call.peer}` && document.hasFocus() && !contextOpen() && walletTab() === null);
-      notifications?.missedCall(`${call.peer}:${call.callId}`, callNameOf(call.peer));
+      if (!repeatQuiet(call.peer, call.callId)) notifications?.missedCall(`${call.peer}:${call.callId}`, callNameOf(call.peer));
     },
     onWaiting: views => {
       setWaitingCalls(views);
       notifications?.callSettled();
-      for (const view of views) if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) {
+      for (const view of views) if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer && !repeatQuiet(view.peer, view.callId)) {
         notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.peer, view.callId));
       }
     },
@@ -2912,6 +2922,15 @@ export function ControlCenter(props: Props) {
   const [quietRings, setQuietRings] = createSignal<ReadonlySet<string>>(new Set());
   const ringQuiet = (id: string) => quietRings().has(id);
   const setQuietRing = (id: string) => setQuietRings(prev => new Set(prev).add(id));
+  /** Why a ringing call is quiet before anyone pressed anything: "Ring ikke", or the same person just rang. */
+  const quietWhy = (peer: string | null, callId: string | null): 'dnd' | 'repeat' | null =>
+    !peer || !callId ? null : repeatQuiet(peer, callId) ? 'repeat' : doNotRing.on() ? 'dnd' : null;
+  /** The ringtone for one call (`peer:callId`): quieted by hand, by "Ring ikke", or as a repeat. */
+  const ringtoneQuiet = (id: string) => {
+    const at = id.indexOf(':');
+    return ringQuiet(id) || quietWhy(id.slice(0, at), id.slice(at + 1)) !== null;
+  };
+  const [showAllWaiting, setShowAllWaiting] = createSignal(false);
   // Closing the window during a live call asks first (desktop only). Confirming closes
   // exactly as an unguarded close does: the call drops here, nothing is paid to end it.
   // On the Mac the window hides instead of closing and the box runs on; the
@@ -3115,6 +3134,7 @@ export function ControlCenter(props: Props) {
             <Show when={(notifications!.calls && (callView().phase !== 'idle' || waitingCalls().length > 0)) || notifications!.offerOnMac() || notifications!.offerOnPhone()}><NotificationSettings notifications={notifications!} offer /></Show>
           </Show>
           <CloseNotice notice={closeNotice} />
+          <DoNotRingOn doNotRing={doNotRing} />
           <Show when={moneyBlocked() && !phoneShell() && streamFrames() === 0}>
             <div class="money-notice-float">{moneyNotice()}</div>
           </Show>
@@ -3307,7 +3327,7 @@ export function ControlCenter(props: Props) {
                     doorstep={t().kind === 'peer' ? doorstep[(t() as { id: string }).id] : undefined}
                     members={t().kind === 'room' ? members[(t() as { id: string }).id] ?? null : null}
                     messages={threads.t[trackKey(t())] ?? []}
-                    artifacts={[...(artifacts[trackKey(t())] ?? []), ...missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t()))]}
+                    artifacts={[...(artifacts[trackKey(t())] ?? []), ...foldMissed(missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t())))]}
                     paidWaiting={paidWaitingOf(artifacts, hostPending())}
                     noChannel={wallet()?.channels.length === 0}
                     spendableSats={spendNow(wallet(), moneyBlocked() || !!errors.wallet)}
@@ -3415,6 +3435,7 @@ export function ControlCenter(props: Props) {
           <Match when={tab() === 'general'}>
             <SettingsDisplay own={ownStun()} />
             <Show when={notifications}>{n => <NotificationSettings notifications={n()} />}</Show>
+            <DoNotRingSettings doNotRing={doNotRing} />
           </Match>
           <Match when={tab() === 'body'}>
             <Organism
@@ -3513,27 +3534,36 @@ export function ControlCenter(props: Props) {
       </aside>
       </PairingActivityProvider>
       <span class="sr-only" role="status" aria-live="polite" data-send-live data-send-live-seq={sendLive().seq}>{sendLive().text}</span>
-      <IncomingCallAlerts view={callView()} waiting={waitingCalls()} nameOf={callNameOf} quiet={ringQuiet} />
+      <IncomingCallAlerts view={callView()} waiting={waitingCalls()} nameOf={callNameOf} quiet={ringtoneQuiet} />
       <OutgoingRingback view={callView()} />
       <CallCues view={callView()} />
       <div class="waiting-calls" data-waiting-calls>
-        <For each={waitingCalls().map(v => `${v.peer}:${v.callId}`)}>{key => {
+        {/* A cap on waiting cards: the rest wait behind one line, and take their place as cards go. */}
+        <For each={waitingCalls().slice(0, showAllWaiting() ? undefined : WAITING_CARDS_SHOWN).map(v => `${v.peer}:${v.callId}`)}>{key => {
           onCleanup(() => waitingPanels.delete(key));
           const view = () => waitingCalls().find(v => `${v.peer}:${v.callId}` === key)!;
           return <CallPanel waiting answerBlocked={!['idle', 'ended'].includes(callView().phase) || meetingOn() || callView().pendingCount > 0 || callView().unknownCount > 0 || (!!callView().close && callView().close!.status !== 'closed')} view={view()} payment={null} approval={null} approvalOpen={false}
             spendingReady={roomCanSpend()} spendBlock={roomSpendBlock()} approveSpending={() => openCallApproval(key)}
             panelRef={el => { waitingPanels.set(key, el); }} shownCeiling={shownCeiling}
             blocked={moneyBlocked()} streams={{ local: null, remote: null }} nameOf={nameOf} quote={actions.callQuote}
-            answerGate={answerGate(view().peer)}
+            answerGate={answerGate(view().peer)} quietWhy={view().phase === 'incoming' ? quietWhy(view().peer, view().callId) : null}
             accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused' || answerGate(view().peer)) return; void calls.acceptWaiting(key, shown); }} decline={(shown) => void calls.declineWaiting(key, shown)} ignore={() => calls.ignoreWaiting(key)} dismiss={() => calls.dismissWaiting(key)}
             hangup={() => {}} mute={() => {}} camera={() => {}} closeAgain={() => {}} endStuck={() => {}} callAgain={() => {}} />;
         }}</For>
+        <Show when={!showAllWaiting() && waitingCalls().length > WAITING_CARDS_SHOWN}>
+          <p class="hint" role="status" data-waiting-more>
+            {tr(waitingCalls().length - WAITING_CARDS_SHOWN === 1 ? 'waitingMore' : 'waitingMorePlural', waitingCalls().length - WAITING_CARDS_SHOWN)}{' '}
+            <button type="button" class="link" onClick={() => setShowAllWaiting(true)}>{tr('waitingShowAll')}</button>
+          </p>
+        </Show>
       </div>
       <CallPanel
         panelRef={el => { callPanel = el; }}
         shownCeiling={shownCeiling}
         quietRing={() => { const v = callView(); if (v.phase === 'incoming' && v.callId && v.peer) setQuietRing(`${v.peer}:${v.callId}`); }}
         ringQuiet={(() => { const v = callView(); return !!v.callId && !!v.peer && ringQuiet(`${v.peer}:${v.callId}`); })()}
+        quietWhy={callView().phase === 'incoming' && !callView().outgoing ? quietWhy(callView().peer, callView().callId) : null}
+        doNotRingHour={() => doNotRing.set('hour')}
         spendingReady={roomCanSpend()} spendBlock={roomSpendBlock()} approveSpending={openCallApproval}
         openCallSettings={() => { setTab('general'); setContextOpen(true); }}
         approvalOpen={callApproval()}
@@ -4308,7 +4338,7 @@ function Conversation(props: {
   // and any older app's `{"call_id":…}` receipt): each call is one system line instead.
   const items = createMemo(() => {
     const own = props.messages.filter((m) => !isPorchKind(m.kind) && !(props.track.kind === 'peer' && roomOf(m, props.ownId)));
-    const missed = new Set(props.artifacts.flatMap((a) => a.type === 'missed-call' ? [a.id.slice(a.id.lastIndexOf(':') + 1)] : []));
+    const missed = new Set(props.artifacts.flatMap((a) => a.type === 'missed-call' ? a.callIds ?? [a.id.slice(a.id.lastIndexOf(':') + 1)] : []));
     const lines = props.track.kind === 'peer' ? callLines(own, (callId) => missed.has(callId)) : [];
     return streamItems(own.filter((m) => !isCallControlMessage(m)), [...props.artifacts, ...lines]);
   });
@@ -5296,6 +5326,10 @@ export function CallPanel(props: {
   quietRing?: () => void;
   /** This incoming call's ringtone was quieted on this device (display only). */
   ringQuiet?: boolean;
+  /** Why this call rings quietly without a press: "Ring ikke" is on, or the same person just rang. */
+  quietWhy?: 'dnd' | 'repeat' | null;
+  /** The main card only: turn on "Ring ikke" for an hour, from a ring that was just quieted. */
+  doNotRingHour?: () => void;
 }) {
   const [tick, setTick] = createSignal(Date.now());
   const nameId = createUniqueId();
@@ -5442,7 +5476,13 @@ export function CallPanel(props: {
         <Show when={!props.approvalOpen || v().phase !== 'idle'}>
           <CallSheetHead view={v()} name={who()} known={person().known} nameId={nameId} statusId={statusId} now={tick()} />
         </Show>
-        <Show when={props.ringQuiet && v().phase === 'incoming'}><p class="hint" role="status" data-call-ring-quiet>{tr('callRingSilenced')}</p></Show>
+        <Show when={v().phase === 'incoming' && !v().silenced}>
+          <Switch>
+            <Match when={props.quietWhy === 'dnd'}><p class="hint" role="status" data-call-ring-quiet>{tr('callRingQuietDoNotRing')}</p></Match>
+            <Match when={props.quietWhy === 'repeat'}><p class="hint" role="status" data-call-ring-quiet>{tr('callRingQuietRepeat', who())}</p></Match>
+            <Match when={props.ringQuiet}><p class="hint" role="status" data-call-ring-quiet>{tr('callRingSilenced')}</p></Match>
+          </Switch>
+        </Show>
         <Show when={props.waiting && props.answerBlocked && v().phase === 'incoming'}><p class="hint">{tr('incomingWaiting')}</p></Show>
         <Show when={noPrice() && !props.freeReply && v().phase === 'incoming'}><p class="hint" role="status" data-call-answer-price>{tr('caCallAnswerNoPrice')}</p></Show>
         {/* Decline is free: a free reply that tells them when both nodes take one, else the local ignore whose ring runs out by itself. */}
@@ -5640,6 +5680,13 @@ export function CallPanel(props: {
                 <button type="button" class="danger soft call-decline" data-call-decline data-call-ignore disabled={props.view.silenced} onClick={() => (props.refuse ?? props.ignore)()}>{tr('uiDecline')}</button>
               }>
                 <button type="button" class="soft call-decline" data-call-decline data-call-ignore data-call-dismiss-local disabled={props.view.silenced} onClick={() => props.ignore()}>{tr('phoneCallDismiss')}</button>
+              </Show>
+              {/* The main card, a ring that sounds: Stop the sound is Escape for a mouse (the card stays, nothing is
+                  answered or paid). Once quiet: "Ring ikke" for an hour, for the calls after this one. */}
+              <Show when={props.quietRing && !v().silenced && !props.quietWhy}>
+                <Show when={props.ringQuiet} fallback={<button type="button" class="soft" data-call-stop-sound onClick={() => props.quietRing?.()}>{tr('callStopSound')}</button>}>
+                  <Show when={props.doNotRingHour}><button type="button" class="link" data-call-do-not-ring-hour onClick={() => props.doNotRingHour?.()}>{tr('callDoNotRingHour')}</button></Show>
+                </Show>
               </Show>
             </Match>
             <Match when={v().phase === 'ended'}>
@@ -6293,7 +6340,9 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
         {a => {
           const call = () => a() as Extract<Artifact, { type: 'missed-call' }>;
           return <article class="msg in" data-missed-call={call().id}>
-            <div class="bubble">{tr(call().media === 'video' ? 'incomingMissedVideo' : 'incomingMissedAudio')}</div>
+            <div class="bubble">{(call().count ?? 1) > 1
+              ? tr(call().media === 'video' ? 'incomingMissedVideoTimes' : 'incomingMissedAudioTimes', call().count!)
+              : tr(call().media === 'video' ? 'incomingMissedVideo' : 'incomingMissedAudio')}</div>
             <time class="stamp" datetime={new Date(call().at).toISOString()}>{clock(call().at)}</time>
             <Show when={props.callActions}>{actions => <CallButtons peer={call().peer} name={peerPlainName(call().peer)}
               blocked={props.moneyBlocked} actions={actions()} callbackMedia={call().media} offline={props.offlineOf?.(call().peer) ?? false} />}</Show>

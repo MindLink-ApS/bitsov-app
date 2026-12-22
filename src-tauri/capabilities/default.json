@@ -135,6 +135,7 @@
     "allow-ai-local-status",
     "allow-ai-local-select",
     "allow-ai-local-clear",
-    "allow-window-hide"
+    "allow-window-hide",
+    "allow-tray-ring-state"
   ]
 }

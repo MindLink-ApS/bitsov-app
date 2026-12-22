@@ -13689,6 +13689,8 @@ fn reopen_main_window(app: &AppHandle) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrayAction {
     Open,
+    /// "Ring ikke i en time", or "Lad det ringe igen" while calls do not ring: the page decides.
+    Ring,
     Quit,
 }
 
@@ -13696,11 +13698,20 @@ enum TrayAction {
 const TRAY_OPEN: &str = "box-open";
 #[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
 const TRAY_QUIT: &str = "box-quit";
+#[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
+const TRAY_RING: &str = "box-ring";
+/// The page's "Ring ikke" (`doNotRing.ts`) asks for `hour` or `off` through this event.
+#[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
+const DO_NOT_RING_EVENT: &str = "do-not-ring";
+/// Whether calls ring on this Mac now, as the page last said (`tray_ring_state`). Words only:
+/// the menu item never touches a call.
+static TRAY_RING_QUIET: AtomicBool = AtomicBool::new(false);
 
 #[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
 fn tray_action(id: &str) -> Option<TrayAction> {
     match id {
         TRAY_OPEN => Some(TrayAction::Open),
+        TRAY_RING => Some(TrayAction::Ring),
         TRAY_QUIT => Some(TrayAction::Quit),
         _ => None,
     }
@@ -13710,6 +13721,39 @@ fn tray_action(id: &str) -> Option<TrayAction> {
 #[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
 fn tray_labels(danish: bool) -> (&'static str, &'static str) {
     if danish { ("Åbn BitSov", "Afslut BitSov") } else { ("Open BitSov", "Quit BitSov") }
+}
+
+/// The menu-bar item's middle line, and what its press asks the page for.
+#[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
+fn tray_ring(danish: bool, quiet: bool) -> (&'static str, &'static str) {
+    match (quiet, danish) {
+        (false, true) => ("Ring ikke i en time", "hour"),
+        (false, false) => ("Do not ring for an hour", "hour"),
+        (true, true) => ("Lad det ringe igen", "off"),
+        (true, false) => ("Let calls ring again", "off"),
+    }
+}
+
+/// The page says whether calls ring here now, so the menu-bar item says the right thing.
+/// An item already shown is built again with the new words. Nothing else changes.
+#[tauri::command]
+fn tray_ring_state(window: WebviewWindow, on: bool) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err("tray_ring_state is for the main window".into());
+    }
+    let was = TRAY_RING_QUIET.swap(on, Ordering::SeqCst);
+    #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+    {
+        let app = window.app_handle().clone();
+        if was != on && app.tray_by_id(BOX_TRAY_ID).is_some() {
+            let _ = app.remove_tray_by_id(BOX_TRAY_ID);
+            show_box_tray(&app);
+        }
+    }
+    #[cfg(not(all(target_os = "macos", not(feature = "mobile"))))]
+    let _ = was;
+    Ok(())
 }
 
 /// The menu bar's Quit: the same teardown as Cmd-Q, which stops the box
@@ -13735,17 +13779,25 @@ fn show_box_tray(app: &AppHandle) {
     if app.tray_by_id(BOX_TRAY_ID).is_some() {
         return;
     }
-    let (open, quit) = tray_labels(system_prefers_danish());
+    let danish = system_prefers_danish();
+    let (open, quit) = tray_labels(danish);
+    let (ring, _) = tray_ring(danish, TRAY_RING_QUIET.load(Ordering::SeqCst));
     let built = (|| -> tauri::Result<()> {
         let open = MenuItem::with_id(app, TRAY_OPEN, open, true, None::<&str>)?;
+        let ring = MenuItem::with_id(app, TRAY_RING, ring, true, None::<&str>)?;
         let quit = MenuItem::with_id(app, TRAY_QUIT, quit, true, None::<&str>)?;
-        let menu = Menu::with_items(app, &[&open, &quit])?;
+        let menu = Menu::with_items(app, &[&open, &ring, &quit])?;
         let mut tray = tauri::tray::TrayIconBuilder::with_id(BOX_TRAY_ID)
             .menu(&menu)
             .tooltip("BitSov")
             .show_menu_on_left_click(true)
             .on_menu_event(|app, event| match tray_action(event.id().as_ref()) {
                 Some(TrayAction::Open) => reopen_main_window(app),
+                // The page owns the choice; it answers with `tray_ring_state`, which rewrites this line.
+                Some(TrayAction::Ring) => {
+                    let (_, ask) = tray_ring(system_prefers_danish(), TRAY_RING_QUIET.load(Ordering::SeqCst));
+                    let _ = app.emit_to(MAIN_WINDOW_LABEL, DO_NOT_RING_EVENT, ask);
+                }
                 Some(TrayAction::Quit) => {
                     quit_from_tray(app, control::call_activity::CallActivity::system());
                     app.exit(0);
@@ -14169,7 +14221,8 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             ai_local_status,
             ai_local_select,
             ai_local_clear,
-            window_hide
+            window_hide,
+            tray_ring_state
             ];
             #[cfg(feature = "call-seal")]
             let handler = with_call_seal_commands(handler);
@@ -14902,6 +14955,24 @@ mod close_keeps_box_tests {
         assert_eq!(tray_action("something-else"), None);
         assert_eq!(tray_labels(true), ("Åbn BitSov", "Afslut BitSov"));
         assert_eq!(tray_labels(false), ("Open BitSov", "Quit BitSov"));
+        assert_eq!(tray_action(TRAY_RING), Some(TrayAction::Ring));
+    }
+
+    #[test]
+    fn the_menu_bar_ring_line_says_what_its_press_does() {
+        assert_eq!(tray_ring(true, false), ("Ring ikke i en time", "hour"));
+        assert_eq!(tray_ring(false, false), ("Do not ring for an hour", "hour"));
+        assert_eq!(tray_ring(true, true), ("Lad det ringe igen", "off"));
+        assert_eq!(tray_ring(false, true), ("Let calls ring again", "off"));
+        let source = include_str!("app.rs");
+        let start = source.find("\nfn tray_ring_state(").expect("tray_ring_state");
+        let command = &source[start..start + source[start..].find("\n}\n").expect("its end")];
+        assert!(command.contains("reject_sealed_window"), "{command}");
+        assert!(command.contains("MAIN_WINDOW_LABEL"), "{command}");
+        // Words only: it never reaches a call, a payment or the box.
+        for word in ["call_", "spend", "pay", "node_"] {
+            assert!(!command.contains(word), "{word} in {command}");
+        }
     }
 
     #[test]
@@ -36259,6 +36330,8 @@ mod assistant_acl_tests {
                 "ai_local_clear",
                 // The Mac: the page hides the window and the box runs on.
                 "window_hide",
+                // The Mac menu-bar item's "Ring ikke" words.
+                "tray_ring_state",
             ]
         );
         assert!(handler_commands(&source)

@@ -15,6 +15,7 @@ const commands = (raw: string): string[] =>
  */
 const desktopOnly: Record<string, string> = {
   'allow-window-hide': 'the Mac hides its window and keeps the box running; a phone has no such window',
+  'allow-tray-ring-state': "words for the Mac's menu-bar item while the window is hidden; a phone has no menu bar",
   'allow-open-privacy-settings': "opens the Mac's own Microphone or Camera pane in System Settings; a phone opens its app page instead",
   'allow-app-quit': 'quits BitSov, box first, when the box on this computer did not start or has stopped; a phone runs no box',
 };

@@ -251,16 +251,17 @@ it('a call that ends without anyone settling it stops bouncing on its own, and d
     expect(native.requestUserAttention).toHaveBeenCalledOnce();
   } finally { vi.useRealTimers(); }
 });
-it('no bounce in front, when muted, or for a call already over; none after it is back in front', async () => {
+it('no bounce in front, with "Ring ikke" on, or for a call already over; none after it is back in front', async () => {
   vi.useFakeTimers();
   try {
     mac();
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
-    const n = createMessageNotifications();
+    let quiet = false;
+    const n = createMessageNotifications({ callsQuiet: () => quiet });
     n.call('c1', 'Robin', () => true, vi.fn());
     focus.mockReturnValue(false);
     n.call('c2', 'Robin', () => false, vi.fn());
-    n.setMuted(true); n.call('c3', 'Robin', () => true, vi.fn()); n.setMuted(false);
+    quiet = true; n.call('c3', 'Robin', () => true, vi.fn()); quiet = false;
     expect(native.requestUserAttention).not.toHaveBeenCalled();
     n.call('c4', 'Robin', () => true, vi.fn());
     expect(native.requestUserAttention).toHaveBeenCalledOnce();

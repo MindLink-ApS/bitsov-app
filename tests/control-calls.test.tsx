@@ -3626,8 +3626,8 @@ describe('calls in the shell', () => {
     expect($('[data-call-decline]')!.classList.contains('call-answer')).toBe(false);
     expect(visible('[data-call-panel="incoming"]')).not.toMatch(/\bsats?\b/);
     expect(text('[data-call-decline-note]')).toBe(note);
-    // One way to say no: no second, differently priced button.
-    expect(mount.querySelectorAll('[data-call-panel="incoming"] .call-actions button')).toHaveLength(2);
+    // One way to say no: no second, differently priced button (Stop the sound only quiets the ring here).
+    expect(mount.querySelectorAll('[data-call-panel="incoming"] .call-actions button:not([data-call-stop-sound])')).toHaveLength(2);
     // What answering costs is still there, one tap away under Details.
     const cost = $('[data-call-answer-cost]')!;
     expect(cost.closest('details')?.open).toBe(false);
