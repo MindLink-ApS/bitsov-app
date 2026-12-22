@@ -5,8 +5,10 @@ import type { BreakerStatus } from './ownerApproval';
 
 /** `peers_list` — `GET /peers`. Contacts are private local knowledge, not an allow-list. */
 export type Peer = {
-  /** Optional node-reported Ed25519 contact to Lightning identity mapping. */
+  /** Optional node-reported Ed25519 contact to Lightning identity mapping. A claim: never names who an invoice pays. */
   ln_pubkey?: string | null;
+  /** The contact's Lightning key as the box proved it (their identity signed it, it signed their identity). Absent when not proven. */
+  proven_ln_pubkey?: string | null;
   node_id: string;
   addr: string | null;
   label: string | null;
@@ -199,6 +201,8 @@ export type NodeReadiness = {
 };
 
 export type NodeOverview = {
+  /** This box's own Lightning node key; absent when the box does not say. */
+  lightning_node_pubkey?: string | null;
   chain_view?: { explorer_default?: boolean; trust_level: string } | null;
   money_ready?: boolean | null;
   readiness?: NodeReadiness | null;
@@ -446,6 +450,9 @@ export type ActionError = {
     | 'spend_refused'
     // Call-rules refusals proven by the host to precede payment.
     | 'call_duration_cap' | 'call_closing_above_limit'
+    // A press to go on that the box did not renew (nothing reserved or paid), or whose answer was lost.
+    | 'call_renew_unsupported' | 'call_renew_not_due' | 'call_renew_past_agreed' | 'call_renew_spending_closed'
+    | 'call_renew_not_live' | 'call_renew_not_applied' | 'call_total_cap' | 'call_go_on_unknown' | 'call_go_on_pending'
     | 'call_id_used' | 'call_busy' | 'call_signal_in_flight' | 'call_signal_invalid' | 'call_not_live'
     | 'owner_only' | 'owner_contact_expired' | 'owner_contact_unavailable'
     | 'sponsor_owner_approval_required'
@@ -477,6 +484,8 @@ export type ActionError = {
     // signed quote (`admission`) is the new all-in price; nothing was paid. The
     // owner sends once more at that price; the same message keeps its operation.
     | 'readmission_quoted'
+    // A request paid by one approval (pay_once.rs), and the box's shared limits: refused before paying.
+    | 'pay_refused' | 'pay_once_unavailable' | 'grant_box_limit' | 'payment_unknown_final'
     // Porch reads (src-tauri/src/porch.rs). Refused before paying:
     | 'porch_knock_first' | 'porch_unreachable' | 'porch_busy' | 'porch_own_node' | 'porch_path_invalid'
     | 'porch_not_found' | 'porch_quote_unavailable' | 'porch_quote_invalid' | 'porch_room'
@@ -795,6 +804,8 @@ export type PaymentRecord = {
   amount_msat: number | null;
   /** `settled` and `failed`: the box's own time, Unix ms; null when it named none. */
   at_ms: number | null;
+  /** The box's clock when it answered this read, Unix ms; absent when it gave none. */
+  box_now_ms?: number;
 };
 export type PaymentReceipt = {
   /** Proven routing fee for a settled payment; absent when unknown or unsupported. */
@@ -806,6 +817,8 @@ export type PaymentReceipt = {
   paid_at_ms: number;
   /** While not final: this payment's ledger id in the box's budget book, for `payment_outcome`. */
   pending_id?: string;
+  /** Not final yet: the earliest the box can end it as unknown, its own clock (`unknown_from`). */
+  unknown_from_ms?: number;
 };
 /** What the box's budget book records about one payment: display only. */
 export type PaymentOutcome = { status: 'settled' | 'open' | 'unknown' };
@@ -907,6 +920,12 @@ export type CallStatus = {
   next_block_seq: number;
   next_block_due_ms: number | null;
   reservation: CallReservation | null;
+  /**
+   * This app's host, not the node: the most the host lets the node hold for this call now (a
+   * pressed stretch the box applied included), and the hold the owner's confirmation names.
+   */
+  host_most_msat?: number | null;
+  host_confirmed_msat?: number | null;
 };
 /** `call_signal`: one paid call signal. `total_msat` is a ceiling, not a settled amount. */
 export type CallReceipt = {

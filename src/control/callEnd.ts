@@ -53,6 +53,10 @@ export function callEndLine(v: CallView, name: string): CallEndLine {
     return { text, detail: detail || null };
   };
   if (v.stuck) return { text: tr('uiACallToIsStillClosingAtYour', name), detail: null };
+  // The box itself was gone: whatever a minute or the link met on the way says less.
+  if (v.errorKey === 'caCallEndBoxStopped') return extra(tr(v.errorKey));
+  // Called, and the caller's node said the held time ran out: the call ended as agreed, nothing went wrong.
+  if (v.calleeTimeUp && !v.outgoing) return { text: tr('callTimeUpCallee', name), detail: null };
   const stop = v.minutes?.stop;
   // Cut after the box approval ran out, on a node that does not keep the call: said as that, not as a minute or a link.
   if (v.budgetEnded) return extra(tr('caCallEndedBudgetRanOut'), stop?.raw);

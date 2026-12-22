@@ -77,6 +77,14 @@ import type {
   Room,
   WalletOverview, PaymentOutcome } from './types';
 
+
+/**
+ * For the Touch ID text only: the app's language, and the contact the owner
+ * means to pay with the owner's own name for them, sent only when the box
+ * proved the payee is theirs. The host checks that again itself.
+ */
+export type PayWho = { lang: 'en' | 'da'; contact?: string; name?: string };
+
 export type RemotePreviewView = {
   second_device?: boolean;
   first_run?: boolean;
@@ -111,6 +119,8 @@ export interface Source {
   nodeSetupLocal(confirmed: boolean): Promise<void>;
   /** Quit BitSov as Cmd-Q does, box first (a computer only). */
   appQuit(): Promise<void>;
+  /** Start this computer's stopped box again. The host makes the one start; the status says how it goes. */
+  boxStartAgain(): Promise<void>;
   nodeRepairInitialized(confirmed: boolean): Promise<void>;
   nodeRepairPriceFloor(confirmed: boolean): Promise<void>;
   pairingStatus(): Promise<PairingView>;
@@ -298,6 +308,8 @@ export interface Source {
   /** Read only: the box's own payment record for each of these invoices, in order. */
   paymentRecords(bolt11: string[]): Promise<PaymentRecord[]>;
   pay(bolt11: string, amountMsat: number, maxMsat: number): Promise<PaymentReceipt>;
+  /** One Touch ID approval for exactly this invoice; the box pays it (payOnce.ts). */
+  payOnce?(bolt11: string, amountMsat: number, maxMsat: number, who?: PayWho): Promise<PaymentReceipt>;
   keysend(destPubkey: string, amountMsat: number, memo: string | null, maxMsat: number): Promise<PaymentReceipt>;
   inviteCreate(invitee: string, addr: string, hours: number): Promise<InviteView>;
   inviteRedeem(invite: string): Promise<RedeemView>;
@@ -331,6 +343,8 @@ export interface Source {
   callBlock(peer: string, callId: string, seq: number): Promise<CallReceipt>;
   /** M6: the host checks the node's hold against the agreed minutes (hangs up above them); with an amount, the owner confirms that hold. */
   callHold(peer: string, callId: string, confirmReservedMsat: number | null): Promise<CallStatus>;
+  /** `call_go_on`: renew this call's hold once by `minutes` (the owner's press); true when the node did. */
+  callGoOn(peer: string, callId: string, minutes: number): Promise<boolean>;
   // AI track: the host reads through its broker; a remote model gets only a body the owner saw
   aiRead(topic: AiTopic, sinceMs: number | null, assistant?: AssistantId): Promise<TopicRead>;
   aiLocalTurn(assistant: AssistantId, question: string, draftText: string): Promise<LocalTurn>;
@@ -380,6 +394,7 @@ export const hostSource: Source = {
   remoteAccessReplace: (link) => invoke<RemoteImportView>('remote_access_connect', { link }),
   nodeSetupLocal: (confirmed) => invoke<void>('node_setup_local', { confirmed }),
   appQuit: () => invoke<void>('app_quit'),
+  boxStartAgain: () => invoke<void>('box_start_again'),
   nodeRepairInitialized: (confirmed) => invoke<void>('node_repair_initialized', { confirmed }),
   nodeRepairPriceFloor: (confirmed) => invoke<void>('node_repair_price_floor', { confirmed }),
   identityRestore: (mnemonic) => invoke<RestoreOutcome>('identity_restore', { mnemonic }),
@@ -493,6 +508,7 @@ export const hostSource: Source = {
   invoiceStatus: (bolt11) => invoke<InvoiceStatus>('invoice_status', { bolt11 }),
   paymentRecords: (bolt11) => invoke<PaymentRecord[]>('payment_records', { bolt11 }),
   pay: (bolt11, amountMsat, maxMsat) => invoke<PaymentReceipt>('payment_pay', { bolt11, amount_msat: amountMsat, max_msat: maxMsat }),
+  payOnce: (bolt11, amountMsat, maxMsat, who) => invoke<PaymentReceipt>('payment_pay_once', { bolt11, amount_msat: amountMsat, max_msat: maxMsat, ...who }),
   keysend: (destPubkey, amountMsat, memo, maxMsat) =>
     invoke<PaymentReceipt>('payment_keysend', { dest_pubkey: destPubkey, amount_msat: amountMsat, memo, max_msat: maxMsat }),
   inviteCreate: (invitee, addr, hours) => invoke<InviteView>('invite_create', { invitee, addr, hours }),
@@ -517,6 +533,7 @@ export const hostSource: Source = {
   callStatus: (peer, callId) => invoke<CallStatus | null>('call_status', { peer, call_id: callId }),
   callBlock: (peer, callId, seq) => invoke<CallReceipt>('call_block', { peer, call_id: callId, seq }),
   callHold: (peer, callId, confirmReservedMsat) => invoke<CallStatus>('call_hold', { peer, call_id: callId, ...(confirmReservedMsat === null ? {} : { confirm_reserved_msat: confirmReservedMsat }) }),
+  callGoOn: (peer, callId, minutes) => invoke<boolean>('call_go_on', { peer, call_id: callId, minutes }),
   aiRead: (topic, sinceMs, assistant) => invoke<TopicRead>('ai_read', { topic, since_ms: sinceMs, ...(assistant ? { assistant } : {}) }),
   aiLocalTurn: (assistant, question, draftText) => invoke<LocalTurn>('ai_read', { assistant, local_turn: { question, draft_text: draftText } }),
   aiWatchPoll: (assistant, sample, revision) => invoke<WatchUpdate | null>('ai_read', { assistant, watch: { sample, revision } }),

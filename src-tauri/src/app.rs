@@ -45,6 +45,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bitsov_app::box_http::{BoxHttp, BoxProof, SendError, NOT_PROVEN};
+#[cfg(all(desktop, not(feature = "mobile")))]
+use bitsov_app::box_http::Open;
 use bitsov_app::act::{self, ActionError, OperationContext::{Active, Fallback}};
 use bitsov_app::budget::{self, Book};
 use bitsov_app::grant::{self, NodeGrant};
@@ -92,6 +95,12 @@ mod device_key;
 #[path = "device_key_mobile.rs"]
 mod device_key;
 #[cfg(all(desktop, not(feature = "mobile")))]
+#[path = "box_restart.rs"]
+mod box_restart;
+#[cfg(all(desktop, not(feature = "mobile"), unix))]
+#[path = "leftover_box.rs"]
+mod leftover_box;
+#[cfg(all(desktop, not(feature = "mobile")))]
 #[path = "local_owner.rs"]
 mod local_owner;
 #[cfg(all(desktop, not(feature = "mobile")))]
@@ -117,6 +126,8 @@ mod add_device;
 mod owner_approval;
 #[path = "weekly_budget.rs"]
 mod weekly_budget;
+#[path = "pay_once.rs"]
+mod pay_once;
 #[path = "first_contact_self.rs"]
 mod first_contact_self;
 #[path = "own_invite.rs"]
@@ -323,7 +334,7 @@ struct NodeState {
     /// synchronised with reaping (app #16 review). A node being stopped for a restart
     /// stays registered here until it has exited, so a quit meanwhile still finds it.
     #[cfg(all(desktop, not(feature = "mobile")))]
-    child: Mutex<Option<Arc<SharedChild>>>,
+    child: Arc<Mutex<Option<Arc<SharedChild>>>>,
     /// Set by the exit handler, under the `child` lock, before it takes the node. Once
     /// set, no node is spawned again (see `NodeState::spawn_child`).
     quitting: AtomicBool,
@@ -331,7 +342,7 @@ struct NodeState {
     token: Mutex<Option<String>>,
     /// The supervised node's `konsensus.toml`. Captured at bootstrap so a restore can
     /// restart the SAME data dir without re-running `init`.
-    config: Mutex<Option<PathBuf>>,
+    config: Arc<Mutex<Option<PathBuf>>>,
     /// Fee policy from the configuration handed to the supervised node at start.
     /// No room quote guesses a policy if this snapshot is unavailable.
     room_routing_policy: Mutex<Option<(String, act::RoutingFeePolicy)>>,
@@ -345,7 +356,7 @@ struct NodeState {
     /// DEV ONLY (`dev_node::resolve_external`): the data dir of a node the owner
     /// runs. While set, the app never inits, starts, restarts or stops a node, and
     /// only reads this dir (pairing challenges). Always `None` in release builds.
-    external_node: Mutex<Option<PathBuf>>,
+    external_node: Arc<Mutex<Option<PathBuf>>>,
     /// Where the app keeps its own files (spend journal, budgets). `None` means
     /// next to the supervised node's config, as before external mode.
     app_dir: Mutex<Option<PathBuf>>,
@@ -360,7 +371,8 @@ struct NodeState {
     initialization_repair: Mutex<InitializationRepair>,
     /// The `/ws` link as the bridge's socket last reported it (`live_link`).
     live_link: control::LiveLink,
-    http: reqwest::Client,
+    /// The one sender to the box (`box_http`): it asks for the box right before each request.
+    http: BoxHttp,
     /// Memory-only credential attached by this process to every loopback HTTP
     /// and WebSocket connection. The remote proxy rejects traffic without it.
     remote_proxy_auth: Arc<str>,
@@ -372,7 +384,7 @@ struct NodeState {
     /// Present only when the loopback API is backed by a pinned remote Noise
     /// tunnel. Its drop/stop signal closes the process-local listener.
     remote_proxy: Mutex<Option<RemoteProxy>>,
-    remote_mode: AtomicBool,
+    remote_mode: Arc<AtomicBool>,
     /// Startup routing is unknown until the saved descriptor was read.
     phone_setup: Mutex<Option<bool>>,
     home_locked: AtomicBool,
@@ -408,9 +420,20 @@ struct NodeState {
     link_unreadable: AtomicBool,
     /// The box this app started is alive but has not answered for a health budget.
     box_slow: AtomicBool,
+    /// A setup's identity is committed on disk and the first start of its box is waited for.
+    setup_box_starting: AtomicBool,
+    /// Tests whose stand-in API is a thread of the test process, not the child: its answer is
+    /// taken as the child's. Off in the tests of that proof (`own_answer`).
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
+    test_unproven_answer_ok: Arc<AtomicBool>,
     /// This app is stopping its own box to start it again: its exit is no surprise.
     #[cfg(all(desktop, not(feature = "mobile")))]
-    box_stop_expected: AtomicBool,
+    box_stop_expected: Arc<AtomicBool>,
+    /// Starts this app's own box again after a crash.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    box_keeper: box_restart::Keeper,
+    /// Which box this app run has signed in to on this computer (`same_box`).
+    known_box: Mutex<KnownBox>,
     /// A fresh profile: startup created nothing and waits for the owner to
     /// choose this Mac (`node_setup_local`) or a node at home.
     #[cfg(all(desktop, not(feature = "mobile")))]
@@ -556,12 +579,31 @@ struct CallConsent {
     /// Grows only once a renewed hold is confirmed, never past the agreed
     /// most held (`consent.max_hold_msat`). Zero until then.
     renewed_msat: u64,
+    /// `call_go_on`: what the owner's presses to go on added to the most this
+    /// call may hold, msat. Each press is a consent of its own for one more
+    /// stretch, at the figure its button showed (its minutes at the confirmed
+    /// hold's pinned price and routing fee); it grows only once the node's
+    /// renewed hold matches exactly that press and is confirmed. Zero until
+    /// then, so the most shown before Ring stays the most until a press.
+    pressed_msat: u64,
     /// The renewal the host is asking for right now, while its request is
     /// with the node: the confirmed hold it saw (minutes, total, pinned price
     /// and routing fee) and the minutes it asked to add. Only a hold grown by
     /// exactly that, at that same pinned price and fee, is confirmed without
     /// the owner. Withdrawn once the request is answered (or not sent).
     renewal: Option<AskedRenewal>,
+    /// A pressed `renewal` was sent and its answer was lost: the box may have
+    /// applied it. Kept on record until a read shows the old hold (withdrawn)
+    /// or exactly the asked one (applied once); see `settle_press`. The order
+    /// number of the mark (`next_hold_read`): only a read started after it may
+    /// withdraw the ask.
+    press_unknown: Option<u64>,
+    /// The box answered yes to a pressed `renewal`, but no read has shown its
+    /// hold yet (the read right after still showed the old one, or failed). A
+    /// yes is stronger than a lost answer: until this time (`now_ms`, the
+    /// held minutes' end and a minute's grace) no old hold withdraws the ask,
+    /// and the first read of exactly the asked hold raises it once.
+    press_yes_until: Option<u64>,
     phase: ConsentPhase,
     /// The offer for this call is with the node right now.
     offering: bool,
@@ -578,7 +620,12 @@ struct CallConsent {
 
 /// See `CallConsent::renewal`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct AskedRenewal { from_minutes: u16, from_msat: u64, block_msat: u64, fee_msat: u64, add_minutes: u16 }
+struct AskedRenewal {
+    from_minutes: u16, from_msat: u64, block_msat: u64, fee_msat: u64, add_minutes: u16,
+    /// Asked by the owner's press (`call_go_on`): its own consent for this
+    /// stretch, not within the most agreed before Ring.
+    pressed: bool,
+}
 
 impl CallConsent {
     /// Pinned: never evicted, and counted against the open-call limit. Every
@@ -586,12 +633,65 @@ impl CallConsent {
     fn pinned(&self) -> bool { !self.node_closed || self.offering }
 
     /// The most the node may hold for this call: what the owner agreed to
-    /// before Ring. Renewals never raise it: in production it is already the
-    /// 240-minute ceiling the quote showed.
-    fn hold_limit(&self) -> u64 { self.consent.max_hold_msat }
+    /// before Ring, plus each stretch the owner pressed to go on for and the
+    /// node applied (`pressed_msat`). Agreed renewals never raise it.
+    fn hold_limit(&self) -> u64 { self.consent.max_hold_msat.saturating_add(self.pressed_msat) }
 
-    /// The node's hold is within the owner's consent, renewals included.
-    fn covers(&self, hold: &control::CallReservation) -> bool { self.consent.covers(hold) }
+    /// The node's hold is within the owner's consent, renewals and presses included.
+    fn covers(&self, hold: &control::CallReservation) -> bool {
+        hold.per_block_msat <= self.consent.block_msat
+            && hold.per_block_fee_msat <= self.consent.block_max_routing_fee_msat
+            && hold.reserved_msat <= self.hold_limit()
+    }
+
+    /// A press to go on that this app asked of the box, and `hold` as the box
+    /// reports it now; called under the consent lock by every reader of the
+    /// hold, before the hold is checked against the consent. `allowed`:
+    /// spending open and not stopped since the call began.
+    ///
+    /// The hold is exactly the stretch asked (from the confirmed hold's minutes
+    /// and total, plus the asked minutes at its pinned price and routing fee):
+    /// the most is raised by that stretch and the hold confirmed, in this one
+    /// step, so no reader between the box's yes and the raise can find it
+    /// "above the consent". The ask is cleared, so one press raises once, also
+    /// with a duplicate or late answer. Spending paused or stopped: the ask is
+    /// withdrawn, and a grown hold is then refused as any hold above the
+    /// consent. An answer that was lost, and a read showing the old hold: the
+    /// box did not apply it, the ask is withdrawn and the press may be offered
+    /// again. Any other hold leaves the ask as it is and is checked as before.
+    ///
+    /// `started`: when the read of `hold` began (`next_hold_read`). Only a read
+    /// started after the unknown mark may withdraw the ask: an older read of the
+    /// old hold says nothing about whether the box applied the press since.
+    fn settle_press(&mut self, hold: &control::CallReservation, allowed: bool, started: u64) {
+        let Some(r) = self.renewal.filter(|r| r.pressed) else { return };
+        if !allowed {
+            self.renewal = None;
+            self.press_unknown = None; self.press_yes_until = None;
+            return;
+        }
+        let exactly_asked = self.phase == ConsentPhase::Admitted && self.confirmed_msat == Some(r.from_msat)
+            && hold.per_block_msat == r.block_msat && hold.per_block_fee_msat == r.fee_msat
+            && hold.per_block_msat <= self.consent.block_msat && hold.per_block_fee_msat <= self.consent.block_max_routing_fee_msat
+            && r.from_minutes.checked_add(r.add_minutes) == Some(hold.max_call_minutes)
+            && renewed_total(r) == Some(hold.reserved_msat);
+        if exactly_asked {
+            let added = hold.reserved_msat - r.from_msat;
+            self.pressed_msat = self.pressed_msat.saturating_add(added);
+            self.confirmed_msat = Some(hold.reserved_msat);
+            self.renewed_msat = self.renewed_msat.saturating_add(added).min(self.hold_limit());
+            self.renewal = None;
+            self.press_unknown = None; self.press_yes_until = None;
+        } else if hold.reserved_msat == r.from_msat && hold.max_call_minutes == r.from_minutes
+            && match self.press_yes_until {
+                // The box said yes: an old hold is only a read too early, until the held minutes end.
+                Some(until) => now_ms() >= until,
+                None => self.press_unknown.is_some_and(|mark| started > mark),
+            } {
+            self.renewal = None;
+            self.press_unknown = None; self.press_yes_until = None;
+        }
+    }
 }
 
 /// Where one call's consent stands. Only `Admitted` can pay a minute.
@@ -668,7 +768,7 @@ impl CallConsents {
         }
         self.entries.push(CallConsent {
             node_id, peer: peer.into(), call_id: call_id.into(), consent,
-            confirmed_msat: None, renewed_msat: 0, renewal: None, phase: ConsentPhase::Offering, offering: false, dispatched: false, node_closed: false, stops,
+            confirmed_msat: None, renewed_msat: 0, pressed_msat: 0, renewal: None, press_unknown: None, press_yes_until: None, phase: ConsentPhase::Offering, offering: false, dispatched: false, node_closed: false, stops,
         });
         Ok(())
     }
@@ -1010,9 +1110,9 @@ impl NodeState {
         #[cfg(any(mobile, feature = "mobile"))]
         let local_setup_needed = false;
         #[cfg(all(desktop, not(feature = "mobile")))]
-        let box_stopped = self.box_stopped();
+        let (box_stopped, restarting) = (self.box_stopped(), self.box_keeper.restarting());
         #[cfg(any(mobile, feature = "mobile"))]
-        let box_stopped = false;
+        let (box_stopped, restarting) = (false, false);
         let (unlock_state, pending_device) = home_unlock::locked_view(self);
         // A signed Mac package carries the private Keychain entitlement; an
         // unsigned development build does not and says so in owner setup.
@@ -1040,12 +1140,15 @@ impl NodeState {
             returning: *self.returning.lock().unwrap(),
             link_unreadable: self.link_unreadable.load(Ordering::SeqCst),
             box_slow: self.box_slow.load(Ordering::SeqCst),
+            setup_box_starting: self.setup_box_starting.load(Ordering::SeqCst),
             box_stopped,
+            #[cfg(all(desktop, not(feature = "mobile")))]
+            box_end: self.box_keeper.shown(),
             // A transport cooldown pauses reads; it does not revoke pairing. A box whose
             // process is gone answers nothing, so nothing may be sent through it.
             ready: *self.ready.lock().unwrap() && !box_stopped,
             node_id: self.node_id.lock().unwrap().clone(),
-            error: self.error.lock().unwrap().clone(),
+            error: if restarting { None } else { self.error.lock().unwrap().clone() },
             connection_error: self.remote_retry.connection_error(),
         }
     }
@@ -1061,6 +1164,29 @@ impl NodeState {
             reqwest::header::HeaderValue::from_str(&remote_proxy_auth)
                 .expect("hex proxy authentication is a valid HTTP header"),
         );
+        let api_base: String = api_base.into();
+        let remote_mode = Arc::new(AtomicBool::new(false));
+        let external_node = Arc::new(Mutex::new(None));
+        let config = Arc::new(Mutex::new(None));
+        #[cfg(all(desktop, not(feature = "mobile")))]
+        let (child, box_stop_expected) = (Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)));
+        #[cfg(all(test, desktop, not(feature = "mobile")))]
+        let test_unproven_answer_ok = Arc::new(AtomicBool::new(true));
+        #[cfg(all(desktop, not(feature = "mobile")))]
+        let proof: Arc<dyn BoxProof> = Arc::new(OwnBox {
+            api_base: api_base.clone(),
+            child: child.clone(),
+            config: config.clone(),
+            elsewhere: remote_mode.clone(),
+            external: external_node.clone(),
+            stopping: box_stop_expected.clone(),
+            proven: Mutex::new(None),
+            #[cfg(all(test, desktop, not(feature = "mobile")))]
+            unproven_ok: test_unproven_answer_ok.clone(),
+        });
+        // A phone has no box of its own: the pinned transport proves the one it talks to.
+        #[cfg(any(mobile, feature = "mobile"))]
+        let proof: Arc<dyn BoxProof> = Arc::new(crate::box_http::Elsewhere);
         Self {
             remote_only: false,
             signet_only: false,
@@ -1069,12 +1195,12 @@ impl NodeState {
             network_verified: Mutex::new(None),
             #[cfg(all(test, desktop, not(feature = "mobile")))]
             test_init_network_support: Mutex::new(None),
-            api_base: api_base.into(),
+            api_base,
             auth: Mutex::new(AuthMode::Unauthenticated),
             pairing: Mutex::new(None),
             pairing_view: Mutex::new(PairingView::starting()),
             remote_proxy: Mutex::new(None),
-            remote_mode: AtomicBool::new(false),
+            remote_mode,
             phone_setup: Mutex::new(None),
             home_locked: AtomicBool::new(false),
             home_last_probe: Mutex::new(None),
@@ -1095,8 +1221,14 @@ impl NodeState {
             returning: Mutex::new(Some(false)),
             link_unreadable: AtomicBool::new(false),
             box_slow: AtomicBool::new(false),
+            setup_box_starting: AtomicBool::new(false),
+            #[cfg(all(test, desktop, not(feature = "mobile")))]
+            test_unproven_answer_ok,
             #[cfg(all(desktop, not(feature = "mobile")))]
-            box_stop_expected: AtomicBool::new(false),
+            box_stop_expected,
+            #[cfg(all(desktop, not(feature = "mobile")))]
+            box_keeper: Default::default(),
+            known_box: Default::default(),
             #[cfg(all(desktop, not(feature = "mobile")))]
             local_setup_needed: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
@@ -1150,15 +1282,15 @@ impl NodeState {
             node_id: NodeIdCell::new(),
             error: Mutex::new(None),
             #[cfg(all(desktop, not(feature = "mobile")))]
-            child: Mutex::new(None),
+            child,
             quitting: AtomicBool::new(false),
             token: Mutex::new(None),
-            config: Mutex::new(None),
+            config,
             room_routing_policy: Mutex::new(None),
             configured_network: Mutex::new(None),
             #[cfg(all(desktop, not(feature = "mobile")))]
             dev_sidecar: Mutex::new(None),
-            external_node: Mutex::new(None),
+            external_node,
             app_dir: Mutex::new(None),
             last_remint: Mutex::new(None),
             sidecar_terminated: AtomicBool::new(false),
@@ -1170,10 +1302,11 @@ impl NodeState {
             live_link: control::LiveLink::default(),
             // Remote requests may take 15 s; loopback health/auth use a short
             // per-request timeout so they cannot pin restoring().
-            http: remote_access::http_client_builder()
-                .default_headers(default_headers)
-                .build()
-                .expect("reqwest client"),
+            http: BoxHttp::new(
+                remote_access::http_client_builder().default_headers(default_headers).build().expect("reqwest client"),
+                remote_access::http_client_builder().build().expect("reqwest client"),
+                proof,
+            ),
             remote_proxy_auth,
         }
     }
@@ -1207,8 +1340,13 @@ struct Status {
     link_unreadable: bool,
     /// The box on this computer is starting and has taken longer than a health budget.
     box_slow: bool,
-    /// The box this app started has ended by itself. Nothing starts it again meanwhile.
+    /// A setup's identity is committed on this computer and its box is starting for the first time.
+    setup_box_starting: bool,
+    /// The box this app started has ended by itself and is not started again yet.
     box_stopped: bool,
+    /// What becomes of a box that ended: being started again, or why it is not (`box_restart`).
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    box_end: Option<box_restart::Shown>,
     ready: bool,
     node_id: Option<String>,
     error: Option<String>,
@@ -1555,6 +1693,9 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
     let routing_policy = configured_routing_policy(config);
     let network = configured_network(config);
     let child = state.spawn_child(&mut cmd)?;
+    state.box_keeper.runs(&program);
+    #[cfg(unix)]
+    leftover_box::note(config, child.id());
     if let Some(password) = password {
         if owner_password::deliver(child.take_stdin(), password).is_err() {
             stop_supervised_node(&child, Duration::from_secs(1));
@@ -1569,6 +1710,7 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
     // recognized initialization refusal reasons (for explicit repair consent).
     let refused = Arc::new(AtomicBool::new(false));
     let price_refused = Arc::new(AtomicBool::new(false));
+    let words = Arc::new(Mutex::new(box_restart::LastWords::default()));
     let mut readers = Vec::new();
     for (label, pipe) in [
         ("out", child.take_stdout().map(PipeKind::Out)),
@@ -1578,6 +1720,7 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
             let codes = (label == "out").then(|| state.printed_codes.clone());
             let refused = refused.clone();
             let price_refused = price_refused.clone();
+            let words = words.clone();
             readers.push(std::thread::spawn(move || {
                 let reader: Box<dyn std::io::Read + Send> = match pipe {
                     PipeKind::Out(p) => Box::new(p),
@@ -1594,6 +1737,7 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
                     if label == "err" && price_floor::refusal(&line) {
                         price_refused.store(true, Ordering::SeqCst);
                     }
+                    if label == "err" { words.lock().unwrap().hear(&line); }
                     log_node_line(label, &line, local_owner);
                 }
             }));
@@ -1611,12 +1755,18 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
         for reader in readers {
             let _ = reader.join();
         }
+        // A port it could not take: whose it is, asked once, before the end is visible.
+        let end = match box_restart::end_of(&status, &words.lock().unwrap()) {
+            box_restart::End::Port => box_restart::port_end(&handle.state::<NodeState>().api_base),
+            end => end,
+        };
         // A previous child's waiter may finish after a restart. Publish only
         // for the child still registered, under the same lock as spawn/reset.
         handle.state::<NodeState>().record_node_exit(
             &waiter,
             status.as_ref().is_ok_and(|status| !status.success()) && refused.load(Ordering::SeqCst),
             status.as_ref().is_ok_and(|status| !status.success()) && price_refused.load(Ordering::SeqCst),
+            end,
         );
         #[cfg(all(test, unix))]
         if let Some(done) = handle.try_state::<post_rc7_tests::SupervisorExit>() {
@@ -1661,9 +1811,7 @@ enum PipeKind {
 async fn health_ok(state: &NodeState) -> bool {
     state
         .http
-        .get(format!("{}/health", state.api_base))
-        .timeout(Duration::from_secs(5))
-        .send()
+        .ask(&state.api_base, Open::Health)
         .await
         .map(|r| r.status().is_success())
         .unwrap_or(false)
@@ -1671,7 +1819,12 @@ async fn health_ok(state: &NodeState) -> bool {
 
 #[cfg(all(desktop, not(feature = "mobile")))]
 async fn wait_for_health(state: &NodeState) -> Result<(), String> {
-    for _ in 0..60 {
+    wait_for_health_for(state, 60).await
+}
+
+#[cfg(all(desktop, not(feature = "mobile")))]
+async fn wait_for_health_for(state: &NodeState, polls: u32) -> Result<(), String> {
+    for _ in 0..polls {
         if state.sidecar_terminated.load(Ordering::SeqCst) {
             // Offer consent only as this startup attempt returns failure. It
             // must not resume into authentication alongside the repair retry.
@@ -1684,12 +1837,42 @@ async fn wait_for_health(state: &NodeState) -> Result<(), String> {
         }
         let responding = health_ok(state).await
             || bootstrap_restore_available(state).await.ok().flatten().is_some();
-        if responding && !state.sidecar_terminated.load(Ordering::SeqCst) {
+        // Whoever else answers at the box's address is not waited for: this box cannot take
+        // the port, and its end says so (`box_restart::port_end`).
+        if responding && !state.sidecar_terminated.load(Ordering::SeqCst) && own_answer(state) {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    Err("node did not become healthy within 60s".into())
+    Err(format!("node did not become healthy within {polls}s"))
+}
+
+/// How long a setup waits for the first start of a box it has just committed. The box opens
+/// its API only once the whole node is built, and that includes up to a minute of finding a
+/// chain source: a minute is not enough.
+#[cfg(all(desktop, not(feature = "mobile")))]
+const SETUP_WAIT: Duration = Duration::from_secs(180);
+/// The box is still running when `SETUP_WAIT` is over. Nothing went wrong that is known.
+#[cfg(all(desktop, not(feature = "mobile")))]
+const SETUP_STILL_STARTING: &str = "Your box is set up and is still starting. BitSov goes on waiting for it.";
+
+/// The wait of a setup (`local_owner`): while the box's process lives, up to `SETUP_WAIT`.
+/// A process that ends is told at once; its reason is the keeper's (`box_restart`).
+/// `committed`: its identity is on disk, which the page may say.
+#[cfg(all(desktop, not(feature = "mobile")))]
+async fn wait_for_setup_box(state: &NodeState, committed: bool) -> Result<(), String> {
+    state.setup_box_starting.store(committed, Ordering::SeqCst);
+    let since = tokio::time::Instant::now();
+    let result = loop {
+        match wait_for_health_for(state, 1).await {
+            Err(_) if state.child_running() && !state.quitting.load(Ordering::SeqCst) => {
+                if since.elapsed() >= SETUP_WAIT { break Err(SETUP_STILL_STARTING.to_string()); }
+            }
+            done => break done,
+        }
+    };
+    state.setup_box_starting.store(false, Ordering::SeqCst);
+    result
 }
 
 /// The same wait for an ordinary launch, without giving up on a box that is still running:
@@ -1706,6 +1889,147 @@ async fn wait_while_starting(state: &NodeState) -> Result<(), String> {
     };
     state.box_slow.store(false, Ordering::SeqCst);
     result
+}
+
+/// The proof behind every request to the box (`box_http`). A box elsewhere (a saved link) or a
+/// node the developer runs is proven by its own means. On this computer it is this app's own
+/// child: first by who listens at the address (`verified_child`), then for as long as that very
+/// process lives. It ends with the process, and with a stop of ours before that.
+#[cfg(all(desktop, not(feature = "mobile")))]
+struct OwnBox {
+    api_base: String,
+    child: Arc<Mutex<Option<Arc<SharedChild>>>>,
+    config: Arc<Mutex<Option<PathBuf>>>,
+    elsewhere: Arc<AtomicBool>,
+    external: Arc<Mutex<Option<PathBuf>>>,
+    stopping: Arc<AtomicBool>,
+    /// The child last seen to be the one that listens.
+    proven: Mutex<Option<Arc<SharedChild>>>,
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
+    unproven_ok: Arc<AtomicBool>,
+}
+
+#[cfg(all(desktop, not(feature = "mobile")))]
+impl BoxProof for OwnBox {
+    fn stands(&self, afresh: bool) -> bool {
+        #[cfg(all(test, desktop, not(feature = "mobile")))]
+        if self.unproven_ok.load(Ordering::SeqCst) { return true; }
+        if self.elsewhere.load(Ordering::SeqCst) || self.external.lock().unwrap().is_some() { return true; }
+        let Some(child) = self.child.lock().unwrap().clone() else { return false };
+        if self.stopping.load(Ordering::SeqCst) || !child_is_live(&child) { return false; }
+        if !afresh && self.proven.lock().unwrap().as_ref().is_some_and(|p| Arc::ptr_eq(p, &child)) { return true; }
+        let Some(config) = self.config.lock().unwrap().clone() else { return false };
+        let proven = verified_child(&self.api_base, &child, &config);
+        *self.proven.lock().unwrap() = proven.then_some(child);
+        proven
+    }
+}
+
+/// The box on this computer that this app run has signed in to.
+#[derive(Default)]
+struct KnownBox {
+    node_id: Option<String>,
+    /// Counts the processes started for it.
+    start: u64,
+    /// The start that has shown it is that box.
+    shown: Option<u64>,
+}
+
+impl NodeState {
+    fn box_start(&self) -> u64 { self.known_box.lock().unwrap().start }
+
+    /// A restore: from now on this identity, and no other, is the box here.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    fn expect_box(&self, node_id: &str) {
+        let mut known = self.known_box.lock().unwrap();
+        known.node_id = Some(node_id.into());
+        known.shown = None;
+    }
+
+    /// Signed in to `node_id` in the process of `start`: says so (`publish`) in one step with the look
+    /// that it still is. False, with nothing said or remembered, if that is not the box this app
+    /// knows or another process has been started since.
+    fn signed_in_to(&self, node_id: &str, start: u64, publish: impl FnOnce()) -> bool {
+        let mut known = self.known_box.lock().unwrap();
+        if !self.remote_mode.load(Ordering::SeqCst) {
+            if known.start != start || known.node_id.as_ref().is_some_and(|id| id != node_id) { return false; }
+            known.node_id = Some(node_id.into());
+            known.shown = Some(start);
+        }
+        publish();
+        true
+    }
+
+    /// A box this app knows on this computer, and it is not `node_id`.
+    fn knows_another(&self, node_id: &str) -> bool {
+        !self.remote_mode.load(Ordering::SeqCst)
+            && self.known_box.lock().unwrap().node_id.as_ref().is_some_and(|id| id != node_id)
+    }
+}
+
+const WRONG_BOX: &str = "The box that came back is not the one that stopped. Nothing is sent through it.";
+
+/// Whether whoever gave `token` is the box this app run knows on this computer. Asked with the
+/// token still in hand, before it, a session or "ready" is given to anything else here: approvals
+/// that still stand are for that box only, and a data folder that was changed can keep the pairing
+/// and have another identity. A process is asked once; one the developer runs, every time. The first
+/// box of a run is nobody's to compare with. A box elsewhere is pinned by its own link.
+async fn same_box(state: &NodeState, token: &str) -> Result<(), String> {
+    if state.remote_mode.load(Ordering::SeqCst) { return Ok(()); }
+    let (expected, start) = {
+        let known = state.known_box.lock().unwrap();
+        let Some(expected) = known.node_id.clone() else { return Ok(()) };
+        if known.shown == Some(known.start) && state.external_node.lock().unwrap().is_none() { return Ok(()); }
+        (expected, known.start)
+    };
+    let response = state.http.get(format!("{}/identity", state.api_base)).bearer_auth(token)
+        .timeout(Duration::from_secs(5)).send().await.map_err(|e| format!("/identity request failed: {e}"))?;
+    let status = response.status();
+    let body = response.text().await.map_err(|e| format!("/identity response read failed: {e}"))?;
+    // No identity at all is not that box either: its data is gone.
+    let live = if status == reqwest::StatusCode::NOT_FOUND { None } else if !status.is_success() {
+        return Err(api_error("/identity", status, &body));
+    } else {
+        let id = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v["node_id"].as_str().map(str::to_owned));
+        Some(id.ok_or("identity returned no node_id")?)
+    };
+    if live.as_deref() != Some(expected.as_str()) { return Err(WRONG_BOX.into()); }
+    let mut known = state.known_box.lock().unwrap();
+    if known.start == start { known.shown = Some(start); }
+    Ok(())
+}
+
+/// Another box answers as this app's own: it is given nothing, and no approval stands.
+fn wrong_box(state: &NodeState) {
+    refuse_box(state);
+    set_error(state, WRONG_BOX);
+}
+
+fn refuse_box(state: &NodeState) {
+    drop_grant(state);
+    *state.ready.lock().unwrap() = false;
+    *state.token.lock().unwrap() = None;
+}
+
+/// The answer at the box's address is this app's own running child: the one process that
+/// listens there, of this user, running this box's config (`verified_local_node`). A box
+/// elsewhere (a saved link) or a node the developer runs is trusted by its own means instead.
+/// Checked before a session, a phrase, a backup check or a device key goes to the box.
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn own_answer(state: &NodeState) -> bool {
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
+    if state.test_unproven_answer_ok.load(Ordering::SeqCst) { return true; }
+    state.remote_mode.load(Ordering::SeqCst)
+        || state.external_node.lock().unwrap().is_some()
+        || verified_local_node(state)
+}
+
+#[cfg(all(desktop, not(feature = "mobile")))]
+const NOT_OWN_BOX: &str = "Something else answers at your box's address on this computer. Nothing was sent to it.";
+
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn require_own_answer(state: &NodeState) -> Result<(), String> {
+    if own_answer(state) { Ok(()) } else { Err(NOT_OWN_BOX.into()) }
 }
 
 /// Whether somebody already has a box behind this app: a saved link to a box at home whose
@@ -1971,7 +2295,11 @@ async fn adopt_matching_identity(
     if !health_ok(state).await {
         return Ok(false);
     }
-    reauthenticate(state).await?;
+    let start = state.box_start();
+    match reauthenticate(state).await {
+        Err(error) if error == WRONG_BOX => return Ok(false),
+        other => other?,
+    }
     let live = fetch_node_id(state).await?;
     if live != expected_node_id {
         *state.token.lock().unwrap() = None;
@@ -1980,7 +2308,6 @@ async fn adopt_matching_identity(
     let network_epoch = require_signet_report(state, false).await?;
     let authority = state.network_auth_epoch.lock().unwrap();
     if *authority != network_epoch { return Err("The connection changed during its network check.".into()); }
-    *state.node_id.lock().unwrap() = Some(live);
     // The restored node is live. Reflect the refreshed token's scopes in the
     // view and leave bootstrap, otherwise the renderer can never finish setup.
     {
@@ -1990,8 +2317,12 @@ async fn adopt_matching_identity(
             view.scopes = session.scopes.clone();
         }
     }
-    *state.error.lock().unwrap() = None;
-    *state.ready.lock().unwrap() = true;
+    let signed_in = state.signed_in_to(&live, start, || {
+        *state.node_id.lock().unwrap() = Some(live.clone());
+        *state.error.lock().unwrap() = None;
+        *state.ready.lock().unwrap() = true;
+    });
+    if !signed_in { return Err("The connection changed during its network check.".into()); }
     Ok(true)
 }
 
@@ -2008,6 +2339,10 @@ async fn restart_node(
 ) -> Result<bool, String> {
     let state = app.state::<NodeState>();
     refuse_external(&state)?;
+    let _changing = box_restart::changing(&state);
+    // From here only the restored identity is this app's box, and what the last one was allowed is over.
+    state.expect_box(expected_node_id);
+    drop_grant(&state);
     *state.ready.lock().unwrap() = false;
     *state.node_id.lock().unwrap() = None;
     *state.all_in_caps_node.lock().unwrap() = None;
@@ -2515,7 +2850,13 @@ async fn run_local_node(
 
     *state.config.lock().unwrap() = Some(config.to_path_buf());
 
+    // A box an earlier, crashed app left behind holds the data: it ends first, or none is started.
+    if !leftover_box::clear(state, config).await {
+        state.box_keeper.refused(box_restart::End::Busy);
+        return set_error(state, "An earlier box is still running and did not close. Restart your computer, then open BitSov again.");
+    }
     if let Err(e) = spawn_node(app, config) {
+        if let Some(end) = box_restart::never_started(&e) { state.box_keeper.refused(end); }
         return set_error(state, e);
     }
     if let Err(e) = wait_while_starting(state).await {
@@ -2550,9 +2891,19 @@ async fn prepare_operation_history(data_dir: &Path) -> Result<(), ActionError> {
 async fn finish_auth(state: &NodeState, data_dir: &Path) {
     if state.signet_only { *state.ready.lock().unwrap() = false; }
     if state.require_local_peer().is_err() { return; }
+    // A session is asked of this app's own box only.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    if let Err(error) = require_own_answer(state) {
+        // No session with it, and nothing that came before is ready.
+        *state.token.lock().unwrap() = None;
+        *state.auth.lock().unwrap() = AuthMode::Unauthenticated;
+        *state.ready.lock().unwrap() = false;
+        return set_error(state, error);
+    }
     if let Err(error) = prepare_operation_history(data_dir).await {
         return set_error(state, error.message);
     }
+    let start = state.box_start();
     if authenticate(state, data_dir).await.is_err() {
         return;
     }
@@ -2599,6 +2950,7 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
                 Ok(epoch) => epoch,
                 Err(_) => return,
             };
+            if state.knows_another(&node_id) { return wrong_box(state); }
             {
             let authority = state.network_auth_epoch.lock().unwrap();
             if *authority != network_epoch { return; }
@@ -2611,9 +2963,12 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
             *state.home_unlock_state.lock().unwrap() = "ready";
             *state.home_attempts_left.lock().unwrap() = None;
             state.home_locked.store(false, Ordering::SeqCst);
-            *state.node_id.lock().unwrap() = Some(node_id.clone());
-            *state.error.lock().unwrap() = None;
-            *state.ready.lock().unwrap() = true;
+            let signed_in = state.signed_in_to(&node_id, start, || {
+                *state.node_id.lock().unwrap() = Some(node_id.clone());
+                *state.error.lock().unwrap() = None;
+                *state.ready.lock().unwrap() = true;
+            });
+            if !signed_in { return; }
             }
             #[cfg(all(desktop, not(feature = "mobile")))]
             if state.owner.active.load(Ordering::SeqCst) {
@@ -2672,9 +3027,9 @@ async fn require_signet_candidate_report(state: &NodeState, token: &str) -> Resu
         state.http.get(format!("{}/status", state.api_base))
             .bearer_auth(token)
             .timeout(Duration::from_secs(5))
-            .send().await?.error_for_status()?
-            .json::<control::NodeStatusResponse>().await
-    }.await.map_err(|_| crate::network_policy::NetworkRefusal::Unknown)?;
+            .send().await.ok()?.error_for_status().ok()?
+            .json::<control::NodeStatusResponse>().await.ok()
+    }.await.ok_or(crate::network_policy::NetworkRefusal::Unknown)?;
     let network = control::NodeOverview::from_status(report, now_ms()).network;
     crate::network_policy::NetworkRefusal::reported(network.as_deref())
 }
@@ -2911,6 +3266,7 @@ fn check_first_run_session(state: &NodeState, session: &PairedSession) -> Result
 /// is 404 — mint via `/auth/local`. Records the outcome in the pairing view.
 async fn authenticate(state: &NodeState, data_dir: &Path) -> Result<(), String> {
     let network_epoch = *state.network_auth_epoch.lock().unwrap();
+    let start = state.box_start();
     let established_remote = state.remote_mode.load(Ordering::SeqCst)
         && matches!(*state.auth.lock().unwrap(), AuthMode::Paired(_));
     // Keep a warm session usable while reauthenticating. A transport failure is
@@ -2919,6 +3275,7 @@ async fn authenticate(state: &NodeState, data_dir: &Path) -> Result<(), String> 
         *state.pairing_view.lock().unwrap() = PairingView::pending();
         *state.auth.lock().unwrap() = AuthMode::Unauthenticated;
         *state.token.lock().unwrap() = None;
+        *state.ready.lock().unwrap() = false;
     }
     let outcome = match pairing_ctx(state, data_dir) {
         Ok(ctx) if state.remote_mode.load(Ordering::SeqCst) => {
@@ -2936,6 +3293,23 @@ async fn authenticate(state: &NodeState, data_dir: &Path) -> Result<(), String> 
         }
         Err(e) => Err(e),
     };
+    // Whose session this is, before anything here is given it.
+    let outcome = match outcome {
+        Ok(established) => {
+            let token = match &established {
+                Established::Paired { session, .. } => &session.token,
+                Established::LocalFallback { token } => token,
+            };
+            match same_box(state, token).await {
+                Ok(()) => Ok(established),
+                Err(error) => {
+                    if error == WRONG_BOX { wrong_box(state); }
+                    Err(PairError::Local(error))
+                }
+            }
+        }
+        refused => refused,
+    };
     let mut view = PairingView::from_outcome(&outcome);
     match outcome {
         Ok(Established::Paired { session, .. }) => {
@@ -2946,6 +3320,8 @@ async fn authenticate(state: &NodeState, data_dir: &Path) -> Result<(), String> 
             }
             let mut authority = state.network_auth_epoch.lock().unwrap();
             if *authority != network_epoch { return Err("The connection changed during authentication.".into()); }
+            let known = state.known_box.lock().unwrap();
+            if known.start != start { return Err("The connection changed during authentication.".into()); }
             // A new credential is checked again before ordinary requests.
             new_credential_epoch(state, &mut authority);
             *state.network_verified.lock().unwrap() = None;
@@ -2957,6 +3333,8 @@ async fn authenticate(state: &NodeState, data_dir: &Path) -> Result<(), String> 
         Ok(Established::LocalFallback { token }) => {
             let mut authority = state.network_auth_epoch.lock().unwrap();
             if *authority != network_epoch { return Err("The connection changed during authentication.".into()); }
+            let known = state.known_box.lock().unwrap();
+            if known.start != start { return Err("The connection changed during authentication.".into()); }
             new_credential_epoch(state, &mut authority);
             *state.network_verified.lock().unwrap() = None;
             *state.token.lock().unwrap() = Some(token);
@@ -3017,11 +3395,13 @@ async fn refresh_paired(state: &NodeState) -> Result<(), String> {
     };
     let mut session = session;
     let remote = state.remote_mode.load(Ordering::SeqCst);
+    let start = state.box_start();
     let result = if remote {
         pairing::refresh_remote(&mut session, &ctx.client, &ctx.key).await
     } else {
         pairing::refresh(&mut session, &ctx.client, &ctx.key).await
     };
+    if result.is_ok() { same_box(state, &session.token).await.inspect_err(|e| if e == WRONG_BOX { wrong_box(state) })?; }
     let network_report = if state.signet_only && result.is_ok() {
         {
             let current = state.remote_connect_generation.borrow();
@@ -3060,8 +3440,11 @@ async fn refresh_paired(state: &NodeState) -> Result<(), String> {
     }
     check_first_run_session(state, &session)?;
     accept_signet_candidate_report(state, &mut authority, network_report)?;
+    let known = state.known_box.lock().unwrap();
+    if known.start != start { return Err("The connection changed during authentication.".into()); }
     *state.token.lock().unwrap() = Some(session.token.clone());
     *state.auth.lock().unwrap() = AuthMode::Paired(session);
+    drop(known);
     let node = state.node_id.lock().unwrap().clone();
     if let Some(node) = node { home_unlock::remember_binding(state, &node)?; }
     Ok(())
@@ -3129,6 +3512,7 @@ async fn reauthenticate(state: &NodeState) -> Result<(), String> {
 async fn mint_token(state: &NodeState) -> Result<(), String> {
     let network_epoch = *state.network_auth_epoch.lock().unwrap();
     let generation = state.signet_only.then(|| *state.remote_connect_generation.borrow());
+    let start = state.box_start();
     let token = state
         .http
         .post(format!("{}/auth/local", state.api_base))
@@ -3143,6 +3527,7 @@ async fn mint_token(state: &NodeState) -> Result<(), String> {
         .and_then(|t| t.as_str())
         .map(str::to_owned)
         .ok_or_else(|| "auth/local returned no token".to_string())?;
+    same_box(state, &token).await.inspect_err(|e| if e == WRONG_BOX { wrong_box(state) })?;
     let network_report = if state.signet_only {
         require_signet_candidate_report(state, &token).await
     } else { Ok(()) };
@@ -3153,6 +3538,8 @@ async fn mint_token(state: &NodeState) -> Result<(), String> {
     let mut authority = state.network_auth_epoch.lock().unwrap();
     if *authority != network_epoch { return Err("The connection changed during authentication.".into()); }
     accept_signet_candidate_report(state, &mut authority, network_report)?;
+    let known = state.known_box.lock().unwrap();
+    if known.start != start { return Err("The connection changed during authentication.".into()); }
     *state.token.lock().unwrap() = Some(token);
     Ok(())
 }
@@ -3184,6 +3571,28 @@ async fn call_api(
     body: Option<serde_json::Value>,
 ) -> Result<(reqwest::StatusCode, String), String> {
     call_api_on(state, None, method, path, body).await
+}
+
+tokio::task_local! {
+    /// Inside [`with_box_time`]: the box's own clock from the `Date` of the last answer read.
+    static BOX_TIME: std::cell::Cell<Option<u64>>;
+}
+
+/// `HTTP-date` (`Tue, 22 Dec 2026 10:00:00 GMT`) as Unix ms; None for anything else.
+fn http_date_ms(date: &str) -> Option<u64> {
+    let at = chrono::DateTime::parse_from_rfc2822(date.trim()).ok()?;
+    u64::try_from(at.timestamp_millis()).ok().filter(|ms| *ms > 0)
+}
+
+/// Runs `read` and returns, with its result, the box's clock from the same
+/// answers (the `Date` the box's server wrote), when it gave one.
+async fn with_box_time<T>(read: impl std::future::Future<Output = T>) -> (T, Option<u64>) {
+    BOX_TIME
+        .scope(std::cell::Cell::new(None), async move {
+            let out = read.await;
+            (out, BOX_TIME.with(|t| t.get()))
+        })
+        .await
 }
 
 /// `call_api`, for a read that only `bound`'s node may answer. Each step that
@@ -3252,6 +3661,8 @@ async fn call_api_gated(
             .map_err(|e| format!("{path} request failed: {e}"))?;
         if !still() { return Err(changed()); }
         let status = response.status();
+        let date = response.headers().get(reqwest::header::DATE).and_then(|v| v.to_str().ok()).and_then(http_date_ms);
+        let _ = BOX_TIME.try_with(|t| if date.is_some() { t.set(date) });
 
         // A token is good for 24h and the app may outlive it; refresh once.
         if status == reqwest::StatusCode::UNAUTHORIZED && !refreshed {
@@ -3349,7 +3760,7 @@ fn node_auth(state: &NodeState) -> NodeAuth {
     match &*state.auth.lock().unwrap() {
         AuthMode::Unauthenticated => NodeAuth::NotPaired,
         AuthMode::Local => NodeAuth::Rc7Fallback,
-        AuthMode::Paired(session) => match BearerToken::new(session.token.clone()) {
+        AuthMode::Paired(session) => match BearerToken::new(session.token.clone()).map(|token| token.proven_by(state.http.proof())) {
             Some(token) => NodeAuth::Paired {
                 token,
                 scopes: session.scopes.clone(),
@@ -3663,14 +4074,18 @@ async fn local_owner_cancel(window: WebviewWindow<impl tauri::Runtime>, state: S
 async fn local_owner_finalize(window: WebviewWindow<impl tauri::Runtime>, app: AppHandle<impl tauri::Runtime>, state: State<'_, NodeState>, backup_words: [zeroize::Zeroizing<String>; 3]) -> Result<(), String> {
     reject_sealed_window(&window)?;
     drop(window);
-    local_owner::finalize(&app, state.inner(), backup_words).await
+    let result = local_owner::finalize(&app, state.inner(), backup_words).await;
+    if result.is_err() { local_owner::hand_over(&app, state.inner()); }
+    result
 }
 #[tauri::command]
 #[cfg(all(desktop, not(feature = "mobile")))]
 async fn local_owner_reconcile(window: WebviewWindow<impl tauri::Runtime>, app: AppHandle<impl tauri::Runtime>, state: State<'_, NodeState>) -> Result<(), String> {
     reject_sealed_window(&window)?;
     drop(window);
-    local_owner::reconcile(&app, state.inner()).await
+    let result = local_owner::reconcile(&app, state.inner()).await;
+    if result.is_err() { local_owner::hand_over(&app, state.inner()); }
+    result
 }
 
 #[cfg(any(mobile, feature = "mobile"))]
@@ -3727,6 +4142,21 @@ fn app_quit(window: WebviewWindow<impl tauri::Runtime>, app: AppHandle<impl taur
 fn app_quit(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
     reject_sealed_window(&window)?;
     Err("A phone app is closed from the phone.".into())
+}
+
+/// The owner's press when a stopped box is not started again by itself. Only claims the start:
+/// the one task of `box_restart` makes it, and the status says how it goes.
+#[tauri::command]
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn box_start_again(window: WebviewWindow<impl tauri::Runtime>, state: State<'_, NodeState>) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    box_restart::press(&state)
+}
+#[tauri::command]
+#[cfg(any(mobile, feature = "mobile"))]
+fn box_start_again(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    Err("A phone has no box of its own to start.".into())
 }
 
 /// The only initialization-repair entry point; no startup/polling path calls it.
@@ -3800,6 +4230,7 @@ async fn node_setup_local_at(
         // cannot interleave with re-offering this Mac.
         let _change = state.remote_change.lock().await;
         state.local_setup_running.store(false, Ordering::SeqCst);
+        box_restart::decide(state);
         match error {
             Some(error) => {
                 // Setup failed before a node config existed on disk (the owner
@@ -3852,6 +4283,7 @@ async fn node_repair_price_floor(
 async fn start_after_repair(
     app: &AppHandle<impl tauri::Runtime>, state: &NodeState, config: &Path,
 ) -> Result<(), String> {
+    let _changing = box_restart::changing(state);
     *state.error.lock().unwrap() = None;
     let result = async {
         spawn_node(app, config)?;
@@ -4440,9 +4872,7 @@ async fn payments_balance(
 async fn bootstrap_restore_available(state: &NodeState) -> Result<Option<bool>, String> {
     let response = state
         .http
-        .get(format!("{}/bootstrap/state", state.api_base))
-        .timeout(Duration::from_secs(5))
-        .send()
+        .ask(&state.api_base, Open::FirstRun)
         .await
         .map_err(|e| format!("bootstrap state request failed: {e}"))?;
     let status = response.status();
@@ -4527,10 +4957,15 @@ async fn identity_restore(
     {
         let phrase = zeroize::Zeroizing::new(phrase.to_string());
         drop(mnemonic);
-        let node_id = local_owner::restore(&app, state.inner(), &phrase).await?;
+        let restored = local_owner::restore(&app, state.inner(), &phrase).await;
+        if restored.is_err() { local_owner::hand_over(&app, state.inner()); }
+        let node_id = restored?;
         let outcome = RestoreOutcome { node_id, restart_required: true, restarted: true };
         return Ok(outcome);
     }
+    let _changing = box_restart::changing(state.inner());
+    // The phrase goes to this app's own box only.
+    require_own_answer(state.inner())?;
     let restored = request_identity_restore(state.inner(), phrase).await?;
 
     // The node writes the phrase to its data dir and reports restart_required; the
@@ -4644,14 +5079,18 @@ fn verified_local_node(_state: &NodeState) -> bool {
 
 #[cfg(all(desktop, not(feature = "mobile"), unix))]
 fn verified_local_node(state: &NodeState) -> bool {
-    let Some(port) = loopback_api_port(&state.api_base) else {
-        return false;
-    };
-    let guard = match state.child.lock() {
-        Ok(g) => g,
-        Err(_) => return false,
-    };
-    let Some(child) = guard.as_ref() else {
+    let child = state.child.lock().ok().and_then(|slot| slot.clone());
+    let config = state.config.lock().ok().and_then(|config| config.clone());
+    matches!((child, config), (Some(child), Some(config)) if verified_child(&state.api_base, &child, &config))
+}
+
+/// Nobody can prove a box here, so nothing goes to one: it fails closed.
+#[cfg(all(desktop, not(feature = "mobile"), not(unix)))]
+fn verified_child(_: &str, _: &Arc<SharedChild>, _: &Path) -> bool { false }
+
+#[cfg(all(desktop, not(feature = "mobile"), unix))]
+fn verified_child(api_base: &str, child: &Arc<SharedChild>, config: &Path) -> bool {
+    let Some(port) = loopback_api_port(api_base) else {
         return false;
     };
     if !child_is_live(child) {
@@ -4679,14 +5118,7 @@ fn verified_local_node(state: &NodeState) -> bool {
     }
 
     // Data dir / config from the supervised start must belong to that process.
-    let config = match state.config.lock() {
-        Ok(guard) => guard.clone(),
-        Err(_) => return false,
-    };
-    let Some(config) = config else {
-        return false;
-    };
-    process_matches_node_config(child_pid, &config)
+    process_matches_node_config(child_pid, config)
 }
 
 async fn read_room_members(state: &NodeState, room_id: &str) -> Result<Vec<String>, String> {
@@ -6859,9 +7291,15 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
         }
     }
     if cfg!(test) { pause_points::at(&state.api_base, "after_decision").await; }
-    let response = state.http.post(format!("{}{path}", state.api_base))
-        .bearer_auth(token).json(&body).timeout(state.spend_timeout).send().await
-        .map_err(|_| spend_journal::unknown("The node did not return a complete response."))?;
+    let response = match state.http.post(format!("{}{path}", state.api_base))
+        .bearer_auth(token).json(&body).timeout(state.spend_timeout).send().await {
+        Ok(response) => response,
+        Err(SendError::NotProven) => {
+            unpaid_cleanup(state, &journal, &pending)?;
+            return Err(ActionError::new("not_dispatched", NOT_PROVEN));
+        }
+        Err(SendError::Http(_)) => return Err(spend_journal::unknown("The node did not return a complete response.")),
+    };
     let status = response.status();
     // These statuses are rejected by authentication before any handler runs.
     if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::UNAUTHORIZED {
@@ -7238,6 +7676,22 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
     if finish_unpaid_release(state, &journal, &pending)? {
         return Ok(UNPAID_RELEASE_FINISHED.into());
     }
+    // A request paid by one approval: only the box's record of that approval
+    // settles it, also one that never reached the wallet. Never the payment
+    // list below: an earlier failed try at the same invoice is there too, and
+    // would read as proof while this approval may still go through.
+    if pending.approval_op.is_some() {
+        // Provably never sent (see pay_once::hold): only its own row and book entry go.
+        if pay_once::clear_never_sent(state, &journal, &pending)? {
+            return Ok(UNPAID_RELEASE_FINISHED.into());
+        }
+        if let Some(done) = pay_once::settle(state, &journal, &mut pending).await? {
+            return Ok(done);
+        }
+        if pending.accounting_msat.is_none() {
+            return Err(spend_journal::unknown("Your box has not said yet how this payment ended. Only its record of this approval can settle it; check again later. Nothing was dispatched again."));
+        }
+    }
     if pending.evidence_reservation_msat.is_some() {
         let id = pending.operation_id.clone().ok_or_else(|| spend_journal::unknown("Payment evidence has no operation identity. Inspect the owner node."))?;
         return reconcile_operation(state, &journal, pending, &id).await;
@@ -7363,7 +7817,11 @@ async fn replay_direct_payment(state: &NodeState, journal: &Journal, pending: &m
     // One attempt, no re-authentication loop: a refused sign-in sends nothing.
     let response = state.http.post(format!("{}{}", state.api_base, direct.path))
         .bearer_auth(token).json(&direct.body).timeout(state.spend_timeout).send().await
-        .map_err(|_| spend_journal::unknown("Your node did not answer about this payment. It is never paid twice under its request ID."))?;
+        .map_err(|error| spend_journal::unknown(match error {
+            // Nothing was asked now. What became of the earlier payment is still unknown.
+            SendError::NotProven => "Your own box is not running here right now, so it was not asked about this payment. It is never paid twice under its request ID.",
+            SendError::Http(_) => "Your node did not answer about this payment. It is never paid twice under its request ID.",
+        }))?;
     let status = response.status();
     let text = response.text().await
         .map_err(|_| spend_journal::unknown("Your node's answer about this payment was interrupted. It is never paid twice under its request ID."))?;
@@ -8084,13 +8542,16 @@ async fn do_spend_request(state: &NodeState, budget_msat: Option<u64>, call_peer
     let quote = read_call_quote_with_blocks(state, peer).await.map_err(ActionError::node)?;
     if approval_fence(state) != fence { return Err(fence_broken()); }
     // Sized to what a call takes on this box (its call limit's minutes), not to
-    // a message, and not to the most minutes any node allows.
+    // a message, and not to the most minutes any node allows: the call's one
+    // true most, the figure the card shows and the contact check uses.
     let hold = call_request_hold(state, &quote);
-    let minimum = hold.zip(quote.call_total_msat)
-        .and_then(|(hold, signals)| hold.checked_add(signals))
-        .filter(|total| *total <= control::MAX_SAFE_MSAT)
+    let minimum = hold.and(call_most_msat(state, &quote))
         .ok_or_else(|| ActionError::new("call_price_unknown", "The call price is unavailable. Read it again before requesting a call budget."))?;
-    Ok(spend_advance_with_hold(state, Some(Want::Window), None, Some(minimum), hold).await?.view)
+    // A contact whose budget on the live approval cannot hold the call: only a
+    // new approval lifts it (the node starts every new window with only the
+    // contact budgets the request names, and this one names none), so the
+    // request is sent even when the approval's total still has room.
+    Ok(spend_advance_with_hold(state, Some(Want::Window), None, Some(minimum), hold, Some((peer, minimum))).await?.view)
 }
 
 /// Separate the current view from the window this invocation actually armed.
@@ -8109,12 +8570,13 @@ async fn spend_advance_for(state: &NodeState, want: Option<Want>) -> Result<Spen
 }
 
 async fn spend_advance_with_proposal(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>) -> Result<SpendAdvance, ActionError> {
-    spend_advance_with_hold(state, want, budget_msat, minimum, None).await
+    spend_advance_with_hold(state, want, budget_msat, minimum, None, None).await
 }
 
 /// `spend_advance_with_proposal` for a call: `hold` is its one reservation
-/// payment, which a window inside a weekly budget must be able to pay.
-async fn spend_advance_with_hold(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>) -> Result<SpendAdvance, ActionError> {
+/// payment, which a window inside a weekly budget must be able to pay;
+/// `contact` the callee and what the call needs from their budget.
+async fn spend_advance_with_hold(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>, contact: Option<(&str, u64)>) -> Result<SpendAdvance, ActionError> {
     // The shell polls spend before budget at startup. Read current authority
     // before a saved request changes the pristine approval generations. The
     // request may already have been granted, with a much longer grant expiry.
@@ -8124,7 +8586,7 @@ async fn spend_advance_with_hold(state: &NodeState, want: Option<Want>, budget_m
         do_budget_status(state).await?;
     }
     restore_spend_pending(state);
-    let out = spend_advance_for_inner(state, want, budget_msat, minimum, hold).await;
+    let out = spend_advance_for_inner(state, want, budget_msat, minimum, hold, contact).await;
     save_spend_pending(state);
     out
 }
@@ -8167,7 +8629,7 @@ fn restore_spend_pending(state: &NodeState) {
     }
 }
 
-async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>) -> Result<SpendAdvance, ActionError> {
+async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>, contact: Option<(&str, u64)>) -> Result<SpendAdvance, ActionError> {
     if want.is_some() && budget_paused(state)? {
         return Err(ActionError::new("budget_paused", "Payments are paused. Resume them first."));
     }
@@ -8217,8 +8679,13 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
         (Mode::Paired { .. }, Some(_)) if budget_msat.is_some() => Mode::Paired { spend: false },
         (Mode::Paired { spend: true }, Some(_)) => match grant_for_open(state).await {
             // A call request opens over the held grant only when what is left
-            // covers the call minimum; a smaller one is never reused.
-            Ok(Some(g)) if minimum.is_some_and(|need| g.remaining_msat < need) => Mode::Paired { spend: false },
+            // covers the call minimum, for the whole grant and for the callee's
+            // budget on it; a smaller one is never reused. Opening over it would
+            // change nothing and Ring would meet the same step again; a new
+            // approval is a new window, which carries no contact budget the
+            // request does not name (node: `GrantBudget::from_terms`).
+            Ok(Some(g)) if minimum.is_some_and(|need| g.remaining_msat < need)
+                || contact.is_some_and(|(peer, need)| g.recipient_left(peer).is_some_and(|left| left < need)) => Mode::Paired { spend: false },
             Ok(g) => {
                 held = g;
                 Mode::Paired { spend: true }
@@ -8379,7 +8846,15 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
     if let Some(amount) = budget_msat {
         ask["budget"] = grant::proposal(amount, grant::MAX_TTL_SECS, &Default::default());
     } else if node_has_g1(state).await.unwrap_or(false) {
-        if let Some(budget) = budget_proposal(state, want, minimum) {
+        // A call asks for exactly its true most, the figure on its card and
+        // in the Touch ID text, never the day's message ceiling above it; an
+        // ordinary window keeps that ceiling as its floor.
+        let call = hold.and(minimum).filter(|_| matches!(want, Want::Window));
+        let proposal = match call {
+            Some(most) => Some(grant::proposal(most, grant::MAX_TTL_SECS, &Default::default())),
+            None => budget_proposal(state, want, minimum),
+        };
+        if let Some(budget) = proposal {
             // Inside a live weekly budget the node opens it by itself, unless
             // a call's hold is more than one payment there may be.
             let amount = budget["budget_msat"].as_u64().unwrap_or(0);
@@ -8705,11 +9180,9 @@ async fn resume_admission_send(state: &NodeState, pending_id: &str, peer: &str, 
     journal.save(&pending)?;
     journal.record_outcome(&pending, spend_journal::OperationState::Dispatching, None)?;
     if cfg!(test) { pause_points::at(&state.api_base, "before_resume_decision").await; }
-    // Refused here, nothing was sent: the resume keeps its permission and its
-    // accounting. Saving the permission also puts its history back.
-    if let Err(refused) = refuse_if_connection_busy(state)
-        .and_then(|()| refuse_if_paused(state))
-        .and_then(|()| check_auth(state, auth)) {
+    // Refused from here on with nothing sent: the resume keeps its permission and
+    // its accounting. Saving the permission also puts its history back.
+    let not_sent = || -> Result<(), ActionError> {
         journal.save(&before)?;
         if let Some((msat, settled)) = accounted {
             with_book(state, true, |book| {
@@ -8720,12 +9193,24 @@ async fn resume_admission_send(state: &NodeState, pending_id: &str, peer: &str, 
                 Ok(())
             })?;
         }
+        Ok(())
+    };
+    if let Err(refused) = refuse_if_connection_busy(state)
+        .and_then(|()| refuse_if_paused(state))
+        .and_then(|()| check_auth(state, auth)) {
+        not_sent()?;
         return Err(refused);
     }
     body["operation_id"] = serde_json::json!(id);
-    let response = state.http.post(format!("{}/messages/compose", state.api_base))
-        .bearer_auth(token).json(&body).timeout(state.spend_timeout).send().await
-        .map_err(|_| spend_journal::unknown("The resume did not return a complete response. Check pending result."))?;
+    let response = match state.http.post(format!("{}/messages/compose", state.api_base))
+        .bearer_auth(token).json(&body).timeout(state.spend_timeout).send().await {
+        Ok(response) => response,
+        Err(SendError::NotProven) => {
+            not_sent()?;
+            return Err(ActionError::new("not_dispatched", NOT_PROVEN));
+        }
+        Err(SendError::Http(_)) => return Err(spend_journal::unknown("The resume did not return a complete response. Check pending result.")),
+    };
     let status = response.status();
     let text = response.text().await.map_err(spend_journal::unknown)?;
     if !status.is_success() {
@@ -9213,7 +9698,9 @@ async fn do_payment_records(state: &NodeState, invoices: &[String]) -> Result<Ve
         return Ok(hashes.iter().map(|hash| act::PaymentRecord::without(hash, "unread")).collect());
     }
     let all = |state: &'static str| Ok(hashes.iter().map(|hash| act::PaymentRecord::without(hash, state)).collect());
-    let (status, body) = call_api(state, reqwest::Method::GET, &format!("/payments?limit={}", act::PAYMENT_PAGE), None).await?;
+    let (read, box_now_ms) = with_box_time(call_api(state, reqwest::Method::GET, &format!("/payments?limit={}", act::PAYMENT_PAGE), None)).await;
+    let (status, body) = read?;
+    let all = |state: &'static str| all(state).map(|mut records: Vec<act::PaymentRecord>| { records.iter_mut().for_each(|r| r.box_now_ms = box_now_ms); records });
     if act::payments_hidden(status.as_u16()) { return all("hidden"); }
     if !status.is_success() { return all("unread"); }
     let Ok(rows) = serde_json::from_str::<Vec<act::PaymentRow>>(&body) else { return all("unread") };
@@ -9221,14 +9708,16 @@ async fn do_payment_records(state: &NodeState, invoices: &[String]) -> Result<Ve
     for hash in &hashes {
         if hash.is_empty() { records.push(act::PaymentRecord::without(hash, "unread")); continue; }
         let row = rows.iter().find(|row| row.payment_hash.eq_ignore_ascii_case(hash));
-        records.push(if let Some(row) = row {
+        let mut record = if let Some(row) = row {
             row.record(hash)
         } else if rows.len() < act::PAYMENT_PAGE {
             act::PaymentRecord::without(hash, "none")
         } else {
             let (status, body) = call_api(state, reqwest::Method::GET, &format!("/payments/{hash}"), None).await?;
             act::payment_record_by_hash(hash, status.as_u16(), &body)
-        });
+        };
+        record.box_now_ms = box_now_ms;
+        records.push(record);
     }
     Ok(records)
 }
@@ -9728,6 +10217,8 @@ async fn checked_call_hold(state: &NodeState, peer: &str, call_id: &str)
             kept.end(&node_id, Some(&target), call_id);
         }
     };
+    // Taken before the read: an unknown press is withdrawn only by a read begun after it was marked.
+    let started = next_hold_read();
     let Some(status) = read_call_status_on(state, &node_id, &target, call_id).await? else {
         // The node accepted the offer and lists the call no more: it is over.
         reported(state, None);
@@ -9750,27 +10241,49 @@ async fn checked_call_hold(state: &NodeState, peer: &str, call_id: &str)
             return Err(ActionError::new("call_no_reservation", format!("{message} {ended}")));
         }
     };
-    if !consent.covers(&hold) {
-        let message = format!(
-            "Your node reserved {} for this call ({} a minute plus up to {} routing), more than the {} ({} a minute plus up to {} routing) you agreed to before calling. No minute was paid.",
-            bitsov_app::format::amount(hold.reserved_msat), bitsov_app::format::amount(hold.per_block_msat), bitsov_app::format::amount(hold.per_block_fee_msat),
-            bitsov_app::format::amount(consent.hold_limit()), bitsov_app::format::amount(consent.consent.block_msat),
-            bitsov_app::format::amount(consent.consent.block_max_routing_fee_msat));
-        // Refused before the hangup awaits: a minute raced against it finds the refusal.
-        state.call_consents.lock().unwrap().refuse(&node_id, &target, call_id, "call_hold_above_consent", &message);
-        let ended = hang_up_unpaid_call(state, &node_id, &target, call_id).await;
-        return Err(ActionError::new("call_hold_above_consent", format!("{message} {ended}")));
-    }
-    let consent = {
+    // Read before the consent lock: spending's own locks are never taken under it.
+    let open = spending_open(state);
+    // One step under the consent lock: a press this app asked for is settled
+    // against this hold (exactly its stretch raises the most and is confirmed),
+    // then the hold is checked against the consent as it stands after that.
+    let checked = {
         let mut kept = state.call_consents.lock().unwrap();
-        kept.admit(&node_id, &target, call_id);
-        let current = kept.find(&node_id, &target, call_id).cloned()
-            .ok_or_else(|| ActionError::new("call_no_consent", NO_CONSENT))?;
-        if let Some(error) = consent_closed(&current.phase) { return Err(error); }
-        current
+        let entry = kept.find_mut(&node_id, &target, call_id).ok_or_else(|| ActionError::new("call_no_consent", NO_CONSENT))?;
+        if let Some(error) = consent_closed(&entry.phase) { return Err(error); }
+        // The stop count is read under the lock: a pause or stop bumps it before it closes anything.
+        let allowed = open && spend_stops(state) == entry.stops;
+        entry.settle_press(&hold, allowed, started);
+        if entry.covers(&hold) {
+            kept.admit(&node_id, &target, call_id);
+            let current = kept.find(&node_id, &target, call_id).cloned()
+                .ok_or_else(|| ActionError::new("call_no_consent", NO_CONSENT))?;
+            Ok(current)
+        } else {
+            let message = format!(
+                "Your node reserved {} for this call ({} a minute plus up to {} routing), more than the {} ({} a minute plus up to {} routing) you agreed to before calling. No minute was paid.",
+                bitsov_app::format::amount(hold.reserved_msat), bitsov_app::format::amount(hold.per_block_msat), bitsov_app::format::amount(hold.per_block_fee_msat),
+                bitsov_app::format::amount(entry.hold_limit()), bitsov_app::format::amount(entry.consent.block_msat),
+                bitsov_app::format::amount(entry.consent.block_max_routing_fee_msat));
+            // Refused before the hangup awaits: a minute raced against it finds the refusal.
+            kept.refuse(&node_id, &target, call_id, "call_hold_above_consent", &message);
+            Err(message)
+        }
     };
-    Ok((status, hold, consent))
+    match checked {
+        Ok(consent) => Ok((status, hold, consent)),
+        Err(message) => {
+            let ended = hang_up_unpaid_call(state, &node_id, &target, call_id).await;
+            Err(ActionError::new("call_hold_above_consent", format!("{message} {ended}")))
+        }
+    }
 }
+
+/// Reads of a call's hold and the marks of unknown presses, in one order: each
+/// gets the next number.
+static CALL_HOLD_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The next number in that order (never 0).
+fn next_hold_read() -> u64 { CALL_HOLD_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 }
 
 /// The call's consent is still admitted and its confirmation still names
 /// this exact hold: checked again right before a minute is paid.
@@ -9996,6 +10509,13 @@ fn confirm_renewed_hold(state: &NodeState, consent: CallConsent, hold: &control:
     // after `open` was read is seen here, and the ask is withdrawn.
     if !open || spend_stops(state) != entry.stops {
         entry.renewal = None;
+        entry.press_unknown = None; entry.press_yes_until = None;
+        return entry.clone();
+    }
+    // A press: settled as every reader of the hold settles it (usually already, in `checked_call_hold`).
+    if entry.renewal.is_some_and(|r| r.pressed) {
+        // Read before this step began: never withdraws an unknown press (`started` 0).
+        if entry.consent == consent.consent { entry.settle_press(hold, true, 0); }
         return entry.clone();
     }
     // Exactly the renewal asked: its minutes added at the pinned price and
@@ -10011,11 +10531,60 @@ fn confirm_renewed_hold(state: &NodeState, consent: CallConsent, hold: &control:
             // Applied: only now does the record of renewals grow, by what the
             // node added at the pinned price, within the agreed most held.
             entry.confirmed_msat = Some(hold.reserved_msat);
-            entry.renewed_msat = entry.renewed_msat.saturating_add(hold.reserved_msat - r.from_msat).min(entry.consent.max_hold_msat);
+            entry.renewed_msat = entry.renewed_msat.saturating_add(hold.reserved_msat - r.from_msat).min(entry.hold_limit());
             entry.renewal = None;
         }
     }
     entry.clone()
+}
+
+/// `call_go_on`: the owner's one press, about two minutes before the agreed
+/// time ends, to go on for `minutes` more. Used when no renewal was agreed
+/// before Ring (the beta): the host asks the node to renew this call's hold
+/// once, as an agreed renewal (`renew_call_hold_if_due`): at the confirmed
+/// hold's pinned price and routing fee, only within two minutes of the hold's
+/// end, while spending is open and the call admitted. The press is a consent
+/// of its own for that one stretch (its button's figure), so it is not held
+/// within the most agreed before Ring; the node bounds it by the approval and
+/// the budget. Moves no money; the node checks every limit.
+/// `true` when the node renewed the hold and it was confirmed. Not renewed:
+/// an error naming why (`RenewRefusal`), so the owner is told the reason: the
+/// node's own refusal (a budget, the breaker, the box's call cap), a box that
+/// cannot renew, spending closed, or `call_go_on_unknown` when the ask may
+/// have reached the node and no answer came (neither renewed nor refused).
+/// Without the press nothing is renewed, so no minute past the agreed time is paid.
+async fn do_call_go_on(state: &NodeState, peer: &str, call_id: &str, minutes: u16) -> Result<bool, ActionError> {
+    if minutes == 0 || u64::from(minutes) > control::CALL_MAX_BLOCKS {
+        return Err(ActionError::invalid("the minutes to go on are out of range"));
+    }
+    let target = control::node_id(peer).map_err(ActionError::invalid)?;
+    let (status, hold, consent) = checked_call_hold(state, &target, call_id).await?;
+    let consent = confirm_renewed_hold(state, consent, &hold);
+    consent_payable(state, &consent, hold.reserved_msat)?;
+    let caps = require_price_caps(state, false).await?;
+    match renew_call_hold(state, &caps.status, &target, call_id, status.next_block_seq, &hold, &consent, Some(minutes)).await? {
+        // Gone on only when the renewed hold is the one the owner's confirmation now names.
+        Ok((renewed, again)) if renewed.max_call_minutes > hold.max_call_minutes && again.confirmed_msat == Some(renewed.reserved_msat) => Ok(true),
+        // The node took the ask but the hold it reports is not confirmed: neither renewed nor refused.
+        Ok(_) => Err(renew_refusal("call_go_on_unknown")),
+        Err(refused) => Err(refused),
+    }
+}
+
+/// Why a renewal was not made, for the owner's press to go on. Every one
+/// leaves the hold as it was, and nothing was paid.
+fn renew_refusal(code: &'static str) -> ActionError {
+    match code {
+        "call_renew_unsupported" => ActionError::new(code, "Your box cannot make a call longer. The call ends at its agreed time. Nothing was paid."),
+        "call_renew_not_due" => ActionError::new(code, "A call can only be made longer in its last two minutes. Nothing was paid."),
+        "call_renew_past_agreed" => ActionError::new(code, "Going on would pass the most agreed before Ring. Nothing was paid."),
+        "call_renew_spending_closed" => ActionError::new(code, "Spending from this device is closed or paused. The call ends at its agreed time. Nothing was paid."),
+        "call_renew_not_live" => ActionError::new(code, "This call can no longer be made longer. Nothing was paid."),
+        "call_total_cap" => ActionError::new(code, "Your box does not allow calls longer than this. The call ends at its agreed time. Nothing was paid."),
+        "call_go_on_unknown" => ActionError::new(code, "It is not known whether your box made the call longer. Until it says so, the call ends at its agreed time. Nothing was paid for it."),
+        "call_go_on_pending" => ActionError::new(code, "Your box said yes, but does not show the longer call yet. Until it does, the call ends at its agreed time. Nothing was paid for it."),
+        _ => ActionError::new("call_renew_not_applied", "Your box did not make the call longer. The call ends at its agreed time. Nothing was paid."),
+    }
 }
 
 /// The hold total a renewal asks for: its minutes added at the confirmed
@@ -10038,45 +10607,58 @@ fn renewed_total(r: AskedRenewal) -> Option<u64> {
 /// `None`: no renewal accepted, the hold as it was. The ask is withdrawn
 /// whatever the outcome (`PendingAsk`) unless the node applied exactly it:
 /// a renewal not sent, refused, unanswered, or answered with any other hold
-/// is never confirmed later.
+/// is never confirmed later. `go_on`: no renewal was agreed before Ring, and
+/// the owner pressed to go on by that many minutes now (`call_go_on`); the
+/// same checks apply.
+#[allow(clippy::too_many_arguments)]
 async fn renew_call_hold_if_due(state: &NodeState, status: &serde_json::Value, target: &str, call_id: &str, seq: u32,
-    hold: &control::CallReservation, consent: &CallConsent) -> Result<Option<(control::CallReservation, CallConsent)>, ActionError> {
-    let Some(minutes) = consent.consent.renew_minutes else { return Ok(None) };
-    if !status_lists(status, CALL_HOLD_RENEW_CAPABILITY)
-        || u32::from(hold.max_call_minutes).saturating_sub(seq) > CALL_RENEW_WITHIN_MINUTES {
-        return Ok(None);
-    }
+    hold: &control::CallReservation, consent: &CallConsent, go_on: Option<u16>) -> Result<Option<(control::CallReservation, CallConsent)>, ActionError> {
+    Ok(renew_call_hold(state, status, target, call_id, seq, hold, consent, go_on).await?.ok())
+}
+
+/// [`renew_call_hold_if_due`], with why a renewal was not made (`renew_refusal`).
+#[allow(clippy::too_many_arguments)]
+async fn renew_call_hold(state: &NodeState, status: &serde_json::Value, target: &str, call_id: &str, seq: u32,
+    hold: &control::CallReservation, consent: &CallConsent, go_on: Option<u16>) -> Result<Result<(control::CallReservation, CallConsent), ActionError>, ActionError> {
+    let not = |code: &'static str| Ok(Err(renew_refusal(code)));
+    let Some(minutes) = consent.consent.renew_minutes.or(go_on) else { return not("call_renew_not_applied") };
+    // No renewal agreed before Ring: this is the owner's press, a consent of its own for this one stretch.
+    let pressed = consent.consent.renew_minutes.is_none();
+    if !status_lists(status, CALL_HOLD_RENEW_CAPABILITY) { return not("call_renew_unsupported"); }
+    if u32::from(hold.max_call_minutes).saturating_sub(seq) > CALL_RENEW_WITHIN_MINUTES { return not("call_renew_not_due"); }
     // At the confirmed hold's pinned price and fee, and never past the most
     // the owner agreed to hold before Ring.
-    let Some(minute) = hold.per_block_msat.checked_add(hold.per_block_fee_msat).filter(|m| *m > 0) else { return Ok(None) };
-    let room = consent.hold_limit().saturating_sub(hold.reserved_msat) / minute;
+    let Some(minute) = hold.per_block_msat.checked_add(hold.per_block_fee_msat).filter(|m| *m > 0) else { return not("call_renew_not_applied") };
+    let room = if pressed { u64::from(minutes) } else { consent.hold_limit().saturating_sub(hold.reserved_msat) / minute };
     let add = minutes.min((control::CALL_MAX_BLOCKS as u16).saturating_sub(hold.max_call_minutes))
         .min(u16::try_from(room).unwrap_or(u16::MAX));
     let stops = consent.stops;
     let allowed = move || spending_open(state) && spend_stops(state) == stops;
-    if add == 0 || !allowed() { return Ok(None); }
+    if add == 0 { return not("call_renew_past_agreed"); }
+    if !allowed() { return not("call_renew_spending_closed"); }
     let asked = AskedRenewal {
         from_minutes: hold.max_call_minutes, from_msat: hold.reserved_msat,
-        block_msat: hold.per_block_msat, fee_msat: hold.per_block_fee_msat, add_minutes: add,
+        block_msat: hold.per_block_msat, fee_msat: hold.per_block_fee_msat, add_minutes: add, pressed,
     };
-    let Some(limit) = renewed_total(asked).filter(|total| *total <= consent.hold_limit()) else { return Ok(None) };
+    let Some(limit) = renewed_total(asked).filter(|total| pressed || *total <= consent.hold_limit()) else { return not("call_renew_past_agreed") };
     {
         // Only what was asked is recorded; nothing grows until the node has
         // applied it and the renewed hold is confirmed.
         let mut kept = state.call_consents.lock().unwrap();
-        let Some(entry) = kept.find_mut(&consent.node_id, &consent.peer, &consent.call_id) else { return Ok(None) };
+        let Some(entry) = kept.find_mut(&consent.node_id, &consent.peer, &consent.call_id) else { return not("call_renew_not_live") };
         if entry.phase != ConsentPhase::Admitted || entry.consent != consent.consent || entry.confirmed_msat != Some(hold.reserved_msat) {
-            return Ok(None);
+            return not("call_renew_not_live");
         }
         entry.renewal = Some(asked);
+        entry.press_unknown = None; entry.press_yes_until = None;
     }
     // From here every way out withdraws the ask, unless the renewed hold read
     // below applied exactly it (then it is already cleared).
-    let pending = PendingAsk { state, consent, asked };
+    let mut pending = PendingAsk { state, consent, asked, keep: false };
     let body = serde_json::json!({
         "peer": target, "call_id": call_id, "from_minutes": hold.max_call_minutes, "add_minutes": add, "max_hold_msat": limit,
     });
-    let Some(bound) = NodeBound::now(state, &consent.node_id, None) else { return Ok(None) };
+    let Some(bound) = NodeBound::now(state, &consent.node_id, None) else { return not("call_renew_not_live") };
     // End does not stop spending: it ends this call's consent. So the call
     // itself is asked too: still admitted on the same terms, its confirmed
     // hold the one this renewal grows, and this very renewal still asked.
@@ -10098,24 +10680,91 @@ async fn renew_call_hold_if_due(state: &NodeState, status: &serde_json::Value, t
     // unanswered: the ask is withdrawn and the hold stays as confirmed, so a
     // hold the node grows later is not confirmed without the owner.
     let answer = call_api_gated(state, Some(&bound), reqwest::Method::POST, "/calls/renew", Some(body), Some(&sendable)).await;
-    let accepted = passed.load(Ordering::SeqCst) >= 2 && answer.is_ok_and(|(code, _)| code.is_success());
-    if !accepted { return Ok(None); }
-    let (_, renewed, again) = checked_call_hold(state, target, call_id).await?;
+    // Fewer than two checks passed: never sent (spending closed or the call ended meanwhile).
+    if passed.load(Ordering::SeqCst) < 2 {
+        return not(if allowed() { "call_renew_not_live" } else { "call_renew_spending_closed" });
+    }
+    match answer {
+        Ok((code, _)) if code.is_success() => {}
+        // The node's own refusal: its budget reasons are worded as every spend refusal is.
+        Ok((code, body)) => {
+            let known = state.node_grant.lock().unwrap().clone();
+            if let Some(refused) = grant::refusal(code.as_u16(), &body) { return Ok(Err(refused.error(known.as_ref()))); }
+            let reason = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v["reason"].as_str().map(str::to_owned));
+            return not(match reason.as_deref() { Some("call_total_cap") => "call_total_cap", Some("call_renew_not_due") => "call_renew_not_due",
+                Some("call_not_live" | "call_duration_cap") => "call_renew_not_live", _ => "call_renew_not_applied" });
+        }
+        // No box of ours was there to send it to (`box_http`): never sent.
+        Err(e) if e.ends_with(NOT_PROVEN) => return not("call_renew_not_live"),
+        // Sent, and no answer: it may have been applied. Neither renewed nor refused.
+        // A press stays on record as unknown, so a later read of exactly its stretch is
+        // raised once and the old hold withdraws it; an agreed renewal is withdrawn.
+        Err(_) => {
+            if pressed { pending.keep_unknown(); }
+            return not("call_go_on_unknown");
+        }
+    }
+    // The box said yes to a press: until the minutes held now end (and a minute's grace), an old
+    // hold read is too early, never a withdrawal (`CallConsent::press_yes_until`).
+    let left = u64::from(hold.max_call_minutes.saturating_sub(u16::try_from(seq).unwrap_or(u16::MAX))) + 1;
+    let yes_until = now_ms().saturating_add(left.saturating_mul(60_000));
+    let (_, renewed, again) = match checked_call_hold(state, target, call_id).await {
+        Ok(read) => read,
+        // A press the box said yes to, and the hold could not be read: kept as answered yes. Neither
+        // renewed nor refused yet; a refused hold still ends the call as every hold refusal does.
+        Err(e) if pressed && !matches!(e.code, "call_no_reservation" | "call_hold_above_consent" | "call_no_consent" | "call_reservation_closed") => {
+            return not(if pending.keep_yes(yes_until) { "call_go_on_pending" } else { "call_go_on_unknown" });
+        }
+        Err(e) => return Err(e),
+    };
     let again = confirm_renewed_hold(state, again, &renewed);
+    // The read right after the yes still shows the old hold: the press stays on record as answered yes,
+    // raised by the first read that shows its stretch. The person hears "not known yet".
+    if pressed && again.renewal == Some(asked) && pending.keep_yes(yes_until) { return not("call_go_on_pending"); }
     drop(pending);
-    Ok(Some((renewed, again)))
+    Ok(Ok((renewed, again)))
 }
 
 /// A renewal asked of the node (`CallConsent::renewal`), withdrawn when
 /// dropped: a hold that only matches an ask not applied when it was answered
 /// is never confirmed.
-struct PendingAsk<'a> { state: &'a NodeState, consent: &'a CallConsent, asked: AskedRenewal }
+struct PendingAsk<'a> { state: &'a NodeState, consent: &'a CallConsent, asked: AskedRenewal, keep: bool }
+
+impl PendingAsk<'_> {
+    /// A press the box answered yes to, whose hold no read has shown yet: kept on record
+    /// as answered (`CallConsent::press_yes_until`) until `until`, if it is still the ask on record.
+    /// True when it was kept.
+    fn keep_yes(&mut self, until: u64) -> bool {
+        let mut kept = self.state.call_consents.lock().unwrap();
+        if let Some(entry) = kept.find_mut(&self.consent.node_id, &self.consent.peer, &self.consent.call_id) {
+            if entry.renewal == Some(self.asked) {
+                entry.press_unknown = None;
+                entry.press_yes_until = Some(until);
+                self.keep = true;
+            }
+        }
+        self.keep
+    }
+
+    /// A press whose answer was lost: kept on record as unknown (`CallConsent::press_unknown`),
+    /// if it is still the ask on record.
+    fn keep_unknown(&mut self) {
+        let mut kept = self.state.call_consents.lock().unwrap();
+        if let Some(entry) = kept.find_mut(&self.consent.node_id, &self.consent.peer, &self.consent.call_id) {
+            if entry.renewal == Some(self.asked) {
+                entry.press_unknown = Some(next_hold_read());
+                self.keep = true;
+            }
+        }
+    }
+}
 
 impl Drop for PendingAsk<'_> {
     fn drop(&mut self) {
+        if self.keep { return; }
         let mut kept = self.state.call_consents.lock().unwrap();
         if let Some(entry) = kept.find_mut(&self.consent.node_id, &self.consent.peer, &self.consent.call_id) {
-            if entry.renewal == Some(self.asked) { entry.renewal = None; }
+            if entry.renewal == Some(self.asked) { entry.renewal = None; entry.press_unknown = None; entry.press_yes_until = None; }
         }
     }
 }
@@ -10174,7 +10823,7 @@ async fn do_call_block(state: &NodeState, peer: &str, call_id: &str, seq: u32) -
         let caps = require_price_caps(state, false).await?;
         // Near the end of the hold, renew it so the call goes on; this minute
         // fits the hold either way. A renewal not made leaves the hold as it is.
-        if let Some((renewed, again)) = renew_call_hold_if_due(state, &caps.status, &target, call_id, seq, &hold, &consent).await? {
+        if let Some((renewed, again)) = renew_call_hold_if_due(state, &caps.status, &target, call_id, seq, &hold, &consent, None).await? {
             (hold, consent) = (renewed, again);
             // This minute is paid from the node's hold as read after the
             // renewal, and only if the owner's confirmation names it (the
@@ -10923,9 +11572,15 @@ async fn porch_post(state: &NodeState, auth: Auth, body: serde_json::Value, max_
         unpaid_cleanup(state, &journal, &pending)?;
         return Err(e);
     }
-    let response = state.http.post(format!("{}{}", state.api_base, porch::ROUTE))
-        .bearer_auth(token).json(&body).timeout(state.spend_timeout).send().await
-        .map_err(|_| spend_journal::unknown("The node did not return a complete response."))?;
+    let response = match state.http.post(format!("{}{}", state.api_base, porch::ROUTE))
+        .bearer_auth(token).json(&body).timeout(state.spend_timeout).send().await {
+        Ok(response) => response,
+        Err(SendError::NotProven) => {
+            unpaid_cleanup(state, &journal, &pending)?;
+            return Err(ActionError::new("not_dispatched", NOT_PROVEN));
+        }
+        Err(SendError::Http(_)) => return Err(spend_journal::unknown("The node did not return a complete response.")),
+    };
     let status = response.status();
     if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::UNAUTHORIZED {
         unpaid_cleanup(state, &journal, &pending)?;
@@ -12475,6 +13130,28 @@ async fn payment_pay(
     do_payment_pay(state.inner(), &bolt11, amount_msat, max_msat).await
 }
 
+/// One invoice paid on one Touch ID approval for exactly it (`pay_once`).
+#[tauri::command(rename_all = "snake_case")]
+async fn payment_pay_once(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    bolt11: String,
+    amount_msat: u64,
+    max_msat: u64,
+    contact: Option<String>,
+    name: Option<String>,
+    lang: Option<String>,
+) -> Result<act::PaymentReceipt, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    let existing_operation = pending_operation_id(state.inner()).unwrap_or_default();
+    // Whom the person meant, for the Touch ID text only: the host names them
+    // only when the box proved the payee is theirs.
+    let who = pay_once::Who { contact, name, lang: pay_once::Lang::from_tag(lang.as_deref()) };
+    let result = pay_once::pay(state.inner(), &bolt11, amount_msat, max_msat, &who).await;
+    act::with_op(Fallback(existing_operation.as_deref()), result)
+}
+
 /// `POST /payments/keysend`.
 #[tauri::command(rename_all = "snake_case")]
 async fn payment_keysend(
@@ -12614,10 +13291,66 @@ async fn call_status(
     state: State<'_, NodeState>,
     peer: String,
     call_id: String,
-) -> Result<Option<control::CallStatus>, ActionError> {
+) -> Result<Option<CallStatusView>, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    read_call_status(state.inner(), &peer, &call_id).await
+    let status = read_settled_call_status(state.inner(), &peer, &call_id).await?;
+    Ok(status.map(|status| call_status_view(state.inner(), &peer, &call_id, status)))
+}
+
+/// A call's status read for the page, which pays and ends by it. For a call
+/// this app holds a consent for, it is read on that consent's box, and a press
+/// this app asked for is settled against the hold the read shows, in one step
+/// under the consent lock and in the same order as every other read
+/// (`next_hold_read`, `CallConsent::settle_press`): the page never judges a
+/// hold the host has not judged. The hold is admitted or refused only where a
+/// minute is paid (`checked_call_hold`).
+async fn read_settled_call_status(state: &NodeState, peer: &str, call_id: &str) -> Result<Option<control::CallStatus>, ActionError> {
+    let target = control::node_id(peer).map_err(ActionError::invalid)?;
+    let Some(node_id) = act::is_call_id(call_id).then(|| call_consent(state, &target, call_id)).flatten().map(|c| c.node_id) else {
+        return read_call_status(state, peer, call_id).await;
+    };
+    // Taken before the read: an unknown press is withdrawn only by a read begun after it was marked.
+    let started = next_hold_read();
+    let status = read_call_status_on(state, &node_id, peer, call_id).await?;
+    let hold = status.as_ref()
+        .filter(|s| s.direction == "outgoing" && s.state != "ended")
+        .and_then(|s| s.reservation.as_ref())
+        .filter(|h| !h.closed);
+    if let Some(hold) = hold {
+        // Read before the consent lock: spending's own locks are never taken under it.
+        let open = spending_open(state);
+        let mut kept = state.call_consents.lock().unwrap();
+        if let Some(entry) = kept.find_mut(&node_id, &target, call_id) {
+            if consent_closed(&entry.phase).is_none() {
+                let allowed = open && spend_stops(state) == entry.stops;
+                entry.settle_press(hold, allowed, started);
+            }
+        }
+    }
+    Ok(status)
+}
+
+/// A call's status as its node reports it, with what this app holds for the
+/// call now: the most it may hold (`CallConsent::hold_limit`, each pressed
+/// stretch the box applied included) and the hold the owner's confirmation
+/// names. The page takes a raised most only from here, so the page and the
+/// host say the same thing. Both absent for a call this app holds no consent for.
+#[derive(serde::Serialize)]
+struct CallStatusView {
+    #[serde(flatten)]
+    status: control::CallStatus,
+    host_most_msat: Option<u64>,
+    host_confirmed_msat: Option<u64>,
+}
+
+fn call_status_view(state: &NodeState, peer: &str, call_id: &str, status: control::CallStatus) -> CallStatusView {
+    let kept = control::node_id(peer).ok().and_then(|target| call_consent(state, &target, call_id));
+    CallStatusView {
+        status,
+        host_most_msat: kept.as_ref().map(CallConsent::hold_limit),
+        host_confirmed_msat: kept.and_then(|c| c.confirmed_msat),
+    }
 }
 
 /// M6: pay one 60-second block (kind 404) of an outgoing node-routed call.
@@ -12644,10 +13377,25 @@ async fn call_hold(
     peer: String,
     call_id: String,
     confirm_reserved_msat: Option<u64>,
-) -> Result<control::CallStatus, ActionError> {
+) -> Result<CallStatusView, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_call_hold(state.inner(), &peer, &call_id, confirm_reserved_msat).await
+    let status = do_call_hold(state.inner(), &peer, &call_id, confirm_reserved_msat).await?;
+    Ok(call_status_view(state.inner(), &peer, &call_id, status))
+}
+
+/// The owner's press to go on with an outgoing call for `minutes` more (see `do_call_go_on`).
+#[tauri::command(rename_all = "snake_case")]
+async fn call_go_on(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    peer: String,
+    call_id: String,
+    minutes: u16,
+) -> Result<bool, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    do_call_go_on(state.inner(), &peer, &call_id, minutes).await
 }
 
 /// `POST /messages/compose` for one call signal (kinds 400-403).
@@ -12808,6 +13556,26 @@ fn call_request_hold(state: &NodeState, quote: &control::CallQuote) -> Option<u6
     let minute = quote.block_msat?.checked_add(quote.block_max_routing_fee_msat)?;
     let closing = quote.signal_msat.saturating_add(quote.signal_max_routing_fee_msat).max(1_000);
     Some(minute.checked_mul(minutes)?.checked_add(closing)?.min(ceiling))
+}
+
+/// A call's one true most on this box, the figure the card shows (`callFit`,
+/// `callHoldMsat` in the renderer), the contact check sizes and the call's
+/// approval asks for: the offer with its routing allowance, the minutes the
+/// box holds (its call limit's minutes at the price and routing allowance,
+/// never above the quote's ceiling; the ceiling while the limit is unknown)
+/// and one closing hangup (at least the node's minimum). The node keeps that
+/// hangup inside the minutes' hold, so it is counted once. None while a price
+/// is unknown or the sum is not an exact amount.
+fn call_most_msat(state: &NodeState, quote: &control::CallQuote) -> Option<u64> {
+    let ceiling = quote.reservation_max_msat?;
+    let offer = quote.offer_msat?.checked_add(quote.offer_max_routing_fee_msat)?;
+    let minute = quote.block_msat?.checked_add(quote.block_max_routing_fee_msat)?;
+    let minutes = match own_call_limit(state) {
+        Some(limit) => minute.checked_mul(limit)?.min(ceiling),
+        None => ceiling,
+    };
+    let closing = quote.signal_msat.saturating_add(quote.signal_max_routing_fee_msat).max(1_000);
+    offer.checked_add(minutes)?.checked_add(closing).filter(|total| *total <= control::MAX_SAFE_MSAT)
 }
 
 /// A node-routed call lives only as long as the box approval. Refuse, before
@@ -13357,7 +14125,7 @@ async fn live_bridge(app: AppHandle) {
             if !*state.ready.lock().unwrap() { return Ok(None); }
             ensure_fresh_token(&state).await;
             let Ok(Some(token)) = state.ordinary_token() else { return Ok(None); };
-            let url = control::ws_url(&state.api_base, &token)?;
+            let Some(url) = state.http.socket(|| control::ws_url(&state.api_base, &token))? else { return Ok(None) };
             *session_identity.lock().unwrap() = state.node_id.lock().unwrap().clone();
             Ok(Some((url, state.remote_proxy_auth.to_string())))
         },
@@ -13477,8 +14245,21 @@ impl NodeState {
         if self.quitting.load(Ordering::SeqCst) {
             return Err("the app is quitting; the node was not started".into());
         }
+        if slot.as_ref().is_some_and(|child| child_is_live(child)) {
+            return Err("the box is already running; no second one was started".into());
+        }
         let child =
             Arc::new(SharedChild::spawn(cmd).map_err(|e| format!("node start failed: {e}"))?);
+        self.box_keeper.started();
+        {
+            // A new process has shown nothing yet: what the last one was given is not for it.
+            let mut known = self.known_box.lock().unwrap();
+            known.start += 1;
+            if known.node_id.is_some() {
+                *self.token.lock().unwrap() = None;
+                *self.ready.lock().unwrap() = false;
+            }
+        }
         self.box_stop_expected.store(false, Ordering::SeqCst);
         self.sidecar_terminated.store(false, Ordering::SeqCst);
         self.initialization_refused.store(false, Ordering::SeqCst);
@@ -13503,13 +14284,21 @@ impl NodeState {
             && *self.initialization_repair.lock().unwrap() == InitializationRepair::None
     }
 
-    fn record_node_exit(&self, child: &Arc<SharedChild>, initialization_refused: bool, price_floor_refused: bool) {
+    fn record_node_exit(&self, child: &Arc<SharedChild>, initialization_refused: bool, price_floor_refused: bool, end: box_restart::End) {
         let slot = self.child.lock().unwrap();
-        if slot.as_ref().is_some_and(|current| Arc::ptr_eq(current, child)) {
-            self.initialization_refused.store(initialization_refused, Ordering::SeqCst);
-            self.price_floor_refused.store(price_floor_refused, Ordering::SeqCst);
-            self.sidecar_terminated.store(true, Ordering::SeqCst);
-        }
+        if !slot.as_ref().is_some_and(|current| Arc::ptr_eq(current, child)) { return; }
+        self.initialization_refused.store(initialization_refused, Ordering::SeqCst);
+        self.price_floor_refused.store(price_floor_refused, Ordering::SeqCst);
+        // Neither the sign-in nor the paid minutes of the box that is gone outlive it.
+        *self.ready.lock().unwrap() = false;
+        *self.token.lock().unwrap() = None;
+        // Nor the session a new token is asked for with. A stop of ours keeps it for the box
+        // that is started next; to anybody else nothing is sent meanwhile (`OwnBox`).
+        if !self.box_stop_expected.load(Ordering::SeqCst) { *self.auth.lock().unwrap() = AuthMode::Unauthenticated; }
+        box_restart::end_paid_minutes(self);
+        // Decided before the end is visible, so no status read finds one without the other.
+        box_restart::ended(self, child, end);
+        self.sidecar_terminated.store(true, Ordering::SeqCst);
     }
 
     /// Stop the registered node ahead of a restart. It stays registered for the whole
@@ -13526,6 +14315,7 @@ impl NodeState {
             return false;
         };
         self.box_stop_expected.store(true, Ordering::SeqCst);
+        self.box_keeper.stopped();
         stop_supervised_node(&child, budget);
         let mut slot = self.child.lock().unwrap();
         if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &child)) {
@@ -13541,6 +14331,7 @@ impl NodeState {
         let child = {
             let mut slot = self.child.lock().unwrap();
             self.quitting.store(true, Ordering::SeqCst);
+            self.box_keeper.stopped();
             slot.take()
         };
         child.map(|child| stop_supervised_node(&child, budget))
@@ -13651,7 +14442,7 @@ async fn media_bridge<R: tauri::Runtime>(
             if state.signet_only && state.ordinary_token().ok().flatten().is_none_or(|now| Some(now) != checked) {
                 return Ok(None);
             }
-            let url = control::media::media_url(&state.api_base, &call_id, &peer)?;
+            let Some(url) = state.http.socket(|| control::media::media_url(&state.api_base, &call_id, &peer))? else { return Ok(None) };
             Ok(Some((url, token, state.remote_proxy_auth.to_string())))
         },
         &uplink,
@@ -14625,6 +15416,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             local_owner_finalize,
             local_owner_reconcile,
             app_quit,
+            box_start_again,
             node_setup_local,
             node_repair_initialized,
             node_repair_price_floor,
@@ -14728,6 +15520,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             payment_records,
             payment_outcome,
             payment_pay,
+            payment_pay_once,
             payment_keysend,
             invite_create,
             invite_redeem,
@@ -14743,6 +15536,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             call_status,
             call_block,
             call_hold,
+            call_go_on,
             call_media_open,
             call_media_send,
             call_media_video_send,
@@ -14822,6 +15616,8 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             #[cfg(all(feature = "mcp-grant", desktop, not(feature = "mobile")))]
             install_mcp(app)?;
             let handle = app.handle().clone();
+            #[cfg(all(desktop, not(feature = "mobile")))]
+            tauri::async_runtime::spawn(box_restart::keep_running(handle.clone()));
             tauri::async_runtime::spawn(bootstrap_node(handle));
             tauri::async_runtime::spawn(live_bridge(app.handle().clone()));
             Ok(())
@@ -16970,8 +17766,10 @@ mod control_read_tests {
     /// window by label, never broadcast to every window.
     #[test]
     fn live_events_go_to_the_main_window_only() {
-        let source = include_str!("app.rs");
-        let production = source.split("#[cfg(test)]").next().unwrap();
+        // The whole file as it ships, not what happens to stand before the first test item.
+        let production = &crate::box_http::tests::shipped(include_str!("app.rs"));
+        assert!(production.contains("fn live_bridge(") && !production.contains("mod control_read_tests"));
+        assert_eq!(production.matches("fn emit_live").count(), 1);
         let emitter = production
             .split("fn emit_live")
             .nth(1)
@@ -16980,6 +17778,10 @@ mod control_read_tests {
         assert!(emitter.contains("emit_to(MAIN_WINDOW_LABEL"));
         assert!(!production.contains(".emit(LIVE_EVENT"));
         assert!(!production.contains("emit_all"));
+        // Nobody else names the event, by any other way to emit.
+        for line in production.lines().filter(|line| line.contains("LIVE_EVENT") || line.contains("\"node-live\"")) {
+            assert!(line.contains("emit_to(MAIN_WINDOW_LABEL, LIVE_EVENT") || line.starts_with("const LIVE_EVENT"), "{line}");
+        }
         let mock = production
             .split("fn assistant_mock_builder")
             .nth(1)
@@ -16996,6 +17798,8 @@ mod control_act_tests {
     //! refusal locks the window, and the owner-grant path on a paired node.
     include!("add_device_tests.rs");
     include!("starter_tests.rs");
+    #[cfg(unix)]
+    mod box_restart_flow { use super::*; include!("box_restart_flow_tests.rs"); }
     #[tokio::test]
     async fn rc7_and_malformed_capabilities_refuse_all_variable_sends() {
         for status in [
@@ -17379,7 +18183,7 @@ mod control_act_tests {
     /// The same resume then goes out once, under the same operation.
     #[tokio::test]
     async fn a_resume_refused_at_its_last_check_keeps_its_permission() {
-        for case in ["stamp", "cooldown", "paused"] {
+        for case in ["stamp", "cooldown", "paused", "box gone"] {
             let (inner, _) = ops_node();
             let answering = Arc::new(AtomicBool::new(false));
             let answer = answering.clone();
@@ -17407,12 +18211,15 @@ mod control_act_tests {
                 match case {
                     "stamp" => node.state.remote_retry.stamp_for_test(Duration::from_secs(60)),
                     "cooldown" => node.state.remote_retry.failed(&remote_access::RemoteError::RateLimited(60)),
+                    // Past the last check: the sender itself finds no box of ours.
+                    "box gone" => node.state.test_unproven_answer_ok.store(false, Ordering::SeqCst),
                     _ => { do_budget_pause(&node.state).unwrap(); }
                 }
                 release.notify_one();
             });
             let error = refused.unwrap_err();
-            assert_eq!(error.code, if case == "paused" { "budget_paused" } else { "not_ready" }, "{case}: {}", error.message);
+            let code = match case { "paused" => "budget_paused", "box gone" => "not_dispatched", _ => "not_ready" };
+            assert_eq!(error.code, code, "{case}: {}", error.message);
             assert_eq!(compose_bodies(&node).len(), posts, "{case}: nothing was sent");
             let after = pending(&node).unwrap();
             assert!(after.admission_resume, "{case}: the permission is back");
@@ -17422,6 +18229,7 @@ mod control_act_tests {
 
             // Not fenced: the same resume is what the next send does, once clear.
             node.state.remote_retry.reset_for_replacement();
+            node.state.test_unproven_answer_ok.store(true, Ordering::SeqCst);
             if case == "paused" {
                 do_budget_resume(&node.state).await.unwrap();
                 with_book(&node.state, true, |b| b.set_limit(A, false, 50_000)).unwrap();
@@ -18014,7 +18822,7 @@ mod control_act_tests {
                     let mut out = stream;
                     let _ = write!(
                         out,
-                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                        "HTTP/1.1 {status} X\r\ndate: Tue, 14 Nov 2023 22:13:20 GMT\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
                         reply.len()
                     );
                 });
@@ -22100,10 +22908,18 @@ mod control_act_tests {
 
     impl RenewingHold {
         fn routes(self) -> (Routes, Arc<Mutex<Vec<serde_json::Value>>>) {
+            let (routes, asked, _) = self.routes_held();
+            (routes, asked)
+        }
+
+        /// `routes`, and the minutes the box holds now: a test that sets them
+        /// is the box applying a renewal without this app reading its answer.
+        fn routes_held(self) -> (Routes, Arc<Mutex<Vec<serde_json::Value>>>, Arc<std::sync::atomic::AtomicU64>) {
             use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
             let (inner, _) = ledger_call_routes();
             let next = Arc::new(AtomicU64::new(0));
             let minutes = Arc::new(AtomicU64::new(self.minutes));
+            let held = minutes.clone();
             let renewed = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let asked = Arc::new(Mutex::new(Vec::new()));
             let seen = asked.clone();
@@ -22144,7 +22960,7 @@ mod control_act_tests {
                     next.fetch_add(1, SeqCst);
                 }
                 inner(m, p, b)
-            }), asked)
+            }), asked, held)
         }
     }
 
@@ -22277,6 +23093,406 @@ mod control_act_tests {
         }
     }
 
+    /// No renewal agreed before Ring (the beta): the call ends at its agreed time
+    /// unless the owner presses to go on. A press before the last two minutes asks
+    /// nothing; one within them renews the hold once, by the agreed minutes at the
+    /// pinned price, within the agreed most; the call is then paid to the end of
+    /// that and no further without another press.
+    #[tokio::test]
+    async fn going_on_needs_the_press_and_renews_once_per_press() {
+        let agreed = control::MinutesConsent { renew_minutes: None, ..RENEWING };
+        let (routes, asked) = RenewingHold { minutes: 4, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let node = renewing_call_of(routes, agreed, 4).await;
+        assert_eq!(do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_renew_not_due", "four minutes left: too early");
+        assert!(asked.lock().unwrap().is_empty());
+        for seq in 0..2 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        assert!(asked.lock().unwrap().is_empty(), "no renewal without the press");
+        assert!(do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap(), "two minutes left: the press goes on");
+        for seq in 2..8 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        let shape: Vec<_> = asked.lock().unwrap().iter().map(|b| (b["from_minutes"].as_u64().unwrap(), b["add_minutes"].as_u64().unwrap(), b["max_hold_msat"].as_u64().unwrap())).collect();
+        assert_eq!(shape, [(4, 4, 81_000)], "one renewal, by the agreed four minutes");
+        assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().confirmed_msat, Some(81_000));
+        assert_eq!(do_call_block(&node.state, A, CALL_ID, 8).await.unwrap_err().code, "call_minutes_above_hold");
+        assert_eq!(minutes_sent(&node), 8, "nothing paid past the renewed hold");
+        assert!(do_call_go_on(&node.state, A, CALL_ID, 0).await.is_err(), "zero minutes is refused");
+    }
+
+    /// The beta's first card: "at most this for 20 minutes", and the hold agreed
+    /// before Ring is exactly that, with no room for a single minute more. A press
+    /// at minute 18 is a consent of its own for 20 minutes more, at its own figure:
+    /// the node renews the hold by them, the renewal asks for no more than the
+    /// press's stretch, and minute 21 is paid. Until the press the first figure is
+    /// the most; after it, the most grows by exactly the stretch pressed, and the
+    /// next stretch needs a new press near its end.
+    #[tokio::test]
+    async fn a_press_is_its_own_consent_for_one_more_stretch() {
+        // The first stretch as the card shows it: 20 minutes held, nothing more.
+        let first = 20 * 10_000 + 1_000;
+        let agreed = control::MinutesConsent { renew_minutes: None, max_hold_msat: first, ..RENEWING };
+        let (routes, asked) = RenewingHold { minutes: 20, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let node = renewing_call_of(routes, agreed, 20).await;
+        // Room in the contact's own budget for the stretch pressed: the press is bounded by the box, not here.
+        with_book(&node.state, true, |b| {
+            b.set_ceiling(1_000_000);
+            b.set_limit(A, false, 1_000_000)
+        }).unwrap();
+        assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().hold_limit(), first, "the card's figure is the most until a press");
+        for seq in 0..19 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        assert!(asked.lock().unwrap().is_empty(), "nothing renews by itself");
+        // Minute 18 has begun: the press, for the 20 minutes its button shows.
+        assert!(do_call_go_on(&node.state, A, CALL_ID, 20).await.unwrap(), "the press goes on");
+        let shape: Vec<_> = asked.lock().unwrap().iter().map(|b| (b["from_minutes"].as_u64().unwrap(), b["add_minutes"].as_u64().unwrap(), b["max_hold_msat"].as_u64().unwrap())).collect();
+        assert_eq!(shape, [(20, 20, first + 20 * 10_000)], "one renewal, its consent exactly the stretch pressed");
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.confirmed_msat, kept.hold_limit(), kept.pressed_msat), (Some(first + 200_000), first + 200_000, 200_000));
+        // Minutes 20 and 21 (blocks 19 and 20), past the first card's 20 minutes, are paid.
+        for seq in 19..21 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        assert_eq!(minutes_sent(&node), 21, "minute 21 is paid");
+        // The next stretch needs its own press near its end: too early now, and nothing is asked.
+        assert_eq!(do_call_go_on(&node.state, A, CALL_ID, 20).await.unwrap_err().code, "call_renew_not_due");
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    /// A press to go on that is not renewed says why: the node's own refusal
+    /// (worded as every spend refusal), a box without renewals, or an ask that
+    /// may have reached the node with no answer (neither renewed nor refused).
+    /// None of them grows the hold or pays anything.
+    #[tokio::test]
+    async fn going_on_not_renewed_says_why() {
+        let agreed = control::MinutesConsent { renew_minutes: None, ..RENEWING };
+        for (case, grant, capability, lost, code) in [
+            ("the node's breaker", 0, true, false, "grant_velocity"),
+            ("a box without renewals", 9, false, false, "call_renew_unsupported"),
+            ("the answer lost", 9, true, true, "call_go_on_unknown"),
+        ] {
+            let (routes, asked) = RenewingHold { minutes: 4, grant, extra: 0, capability, reprice: None }.routes();
+            let routes: Routes = if lost { Arc::new(move |m, p, b| if p == "/calls/renew" { (0, String::new()) } else { routes(m, p, b) }) } else { routes };
+            let node = renewing_call_of(routes, agreed, 4).await;
+            for seq in 0..2 {
+                do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("{case} minute {seq}: {}", e.message));
+            }
+            let error = do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap_err();
+            assert_eq!(error.code, code, "{case}: {}", error.message);
+            assert_eq!(asked.lock().unwrap().len(), usize::from(capability && !lost), "{case}: asked once where the node takes it");
+            let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+            // A lost answer keeps the press on record as unknown; the hold and its confirmation stay as they were.
+            assert_eq!((kept.renewal.map(|r| r.pressed), kept.press_unknown.is_some(), kept.confirmed_msat, kept.renewed_msat), (lost.then_some(true), lost, Some(41_000), 0), "{case}: the hold as it was");
+            do_call_block(&node.state, A, CALL_ID, 2).await.unwrap_or_else(|e| panic!("{case} minute 2: {}", e.message));
+            // That minute read the old hold: the box did not apply the press, so it is withdrawn.
+            assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().renewal, None, "{case}: withdrawn on the old hold");
+            do_call_block(&node.state, A, CALL_ID, 3).await.unwrap_or_else(|e| panic!("{case} minute 3: {}", e.message));
+            assert_eq!(do_call_block(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_minutes_above_hold", "{case}: nothing past the agreed time");
+        }
+    }
+
+    /// The beta's first card holds exactly 4 minutes (41,000): no room for one more
+    /// before a press. Minutes 1 and 2 are paid, so the press is due.
+    const PRESS_FIRST: control::MinutesConsent = control::MinutesConsent { renew_minutes: None, max_hold_msat: 41_000, ..RENEWING };
+    /// The press for 4 minutes more, as `renew_call_hold` records it on the 4-minute hold.
+    const PRESSED_FOUR: AskedRenewal = AskedRenewal { from_minutes: 4, from_msat: 41_000, block_msat: 8_000, fee_msat: 2_000, add_minutes: 4, pressed: true };
+
+    /// The node reports a hold of `minutes` totalling `reserved` once `grow` is set.
+    fn hold_reported(routes: Routes, grow: Arc<AtomicBool>, minutes: u64, reserved: u64) -> Routes {
+        Arc::new(move |m, p, b| {
+            let (code, body) = routes(m, p, b);
+            if !(p.starts_with("/calls?") && grow.load(Ordering::SeqCst)) { return (code, body); }
+            let mut calls: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let hold = &mut calls[0]["reservation"];
+            let spent = hold["spent_msat"].as_u64().unwrap();
+            hold["max_call_minutes"] = minutes.into();
+            hold["reserved_msat"] = reserved.into();
+            hold["remaining_msat"] = (reserved - spent).into();
+            (code, calls.to_string())
+        })
+    }
+
+    /// A 4-minute call at the card's most, two minutes paid, the press on record as
+    /// this app sent it. The box's minutes held (set them to 8: it applied the press as
+    /// asked, and keeps counting minutes from that hold), and an overlay that reports
+    /// `(minutes, reserved)` once `grow` is set (a hold that is not the asked one).
+    async fn pressed_call(minutes: u64, reserved: u64) -> (Fake, Arc<AtomicBool>, Arc<std::sync::atomic::AtomicU64>) {
+        let (routes, _, held) = RenewingHold { minutes: 4, grant: 9, extra: 0, capability: true, reprice: None }.routes_held();
+        let grow = Arc::new(AtomicBool::new(false));
+        let node = renewing_call_of(hold_reported(routes, grow.clone(), minutes, reserved), PRESS_FIRST, 4).await;
+        for seq in 0..2 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        let node_id = call_consent(&node.state, A, CALL_ID).unwrap().node_id;
+        node.state.call_consents.lock().unwrap().find_mut(&node_id, A, CALL_ID).unwrap().renewal = Some(PRESSED_FOUR);
+        (node, grow, held)
+    }
+
+    /// The box said yes to the press and grew the hold; before the press's own read
+    /// raises the most, another reader sees the grown hold: the status poll, or the
+    /// next minute. That reader admits exactly the asked stretch and raises the most
+    /// by it in one step: nothing is refused or hung up, the minute is paid, and a
+    /// second (late or duplicate) read raises nothing more.
+    #[tokio::test]
+    async fn a_reader_between_the_boxs_yes_and_the_raise_takes_the_press_once() {
+        for reader in ["status poll", "minute"] {
+            let (node, _, held) = pressed_call(8, 81_000).await;
+            // The box applied exactly the press: 8 minutes, 81,000, and it counts its minutes from that hold.
+            held.store(8, Ordering::SeqCst);
+            match reader {
+                "status poll" => { do_call_hold(&node.state, A, CALL_ID, None).await.unwrap_or_else(|e| panic!("{reader}: {} {}", e.code, e.message)); }
+                _ => { do_call_block(&node.state, A, CALL_ID, 2).await.unwrap_or_else(|e| panic!("{reader}: {} {}", e.code, e.message)); }
+            }
+            let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+            assert_eq!(kept.phase, ConsentPhase::Admitted, "{reader}");
+            assert_eq!((kept.renewal, kept.confirmed_msat, kept.pressed_msat, kept.hold_limit()), (None, Some(81_000), 40_000, 81_000), "{reader}: raised by the stretch");
+            // A late or duplicate read of the same hold: raised once only.
+            let (_, hold, consent) = checked_call_hold(&node.state, A, CALL_ID).await.unwrap();
+            let again = confirm_renewed_hold(&node.state, consent, &hold);
+            assert_eq!((again.pressed_msat, again.hold_limit(), again.renewed_msat), (40_000, 81_000, 40_000), "{reader}: never twice");
+            // Minutes past the first card's four are paid from the stretch.
+            let first = if reader == "minute" { 3 } else { 2 };
+            for seq in first..6 {
+                do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("{reader} minute {seq}: {} {}", e.code, e.message));
+            }
+            assert_eq!(minutes_sent(&node), 6, "{reader}");
+            assert!(!compose_kinds(&node).contains(&403), "{reader}: never hung up");
+        }
+    }
+
+    /// The press reached the box, which applied it, and the answer was lost. The ask
+    /// stays on record as unknown; the next read shows exactly the asked hold, which
+    /// is raised once, and the call goes on past the first card's minutes.
+    #[tokio::test]
+    async fn a_press_whose_answer_was_lost_but_applied_goes_on_at_the_next_read() {
+        let (routes, asked) = RenewingHold { minutes: 4, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let lost: Routes = Arc::new(move |m, p, b| if p == "/calls/renew" { let _ = routes(m, p, b); (0, String::new()) } else { routes(m, p, b) });
+        let node = renewing_call_of(lost, PRESS_FIRST, 4).await;
+        for seq in 0..2 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        assert_eq!(do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_go_on_unknown");
+        assert_eq!(asked.lock().unwrap().len(), 1, "the box got the press");
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.press_unknown.is_some(), kept.confirmed_msat, kept.pressed_msat), (Some(PRESSED_FOUR), true, Some(41_000), 0), "on record as unknown, nothing raised yet");
+        for seq in 2..6 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {} {}", e.code, e.message));
+        }
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.press_unknown.is_some(), kept.confirmed_msat, kept.pressed_msat), (None, false, Some(81_000), 40_000));
+        assert_eq!(minutes_sent(&node), 6, "minute 5, past the first card's four, is paid");
+        assert!(!compose_kinds(&node).contains(&403), "never hung up");
+    }
+
+    /// The box says yes to the press, but the hold read right after (and the next
+    /// reads) still shows the old one: the yes is kept on record, no old hold
+    /// withdraws it, and the first read that shows exactly the pressed stretch
+    /// raises it once. The call goes on; it is never hung up.
+    #[tokio::test]
+    async fn a_yes_whose_hold_shows_only_after_old_reads_raises_at_the_first_read_of_it() {
+        let (routes, asked, held) = RenewingHold { minutes: 4, grant: 9, extra: 0, capability: true, reprice: None }.routes_held();
+        let box_minutes = held.clone();
+        // The box takes the press and answers yes, but its reads go on showing the old hold for a while.
+        let late: Routes = Arc::new(move |m, p, b| if p == "/calls/renew" {
+            let answer = routes(m, p, b);
+            box_minutes.store(4, Ordering::SeqCst);
+            answer
+        } else { routes(m, p, b) });
+        let node = renewing_call_of(late, PRESS_FIRST, 4).await;
+        for seq in 0..2 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        assert_eq!(do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_go_on_pending", "said yes, not shown yet");
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.press_unknown, kept.press_yes_until.is_some(), kept.pressed_msat), (Some(PRESSED_FOUR), None, true, 0), "kept as answered yes");
+        // Old reads: the page's polls and the minutes within the old hold. None withdraws the yes.
+        for _ in 0..3 {
+            let status = read_settled_call_status(&node.state, A, CALL_ID).await.unwrap().expect("listed");
+            assert_eq!(call_status_view(&node.state, A, CALL_ID, status).host_most_msat, Some(41_000));
+        }
+        for seq in 2..4 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {} {}", e.code, e.message));
+        }
+        assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().renewal, Some(PRESSED_FOUR), "still on record after old reads");
+        // Now the box's reads show the pressed stretch: the first read raises it, once.
+        held.store(8, Ordering::SeqCst);
+        let status = read_settled_call_status(&node.state, A, CALL_ID).await.unwrap().expect("listed");
+        assert_eq!(call_status_view(&node.state, A, CALL_ID, status).host_most_msat, Some(81_000));
+        for seq in 4..8 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {} {}", e.code, e.message));
+        }
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.press_yes_until, kept.pressed_msat, kept.confirmed_msat), (None, None, 40_000, Some(81_000)));
+        assert_eq!(minutes_sent(&node), 8);
+        assert!(!compose_kinds(&node).contains(&403), "never hung up");
+    }
+
+    /// The page's own status poll, not only a minute's hold check, settles a press
+    /// whose answer was lost: the box applied it, so the poll's view names the raised
+    /// most and its confirmation, and the page never judges the grown hold against
+    /// the old most (it would stop paying and hang up an applied press).
+    #[tokio::test]
+    async fn the_pages_status_poll_settles_a_lost_press_the_box_applied() {
+        let (routes, asked) = RenewingHold { minutes: 4, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let lost: Routes = Arc::new(move |m, p, b| if p == "/calls/renew" { let _ = routes(m, p, b); (0, String::new()) } else { routes(m, p, b) });
+        let node = renewing_call_of(lost, PRESS_FIRST, 4).await;
+        for seq in 0..2 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        assert_eq!(do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_go_on_unknown");
+        assert_eq!(asked.lock().unwrap().len(), 1, "the box got the press");
+        let status = read_settled_call_status(&node.state, A, CALL_ID).await.unwrap().expect("listed");
+        assert_eq!(status.reservation.as_ref().map(|h| h.reserved_msat), Some(81_000), "the box holds the pressed stretch");
+        let view = call_status_view(&node.state, A, CALL_ID, status);
+        assert_eq!((view.host_most_msat, view.host_confirmed_msat), (Some(81_000), Some(81_000)), "the poll names the raise");
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.press_unknown.is_some(), kept.pressed_msat), (None, false, 40_000), "raised once");
+        // A second poll raises nothing more.
+        let again = read_settled_call_status(&node.state, A, CALL_ID).await.unwrap().expect("listed");
+        assert_eq!(call_status_view(&node.state, A, CALL_ID, again).host_most_msat, Some(81_000));
+        assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().pressed_msat, 40_000);
+        for seq in 2..6 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {} {}", e.code, e.message));
+        }
+        assert_eq!(minutes_sent(&node), 6);
+        assert!(!compose_kinds(&node).contains(&403), "never hung up");
+    }
+
+    /// The poll reads the old hold after a lost press the box never applied: the ask
+    /// is withdrawn there, as at a minute's read, and the most stays as it was.
+    #[tokio::test]
+    async fn the_pages_status_poll_withdraws_a_lost_press_the_box_did_not_apply() {
+        let (routes, asked) = RenewingHold { minutes: 4, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let routes: Routes = Arc::new(move |m, p, b| if p == "/calls/renew" { (0, String::new()) } else { routes(m, p, b) });
+        let node = renewing_call_of(routes, PRESS_FIRST, 4).await;
+        for seq in 0..2 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        assert_eq!(do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_go_on_unknown");
+        assert!(asked.lock().unwrap().is_empty());
+        let status = read_settled_call_status(&node.state, A, CALL_ID).await.unwrap().expect("listed");
+        let view = call_status_view(&node.state, A, CALL_ID, status);
+        assert_eq!((view.host_most_msat, view.host_confirmed_msat), (Some(41_000), Some(41_000)));
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.press_unknown.is_some()), (None, false), "withdrawn");
+    }
+
+    /// The press's answer was lost and the box did not apply it. The minutes already
+    /// confirmed are paid and not one past them; the read of the old hold withdraws
+    /// the ask, and a new press then goes on.
+    #[tokio::test]
+    async fn a_press_whose_answer_was_lost_and_not_applied_can_be_pressed_again() {
+        let (routes, asked) = RenewingHold { minutes: 4, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let first_lost = Arc::new(AtomicBool::new(true));
+        let lose = first_lost.clone();
+        let routes: Routes = Arc::new(move |m, p, b| if p == "/calls/renew" && lose.swap(false, Ordering::SeqCst) { (0, String::new()) } else { routes(m, p, b) });
+        let node = renewing_call_of(routes, PRESS_FIRST, 4).await;
+        for seq in 0..2 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        assert_eq!(do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_go_on_unknown");
+        assert!(asked.lock().unwrap().is_empty(), "the box never applied it");
+        assert!(call_consent(&node.state, A, CALL_ID).unwrap().press_unknown.is_some());
+        // Minute 3 reads the old hold: the ask is withdrawn, and the minute is paid from what was confirmed.
+        do_call_block(&node.state, A, CALL_ID, 2).await.unwrap_or_else(|e| panic!("minute 2: {} {}", e.code, e.message));
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.press_unknown.is_some(), kept.confirmed_msat, kept.hold_limit()), (None, false, Some(41_000), 41_000));
+        // Pressed again: this time the box answers, and the call goes on.
+        assert!(do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap(), "the second press goes on");
+        for seq in 3..6 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {} {}", e.code, e.message));
+        }
+        assert_eq!(minutes_sent(&node), 6);
+        assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().pressed_msat, 40_000, "raised once");
+    }
+
+    /// The same, never pressed again: nothing is paid past the minutes confirmed.
+    #[tokio::test]
+    async fn a_lost_press_pays_not_one_minute_past_the_confirmed_hold() {
+        let (routes, _) = RenewingHold { minutes: 4, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let routes: Routes = Arc::new(move |m, p, b| if p == "/calls/renew" { (0, String::new()) } else { routes(m, p, b) });
+        let node = renewing_call_of(routes, PRESS_FIRST, 4).await;
+        for seq in 0..2 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap();
+        }
+        assert_eq!(do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_go_on_unknown");
+        for seq in 2..4 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {} {}", e.code, e.message));
+        }
+        assert_eq!(do_call_block(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_minutes_above_hold");
+        assert_eq!(minutes_sent(&node), 4);
+    }
+
+    /// With a press on record, only exactly its stretch is covered: a hold one msat
+    /// or one minute off, above the card's most, is refused and hung up as any hold
+    /// above the consent, and nothing is paid from it.
+    #[tokio::test]
+    async fn a_hold_one_msat_or_one_minute_off_the_press_is_refused() {
+        for (case, minutes, reserved) in [("one msat more", 8, 81_001), ("one minute more", 9, 91_000), ("one minute more, same total", 9, 81_000), ("one minute less", 7, 71_000)] {
+            let (node, grow, _) = pressed_call(minutes, reserved).await;
+            grow.store(true, Ordering::SeqCst);
+            let refused = do_call_hold(&node.state, A, CALL_ID, None).await.unwrap_err();
+            assert_eq!(refused.code, "call_hold_above_consent", "{case}: {}", refused.message);
+            let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+            assert!(matches!(kept.phase, ConsentPhase::Refused { .. }), "{case}");
+            assert_eq!((kept.pressed_msat, kept.hold_limit()), (0, 41_000), "{case}: the most not raised");
+            assert!(do_call_block(&node.state, A, CALL_ID, 2).await.is_err(), "{case}");
+            assert_eq!(minutes_sent(&node), 2, "{case}: nothing paid from it");
+            assert_eq!(compose_kinds(&node).last(), Some(&403), "{case}: hung up");
+        }
+    }
+
+    /// A read of the old hold that began before the press was marked unknown, and
+    /// lands after the mark, says nothing about whether the box applied it since: it
+    /// does not withdraw the ask. The next read, which finds exactly the asked hold,
+    /// raises it, and the call goes on instead of being hung up.
+    #[tokio::test]
+    async fn an_old_read_landing_after_the_unknown_mark_does_not_withdraw_the_press() {
+        let (node, _, held) = pressed_call(8, 81_000).await;
+        let node_id = call_consent(&node.state, A, CALL_ID).unwrap().node_id;
+        let (arrived, release) = pause_points::arm(&node.state.api_base, "after_network_check");
+        let _release = release_on_drop(&node.state.api_base, "after_network_check", &release);
+        let (poll, ()) = tokio::join!(do_call_hold(&node.state, A, CALL_ID, None), async {
+            // The poll has begun its read of the old hold; then the press's answer is lost.
+            arrive(&arrived, "after_network_check").await;
+            node.state.call_consents.lock().unwrap().find_mut(&node_id, A, CALL_ID).unwrap().press_unknown = Some(next_hold_read());
+            release.notify_one();
+        });
+        let status = poll.unwrap_or_else(|e| panic!("poll: {} {}", e.code, e.message));
+        assert_eq!(status.reservation.unwrap().reserved_msat, 41_000, "the poll read the old hold");
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.press_unknown.is_some()), (Some(PRESSED_FOUR), true), "still on record");
+        // The box had applied it: the next read finds exactly the asked hold.
+        held.store(8, Ordering::SeqCst);
+        for seq in 2..6 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {} {}", e.code, e.message));
+        }
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.press_unknown, kept.pressed_msat), (None, None, 40_000));
+        assert_eq!(minutes_sent(&node), 6);
+        assert!(!compose_kinds(&node).contains(&403), "never hung up");
+        // A read begun after the mark, of the old hold, does withdraw: see the lost-and-not-applied test.
+    }
+
+    /// Spending paused in the gap between the box's yes and the raise: the press is
+    /// withdrawn, the grown hold is refused as before, and nothing is paid from it,
+    /// also once spending is open again.
+    #[tokio::test]
+    async fn a_pause_between_the_boxs_yes_and_the_raise_withdraws_the_press() {
+        let (node, _, held) = pressed_call(8, 81_000).await;
+        held.store(8, Ordering::SeqCst);
+        do_budget_pause(&node.state).unwrap();
+        assert_eq!(do_call_hold(&node.state, A, CALL_ID, None).await.unwrap_err().code, "call_hold_above_consent");
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.pressed_msat, kept.hold_limit()), (None, 0, 41_000), "withdrawn, not raised");
+        do_budget_resume(&node.state).await.unwrap();
+        assert!(do_call_block(&node.state, A, CALL_ID, 2).await.is_err());
+        assert_eq!(minutes_sent(&node), 2, "nothing paid from the grown hold");
+    }
+
     /// A node that grows the hold beyond the renewal asked is refused like any hold
     /// above the consent: hung up, nothing paid for it.
     #[tokio::test]
@@ -22351,7 +23567,7 @@ mod control_act_tests {
         let (routes, _) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
         let grow = Arc::new(AtomicBool::new(false));
         let node = renewing_call(renewing_hold_reported_unasked(routes, grow.clone()), RENEWING).await;
-        let asked = AskedRenewal { from_minutes: 2, from_msat: 21_000, block_msat: 8_000, fee_msat: 2_000, add_minutes: 2 };
+        let asked = AskedRenewal { from_minutes: 2, from_msat: 21_000, block_msat: 8_000, fee_msat: 2_000, add_minutes: 2, pressed: false };
         let node_id = call_consent(&node.state, A, CALL_ID).unwrap().node_id;
         node.state.call_consents.lock().unwrap().find_mut(&node_id, A, CALL_ID).unwrap().renewal = Some(asked);
         grow.store(true, Ordering::SeqCst);
@@ -22373,7 +23589,7 @@ mod control_act_tests {
         let (routes, _) = RenewingHold { minutes: 2, grant: 9, extra: 0, capability: true, reprice: None }.routes();
         let grow = Arc::new(AtomicBool::new(false));
         let node = renewing_call(renewing_hold_reported_unasked(routes, grow.clone()), RENEWING).await;
-        let asked = AskedRenewal { from_minutes: 2, from_msat: 21_000, block_msat: 8_000, fee_msat: 2_000, add_minutes: 2 };
+        let asked = AskedRenewal { from_minutes: 2, from_msat: 21_000, block_msat: 8_000, fee_msat: 2_000, add_minutes: 2, pressed: false };
         let node_id = call_consent(&node.state, A, CALL_ID).unwrap().node_id;
         node.state.call_consents.lock().unwrap().find_mut(&node_id, A, CALL_ID).unwrap().renewal = Some(asked);
         grow.store(true, Ordering::SeqCst);
@@ -29049,7 +30265,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let mut node = fake(AuthMode::Local, routes);
         // Keep the client's fallback beyond the virtual observation window,
         // so only the per-money-request timeout can satisfy this assertion.
-        node.state.http = remote_access::http_client_builder().timeout(Duration::from_secs(120)).build().unwrap();
+        node.state.http = node.state.http.with_client(remote_access::http_client_builder().timeout(Duration::from_secs(120)).build().unwrap());
         node.state.spend_timeout = Duration::from_secs(30);
         do_budget_approve(&node.state, 500_000, budget::PresetId::Careful).await.unwrap();
         with_book(&node.state, true, |b| b.set_limit(A, false, 50_000)).unwrap();
@@ -31628,7 +32844,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         // The hold reaches the proposal straight from a call's quote too.
         let approved = Arc::new(AtomicBool::new(true));
         let (node, _dir, _g1) = weekly_node(approved, true);
-        let view = spend_advance_with_hold(&node.state, Some(Want::Window), None, Some(1_000_000), Some(800_000)).await.unwrap().view;
+        let view = spend_advance_with_hold(&node.state, Some(Want::Window), None, Some(1_000_000), Some(800_000), None).await.unwrap().view;
         assert_eq!(view.pending.as_ref().map(|p| p.op_id.as_str()), Some("c501"), "{:?}", node.targets());
         assert_eq!(node.state.wants.lock().unwrap().hold, Some(800_000));
     }
@@ -33547,6 +34763,50 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         *node.state.call_limit_reported.lock().unwrap() = Some(("another-node".into(), 10));
         assert_eq!(call_request_hold(&node.state, &quote), Some(240 * 15_000), "only this box's limit counts");
         assert_eq!(call_request_hold(&node.state, &control::CallQuote { reservation_max_msat: None, ..quote }), None);
+    }
+
+    /// A call's one true most: the offer with its routing allowance (15 sats),
+    /// the box's minutes at price and routing (15 sats each) and ONE closing
+    /// hangup (6 sats), which the node keeps inside the hold. 321 sats for a
+    /// 20-minute box, 921 for 60; the ceiling's 3,621 while the limit is unknown.
+    #[tokio::test]
+    async fn a_calls_true_most_counts_the_closing_hangup_once() {
+        let (node, _dir, _) = g1_node_with(&["read", "receive"], None);
+        *node.state.node_id.lock().unwrap() = Some("own-node".into());
+        let quote = control::CallQuote {
+            offer_msat: Some(10_000), offer_max_routing_fee_msat: 5_000, signal_msat: 1_000, signal_max_routing_fee_msat: 5_000,
+            call_total_msat: Some(21_000), block_msat: Some(10_000), block_max_routing_fee_msat: 5_000,
+            reservation_max_msat: Some(240 * 15_000), minutes_payable: true,
+        };
+        assert_eq!(call_most_msat(&node.state, &quote), Some(3_621_000), "limit unknown: the ceiling");
+        for (minutes, most) in [(20, 321_000), (60, 921_000), (10, 171_000)] {
+            *node.state.call_limit_reported.lock().unwrap() = Some(("own-node".into(), minutes));
+            assert_eq!(call_most_msat(&node.state, &quote), Some(most), "{minutes} minutes");
+            // The hold already holds the hangup: hold + offer is the most, never hold + offer + hangup.
+            let hold = call_request_hold(&node.state, &quote).unwrap();
+            assert_eq!(hold + 15_000, most);
+            assert!(hold + quote.call_total_msat.unwrap() > most, "the old sum counted the hangup twice");
+        }
+        // A closing below the node's minimum counts as the minimum.
+        let cheap = control::CallQuote { signal_msat: 0, signal_max_routing_fee_msat: 0, ..quote.clone() };
+        assert_eq!(call_most_msat(&node.state, &cheap), Some(10 * 15_000 + 15_000 + 1_000));
+        assert_eq!(call_most_msat(&node.state, &control::CallQuote { offer_msat: None, ..quote.clone() }), None);
+        assert_eq!(call_most_msat(&node.state, &control::CallQuote { block_msat: None, ..quote }), None);
+    }
+
+    /// The request a 20- and a 60-minute box sends for a call: exactly the most.
+    #[tokio::test]
+    async fn a_call_request_asks_for_the_true_most_on_20_and_60_minute_boxes() {
+        for (minutes, most) in [(20u16, 321_000u64), (60, 921_000)] {
+            let (node, _dir, _g1) = call_budget_node(Some(10_000));
+            with_book(&node.state, true, |b| { b.ceiling_msat = 1_000; Ok(()) }).unwrap();
+            *node.state.node_id.lock().unwrap() = Some("own-node".into());
+            *node.state.call_limit_reported.lock().unwrap() = Some(("own-node".into(), minutes));
+            do_spend_request(&node.state, None, Some(A)).await.unwrap();
+            assert_eq!(node.posts(), vec![("/pair/elevation-request".into(), serde_json::json!({
+                "scopes": ["spend"], "budget": {"budget_msat": most, "ttl_secs": 86_400},
+            }))], "{minutes} minutes");
+        }
     }
 
     const INV_OP: &str = "12345678-1234-1234-1234-12345678abcd";
@@ -36001,7 +37261,8 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             (1_000, 500_000, 1_461_000),
             (10_000, 500_000, 3_621_000),
             (20_000, 500_000, 6_021_000),
-            (10_000, 8_000_000, 8_000_000),
+            // The day's message ceiling never lifts a call's request above its most.
+            (10_000, 8_000_000, 3_621_000),
         ] {
             let (node, _dir, _g1) = call_budget_node(Some(block));
             with_book(&node.state, true, |b| { b.ceiling_msat = ceiling; Ok(()) }).unwrap();
@@ -36039,6 +37300,34 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         // A grant that covers the minimum still opens at once, asking nothing.
         let (node, _dir, g1) = call_budget_node_as(Some(10_000), &["read", "receive", "spend"]);
         *g1.grant.lock().unwrap() = g1_grant(3600, 3_621_000, 3_621_000);
+        let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Open);
+        assert!(node.posts().is_empty());
+    }
+
+    /// A grant whose total covers the call but whose budget for the callee does
+    /// not: the request is sent, never opened over the same grant (that would
+    /// change nothing and Ring would ask the same approval again). Only a new
+    /// window lifts the contact's budget; the request names none.
+    #[tokio::test]
+    async fn call_request_asks_again_when_the_contacts_budget_cannot_hold_the_call() {
+        let (node, _dir, g1) = call_budget_node_as(Some(10_000), &["read", "receive", "spend"]);
+        let mut capped = g1_grant(3600, 25_000_000, 25_000_000);
+        capped["per_recipient_msat"] = serde_json::json!({A: 100_000});
+        capped["used_by_recipient"] = serde_json::json!({A: 40_000});
+        *g1.grant.lock().unwrap() = capped.clone();
+        let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Pending, "no window opened over the contact's short budget");
+        assert_eq!(node.posts(), vec![("/pair/elevation-request".into(), serde_json::json!({
+            "scopes": ["spend"], "budget": {"budget_msat": 3_621_000, "ttl_secs": 86_400},
+        }))]);
+        assert_eq!(*g1.grant.lock().unwrap(), capped);
+
+        // The contact's budget holds the call: the grant opens at once, asking nothing.
+        let (node, _dir, g1) = call_budget_node_as(Some(10_000), &["read", "receive", "spend"]);
+        let mut roomy = g1_grant(3600, 25_000_000, 25_000_000);
+        roomy["per_recipient_msat"] = serde_json::json!({A: 3_621_000});
+        *g1.grant.lock().unwrap() = roomy;
         let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
         assert_eq!(view.state, act::SpendState::Open);
         assert!(node.posts().is_empty());
@@ -36675,7 +37964,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             happy()(m,p,b)
         });
         let mut node = fake(AuthMode::Local, routes);
-        node.state.http = reqwest::Client::builder().timeout(Duration::from_millis(200)).build().unwrap();
+        node.state.http = node.state.http.with_client(remote_access::http_client_builder().timeout(Duration::from_millis(200)).build().unwrap());
         spend_advance(&node.state, true).await.expect("payment setup must open the spending window");
         let payment = do_payment_keysend(&node.state, &format!("03{}", "cd".repeat(32)), 5000, None, 10000).await;
         assert!(node.posts().iter().any(|(path, _)| path == "/payments/keysend"),
@@ -36880,7 +38169,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     fn with_pending_id_names_the_line_only_while_open_and_unique() {
         let reply = MoneyReply { text: String::new(), operation_id: None, charge_id: Some("line".into()) };
         let receipt = |status: &str| act::PaymentReceipt { fee_paid_msat: None, max_routing_fee_msat: 0, method: "keysend",
-            amount_msat: 1, status: status.into(), paid_at_ms: 1, pending_id: None };
+            amount_msat: 1, status: status.into(), paid_at_ms: 1, pending_id: None, unknown_from_ms: None };
         for (status, open) in [("pending", true), ("inflight", true), ("settled", false), ("failed", false)] {
             assert_eq!(with_pending_id(receipt(status), &reply, true).pending_id.as_deref(), open.then_some("line"), "{status}");
             assert_eq!(with_pending_id(receipt(status), &reply, false).pending_id, None, "{status}: no unique request id");
@@ -36937,6 +38226,8 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             assert_eq!(got.len(), 1);
             assert_eq!((got[0].payment_hash.as_str(), got[0].direction, got[0].state), (hash.as_str(), direction, state));
             assert_eq!(got[0].at_ms, timed.then_some(1_700_000_000_000));
+            // The box's clock from the same read: its server's Date.
+            assert_eq!(got[0].box_now_ms, Some(1_700_000_000_000), "{state}");
             assert_eq!(node.targets().iter().filter(|t| t.starts_with("GET /payments")).count(), reads, "{state}");
             let wire = serde_json::to_string(&got).unwrap();
             assert!(!wire.contains("PREIMAGE") && !wire.contains("secret"), "{wire}");
@@ -37134,6 +38425,33 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(keysend_bodies(&node).len(), 1, "no POST after the pause");
         assert_eq!(paid.lock().unwrap().len(), 1);
         assert!(pending(&node).is_some());
+    }
+
+    /// With no box of ours to ask, the check asks nothing and says so. The earlier
+    /// payment stays unknown, with its record and its reservation, and the next check asks.
+    #[tokio::test]
+    async fn direct_payment_replay_without_a_box_asks_nothing_and_keeps_the_payment_unknown() {
+        let (inner, _) = idempotent_keysend_node("in_flight");
+        let node = fake(AuthMode::Local, inner);
+        spend_advance(&node.state, true).await.unwrap();
+        do_payment_keysend(&node.state, &format!("03{}", "cd".repeat(32)), 5000, None, 10000).await.unwrap();
+        let (held, entries) = (pending(&node).unwrap(), book(&node));
+        node.state.test_unproven_answer_ok.store(false, Ordering::SeqCst);
+        let error = do_spend_reconcile(&node.state).await.unwrap_err();
+        assert_eq!(error.code, "spend_unknown");
+        assert!(error.message.contains("was not asked about this payment"), "{}", error.message);
+        assert_eq!(keysend_bodies(&node).len(), 1, "nothing was asked");
+        let after = pending(&node).unwrap();
+        assert_eq!((after.id, after.direct, after.accounting_msat), (held.id, held.direct, held.accounting_msat));
+        assert_eq!(book(&node), entries);
+        node.state.test_unproven_answer_ok.store(true, Ordering::SeqCst);
+        // The box is back and answers from its record: settled, the first time it was paid.
+        let told = do_spend_reconcile(&node.state).await.unwrap();
+        assert!(told.starts_with("Previous action settled"), "{told}");
+        assert!(pending(&node).is_none());
+        let asked = keysend_bodies(&node);
+        assert_eq!(asked.len(), 2, "asked once the box is there");
+        assert_eq!(asked[0]["request_id"], asked[1]["request_id"], "the same request, never a second payment");
     }
 
     /// A replay refused at sign-in is not re-authenticated and sent again.
@@ -37876,6 +39194,7 @@ mod assistant_acl_tests {
                 "local_owner_finalize",
                 "local_owner_reconcile",
                 "app_quit",
+                "box_start_again",
                 "node_setup_local",
                 "node_repair_initialized",
                 "node_repair_price_floor",
@@ -37982,6 +39301,7 @@ mod assistant_acl_tests {
                 "payment_records",
                 "payment_outcome",
                 "payment_pay",
+                "payment_pay_once",
                 "payment_keysend",
                 "invite_create",
                 "invite_redeem",
@@ -37998,6 +39318,7 @@ mod assistant_acl_tests {
                 "call_status",
                 "call_block",
                 "call_hold",
+                "call_go_on",
                 // M6 A1: the host-owned node-routed media socket.
                 "call_media_open",
                 "call_media_send",
@@ -38689,7 +40010,7 @@ mod assistant_acl_tests {
         for action in ["load", "forget"] {
             assert_acl_denied(invoke(&sealed, "ai_read", serde_json::json!({"assistant": "wallet", "thread": {"action": action}})), "ai_read");
         }
-        for cmd in ["ai_send", "ai_cancel", "payment_pay", "payment_keysend", "spend_request", "channel_open", "message_compose"] {
+        for cmd in ["ai_send", "ai_cancel", "payment_pay", "payment_pay_once", "payment_keysend", "spend_request", "channel_open", "message_compose"] {
             assert_acl_denied(invoke(&sealed, cmd, serde_json::json!({"disclosure_id": "invalid"})), cmd);
         }
     }

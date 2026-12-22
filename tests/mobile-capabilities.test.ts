@@ -14,6 +14,7 @@ const commands = (raw: string): string[] =>
  * means every app command the computer may call, the phone may call too.
  */
 const desktopOnly: Record<string, string> = {
+  'allow-box-start-again': 'starts the stopped box on this computer again; a phone runs no box',
   'allow-window-hide': 'the Mac hides its window and keeps the box running; a phone has no such window',
   'allow-tray-ring-state': "words for the Mac's menu-bar item while the window is hidden; a phone has no menu bar",
   'allow-open-privacy-settings': "opens the Mac's own Microphone or Camera pane in System Settings; a phone opens its app page instead",

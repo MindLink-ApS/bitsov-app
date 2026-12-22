@@ -204,6 +204,37 @@ it('closing the window in a meeting tells the others, and hides without waiting 
   expect(s.signals.slice(known)).toEqual([403]);
 });
 
+it.each(['an answer', 'a ring', 'a meeting'])('the box stops with the question about %s on the screen: the question goes, and the next close hides at once, sending nothing', async (holder) => {
+  const s = await shell();
+  await holders[holder](s);
+  await vi.waitFor(() => expect(mics.length).toBeGreaterThan(0)); await tick(40);
+  await win.onCloseRequested.mock.calls[0][0]({ preventDefault: () => {} }); await tick();
+  expect(s.$('[data-quit-confirm]')).not.toBeNull();
+  const sent = s.signals.length;
+  s.setStopped(true); await tick(40);
+  expect(s.$('[data-quit-confirm]')).toBeNull();
+  expect(mics.every((m) => m.stopped())).toBe(true);
+  expect(invoked, 'the person had not said yes').not.toContain('window_hide');
+  await win.onCloseRequested.mock.calls[0][0]({ preventDefault: () => {} }); await tick();
+  expect(s.$('[data-quit-confirm]')).toBeNull();
+  await vi.waitFor(() => expect(invoked).toContain('window_hide'));
+  await tick(40);
+  expect(s.signals).toHaveLength(sent);
+});
+
+it('a ring ends with its box, and one that comes once the box is up again rings and can be answered', async () => {
+  const s = await shell();
+  s.send(400, robin, { call_id: ID, media: 'audio', sdp: 'o' });
+  await vi.waitFor(() => expect(s.$('[data-call-accept]')).not.toBeNull());
+  s.setStopped(true); await tick(40);
+  expect(s.$('[data-call-accept]')).toBeNull();
+  expect(s.signals).toEqual([]);
+  s.setStopped(false); await tick();
+  s.send(400, robin, { call_id: 'c'.repeat(32), media: 'audio', sdp: 'o' });
+  await s.press('[data-call-accept]');
+  await vi.waitFor(() => expect(s.signals).toEqual([401]));
+});
+
 it('every microphone, camera and screen capture opens through the one door that these ways close', () => {
   const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => { const p = join(dir, f); return statSync(p).isDirectory() ? files(p) : /\.tsx?$/.test(p) ? [p] : []; });
   const direct = files('src').filter((f) => /mediaDevices|getDisplayMedia|webkitGetUserMedia/.test(readFileSync(f, 'utf8')));

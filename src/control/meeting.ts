@@ -754,15 +754,15 @@ export function createMeetingEngine(deps: MeetingDeps) {
     },
 
     /** End without paying anything (the box stopped, the page is locked or gone). Their legs time out. */
-    endLocal: () => {
-      if (active()) finish();
+    endLocal: (why: string | null = null) => {
+      if (active()) finish(why);
     },
 
     /**
-     * The box stopped, or another one was chosen: every leg still being set up
+     * Another box was chosen: every leg still being set up
      * ends here. Nothing more is sent or paid, and with no leg that runs the
      * meeting is over and its microphone and camera are off. An invite that
-     * still rings keeps ringing; legs that run go on.
+     * still rings keeps ringing; legs that run go on. (A box that ended: `endLocal`.)
      */
     cancelSetup: () => {
       if (view.phase !== 'active') return;

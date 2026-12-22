@@ -833,6 +833,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     remoteAccessReplace: () => Promise.reject(tr('caRemoteAccessIsNotAvailableWithSampleData')),
     nodeSetupLocal: async () => {},
     appQuit: async () => {},
+    boxStartAgain: async () => {},
     nodeRepairInitialized: async () => {},
     nodeRepairPriceFloor: async () => {},
     identityRestore: () => Promise.reject(tr('caRestoreIsNotAvailableWithSampleData')),
@@ -1352,6 +1353,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     callStatus: async () => null,
     callBlock: () => refuse('invalid', tr('caCallsNeedARealNodeSampleDataCannotRing')),
     callHold: () => refuse('invalid', tr('caCallsNeedARealNodeSampleDataCannotRing')),
+    callGoOn: () => refuse('invalid', tr('caCallsNeedARealNodeSampleDataCannotRing')),
     voiceNote: async (messageId) => {
       const note = voiceNotes.get(messageId);
       return note ? note : refuse('invalid', 'voice note not stored on this box');

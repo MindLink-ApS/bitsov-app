@@ -548,15 +548,31 @@ describe('invisible payments in the composer and the context panel', () => {
   });
 
   it('uses restored auto-pay for a registered device without opening manual payments', async () => {
-    stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }], {
+    const INVOICE = 'lntb20n1budgetsampleinvoice';
+    const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }], {
       node_grant: { budget_msat: 5_000_000, remaining_msat: 4_995_000, per_call_max_msat: 50_000, expires_at_ms: Date.now() + DAY, envelopes: { [ROBIN]: Date.now() + DAY } },
-    }), { device_key_status: () => ({ available: true, state: 'registered', fingerprint: 'fixture', owner_action: null, expires_at_ms: null }) });
+    }), {
+      device_key_status: () => ({ available: true, state: 'registered', fingerprint: 'fixture', owner_action: null, expires_at_ms: null }),
+      invoice_amount: (args) => ({ amount_msat: 2000, network: 'testnet', payee: '02' + 'ab'.repeat(32), expires_at_ms: Date.now() + 3_600_000,
+        bolt11: String(args!.bolt11), payment_hash: '07'.repeat(32), description: null }),
+      spend_request: () => ({ state: 'pending', basis: null, open_until_ms: null, pending: { op_id: 'ab12', expires_at_ms: Date.now() + 600_000, owner_action: 'konsensus grant --op ab12' }, window_ms: 600_000 }),
+    });
     await openShell();
     type('[data-composer] textarea', 'hello');
     expect($('[data-send]')?.textContent).not.toContain('Touch ID');
     expect($('[data-budget="ok"]')).not.toBeNull();
+    // Pay: a messaging approval (the contact card, Touch ID on Send) never pays a request.
     $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
-    expect($('[data-send]')?.textContent).toContain('Touch ID');
+    expect($('[data-send]')?.textContent).toBe('Send');
+    expect($('[data-touch-approval], .touch-approval, [data-relation-approval]')).toBeNull();
+    expect($('[data-pay-cannot]')).toBeNull();
+    // The way to pay here: the ten-minute spending approval, asked for on Send.
+    expect($('[data-composer]')?.textContent).toContain('One approval covers the next ten minutes');
+    type('[data-pay-invoice]', INVOICE);
+    await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+    sendOnly();
+    await waitFor(() => expect(host.used('spend_request')).toHaveLength(1));
+    for (const cmd of ['payment_pay', 'payment_pay_once', 'relation_approve', 'message_send']) expect(host.used(cmd), cmd).toHaveLength(0);
   });
 
   it.each([[0, 50_000], [1000, 50_000], [5_000_000, 1000]])('shows node grant limits: remaining %s msat, per-call %s msat', async (remaining, perCall) => {

@@ -1,6 +1,7 @@
 import { t } from '../i18n';
 import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { shownDropAt, shownPhase, type CallView } from './call';
+import { callEndsAt, ENDS_SOON_MS } from './callMinutes';
 import { duration } from './voice';
 
 /** One word per call state, the same in the pill and the call panel's title. */
@@ -34,9 +35,13 @@ export function OnCallPill(props: { view: CallView; onReturn: () => void }) {
     const word = CALL_STATE_WORD[phase()] + (props.view.offline ? t('uiOffline504') : '');
     const dropAt = shownDropAt(props.view);
     if (phase() === 'reconnecting' && dropAt !== null) return `${word} · ${Math.max(0, Math.ceil((dropAt - now()) / 1000))} s`;
-    return phase() === 'live' && props.view.liveAt !== null
-      ? `${word} · ${duration(Math.max(0, now() - props.view.liveAt)).padStart(5, '0')}`
-      : word;
+    if (phase() !== 'live' || props.view.liveAt === null) return word;
+    const live = `${word} · ${duration(Math.max(0, now() - props.view.liveAt)).padStart(5, '0')}`;
+    // The last two minutes of the held time, as on the card: wherever the owner is in the app.
+    const m = props.view.minutes;
+    const ends = props.view.outgoing && m && !m.renews ? callEndsAt(m) : null;
+    const left = ends === null ? null : ends - now();
+    return left !== null && left <= ENDS_SOON_MS ? live + t('callEndsInShort', duration(Math.ceil(Math.max(0, left) / 1000) * 1000)) : live;
   };
   return <Show when={shown()}>
     <button type="button" class="on-call-pill" data-on-call={phase()} aria-label={t('uiReturnToCall', CALL_STATE_WORD[phase()])} onClick={props.onReturn}>
