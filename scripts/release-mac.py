@@ -177,7 +177,7 @@ def sha256(path):
     return h.hexdigest()
 
 
-def version_problems(app, version, dmg_name, shown):
+def version_problems(app, version, dmg_name, flags):
     """The drop's version, everywhere a tester sees it: Info.plist, the DMG name, the app."""
     problems = []
     try:
@@ -192,8 +192,9 @@ def version_problems(app, version, dmg_name, shown):
                 problems.append(f"the built app's Info.plist {key} is {info.get(key)!r}, not BITSOV_APP_VERSION {version!r}")
     if re.fullmatch(rf"BitSov_{re.escape(version)}_(aarch64|x86_64)\.dmg", dmg_name) is None:
         problems.append(f"the DMG would be named {dmg_name!r}, not for version {version!r}")
-    if shown is not None and shown != version:
-        problems.append(f"the app shows version {shown!r}, not {version!r}")
+    # What the app shows, as the frontend recorded it: missing, null or empty is not this version.
+    if flags is not None and flags.get("app_version") != version:
+        problems.append(f"the app shows version {flags.get('app_version')!r}, not {version!r}")
     return problems
 
 
@@ -214,8 +215,7 @@ def cmd_inspect(args):
     except (OSError, ValueError):
         flags = None
         problems.append("the frontend build wrote no build-flags.json")
-    problems += version_problems(app, env["BITSOV_APP_VERSION"], args.dmg_name,
-                                 flags.get("app_version") if flags is not None else None)
+    problems += version_problems(app, env["BITSOV_APP_VERSION"], args.dmg_name, flags)
     if flags is not None:
         for key, want in expected_flags(env).items():
             if key == "app_version":

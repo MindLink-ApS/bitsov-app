@@ -89,7 +89,8 @@ elif name == "npm":
         e = os.environ
         cap = e.get("VITE_BETA_FUNDING_CAP_SATS", "")
         flags_file.write_text(json.dumps({
-            "app_version": "0.4.1" if scenario == "shows-version-wrong" else e.get("BITSOV_APP_VERSION", ""), "network": e.get("BITSOV_BUILD_NETWORK", ""),
+            "app_version": {"shows-version-wrong": "0.4.1", "shows-version-null": None, "shows-version-empty": ""}.get(
+                scenario, e.get("BITSOV_APP_VERSION", "")), "network": e.get("BITSOV_BUILD_NETWORK", ""),
             "starter_balance": "1" if e.get("VITE_STARTER_BALANCE") == "1" else "0",
             "starter_auto": "1" if e.get("VITE_STARTER_AUTO") == "1" else "0",
             "spend_limits": "1" if e.get("VITE_BETA_SPEND_LIMITS") == "1" and scenario != "flags-wrong" else "0",
@@ -97,6 +98,10 @@ elif name == "npm":
             "call_video": "node" if e.get("VITE_CALL_VIDEO") == "node" else "off",
             "call_seal": "sealed" if e.get("VITE_CALL_SEAL") == "sealed" else "off",
             "rail_advanced": "off" if e.get("VITE_RAIL_ADVANCED") in ("0", "off") else "on"}))
+        if scenario == "shows-version-absent":
+            written = json.loads(flags_file.read_text())
+            del written["app_version"]
+            flags_file.write_text(json.dumps(written))
     if scenario == "invalid-app":
         binary.unlink()
     framework = app / "Contents/Frameworks/Example.framework/Versions/A"
@@ -675,7 +680,11 @@ class ReleaseTests(unittest.TestCase):
         result, _, _ = self.release()
         self.assertEqual(result.returncode, 0, result.stdout)
         for scenario, words in (("plist-version-wrong", "the built app's Info.plist CFBundleShortVersionString is '0.0.1', not BITSOV_APP_VERSION '0.4.2'"),
-                                ("shows-version-wrong", "the app shows version '0.4.1', not '0.4.2'")):
+                                ("shows-version-wrong", "the app shows version '0.4.1', not '0.4.2'"),
+                                # Missing, null or empty is not this version: it fails, never skips.
+                                ("shows-version-absent", "the app shows version None, not '0.4.2'"),
+                                ("shows-version-null", "the app shows version None, not '0.4.2'"),
+                                ("shows-version-empty", "the app shows version '', not '0.4.2'")):
             with self.subTest(scenario=scenario):
                 result, events, kept = self.release(scenario)
                 self.assertEqual(result.returncode, 1, result.stdout)
