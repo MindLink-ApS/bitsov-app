@@ -132,22 +132,30 @@ export function openInvoiceMsat(now = Date.now(), except?: (h: Hold) => boolean)
 }
 
 /**
- * Settle saved holds against the box, whatever screen is open: a gift seen received is in the
- * balance and stops counting; a deposit the box reports funded, or no longer has, likewise.
- * Runs on start and with the ordinary wallet refresh (through `fundingSource`). Never throws.
+ * Settle this box's saved holds against the box, whatever screen is open. A hold is released only
+ * by a positive answer about that exact hold from that box: a gift the box reports received for
+ * that payment hash, a deposit the box reports funded. An empty answer (no deposit state yet, which
+ * is normal right after a start), a failed read, or another box's answer releases nothing: such a
+ * hold ends only at its own expiry. Runs on start and with the ordinary wallet refresh (through
+ * `fundingSource`). Never throws.
  */
-export async function reconcileFundingHolds(source: Pick<Source, 'sponsorRequestStatus'> & Partial<Pick<Source, 'fundState'>>): Promise<void> {
-  for (const h of holds().filter((x) => x.kind === 'gift' && x.hash)) {
+export async function reconcileFundingHolds(
+  source: Pick<Source, 'sponsorRequestStatus'> & Partial<Pick<Source, 'fundState'>>,
+  nodeId: string | null | undefined,
+): Promise<void> {
+  const box = norm(nodeId);
+  if (!box) return;
+  for (const h of holds().filter((x) => x.kind === 'gift' && x.hash && x.nodeId === box)) {
     try {
       const st = await source.sponsorRequestStatus(h.hash!);
-      if (st?.state === 'received') dropHolds((x) => x.id === h.id);
+      if (st?.state === 'received' && st.payment_hash === h.hash) dropHolds((x) => x.id === h.id);
     } catch { /* unread: the hold stays until it expires */ }
   }
-  if (holds().some((x) => x.kind === 'deposit') && source.fundState) {
+  if (holds().some((x) => x.kind === 'deposit' && x.nodeId === box) && source.fundState) {
     try {
       const st = await source.fundState();
-      if (st === null || st.funded) dropHolds((x) => x.kind === 'deposit');
-    } catch { /* unread */ }
+      if (st && st.funded === true) dropHolds((x) => x.kind === 'deposit' && x.nodeId === box);
+    } catch { /* unread: the hold stays until it expires */ }
   }
 }
 
@@ -257,7 +265,7 @@ export function fundingSource(
       if (key === 'sponsorRequestStatus') {
         return async (hash: string) => {
           const st = await get().sponsorRequestStatus(hash);
-          if (st?.state === 'received') dropHolds((h) => h.kind === 'gift' && h.hash === hash);
+          if (st?.state === 'received' && st.payment_hash === hash) dropHolds((h) => h.kind === 'gift' && h.hash === hash);
           return st;
         };
       }
@@ -267,7 +275,7 @@ export function fundingSource(
           const w = await get().wallet();
           if (holds().length && Date.now() - lastReconcile >= 20_000) {
             lastReconcile = Date.now();
-            void reconcileFundingHolds(get());
+            void reconcileFundingHolds(get(), scope().nodeId);
           }
           return w;
         };
@@ -324,7 +332,7 @@ export function fundingSource(
         } else if (key === 'sponsorRequest' && amount > 0) {
           const ask = result as { payment_hash?: unknown; amount_msat?: unknown; expires_at?: unknown } | null;
           if (ask && typeof ask.payment_hash === 'string') {
-            keep.push({ id: `g:${ask.payment_hash}`, kind: 'gift', hash: ask.payment_hash, msat: known(ask.amount_msat as number) || amount,
+            keep.push({ id: `g:${ask.payment_hash}`, kind: 'gift', hash: ask.payment_hash, nodeId: box, msat: known(ask.amount_msat as number) || amount,
               expiresAtMs: known(ask.expires_at as number) > 0 ? (ask.expires_at as number) * 1000 : Date.now() + UNKNOWN_HOLD_MS });
           }
         } else if (key === 'fundStart' && amount > 0) {

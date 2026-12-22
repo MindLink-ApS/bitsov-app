@@ -164,7 +164,7 @@ describe('a gift that arrives after the person left the screen', () => {
     const first = sponsorSource(walletOf(20_000), 20_000_000);
     await first.guarded.sponsorRequest('bitsov://introduce#x');
     const second = sponsorSource(walletOf(40_000), 20_000_000);
-    await reconcileFundingHolds(second.source);
+    await reconcileFundingHolds(second.source, NODE);
     expect(openInvoiceMsat()).toBe(0);
     expect(second.calls.status).toHaveLength(1);
   });
@@ -173,7 +173,7 @@ describe('a gift that arrives after the person left the screen', () => {
     const { source, guarded } = sponsorSource(walletOf(20_000), 20_000_000);
     (source as unknown as { sponsorRequestStatus: (h: string) => Promise<unknown> }).sponsorRequestStatus = async (hash: string) => ({ payment_hash: hash, state: 'waiting', amount_msat: 20_000_000 });
     await guarded.sponsorRequest('bitsov://introduce#x');
-    await reconcileFundingHolds(source);
+    await reconcileFundingHolds(source, NODE);
     expect(openInvoiceMsat()).toBe(20_000_000);
   });
 });
@@ -239,5 +239,104 @@ describe('requests at the same moment share one room', () => {
     const lost = slowSource(channelWallet(30_000), 1, new Error('IPC timeout'));
     await expect(lost.guarded.invoiceCreate(15_000_000, 'a')).rejects.toBeTruthy();
     expect(openInvoiceMsat()).toBe(15_000_000);
+  });
+});
+
+describe('a hold is released only by a positive answer about that hold and that box', () => {
+  const OTHER = '12'.repeat(32);
+  const depositSource = (fundState: () => Promise<unknown>) => {
+    const source = {
+      wallet: async () => walletOf(10_000),
+      fundStart: async () => null,
+      fundState,
+      sponsorRequestStatus: async () => { throw new Error('unexpected'); },
+    } as unknown as Source;
+    return { source, guarded: fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000) };
+  };
+  const funded = { current_step: 'done', tier: 'full', funding_address: 'bc1q', funding_amount_sats_required: 5_000, funding_amount_sats_received: 5_000, funding_evidence: null, funded: true };
+  const waiting = { ...funded, funded: false, funding_amount_sats_received: 0 };
+
+  it('deposit: a null state just after the start keeps the hold (not visible yet), also through the wallet refresh', async () => {
+    const { source, guarded } = depositSource(async () => null);
+    await guarded.fundStart(5_000);
+    expect(openInvoiceMsat()).toBe(5_000_000);
+    await reconcileFundingHolds(source, NODE);
+    expect(openInvoiceMsat()).toBe(5_000_000);
+    await guarded.wallet();
+    await tick(); await tick();
+    expect(openInvoiceMsat()).toBe(5_000_000);
+  });
+
+  it('deposit: a failed read keeps the hold', async () => {
+    const { source, guarded } = depositSource(async () => { throw 'offline'; });
+    await guarded.fundStart(5_000);
+    await reconcileFundingHolds(source, NODE);
+    expect(openInvoiceMsat()).toBe(5_000_000);
+  });
+
+  it('deposit: another box saying funded (or nothing) never frees this box\'s hold', async () => {
+    const { guarded } = depositSource(async () => null);
+    await guarded.fundStart(5_000);
+    await reconcileFundingHolds({ fundState: async () => funded, sponsorRequestStatus: async () => { throw new Error('x'); } } as unknown as Source, OTHER);
+    await reconcileFundingHolds({ fundState: async () => null, sponsorRequestStatus: async () => { throw new Error('x'); } } as unknown as Source, OTHER);
+    expect(openInvoiceMsat()).toBe(5_000_000);
+  });
+
+  it('deposit: still waiting keeps it; the box saying funded frees it; an empty answer counts only after the hold expires', async () => {
+    let state: unknown = waiting;
+    const { source, guarded } = depositSource(async () => state);
+    await guarded.fundStart(5_000);
+    await reconcileFundingHolds(source, NODE);
+    expect(openInvoiceMsat()).toBe(5_000_000);
+    state = funded;
+    await reconcileFundingHolds(source, NODE);
+    expect(openInvoiceMsat()).toBe(0);
+    // A second deposit whose state goes empty: kept until its own expiry.
+    state = null;
+    await guarded.fundStart(5_000);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 86_400_000 - 1_000);
+      await reconcileFundingHolds(source, NODE);
+      expect(openInvoiceMsat()).toBe(5_000_000);
+      vi.setSystemTime(Date.now() + 2_000);
+      expect(openInvoiceMsat()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('gift: waiting, a failed read or another box keeps it; received for that hash frees only that one', async () => {
+    const { guarded, source } = sponsorSource(walletOf(1_000), 2_000_000);
+    const st = source as unknown as { sponsorRequestStatus: (h: string) => Promise<unknown> };
+    const asked: string[] = [];
+    st.sponsorRequestStatus = async (hash: string) => { asked.push(hash); return { payment_hash: hash, state: 'waiting', amount_msat: 2_000_000 }; };
+    const a = await guarded.sponsorRequest('bitsov://introduce#x');
+    const b = await guarded.sponsorRequest('bitsov://introduce#x');
+    expect(openInvoiceMsat()).toBe(4_000_000);
+    await reconcileFundingHolds(source, NODE);
+    expect(openInvoiceMsat()).toBe(4_000_000);
+    st.sponsorRequestStatus = async () => { throw 'offline'; };
+    await reconcileFundingHolds(source, NODE);
+    expect(openInvoiceMsat()).toBe(4_000_000);
+    // Another box is never asked about this box's gifts.
+    asked.length = 0;
+    st.sponsorRequestStatus = async (hash: string) => { asked.push(hash); return { payment_hash: hash, state: 'received', amount_msat: 2_000_000 }; };
+    await reconcileFundingHolds(source, OTHER);
+    expect(asked).toEqual([]);
+    expect(openInvoiceMsat()).toBe(4_000_000);
+    // A "received" answer about a different hash frees nothing.
+    st.sponsorRequestStatus = async (hash: string) => ({ payment_hash: hash === a.payment_hash ? 'f'.repeat(64) : hash, state: hash === a.payment_hash ? 'received' : 'waiting', amount_msat: 2_000_000 });
+    await reconcileFundingHolds(source, NODE);
+    expect(openInvoiceMsat()).toBe(4_000_000);
+    st.sponsorRequestStatus = async (hash: string) => ({ payment_hash: hash, state: hash === b.payment_hash ? 'received' : 'waiting', amount_msat: 2_000_000 });
+    await reconcileFundingHolds(source, NODE);
+    expect(openInvoiceMsat()).toBe(2_000_000);
+  });
+
+  it('invoice: only the box\'s own paid or failed answer for that invoice stops it counting', () => {
+    const at = Date.now();
+    logActivity([{ id: 'i:w', at, kind: 'invoice', direction: 'in', msat: 1_000_000, who: null, status: 'waiting', bolt11: 'lnbc1w', expiresAt: at + 600_000 },
+      { id: 'i:n', at, kind: 'invoice', direction: 'in', msat: 2_000_000, who: null, bolt11: 'lnbc1n', expiresAt: at + 600_000 },
+      { id: 'i:x', at, kind: 'invoice', direction: 'in', msat: 4_000_000, who: null, status: 'paid', bolt11: 'lnbc1x', expiresAt: at + 600_000 }] as never);
+    expect(openInvoiceMsat()).toBe(3_000_000);
   });
 });
