@@ -322,7 +322,8 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
      * opens the call, where the press to go on is. It never goes on by itself.
      */
     callEndsSoon(id: string, calleeName: string, current: () => boolean, open: () => void) {
-      if (calls) void notify(`ends-soon:${id}`, t('notificationCallEndsSoon', name(calleeName)), current, open);
+      // About the call in progress: muting messages (or "Ring ikke") never silences it.
+      if (calls) void notify(`ends-soon:${id}`, t('notificationCallEndsSoon', name(calleeName)), current, open, false, 'live-call');
     },
     callStopping(id: string, current?: () => boolean) { if (mobile) void notify(`call-stopping:${id}`, t('notificationCallStopping'), current, undefined, false, 'live-call'); },
     dispose() {

@@ -599,6 +599,18 @@ it.each([
   resetSelfNamesForTests();
 });
 
+it('the "ends soon" alert is about the call in progress: muting messages does not silence it', async () => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Macintosh');
+  const mac = createMessageNotifications();
+  mac.setMuted(true); await flush();
+  mac.callEndsSoon('c9:20', 'Kim', () => true, vi.fn()); await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(1);
+  mac.dispose();
+  localStorage.removeItem('bitsov.notifications.muted');
+  vi.unstubAllGlobals();
+});
+
 it.each(['en', 'da'] as const)('%s: a Mac says once, two minutes before, that a call ends; never on a phone', async lang => {
   setLanguagePref(lang);
   vi.stubGlobal('__TAURI_INTERNALS__', {});
