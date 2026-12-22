@@ -57,6 +57,8 @@ import { ChainNotice } from './ChainNotice';
 import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
+import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
+import { WordsFirst } from './FundingGateNote';
 import { batch, createComputed, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
 import { createStore, produce, reconcile } from 'solid-js/store';
 import { qrSvg } from '../qr';
@@ -255,7 +257,7 @@ type Props = {
   /** First-run content shown in the centre until `active`. */
   firstRun: JSX.Element;
   /** Receive / fund UI for the Wallet panel. */
-  fund?: (source: Source, blocked: () => boolean) => JSX.Element;
+  fund?: (source: Source, blocked: () => boolean, gate: () => FundingGate) => JSX.Element;
 };
 
 /** A draft the AI track prepared for one peer's composer. Applied once. */
@@ -513,12 +515,17 @@ export function ControlCenter(props: Props) {
   const polling = pollingSource(() => props.source, live, () => props.remote === true);
   createEffect(() => { if (live()) polling.resume(); });
   onCleanup(polling.close);
-  const source = readinessSource(() => polling.source, moneyBlocked, () => {
+  const readySource = readinessSource(() => polling.source, moneyBlocked, () => {
     overviewRevision += 1;
     if (touchSendFirstEnabled()) setOverviewConfirmed(false);
     setReadinessRefused(true);
     setOverview((old) => old ? { ...old, money_ready: false, readiness: null } : old);
   });
+  // A paired device or sample data has no record of the box's recovery-words check:
+  // only the device that ran the setup holds it (fundingGate.ts).
+  const wordsExempt = () => props.remote === true || props.source.mode === 'sample';
+  // Every funding call (address, deposit, starter ask, invoice) passes the words and beta-cap guards.
+  const source = fundingSource(() => readySource, () => ({ nodeId: ownId(), exempt: wordsExempt() }));
   // The owner's own public box name: a contact's self-chosen name may never pass for it (selfName.ts).
   // Read once each time the box comes up; a box without a front door simply has none.
   // A memo, so this runs when the link comes up, not on every live tick.
@@ -2899,6 +2906,8 @@ export function ControlCenter(props: Props) {
     queueMicrotask(() => document.querySelector<HTMLButtonElement>('[data-ios-back="thread"]')?.focus());
   };
   const closeWallet = () => { setWalletTab(null); if (phoneShell()) setPhoneTab('chats'); };
+  const fundGate = () => fundingGate(ownId(), wallet(), wordsExempt());
+
 
   // VITE_PASTE_ON_WELCOME: a link read on the start screen, handed to Browse once.
   const [welcomeLink, setWelcomeLink] = createSignal<string | null>(null);
@@ -3073,6 +3082,7 @@ export function ControlCenter(props: Props) {
                 </Match>
                 <Match when={t().kind === 'new'}>
                   <NewTrack
+                    fundGate={fundGate()}
                     nodeRooms={nodeRooms()}
                     moneyBlocked={moneyBlocked()}
                     ownId={ownId()}
@@ -3382,7 +3392,7 @@ export function ControlCenter(props: Props) {
           </Match>
           <Match when={tab() === 'wallet'}>
             <button type="button" class="primary soft" data-open-wallet-page onClick={() => openWallet()}>{tr('caOpenWallet')}</button>
-            <WalletPanel moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} waiting={waiting.wallet} onReconnect={async () => { await reconnect(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked)} />
+            <WalletPanel moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} waiting={waiting.wallet} onReconnect={async () => { await reconnect(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked, fundGate)} />
           </Match>
           <Match when={tab() === 'budget'}>
             <BudgetPanel
@@ -3524,6 +3534,7 @@ export function ControlCenter(props: Props) {
             tab={tab()}
             onTab={setWalletTab}
             onClose={closeWallet}
+            fundGate={fundGate()}
             embedded={phoneShell()}
             wallet={wallet()}
             starter={{ nodeId: ownId(), ...starterReadFor(ownId(), overview()),
@@ -6903,6 +6914,10 @@ function Composer(props: {
   createEffect(on(draft, (text) => { if (text.trim()) setPaidLine(null); }));
   const [busy, setBusy] = createSignal(false);
   const [note, setNote] = createSignal<string | null>(null);
+  // A request the ceiling lowered: the sats it now asks for.
+  const [lowered, setLowered] = createSignal<number | null>(null);
+  // A request refused for an unsaved recovery phrase: the same line, note and button as Receive.
+  const [wordsHeld, setWordsHeld] = createSignal(false);
   // pay
   const [payKind, setPayKind] = createSignal<'invoice' | 'keysend'>('invoice');
   const [bolt11, setBolt11] = createSignal('');
@@ -8838,14 +8853,21 @@ function Composer(props: {
       }
       case 'pay':
         return;
-      case 'request':
-        r = await props.actions.invoice(t, amountMsat()!, memo());
+      case 'request': {
+        const asked = amountMsat()!;
+        setLowered(null);
+        r = await props.actions.invoice(t, asked, memo());
         if (r.ok && unchanged()) {
           setAmount('');
           setMemo('');
           setCreated(r.value as InvoiceView);
-        } else if (!r.ok && unchanged()) setNote(r.error.message);
+          // The ceiling lowered it: say so, once, plainly.
+          const made = (r.value as InvoiceView).amount_msat;
+          if (made < asked) setLowered(Math.floor(made / 1000));
+        } else if (!r.ok && unchanged() && r.error.code === WORDS_NOT_SAVED) setWordsHeld(true);
+        else if (!r.ok && unchanged()) setNote(r.error.message);
         break;
+      }
       case 'file':
         {
           const frozenFile = file()!;
@@ -9427,6 +9449,12 @@ function Composer(props: {
       </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{note()}</p>
+      </Show>
+      <Show when={wordsHeld() && !wordsSaved(props.ownId)}>
+        <WordsFirst nodeId={props.ownId} />
+      </Show>
+      <Show when={mode() === 'request' && lowered()}>
+        {(sats) => <p class="hint" role="status" data-fund-cap-lowered>{tr('fundCapLowered', capNumber(sats()))}</p>}
       </Show>
       <Show when={waitShown() && props.paidWaiting}>
         {(w) => (
@@ -10329,6 +10357,8 @@ export function setShowLegacyRoomsUi(enabled: boolean) {
 }
 
 function NewTrack(props: {
+  /** Recovery words and beta cap for the starter-bitcoin ask, a deposit from the inviter. */
+  fundGate?: FundingGate;
   nodeRooms: boolean;
   moneyBlocked: boolean;
   ownId: string;
@@ -10908,10 +10938,12 @@ function NewTrack(props: {
                           when={ask()}
                           fallback={
                             <>
-                              <span class="hint">
-                                {tr('caRequestingMakesOneInvoiceToYourOwnNodeFor')}</span>
-                              <button type="button" class="quiet" data-door-request-starter disabled={props.moneyBlocked} onClick={requestStarter}>
-                                {tr('caRequestStarterBitcoin')}</button>
+                              <Show when={props.fundGate?.words !== false} fallback={<WordsFirst nodeId={props.fundGate?.nodeId ?? ''} />}>
+                                <span class="hint">
+                                  {tr('caRequestingMakesOneInvoiceToYourOwnNodeFor')}</span>
+                                <button type="button" class="quiet" data-door-request-starter disabled={props.moneyBlocked || props.fundGate?.full === true} onClick={requestStarter}>
+                                  {tr('caRequestStarterBitcoin')}</button>
+                              </Show>
                             </>
                           }
                         >
