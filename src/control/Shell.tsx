@@ -83,6 +83,7 @@ import { onEscape } from './escapeStack';
 import { custodyBadge, CustodyBadgeView } from './custody';
 import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
+import { isStarterHub } from './starterHub';
 import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
@@ -149,7 +150,7 @@ import { addressKind, addressNote, addressRefusal, startAddress, usableAddress }
 import { recipientOffline, refusalLine, type Reach } from './offlineWords';
 import { createTailscaleWatch, TailscaleHelp } from './TailscaleHelp';
 import type { ContactReach } from './source';
-import { decideKnownFrom, decideKnownLater, invitePending, knownUndecided, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, sentInviteName, takeJoined, type JoinSign } from './inviteJoin';
+import { anyInviteWaiting, decideKnownFrom, decideKnownLater, invitePending, knownUndecided, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, sentInviteName, takeJoined, type JoinSign } from './inviteJoin';
 import { ownNames, selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
@@ -1190,7 +1191,9 @@ export function ControlCenter(props: Props) {
     if (last?.kind === 'peer' && list.some((p) => p.node_id.toLowerCase() === last.id)) setTrack(last);
     else if (last?.kind === 'bound' && nodeRooms() && localRooms().some((r) => r.id === last.id)) setTrack(last);
     else {
-      const first = list.find((p) => p.connected) ?? list[0];
+      // A starter hub is no one to write to: a box that only has that one opens on the first screen.
+      const people = list.filter((p) => !isStarterHub(p));
+      const first = people.find((p) => p.connected) ?? people[0];
       if (first) setTrack({ kind: 'peer', id: first.node_id.toLowerCase() });
     }
   };
@@ -2064,6 +2067,9 @@ export function ControlCenter(props: Props) {
     const g = budget()?.node_grant;
     return !(g && g.expires_at_ms > now() && g.remaining_msat > 0);
   };
+  /** Someone to write to, or an invitation out: before that an amount for messages has no reason yet, and it is
+   *  asked for where the first friend is met. */
+  const hasSomeone = () => peers().some((p) => !isStarterHub(p)) || anyInviteWaiting(ownId(), now());
   const weeklyLaterKey = () => `bitsov.weeklyLater.${(props.ownId ?? '').toLowerCase()}`;
   const [weeklyLater, setWeeklyLater] = createSignal(false);
   createEffect(on(() => props.ownId, () => {
@@ -3272,7 +3278,7 @@ export function ControlCenter(props: Props) {
             )}
           </Show>
           {/* Not over a meeting: there the same card stands under the line that needs it. */}
-          <Show when={weeklyNeeded() && !weeklyLater() && track()?.kind !== 'new' ? weeklyCard(actions) : null}>
+          <Show when={weeklyNeeded() && !weeklyLater() && track()?.kind !== 'new' && hasSomeone() ? weeklyCard(actions) : null}>
             {(w) => (
               <div class="weekly-home" data-weekly-home>
                 <WeeklyBudgetCard offer={w().offer} actions={w().actions} now={now()}
