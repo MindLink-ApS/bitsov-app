@@ -6602,9 +6602,11 @@ type PayReview =
  * tall composer keeps scrolling while either is open and neither is clipped by it. Each sits
  * above its button inside the visual viewport and follows the button while the composer,
  * the chat or the viewport moves. While the button is scrolled out of the composer, the
- * overlay waits at the composer's edge. Placement only: it never sends, pays or approves.
+ * overlay waits at the composer's edge. With `clear`, it sits above that element as well (the
+ * emoji picker stays above the whole message bar, so the field and Send are never under it when
+ * the bar wraps onto two lines). Placement only: it never sends, pays or approves.
  */
-function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'end'): () => void {
+function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'end', clear?: HTMLElement): () => void {
   const gap = 8, edge = 8;
   const place = () => {
     if (!pop.isConnected || !anchor.isConnected) return;
@@ -6615,9 +6617,15 @@ function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'e
     const viewBottom = Math.min(layoutH, viewTop + (vv?.height ?? layoutH));
     const viewRight = Math.min(layoutW, viewLeft + (vv?.width ?? layoutW));
     const a = anchor.getBoundingClientRect();
+    const above = clear?.isConnected ? Math.min(a.top, clear.getBoundingClientRect().top) : a.top;
     const box = anchor.closest('.composer')?.getBoundingClientRect();
-    const top = Math.min(box ? Math.min(Math.max(a.top, box.top), box.bottom) : a.top, viewBottom);
-    pop.style.setProperty('--overlay-room', `${Math.max(0, top - gap - viewTop - edge)}px`);
+    const top = Math.min(box ? Math.min(Math.max(above, box.top), box.bottom) : above, viewBottom);
+    // Not over the chat's own bar (name, price, Call) while a good part of the screen is left
+    // under it; with very large text it is not, and the overlay may reach over the bar instead
+    // of shrinking to nothing.
+    const head = anchor.closest('.track')?.querySelector(':scope > .track-head')?.getBoundingClientRect();
+    const ceiling = head && top - gap - edge - head.bottom >= 0.4 * layoutH ? Math.max(viewTop, head.bottom) : viewTop;
+    pop.style.setProperty('--overlay-room', `${Math.max(0, top - gap - ceiling - edge)}px`);
     pop.style.bottom = `${layoutH - (top - gap)}px`;
     const w = pop.offsetWidth;
     const want = align === 'start' ? a.left : a.right - w;
@@ -6855,7 +6863,7 @@ function Composer(props: {
   let emojiPicker: HTMLDivElement | undefined;
   createEffect(() => {
     if (!emojiOpen()) return;
-    if (emojiPicker && emojiBtn) onCleanup(followAnchor(emojiPicker, emojiBtn, 'start'));
+    if (emojiPicker && emojiBtn) onCleanup(followAnchor(emojiPicker, emojiBtn, 'start', emojiBtn.closest<HTMLElement>('[data-composer-bar]') ?? undefined));
     // Escape closes the picker and returns focus to the emoji button; opening moves focus into
     // it without scrolling, since the picker is already placed where it can be seen.
     queueMicrotask(() => emojiPicker?.querySelector<HTMLElement>('[data-emoji-pick]')?.focus({ preventScroll: true }));

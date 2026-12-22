@@ -569,3 +569,34 @@ for (const touch of [true, false]) {
     });
   });
 }
+
+// With the new header in a chat, the emoji picker, the message field and Send are all on screen
+// and each takes its own tap (hit-tested, not only measured); a pick lands in the draft.
+test('emoji picker in a chat: picker, message field and Send are all visible and tappable', async ({ page }) => {
+  await page.goto(`${preview}?scene=budget-open&lang=en`);
+  await page.locator('[data-phone-list] [data-track^="peer:"]').first().click();
+  await expect(page.locator('section.track > .track-head > .thread-meta')).toBeVisible();
+  const field = page.locator('[data-composer-bar] textarea');
+  await field.tap();
+  await field.fill('hi');
+  await page.locator('[data-emoji]').tap();
+  await expect(page.locator('[data-emoji-picker]')).toBeVisible();
+  const hits = await page.evaluate(() => {
+    const at = (sel: string) => {
+      const el = document.querySelector<HTMLElement>(sel);
+      if (!el) return { sel, found: false };
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const top = document.elementFromPoint(x, y);
+      return { sel, found: true, inView: r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth, onTop: !!top && el.contains(top) };
+    };
+    return [at('[data-emoji-picker] [data-emoji-search]'), at('[data-emoji-picker] [data-emoji-pick]'), at('[data-composer-bar] textarea'), at('[data-send]')];
+  });
+  for (const h of hits) expect(h, h.sel).toMatchObject({ found: true, inView: true, onTop: true });
+  // The picker sits below the header, never under it.
+  const clear = await page.evaluate(() => document.querySelector('section.track > .track-head')!.getBoundingClientRect().bottom <= document.querySelector('[data-emoji-picker]')!.getBoundingClientRect().top + 0.5);
+  expect(clear, 'the picker is below the header').toBe(true);
+  const first = await page.locator('[data-emoji-picker] [data-emoji-pick]').first().getAttribute('data-emoji-pick');
+  await page.locator('[data-emoji-picker] [data-emoji-pick]').first().tap();
+  await expect(field).toHaveValue(`hi${first}`);
+});
