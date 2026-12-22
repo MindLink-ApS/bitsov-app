@@ -40,7 +40,7 @@ import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQr
 import { appPlatform, deviceWord, isMacOS, isMobilePlatform } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
-import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
+import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, weeklyBudgetTerms, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
 import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
@@ -95,7 +95,7 @@ import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
 import { AUDIO_PLAYOUT_DELAY_MS, createCallVideo, trackVideoSource, type VideoStatus } from './callVideo';
 import { createNodeRoutedConnection, sealLabelScope, type SealState } from './nodeRoutedConnection';
 import { lastPaidMinute, renewalMinutes, waitUntilPaid, type MinutesDeps, type MinutesView } from './callMinutes';
-import { callEndLine, callTotalMsat } from './callEnd';
+import { callEndLine, callTotalMsat, grantUsedHint } from './callEnd';
 import { callLines, isCallControlMessage } from './callHistory';
 import { hostCallSeal, hostMediaBridge, unavailableMediaBridge } from './mediaBridge';
 import { createCallAudio } from './callAudio';
@@ -216,6 +216,7 @@ import type {
   Artifact,
   BudgetRow,
   BudgetView,
+  BoxBudgetView,
   Delivery,
   DoorCard,
   EnergyRead,
@@ -2736,11 +2737,14 @@ export function ControlCenter(props: Props) {
     knownAtNode: (peer) => peerById().get(peer.toLowerCase())?.session === true,
     approvalRequest: (request) => act(() => source.approvalRequest(request)),
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
-    weeklyOffer: () => weeklyOffer(overview()?.capabilities, keysReadable() ? deviceKeys() : null, device()?.state === 'registered', now()),
+    weeklyOffer: () => weeklyOffer(overview()?.capabilities, keysReadable() ? deviceKeys() : null, device()?.state === 'registered', now(), budget()?.spend_bounds),
     weeklyNeeded,
     weeklyBox,
     approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
-    weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS } })),
+    // Never asked on an old report (the box did not answer its terms just now): the card shows no button then.
+    weeklyAsk: () => budget()?.spend_bounds?.old === true
+      ? Promise.resolve({ ok: false as const, error: { code: 'box_quiet' as const, message: tr('weeklyBoxQuiet') } })
+      : act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...weeklyBudgetTerms(undefined, budget()?.spend_bounds) } })),
     weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
     weeklyPrompts: () => (source.approvalPrompts ? source.approvalPrompts('weekly_budget') : Promise.resolve(true)),
     firstContactSelfOffered: () => {
@@ -3700,6 +3704,7 @@ export function ControlCenter(props: Props) {
         quietRing={() => { const v = callView(); if (v.phase === 'incoming' && v.callId && v.peer) setQuietRing(`${v.peer}:${v.callId}`); }}
         ringQuiet={(() => { const v = callView(); return !!v.callId && !!v.peer && ringQuiet(`${v.peer}:${v.callId}`); })()}
         spendingReady={roomCanSpend()} spendBlock={roomSpendBlock()} approveSpending={openCallApproval}
+        boxBudget={budget()?.box_budget ?? null}
         openCallSettings={() => { setTab('general'); setContextOpen(true); }}
         approvalOpen={callApproval()}
         approval={<Show when={callApproval()}>
@@ -5395,6 +5400,8 @@ export function openPeerKeepingDraft(current: TrackRef | null, peer: string, ope
 
 export function CallPanel(props: {
   waiting?: boolean;
+  /** This pairing's live weekly budget at the box (its day and week left): a used-up approval is then said as the box's day or week, or as Call again. */
+  boxBudget?: BoxBudgetView | null;
   /** Reports the most answering costs as this card shows it, so a banner can say the same figure. */
   shownCeiling?: (peer: string, callId: string, msat: number | null | undefined) => void;
   answerBlocked?: boolean;
@@ -5727,8 +5734,9 @@ export function CallPanel(props: {
               {hostText(limit().message)}{' '}
               {limit().code === 'budget_exhausted' ? tr('caCallContactBudgetSettings')
                 : limit().code === 'ceiling_exhausted' ? tr('caCallTotalBudgetSettings')
-                : limit().code === 'week_exhausted' ? tr('caCallWeekLimitWait')
-                : limit().code === 'grant_exhausted' ? tr('caCallNodeGrantApproval') : ''}
+                // "Call again" only when the host said when the week opens (its message then names the time).
+                : limit().code === 'week_exhausted' ? (limit().opens_at_ms ? `${tr('caCallWeekLimitWait')} ${tr('caCallWeekLimitAgain')}` : tr('caCallWeekLimitWait'))
+                : limit().code === 'grant_exhausted' ? grantUsedHint(props.boxBudget) : ''}
             </p>}
           </Show>
           <Show when={v().reason === 'failed' && !props.routed}>

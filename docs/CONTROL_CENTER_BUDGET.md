@@ -121,6 +121,59 @@ invoice or payment.
 - **The Budget panel** shows what the node grant still allows: "Your node
   allows X of Y sats more, at most Z per payment, for N min".
 
+## The box's spend bounds (`spend_bounds_v1`)
+
+A box that lists `spend_bounds_v1` in `/status` reports, beside `grant` and
+`allowance` in `GET /pair/grant`, the most an owner device may approve on it:
+`per_payment_max_msat`, `daily_max_msat`, `weekly_max_msat` and
+`max_msat_per_10_minutes` (the bound, not the room left). The app reads them
+with the budget; a box without the capability, or a reply that is not as such
+a box reports it (zero, above the hard maximum, or per payment > daily >
+weekly), keeps this version's defaults: 2 500 / 2 500 / 17 500 / 1 000 sats.
+
+- The weekly card asks for this build's figures, each at most what the box
+  reports: with `VITE_BETA_SPEND_LIMITS`, 6 000 sats a payment, 12 500 a day
+  (rolling 24 hours) and 25 000 a week; without it, what it always asked. The
+  card states the day and the week in one line. A number above the box's is never
+  asked for or shown. The host checks the node's request against the same
+  numbers before a self approval.
+- The checks before Confirm also say the box's per-payment and 10-minute
+  numbers, but only ones the box reported.
+- Under a live weekly budget (`allowance` with `weekly_msat`), the budget view
+  carries `box_budget`: the box's day and week left. A payment the open
+  approval cannot take, with no room left in the box's day but room in its
+  week, is stopped before Confirm with "Today's amount is used … It opens
+  again as the last 24 hours roll on", and the week left. Nobody is asked to
+  approve anything. The box does not say when its day opens, so no time is
+  named.
+- The same holds after Confirm, for every way to spend inside a live weekly
+  budget (a message, a file, a first contact, Ring, and a call's next
+  approval): when the box's day or week has no room for what is asked, the
+  host refuses with `box_day_used` or `box_week_used` and the box's number,
+  "opens again as the last 24 hours roll on" (or as the days roll on). No
+  owner request is made: the box counts every window it opens against the
+  same day and week, so that request could never be granted from a device.
+  A call whose approval ran out inside a weekly budget says the box's day,
+  its week, or Call again with what is left today; never "ask the owner".
+- With the flag, when the reported per-payment, daily or weekly number is
+  below the beta's (an edited section, or a box without one), the weekly card says so in
+  one line under its limits, with the box's numbers; the box's numbers decide.
+- A new test-network box made by this app gets the beta `[spend]` section
+  (6 010 / 12 500 / 25 000 / 12 100 sats: per payment, day, week, 10-minute
+  breaker; it loads under the box's own rules, per payment ≤ day ≤ week and a
+  breaker at least the per-payment number) only under the flag and only when the
+  bundled box version takes it (v0.3.0-rc28 or later; earlier boxes refuse
+  unknown keys). The pin in `scripts/fetch-node-sidecar.sh` decides. A
+  test-network box made earlier gets the same section at its next start,
+  before the box runs, only when its file has no `[spend]` and names signet:
+  the file's own bytes stay as they were with the section appended, the file
+  is replaced in one step with its mode kept, and a failed write leaves it as
+  it was and the box starts on its built-in limits. A `[spend]` section that is
+  there, the beta's or one a person edited, is never changed. A mainnet box
+  never gets `[spend]` from the app,
+  and the app never writes `allow_on_mainnet`: raised bounds on real money need
+  the owner's own act at the box.
+
 ## One message, in order
 
 1. `plan_message` (before any request): pause → the target's budget → if the
