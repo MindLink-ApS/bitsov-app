@@ -5,6 +5,7 @@ import { t, type CopyKey } from '../i18n';
 import { amount } from './format';
 import { localSetupCompletedFor } from './setupSession';
 import { starterNotReady, type StarterApi, type StarterNotReady, type StarterStatus } from './starter';
+import { clockJump } from './clockJump';
 import { noteStarterWait, starterFinalReason, type StarterFinalReason, STARTER_LATE_MS, STARTER_WAIT_SENTENCE, starterAutoRunsFor, starterReasonWord, starterWait, type StarterChannels, type StarterWaitWord } from './starterWait';
 
 const inFlight = new Set<string>();
@@ -133,6 +134,8 @@ const AUTO_POLL_MS = 5000;
 /** After the first ten minutes the box is read less often: nothing it says changes that fast. */
 const AUTO_SLOW_POLL_MS = 30_000;
 const AUTO_FAST_MS = 10 * 60 * 1000;
+/** Between two looks 5 s apart, a gap this long is a sleep; a hidden page may be woken only once a minute. */
+const SLEPT_MS = 2 * 60 * 1000;
 /** Between the app's own asks, when the reason passes by itself: 1, 2, 5, then every 10 minutes. */
 export const AUTO_RETRY_MS: readonly number[] = [60_000, 120_000, 300_000, 600_000];
 /** The box's request saw no answer from the hub: the same id is asked again, which re-arms its sending. */
@@ -288,7 +291,12 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; channels: () 
       publish(held.word);
     } else publish(next.word);
   };
+  let polledAt = Date.now();
   const poll = async () => {
+    // A closed lid: nobody was asked and nothing could come, so it is no part of the starter box's half hour either.
+    const slept = clockJump(polledAt, Date.now(), AUTO_POLL_MS, SLEPT_MS);
+    polledAt = Date.now();
+    if (slept && downSince === null && since() !== null) { try { localStorage.setItem(downKey, String(downMs() + slept)); } catch { /* the half hour then counts it */ } }
     if (!alive || stopped || working) return;
     if (get(declined) != null) { stop(null); return; }
     // Money to send: nothing to wait for, and nothing to ask. Not for good: if it goes, so does this.

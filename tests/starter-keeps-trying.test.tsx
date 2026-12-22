@@ -218,6 +218,21 @@ describe('the automatic starter request keeps trying for reasons that pass by th
     expect(starterWaitLine(NODE)?.state).toBe(`${sentence} Appen prøver igen af sig selv.`);
   });
 
+  it('a closed lid neither stops the asking nor counts as half an hour of no answer', async () => {
+    const b = box(host({ state: 'refused', request_id: 'r', reason: 'hub_busy' }));
+    b.answer(async (id) => host({ state: 'refused', request_id: id, reason: 'hub_busy' }));
+    mount(b);
+    await minutes(10);
+    const asked = b.asks.length;
+    expect(starterWait()?.late).toBe(false);
+    vi.setSystemTime(Date.now() + 2 * 3_600_000);
+    await minutes(1);
+    expect(b.asks.length).toBeGreaterThan(asked);
+    expect(starterWait()?.late, 'eleven minutes awake').toBe(false);
+    await minutes(20);
+    expect(starterWait()?.late, 'half an hour awake').toBe(true);
+  });
+
   it('never two at once: a send that hangs holds every later ask', async () => {
     const b = box();
     let release!: () => void;
