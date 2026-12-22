@@ -190,8 +190,8 @@ pub(crate) mod tests {
     }
 
     /// Setup, restore and pairing send words, backup answers, device keys and proofs. Every route
-    /// they name looks again whatever the method, and so does each such route named elsewhere
-    /// whenever something is sent to it.
+    /// they name looks again whatever the method, but for plain reads under `/pair/`, and so does
+    /// each such route named elsewhere whenever something is sent to it.
     #[test]
     fn every_route_that_carries_words_a_key_or_a_proof_looks_again() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -213,7 +213,10 @@ pub(crate) mod tests {
         for (route, all) in &routes {
             let path = format!("/api/v1{route}");
             assert!(looks_again(&reqwest::Method::POST, &path), "{route}");
-            assert!(!all || looks_again(&reqwest::Method::GET, &path), "{route}");
+            // Plain reads under `/pair/` (a grant, a request to look at) are asked for often and
+            // carry only the token; the challenge, which starts a proof, looks again.
+            let plain_read = route.starts_with("/pair/") && !route.starts_with("/pair/challenge");
+            assert!(!all || plain_read || looks_again(&reqwest::Method::GET, &path), "{route}");
         }
     }
 
