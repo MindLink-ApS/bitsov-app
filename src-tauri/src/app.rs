@@ -413,7 +413,18 @@ struct NodeState {
     box_slow: AtomicBool,
     /// What the last Time Machine exclusion of the live stores found, and when.
     #[cfg(all(desktop, not(feature = "mobile")))]
-    live_store_backup: Mutex<Option<(backup_exclusion::Found, std::time::Instant)>>,
+    live_store_backup: Arc<Mutex<Option<(backup_exclusion::Found, std::time::Instant)>>>,
+    /// The config the next exclusion run reads, with the box's working directory; taken by
+    /// the background run.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    live_store_backup_next: Arc<Mutex<Option<(PathBuf, Option<PathBuf>)>>>,
+    /// The working directory this app started its box in: the node reads its relative paths
+    /// from it. None when the app could not name it; the exclusion then says `failed`.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    node_workdir: Mutex<Option<PathBuf>>,
+    /// An exclusion run is under way: there is only ever one.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    live_store_backup_busy: Arc<AtomicBool>,
     /// This app is stopping its own box to start it again: its exit is no surprise.
     #[cfg(all(desktop, not(feature = "mobile")))]
     box_stop_expected: AtomicBool,
@@ -1104,7 +1115,13 @@ impl NodeState {
             link_unreadable: AtomicBool::new(false),
             box_slow: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
-            live_store_backup: Mutex::new(None),
+            live_store_backup: Arc::new(Mutex::new(None)),
+            #[cfg(all(desktop, not(feature = "mobile")))]
+            live_store_backup_next: Arc::new(Mutex::new(None)),
+            #[cfg(all(desktop, not(feature = "mobile")))]
+            node_workdir: Mutex::new(None),
+            #[cfg(all(desktop, not(feature = "mobile")))]
+            live_store_backup_busy: Arc::new(AtomicBool::new(false)),
             #[cfg(all(desktop, not(feature = "mobile")))]
             box_stop_expected: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
@@ -1561,6 +1578,17 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
         .stderr(std::process::Stdio::piped());
 
     if local_owner { cmd.stdin(std::process::Stdio::piped()); }
+    // The node reads relative identity and database paths from its working directory. It
+    // gets the app's own, as it always did, now by name, so the Time Machine exclusion
+    // reads the same folder. Not known: no folder is guessed, and the exclusion says `failed`.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    {
+        let workdir = std::env::current_dir().ok().filter(|dir| dir.is_absolute());
+        if let Some(dir) = &workdir {
+            cmd.current_dir(dir);
+        }
+        *state.node_workdir.lock().unwrap() = workdir;
+    }
 
     *state.all_in_caps_node.lock().unwrap() = None;
     *state.readmission_ask.lock().unwrap() = None;
@@ -1688,14 +1716,144 @@ async fn health_ok(state: &NodeState) -> bool {
 /// Exclude the live stores of the box this app started from Time Machine
 /// (`backup_exclusion`), and keep what that proved for the recovery page. Only this app's
 /// own running child: never a box somebody else runs.
+///
+/// `tmutil` blocks, so it runs on a blocking thread, one run at a time, and this returns at
+/// once: neither the health answer, a status read nor a stop waits for it. A request while a
+/// run is under way is not lost: that run goes once more, with the latest config.
+///
+/// Lock order: `child` before `config` (as `verified_local_node`), and no caller holds
+/// `config` here: each clones it in a statement of its own first (an `if let` on the guard
+/// would hold it through the body). `node_workdir`, `live_store_backup_next` and
+/// `live_store_backup` are each taken alone, never with another lock held.
 #[cfg(all(desktop, not(feature = "mobile")))]
 fn protect_live_stores(state: &NodeState, config: &Path) {
     if !state.child_running() {
         return;
     }
-    // None where there is no Time Machine: the recovery page then says nothing about it.
-    let found = backup_exclusion::protect(config).map(|found| (found, std::time::Instant::now()));
-    *state.live_store_backup.lock().unwrap() = found;
+    let workdir = state.node_workdir.lock().unwrap().clone();
+    *state.live_store_backup_next.lock().unwrap() = Some((config.to_path_buf(), workdir));
+    if state.live_store_backup_busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let slot = Arc::clone(&state.live_store_backup);
+    let next = Arc::clone(&state.live_store_backup_next);
+    let busy = Arc::clone(&state.live_store_backup_busy);
+    tauri::async_runtime::spawn_blocking(move || run_live_store_exclusions(&slot, &next, &busy));
+}
+
+/// The background run: every config asked for, one after the other, until none is left.
+/// `busy` clears when it ends, also if a run panics, so a later request starts a new run.
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn run_live_store_exclusions(
+    slot: &Mutex<Option<(backup_exclusion::Found, std::time::Instant)>>,
+    next: &Mutex<Option<(PathBuf, Option<PathBuf>)>>,
+    busy: &Arc<AtomicBool>,
+) {
+    struct Busy(Arc<AtomicBool>);
+    impl Drop for Busy {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    let mut held = Some(Busy(Arc::clone(busy)));
+    loop {
+        loop {
+            // Taken in a statement of its own: the lock is not held while `tmutil` runs.
+            let asked = next.lock().unwrap().take();
+            let Some((config, workdir)) = asked else { break };
+            // None where there is no Time Machine: the recovery page then says nothing about it.
+            let found = backup_exclusion::protect(&config, workdir.as_deref()).map(|found| (found, std::time::Instant::now()));
+            *slot.lock().unwrap() = found;
+        }
+        drop(held.take());
+        // A request that came after the last take but before `busy` cleared saw a run under
+        // way and left its config for it: take it up, unless another run already has.
+        if next.lock().unwrap().is_none() || busy.swap(true, Ordering::SeqCst) {
+            break;
+        }
+        held = Some(Busy(Arc::clone(busy)));
+    }
+}
+
+#[cfg(all(test, desktop, not(feature = "mobile")))]
+mod live_store_exclusion_tests {
+    use super::*;
+
+    /// The run takes every config asked for, leaves none behind and clears `busy`, so the
+    /// next request starts a new run. An unreadable config is `failed` on a Mac, nothing elsewhere.
+    #[test]
+    fn the_background_run_takes_every_request_and_ends_free() {
+        let slot = Mutex::new(None);
+        let next = Mutex::new(Some((PathBuf::from("/nonexistent/bitsov/config.toml"), Some(PathBuf::from("/")))));
+        let busy = Arc::new(AtomicBool::new(true));
+        run_live_store_exclusions(&slot, &next, &busy);
+        assert!(next.lock().unwrap().is_none(), "the request was taken");
+        assert!(!busy.load(Ordering::SeqCst), "the run ended free");
+        let shown = slot.lock().unwrap().as_ref().map(|(found, _)| found.shown());
+        if cfg!(target_os = "macos") {
+            assert_eq!(shown, Some("failed"));
+        } else {
+            assert_eq!(shown, None);
+        }
+        // Nothing asked for: the run ends at once and stays free.
+        busy.store(true, Ordering::SeqCst);
+        run_live_store_exclusions(&slot, &next, &busy);
+        assert!(!busy.load(Ordering::SeqCst));
+    }
+
+    /// The status and overview reads take `child` then `config` (`verified_local_node`); the
+    /// exclusion must never hold `config` while it takes `child`. Both orders at once, many
+    /// times over, end within the time limit.
+    #[test]
+    fn the_exclusion_and_a_child_then_config_read_never_lock_each_other() {
+        let state = Arc::new(NodeState::default());
+        *state.config.lock().unwrap() = Some(PathBuf::from("/nonexistent/bitsov/config.toml"));
+        let (done, finished) = std::sync::mpsc::channel();
+        for side in 0..2 {
+            let state = Arc::clone(&state);
+            let done = done.clone();
+            std::thread::spawn(move || {
+                for _ in 0..20_000 {
+                    if side == 0 {
+                        let child = state.child.lock().unwrap();
+                        let config = state.config.lock().unwrap().clone();
+                        drop(child);
+                        assert!(config.is_some());
+                    } else {
+                        protect_current_config(&state);
+                        protect_live_stores_again(&state);
+                    }
+                }
+                done.send(side).unwrap();
+            });
+        }
+        for _ in 0..2 {
+            finished
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the status read and the exclusion locked each other");
+        }
+        let app = include_str!("app.rs");
+        let shape = ["if let Some(config) = state", ".config.lock()"].concat();
+        assert!(!app.contains(&shape), "an `if let` on the config guard holds it through its body");
+    }
+
+    /// No caller on the async runtime runs `tmutil` itself: every path goes through the one
+    /// blocking-thread run, and the health wait and the status read never wait on it.
+    #[test]
+    fn tmutil_never_runs_on_the_async_runtime() {
+        let app = include_str!("app.rs");
+        let body = |name: &str| {
+            let start = app.find(name).unwrap_or_else(|| panic!("{name}"));
+            &app[start..start + app[start..].find("\n}\n").unwrap()]
+        };
+        let protect = body("fn protect_live_stores(state: &NodeState, config: &Path)");
+        assert!(protect.contains("tauri::async_runtime::spawn_blocking(move || run_live_store_exclusions("));
+        assert!(protect.contains("live_store_backup_busy.swap(true"), "one run at a time");
+        assert!(!protect.contains(&["backup_exclusion", "::protect("].concat()));
+        assert!(!protect.contains(".await"));
+        assert_eq!(app.matches(&["backup_exclusion", "::protect("].concat()).count(), 1, "only the background run calls it");
+        assert!(body("fn run_live_store_exclusions(").contains(&["backup_exclusion", "::protect("].concat()));
+    }
 }
 
 /// While this app's own box process runs, signed in or not, a status read looks again: at most
@@ -1707,7 +1865,15 @@ fn protect_live_stores_again(state: &NodeState) {
     if !backup_exclusion::look_again(state.live_store_backup.lock().unwrap().as_ref(), running) {
         return;
     }
-    if let Some(config) = state.config.lock().unwrap().clone() {
+    protect_current_config(state);
+}
+
+/// `protect_live_stores` for the config the box runs with now. The config is cloned in a
+/// statement of its own, so its lock is free before `protect_live_stores` takes `child`.
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn protect_current_config(state: &NodeState) {
+    let config = state.config.lock().unwrap().clone();
+    if let Some(config) = config {
         protect_live_stores(state, &config);
     }
 }
@@ -1729,9 +1895,7 @@ async fn wait_for_health(state: &NodeState) -> Result<(), String> {
             || bootstrap_restore_available(state).await.ok().flatten().is_some();
         if responding && !state.sidecar_terminated.load(Ordering::SeqCst) {
             // The box answers: the stores its start made are excluded too.
-            if let Some(config) = state.config.lock().unwrap().clone() {
-                protect_live_stores(state, &config);
-            }
+            protect_current_config(state);
             return Ok(());
         }
         tokio::time::sleep(Duration::from_secs(1)).await;

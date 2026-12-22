@@ -39,11 +39,17 @@ pub(crate) const XATTR: &str = "com.apple.metadata:com_apple_backup_excludeItem"
 ///   watchtower outbox. The app's own setup puts the identity file under `identity/`, so its
 ///   store is `<data_dir>/identity/ldk`; `konsensus init --dir` puts it in the data dir, so
 ///   its store is `<data_dir>/ldk`. Only with `[lightning] backend = "ldk"`.
-/// - The node database, `[storage] path` for SQLite (default `<config dir>/konsensus.db`),
+/// - The node database, `[storage] path` for SQLite (default `konsensus.db`, relative),
 ///   with SQLite's live side files.
 ///
 /// Never `[backup] scb_dir`: the encrypted channel backup is made to be restored even when
-/// stale, so it stays in Time Machine. A relative path is anchored at the config's folder.
+/// stale, so it stays in Time Machine.
+///
+/// Relative paths follow the node's own rule: `[backup] scb_dir` is anchored at the config's
+/// real folder (the node's `anchor_relative_backup_dir`); the identity file and the database
+/// are opened as given, so from the node's working directory (`workdir`, the one this app
+/// starts it in). A relative identity or database path with no known working directory is an
+/// error, so the run says `failed`, never `excluded`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) struct LiveStores {
@@ -55,23 +61,36 @@ pub(crate) struct LiveStores {
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 /// Its errors go to the app log only (`protect`); a person sees `Protection`, never these words.
-pub(crate) fn live_stores(config: &Path) -> Result<LiveStores, String> {
+pub(crate) fn live_stores(config: &Path, workdir: Option<&Path>) -> Result<LiveStores, String> {
     let text = std::fs::read_to_string(config).map_err(|_| "cannot read the box config")?;
     let value: toml::Value = toml::from_str(&text).map_err(|_| "cannot parse the box config")?;
-    let dir = config.parent().ok_or("the box config has no folder")?;
-    let anchored = |p: &str| {
+    let from_workdir = |p: &str| -> Result<PathBuf, String> {
         let p = Path::new(p);
-        if p.is_relative() { dir.join(p) } else { p.to_path_buf() }
+        if p.is_absolute() {
+            return Ok(p.to_path_buf());
+        }
+        match workdir {
+            Some(dir) if dir.is_absolute() => Ok(dir.join(p)),
+            _ => Err("the box's working folder is not known".into()),
+        }
+    };
+    let from_config_dir = |p: &str| -> Result<PathBuf, String> {
+        let p = Path::new(p);
+        if p.is_absolute() {
+            return Ok(p.to_path_buf());
+        }
+        let real = std::fs::canonicalize(config).map_err(|_| "cannot resolve the box config")?;
+        Ok(real.parent().ok_or("the box config has no folder")?.join(p))
     };
     let get = |table: &str, key: &str| value.get(table).and_then(|t| t.get(key)).and_then(|v| v.as_str());
     let mut stores = LiveStores { required: Vec::new(), optional: Vec::new() };
     if get("lightning", "backend") == Some("ldk") {
-        let identity = anchored(get("identity", "mnemonic_file").ok_or("the box config names no identity file")?);
+        let identity = from_workdir(get("identity", "mnemonic_file").ok_or("the box config names no identity file")?)?;
         let home = identity.parent().filter(|p| !p.as_os_str().is_empty()).ok_or("the identity file has no folder")?;
         stores.required.push(home.join("ldk"));
     }
     if get("storage", "backend").is_none_or(|b| b == "sqlite") {
-        let db = anchored(get("storage", "path").unwrap_or("konsensus.db"));
+        let db = from_workdir(get("storage", "path").unwrap_or("konsensus.db"))?;
         for side in ["-wal", "-shm"] {
             let mut name = db.as_os_str().to_owned();
             name.push(side);
@@ -79,7 +98,7 @@ pub(crate) fn live_stores(config: &Path) -> Result<LiveStores, String> {
         }
         stores.required.push(db);
     }
-    if let Some(scb) = get("backup", "scb_dir").map(anchored) {
+    if let Some(scb) = get("backup", "scb_dir").map(from_config_dir).transpose()? {
         // A config that put a live store inside the channel backup, or the backup inside a
         // live store, cannot keep the one in and the other out: never say it is protected.
         if stores.required.iter().any(|p| p.starts_with(&scb) || scb.starts_with(p)) {
@@ -179,9 +198,9 @@ impl Protection {
 /// proves. It creates nothing. Every store is tried; a refusal outranks a missing store.
 /// Not macOS: there is no Time Machine, so there is nothing to say (`None`).
 #[cfg(target_os = "macos")]
-pub(crate) fn protect(config: &Path) -> Option<Found> {
+pub(crate) fn protect(config: &Path, workdir: Option<&Path>) -> Option<Found> {
     use std::os::unix::fs::MetadataExt;
-    let stores = match live_stores(config) {
+    let stores = match live_stores(config, workdir) {
         Ok(stores) => stores,
         Err(error) => {
             eprintln!("[box] cannot name the live stores: {error}");
@@ -219,7 +238,7 @@ pub(crate) fn protect(config: &Path) -> Option<Found> {
 
 /// Not macOS: there is no Time Machine; nothing runs, and the app says nothing about it.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn protect(_config: &Path) -> Option<Found> {
+pub(crate) fn protect(_config: &Path, _workdir: Option<&Path>) -> Option<Found> {
     None
 }
 
@@ -305,7 +324,7 @@ mod tests {
     #[test]
     fn the_live_stores_follow_the_config_the_setup_writes() {
         let (_root, data, config) = setup_box();
-        let stores = live_stores(&config).unwrap();
+        let stores = live_stores(&config, None).unwrap();
         assert_eq!(stores.required, [data.join("identity/ldk"), data.join("konsensus.db")]);
         assert_eq!(stores.optional, [data.join("konsensus.db-wal"), data.join("konsensus.db-shm")]);
         assert!(!stores.required.contains(&data.join("ldk")));
@@ -313,18 +332,47 @@ mod tests {
     }
 
     /// `konsensus init --dir` puts the identity file in the data dir itself: the store follows it.
-    /// A relative path is read from the config's own folder, as the node reads it.
+    /// Relative paths are read the way the node reads them: the identity file and the database
+    /// from the node's working directory, the channel backup from the config's own folder.
     #[test]
-    fn an_init_layout_and_a_relative_identity_are_read_like_the_node_reads_them() {
+    fn an_init_layout_and_relative_paths_are_read_like_the_node_reads_them() {
         let root = tempfile::tempdir().unwrap();
-        let config = root.path().join("konsensus.toml");
+        let root_path = std::fs::canonicalize(root.path()).unwrap();
+        let config_dir = root_path.join("config dir");
+        let workdir = root_path.join("work dir");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&workdir).unwrap();
+        let config = config_dir.join("konsensus.toml");
         let identity = ["mnemonic", "txt"].join(".");
         std::fs::write(&config, format!(
             "[identity]\nmnemonic_file = {:?}\n[lightning]\nbackend = \"ldk\"\n[storage]\nbackend = \"sqlite\"\npath = \"konsensus.db\"\n[backup]\nscb_dir = \"backups\"\n",
             identity,
         )).unwrap();
-        let stores = live_stores(&config).unwrap();
-        assert_eq!(stores.required, [root.path().join("ldk"), root.path().join("konsensus.db")]);
+        let stores = live_stores(&config, Some(&workdir)).unwrap();
+        assert_eq!(stores.required, [workdir.join("ldk"), workdir.join("konsensus.db")]);
+        assert!(stores.required.iter().all(|p| !p.starts_with(&config_dir)), "not the config folder");
+        // A live store inside the channel backup is refused only where the node puts the
+        // backup: the config's folder.
+        std::fs::write(&config, "[identity]\nmnemonic_file = \"backups/id\"\n[lightning]\nbackend = \"ldk\"\n[backup]\nscb_dir = \"backups\"\n").unwrap();
+        assert!(live_stores(&config, Some(&workdir)).is_ok(), "the identity is under the work dir, the backup under the config dir");
+        assert!(live_stores(&config, Some(&config_dir)).is_err());
+    }
+
+    /// A relative identity or database path with no known working directory is never
+    /// guessed: the run says `failed`, never `excluded`. Absolute paths need none.
+    #[test]
+    fn a_relative_path_without_a_known_working_directory_is_failed() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("konsensus.toml");
+        std::fs::write(&config, "[storage]\nbackend = \"sqlite\"\n").unwrap();
+        assert!(live_stores(&config, None).is_err(), "the default database path is relative");
+        assert!(live_stores(&config, Some(Path::new("relative/dir"))).is_err());
+        std::fs::write(&config, "[identity]\nmnemonic_file = \"id.txt\"\n[lightning]\nbackend = \"ldk\"\n[storage]\nbackend = \"postgres\"\n").unwrap();
+        assert!(live_stores(&config, None).is_err());
+        #[cfg(target_os = "macos")]
+        assert_eq!(protect(&config, None).unwrap().protection, Protection::Failed);
+        let (_root, _data, setup) = setup_box();
+        assert!(live_stores(&setup, None).is_ok(), "the app's own setup writes absolute paths");
     }
 
     /// A config that cannot be read, or that puts the channel backup and a live store in one
@@ -332,12 +380,15 @@ mod tests {
     #[test]
     fn a_config_that_cannot_be_trusted_is_never_protected() {
         let root = tempfile::tempdir().unwrap();
-        assert!(live_stores(&root.path().join("absent.toml")).is_err());
+        assert!(live_stores(&root.path().join("absent.toml"), None).is_err());
         let config = root.path().join("konsensus.toml");
         std::fs::write(&config, "not = [toml").unwrap();
-        assert!(live_stores(&config).is_err());
+        assert!(live_stores(&config, None).is_err());
         std::fs::write(&config, "[identity]\nmnemonic_file = \"backups/id\"\n[lightning]\nbackend = \"ldk\"\n[backup]\nscb_dir = \"backups\"\n").unwrap();
-        assert!(live_stores(&config).is_err());
+        // Run from the config's own folder, the identity sits inside the channel backup.
+        let here = std::fs::canonicalize(root.path()).unwrap();
+        assert_eq!(live_stores(&config, Some(&here)), Err("the channel backup and a live store share a folder".to_string()));
+        assert!(live_stores(&config, None).is_err());
         #[cfg(target_os = "macos")]
         assert_eq!(found(&config), Protection::Failed);
     }
@@ -345,7 +396,7 @@ mod tests {
     /// What a run proved, on macOS.
     #[cfg(target_os = "macos")]
     fn found(config: &Path) -> Protection {
-        protect(config).expect("macOS has Time Machine").protection
+        protect(config, None).expect("macOS has Time Machine").protection
     }
 
     /// The attribute on one path, read with Apple's `xattr` tool (no unsafe here).
@@ -423,8 +474,8 @@ mod tests {
     #[test]
     fn elsewhere_nothing_runs_and_nothing_is_said() {
         let (_root, _data, config) = setup_box();
-        assert_eq!(protect(&config), None);
-        assert_eq!(protect(Path::new("/definitely/absent/box/konsensus.toml")), None);
+        assert_eq!(protect(&config, None), None);
+        assert_eq!(protect(Path::new("/definitely/absent/box/konsensus.toml"), None), None);
     }
 
     /// SQLite makes `-wal` and `-shm` when it needs them, and a side file removed and made
@@ -435,7 +486,7 @@ mod tests {
     fn a_live_file_that_appears_after_the_run_is_not_said_left_out_until_it_is_excluded() {
         let (_root, data, config) = setup_box();
         node_runs(&data);
-        let first = protect(&config).unwrap();
+        let first = protect(&config, None).unwrap();
         assert_eq!(first.protection, Protection::Excluded);
         assert!(first.watch.holds());
         assert_eq!(first.shown(), "excluded");
@@ -448,7 +499,7 @@ mod tests {
         assert_eq!(first.shown(), "not_yet");
         assert!(!first.due(std::time::Duration::from_secs(4)), "tmutil runs at most every 5 s");
         assert!(first.due(std::time::Duration::from_secs(5)), "a new live file is looked at within 5 s");
-        let again = protect(&config).unwrap();
+        let again = protect(&config, None).unwrap();
         assert!(excluded(&shm) && again.watch.holds());
         assert_eq!(again.shown(), "excluded");
 
@@ -458,7 +509,7 @@ mod tests {
         std::fs::write(&wal, b"y").unwrap();
         assert!(!excluded(&wal));
         assert_eq!(again.shown(), "not_yet");
-        let third = protect(&config).unwrap();
+        let third = protect(&config, None).unwrap();
         assert!(excluded(&wal));
         assert_eq!(third.shown(), "excluded");
         // A side file that goes away leaves nothing unprotected.
@@ -476,14 +527,14 @@ mod tests {
         let ago = |s: u64| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
         let (_root, data, config) = setup_box();
         // Spawned, not yet ready: the store is missing (a restore whose health check then fails).
-        let spawned = protect(&config).unwrap();
+        let spawned = protect(&config, None).unwrap();
         assert_eq!(spawned.protection, Protection::NotYet);
         assert!(look_again(Some(&(spawned.clone(), ago(31))), true), "the process runs: look again");
         assert!(!look_again(Some(&(spawned.clone(), ago(10))), true), "at most every 30 s");
         assert!(!look_again(Some(&(spawned, ago(31))), false), "the process is gone: no tmutil");
         // The node made its stores while not ready: the next look excludes them.
         node_runs(&data);
-        let first = protect(&config).unwrap();
+        let first = protect(&config, None).unwrap();
         assert_eq!(first.shown(), "excluded");
         // A side file made later, still not ready.
         let shm = data.join("konsensus.db-shm");
@@ -492,7 +543,7 @@ mod tests {
         assert!(look_again(Some(&(first.clone(), ago(6))), true));
         assert!(!look_again(Some(&(first.clone(), ago(6))), false));
         assert!(!look_again(None, true), "nothing was ever run: nothing to look at again");
-        let again = protect(&config).unwrap();
+        let again = protect(&config, None).unwrap();
         assert!(excluded(&shm));
         assert_eq!(again.shown(), "excluded");
         assert!(!look_again(Some(&(again, ago(3600))), true), "nothing new: no tmutil");
@@ -503,7 +554,7 @@ mod tests {
     #[test]
     fn a_box_not_yet_protected_is_looked_at_again_every_30_seconds() {
         let (_root, _data, config) = setup_box();
-        let bootstrap = protect(&config).unwrap();
+        let bootstrap = protect(&config, None).unwrap();
         assert_eq!(bootstrap.shown(), "not_yet");
         assert!(!bootstrap.due(std::time::Duration::from_secs(29)));
         assert!(bootstrap.due(std::time::Duration::from_secs(30)));
@@ -525,7 +576,8 @@ mod tests {
         assert!(spawn[spawned..].contains("protect_live_stores("), "spawn_node excludes after the child starts");
         let health = body("async fn wait_for_health(state: &NodeState)");
         let ok = health.find("return Ok(());").expect("health ok");
-        assert!(health[..ok].contains("protect_live_stores("), "the ready box is excluded again");
+        assert!(health[..ok].contains("protect_current_config("), "the ready box is excluded again");
+        assert!(body("fn protect_current_config(").contains("protect_live_stores("));
         assert!(body("async fn node_status(").contains("protect_live_stores_again("));
         // The status says what holds now, and a new live file makes the next status read look again.
         assert!(app.contains(".map(|(found, _)| found.shown())"));

@@ -27,7 +27,6 @@ export const UNTRANSLATED: Readonly<Record<string, string>> = {
   "the node refused {} ({}): {}": BOX_OFF_CONTRACT,
   "{} could not reach the node: {}": BOX_OFF_CONTRACT,
   "{} returned an unexpected response: {}": BOX_OFF_CONTRACT,
-  "Your node returned an unreadable device list.": BOX_OFF_CONTRACT,
   "unexpected operation id": FROM_THE_PAGE,
   "invalid call id": FROM_THE_PAGE,
   "the requested budget must be positive and within the app total limit": FROM_THE_PAGE,

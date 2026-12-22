@@ -25,7 +25,7 @@ export const HELP_KEYS: CopyKey[] = ['helpTitle', 'helpLede', ...HELP_SECTIONS.f
  * device's, never as a lost device's. A lost device has its own limit, which this app cannot read.
  */
 export const lostCapText = (weeklyMsat: number | null | undefined) =>
-  (typeof weeklyMsat === 'number' && weeklyMsat > 0 ? t('helpLostCap', amount(weeklyMsat, 'up')) : null);
+  (typeof weeklyMsat === 'number' && weeklyMsat > 0 ? t('helpLostCap', amount(weeklyMsat, 'down')) : null);
 
 /**
  * In Settings, onDevices opens the Devices page from the lost-phone answer, so the list is one tap

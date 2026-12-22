@@ -1,6 +1,7 @@
 // Before real money: what the app says when a computer dies, a device is lost,
 // or the box is quit must match what the box can do. Danish first.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,8 +27,8 @@ describe('M2: when the computer with the box dies or is replaced', () => {
   it('Help says: never copy the folder, the phrase brings back the wallet, channels need a helper and take days', () => {
     expect(DA.helpNewBoxTitle).toBe('Hvis computeren med din boks dør eller skiftes ud');
     expect(EN.helpNewBoxTitle).toBe('If the computer with your box dies or is replaced');
-    expect(DA.helpNewBox).toBe('Kopiér aldrig boksens mappe til en ny computer. Din gendannelsessætning henter din tegnebog tilbage. Penge i åbne betalingskanaler kræver, at en hjælper kører gendannelsen. Det tager dage. Gendan, før du sætter penge ind i den nye boks.');
-    expect(EN.helpNewBox).toBe('Never copy your box’s folder to a new computer. Your recovery phrase brings back your wallet. Money in open payment channels needs a helper to run the recovery. That takes days. Restore before you add money to the new box.');
+    expect(DA.helpNewBox).toBe('Kopiér aldrig boksens mappe til en ny computer. Gendan den aldrig fra en backup, heller ikke på samme Mac. Din gendannelsessætning henter din tegnebog tilbage. Penge i åbne betalingskanaler kræver, at en hjælper kører gendannelsen. Det tager dage. Gendan, før du sætter penge ind i den nye boks.');
+    expect(EN.helpNewBox).toBe('Never copy your box’s folder to a new computer. Never restore it from a backup, not even on the same Mac. Your recovery phrase brings back your wallet. Money in open payment channels needs a helper to run the recovery. That takes days. Restore before you add money to the new box.');
   });
 
   it('the phrase line at backup and restore says a helper runs the channel recovery', () => {
@@ -54,7 +55,7 @@ describe('M6: a lost phone names its weekly cap, or says it is unknown', () => {
     setLanguagePref('da');
     show(() => <HelpPage weeklyMsat={17_500_000} />);
     const lost = mount.querySelector('[data-help-section="lost"]')!;
-    expect(lost.querySelector('[data-help-lost-cap]')!.textContent).toBe(t('helpLostCap', amount(17_500_000, 'up')));
+    expect(lost.querySelector('[data-help-lost-cap]')!.textContent).toBe(t('helpLostCap', amount(17_500_000, 'down')));
     expect(DA.helpLostCap).toBe('Denne enhed kan højst bruge {0} om ugen. Hver enhed har sin egen grænse.');
     expect(EN.helpLostCap).toBe('This device can spend at most {0} a week. Each device has its own limit.');
   });
@@ -67,15 +68,25 @@ describe('M6: a lost phone names its weekly cap, or says it is unknown', () => {
     for (const weekly of [17_500_000, 2_000_000]) {
       show(() => <HelpPage weeklyMsat={weekly} />);
       const line = mount.querySelector('[data-help-section="lost"] [data-help-lost-cap]')!.textContent!;
-      expect(line).toBe(t('helpLostCap', amount(weekly, 'up')));
+      expect(line).toBe(t('helpLostCap', amount(weekly, 'down')));
       expect(line.startsWith('Denne enhed')).toBe(true);
       said.push(line);
       (dispose as (() => void) | undefined)?.(); mount.remove(); dispose = undefined;
     }
     expect(said[0]).not.toBe(said[1]);
-    expect(said[0]).toContain(amount(17_500_000, 'up'));
-    expect(said[1]).toContain(amount(2_000_000, 'up'));
+    expect(said[0]).toContain(amount(17_500_000, 'down'));
+    expect(said[1]).toContain(amount(2_000_000, 'down'));
     expect(EN.helpLostCap).not.toMatch(/^It\b|the lost|that (phone|device)/i);
+  });
+
+  // A limit rounds down, as the grant does: a part sat never shows as more than may be spent.
+  it('the cap rounds down, as the grant does', () => {
+    setLanguagePref('en');
+    show(() => <HelpPage weeklyMsat={17_500_999} />);
+    const line = mount.querySelector('[data-help-lost-cap]')!.textContent!;
+    expect(line).toBe(t('helpLostCap', amount(17_500_999, 'down')));
+    expect(line).toContain(amount(17_500_000, 'down'));
+    expect(readFileSync(join(__dirname, '../src/control/HelpPage.tsx'), 'utf8')).not.toMatch(/helpLostCap', amount\([^)]*'up'\)/);
   });
 
   it('says nothing about a cap when the figure is not known, never a guess', () => {
@@ -273,6 +284,39 @@ describe('who can approve agrees with first-contact self approval', () => {
   });
 });
 
+// An enrolment on the same page, or Settings opened again, reads the rows and the count again.
+describe('the device list reads again', () => {
+  it('a new reread value loads the rows and the count afresh', async () => {
+    setLanguagePref('da');
+    let n = 1;
+    const rowsOf = (k: number): PairedDevice[] => Array.from({ length: k }, (_, i) => ({ name: `Enhed ${i}`, added_at: 1_765_000_000, this_device: i === 0 }));
+    const keysOf = (k: number): DeviceKeysView => ({
+      device_approvals: 'enabled', owner_device_count: k,
+      device_keys: Array.from({ length: k }, (_, i) => ({ key_id: `k${i}`, fingerprint: `f${i}`, name: `Enhed ${i}`, registered_at: 1_765_000_000 })),
+    });
+    const loadPaired = vi.fn(async () => rowsOf(n));
+    const load = vi.fn(async () => keysOf(n));
+    const [seq, setSeq] = createSignal(0);
+    show(() => <DeviceList loadPaired={loadPaired} load={load} ownFingerprint={() => null} kind="computer" reread={seq} />);
+    await vi.waitFor(() => expect(mount.querySelectorAll('[data-device-row]')).toHaveLength(1));
+    await vi.waitFor(() => expect(mount.querySelector('[data-device-owner-count]')?.textContent).toBe('Din boks har 1 enhed, der kan godkende.'));
+    n = 2;
+    setSeq(1);
+    await vi.waitFor(() => expect(mount.querySelectorAll('[data-device-row]')).toHaveLength(2));
+    await vi.waitFor(() => expect(mount.querySelector('[data-device-owner-count]')?.textContent).toBe('Din boks har 2 enheder, der kan godkende.'));
+    expect(loadPaired).toHaveBeenCalledTimes(2);
+  });
+
+  it('Settings rereads on opening again on Devices and after an enrolment or an added device', () => {
+    const shell = readFileSync(join(__dirname, '../src/control/Shell.tsx'), 'utf8');
+    expect(shell).toContain("createEffect(on(contextOpen, (open, was) => { if (open && was === false && untrack(tab) === 'devices') rereadDevices(); }));");
+    expect(shell).toContain('createEffect(on(() => `${device()?.state ?? \'\'}|${device()?.fingerprint ?? \'\'}|${device()?.owner_device_count ?? \'\'}`, rereadDevices, { defer: true }));');
+    expect(shell).toContain('<AddDevice api={input => afterDeviceChange(source.addDevice(input))}');
+    expect(shell).toContain('joinDevice={input => afterDeviceChange(source.joinDevice(input))}');
+    expect(shell).toContain('reread={deviceListSeq} />');
+  });
+});
+
 describe('Time Machine and the box on this computer', () => {
   const close = () => { dispose?.(); mount.remove(); dispose = undefined; };
   it('says the live payment state is left out only when the host found every store excluded', () => {
@@ -296,11 +340,34 @@ describe('Time Machine and the box on this computer', () => {
     expect(line()).toBeNull();
   });
 
-  it('the words: what is left out, what stays in, and never restore from it', () => {
-    expect(DA.helpBackupKept).toBe('Time Machine tager ikke boksens aktuelle betalingstilstand med. Din kanal-backup kommer stadig med.');
-    expect(EN.helpBackupKept).toBe('Time Machine leaves out your box’s live payment state. Your channel backup stays in it.');
-    expect(DA.helpBackupNotKept).toBe('Time Machine kan stadig tage boksens aktuelle betalingstilstand med. Gendan aldrig boksen derfra.');
-    expect(EN.helpBackupNotKept).toBe('Time Machine may still copy your box’s live payment state. Never restore your box from it.');
+  it('the words: what new copies leave out, that older copies still hold it, and never restore', () => {
+    expect(DA.helpBackupKept).toBe('Nye Time Machine-kopier tager ikke boksens aktuelle betalingstilstand med. Ældre kopier har den stadig. Gendan aldrig boksens mappe fra en backup.');
+    expect(EN.helpBackupKept).toBe('New Time Machine copies leave out your box’s live payment state. Older copies still hold it. Never restore your box’s folder from a backup.');
+    expect(DA.helpBackupNotKept).toBe('Time Machine kan stadig tage boksens aktuelle betalingstilstand med. Gendan aldrig boksens mappe fra en backup.');
+    expect(EN.helpBackupNotKept).toBe('Time Machine may still copy your box’s live payment state. Never restore your box’s folder from a backup.');
+  });
+
+  // The exclusion makes only NEW copies safe: older snapshots still hold the live state, and a
+  // restore in place on the same Mac can lose the channel's money. Every line on the subject
+  // keeps "never restore", whatever Time Machine reports.
+  it('every line on the box folder keeps never-restore, and the kept line says older copies still hold it', () => {
+    expect(EN.helpBackupKept).toMatch(/^New Time Machine copies/);
+    expect(EN.helpBackupKept).toContain('Older copies still hold it.');
+    expect(DA.helpBackupKept).toMatch(/^Nye Time Machine-kopier/);
+    expect(DA.helpBackupKept).toContain('Ældre kopier har den stadig.');
+    for (const k of ['helpBackupKept', 'helpBackupNotKept', 'helpNewBox'] as const) {
+      expect(EN[k], k).toMatch(/never restore/i);
+      expect(DA[k], k).toMatch(/gendan .*aldrig|aldrig .*gendan|gendan den aldrig/i);
+    }
+    expect(EN.helpNewBox).toContain('not even on the same Mac');
+    expect(DA.helpNewBox).toContain('heller ikke på samme Mac');
+    expect(EN.obNeverRestoreFolderNote).toMatch(/never copy or restore/i);
+    expect(EN.obNeverRestoreFolderNote).toMatch(/old copies/i);
+    expect(DA.obNeverRestoreFolderNote).toMatch(/gendan aldrig/i);
+    expect(DA.obNeverRestoreFolderNote).toMatch(/gamle kopier/i);
+    // Nothing on the subject says a copy is now safe to restore.
+    for (const s of [EN.helpBackupKept, EN.helpBackupNotKept, EN.helpNewBox, EN.obNeverRestoreFolderNote]) expect(s).not.toMatch(/\bsafe\b|you can restore|safe to restore/i);
+    for (const s of [DA.helpBackupKept, DA.helpBackupNotKept, DA.helpNewBox, DA.obNeverRestoreFolderNote]) expect(s).not.toMatch(/sikker|du kan gendanne/i);
   });
 
   it('the page reads the host status, for the box on this computer only, and only on a Mac', () => {
@@ -308,7 +375,7 @@ describe('Time Machine and the box on this computer', () => {
     // Windows and Linux have no Time Machine: the host gives no state there, and the page passes none either.
     expect(shell).toContain('localBox={props.remote !== true && !isMobilePlatform()} liveStoreBackup={isMacOS() ? props.liveStoreBackup ?? null : null}');
     const rs = readFileSync(join(__dirname, '../src-tauri/src/backup_exclusion.rs'), 'utf8');
-    expect(rs).toMatch(/#\[cfg\(not\(target_os = "macos"\)\)\]\npub\(crate\) fn protect\(_config: &Path\) -> Option<Found> \{\n    None\n\}/);
+    expect(rs).toMatch(/#\[cfg\(not\(target_os = "macos"\)\)\]\npub\(crate\) fn protect\(_config: &Path, _workdir: Option<&Path>\) -> Option<Found> \{\n    None\n\}/);
     const app = readFileSync(join(__dirname, '../src/App.tsx'), 'utf8');
     expect(app).toContain('liveStoreBackup={status().live_store_backup ?? null}');
   });

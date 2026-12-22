@@ -955,6 +955,13 @@ export function ControlCenter(props: Props) {
   // Help's lost-device cap: read when Help opens, on a phone or iPad only (see the Help match). A failed read is null: no sentence, never a guess.
   const [weeklyRead] = createResource(() => tab() === 'help' && isMobilePlatform(), () => source.weeklyFigure().catch(() => null));
   const weeklyFigure = () => (weeklyRead.error ? null : weeklyRead() ?? null);
+  // The device list reads again when Settings opens again on Devices (switching to the tab
+  // mounts it afresh), and after this device enrolled, left or added a device.
+  const [deviceListSeq, setDeviceListSeq] = createSignal(0);
+  const rereadDevices = () => setDeviceListSeq((n) => n + 1);
+  createEffect(on(contextOpen, (open, was) => { if (open && was === false && untrack(tab) === 'devices') rereadDevices(); }));
+  createEffect(on(() => `${device()?.state ?? ''}|${device()?.fingerprint ?? ''}|${device()?.owner_device_count ?? ''}`, rereadDevices, { defer: true }));
+  const afterDeviceChange = <T,>(done: Promise<T>) => done.then((value) => { rereadDevices(); return value; });
   // Organism view (O1): readings the organs are drawn from, each with its age.
   const [openedAt, setOpenedAt] = createSignal(Date.now());
   const [membrane, setMembrane] = createSignal<MembraneEntry[]>([]);
@@ -3754,12 +3761,12 @@ export function ControlCenter(props: Props) {
           </Match>
           <Match when={tab() === 'devices'}>
             {/* The host offers Add a device only to a remote node (add_device::supported checks remote mode). */}
-            <AddDevice api={input => source.addDevice(input)} mobile={isMobilePlatform()} local={props.remote !== true} />
+            <AddDevice api={input => afterDeviceChange(source.addDevice(input))} mobile={isMobilePlatform()} local={props.remote !== true} />
             <DeviceApprovals device={actions.device()} remote={props.remote === true} mobile={isMobilePlatform()} showRegistered
-              joinDevice={input => source.joinDevice(input)}
+              joinDevice={input => afterDeviceChange(source.joinDevice(input))}
               onRegister={async () => setDevice(await source.deviceKeyRegister())}
               onCancel={async () => setDevice(await source.deviceKeyCancel())} />
-            <DeviceList loadPaired={() => source.pairedDevices()} load={() => source.deviceKeys()} ownFingerprint={() => device()?.fingerprint ?? null} kind={!isMobilePlatform() ? 'computer' : isIpad() ? 'tablet' : 'phone'} />
+            <DeviceList loadPaired={() => source.pairedDevices()} load={() => source.deviceKeys()} ownFingerprint={() => device()?.fingerprint ?? null} kind={!isMobilePlatform() ? 'computer' : isIpad() ? 'tablet' : 'phone'} reread={deviceListSeq} />
           </Match>
           <Match when={tab() === 'wallet'}>
             <button type="button" class="primary soft" data-open-wallet-page onClick={() => openWallet()}>{tr('caOpenWallet')}</button>

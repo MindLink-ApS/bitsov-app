@@ -22,10 +22,13 @@ type Rows = { rows: PairedDevice[]; all: boolean };
  * `approveWhere` matches it; without a match no row is labelled.
  * The approver count comes from device-keys, and only while device approvals are on. Nothing here removes a
  * device, and no key, fingerprint or id is shown.
+ * `reread`: each new value reads the rows and the count again (Settings opened again, or
+ * this device enrolled or added one); the last rows stay shown while the new read runs.
  */
-export function DeviceList(props: { loadPaired: () => Promise<PairedDevice[]>; load: () => Promise<DeviceKeysView>; ownFingerprint: () => string | null; kind: DeviceKind }) {
-  const [keys] = createResource(() => props.load());
-  const [list] = createResource(async (): Promise<Rows> => {
+export function DeviceList(props: { loadPaired: () => Promise<PairedDevice[]>; load: () => Promise<DeviceKeysView>; ownFingerprint: () => string | null; kind: DeviceKind; reread?: () => number }) {
+  const turn = () => [props.reread?.() ?? 0] as const;
+  const [keys] = createResource(turn, () => props.load());
+  const [list] = createResource(turn, async (): Promise<Rows> => {
     try {
       return { rows: await props.loadPaired(), all: true };
     } catch {
