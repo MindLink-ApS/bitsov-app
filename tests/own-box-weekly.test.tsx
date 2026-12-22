@@ -86,3 +86,15 @@ it('without the local self capability (a box before #820) nothing of this shows'
   await new Promise((r) => setTimeout(r, 100));
   expect($('[data-weekly-in-budget]')).toBeNull();
 });
+
+it('a first call with no weekly budget shows its card in the call approval, not a console request', async () => {
+  const source = setup();
+  source.spendRequest = vi.fn(async () => { throw new Error('no console request'); }) as never;
+  await vi.waitFor(() => expect($('[data-call="audio"]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-call="audio"]')!.click();
+  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+  $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+  await vi.waitFor(() => expect($('[data-call-weekly] [data-weekly-ask]')).not.toBeNull());
+  expect(text('[data-call-weekly-line]')).toContain('Nothing was paid');
+  expect(source.spendRequest).not.toHaveBeenCalled();
+});

@@ -7700,11 +7700,14 @@ async fn do_spend_request(state: &NodeState, budget_msat: Option<u64>, call_peer
     let fence = approval_fence(state);
     let quote = read_call_quote_with_blocks(state, peer).await.map_err(ActionError::node)?;
     if approval_fence(state) != fence { return Err(fence_broken()); }
-    let minimum = quote.reservation_max_msat.zip(quote.call_total_msat)
+    // Sized to what a call takes on this box (its call limit's minutes), not to
+    // a message, and not to the most minutes any node allows.
+    let hold = call_request_hold(state, &quote);
+    let minimum = hold.zip(quote.call_total_msat)
         .and_then(|(hold, signals)| hold.checked_add(signals))
         .filter(|total| *total <= control::MAX_SAFE_MSAT)
         .ok_or_else(|| ActionError::new("call_price_unknown", "The call price is unavailable. Read it again before requesting a call budget."))?;
-    Ok(spend_advance_with_hold(state, Some(Want::Window), None, Some(minimum), quote.reservation_max_msat).await?.view)
+    Ok(spend_advance_with_hold(state, Some(Want::Window), None, Some(minimum), hold).await?.view)
 }
 
 /// Separate the current view from the window this invocation actually armed.
@@ -12215,18 +12218,36 @@ fn remember_reported_call_limit(state: &NodeState, overview: &control::NodeOverv
     *state.call_limit_reported.lock().unwrap() = overview.max_call_minutes.map(|m| (overview.node_id.clone(), m));
 }
 
+/// This node's call limit in minutes, the same order as the app: its latest
+/// `/status` report, else a limit seen on one of its holds. None while unknown.
+fn own_call_limit(state: &NodeState) -> Option<u64> {
+    let node = state.node_id.lock().unwrap().clone();
+    let own = |pair: &Option<(String, u16)>| pair.as_ref()
+        .filter(|(id, minutes)| node.as_deref() == Some(id.as_str()) && (1..=CALL_LIMIT_MAX_MINUTES).contains(&u64::from(*minutes)))
+        .map(|(_, minutes)| u64::from(*minutes));
+    let reported = own(&state.call_limit_reported.lock().unwrap());
+    reported.or_else(|| own(&state.call_limit_seen.lock().unwrap()))
+}
+
+/// What a call's one hold takes at most on this box: its call limit's minutes,
+/// each at the per-minute price and its routing allowance, plus the closing
+/// hangup the node keeps inside the hold (at least its minimum). Never above
+/// the quote's own ceiling for the most minutes any node allows. Without a
+/// known limit, that ceiling.
+fn call_request_hold(state: &NodeState, quote: &control::CallQuote) -> Option<u64> {
+    let ceiling = quote.reservation_max_msat?;
+    let Some(minutes) = own_call_limit(state) else { return Some(ceiling) };
+    let minute = quote.block_msat?.checked_add(quote.block_max_routing_fee_msat)?;
+    let closing = quote.signal_msat.saturating_add(quote.signal_max_routing_fee_msat).max(1_000);
+    Some(minute.checked_mul(minutes)?.checked_add(closing)?.min(ceiling))
+}
+
 /// A node-routed call lives only as long as the box approval. Refuse, before
 /// anything is sent or paid, a paid offer or answer whose freshly read grant
 /// ends before this node's call limit could (the most any node allows while
 /// that limit is not known yet).
 fn call_window_fits(state: &NodeState, grant_expires_at_ms: u64) -> Result<(), ActionError> {
-    let node = state.node_id.lock().unwrap().clone();
-    let own = |pair: &Option<(String, u16)>| pair.as_ref()
-        .filter(|(id, minutes)| node.as_deref() == Some(id.as_str()) && (1..=CALL_LIMIT_MAX_MINUTES).contains(&u64::from(*minutes)))
-        .map(|(_, minutes)| u64::from(*minutes));
-    // The same order as the app: the node's latest report, else a limit seen on a hold, else the most any node allows.
-    let reported = own(&state.call_limit_reported.lock().unwrap());
-    let limit = reported.or_else(|| own(&state.call_limit_seen.lock().unwrap())).unwrap_or(CALL_LIMIT_MAX_MINUTES);
+    let limit = own_call_limit(state).unwrap_or(CALL_LIMIT_MAX_MINUTES);
     let needed = now_ms().saturating_add(limit * 60_000 + CALL_WINDOW_MARGIN_MS);
     if grant_expires_at_ms < needed {
         return Err(ActionError::new("call_window_short", CALL_WINDOW_SHORT));
@@ -32050,6 +32071,28 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(fc_approve_posts(&node), 1, "no second approval");
         assert!(first_contact_self::refuse_file(&node.state, C).is_ok(), "spent by the message");
         assert!(do_message_send_with(&node.state, C, false, "again", 10000, None, Some(50_000)).await.is_err());
+    }
+
+    /// A call's approval is sized to what a call takes on this box: its call
+    /// limit's minutes at the minute price and routing allowance, plus the
+    /// closing hangup, capped by the quote's ceiling; the ceiling while the
+    /// limit is unknown. Never a message's price.
+    #[tokio::test]
+    async fn a_call_request_holds_the_minutes_this_box_allows() {
+        let (node, _dir, _) = g1_node_with(&["read", "receive"], None);
+        *node.state.node_id.lock().unwrap() = Some("own-node".into());
+        let own = "own-node".to_string();
+        let quote = control::CallQuote {
+            offer_msat: Some(10_000), offer_max_routing_fee_msat: 5_000, signal_msat: 1_000, signal_max_routing_fee_msat: 5_000,
+            call_total_msat: Some(22_000), block_msat: Some(10_000), block_max_routing_fee_msat: 5_000,
+            reservation_max_msat: Some(240 * 15_000), minutes_payable: true,
+        };
+        assert_eq!(call_request_hold(&node.state, &quote), Some(240 * 15_000), "limit unknown: the ceiling");
+        *node.state.call_limit_reported.lock().unwrap() = Some((own.clone(), 10));
+        assert_eq!(call_request_hold(&node.state, &quote), Some(10 * 15_000 + 6_000));
+        *node.state.call_limit_reported.lock().unwrap() = Some(("another-node".into(), 10));
+        assert_eq!(call_request_hold(&node.state, &quote), Some(240 * 15_000), "only this box's limit counts");
+        assert_eq!(call_request_hold(&node.state, &control::CallQuote { reservation_max_msat: None, ..quote }), None);
     }
 
     const INV_OP: &str = "12345678-1234-1234-1234-12345678abcd";

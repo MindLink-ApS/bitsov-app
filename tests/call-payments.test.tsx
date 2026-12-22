@@ -2865,6 +2865,20 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_signal')[0].args).toMatchObject({ minutes: { max_hold_msat: whole - ring } });
   });
 
+  it('before Ring, with the box\'s call limit known, the call\'s ceiling on this box is said as "at most"', async () => {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    stubHost({ quote: () => QUOTE, replies: { node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+      lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), capabilities: [], max_call_minutes: 10 }) } });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-box-ceiling]')).not.toBeNull());
+    const ring = 2 * QUOTE.call_total_msat!;
+    const minute = QUOTE.block_msat! + (QUOTE.block_max_routing_fee_msat ?? 0);
+    expect($('[data-call-box-ceiling]')!.getAttribute('data-call-box-ceiling')).toBe(String(ring + 10 * minute));
+    expect($('[data-call-box-ceiling]')!.textContent).toContain('up to 10 minutes');
+    expect($('[data-call-box-ceiling]')!.textContent).toContain('at most');
+  });
+
   it.each([
     ['a phone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)', true],
     ['a computer', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', false],
