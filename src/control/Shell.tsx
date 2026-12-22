@@ -5925,7 +5925,7 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
           </div>
         ); }}
       </Show>
-      {/* After the press: the new end and the most the minutes can cost in all, until the next two minutes. */}
+      {/* After the press: the new end and the most the minutes can cost in all (the hold; the offer was paid before), until the next two minutes. */}
       <Show when={soon() === null && m().goOnAnswer === 'gone_on' && endsAt() !== null && hold() ? { at: endsAt()!, most: hold()!.reserved_msat } : null}>
         {(g) => <p class="hint" role="status" data-call-gone-on>{tr('callGoneOnUntil', clock(g().at), fmtAmount(g().most, 'up'))}</p>}
       </Show>
