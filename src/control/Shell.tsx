@@ -5140,7 +5140,10 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
       for (const type of ['pointerdown', 'click', 'focusin']) document.removeEventListener(type, onOutside, true);
     });
   });
-  const callWord = (media: CallMedia) => (media === 'video' ? tr('uiVideoCall') : tr('uiCall'));
+  const confirmHeading = (media: CallMedia) => tr(media === 'video' ? 'callConfirmVideo' : 'callConfirmAudio', props.name);
+  // The cost lines carry their own Details on a node-routed call with a price: the route line goes in there.
+  const costShown = () => priceReady() && nodeRoutedAudio() && quote()?.block_msat != null;
+  const stunLine = () => <p class="hint" data-call-stun-source>{callStunLabel()}</p>;
   return (
     <>
     <div class="call-buttons" data-call-buttons ref={wrap}>
@@ -5165,7 +5168,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
       </Show>
       <Show when={armed()}>
         {(media) => (
-          <div class="call-confirm" role="dialog" aria-label={`${callWord(media())} ${props.name}?`} data-call-confirm-box={media()}
+          <div class="call-confirm" role="dialog" aria-label={confirmHeading(media())} data-call-confirm-box={media()}
             onKeyDown={(e) => {
               // Tab and Shift-Tab stay inside the confirm and wrap, as in the other sheets: focus starts
               // on Ring, the last control, and leaving the box closes it, so Cancel was out of reach.
@@ -5179,7 +5182,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
               controls[next].focus();
             }}>
             <p class="call-confirm-text">
-              <strong>{callWord(media())} {props.name}?</strong>
+              <strong>{confirmHeading(media())}</strong>
               {/* A node-routed call with a minute price says it all in its one cost line below. */}
               <Show when={priceReady() && cost() !== null && !(nodeRoutedAudio() && quote()?.block_msat != null && quote()?.reservation_max_msat != null)}>{' '}<span class="hint">{tr('uiUpTo105')} {fmtAmount(cost()!, 'up')}{tr('uiNothingIsPaidUntilYouPressRing')}</span></Show>
             </p>
@@ -5189,18 +5192,20 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             </Show>
             <Show when={priceReady() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
               <MinutesConsent quote={q()} ringMsat={cost()} limitMinutes={props.actions.callLimitMinutes?.() ?? null} renews={props.actions.callHoldRenew?.() === true}
-                oneLine={betaSpendLimitsEnabled() ? fit() : null} />
+                oneLine={betaSpendLimitsEnabled() ? fit() : null} more={stunLine} />
               <Show when={contactShort() && !waits()}><p class="hint" role="note" data-call-contact-approve>{tr('callContactApproveFirst', props.name)}</p></Show>
             </>}</Show>
             <Show when={waits()} fallback={<Show when={velocity()}><p class="hint" role="status" data-call-velocity>{tr('caCallVelocityBeforeRing')}</p></Show>}>
               {(w) => <p class="hint" role="status" data-call-wait={w().why ?? ''}>{callWaitText(w(), props.name)}</p>}
             </Show>
             <Show when={priceReady() && !waits() && micLineFirst()}><p class="hint" data-call-mic-first>{tr('callMicFirst')}</p></Show>
-            {/* The route finder's address is technical: only under Details. */}
-            <details class="quiet-detail" data-call-stun-detail>
-              <summary>{tr('uiDetails')}</summary>
-              <p class="hint" data-call-stun-source>{callStunLabel()}</p>
-            </details>
+            {/* The route finder's address is technical: only under Details, the cost's own when the card has one, so it shows one Details. */}
+            <Show when={!costShown()}>
+              <details class="quiet-detail" data-call-stun-detail>
+                <summary>{tr('uiDetails')}</summary>
+                {stunLine()}
+              </details>
+            </Show>
             <div class="call-confirm-actions">
               <button type="button" class="soft" data-call-confirm-cancel onClick={() => disarm()}>{tr('uiCancel')}</button>
               {/* A call that does not fit yet has no Ring to press: the line above says when it will. */}
@@ -5235,16 +5240,17 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   );
 }
 
-/** Ready for calls only with a live grant that can carry one (`callReadiness`); never from a capability alone. */
+/** Not ready for calls without a live grant that can carry one (`callReadiness`); never ready from a capability alone.
+ *  Ready says nothing: the card's Ring is the sign, so the line shows only when it has a reason to give. */
 function CallReadyLine(props: { grant: NodeGrantSummary | null; continuity: boolean; limitMinutes: number | null }) {
   const readiness = () => callReadiness({ grant: props.grant, now: Date.now(), continuity: props.continuity, limitMinutes: props.limitMinutes });
   const text = () => {
     const r = readiness();
-    if (r.ready) return tr('caCallReady');
+    if (r.ready) return null;
     return r.reason === 'window_short' ? tr('caCallNotReadyWindowShort', r.minutesLeft)
       : r.reason === 'call_limit' ? tr('caCallNotReadyCallLimit') : tr('caCallNotReadyNoGrant');
   };
-  return <p class="hint" role="status" data-call-ready={readiness().ready ? 'ready' : 'not-ready'}>{text()}</p>;
+  return <Show when={text()}>{(t) => <p class="hint" role="status" data-call-ready="not-ready">{t()}</p>}</Show>;
 }
 
 /** What the card says about the far picture, when there is something to say. */
@@ -5270,7 +5276,7 @@ function holdLength(q: CallQuote): string {
   return tr('callLimitMinutes', String(minutes));
 }
 
-function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; limitMinutes?: number | null; renews?: boolean; oneLine?: { minutes: number; mostMsat: number } | null }) {
+function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; limitMinutes?: number | null; renews?: boolean; oneLine?: { minutes: number; mostMsat: number } | null; more?: () => JSX.Element }) {
   // What a call takes on this box: its call limit's minutes (price and routing) plus the ring.
   // This is what the call's approval is sized to, said as "at most" before Ring.
   const onThisBox = () => {
@@ -5283,7 +5289,8 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
   // the ring (offer and hangup, with recovery: `ringMsat`) plus the consent's most held for the
   // minutes (`max_hold_msat` = `reservation_max_msat`), which renewals never raise.
   const whole = () => props.ringMsat != null && props.quote.reservation_max_msat != null ? props.ringMsat + props.quote.reservation_max_msat : null;
-  const rules = () => (
+  // `more`: other lines for the card's one Details (the route), when no outer Details holds them.
+  const rules = (more?: () => JSX.Element) => (
     <>
       <p class="hint" data-call-minute-price>{tr('uiCallMinutePrice', fmtAmount(props.quote.block_msat!, 'up'), fmtAmount(props.quote.block_max_routing_fee_msat ?? 0, 'up'))}</p>
       <Show when={props.quote.reservation_max_msat != null}>
@@ -5292,7 +5299,11 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
         <details class="quiet-detail" data-call-reservation-detail>
           <summary>{tr('uiDetails')}</summary>
           <p class="hint">{tr('uiCallReservationMax', fmtAmount(props.quote.reservation_max_msat!, 'up'))}</p>
+          {more?.()}
         </details>
+      </Show>
+      <Show when={props.quote.reservation_max_msat == null && more}>
+        {(m) => <details class="quiet-detail" data-call-cost-detail><summary>{tr('uiDetails')}</summary>{m()()}</details>}
       </Show>
     </>
   );
@@ -5307,9 +5318,10 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
         <summary>{tr('uiDetails')}</summary>
         <p class="hint" data-call-cost-parts>{tr('callCostParts', fmtAmount(props.quote.block_max_routing_fee_msat ?? 0, 'up'), fmtAmount(one()!.mostMsat - one()!.minutes * ((props.quote.block_msat ?? 0) + (props.quote.block_max_routing_fee_msat ?? 0)), 'up'), String(one()!.minutes))}</p>
         {rules()}
+        {props.more?.()}
       </details>
     </>}>
-    <Show when={whole()} fallback={rules()}>
+    <Show when={whole()} fallback={rules(props.more)}>
       {(w) => (
         <>
           <p class="call-cost-line" data-call-cost-line={w()}>
@@ -5327,6 +5339,7 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
           <details class="quiet-detail" data-call-cost-detail>
             <summary>{tr('uiDetails')}</summary>
             {rules()}
+            {props.more?.()}
           </details>
         </>
       )}

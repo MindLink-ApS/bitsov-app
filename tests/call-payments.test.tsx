@@ -2347,19 +2347,32 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_signal')).toHaveLength(0);
   });
   it.each([
-    ['en', 'a whole day', 86_400_000, [], 'Ready for calls'],
-    ['da', 'a whole day', 86_400_000, [], 'Klar til opkald'],
-    ['en', 'five minutes on a continuity node', 5 * 60_000 - 1_000, ['call_continuity_v1'], 'Ready for calls'],
+    ['en', 'a whole day', 86_400_000, [], null],
+    ['da', 'a whole day', 86_400_000, [], null],
+    ['en', 'five minutes on a continuity node', 5 * 60_000 - 1_000, ['call_continuity_v1'], null],
     ['en', 'five minutes', 5 * 60_000 - 1_000, [], 'Not ready for calls: your box’s approval ends in 5 min, before a call could end.'],
     ['da', 'five minutes', 5 * 60_000 - 1_000, [], 'Ikke klar til opkald: godkendelsen fra din boks udløber om 5 min, før et opkald kan nå at slutte.'],
     ['en', 'an expired grant', -1_000, ['call_continuity_v1', 'standing_allowance_v1'], 'Not ready for calls yet: your box has not approved spending for this app.'],
     ['da', 'an expired grant', -1_000, ['standing_allowance_v1'], 'Ikke klar til opkald endnu: din boks har ikke godkendt betalinger for denne app.'],
-  ] as const)('the ring confirm says whether calls are ready (%s, %s)', async (lang, _name, left, capabilities, said) => {
+  ] as const)('the ring confirm says why calls are not ready, and nothing when they are (%s, %s)', async (lang, _name, left, capabilities, said) => {
     stubHost({ grant: { ...SHORT(), expires_at_ms: Date.now() + left }, replies: { node_overview: OVERVIEW([...capabilities]) } });
     await openShell(); setLanguagePref(lang);
     $<HTMLButtonElement>('[data-call="audio"]')!.click();
-    await vi.waitFor(() => expect($('[data-call-ready]')?.textContent).toBe(said));
-    expect($('[data-call-ready]')!.getAttribute('data-call-ready')).toBe(said.startsWith('Ready') || said.startsWith('Klar') ? 'ready' : 'not-ready');
+    if (said === null) {
+      // Ready says nothing: the card's Ring is the sign.
+      await vi.waitFor(() => expect($('[data-call-cost-line], [data-call-cost-one]')).not.toBeNull());
+      expect($('[data-call-ready]')).toBeNull();
+      expect(visibleText($('[data-call-confirm-box]')!)).not.toMatch(/Ready for calls|Klar til opkald/);
+      // A heading in plain words, and one Details holding both the cost rules and the route.
+      const box = $('[data-call-confirm-box]')!;
+      expect(box.querySelector('.call-confirm-text strong')?.textContent).toMatch(lang === 'da' ? /^Ring til .+\?$/ : /^Call .+\?$/);
+      expect([...box.querySelectorAll('details')].filter((d) => !d.parentElement!.closest('details'))).toHaveLength(1);
+      expect(box.querySelector('[data-call-cost-detail] [data-call-stun-source]')).not.toBeNull();
+      expect(box.querySelector('[data-call-stun-detail]')).toBeNull();
+    } else {
+      await vi.waitFor(() => expect($('[data-call-ready]')?.textContent).toBe(said));
+      expect($('[data-call-ready]')!.getAttribute('data-call-ready')).toBe('not-ready');
+    }
     expect(visibleText($('[data-call-confirm-box]')!)).not.toMatch(/konsensus\s|--op\b|--config\b|Terminal/);
   });
 
