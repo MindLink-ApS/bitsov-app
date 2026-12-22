@@ -1,9 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'solid-js/web';
+import { afterEach, describe, expect, it } from 'vitest';
 import { setLanguagePref } from '../src/i18n';
 import { sendPrecheck, type SendPrecheckInput } from '../src/control/sendPrecheck';
-import { DEFAULT_SPEND_BOUNDS, HARD_MAX_SPEND_BOUNDS, WEEKLY_BUDGET_TERMS_BETA, WEEKLY_BUDGET_TERMS_STANDARD, weeklyBudgetTerms, weeklyOffer, type ApprovalView, type DeviceKeysView } from '../src/control/ownerApproval';
-import { INVOICE_GRANT_APPROVALS_ADDED, INVOICE_GRANT_WINDOW_SECS, InvoiceGrantButton, askOtherDevice, invoiceGrantFits, invoiceGrantOffer } from '../src/control/invoiceGrant';
+import { DEFAULT_SPEND_BOUNDS, HARD_MAX_SPEND_BOUNDS, WEEKLY_BUDGET_TERMS_BETA, WEEKLY_BUDGET_TERMS_STANDARD, weeklyBudgetTerms, weeklyOffer, type DeviceKeysView } from '../src/control/ownerApproval';
 import { allIn } from '../src/control/format';
 import type { BudgetView, NodeGrantSummary, SpendBoundsView } from '../src/control/types';
 
@@ -103,89 +101,5 @@ describe('the checks before Confirm use the reported figures', () => {
 
   it('a 5 000-sat payment passes on a beta box with a beta grant', () => {
     expect(sendPrecheck(input())).toBeNull();
-  });
-});
-
-describe('an invoice above the weekly window: a device spend grant, its own press', () => {
-  const view = (status: ApprovalView['status'], over: Partial<ApprovalView> = {}): ApprovalView => ({
-    op_id: 'op1', node: 'n', client_id: 'c', client_pubkey: 'p', epoch: 1, grant_op: null, nonce: 'x', expires_at: NOW / 1000 + 300,
-    request: { kind: 'spend_grant', terms: { budget_msat: allIn(5_000_000), per_call_max_msat: allIn(5_000_000), window_secs: INVOICE_GRANT_WINDOW_SECS } },
-    approval_message: 'm', status, owner_action: null, ...over,
-  });
-
-  it('offered only where another owner device can approve, at most what the box allows for one payment', () => {
-    expect(invoiceGrantOffer(CAPS, keys(), 'aa', bounds(), NOW)).toEqual({ names: ['iPhone'], perPaymentMaxMsat: 6_010_000 });
-    // Never self-approved: this device alone, approvals off, a key-change pause, or no device approvals at all.
-    expect(invoiceGrantOffer(CAPS, keys({ owner_device_count: 1, device_keys: [keys().device_keys[0]] }), 'aa', bounds(), NOW)).toBeNull();
-    expect(invoiceGrantOffer(CAPS, keys({ device_approvals: 'disabled' }), 'aa', bounds(), NOW)).toBeNull();
-    expect(invoiceGrantOffer(CAPS, keys({ owner_key_cooldown_until: NOW / 1000 + 60 }), 'aa', bounds(), NOW)).toBeNull();
-    expect(invoiceGrantOffer(['owner_device_approval_weekly_budget_v1'], keys(), 'aa', bounds(), NOW)).toBeNull();
-    expect(invoiceGrantOffer(CAPS, null, 'aa', bounds(), NOW)).toBeNull();
-    // A box that does not report bounds: the defaults.
-    expect(invoiceGrantOffer(CAPS, keys(), 'aa', null, NOW)?.perPaymentMaxMsat).toBe(2_500_000);
-  });
-
-  it('fits an invoice the open window cannot pay, never one above the box', () => {
-    const offer = { names: [], perPaymentMaxMsat: 6_010_000 };
-    expect(invoiceGrantFits(offer, 'invoice', allIn(5_000_000), 'per_payment', true)).toBe(true);
-    expect(invoiceGrantFits(offer, 'invoice', allIn(5_000_000), 'grant_left', true)).toBe(true);
-    expect(invoiceGrantFits(offer, 'invoice', allIn(5_000_000), null, false)).toBe(true);
-    expect(invoiceGrantFits(offer, 'invoice', allIn(5_000_000), null, true)).toBe(false);
-    expect(invoiceGrantFits(offer, 'invoice', allIn(6_001_000), 'per_payment', true)).toBe(false);
-    expect(invoiceGrantFits(offer, 'keysend', allIn(5_000_000), 'per_payment', true)).toBe(false);
-    expect(invoiceGrantFits(offer, 'invoice', allIn(5_000_000), 'spendable', true)).toBe(false);
-    expect(invoiceGrantFits(null, 'invoice', allIn(5_000_000), 'per_payment', true)).toBe(false);
-  });
-
-  it('asks for exactly the all-in amount, waits for the other device, then opens: one more approval', async () => {
-    vi.useFakeTimers();
-    try {
-      const statuses: ApprovalView['status'][] = ['pending', 'consumed'];
-      const actions = {
-        request: vi.fn(async (_msat: number) => ({ ok: true as const, value: view('pending') })),
-        status: vi.fn(async (_op: string) => ({ ok: true as const, value: view(statuses.shift() ?? 'consumed') })),
-        open: vi.fn(async (_op: string) => ({ ok: true as const, value: { state: 'open' } as never })),
-      };
-      const done = askOtherDevice(actions, allIn(5_000_000), () => true);
-      await vi.advanceTimersByTimeAsync(10_000);
-      const r = await done;
-      expect(r.ok).toBe(true);
-      expect(actions.request).toHaveBeenCalledWith(5_010_000);
-      expect(actions.open).toHaveBeenCalledWith('op1');
-      expect(actions.open).toHaveBeenCalledTimes(1);
-      expect(INVOICE_GRANT_APPROVALS_ADDED).toBe(1);
-      expect(INVOICE_GRANT_WINDOW_SECS).toBe(600);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('an expired request opens nothing and says so', async () => {
-    vi.useFakeTimers();
-    try {
-      const actions = {
-        request: vi.fn(async (_msat: number) => ({ ok: true as const, value: view('pending') })),
-        status: vi.fn(async (_op: string) => ({ ok: true as const, value: view('expired') })),
-        open: vi.fn(async (_op: string) => ({ ok: true as const, value: { state: 'open' } as never })),
-      };
-      const done = askOtherDevice(actions, allIn(5_000_000), () => true);
-      await vi.advanceTimersByTimeAsync(10_000);
-      const r = await done;
-      expect(r.ok).toBe(false);
-      expect(actions.open).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('the press says who approves and how much, in plain words, Danish too', () => {
-    const host = document.createElement('div');
-    const dispose = render(() => <InvoiceGrantButton offer={{ names: ['iPhone'], perPaymentMaxMsat: 6_010_000 }} allInMsat={5_010_000} busy={false} onAsk={() => undefined} />, host);
-    expect(host.querySelector('[data-send-other-device]')?.textContent).toBe('Ask iPhone to approve this payment of 5\u202f010 sats');
-    dispose();
-    setLanguagePref('da');
-    const da = render(() => <InvoiceGrantButton offer={{ names: [], perPaymentMaxMsat: 6_010_000 }} allInMsat={5_010_000} busy={false} onAsk={() => undefined} />, host);
-    expect(host.querySelector('[data-send-other-device]')?.textContent).toBe('Bed din anden enhed godkende denne betaling på 5\u202f010 sats');
-    da();
   });
 });

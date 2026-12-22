@@ -138,14 +138,6 @@ weekly), keeps this version's defaults: 2 500 / 2 500 / 17 500 / 1 000 sats.
   numbers before a self approval.
 - The checks before Confirm also say the box's per-payment and 10-minute
   numbers, but only ones the box reported.
-- Weekly-budget windows pay messages and calls, never an invoice. An invoice
-  the open window cannot pay gets its own press: it asks another owner device
-  for a spend grant of exactly its all-in amount for ten minutes
-  (`invoice_grant_request`), never above the box's per-payment bound and never
-  self-approved. After that device approves, `invoice_grant_open` opens the
-  window over exactly that grant, if nothing was locked, cancelled or paused
-  since; Review and Confirm follow as for any payment. It adds one approval,
-  on the other device, per such payment.
 - A new test-network box made by this app gets the beta `[spend]` section
   (6 010 / 25 000 / 25 000 / 12 100 sats) only under the flag and only when the
   bundled box version takes it (v0.3.0-rc28 or later; earlier boxes refuse

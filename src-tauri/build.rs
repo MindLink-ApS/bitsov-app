@@ -131,8 +131,6 @@ fn main() {
             "spend_cancel",
             "owner_approval_request",
             "owner_approval_status",
-            "invoice_grant_request",
-            "invoice_grant_open",
             "owner_approvals_pending",
             "owner_approval_approve",
             "weekly_budget_self_approve",

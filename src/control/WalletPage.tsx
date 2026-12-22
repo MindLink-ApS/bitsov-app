@@ -28,7 +28,6 @@ import { ambiguousThousands, amountText, inPaymentBounds, MAX_PAYMENT_MSAT, MIN_
 import { denom } from './prefs';
 import type { BudgetView, CustodyMode, FundingAddress, InvoiceAmount, InvoiceStatus, InvoiceView, Message, PaymentReceipt, SpendView, WalletOverview } from './types';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
-import { askOtherDevice, InvoiceGrantButton, invoiceGrantFits, type InvoiceGrantActions, type InvoiceGrantOffer } from './invoiceGrant';
 import { CustodyBadgeView } from './custody';
 import { spendLine } from './state';
 import {
@@ -156,8 +155,6 @@ export function WalletPage(props: {
   spend: SpendView | null;
   /** The budget book and the node grant: Send checks its limits before Confirm. */
   budget?: BudgetView | null;
-  /** Another owner device can approve one invoice the open window cannot pay; null where none can. */
-  invoiceGrant?: { offer: InvoiceGrantOffer; actions: InvoiceGrantActions } | null;
   /** The one tap that opens the ten-minute window (the composer's SpendBar). */
   spendGate: JSX.Element;
   pendingResult?: JSX.Element;
@@ -380,7 +377,7 @@ export function WalletPage(props: {
           </Match>
           <Match when={props.tab === 'send'}>
             <SendView moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions}
-              budget={props.budget ?? null} spendableSats={spendNow(props.wallet, notReady())} invoiceGrant={props.invoiceGrant ?? null} />
+              budget={props.budget ?? null} spendableSats={spendNow(props.wallet, notReady())} />
           </Match>
         </Switch>
         </Show>
@@ -741,7 +738,6 @@ type Review =
 function SendView(props: {
   moneyBlocked: boolean; hold: string | null; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions;
   budget: BudgetView | null; spendableSats: number | null;
-  invoiceGrant?: { offer: InvoiceGrantOffer; actions: InvoiceGrantActions } | null;
 }) {
   const [amount, setAmount, amountCleared] = createAmountDraft();
   const [to, setTo] = createSignal('');
@@ -817,31 +813,6 @@ function SendView(props: {
     if (props.spend?.state === 'pending') return t('uiWaitingForApproval');
     if (props.spend?.state === 'unavailable') return t('uiSpendingUnavailable');
     return t('uiApproveSpending');
-  };
-
-  // An invoice the open window cannot pay: its own press asks another owner
-  // device for exactly this payment; Review and Confirm follow as always.
-  const [grantWaiting, setGrantWaiting] = createSignal(false);
-  const [grantError, setGrantError] = createSignal<string | null>(null);
-  let sendAlive = true;
-  onCleanup(() => { sendAlive = false; });
-  createEffect(on([amount, to], () => setGrantError(null), { defer: true }));
-  const grantFits = () => {
-    const p = planned();
-    const g = props.invoiceGrant;
-    if (!g || !p || props.moneyBlocked || props.hold) return null;
-    return invoiceGrantFits(g.offer, p.kind, p.maxMsat, precheck()?.code ?? null, line().open) ? { offer: g.offer, allInMsat: p.maxMsat } : null;
-  };
-  const askGrant = async () => {
-    const fit = grantFits();
-    const g = props.invoiceGrant;
-    if (!fit || !g || busy() || grantWaiting()) return;
-    setGrantError(null);
-    setGrantWaiting(true);
-    const r = await askOtherDevice(g.actions, fit.allInMsat, () => sendAlive);
-    if (!sendAlive) return;
-    setGrantWaiting(false);
-    if (!r.ok) setGrantError(r.error.message);
   };
 
   const openReview = async (e: Event) => {
@@ -928,16 +899,6 @@ function SendView(props: {
               <button type="submit" class="primary soft money" data-send-review disabled={!ready() && !approvable()}>{buttonLabel()}</button>
             </div>
             <Show when={precheckLine()}>{(p) => <p class="err-note" role="status" data-send-precheck={p().code}>{p().line}</p>}</Show>
-            <Show when={grantFits()}>
-              {(fit) => (
-                <div data-send-invoice-grant>
-                  <p class="hint">{t('invoiceGrantHint')}</p>
-                  <InvoiceGrantButton offer={fit().offer} allInMsat={fit().allInMsat} busy={busy() || grantWaiting()} onAsk={() => void askGrant()} />
-                  <Show when={grantWaiting()}><p class="hint" role="status" data-send-grant-waiting>{t('invoiceGrantWaiting')}</p></Show>
-                </div>
-              )}
-            </Show>
-            <Show when={grantError()}>{(e) => <p class="err-note" role="status" data-send-grant-error>{e()}</p>}</Show>
             <Show when={props.moneyBlocked}><p class="hint" data-send-blocked>{t('extraPaymentsAreNotReadyYet')}</p></Show>
             <Show when={!props.moneyBlocked && props.hold}><p class="hint" data-send-hold>{props.hold}</p></Show>
             <Show when={!props.moneyBlocked && !line().open}>

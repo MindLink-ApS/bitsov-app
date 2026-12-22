@@ -39,7 +39,6 @@ import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQr
 import { appPlatform, deviceWord, isMobilePlatform } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
-import { invoiceGrantOffer } from './invoiceGrant';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, weeklyBudgetTerms, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
 import { sendPromptReason } from './sendPrompt';
@@ -2937,31 +2936,6 @@ export function ControlCenter(props: Props) {
     invoice: (msat, note) => actions.invoice(WALLET, msat, note),
     approve: async () => { await actions.approve(); },
   };
-  // One invoice the open window cannot pay: a spend grant approved on another owner device (never this one).
-  const walletInvoiceGrant = () => {
-    const request = source.invoiceGrantRequest?.bind(source);
-    const open = source.invoiceGrantOpen?.bind(source);
-    const offer = request && open
-      ? invoiceGrantOffer(overview()?.capabilities, approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, budget()?.spend_bounds, now())
-      : null;
-    if (!offer || !request || !open) return null;
-    return {
-      offer,
-      actions: {
-        request: (allInMsat: number) => act(() => request(allInMsat)),
-        status: (opId: string) => act(() => source.approvalStatus(opId)),
-        open: async (opId: string) => {
-          spendEpoch += 1;
-          const r = await act(() => open(opId));
-          spendEpoch += 1;
-          if (r.ok) setSpend(r.value);
-          else void loadSpend();
-          void loadBudget();
-          return r;
-        },
-      },
-    };
-  };
   const openWallet = (tab: WalletTab = 'activity') => {
     // Settings is replaced by Wallet; its hidden controls cannot receive focus on return.
     walletReturnFocus = contextOpen() ? settingsReturnFocus : document.activeElement as HTMLElement | null;
@@ -3640,7 +3614,6 @@ export function ControlCenter(props: Props) {
             spendHeld={!!queue.blocked()}
             spend={spend()}
             budget={budget()}
-            invoiceGrant={walletInvoiceGrant()}
             spendGate={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}
             now={now()}
             ownId={ownId()}

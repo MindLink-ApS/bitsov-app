@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLanguagePref } from '../src/i18n';
 import { sendPrecheck, type SendPrecheckInput } from '../src/control/sendPrecheck';
-import { invoiceGrantFits } from '../src/control/invoiceGrant';
 import { allIn } from '../src/control/format';
 import type { BreakerStatus } from '../src/control/ownerApproval';
 import type { BudgetView, NodeGrantSummary } from '../src/control/types';
@@ -83,9 +82,4 @@ describe('what is left: the approval and the week are two things', () => {
     expect(sendPrecheck(input({ budget: book({ week_msat: 4_000_000, week_accounted_msat: 0 }) }))?.code).toBe('week_left');
   });
 
-  it('the other device’s grant is offered for what is left of an approval, not for the app’s own week', () => {
-    const offer = { names: [], perPaymentMaxMsat: 6_010_000 };
-    expect(invoiceGrantFits(offer, 'invoice', allIn(5_000_000), 'grant_left', true)).toBe(true);
-    expect(invoiceGrantFits(offer, 'invoice', allIn(5_000_000), 'week_left', true)).toBe(false);
-  });
 });
