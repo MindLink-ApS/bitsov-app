@@ -8595,7 +8595,8 @@ fn reply_not_admitted() -> ActionError {
 /// (`grant::PaymentCap::Grant`). When it does not, any approval would be
 /// refused after it was given: say so instead. Unknown figures change nothing.
 async fn answer_not_admitted(state: &NodeState, peer: &str) -> Option<ActionError> {
-    if !node_session_with(state, peer).await {
+    // Only a node grant's message limit refuses an answer this way: without one, ask the box nothing.
+    if state.node_grant.lock().unwrap().is_none() || !node_session_with(state, peer).await {
         return None;
     }
     let quote = read_first_contact_quote(state, peer).await.ok()?;
@@ -10571,6 +10572,9 @@ async fn do_file_send(
     max_msat: u64,
     first_contact_msat: Option<u64>,
 ) -> Result<act::FileReceipt, ActionError> {
+    // A first-contact approval this device armed for a message is never spent by a file:
+    // refused before any quote, upload or payment.
+    first_contact_self::refuse_file(state, recipient)?;
     let existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = async {
     let recipient = control::node_id(recipient).map_err(ActionError::invalid)?;
@@ -32114,6 +32118,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let refused = do_file_send(&node.state, C, "a.txt", "text/plain", "aGk=", 10000, Some(50_000)).await.unwrap_err();
         assert_eq!(refused.code, "owner_only");
         assert!(refused.message.contains("Send the message first"), "{}", refused.message);
+        assert!(!node.targets().iter().any(|t| t.contains("/files") || t.contains("/price")), "refused before any quote or upload");
         assert!(compose_bodies(&node).is_empty());
         // The message still uses it, once; then the mark is gone.
         first_contact_self::withdraw(&node.state);
