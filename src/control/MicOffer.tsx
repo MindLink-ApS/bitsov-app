@@ -2,6 +2,7 @@ import { createSignal, Show } from 'solid-js';
 import { t as tr } from '../i18n';
 import { mediaDenied, type CallMedia } from './call';
 import { MicAccessNote } from './MicAccessNote';
+import { markMicAsked } from './micFirst';
 
 /** Kept only on this device: the microphone has been offered once (allowed, refused or put off). */
 export const MIC_OFFERED_KEY = 'bitsov.mic.offered';
@@ -27,7 +28,8 @@ const [micState, setMicState] = createSignal<MicState>('unknown');
  */
 export async function askedMicrophone(getUserMedia: (c: MediaStreamConstraints) => Promise<MediaStream>, c: MediaStreamConstraints): Promise<MediaStream> {
   if (c.audio) {
-    try { localStorage.setItem(MIC_ASKED_KEY, '1'); } catch { /* Only the call's own first-time line shows again. */ }
+    // Right before the capture: the Ring confirm's first-time line (micFirst.ts) is said no more.
+    markMicAsked();
     setMicOffered(true);
   }
   try {
