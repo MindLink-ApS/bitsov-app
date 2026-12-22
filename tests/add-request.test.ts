@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { addRequest, addRequestToken, readAddRequest } from '../src/control/addRequest';
+import shared from './fixtures/person-code.json';
 import { personCode } from '../src/control/personCode';
 
 const OWN = '1'.repeat(64);
@@ -79,6 +80,11 @@ describe('the code of a person', () => {
     // Worked out outside this code.
     expect(personCode(BO)).toBe('26KN CTWB PH8Y');
     expect(personCode(BO.toUpperCase())).toBe('26KN CTWB PH8Y');
+  });
+
+  // The host works the same code out for the Touch ID sheet, from the id it signs. Both read this file.
+  it.each(shared.cases)('$id is $code', ({ id, code }) => {
+    expect(personCode(id)).toBe(code);
   });
 
   it('changes when any of those bits change, and never shows a letter that looks like another', () => {

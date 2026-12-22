@@ -163,17 +163,19 @@ it('own box: the stated invite stays up while the box status is read again and a
   const source = setup(OWN);
   source.inviteAddressMine = async () => ADDR as never;
   await openNew();
-  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Create invite'));
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
   // The address is the app's own start address, not typed.
   await vi.waitFor(() => expect($<HTMLInputElement>('[data-addr]')!.value).not.toBe(''));
   const start = $<HTMLInputElement>('[data-addr]')!.value;
   type('[data-invitee]', B);
+  type('[data-invitee-name]', 'Bo');
   $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
   await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull());
   for (let i = 0; i < 3; i++) { statusAgain(); await new Promise((done) => setTimeout(done, 20)); }
   expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull();
-  expect($<HTMLInputElement>('[data-addr]')!.value).toBe(start);
+  // The address field is folded away meanwhile: the statement still names the start address.
+  expect(text('[data-invite-own-lines]')).toContain(start);
   $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
-  await vi.waitFor(() => expect(text('[data-invite-link] code')).toBe('bitsov://invite/tok'));
+  await vi.waitFor(() => expect(text('[data-invite-link] details code')).toBe('bitsov://invite/tok'));
   expect(source.inviteOwnApprove).toHaveBeenCalledTimes(1);
 });
