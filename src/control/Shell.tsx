@@ -317,7 +317,7 @@ type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
 /** One box's drafts, by chat. */
 export type ChatDrafts = {
   /** This box and that chat, now. Taken at a press or key press; what lands later is written there, never to the box of that moment. */
-  place: (t: TrackRef) => Place;
+  placeOf: (t: TrackRef) => Place;
   same: (a: Place, b: Place) => boolean;
   /** Asked right before a send: is the app on the box of that press now? */
   isLive: (p: Place) => boolean;
@@ -2704,7 +2704,7 @@ export function ControlCenter(props: Props) {
     discardUnsent: (t, id) => dropArtifact(t, id),
     queue,
     drafts: {
-      place: placeOf,
+      placeOf,
       same: typed.same,
       isLive: typed.isLive,
       text: (p) => typed.draft(p.box, p.chat),
@@ -7069,12 +7069,12 @@ function Composer(props: {
   const drafts: ChatDrafts = props.actions.drafts ?? (() => {
     const own = createTypedText();
     return {
-      place: (t) => ({ box: '', chat: trackKey(t) }), same: own.same, isLive: () => true,
+      placeOf: (t) => ({ box: '', chat: trackKey(t) }), same: own.same, isLive: () => true,
       text: (p) => own.draft(p.box, p.chat), setText: (p, text) => own.setDraft(p.box, p.chat, text),
       byAi: (p) => own.byAi(p.box, p.chat), setByAi: (p, byAi) => own.setByAi(p.box, p.chat, byAi),
     };
   })();
-  const place = createMemo(() => drafts.place(props.track), undefined, { equals: (a, b) => a.box === b.box && a.chat === b.chat });
+  const place = createMemo(() => drafts.placeOf(props.track), undefined, { equals: (a, b) => a.box === b.box && a.chat === b.chat });
   /** Runs when another chat, or another box, takes this composer. The box saying its name is neither. */
   const onOtherPlace = (run: () => void) => createEffect(on(place, (now, before) => { if (before && !drafts.same(before, now)) run(); }));
   const draft = () => drafts.text(place());
