@@ -22,9 +22,9 @@ import { listen } from '@tauri-apps/api/event';
 import { OwnerApprovalSheets } from './OwnerApprovalSheet';
 import { FirstSpendSheet, type FirstSpendChoice } from './FirstSpendSheet';
 import { createAmountDraft } from './amountDraft';
-import { t as tr, possessive, type CopyKey, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
+import { t as tr, possessive, language, type CopyKey, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
 import { CallRepairs } from './CallRepairs';
-import { checkFacts, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
+import { checkFacts, PAYMENT_UNKNOWN_FINAL, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
 import { hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
 import { AddDevice } from '../onboarding/AddDevice';
 import { PairWords } from '../onboarding/PairWords';
@@ -48,6 +48,7 @@ import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQr
 import { appPlatform, deviceWord, isMacOS, isMobilePlatform, keepsRunningOnClose } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
+import { directPath, payPath, type PayPath, unsignedOnOneApproval } from './payOnce';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
 import { sendPromptReason } from './sendPrompt';
@@ -55,11 +56,12 @@ import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } fro
 import { knockInSendEnabled } from './knockInSend';
 import { isTestNetworkNode } from './testNetwork';
 import { setMoneyNetwork, TestMoneyMark } from './testMoney';
-import { pausedUntilText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
+import { macAwakeText, pauseHoursText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
 import { pollingSource } from './polling';
 import { deliveryPoller } from './deliveryPoll';
+import { lookAtClock } from './clockJump';
 import { readSpendPreset, saveSpendPreset } from './prefs';
 import { WelcomeHome } from './WelcomeHome';
 import { pasteOnWelcomeEnabled } from './pasteOnWelcome';
@@ -118,9 +120,10 @@ import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileN
 import { bigEmojiCount, insertEmoji, loadRecent, nextRecent, pickerMove, saveRecent } from './emoji';
 import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
-import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice, requestIn } from './bolt11';
+import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeKnown, plainName, readChatInvoice, requestIn, shortPayee } from './bolt11';
+import { provenKeyOf, setProvenKeys } from './provenKeys';
 import { CopyInvoice, OwnRequestCard, OwnText, RequestCard, requestFinal } from './RequestCards';
-import { type ChatRequest, createPaymentRecords, endAttempt, startAttempt, type PaymentRecords } from './paymentRecords';
+import { boxNowMs, boxOffsetOf, type ChatRequest, createPaymentRecords, endAttempt, heldPayment, heldText, heldWhen, markTriedUnknown, noteAttemptFrom, startAttempt, type PaymentRecords } from './paymentRecords';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import { personCode } from './personCode';
 import type { OpenInvite, InviteOwnAsk, InviteOwnDone, InviteOwnRequest, PaymentReceipt, PaymentRecord, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
@@ -139,7 +142,7 @@ import {
   outboundKind,
   type MembraneEntry,
 } from './body';
-import type { Source } from './source';
+import type { PayWho, Source } from './source';
 import {
   denom,
   setDenom,
@@ -163,7 +166,7 @@ import { addressKind, addressNote, addressRefusal, startAddress, usableAddress }
 import { recipientOffline, refusalLine, type Reach } from './offlineWords';
 import { createTailscaleWatch, TailscaleHelp } from './TailscaleHelp';
 import type { ContactReach } from './source';
-import { decideKnownFrom, decideKnownLater, invitePending, knownUndecided, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, sentInviteName, takeJoined, type JoinSign } from './inviteJoin';
+import { decideKnownFrom, decideKnownLater, forgetInvite, invitePending, knownUndecided, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, sentInviteName, takeJoined, type JoinSign } from './inviteJoin';
 import { ownNames, selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
@@ -177,6 +180,8 @@ import {
   undeliveredCopy,
   appRoomLeft,
   budgetStand,
+  roomSkipFor,
+  sendStopsAt,
   firstBudgetDefault,
   costToSend,
   deliveryFromReceipt,
@@ -210,6 +215,7 @@ import {
   firstContactSend,
   strangerName,
 } from './state';
+import { firstContactWanted } from './sendPath';
 import type {
   CallQuote,
   AdmissionPrice,
@@ -256,6 +262,8 @@ type Props = {
   onWatchSamples?: (read: (() => WatchSamples) | null) => void;
   watchUpdates?: WatchUpdates;
   watchError?: string | null;
+  /** This app runs its box on this Mac as the owner device (host `local_owner`). */
+  localOwner?: boolean;
   remote?: boolean;
   /** AuthMode::Local (rc7 fallback), independent of transport location. */
   localApproval?: boolean;
@@ -494,7 +502,14 @@ export type Actions = {
   /** Read only: the box's own payment record for each of these invoices. */
   paymentRecords: (bolt11: string[]) => Promise<PaymentRecord[]>;
   /** `maxMsat`: the cap a review already showed, sent as is; without one, the all-in cap. */
-  pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
+  /** `payee`: the host's decode the review showed, so the Touch ID text can name a proven contact. */
+  pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number, payee?: string) => Promise<Outcome<PaymentReceipt>>;
+  /** How a request is paid from here (payOnce.ts); absent keeps today's path. */
+  payPath?: () => PayPath;
+  /** Why a request cannot be paid from here, when `payPath` says it cannot. */
+  payCannotText?: () => string;
+  /** This app runs its box on this Mac (payOnce.ts): only what that box can do is offered. */
+  oneMac?: () => boolean;
   keysend: (t: TrackRef, pubkey: string, msat: number, memo: string, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
   /** A payment refused with no card, and its chat no longer on screen to say so: a card there after all. */
   paymentRefusedElsewhere: (t: TrackRef, error: ActionError) => void;
@@ -1223,6 +1238,7 @@ export function ControlCenter(props: Props) {
     if (asked < listAsked) return;
     listAsked = asked;
     setPeers(value);
+    setProvenKeys(value);
     decideKnownFrom(ownId(), value, asked);
     setRefusedSince((all) => (Object.keys(all).length === 0 ? all : Object.fromEntries(Object.entries(all).filter(([, at]) => at > asked))));
     setPeersLoaded(true);
@@ -1300,6 +1316,8 @@ export function ControlCenter(props: Props) {
   const localSelf = () => localSelfOffered() && deviceKeys()?.local_owner_device === true;
   /** This device's own key and the box's owner devices are read: remotely, or locally where the box can take self approvals. */
   const keysReadable = () => approvalsCapable() || localSelfOffered();
+  /** Another owner device is enrolled: the box will not take this Mac's own approval of a payment (node: self_approval). */
+  const notOnlyOwner = () => { const k = keysReadable() ? deviceKeys() : null; return typeof k?.owner_device_count === 'number' && k.owner_device_count > 1; };
   // A failed read is said, never shown as "nothing is waiting", and stale entries go.
   const [approvalsError, setApprovalsError] = createSignal<string | null>(null);
   // Kept outcomes outlive the Settings panel (Node → Body → Node), until Dismiss.
@@ -1339,7 +1357,7 @@ export function ControlCenter(props: Props) {
   /** Node #696: device approvals pause until then (unix ms) after an owner device change; null without a pause. */
   const approvalsPausedUntil = () => {
     const until = deviceKeys()?.owner_key_cooldown_until;
-    return typeof until === 'number' && until * 1000 > now() ? until * 1000 : null;
+    return typeof until === 'number' && until * 1000 > boxNowMs(ownId(), now()) ? until * 1000 : null;
   };
   const approvalsWaiting = () => (canApprove() ? approvals().filter((v) => v.expires_at * 1000 > now()).length : 0);
   const loadBudget = () => {
@@ -2135,10 +2153,13 @@ export function ControlCenter(props: Props) {
   const roomBudgetSkip = (peer: string, msat: number): string | null => {
     const b = budget();
     if (!b || spendLine(spend(), now()).open) return null;
-    const stand = budgetStand(b, peer, false, msat);
-    if (stand.kind === 'first') return tr('caNoBudgetForThemYetMessageThemOnceIn');
-    if (stand.kind === 'contact_used') return tr('caTheirBudgetIsUsedUpForTodayNotCharged');
-    return null;
+    switch (roomSkipFor(budgetStand(b, peer, false, msat))) {
+      case 'first': return tr('caNoBudgetForThemYetMessageThemOnceIn');
+      // Their first message costs more than the most a budget for them may be: skipped, not charged.
+      case 'first_short': return tr('firstShortButton');
+      case 'contact_used': return tr('caTheirBudgetIsUsedUpForTodayNotCharged');
+      default: return null;
+    }
   };
   const createRoom = async (picks: string[]) => {
     const room = rememberRoom(await newRoom(ownId(), picks));
@@ -2595,6 +2616,8 @@ export function ControlCenter(props: Props) {
   const stunSource = (): StunSource => (stunOff() ? 'off' : effectiveStunSource() === 'own' ? 'node' : effectiveStunSource() === 'configured' ? 'custom' : overview() ? 'none' : 'checking');
   // Closing the window ends the call here without paying; only Hang up pays.
   onCleanup(() => calls.endLocal());
+  // The lid was closed over a ring: over by the clock, though its timer has not run.
+  onCleanup(lookAtClock(() => calls.endStaleRings()));
   if (isMobilePlatform()) {
     const visibility = () => calls.setBackgrounded(document.visibilityState === 'hidden');
     document.addEventListener('visibilitychange', visibility);
@@ -2827,8 +2850,11 @@ export function ControlCenter(props: Props) {
         return { ok: false, error: { code: 'spend_unknown', message: tr('caANewerPaymentStartedCheckPendingResultAgain') } };
       }
       const facts = checkFacts(r);
+      // The box's final "unknown" for the payment the host held: kept as unknown, never offered again as unpaid.
+      if (!r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL && props.ownId) markTriedUnknown(props.ownId);
       setLastCheck({});
-      if (facts.paymentKnown) {
+      // Known either way, or the host let go of its record (the box's final "unknown").
+      if (facts.paymentKnown || facts.fenceCleared) {
         if (facts.fenceCleared) setReconciled((v) => v + 1);
         setLastReconciliation({ ...facts, text: r.ok ? r.value : r.error.message, pendingId: r.ok ? null : r.error.pending_id ?? null });
         // The check cleared the host's record (e.g. a lost Deliver again that did arrive): the app hold ends too.
@@ -2914,10 +2940,19 @@ export function ControlCenter(props: Props) {
     knownAtNode: (peer) => peerById().get(peer.toLowerCase())?.session === true,
     approvalRequest: (request) => act(() => source.approvalRequest(request)),
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
-    weeklyOffer: () => weeklyOffer(overview()?.capabilities, keysReadable() ? deviceKeys() : null, device()?.state === 'registered', now(), budget()?.spend_bounds),
+    weeklyOffer: () => {
+      // #983: an own box's owner keys are readable here too (keysReadable), not only a remote app's.
+      const offer = weeklyOffer(overview()?.capabilities, keysReadable() ? deviceKeys() : null, device()?.state === 'registered', boxNowMs(ownId(), now()), budget()?.spend_bounds);
+      // The box runs on this Mac: its pause also needs the Mac on and awake.
+      return offer && props.localOwner === true && props.remote !== true ? { ...offer, onThisMac: true } : offer;
+    },
     weeklyNeeded,
+    // The box takes this Mac's own approval of a payment only while it is the box's one owner device.
+    payPath: () => { const p = payPath(overview()?.capabilities, props.localOwner === true && props.remote !== true); return p === 'one_approval' && notOnlyOwner() ? 'cannot' : p; },
+    payCannotText: () => (notOnlyOwner() ? tr('payCannotNotOnlyOwner') : tr('payCannotYet')),
+    oneMac: () => props.localOwner === true && props.remote !== true,
     weeklyBox,
-    approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
+    approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, boxNowMs(ownId(), now())),
     // Never asked on an old report (the box did not answer its terms just now): the card shows no button then.
     // Asks exactly what the card shows at the press; never on an old report (the card shows no button then).
     weeklyAsk: (terms) => budget()?.spend_bounds?.old === true
@@ -3155,15 +3190,30 @@ export function ControlCenter(props: Props) {
     readInvoice: (bolt11) => act(() => source.invoiceAmount(bolt11)),
     lastCheck,
     paymentRecords: (bolt11) => source.paymentRecords(bolt11),
-    pay: async (t, bolt11, msat, maxMsat) => {
+    pay: async (t, bolt11, msat, maxMsat, payee) => {
+      // On the box's own Mac a request is paid by one approval for exactly it,
+      // or not at all: never through a spend window that cannot pay it.
+      const path = actions.payPath?.() ?? 'window';
+      if (path === 'cannot') return { ok: false, error: { code: 'pay_once_unavailable', message: actions.payCannotText?.() ?? tr('payCannotYet') } };
       paymentGeneration++;
       const box = props.ownId;
       const hash = invoicePaymentHash(bolt11);
       // Before it leaves: a restart in the middle never offers this request again as unpaid.
-      const attempt = hash && box ? startAttempt(box, hash) : null;
-      const r = await act(() => source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
+      const expiresAtMs = requestIn(bolt11)?.expiresAtMs;
+      const attempt = hash && box ? startAttempt(box, hash, undefined, typeof expiresAtMs === 'number' ? { msat, expiresAtMs } : undefined) : null;
+      const payOnce = source.payOnce;
+      const who = payWho(t, payee ?? null);
+      let r = await act(() => path === 'one_approval' && payOnce ? payOnce(bolt11, msat, maxMsat ?? allIn(msat), who) : source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
+      // The box's key was replaced recently: the app's own words, with when paying opens again if the box says.
+      if (!r.ok && r.error.code === 'approval_key_cooldown') r = { ok: false, error: { ...r.error, message: await keyChangedText(() => source.deviceKeys(), boxNowMs(box), actions.oneMac?.() === true) } };
+      // An earlier payment with no final result holds this one back: what it was, and until when.
+      if (!r.ok && r.error.code === 'pay_refused' && r.error.reason === 'payment_unresolved' && box) r = { ok: false, error: { ...r.error, message: heldRefusalText(box, hash, r.error) } };
+      // Not final yet: the box's own word on from when it can end as unknown.
+      if (r.ok && typeof r.value.unknown_from_ms === 'number' && hash && box && attempt) noteAttemptFrom(box, hash, attempt, r.value.unknown_from_ms);
       // Proof about this attempt only: another window's try at the same request keeps its own mark.
-      if (hash && box && attempt) endAttempt(box, hash, attempt, (r.ok ? r.value.status === 'failed' : provenUnpaid(r.error.code)) ? 'not_paid' : 'open');
+      // On one approval, Touch ID that never signed also proves this attempt unpaid: nothing was saved or sent.
+      const unpaid = (code: string) => provenUnpaid(code) || (path === 'one_approval' && unsignedOnOneApproval(code));
+      if (hash && box && attempt) endAttempt(box, hash, attempt, !r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL ? 'unknown' : (r.ok ? r.value.status === 'failed' : unpaid(r.error.code)) ? 'not_paid' : 'open');
       void loadBudget();
       if (r.ok) {
         addArtifact(t, { type: 'payment', receipt: r.value, invoice: bolt11, at: r.value.paid_at_ms });
@@ -3307,6 +3357,8 @@ export function ControlCenter(props: Props) {
     keysend: (pubkey, msat, memo, maxMsat) => actions.keysend(WALLET, pubkey, msat, memo, maxMsat),
     invoice: (msat, note) => actions.invoice(WALLET, msat, note),
     approve: async () => { await actions.approve(); },
+    payPath: () => actions.payPath?.() ?? 'window',
+    oneMac: () => actions.oneMac?.() === true,
   };
   const openWallet = (tab: WalletTab = 'activity') => {
     // Settings is replaced by Wallet; its hidden controls cannot receive focus on return.
@@ -3698,6 +3750,7 @@ export function ControlCenter(props: Props) {
                     allowances={allowances}
                     ownId={ownId()}
                     homeNetwork={overview()?.network ?? null}
+                    ownLightningKey={overview()?.lightning_node_pubkey ?? null}
                     nameOf={nameOf}
                     quote={quote()}
                     quoteError={quoteError()}
@@ -3830,7 +3883,7 @@ export function ControlCenter(props: Props) {
               stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={<>
               {/* Node #696: after an owner device was added or removed, approvals pause; said once, plainly. */}
               <Show when={approvalsCapable() && approvalsPausedUntil()}>
-                {(until) => <p class="spend-line" data-approvals-paused><span class="dot warn" /> <span class="line-text">{tr('weeklyPaused', pausedUntilText(until()))}</span></p>}
+                {(until) => <p class="spend-line" data-approvals-paused><span class="dot warn" /> <span class="line-text">{tr('weeklyPaused', pauseHoursText(until(), boxNowMs(ownId(), now())))}{macAwakeText(props.localOwner === true && props.remote !== true)}</span></p>}
               </Show>
               {/* A discovery error shows on its own, even when the very first read failed. */}
               <Show when={canApprove() || (approvalsCapable() && approvalsError() !== null)}>
@@ -4042,6 +4095,8 @@ export function ControlCenter(props: Props) {
         {(tab) => (
           <PairingActivityProvider onActivity={active => { walletBusy = active; }}>
           <WalletPage
+            homeNetwork={overview()?.network ?? null}
+            ownLightningKey={overview()?.lightning_node_pubkey ?? null}
             tab={tab()}
             onTab={setWalletTab}
             onClose={closeWallet}
@@ -4639,6 +4694,7 @@ function Conversation(props: {
   ownId: string;
   /** This node's Bitcoin network, when the host knows it. */
   homeNetwork: string | null;
+  ownLightningKey?: string | null;
   nameOf: (id: string) => string;
   quote: PriceQuote | null;
   quoteError?: { error: unknown };
@@ -5022,6 +5078,9 @@ function Conversation(props: {
                         onPay={props.track.kind === 'peer' ? (bolt11) => setPayRequest({ seq: ++payRequestSeq, bolt11 }) : undefined}
                         readInvoice={props.track.kind === 'peer' ? props.actions.readInvoice : undefined}
                         paidInvoices={paidInvoices()}
+                        payCannot={props.actions.payPath?.() === 'cannot'}
+                        payCannotWhy={props.actions.payCannotText?.()}
+                        payHolds={props.actions.payPath?.() === 'one_approval'}
                         records={records}
                         callActions={props.actions}
                         voiceUrl={props.actions.voiceUrl}
@@ -5066,6 +5125,8 @@ function Conversation(props: {
         admissionResume={props.artifacts.flatMap((a) => a.type === 'restored' ? [a.op] : a.type === 'failed' && !a.confirmedBy && a.op ? [a.op] : [])
           .find((op) => op.state === 'admission_resumable' && props.track.kind === 'peer' && op.peer === props.track.id)}
         ownId={props.ownId}
+        homeNetwork={props.homeNetwork}
+        ownLightningKey={props.ownLightningKey ?? null}
         moneyBlocked={props.moneyBlocked}
         linkDown={props.linkDown}
         track={props.track}
@@ -5107,23 +5168,39 @@ function Conversation(props: {
 }
 
 /**
- * Invoice payee naming is intentionally conservative: this helper does not
- * consume the node-reported GET /peers ln_pubkey mapping used by in-call Pay.
- * Invoice review therefore displays the decoded Lightning key, not a contact name.
+ * Payee line. The contact is named only when the payee is the Lightning key
+ * the box proved for them (`provenKeys.ts`); a key they merely claim is never
+ * read. Another proven key: the bill is not theirs. None: said once, plainly.
+ * The payee is only ever the host's decode (`InvoiceAmount.payee`).
  */
-const contactLightningId = (_peer: string): string | null => null;
-
-/**
- * Payee line: never asserts that the chat contact owns the invoice. An
- * invoice's payee is only ever the host's decode (`InvoiceAmount.payee`).
- */
-function PayeeLine(props: { payee: string; peer: string; name: string }) {
-  const v = () => payeeView(props.payee, contactLightningId(props.peer), props.name);
+function PayeeLine(props: { payee: string; peer: string; name: string; direct?: boolean }) {
+  // A typed id is no bill: named only on a match, else said plainly.
+  const v = () => {
+    const k = payeeKnown(props.payee, provenKeyOf(props.peer), props.name);
+    return props.direct && k.kind !== 'theirs' ? { ...k, kind: 'direct' as const } : k;
+  };
+  // Named only as Touch ID will name them: the owner's own plain name for the contact (payWho).
+  const said = () => plainName(petnameOf(props.peer));
   return (
-    <span class="payee" classList={{ unverified: !v().verified }} data-payee={v().verified ? 'verified' : 'unverified'} title={props.payee}>
-      {v().verified ? tr('uiPaysSLightningNode', v().text) : tr('uiPays', v().text)}
+    <span class="payee" classList={{ unverified: v().kind === 'not_theirs' }} data-payee={v().kind} title={props.payee}>
+      {v().kind === 'theirs' ? (said() ? tr('payeeTheirs', said()!, shortPayee(props.payee)) : tr('payeeTheirsKey', shortPayee(props.payee)))
+        : v().kind === 'not_theirs' ? tr('payeeNotTheirs', possessive(v().name))
+        : v().kind === 'direct' ? tr('payeeDirect', shortPayee(props.payee))
+        : tr('payeeNoName', shortPayee(props.payee))}
     </span>
   );
+}
+
+/**
+ * What the host is told for the Touch ID text: the app's language, and the
+ * contact with the owner's own name for them only when the box proved the
+ * payee is theirs. The host checks the proof again itself.
+ */
+function payWho(t: TrackRef, payee: string | null): PayWho {
+  const lang = language() === 'da' ? 'da' : 'en';
+  if (t.kind !== 'peer' || !payee) return { lang };
+  const name = plainName(petnameOf(t.id));
+  return name && payeeKnown(payee, provenKeyOf(t.id), name).kind === 'theirs' ? { lang, contact: t.id, name } : { lang };
 }
 
 type PaymentStatus = Extract<Artifact, { type: 'payment' }>['receipt']['status'];
@@ -5147,6 +5224,11 @@ function MessageView(props: {
   readInvoice?: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
   /** This thread's invoice payments since the app started, by payment hash. */
   paidInvoices?: Map<string, { status: string; at: number }>;
+  /** This box cannot pay a request at all: request cards offer no Pay, only the code for another wallet. */
+  payCannot?: boolean;
+  payCannotWhy?: string;
+  /** A payment with no answer holds back the others (the box's one-payment approval). */
+  payHolds?: boolean;
   /** The box's own payment record for the requests in this thread. */
   records?: PaymentRecords;
   callActions?: Actions;
@@ -5240,7 +5322,7 @@ function MessageView(props: {
         </Show>}
       >
         {(inv) => <RequestCard inv={inv()} name={moneyName(props.nameOf, props.m.sender)} now={props.now ?? Date.now()} blocked={!!props.moneyBlocked}
-          records={props.records} session={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!}
+          records={props.records} session={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} cannotPay={props.payCannot} cannotWhy={props.payCannotWhy} holdsOthers={props.payHolds}
           payee={<PayeeLine payee={inv().payee} peer={props.m.sender} name={moneyName(props.nameOf, props.m.sender)} />}
           check={<Show when={props.callActions}>{(acts) => <Reconcile actions={acts()} hasPending />}</Show>} />}
       </Show>
@@ -6919,6 +7001,28 @@ function VoiceNote(props: { id: string; name: string; load: (messageId: string) 
  * "not sent" only when the code proves nothing was dispatched. A room's partial
  * send keeps its own heading; it names what happened to each part.
  */
+/**
+ * The box refused because an earlier payment has no final result: the app's
+ * words, with that payment's amount when it was made here, and when the box can
+ * stop waiting for it when both its invoice and the box's clock are known.
+ */
+export function heldRefusalText(box: string, except: string | null | undefined, said: { operation_id?: string; opens_at_ms?: number }): string {
+  // A box that names the open payment's time (`unknown_from`) also says whether
+  // it is this app's (`open_op_id`); an older box says neither.
+  const tells = typeof said.opens_at_ms === 'number';
+  const held = !tells || said.operation_id ? heldPayment(box, except ?? undefined) : null;
+  const offset = boxOffsetOf(box);
+  return heldText(held?.msat ?? null, heldWhen(said.opens_at_ms ?? held?.fromBoxMs, held?.expiresAtMs, offset));
+}
+
+/** A payment refused after a recent key change, with the end of the pause when the box gives it; never a guessed time. */
+export async function keyChangedText(read: () => Promise<DeviceKeysView>, boxNowMs = Date.now(), onThisMac = false): Promise<string> {
+  const until = await read().then((k) => k?.self_approval_cooldown_until, () => null);
+  return typeof until === 'number' && Number.isFinite(until) && until > 0
+    ? tr('payKeyChanged', pauseHoursText(until * 1000, boxNowMs), macAwakeText(onThisMac))
+    : tr('payKeyChangedNoDate', macAwakeText(onThisMac));
+}
+
 /** Refusals the chat keeps no card for: an approval, a budget rule, a moved price or a box not ready is said where the owner acts. */
 const refusalHasCard = (e: ActionError) =>
   isChainUnavailable(e) || (e.code !== 'not_ready' && !needsApproval(e) && !isBudgetStop(e) && outboundKind(e) !== 'price' && e.code !== 'readmission_capped' && e.code !== 'readmission_quoted');
@@ -7664,10 +7768,10 @@ function InCallPay(props: {
 
 type Mode = 'message' | 'pay' | 'request' | 'file';
 /** An invoice review: only the host's decode, paid as its canonical string. */
-const invoiceReview = (read: InvoiceAmount): PayReview => ({ kind: 'invoice', bolt11: read.bolt11, msat: read.amount_msat, payee: read.payee });
+const invoiceReview = (read: InvoiceAmount): PayReview => ({ kind: 'invoice', bolt11: read.bolt11, msat: read.amount_msat, payee: read.payee, description: read.description ?? null });
 
 type PayReview =
-  | { kind: 'invoice'; bolt11: string; msat: number; payee: string }
+  | { kind: 'invoice'; bolt11: string; msat: number; payee: string; description?: string | null }
   | { kind: 'keysend'; pubkey: string; msat: number; memo: string };
 
 /**
@@ -7853,6 +7957,9 @@ const EMOJI_COLUMNS = 8;
 function Composer(props: {
   admissionResume?: OpView;
   ownId: string;
+  /** The box's own network and Lightning key, for the checks before a review. */
+  homeNetwork?: string | null;
+  ownLightningKey?: string | null;
   moneyBlocked: boolean;
   linkDown?: boolean;
   track: TrackRef;
@@ -8425,10 +8532,29 @@ function Composer(props: {
 
   const line = () => spendLine(props.spend, props.now);
   const spends = () => mode() !== 'request';
+  /**
+   * How this pay press pays (payOnce.ts): on the box's own Mac a request is
+   * paid by one Touch ID for exactly it, or cannot be paid yet. Messages, files
+   * and node payments keep the spend window.
+   */
+  const payWay = (): PayPath => (mode() !== 'pay' ? 'window'
+    : payKind() === 'invoice' ? props.actions.payPath?.() ?? 'window'
+    : directPath(props.actions.oneMac?.() === true));
+  /** Why this pay press cannot pay from here, in one plain line. */
+  const cannotLine = () => (payKind() === 'keysend' ? tr('payDirectCannotYet') : props.actions.payCannotText?.() ?? tr('payCannotYet'));
+  /** A spend window must be opened before this press can spend. */
+  const windowClosed = () => !line().open && payWay() === 'window';
   const target = () => (props.track as { id: string }).id;
   // The name every sentence about money in the composer uses: the name you gave the contact, else a plain
   // "New contact"; never the contact's self-chosen name. A room keeps its room name.
   const moneyWho = () => (props.track.kind === 'peer' ? peerPlainName(target()) : props.name);
+  /** An invoice's description, said as its payee's own words: "<name> writes: …". */
+  const payeeWrites = (payee: string, words: string) => {
+    const v = payeeKnown(payee, props.track.kind === 'peer' ? provenKeyOf(target()) : null, moneyWho());
+    // The same name the payee line and Touch ID say, or none.
+    const said = v.kind === 'theirs' ? plainName(petnameOf(target())) : null;
+    return tr('payPayeeWrites', said ?? tr('payThePayee'), words.trim());
+  };
   /** One contact, and this Mac approves with Touch ID. */
   const touchable = () => spends() && !room() && props.actions.device()?.state === 'registered' && props.actions.deviceApprovalRefused?.() !== true;
   /** A phone that cannot spend: every send from it is refused, so Send waits with the reason. */
@@ -8472,8 +8598,15 @@ function Composer(props: {
   // A door total the node refused before paying: never sent again as the cap.
   // Held by the Shell per contact, so it outlives this composer and other chats.
   const refusedFor = (peer: string) => props.actions.doorRefusedFor(peer);
+  /**
+   * The one decision that refuses a press before anything else, Touch ID included: its words, or null.
+   * Label, title, disabled and submit all read it, so they can never disagree.
+   */
+  const pressRefused = (): string | null => (viaBudget() && sendStopsAt(stand(), true) ? tr('firstShortButton') : null);
   /** The next tap here needs a new contact approval, not an already live grant. */
   const needsTouch = () =>
+    // A contact approval is a messaging approval: it never pays a request (F4).
+    mode() !== 'pay' &&
     // On a Mac with its own box the weekly budget is the one approval (owner decision): never a contact's too,
     // before it is approved (its card comes instead) or after (the next Send sends).
     props.actions.weeklyNeeded?.() !== true && props.actions.weeklyBox?.() !== true &&
@@ -8513,14 +8646,7 @@ function Composer(props: {
   // has no line for this peer, whatever the thread holds: inbound history
   // does not open their door for us (merge-gate finding 7). Otherwise, when
   // we have never sent to them. (A cost-free stand: `shown` depends on this.)
-  const doorWanted = () => {
-    if (room() || props.admissionResume) return false;
-    if (readmit()) return true;
-    const kind = budgetStand(budget(), target(), false, null).kind;
-    if (kind === 'first') return true;
-    if (kind === 'ok' || kind === 'contact_used' || kind === 'total_used') return false;
-    return props.firstContact;
-  };
+  const doorWanted = () => firstContactWanted(budget(), target(), room(), readmit(), !!props.admissionResume, props.firstContact);
   // Build flag VITE_TOUCH_SEND_FIRST (default off): first-message Touch ID on
   // a node whose confirmed overview names relation_envelope_id_v1, before any
   // grant exists yet.
@@ -8545,6 +8671,8 @@ function Composer(props: {
   // when they have shared no price: a contact whose price is known keeps its flow, where
   // the sheet reads the door quote when it opens.
   const composed = () => mode() === 'message' && draft().trim() !== '' && props.quote?.peer_msat === null;
+  /** The budget pays by itself now (open, not paused, not waiting for the owner): it decides every send. */
+  const budgetPays = () => { const b = budget(); return !!b && b.autopay.state === 'open' && !b.paused && !b.waiting_for_owner; };
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   createEffect(() => {
     if (props.moneyBlocked) { setDoor(null); return; }
@@ -8568,9 +8696,13 @@ function Composer(props: {
     // arrived (no session yet) has no price, Send stays disabled, and the sheet that
     // would read it can never open. Reading it asks their box for its price (their node
     // signs a quote); it approves, opens and pays nothing.
-    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null || phoneGate() !== null || composed())))) return;
+    // While the budget pays by itself, every first contact (`firstContactWanted`) reads it, whatever
+    // the stand: one its budget cannot hold (`first_short`) is stood against their door total too, so
+    // the page says the true price, door included.
+    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(budgetPays() || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null || phoneGate() !== null || composed())))) return;
     const peer = target();
-    if (untrack(door)?.peer === peer) return;
+    // Read again whenever the door is cleared (Retry, an expiry), whatever else changed.
+    if (door()?.peer === peer) return;
     const request = { peer, quote: null, loading: true };
     setDoor(request);
     if (retryTimer !== undefined) { clearTimeout(retryTimer); retryTimer = undefined; }
@@ -8659,7 +8791,7 @@ function Composer(props: {
           setInvoiceRead(r.value);
           setNote(null);
           // Same as pressing Pay: the review, with the host's reading of the invoice.
-          if (fromCard && mode() === 'pay' && payKind() === 'invoice' && !props.moneyBlocked && line().open && !busy()) {
+          if (fromCard && mode() === 'pay' && payKind() === 'invoice' && !props.moneyBlocked && !windowClosed() && !busy()) {
             setReview(invoiceReview(r.value));
           }
         } else setNote(r.error.message);
@@ -8957,6 +9089,8 @@ function Composer(props: {
 
   const label = () => {
     if (paying()) return tr('uiPaying');
+    const refused = pressRefused();
+    if (refused) return refused;
     if (deviceWait()) return tr('uiWaitingForYourOtherDevice');
     if (ownerWait()) return tr('uiWaitingForContactApproval');
     if (needsTouch()) {
@@ -8972,11 +9106,12 @@ function Composer(props: {
         case 'first': return tr('uiSendFirst', mode() === 'file' ? tr('fileNoun') : tr('messageNoun'), price);
         case 'contact_used':
         case 'total_used': return tr('uiBudgetUsedUp');
+        case 'first_short': return tr('firstShortButton');
         case 'grant_limited': return tr('uiNodeGrantLimit');
         default: return tr('uiSend230', price);
       }
     }
-    if (spends() && !line().open) {
+    if (spends() && windowClosed()) {
       if (props.spend?.state === 'pending') return tr('uiWaitingForApproval');
       if (props.spend?.state === 'unavailable') return tr('uiSpendingUnavailable');
       return canContinue('grant') ? tr('uiApproveSend') : tr('uiSend');
@@ -8987,9 +9122,12 @@ function Composer(props: {
 
   /** The Send button's text, title and accessible name: what this press does. */
   const sendTitle = () => {
+    // A press that is refused says so first, never the Touch ID it will not ask.
+    const refused = pressRefused();
+    if (refused) return refused;
     if (props.budgetStale) return tr('uiSend');
     if (liveGrantRemaining() !== null) return tr('uiSend');
-    if (!needsTouch() && !viaBudget() && spends() && !line().open && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable' && canContinue('grant')) {
+    if (!needsTouch() && !viaBudget() && spends() && windowClosed() && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable' && canContinue('grant')) {
       return tr('uiApproveSend');
     }
     if (needsTouch()) return touchLabel();
@@ -9222,7 +9360,7 @@ function Composer(props: {
       if (noteText !== null) setNote(noteText);
     } else props.actions.settleWaiting(c.track, c.bubble, reason);
   };
-  const approvalCleared = () => !needsTouch() && (viaBudget() ? stand().kind === 'ok' || stand().kind === 'first' : !spends() || line().open);
+  const approvalCleared = () => !needsTouch() && (viaBudget() ? stand().kind === 'ok' || stand().kind === 'first' : !spends() || !windowClosed());
   /**
    * The approval action answered (before busy clears, so nothing continues on
    * another approval first). Refused: the wait ends. Touch ID: its contact
@@ -9362,7 +9500,7 @@ function Composer(props: {
     if (budgetLive(c, b, now)) {
       // Allowed, but this message is over a limit the budget sets: it is not sent.
       const k = untrack(stand).kind;
-      if (k === 'contact_used' || k === 'total_used' || k === 'grant_limited') { dropConsent(BUDGET_SHORT()); return; }
+      if (k === 'contact_used' || k === 'total_used' || k === 'first_short' || k === 'grant_limited') { dropConsent(BUDGET_SHORT()); return; }
       if (!c.keySeen) setConsent({ ...c, keySeen: true });
       return;
     }
@@ -9582,6 +9720,8 @@ function Composer(props: {
     }
     if (!pressed && mode() === 'message' && !draft().trim()) return;
     if (phoneGate()) return;
+    // This box cannot pay a request yet: said before the press, and nothing is asked.
+    if (payWay() === 'cannot') { setNote(cannotLine()); return; }
     if (props.moneyBlocked || (spends() && props.budgetStale) || busy() || contactWaiting()) return;
     if (mode() === 'message' && !readmitPrice() && doorLapsed(Math.max(Date.now(), props.now))) {
       // Their quote expired: read it again, quietly, before anything is approved
@@ -9648,6 +9788,8 @@ function Composer(props: {
       setFirstSpendOpen(true);
       return;
     }
+    // Touch ID is never asked for a message the day's limit cannot hold: its line says so by the field.
+    if (pressRefused()) return;
     if (needsTouch()) {
       if (pressed) { setNote(TOUCH_AGAIN()); return; }
       // Where the host names each contact's envelope, the message waits in its
@@ -9919,7 +10061,7 @@ function Composer(props: {
       setBusy(false);
       return;
     }
-    if (spends() && !line().open) {
+    if (spends() && windowClosed()) {
       if (pressed) { setNote(tr('uiSpendingNeedsApprovingAgainPressSendToAsk')); return; }
       // The one tap asks the node for a spending window. Where the host names the
       // request or the grant it armed, the message then goes once (Approve & send).
@@ -10127,7 +10269,8 @@ function Composer(props: {
   /** The confirm tap: pays exactly the reviewed amount through the same host command. */
   const confirmPay = async () => {
     const rv = review();
-    if (!rv || props.moneyBlocked || props.budgetStale || busy() || !line().open || queue.blocked() || payPrecheck() !== null) return;
+    if (!rv || props.moneyBlocked || props.budgetStale || busy() || windowClosed() || payWay() === 'cannot' || queue.blocked() || payPrecheck() !== null) return;
+    if (notTheirs() && !anyway()) return;
     // Consumed at dispatch: a review pays at most once, whatever happens to
     // the draft while the host answers. Paying again needs a new review.
     setReview(null);
@@ -10137,7 +10280,7 @@ function Composer(props: {
     setPaying({ msat: allIn(rv.msat), track: trackKey(t) });
     const submittedRevision = composerRevision;
     const r = await (rv.kind === 'invoice'
-      ? props.actions.pay(t, rv.bolt11, rv.msat)
+      ? props.actions.pay(t, rv.bolt11, rv.msat, undefined, rv.payee)
       : props.actions.keysend(t, rv.pubkey, rv.msat, rv.memo)
     ).finally(() => setPaying(null));
     if (composerRevision === submittedRevision) {
@@ -10187,6 +10330,25 @@ function Composer(props: {
    * its Confirm: the first that fails says why, and nothing is pressed into a
    * refusal the app could have known.
    */
+  /** The box proved another Lightning key for this contact than the one this bill pays. */
+  const notTheirs = () => {
+    const rv = review();
+    return rv?.kind === 'invoice' && props.track.kind === 'peer' && payeeKnown(rv.payee, provenKeyOf(target()), moneyWho()).kind === 'not_theirs';
+  };
+  // "Pay anyway" holds for this one review only.
+  const [anyway, setAnyway] = createSignal(false);
+  createEffect(on(review, () => setAnyway(false)));
+  /** Asking for more than this box could pay at once: the friend's box probably cannot either. */
+  const requestAboveBound = () => {
+    if (mode() !== 'request' || props.track.kind !== 'peer') return null;
+    const b = props.budget?.spend_bounds;
+    const msat = amountMsat();
+    if (!b?.reported || msat === null || allIn(msat) <= b.per_payment_max_msat) return null;
+    // The largest whole-sat amount whose fee still fits the bound: what the payer can be asked for.
+    let lo = 0, hi = Math.floor(b.per_payment_max_msat / 1000);
+    while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (allIn(mid * 1000) <= b.per_payment_max_msat) lo = mid; else hi = mid - 1; }
+    return { msat: lo * 1000 };
+  };
   const payPrecheck = () => {
     if (mode() !== 'pay') return null;
     const rv = review();
@@ -10203,6 +10365,10 @@ function Composer(props: {
       target: kind === 'invoice' ? INVOICE_PAYMENTS_TARGET : KEYSEND_PAYMENTS_TARGET,
       nowMs: props.now,
       invoiceOk: kind !== 'invoice' || !inv || inv.expires_at_ms > props.now,
+      oneApproval: payWay() === 'one_approval',
+      bill: kind === 'invoice' ? (rv?.kind === 'invoice' ? { network: inv?.network ?? '', payee: rv.payee } : inv) : null,
+      homeNetwork: props.homeNetwork ?? null,
+      ownLightningKey: props.ownLightningKey ?? null,
     });
   };
   // Not ready and an unknown result already have their own words.
@@ -10210,17 +10376,19 @@ function Composer(props: {
   const payPrecheckLine = () => { const p = paying() ? null : payPrecheck(); return p && p.code !== 'not_ready' ? p : null; };
 
   // A closed spending window, money going offline or an open payment result withdraws the review.
-  createEffect(() => { if (props.moneyBlocked || props.budgetStale || !line().open || queue.blocked()) setReview(null); });
+  createEffect(() => { if (props.moneyBlocked || props.budgetStale || windowClosed() || queue.blocked()) setReview(null); });
 
   const disabled = () =>
-    phoneGate() !== null || (mode() === 'message' && !draft().trim()) || (mode() === 'file' && !file()) || props.moneyBlocked || (spends() && !!props.budgetStale) || busy() || contactWaiting() || (mode() === 'message' && priceProblem() !== null) ||
+    phoneGate() !== null || payWay() === 'cannot' || (mode() === 'message' && !draft().trim()) || (mode() === 'file' && !file()) || props.moneyBlocked || (spends() && !!props.budgetStale) || busy() || contactWaiting() || (mode() === 'message' && priceProblem() !== null) ||
     // A file to a read card dials that card first, as a message does: an expired one stops it too.
     (mode() === 'file' && cardExpired()) ||
     // A payment result is not known yet: a file never goes until it is checked.
     ((mode() === 'file' || mode() === 'pay') && queue.blocked() !== null) ||
+    // A first message its budget cannot hold stays off with Touch ID ahead too (`pressRefused`).
+    pressRefused() !== null ||
     (needsTouch() ? false : viaBudget()
-      ? ['waiting', 'contact_used', 'total_used', 'grant_limited', 'unknown'].includes(stand().kind) || ((stand().kind === 'first' || stand().kind === 'ok' || stand().kind === 'off') && !ready())
-      : spends() && !line().open
+      ? sendStopsAt(stand(), false) || ((stand().kind === 'first' || stand().kind === 'ok' || stand().kind === 'off') && !ready())
+      : spends() && windowClosed()
       ? props.spend?.state === 'pending' || props.spend?.state === 'unavailable' || props.spend === null
       : !ready());
 
@@ -10232,6 +10400,7 @@ function Composer(props: {
     if (mode() === 'file' && queue.blocked()) return queue.blocked();
     if (phoneGate()) return gatedFirstTotal() ? `${phoneGate()} ${tr('phoneSendFirstMessagePrice', moneyWho(), gatedFirstTotal()!)}` : phoneGate();
     if (mode() === 'pay' && queue.blocked()) return tr('payHoldUnknown');
+    if (payWay() === 'cannot') return cannotLine();
     if (props.moneyBlocked) return tr('firstSpendOffline');
     if (spends() && props.budgetStale) return tr('firstSpendChecking');
     if (busy()) return tr('firstSpendBusy');
@@ -10244,11 +10413,12 @@ function Composer(props: {
         case 'waiting': return tr('uiWaitingForApproval');
         case 'contact_used':
         case 'total_used': return tr('uiBudgetUsedUp');
+        case 'first_short': return tr('firstShortButton');
         case 'grant_limited': return tr('uiNodeGrantLimit');
         case 'unknown': return tr('firstSpendChecking');
       }
     }
-    if (spends() && !line().open && !viaBudget()) {
+    if (spends() && windowClosed() && !viaBudget()) {
       if (props.spend?.state === 'pending') return tr('uiWaitingForApproval');
       if (!props.spend || props.spend.state === 'unavailable') return tr('uiSpendingUnavailable');
     }
@@ -10606,24 +10776,32 @@ function Composer(props: {
                       data-pay-review data-review-msat={rv().msat} data-review-max-msat={allIn(rv().msat)}>
                       <p class="pay-review-title" id={`${reviewId}-title`}>{rv().kind === 'invoice' ? tr('uiPayThisLightningInvoice') : tr('uiPayALightningNodeDirectly')}</p>
                       <div class="pay-review-payee">
-                        <span id={`${reviewId}-payee`}><PayeeLine payee={payee()} peer={target()} name={moneyWho()} /></span>
+                        <span id={`${reviewId}-payee`}><PayeeLine payee={payee()} peer={target()} name={moneyWho()} direct={rv().kind !== 'invoice'} /></span>
                         <CopyButton text={payee()} label={tr('payCopyId')} />
                       </div>
+                      {/* The payee's own words, said as theirs: never part of what Touch ID confirms. */}
+                      <Show when={rv().kind === 'invoice' && (rv() as { description?: string | null }).description?.trim()}>
+                        {(d) => <p class="hint" data-review-description>{payeeWrites(payee(), d() as string)}</p>}
+                      </Show>
                       <TestMoneyMark />
                       <dl id={`${reviewId}-sums`}>
                         <div><dt>{tr('uiAmount')}</dt><dd data-review-amount>{fmtAmount(rv().msat, 'up')}</dd></div>
                         <div><dt>{tr('uiNetworkFee')}</dt><dd data-review-fee>{tr('uiUpTo178')} {fmtAmount(routingFee(rv().msat), 'up')}</dd></div>
                         <div><dt>{tr('uiTotalAtMost')}</dt><dd data-review-total>{shownTotal(allIn(rv().msat), [rv().msat, routingFee(rv().msat)])}</dd></div>
                         <Show when={rv().kind === 'keysend' && (rv() as { memo: string }).memo.trim()}>
-                          <div><dt>{tr('uiNote')}</dt><dd>{(rv() as { memo: string }).memo.trim()}</dd></div>
+                          <div><dt>{tr('uiNote')}</dt><dd data-review-note>{(rv() as { memo: string }).memo.trim()}</dd></div>
                         </Show>
                       </dl>
                       <span class="basis">{tr('uiYouPayTheRealFeeNeverAboveThis')}</span>
+                      {/* Said once, quietly: a payment cannot be pulled back. */}
+                      <p class="hint" data-review-no-take-back>{tr('payNoTakeBack')}</p>
                     </div>
                   );
                 }}
               </Show>
             </div>
+            {/* This box cannot pay this from here: one plain line, and Pay stays off. */}
+            <Show when={payWay() === 'cannot'}><p class="err-note" role="status" data-pay-cannot>{cannotLine()}</p></Show>
             {/* A limit the app already knows: why the button under it is off. */}
             <Show when={payPrecheckLine()}>{(p) => <p id={`${reviewId}-limit`} class="err-note" role="status" data-pay-precheck={p().code}>{p().line}</p>}</Show>
             <Show
@@ -10648,16 +10826,25 @@ function Composer(props: {
             >
               <div class="composer-bar pay-foot">
                 <button type="button" class="link" data-pay-back disabled={busy()} onClick={() => setReview(null)}>{tr('uiBack')}</button>
-                <button type="button" class="primary soft money" data-pay-confirm disabled={busy() || props.moneyBlocked || payPrecheck() !== null} aria-describedby={`${reviewId}-payee ${reviewId}-sums${payPrecheckLine() ? ` ${reviewId}-limit` : ''}`}
-                  onPointerDown={() => { pressedEarly = performance.now() - reviewShownAt < REVIEW_SETTLE_MS; }}
-                  onClick={(e) => {
-                    const early = pressedEarly && e.detail > 0;
-                    pressedEarly = false;
-                    if (early || e.detail > 1) return;
-                    void confirmPay();
-                  }}>
-                  {tr('uiConfirmAndPay')}
-                </button>
+                <Show
+                  when={!notTheirs() || anyway()}
+                  fallback={
+                    <button type="button" class="soft" data-pay-anyway disabled={busy() || props.moneyBlocked} onClick={() => setAnyway(true)}>
+                      {tr('payAnyway')}
+                    </button>
+                  }
+                >
+                  <button type="button" class="primary soft money" data-pay-confirm disabled={busy() || props.moneyBlocked || payPrecheck() !== null} aria-describedby={`${reviewId}-payee ${reviewId}-sums${payPrecheckLine() ? ` ${reviewId}-limit` : ''}`}
+                    onPointerDown={() => { pressedEarly = performance.now() - reviewShownAt < REVIEW_SETTLE_MS; }}
+                    onClick={(e) => {
+                      const early = pressedEarly && e.detail > 0;
+                      pressedEarly = false;
+                      if (early || e.detail > 1) return;
+                      void confirmPay();
+                    }}>
+                    {tr('uiConfirmAndPay')}
+                  </button>
+                </Show>
               </div>
             </Show>
           </div>
@@ -10669,6 +10856,7 @@ function Composer(props: {
               <button type="button" class="link" data-composer-close aria-label={tr('uiDone')} onClick={closePanel}>{tr('uiDone')}</button>
             </div>
             <AmountField data="request" label={tr('uiAmountToRequest')} value={amount()} onInput={setAmount} cleared={amountCleared()} />
+            <Show when={requestAboveBound()}>{(l) => <p class="hint" role="status" data-request-bound>{tr('requestAboveBound', fmtAmount(l().msat, 'down'), possessive(moneyWho()))} <TestMoneyMark /></p>}</Show>
             <input data-request-note placeholder={tr('uiWhatForEGDinner')} value={memo()} onInput={(e) => setMemo(e.currentTarget.value)} aria-label={tr('uiWhatItIsFor')} />
             <div class="composer-bar">
               <div class="cost" data-cost>
@@ -11250,9 +11438,13 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
         <Match when={!line().open}>
           <p class="spend-line">
             <span class="dot" /> {line().text}.{' '}
-            {props.spend?.state === 'expired'
-              ? tr('uiApproveAgainToKeepSending')
-              : tr('uiSendingSpendsSatsFromYourNodeOneApproval')}
+            {/* The ten-minute approval only where a console can grant it: on the box's own Mac, or where
+                the weekly budget is approved here, it leads nowhere, so the weekly budget's words. */}
+            {props.actions.oneMac?.() === true || weeklyCard(props.actions) !== null
+              ? <span data-spend-weekly>{tr('spendLineWeekly')}</span>
+              : props.spend?.state === 'expired'
+                ? tr('uiApproveAgainToKeepSending')
+                : tr('uiSendingSpendsSatsFromYourNodeOneApproval')}
           </p>
         </Match>
       </Switch>
@@ -11594,6 +11786,25 @@ function BudgetBar(props: {
                 {(to) => (
                   <button type="button" class="primary small money" data-budget-raise disabled={props.actions.moneyBlocked()} onClick={() => void props.actions.setBudget(props.target, props.room, to())}>
                     {tr('uiRaiseTo')} {fmtAmount(to(), 'up')} {tr('uiADay')}
+                  </button>
+                )}
+              </Show>
+            </div>
+          )}
+        </Match>
+        <Match when={props.stand.kind === 'first_short' && (props.stand as Extract<BudgetStandT, { kind: 'first_short' }>)}>
+          {(st) => (
+            <div class="approval budget-used" data-budget-used="first" data-first-short={st().needMsat}>
+              {/* The two numbers by the field, before Send: this message's cost and the most its budget may be. */}
+              <p>{st().again ? tr('firstShortContactLine', fmtAmount(st().needMsat, 'up'), fmtAmount(st().mostMsat, 'down'), who()) : tr('firstShortLine', fmtAmount(st().needMsat, 'up'), fmtAmount(st().mostMsat, 'down'))}</p>
+              <Show when={st().raiseTo} fallback={
+                <Show when={props.actions.openBudget}>
+                  <button type="button" class="link" data-first-short-budget onClick={() => props.actions.openBudget?.()}>{tr('firstBudgetChange')}</button>
+                </Show>
+              }>
+                {(to) => (
+                  <button type="button" class="primary small money" data-budget-raise-total disabled={props.actions.moneyBlocked()} onClick={() => void props.actions.approveBudget(to(), props.budget.preset)}>
+                    {tr('uiApprove')} {fmtAmount(to(), 'up')} {tr('uiInTotalForUpTo24Hours')}
                   </button>
                 )}
               </Show>
@@ -12337,6 +12548,8 @@ function NewTrack(props: {
   // or leaving the panel drops it; only the next press signs it.
   const [ownAsk, setOwnAsk] = createSignal<{ which: 'create' | 'redeem'; ask: InviteOwnAsk } | null>(null);
   const [cancelled, setCancelled] = createSignal(false);
+  /** The name of whoever used the invite just before it was cancelled. */
+  const [usedBy, setUsedBy] = createSignal<string | null>(null);
   const [token, setToken] = createSignal('');
   // An edit, or leaving the job, withdraws a stated act that was not yet approved, and makes any
   // answer still on its way old: it speaks of what stood here before.
@@ -12430,7 +12643,16 @@ function NewTrack(props: {
       applyDone(done, { ask: a, invited, inviting, form, known, before });
     });
   };
-  /** What an approved invite act did, kept and shown. */
+  /**
+   * Another invitation stands on the page than the one an act was about (by its id where known,
+   * else its person): what the act did is kept (records and names), but the page is left as it is.
+   */
+  const shownIsOther = (person: string, id?: string) => {
+    const m = made();
+    if (!m) return false;
+    if (id !== undefined && m.id) return m.id !== id;
+    return m.invitee?.toLowerCase() !== person.toLowerCase();
+  };
   const applyDone = (done: InviteOwnDone, at: { ask: InviteOwnAsk; invited: string; inviting: string; form: number; known: boolean | undefined; before: ReadonlyMap<string, unknown> | null | undefined }) => {
     const { ask: a, invited, inviting, form, known, before } = at;
     // The one press said the code matches, for the very id the box stated: kept with that person.
@@ -12439,20 +12661,49 @@ function NewTrack(props: {
       if (done.kind === 'invite_create') {
         rememberInvite(props.ownId, done.invitee, invited, done.expires_at_ms, { made: Date.now(), present: props.connectedNow(done.invitee), known });
         if (known === undefined) decideKnownLater(props.ownId, done.invitee, 'sent', props.askNow());
+        // Kept with the open ones whatever the page shows now; shown only where no other invitation stands.
+        setOpenInvites((list) => [{ invite_id: done.invite_id, invite_link: done.invite_link, invitee: done.invitee, addr: a.address, expires_at_ms: done.expires_at_ms },
+          ...list.filter((i) => i.invite_id !== done.invite_id)]);
+        if (shownIsOther(done.invitee)) return;
         setCancelled(false);
+        setUsedBy(null);
         setInviteCopied(null);
         setMade({ link: done.invite_link, until: done.expires_at_ms, id: done.invite_id, invitee: done.invitee, name: invited.trim(), sharedNet: addressKind(a.address) === 'private' });
       } else if (done.kind === 'invite_accept') {
         const had = before?.has(done.inviter_pubkey.toLowerCase());
         if (had === undefined) decideKnownLater(props.ownId, done.inviter_pubkey, 'accepted', props.askNow());
         else rememberAccepted(props.ownId, done.inviter_pubkey, { known: had });
-        setRedeemed({ inviter: done.inviter_pubkey, addr: done.addr, name: nameInvitedContact(done.inviter_pubkey, inviting), at: Date.now() });
+        // Named whatever the page shows now: the name typed for this invitation goes with its act.
+        const name = nameInvitedContact(done.inviter_pubkey, inviting);
         props.onAccepted();
+        // Shown where the accept field still holds this invitation (or nothing): never over another one.
+        if (form !== askRevision && token().trim()) return;
+        setRedeemed({ inviter: done.inviter_pubkey, addr: done.addr, name, at: Date.now() });
         if (form === askRevision) setToken('');
-      } else {
-        const again = remaking();
-        batch(() => { setMade(null); setRemaking(false); setCancelled(!again); });
+      } else if (done.kind === 'invite_used') {
+        // Used just before the cancel: nothing was cancelled, and they are a contact now.
+        // Named as when anyone joins through an invite: the name typed for it, kept with the invite.
+        const sent = takeJoined(props.ownId, done.invitee);
+        markReached(props.ownId, done.invitee);
         setOpenInvites((list) => list.filter((i) => i.invite_id !== done.invite_id));
+        // The record taken above and the name go with the act, whatever the page shows now.
+        const name = nameInvitedContact(done.invitee, sent?.name ?? invited);
+        // Only what is drawn depends on the page: said where this invitation (or nothing) is shown.
+        if (shownIsOther(done.invitee, done.invite_id)) return;
+        // Nothing was cancelled, so no new invite is made in its place either.
+        batch(() => { setMade(null); setRemaking(false); setCancelled(false); });
+        setUsedBy(name);
+      } else {
+        // A proven cancel: the invite this device kept is gone too, so no later connection is
+        // taken for a join through it, and nobody is waited for. By what was signed (its person
+        // and end), never by what the page shows now.
+        forgetInvite(props.ownId, a.peer, a.expiry_unix * 1000);
+        setOpenInvites((list) => list.filter((i) => i.invite_id !== done.invite_id));
+        // The page moved on to another invitation: it stays, and nothing is said or asked beside it.
+        if (shownIsOther(a.peer, done.invite_id)) { if (!ownAsk()) setRemaking(false); return; }
+        const again = remaking();
+        // The line about an invitation used before its cancel is about another one: not said beside this.
+        batch(() => { setMade(null); setRemaking(false); setCancelled(!again); setUsedBy(null); });
         // A new question about the same person, as after a paste; its approval is a press of its own.
         askedFor = again ? null : pasteRead();
         if (again) queueMicrotask(askOnce);
@@ -12466,13 +12717,13 @@ function NewTrack(props: {
     const l = lost();
     if (!l) return;
     void run(l.which, async () => {
+      // The host settles only what it signed under this operation, with its own reading of the contacts.
       const signed = { peer: l.ask.peer, address: l.ask.address, expiry_unix: l.ask.expiry_unix, invite: '-' };
-      // The box may count an accept only by a newly listed inviter: unread contacts cannot show that.
-      const knownBefore = l.before?.has(l.ask.peer.toLowerCase()) ?? true;
       let done;
-      try { done = await props.source.inviteOwnSettle(l.ask.asked, signed, knownBefore); }
+      try { done = await props.source.inviteOwnSettle(l.ask.op_id, l.ask.asked, signed); }
       catch (e) {
-        // The box says it was not done: that is an answer, and the form is there again.
+        // The box proved it was not done: that is an answer, and the form is there again.
+        // Not known (`invite_unknown`) keeps the check, and no second act is offered.
         if (asActionError(e).code === 'invite_not_done') setLost(null);
         throw e;
       }
@@ -12520,7 +12771,7 @@ function NewTrack(props: {
   const openName = (i: OpenInvite) => petnameOf(i.invitee) ?? sentInviteName(props.ownId, i.invitee) ?? '';
   const showOpen = (i: OpenInvite) => {
     batch(() => {
-      setErrs('create', undefined); setCancelled(false); setInviteCopied(null); setOwnAsk(null);
+      setErrs('create', undefined); setCancelled(false); setUsedBy(null); setInviteCopied(null); setOwnAsk(null);
       setMade({ link: i.invite_link, until: i.expires_at_ms, id: i.invite_id, invitee: i.invitee, name: openName(i), sharedNet: addressKind(i.addr) === 'private', again: true });
       // Kept as who the next question is about, should they want a new one.
       if (invitee() !== i.invitee) setRequestText(i.invitee);
@@ -13335,6 +13586,9 @@ function NewTrack(props: {
             </Show>
             <Show when={cancelled()}>
               <p class="hint" role="status" data-invite-cancelled>{tr('inviteOwnCancelled')}</p>
+            </Show>
+            <Show when={usedBy()}>
+              {(name) => <p class="hint" role="status" data-invite-used>{tr('inviteOwnUsedBeforeCancel', name())}</p>}
             </Show>
             <Show when={errs.create && errs.create !== MONEY_NOT_READY ? errs.create : null}>
               {(e) => <SoftError message={e()} summary={inviteProblem(e(), 'create')} data="invite-create-error" />}

@@ -115,6 +115,7 @@
     "allow-invoice-status",
     "allow-payment-records",
     "allow-payment-pay",
+    "allow-payment-pay-once",
     "allow-payment-keysend",
     "allow-payment-outcome",
     "allow-invite-create",

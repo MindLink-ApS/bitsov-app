@@ -77,6 +77,14 @@ import type {
   Room,
   WalletOverview, PaymentOutcome } from './types';
 
+
+/**
+ * For the Touch ID text only: the app's language, and the contact the owner
+ * means to pay with the owner's own name for them, sent only when the box
+ * proved the payee is theirs. The host checks that again itself.
+ */
+export type PayWho = { lang: 'en' | 'da'; contact?: string; name?: string };
+
 export type RemotePreviewView = {
   second_device?: boolean;
   first_run?: boolean;
@@ -298,6 +306,8 @@ export interface Source {
   /** Read only: the box's own payment record for each of these invoices, in order. */
   paymentRecords(bolt11: string[]): Promise<PaymentRecord[]>;
   pay(bolt11: string, amountMsat: number, maxMsat: number): Promise<PaymentReceipt>;
+  /** One Touch ID approval for exactly this invoice; the box pays it (payOnce.ts). */
+  payOnce?(bolt11: string, amountMsat: number, maxMsat: number, who?: PayWho): Promise<PaymentReceipt>;
   keysend(destPubkey: string, amountMsat: number, memo: string | null, maxMsat: number): Promise<PaymentReceipt>;
   inviteCreate(invitee: string, addr: string, hours: number): Promise<InviteView>;
   inviteRedeem(invite: string): Promise<RedeemView>;
@@ -308,7 +318,7 @@ export interface Source {
   /** The box's own invites that nobody has used yet, newest first, each with its link. A read. */
   invitesOpen(): Promise<OpenInvite[]>;
   /** An approved invite act whose answer was lost: what the box lists now settles it (reads only). */
-  inviteOwnSettle(asked: InviteOwnAsked, signed: { peer: string; address: string; expiry_unix: number; invite: string }, knownBefore: boolean): Promise<InviteOwnDone>;
+  inviteOwnSettle(opId: string, asked: InviteOwnAsked, signed: { peer: string; address: string; expiry_unix: number; invite: string }): Promise<InviteOwnDone>;
   filePrice(): Promise<PaymentQuote>;
   fileSend(recipient: string, filename: string, mimeType: string, dataB64: string, maxMsat: number, firstContactMsat?: number): Promise<FileReceipt>;
   /** Read-only: a received voice note (kind 200, audio/*) by its message id. Never pays. */
@@ -495,6 +505,7 @@ export const hostSource: Source = {
   invoiceStatus: (bolt11) => invoke<InvoiceStatus>('invoice_status', { bolt11 }),
   paymentRecords: (bolt11) => invoke<PaymentRecord[]>('payment_records', { bolt11 }),
   pay: (bolt11, amountMsat, maxMsat) => invoke<PaymentReceipt>('payment_pay', { bolt11, amount_msat: amountMsat, max_msat: maxMsat }),
+  payOnce: (bolt11, amountMsat, maxMsat, who) => invoke<PaymentReceipt>('payment_pay_once', { bolt11, amount_msat: amountMsat, max_msat: maxMsat, ...who }),
   keysend: (destPubkey, amountMsat, memo, maxMsat) =>
     invoke<PaymentReceipt>('payment_keysend', { dest_pubkey: destPubkey, amount_msat: amountMsat, memo, max_msat: maxMsat }),
   inviteCreate: (invitee, addr, hours) => invoke<InviteView>('invite_create', { invitee, addr, hours }),
@@ -505,7 +516,7 @@ export const hostSource: Source = {
   // The page picks only the sheet's fixed wording; its code and date come from the box's signed lines.
   inviteOwnApprove: (opId, approvalMessage, asked) => invoke<InviteOwnDone>('invite_own_approve', { op_id: opId, approval_message: approvalMessage, asked, lang: language() }),
   invitesOpen: () => invoke<OpenInvite[]>('invites_open'),
-  inviteOwnSettle: (asked, signed, knownBefore) => invoke<InviteOwnDone>('invite_own_settle', { asked, signed, known_before: knownBefore }),
+  inviteOwnSettle: (opId, asked, signed) => invoke<InviteOwnDone>('invite_own_settle', { op_id: opId, asked, signed }),
   filePrice: () => invoke<PaymentQuote>('file_price'),
   fileSend: (recipient, filename, mimeType, dataB64, maxMsat, firstContactMsat) =>
     invoke<FileReceipt>('file_send', { recipient, filename, mime_type: mimeType, data_b64: dataB64, max_msat: maxMsat, first_contact_msat: firstContactMsat ?? null }),

@@ -1,13 +1,14 @@
-import { createSignal, type JSX, Match, Show, Switch } from 'solid-js';
+import { createMemo, createSignal, type JSX, Match, Show, Switch } from 'solid-js';
 import { t as tr } from '../i18n';
 import { copyPlainText } from '../assistant/copy';
+import { qrSvg } from '../qr';
 import './requestCards.css';
 import { cleanPurpose, requestIn } from './bolt11';
 import { AmountWithExact } from './ExactAmount';
 import { TestMoneyMark } from './testMoney';
 import { amount, clock, day, sats, satUnit } from './format';
 import { peerPlainName } from './state';
-import { type PaymentRecords, payerState } from './paymentRecords';
+import { heldText, heldWhen, type PaymentRecords, payerState } from './paymentRecords';
 import type { InvoiceAmount } from './types';
 
 /** "Paid at 14:02." from the box's own time; the day too when it was another one; no time when the box gave none. */
@@ -35,12 +36,20 @@ export function RequestCard(props: {
   payee: JSX.Element;
   /** The check of a pending result, shown while this one is not settled. */
   check?: JSX.Element;
+  /** This box cannot pay a request at all (payOnce.ts): no Pay, one line, and the code for another wallet. */
+  cannotPay?: boolean;
+  /** Why this box cannot pay it from here; default: it cannot pay requests yet. */
+  cannotWhy?: string;
+  /** A payment of it with no answer holds back every other request at this box (its one-payment approval). */
+  holdsOthers?: boolean;
   onPay: (bolt11: string) => void;
 }) {
   const hash = () => props.inv.payment_hash;
   const state = () => payerState({
     settled: props.records?.settled(hash()) ?? null, record: props.records?.record(hash()), tried: props.records?.tried(hash()) ?? false,
-    session: props.session?.status, expired: props.inv.expires_at_ms <= props.now,
+    unknown: props.records?.unknown?.(hash()) ?? false,
+    // By the box's clock from its last read, where it gave one; else this computer's.
+    session: props.session?.status, expired: props.inv.expires_at_ms <= (props.records?.boxNow?.(props.now) ?? props.now),
   });
   const paidAt = () => props.records?.settled(hash())?.at ?? (props.session?.status === 'settled' ? props.session.at : null);
   const purpose = () => (props.inv.description === null ? null : cleanPurpose(props.inv.description));
@@ -52,7 +61,7 @@ export function RequestCard(props: {
   };
   /** Paid from another window or device since the last read: the card says so, and no review opens. */
   const pay = async () => {
-    if (asking()) return;
+    if (asking() || props.cannotPay) return;
     await ask();
     if (state() === 'payable' && !props.blocked) props.onPay(props.inv.bolt11);
   };
@@ -67,12 +76,19 @@ export function RequestCard(props: {
       {props.payee}
       <Switch>
         <Match when={state() === 'settled'}><span class="request-paid" role="status" data-request-paid>{paidWhen(paidAt(), props.now)}</span></Match>
+        <Match when={state() === 'unknown'}><span class="request-paid" role="status" data-request-unknown>{tr('payUnknownFinal')}</span></Match>
         <Match when={state() === 'unresolved'}>
           <span class="request-paid" role="status" data-request-unresolved>{tr('chatPaymentNotResolved')}</span>
+          <Show when={props.holdsOthers && props.records?.tried(hash())}>
+            <span class="hint" data-request-held>{heldText(props.inv.amount_msat, heldWhen(props.records?.heldFrom?.(hash()), props.inv.expires_at_ms, props.records?.boxOffset?.() ?? null))}</span>
+          </Show>
           {props.check}
         </Match>
         <Match when={state() === 'untold'}>
           <span class="request-paid" role="status" data-request-untold>{tr('chatPaymentCannotTell', props.name)}</span>
+          <Show when={props.holdsOthers && props.records?.tried(hash())}>
+            <span class="hint" data-request-held>{heldText(props.inv.amount_msat, heldWhen(props.records?.heldFrom?.(hash()), props.inv.expires_at_ms, props.records?.boxOffset?.() ?? null))}</span>
+          </Show>
           {props.check}
         </Match>
         <Match when={state() === 'checking'}><span class="hint" role="status" data-request-checking>{tr('chatRequestChecking')}</span></Match>
@@ -80,6 +96,12 @@ export function RequestCard(props: {
         <Match when={state() === 'unread'}>
           <span class="hint" role="status" data-request-unread>{tr('chatRequestBoxDidNotAnswer')}</span>
           <button type="button" class="soft" data-request-ask disabled={asking()} onClick={() => void ask()}>{tr('chatRequestAskAgain')}</button>
+        </Match>
+        <Match when={state() === 'payable' && props.cannotPay}>
+          <span class="hint" role="status" data-request-cannot>{props.cannotWhy ?? tr('payCannotYet')} {tr('requestPayElsewhere')}</span>
+          <span class="hint">{expiresWhen(props.inv.expires_at_ms, props.now)}</span>
+          <RequestQr bolt11={props.inv.bolt11} />
+          <CopyInvoice bolt11={props.inv.bolt11} />
         </Match>
         <Match when={state() === 'payable'}>
           <span class="hint">{expiresWhen(props.inv.expires_at_ms, props.now)} {tr('chatNothingPaidUntilConfirm')}</span>
@@ -120,6 +142,23 @@ export function OwnRequestCard(props: { msat: number; purpose: string | null; ex
       </Switch>
       <Show when={!paid() && !expired()}>{props.children}</Show>
     </div>
+  );
+}
+
+/** The request as a code another wallet can scan. */
+export function RequestQr(props: { bolt11: string }) {
+  const qr = createMemo(() => {
+    try { return qrSvg(props.bolt11.toUpperCase()); } catch { return null; }
+  });
+  return (
+    <Show when={qr()}>
+      {(q) => (
+        <svg class="qr" data-request-qr viewBox={`0 0 ${q().extent} ${q().extent}`} shape-rendering="crispEdges" role="img" aria-label={tr('chatInvoiceAsAQRCode')}>
+          <rect width={q().extent} height={q().extent} fill="#ffffff" />
+          <path d={q().path} fill="#000000" />
+        </svg>
+      )}
+    </Show>
   );
 }
 
