@@ -1667,3 +1667,15 @@ async fn pause_all_and_a_stop_of_spending_do_not_stop_the_reading() {
         assert!(pending(&state).is_none(), "{gap:?}");
     }
 }
+
+/// A box that is away while an ask is long due is looked at with a rest in between.
+#[test]
+fn an_ask_that_is_due_never_spins_while_the_box_is_away() {
+    use std::time::Duration;
+    let pace = Pace::LIVE;
+    assert_eq!(rest(true, false, Some(Duration::ZERO), pace), pace.look, "due, box away");
+    assert_eq!(rest(true, false, None, pace), pace.look);
+    assert_eq!(rest(true, true, Some(Duration::from_millis(500)), pace), Duration::from_millis(500), "due soon, box ready");
+    assert_eq!(rest(true, true, Some(Duration::from_secs(300)), pace), pace.look);
+    assert_eq!(rest(false, true, None, pace), pace.idle, "nothing open");
+}

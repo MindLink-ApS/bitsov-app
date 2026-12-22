@@ -1094,6 +1094,16 @@ fn own_open(state: &NodeState) -> Option<String> {
     (open.approval_op.is_some() && open.node_id == node).then_some(open.id)
 }
 
+/// How long [`watch`] rests before it looks again. A box that is not ready is
+/// looked at once per `look`, also when an ask is long due: never without a rest.
+fn rest(open: bool, ready: bool, until_due: Option<std::time::Duration>, pace: Pace) -> std::time::Duration {
+    match (open, until_due) {
+        (false, due) => due.map_or(pace.idle, |d| d.min(pace.idle)),
+        (true, Some(due)) if ready => due.min(pace.look),
+        (true, _) => pace.look,
+    }
+}
+
 /// Runs until the app quits. `told` hears every check of its own that ended
 /// the open record: what a press on Check would have answered.
 pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Result<String, ActionError>)) {
@@ -1152,10 +1162,8 @@ pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Re
                 continue;
             }
         }
-        let cap = if open.is_some() { pace.look } else { pace.idle };
-        let wait = due.map_or(cap, |at| at.saturating_duration_since(now).min(cap));
         tokio::select! {
-            _ = tokio::time::sleep(wait) => {}
+            _ = tokio::time::sleep(rest(open.is_some(), ready, due.map(|at| at.saturating_duration_since(now)), pace)) => {}
             _ = state.pay_watch.nudge.notified() => {}
         }
     }
