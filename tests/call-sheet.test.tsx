@@ -330,9 +330,9 @@ describe('the call sheet in the app', () => {
   };
 
   it.each([
-    ['en', 'Robin', 'Incoming audio call', 'Answer', 'Decline', 'Details'],
-    ['da', 'Robin', 'Indgående lydopkald', 'Besvar', 'Afvis', 'Detaljer'],
-  ] as const)('incoming (%s): the person first, a big green Answer and a red Decline, no money on its face', async (lang, name, status, answer, decline, details) => {
+    ['en', 'Robin', 'Incoming audio call', 'Answer', 'Decline', 'Details', 'Stop the sound'],
+    ['da', 'Robin', 'Indgående lydopkald', 'Besvar', 'Afvis', 'Detaljer', 'Stop lyden'],
+  ] as const)('incoming (%s): the person first, a big green Answer and a red Decline, no money on its face', async (lang, name, status, answer, decline, details, stopSound) => {
     const host = stubHost();
     await openShell();
     setLanguagePref(lang);
@@ -347,7 +347,8 @@ describe('the call sheet in the app', () => {
     // Their own claimed name is never the heading.
     expect(panel.textContent).not.toContain('Claimed Name');
     const buttons = [...panel.querySelectorAll<HTMLButtonElement>('.call-actions button')];
-    expect(buttons.map((b) => b.textContent)).toEqual([answer, decline]);
+    // After them, Stop the sound: Escape for a mouse (UX-RT 467).
+    expect(buttons.map((b) => b.textContent)).toEqual([answer, decline, stopSound]);
     expect(buttons[0].classList.contains('call-answer')).toBe(true);
     expect(buttons[1].classList.contains('danger')).toBe(true);
     expect(visible(panel)).not.toMatch(MONEY_OR_SETUP);
@@ -364,8 +365,8 @@ describe('the call sheet in the app', () => {
     incoming(host);
     await vi.waitFor(() => expect(document.activeElement).toBe($('[data-call-panel="incoming"]')));
     const focusable = [...$('[data-call-panel="incoming"]')!.querySelectorAll<HTMLElement>('button, summary, a[href], input')]
-      .map((el) => el.matches('[data-call-accept]') ? 'answer' : el.matches('[data-call-decline]') ? 'decline' : el.tagName === 'SUMMARY' ? 'details' : el.outerHTML.slice(0, 40));
-    expect(focusable).toEqual(['answer', 'decline', 'details']);
+      .map((el) => el.matches('[data-call-accept]') ? 'answer' : el.matches('[data-call-decline]') ? 'decline' : el.matches('[data-call-stop-sound]') ? 'stop-sound' : el.tagName === 'SUMMARY' ? 'details' : el.outerHTML.slice(0, 40));
+    expect(focusable).toEqual(['answer', 'decline', 'stop-sound', 'details']);
   });
 
   it.each(['unset', 'closed'] as const)('spending %s: still one Details after Answer and Decline, with the setup inside it', async (block) => {
@@ -385,8 +386,8 @@ describe('the call sheet in the app', () => {
     await vi.waitFor(() => expect($('[data-call-spend-needed]')).not.toBeNull());
     const panel = $('[data-call-panel="incoming"]')!;
     const focusable = [...panel.querySelectorAll<HTMLElement>('button, summary, a[href], input')]
-      .map((el) => el.matches('[data-call-accept]') ? 'answer' : el.matches('[data-call-decline]') ? 'decline' : el.tagName === 'SUMMARY' ? 'details' : el.matches('[data-call-spend-approve]') ? 'setup' : el.outerHTML.slice(0, 40));
-    expect(focusable).toEqual(['answer', 'decline', 'details', 'setup']);
+      .map((el) => el.matches('[data-call-accept]') ? 'answer' : el.matches('[data-call-decline]') ? 'decline' : el.matches('[data-call-stop-sound]') ? 'stop-sound' : el.tagName === 'SUMMARY' ? 'details' : el.matches('[data-call-spend-approve]') ? 'setup' : el.outerHTML.slice(0, 40));
+    expect(focusable).toEqual(['answer', 'decline', 'stop-sound', 'details', 'setup']);
     expect(panel.querySelectorAll('details')).toHaveLength(1);
     expect($('[data-call-spend-approve]')!.closest('details')!.open).toBe(false);
   });
