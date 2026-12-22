@@ -3722,6 +3722,7 @@ export function ControlCenter(props: Props) {
               onPauseAll={() => void actions.pauseAll()}
               resumeBlocked={moneyBlocked()}
               onResume={() => void actions.resume()}
+              ownMacOff={actions.ownMacOff?.() ?? null}
             />
           </Match>
           <Match when={tab() === 'node'}>
@@ -10910,7 +10911,6 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
   const ownOff = () => props.actions.ownMacOff?.() ?? null;
   return (
     <div class="spend" data-spend={props.spend?.state ?? 'unknown'}>
-      <OwnMacCard spend={props.spend} actions={props.actions} />
       <Show when={line().open}>
         <details class="quiet-detail passive-status" data-spend-status open={Boolean(props.spend?.pending)}>
           <summary aria-label={tr('uiSpendingStatus')} title={tr('uiSpendingStatus')}>ⓘ</summary>
@@ -10929,7 +10929,12 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
         </details>
       </Show>
       <Switch>
-        <Match when={!ownOff() && (props.spend?.state === 'pending' || (props.spend?.state === 'open' && props.spend.pending?.owner_can_grant)) && props.spend.pending}>
+        {/* This Mac's own box cannot approve: the card is the only thing said, whatever the state.
+            No "waiting for you", no "one approval covers", no Ask again that the card would withdraw. */}
+        <Match when={ownOff()}>
+          <OwnMacCard spend={props.spend} actions={props.actions} />
+        </Match>
+        <Match when={(props.spend?.state === 'pending' || (props.spend?.state === 'open' && props.spend.pending?.owner_can_grant)) && props.spend.pending}>
           {(p) => (
             <Show when={weeklyCard(props.actions)} fallback={
             <TouchIdFirst actions={props.actions} stays={<p class="hint" data-touch-id-stays-text="spend">

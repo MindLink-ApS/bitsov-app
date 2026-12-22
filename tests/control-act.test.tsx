@@ -1537,7 +1537,7 @@ describe('acting from the track', () => {
       ceiling_msat: 500000, spent_msat: 0, unsettled_msat: 0, rows: [], presets: [], window_ms: WINDOW, max_daily_msat: 100000000, node_grant: null,
     });
     const pendingSpend = () => view('pending', { pending: { op_id: 'ab12', expires_at_ms: Date.now() + 900_000, owner_action: 'konsensus grant --op ab12', owner_can_grant: true } });
-    const OLD_WORDS = /Den, der ejer boksen|Whoever owns the box|Your box needs one yes|Din boks skal have ét ja|cannot approve it for you|kan ikke godkende for dig/;
+    const OLD_WORDS = /Den, der ejer boksen|Whoever owns the box|Your box needs one yes|Din boks skal have ét ja|cannot approve it for you|kan ikke godkende for dig|Waiting for you: approve at your box|Venter på dig: godkend på din boks|One approval covers the next ten minutes|Én godkendelse dækker de næste ti minutter/;
 
     it.each([
       ['the chat, through the budget bar (the box waits for its owner)', true, 'chat'],
@@ -1567,6 +1567,40 @@ describe('acting from the track', () => {
       expect(mount.textContent).not.toMatch(SENDS_AWAY);
       expect($('[data-approval="pending"]')).toBeNull();
     });
+
+    // Whatever the box reports, the spend bar on this Mac says only the own-Mac card: no waiting
+    // line, no "one approval covers", and no Ask again that would print a request the card withdraws.
+    const ownMacStates = [
+      ['none', () => view('locked')],
+      ['pending', pendingSpend],
+      ['expired, lapsed', () => view('expired', { lapse: 'expired' })],
+      ['expired, lost', () => view('expired', { lapse: 'lost' })],
+      ['expired, no reason', () => view('expired')],
+      ['refused', () => view('unavailable', { pending: { op_id: 'ab12', expires_at_ms: Date.now() + 900_000, owner_action: 'konsensus grant --op ab12', owner_can_grant: false } })],
+    ] as const;
+    it.each(ownMacStates.flatMap(([name, v]) => (['en', 'da'] as const).map((lang) => [name, lang, v] as const)))(
+      'the spend bar, %s (%s): the own-Mac card is the only thing said', async (_, lang, v) => {
+        const host = box(false, 'seed_password_not_typed', false);
+        host.spend.v = (v as () => SpendView)();
+        await openShell({ waitCost: false });
+        setLanguagePref(lang);
+        await waitFor(() => expect($('[data-profile]')).not.toBeNull());
+        $<HTMLButtonElement>('[data-profile]')!.click();
+        await waitFor(() => expect($('[data-open-wallet]')).not.toBeNull());
+        $<HTMLButtonElement>('[data-open-wallet]')!.click();
+        await waitFor(() => expect($('[data-spend] [data-own-mac-off="not_started_here"]')).not.toBeNull());
+        await vi.advanceTimersByTimeAsync(2_000);
+        const bar = $('[data-spend]')!;
+        expect(bar.querySelector('[data-spend-ask-again]')).toBeNull();
+        expect(bar.querySelector('.spend-line')).toBeNull();
+        expect(bar.querySelector('[data-approval="pending"]')).toBeNull();
+        expect(bar.querySelector('[data-approval="unavailable"]')).toBeNull();
+        expect(mount.textContent).not.toMatch(OLD_WORDS);
+        expect(mount.textContent).not.toMatch(SENDS_AWAY);
+        expect(mount.textContent).not.toMatch(/Ask again|Spørg igen|Approve again to keep sending|Godkend igen for at fortsætte/);
+        // Only a request the box still holds is withdrawn, and only once.
+        expect(host.used('spend_cancel')).toHaveLength(_ === 'pending' || _ === 'refused' ? 1 : 0);
+      });
 
     it('an older host that does not say who started the box changes nothing', async () => {
       const host = box(undefined, 'seed_password_not_typed');
