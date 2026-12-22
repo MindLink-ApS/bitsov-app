@@ -141,10 +141,18 @@ const SILENT = new Set(['delivery_retry_exhausted', 'hub_silent_24h']);
 /** The first automatic ask's time (ms), or a mark from an older app that sent once. */
 const autoBegun = (nodeId: string) => { try { return localStorage.getItem(autoMarkerKey(nodeId)) != null; } catch { return false; } };
 
+/** `word` null: say nothing (no line that money is on its way, or that the app tries again). */
 type AutoNext =
-  | { act: 'wait'; word: StarterWaitWord }
-  | { act: 'ask'; word: StarterWaitWord; id: 'saved' | 'same' | 'new'; notBefore?: number }
+  | { act: 'wait'; word: StarterWaitWord | null }
+  | { act: 'ask'; word: StarterWaitWord | null; id: 'saved' | 'same' | 'new'; notBefore?: number }
   | { act: 'stop'; word: StarterWaitWord | null };
+
+/**
+ * The hub's refusals that pass (the node's own `retryable`, starter_newcomer.rs, and the ones the app
+ * words and asks again for). Every other refusal is final: asking again changes nothing.
+ */
+const PASSING = new Set(['daily_cap_reached', 'hub_busy', 'rate_limited', 'ln_peer_not_connected', 'hub_insufficient_funds',
+  'fee_too_high', 'open_failed', 'hub_capacity', 'not_invited']);
 
 /**
  * What the automatic request does on what the box says. The box decides each request: a request it
@@ -154,21 +162,25 @@ type AutoNext =
 export function autoNext(s: StarterStatus): AutoNext {
   if (confirmed(s)) return { act: 'stop', word: 'klar' };
   switch (s.state) {
-    case 'not_requested': return s.hub_configured === true ? { act: 'ask', word: 'venter', id: 'saved' } : { act: 'wait', word: 'venter' };
+    // No hub to ask: nothing is on its way, so nothing is said.
+    case 'not_requested': return s.hub_configured === true ? { act: 'ask', word: 'venter', id: 'saved' } : { act: 'wait', word: null };
     case 'opening': case 'ready': return { act: 'wait', word: 'aabner' };
     case 'requested':
       if (s.detail && SILENT.has(s.detail)) return { act: 'ask', word: 'intet_svar', id: 'same' };
       return { act: 'wait', word: s.detail === 'hub_unreachable' ? 'intet_svar' : 'venter' };
     case 'refused': {
-      const word = starterReasonWord(s.reason);
+      // The hub gave this box a grant under another request: that one is on its way.
       if (adopting(s)) return { act: 'wait', word: 'venter' };
-      if (scheduled(s)) return { act: 'wait', word: word ?? 'venter' };
-      // Served or on another network: asking again changes nothing.
-      if (!word && s.detail !== 'auto_retry_exhausted') return { act: 'stop', word: null };
+      // Served already, on another network, or refused for good: asking again changes nothing.
+      if (!s.reason || !PASSING.has(s.reason)) return { act: 'stop', word: null };
+      const word = starterReasonWord(s.reason);
+      // The node asks again itself at the hub's time: say why, never that money is coming.
+      if (scheduled(s)) return { act: 'wait', word };
       const notBefore = typeof s.retry_after_unix === 'number' && Number.isFinite(s.retry_after_unix) ? s.retry_after_unix * 1000 : undefined;
-      return { act: 'ask', word: word ?? 'intet_svar', id: 'new', ...(notBefore ? { notBefore } : {}) };
+      return { act: 'ask', word, id: 'new', ...(notBefore ? { notBefore } : {}) };
     }
-    default: return { act: 'wait', word: 'venter' };
+    // A state this app does not know: keep reading, promise nothing.
+    default: return { act: 'wait', word: null };
   }
 }
 
@@ -248,7 +260,10 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; channels: () 
     if (result.ok) {
       reconcileStoredRequest(key, result.status);
       backOff(next.notBefore);
-      publish(autoNext(result.status).word ?? next.word);
+      // The POST's answer is decided like a read's (`autoNext`): a final one stops here, and its line is its own.
+      const after = autoNext(result.status);
+      if (after.act === 'stop') { stop(after.word); return; }
+      publish(after.word);
       return;
     }
     if (result.notReady && result.notReady !== 'money_not_ready') { stop(null); return; }
