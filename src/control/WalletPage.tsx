@@ -511,7 +511,7 @@ function ActivityView(props: {
         </ul>
       </Show>
       <p class="hint" data-activity-scope>
-        {t('walletActivityScope')}
+        {t('walletActivityScope', deviceWord() === 'computer' ? t('uiMac') : deviceWord() === 'phone' ? t('phone') : deviceWord())}
       </p>
     </section>
   );

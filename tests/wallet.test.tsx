@@ -1201,7 +1201,7 @@ describe('the Wallet page', () => {
     expect(text('[data-activity-list] .wallet-row')).toMatch(/Message received.*Robin.*\+2 sats/);
     click('[data-activity-filter="payments"]');
     await vi.waitFor(() => expect($('[data-activity-empty]')).not.toBeNull());
-    expect(text('[data-activity-scope]')).toBe('Payments from other devices and deposits to an address are not shown here.');
+    expect(text('[data-activity-scope]')).toBe('Only payments made in this app on this Mac show here, not deposits to an address.');
   });
 
   // What the person can spend now (UX-RT 78, red-team spec): from lightning_spendable_sats only,
