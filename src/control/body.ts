@@ -359,7 +359,7 @@ export function outboundKind(e: ActionError): OutboundKind | null {
   if (e.code === 'price_changed' || e.code === 'price_cap_exceeded') return 'price';
   // Their door wants admission again; no price under the cap can pay it yet.
   if (e.code === 'readmission_capped') return 'door';
-  if (['budget_paused', 'budget_exhausted', 'ceiling_exhausted', 'week_exhausted'].includes(e.code)) return 'setpoint';
+  if (['budget_paused', 'budget_exhausted', 'ceiling_exhausted', 'week_exhausted', 'box_day_used', 'box_week_used'].includes(e.code)) return 'setpoint';
   if (e.code.startsWith('grant_') && e.code !== 'grant_unknown') return 'setpoint';
   return null;
 }
