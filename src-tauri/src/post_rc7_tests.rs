@@ -647,8 +647,9 @@ async fn fresh_profile_startup_creates_nothing_until_the_owner_chooses_this_mac(
     );
     assert!(lines[1].starts_with("start --config "), "{log}");
     assert_eq!(created_node_files(&app_data).len(), 5);
-    // Box start ran the Time Machine exclusion before init: it created nothing,
-    // so init found only what the app itself keeps in the data dir.
+    // Nothing box start runs before init creates anything in the data dir (the
+    // Time Machine exclusion runs only after a start, and creates nothing either):
+    // init found only what the app itself keeps there.
     let before_init = std::fs::read_to_string(dir.path().join("calls.before-init")).unwrap();
     for entry in before_init.lines() {
         assert!(

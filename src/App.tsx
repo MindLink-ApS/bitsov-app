@@ -685,6 +685,7 @@ function AppScreen() {
         nodeLocked={status().locked === true}
         ready={status().ready}
         boxStopped={status().box_stopped === true}
+        liveStoreBackup={status().live_store_backup ?? null}
         error={status().error}
         pillStatus={pillStatus()}
         ownId={status().node_id}

@@ -84,7 +84,7 @@ mod model_launch;
 #[cfg(all(desktop, not(feature = "mobile")))]
 #[path = "dev_node.rs"]
 mod dev_node;
-#[cfg(all(desktop, not(feature = "mobile"), unix))]
+#[cfg(all(desktop, not(feature = "mobile")))]
 #[path = "backup_exclusion.rs"]
 mod backup_exclusion;
 // Safe desktop native wrappers. Their unsafe implementations live in bitsov-ffi.
@@ -411,6 +411,9 @@ struct NodeState {
     link_unreadable: AtomicBool,
     /// The box this app started is alive but has not answered for a health budget.
     box_slow: AtomicBool,
+    /// What the last Time Machine exclusion of the live stores found, and when.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    live_store_backup: Mutex<Option<(backup_exclusion::Protection, std::time::Instant)>>,
     /// This app is stopping its own box to start it again: its exit is no surprise.
     #[cfg(all(desktop, not(feature = "mobile")))]
     box_stop_expected: AtomicBool,
@@ -988,6 +991,10 @@ impl NodeState {
         let box_stopped = self.box_stopped();
         #[cfg(any(mobile, feature = "mobile"))]
         let box_stopped = false;
+        #[cfg(all(desktop, not(feature = "mobile")))]
+        let live_store_backup = (*self.live_store_backup.lock().unwrap()).map(|(found, _)| found.wire());
+        #[cfg(any(mobile, feature = "mobile"))]
+        let live_store_backup = None;
         let (unlock_state, pending_device) = home_unlock::locked_view(self);
         // A signed Mac package carries the private Keychain entitlement; an
         // unsigned development build does not and says so in owner setup.
@@ -1015,6 +1022,7 @@ impl NodeState {
             returning: *self.returning.lock().unwrap(),
             link_unreadable: self.link_unreadable.load(Ordering::SeqCst),
             box_slow: self.box_slow.load(Ordering::SeqCst),
+            live_store_backup,
             box_stopped,
             // A transport cooldown pauses reads; it does not revoke pairing. A box whose
             // process is gone answers nothing, so nothing may be sent through it.
@@ -1070,6 +1078,8 @@ impl NodeState {
             returning: Mutex::new(Some(false)),
             link_unreadable: AtomicBool::new(false),
             box_slow: AtomicBool::new(false),
+            #[cfg(all(desktop, not(feature = "mobile")))]
+            live_store_backup: Mutex::new(None),
             #[cfg(all(desktop, not(feature = "mobile")))]
             box_stop_expected: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
@@ -1179,6 +1189,9 @@ struct Status {
     link_unreadable: bool,
     /// The box on this computer is starting and has taken longer than a health budget.
     box_slow: bool,
+    /// Whether the live stores of the box on this computer are out of Time Machine:
+    /// `excluded`, `not_yet` (a store does not exist yet) or `failed`; absent elsewhere.
+    live_store_backup: Option<&'static str>,
     /// The box this app started has ended by itself. Nothing starts it again meanwhile.
     box_stopped: bool,
     ready: bool,
@@ -1535,6 +1548,10 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
     }
     *state.room_routing_policy.lock().unwrap() = routing_policy;
     *state.configured_network.lock().unwrap() = network;
+    // After every start (first setup, finalize, restore, repair, restart, launch): the
+    // live stores that exist now leave Time Machine. Nothing is created here.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    protect_live_stores(&state, config);
 
     // Drain node output to the app log — never render node plaintext in the UI.
     // Parse only the pairing short code (for its tripwire comparison) and the
@@ -1641,6 +1658,31 @@ async fn health_ok(state: &NodeState) -> bool {
         .unwrap_or(false)
 }
 
+/// Exclude the live stores of the box this app started from Time Machine
+/// (`backup_exclusion`), and keep what that proved for the recovery page. Only this app's
+/// own running child: never a box somebody else runs.
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn protect_live_stores(state: &NodeState, config: &Path) {
+    if !state.child_running() {
+        return;
+    }
+    let found = backup_exclusion::protect(config);
+    *state.live_store_backup.lock().unwrap() = Some((found, std::time::Instant::now()));
+}
+
+/// While the box runs and is not yet protected, a status read tries again, at most every 30 s.
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn protect_live_stores_again(state: &NodeState) {
+    let due = matches!(*state.live_store_backup.lock().unwrap(),
+        Some((found, at)) if found != backup_exclusion::Protection::Excluded && at.elapsed() >= Duration::from_secs(30));
+    if !due || !*state.ready.lock().unwrap() {
+        return;
+    }
+    if let Some(config) = state.config.lock().unwrap().clone() {
+        protect_live_stores(state, &config);
+    }
+}
+
 #[cfg(all(desktop, not(feature = "mobile")))]
 async fn wait_for_health(state: &NodeState) -> Result<(), String> {
     for _ in 0..60 {
@@ -1657,6 +1699,10 @@ async fn wait_for_health(state: &NodeState) -> Result<(), String> {
         let responding = health_ok(state).await
             || bootstrap_restore_available(state).await.ok().flatten().is_some();
         if responding && !state.sidecar_terminated.load(Ordering::SeqCst) {
+            // The box answers: the stores its start made are excluded too.
+            if let Some(config) = state.config.lock().unwrap().clone() {
+                protect_live_stores(state, &config);
+            }
             return Ok(());
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -2463,12 +2509,6 @@ async fn run_local_node(
     dev_sidecar: Option<PathBuf>,
 ) {
     let _ = std::fs::create_dir_all(data_dir);
-    // The live stores never go in a Time Machine backup: a restored stale copy can
-    // lose channel money. backups/ (the encrypted channel backup) stays in. This
-    // only marks stores that already exist (a later start); it creates nothing, so
-    // a new box stays fresh for the first-run Keychain setup.
-    // Best effort: a refusal is logged and never stops the box.
-    backup_exclusion::exclude_live_stores(data_dir);
 
     let owner_enabled = match local_owner::launch_enabled(
         local_owner::enabled_for(state, dev_sidecar.is_some()), config,
@@ -2499,8 +2539,6 @@ async fn run_local_node(
     if let Err(e) = wait_while_starting(state).await {
         return set_error(state, e);
     }
-    // Again now the node has made its stores, so they are excluded from the first start.
-    backup_exclusion::exclude_live_stores(data_dir);
     finish_auth(state, data_dir).await;
 }
 
@@ -3556,6 +3594,8 @@ async fn node_status(
     reject_sealed_window(&window)?;
     drop(window);
     home_unlock::refresh(state.inner()).await;
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    protect_live_stores_again(state.inner());
     Ok(state.status_snapshot())
 }
 

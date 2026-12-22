@@ -41,7 +41,7 @@ describe('M2: when the computer with the box dies or is replaced', () => {
   });
 
   it('each new sentence stays short and the Danish says boks, never node or hub', () => {
-    for (const k of ['helpNewBox', 'helpNewBoxTitle', 'obPhraseBringsBack', 'helpLostCap', 'helpQuitTitle', 'helpQuit', 'devListTitle', 'devLost', 'devOwnerCount', 'devOwnerCountOne', 'devAdded', 'devThis', 'devReadError', 'devNone']) {
+    for (const k of ['helpNewBox', 'helpNewBoxTitle', 'obPhraseBringsBack', 'helpLostCap', 'helpBackupKept', 'helpBackupNotKept', 'helpQuitTitle', 'helpQuit', 'devListTitle', 'devLost', 'devOwnerCount', 'devOwnerCountOne', 'devAdded', 'devThis', 'devReadError', 'devNone']) {
       for (const s of DA[k].split(/(?<=[.?;])\s+/)) expect(s.split(/\s+/).length, `${k}: ${s}`).toBeLessThanOrEqual(12);
       expect(DA[k], k).not.toMatch(/\b(node|noden|hub|hubben|device|wallet|channel)\b/i);
       expect(EN[k], k).not.toMatch(/\b(node|hub)\b/i);
@@ -55,8 +55,27 @@ describe('M6: a lost phone names its weekly cap, or says it is unknown', () => {
     show(() => <HelpPage weeklyMsat={17_500_000} />);
     const lost = mount.querySelector('[data-help-section="lost"]')!;
     expect(lost.querySelector('[data-help-lost-cap]')!.textContent).toBe(t('helpLostCap', amount(17_500_000, 'up')));
-    expect(DA.helpLostCap).toBe('Den kan højst bruge {0} om ugen, til du fjerner den.');
-    expect(EN.helpLostCap).toBe('It can spend at most {0} a week, until you remove it.');
+    expect(DA.helpLostCap).toBe('Denne enhed kan højst bruge {0} om ugen. Hver enhed har sin egen grænse.');
+    expect(EN.helpLostCap).toBe('This device can spend at most {0} a week. Each device has its own limit.');
+  });
+
+  // The figure is this pairing's own weekly cap: two devices with different limits each say
+  // their own, as this device's, and neither says it is the lost device's.
+  it('two devices with different limits each name their own cap, as this device', () => {
+    setLanguagePref('da');
+    const said: string[] = [];
+    for (const weekly of [17_500_000, 2_000_000]) {
+      show(() => <HelpPage weeklyMsat={weekly} />);
+      const line = mount.querySelector('[data-help-section="lost"] [data-help-lost-cap]')!.textContent!;
+      expect(line).toBe(t('helpLostCap', amount(weekly, 'up')));
+      expect(line.startsWith('Denne enhed')).toBe(true);
+      said.push(line);
+      (dispose as (() => void) | undefined)?.(); mount.remove(); dispose = undefined;
+    }
+    expect(said[0]).not.toBe(said[1]);
+    expect(said[0]).toContain(amount(17_500_000, 'up'));
+    expect(said[1]).toContain(amount(2_000_000, 'up'));
+    expect(EN.helpLostCap).not.toMatch(/^It\b|the lost|that (phone|device)/i);
   });
 
   it('says nothing about a cap when the figure is not known, never a guess', () => {
@@ -251,5 +270,43 @@ describe('who can approve agrees with first-contact self approval', () => {
     await new Promise((r) => setTimeout(r, 10));
     const count = mount.querySelector('[data-device-owner-count]');
     expect(count?.textContent ?? null).toBe(line);
+  });
+});
+
+describe('Time Machine and the box on this computer', () => {
+  const close = () => { dispose?.(); mount.remove(); dispose = undefined; };
+  it('says the live payment state is left out only when the host found every store excluded', () => {
+    setLanguagePref('da');
+    const line = () => mount.querySelector('[data-help-section="new-box"] [data-help-live-store-backup]');
+    show(() => <HelpPage localBox liveStoreBackup="excluded" />);
+    expect(line()!.textContent).toBe(DA.helpBackupKept);
+    close();
+    // A store not there yet, or an exclusion refused: never said as left out.
+    for (const found of ['not_yet', 'failed'] as const) {
+      show(() => <HelpPage localBox liveStoreBackup={found} />);
+      expect(line()!.textContent).toBe(DA.helpBackupNotKept);
+      expect(line()!.textContent).not.toBe(DA.helpBackupKept);
+      close();
+    }
+    // Not known yet, or a box elsewhere: nothing is said.
+    show(() => <HelpPage localBox liveStoreBackup={null} />);
+    expect(line()).toBeNull();
+    close();
+    show(() => <HelpPage liveStoreBackup="excluded" />);
+    expect(line()).toBeNull();
+  });
+
+  it('the words: what is left out, what stays in, and never restore from it', () => {
+    expect(DA.helpBackupKept).toBe('Time Machine tager ikke boksens aktuelle betalingstilstand med. Din kanal-backup kommer stadig med.');
+    expect(EN.helpBackupKept).toBe('Time Machine leaves out your box’s live payment state. Your channel backup stays in it.');
+    expect(DA.helpBackupNotKept).toBe('Time Machine kan stadig tage boksens aktuelle betalingstilstand med. Gendan aldrig boksen derfra.');
+    expect(EN.helpBackupNotKept).toBe('Time Machine may still copy your box’s live payment state. Never restore your box from it.');
+  });
+
+  it('the page reads the host status, for the box on this computer only', () => {
+    const shell = readFileSync(join(__dirname, '../src/control/Shell.tsx'), 'utf8');
+    expect(shell).toContain('localBox={props.remote !== true && !isMobilePlatform()} liveStoreBackup={props.liveStoreBackup ?? null}');
+    const app = readFileSync(join(__dirname, '../src/App.tsx'), 'utf8');
+    expect(app).toContain('liveStoreBackup={status().live_store_backup ?? null}');
   });
 });

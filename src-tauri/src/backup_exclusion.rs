@@ -2,8 +2,8 @@
 //!
 //! A backup of the live channel state is a stale copy. Restored over a running
 //! box, or onto a new computer, it can broadcast an old channel state and lose
-//! the channel's money. So at box start the live stores, and only they, are
-//! excluded with `tmutil addexclusion` (a sticky exclusion: the
+//! the channel's money. So after every start of the box, and again once it answers,
+//! its live stores, and only they, are excluded with `tmutil addexclusion` (a sticky exclusion: the
 //! `com.apple.metadata:com_apple_backup_excludeItem` attribute on each item).
 //!
 //! The rest of the data folder stays in Time Machine. In particular
@@ -11,12 +11,16 @@
 //! rotations) is keyed from the phrase and made to be restored even when
 //! stale, so it must be backed up. Elsewhere this does nothing.
 //!
+//! Which stores are live is read from the config the box starts with (`live_stores`), and
+//! the app says it is protected only once Time Machine reports every one excluded.
+//!
 //! This crate forbids `unsafe`, so the attribute is set by Apple's own tool,
 //! not by a direct `setxattr` call.
 
 use std::path::{Path, PathBuf};
 
 /// Apple's Time Machine tool, by absolute path: never looked up on PATH.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const TMUTIL: &str = "/usr/bin/tmutil";
 
 /// The attribute `tmutil addexclusion` writes, which Time Machine reads (the
@@ -24,98 +28,241 @@ pub(crate) const TMUTIL: &str = "/usr/bin/tmutil";
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) const XATTR: &str = "com.apple.metadata:com_apple_backup_excludeItem";
 
-/// LDK's channel state: `<dir of mnemonic.txt>/ldk` (node `node.rs`), and
-/// `konsensus init --dir` writes `mnemonic.txt` into the data dir (node
-/// `main.rs`).
-pub(crate) const LIVE_DIRS: &[&str] = &["ldk"];
-
-/// The node database (`<data_dir>/konsensus.db`, node `config.rs`
-/// `default_for_tier`) and SQLite's live side files.
+/// The live stores of the box a config starts, read from that config the way the node
+/// reads it (node, pinned tag and main alike):
+/// - LDK's store, `<folder of [identity] mnemonic_file>/ldk` (node `node.rs`, `main.rs`):
+///   `ldk_node_data.sqlite` holds the channel monitors and the on-chain wallet, beside the
+///   watchtower outbox. The app's own setup puts the identity file under `identity/`, so its
+///   store is `<data_dir>/identity/ldk`; `konsensus init --dir` puts it in the data dir, so
+///   its store is `<data_dir>/ldk`. Only with `[lightning] backend = "ldk"`.
+/// - The node database, `[storage] path` for SQLite (default `<config dir>/konsensus.db`),
+///   with SQLite's live side files.
 ///
-/// Nothing here is ever created: the first-run Keychain setup treats any entry
-/// in the data dir as existing node state (`local_owner::may_create_password`),
-/// so a new box must stay empty until the node itself writes. A store the node
-/// has not made yet is skipped and excluded by the run after the node is
-/// healthy, and again at every later start.
-pub(crate) const LIVE_FILES: &[&str] = &["konsensus.db", "konsensus.db-wal", "konsensus.db-shm"];
+/// Never `[backup] scb_dir`: the encrypted channel backup is made to be restored even when
+/// stale, so it stays in Time Machine. A relative path is anchored at the config's folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct LiveStores {
+    /// Stores the box has once it runs: each is excluded, or the box is not protected.
+    pub required: Vec<PathBuf>,
+    /// SQLite's side files: excluded when present, never waited for.
+    pub optional: Vec<PathBuf>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn live_stores(config: &Path) -> Result<LiveStores, String> {
+    let text = std::fs::read_to_string(config).map_err(|_| "Cannot read the box config")?;
+    let value: toml::Value = toml::from_str(&text).map_err(|_| "Cannot parse the box config")?;
+    let dir = config.parent().ok_or("The box config has no folder")?;
+    let anchored = |p: &str| {
+        let p = Path::new(p);
+        if p.is_relative() { dir.join(p) } else { p.to_path_buf() }
+    };
+    let get = |table: &str, key: &str| value.get(table).and_then(|t| t.get(key)).and_then(|v| v.as_str());
+    let mut stores = LiveStores { required: Vec::new(), optional: Vec::new() };
+    if get("lightning", "backend") == Some("ldk") {
+        let identity = anchored(get("identity", "mnemonic_file").ok_or("The box config names no identity file")?);
+        let home = identity.parent().filter(|p| !p.as_os_str().is_empty()).ok_or("The identity file has no folder")?;
+        stores.required.push(home.join("ldk"));
+    }
+    if get("storage", "backend").is_none_or(|b| b == "sqlite") {
+        let db = anchored(get("storage", "path").unwrap_or("konsensus.db"));
+        for side in ["-wal", "-shm"] {
+            let mut name = db.as_os_str().to_owned();
+            name.push(side);
+            stores.optional.push(PathBuf::from(name));
+        }
+        stores.required.push(db);
+    }
+    if let Some(scb) = get("backup", "scb_dir").map(anchored) {
+        // A config that put a live store inside the channel backup, or the backup inside a
+        // live store, cannot keep the one in and the other out: never say it is protected.
+        if stores.required.iter().any(|p| p.starts_with(&scb) || scb.starts_with(p)) {
+            return Err("The channel backup and a live store share a folder".into());
+        }
+    }
+    Ok(stores)
+}
+
+/// What the last exclusion run found. Only `Excluded` is protection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) enum Protection {
+    /// Every live store exists and Time Machine reports it excluded.
+    Excluded,
+    /// A live store does not exist yet: nothing to exclude, and nothing proven.
+    NotYet,
+    /// The config could not be read, or an exclusion was refused or not confirmed.
+    Failed,
+}
+
+impl Protection {
+    pub(crate) fn wire(self) -> &'static str {
+        match self {
+            Self::Excluded => "excluded",
+            Self::NotYet => "not_yet",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Exclude every live store of the box `config` starts that exists now, and say what that
+/// proves. It creates nothing. Every store is tried; a refusal outranks a missing store.
+#[cfg(target_os = "macos")]
+pub(crate) fn protect(config: &Path) -> Protection {
+    let stores = match live_stores(config) {
+        Ok(stores) => stores,
+        Err(error) => {
+            eprintln!("[box] cannot name the live stores: {error}");
+            return Protection::Failed;
+        }
+    };
+    let mut missing = false;
+    let mut failed = false;
+    let all = stores.required.iter().map(|p| (p, true)).chain(stores.optional.iter().map(|p| (p, false)));
+    for (path, required) in all {
+        match path.try_exists() {
+            Ok(true) => {}
+            Ok(false) => {
+                missing |= required;
+                continue;
+            }
+            Err(_) => {
+                failed = true;
+                continue;
+            }
+        }
+        if let Err(error) = exclude_one(path).and_then(|()| confirm(path)) {
+            eprintln!("[box] could not exclude a live store from Time Machine: {error}");
+            failed = true;
+        }
+    }
+    if failed { Protection::Failed } else if missing { Protection::NotYet } else { Protection::Excluded }
+}
+
+/// Not macOS: there is no Time Machine; nothing runs, and the app says nothing about it.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn protect(_config: &Path) -> Protection {
+    Protection::Excluded
+}
+
+#[cfg(target_os = "macos")]
+fn tmutil(args: &[&std::ffi::OsStr]) -> std::io::Result<std::process::Output> {
+    std::process::Command::new(TMUTIL)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+}
+
+#[cfg(target_os = "macos")]
+fn exclude_one(path: &Path) -> std::io::Result<()> {
+    let (_, args) = command(path);
+    let out = tmutil(&[args[0].as_os_str(), args[1].as_os_str()])?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("tmutil addexclusion ended with {}", out.status)))
+    }
+}
+
+/// Time Machine's own answer: `tmutil isexcluded` says `[Excluded]` for the item.
+#[cfg(target_os = "macos")]
+fn confirm(path: &Path) -> std::io::Result<()> {
+    let out = tmutil(&[std::ffi::OsStr::new("isexcluded"), path.as_os_str()])?;
+    if out.status.success() && String::from_utf8_lossy(&out.stdout).contains("[Excluded]") {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("Time Machine does not report the store excluded"))
+    }
+}
 
 /// The exact command for one item: `tmutil addexclusion <path>`. Never `-p`
 /// (that is a fixed-path exclusion and needs root).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn command(path: &Path) -> (&'static str, [PathBuf; 2]) {
     (TMUTIL, [PathBuf::from("addexclusion"), path.to_path_buf()])
-}
-
-/// The live stores under `data_dir` that exist now: each live folder and each
-/// live file. Never `data_dir` itself, never `backups/`, never outside it.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn live_paths(data_dir: &Path) -> Vec<PathBuf> {
-    LIVE_DIRS.iter().map(|d| data_dir.join(d)).filter(|p| p.is_dir())
-        .chain(LIVE_FILES.iter().map(|f| data_dir.join(f)).filter(|p| p.is_file()))
-        .collect()
-}
-
-/// Exclude the live stores under `data_dir` that exist now from Time Machine:
-/// one short `tmutil` per item, no shell, output discarded. It creates nothing.
-/// Every item is tried; the first failure is returned.
-#[cfg(target_os = "macos")]
-pub(crate) fn exclude(data_dir: &Path) -> std::io::Result<()> {
-    if !data_dir.is_dir() {
-        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "the data folder does not exist"));
-    }
-    let mut first_error = None;
-    for path in live_paths(data_dir) {
-        let (program, args) = command(&path);
-        let result = std::process::Command::new(program)
-            .args(&args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .and_then(|status| if status.success() { Ok(()) } else {
-                Err(std::io::Error::other(format!("tmutil addexclusion ended with {status}")))
-            });
-        if let Err(error) = result { first_error.get_or_insert(error); }
-    }
-    first_error.map_or(Ok(()), Err)
-}
-
-/// Not macOS: there is no Time Machine, so nothing runs and nothing is written.
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn exclude(_data_dir: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
-/// At box start: exclude, logging a refusal. It never stops the box.
-pub(crate) fn exclude_live_stores(data_dir: &Path) {
-    if let Err(error) = exclude(data_dir) {
-        eprintln!("[box] could not exclude the live stores from Time Machine: {error}");
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::local_owner;
+
+    /// A box folder as the app's own setup lays it out: the config `local_owner` writes,
+    /// read back by the same code that starts the node. Nothing else is assumed.
+    fn setup_box() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("box dir");
+        std::fs::create_dir_all(&data).unwrap();
+        let config = data.join("konsensus.toml");
+        local_owner::write_bootstrap_config_for_network(&config, "signet").unwrap();
+        let data = std::fs::canonicalize(&data).unwrap();
+        let config = data.join("konsensus.toml");
+        (root, data, config)
+    }
+
+    /// What the node makes once its identity is committed (finalize or restore) and it runs:
+    /// its LDK store beside the identity file, its database, and the channel backup.
+    #[cfg(target_os = "macos")]
+    fn node_runs(data: &Path) {
+        std::fs::create_dir_all(data.join("identity/ldk/tower")).unwrap();
+        std::fs::write(data.join("identity/ldk/ldk_node_data.sqlite"), b"x").unwrap();
+        std::fs::create_dir_all(data.join("backups")).unwrap();
+        std::fs::write(data.join("backups/scb-latest.aes"), b"x").unwrap();
+        std::fs::write(data.join("backups/scb-20261221T120000Z.aes"), b"x").unwrap();
+        std::fs::write(data.join("konsensus.db"), b"x").unwrap();
+        std::fs::write(data.join("konsensus.db-wal"), b"x").unwrap();
+    }
 
     #[test]
     fn the_command_names_exactly_one_live_path() {
-        let dir = Path::new("/var/app data/box dir/ldk");
+        let dir = Path::new("/var/app data/box dir/identity/ldk");
         let (program, args) = command(dir);
         assert_eq!(program, "/usr/bin/tmutil");
         assert_eq!(args, [PathBuf::from("addexclusion"), dir.to_path_buf()]);
     }
 
+    /// The setup writes its identity under `identity/`, so LDK's store is `identity/ldk`,
+    /// not `<data_dir>/ldk`. The channel backup is never a live store.
     #[test]
-    fn the_live_paths_never_include_the_data_dir_or_backups() {
+    fn the_live_stores_follow_the_config_the_setup_writes() {
+        let (_root, data, config) = setup_box();
+        let stores = live_stores(&config).unwrap();
+        assert_eq!(stores.required, [data.join("identity/ldk"), data.join("konsensus.db")]);
+        assert_eq!(stores.optional, [data.join("konsensus.db-wal"), data.join("konsensus.db-shm")]);
+        assert!(!stores.required.contains(&data.join("ldk")));
+        assert!(stores.required.iter().chain(&stores.optional).all(|p| !p.starts_with(data.join("backups"))));
+    }
+
+    /// `konsensus init --dir` puts the identity file in the data dir itself: the store follows it.
+    /// A relative path is read from the config's own folder, as the node reads it.
+    #[test]
+    fn an_init_layout_and_a_relative_identity_are_read_like_the_node_reads_them() {
         let root = tempfile::tempdir().unwrap();
-        // Nothing there yet: nothing to exclude.
-        assert!(live_paths(root.path()).is_empty());
-        std::fs::create_dir_all(root.path().join("ldk")).unwrap();
-        std::fs::create_dir_all(root.path().join("backups")).unwrap();
-        std::fs::write(root.path().join("konsensus.db"), b"x").unwrap();
-        let paths = live_paths(root.path());
-        assert_eq!(paths, [root.path().join("ldk"), root.path().join("konsensus.db")]);
-        assert!(paths.iter().all(|p| p.parent() == Some(root.path())));
-        assert!(!paths.iter().any(|p| p.ends_with("backups")));
+        let config = root.path().join("konsensus.toml");
+        let identity = ["mnemonic", "txt"].join(".");
+        std::fs::write(&config, format!(
+            "[identity]\nmnemonic_file = {:?}\n[lightning]\nbackend = \"ldk\"\n[storage]\nbackend = \"sqlite\"\npath = \"konsensus.db\"\n[backup]\nscb_dir = \"backups\"\n",
+            identity,
+        )).unwrap();
+        let stores = live_stores(&config).unwrap();
+        assert_eq!(stores.required, [root.path().join("ldk"), root.path().join("konsensus.db")]);
+    }
+
+    /// A config that cannot be read, or that puts the channel backup and a live store in one
+    /// folder, is never protection.
+    #[test]
+    fn a_config_that_cannot_be_trusted_is_never_protected() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(live_stores(&root.path().join("absent.toml")).is_err());
+        let config = root.path().join("konsensus.toml");
+        std::fs::write(&config, "not = [toml").unwrap();
+        assert!(live_stores(&config).is_err());
+        std::fs::write(&config, "[identity]\nmnemonic_file = \"backups/id\"\n[lightning]\nbackend = \"ldk\"\n[backup]\nscb_dir = \"backups\"\n").unwrap();
+        assert!(live_stores(&config).is_err());
+        #[cfg(target_os = "macos")]
+        assert_eq!(protect(&config), Protection::Failed);
     }
 
     /// The attribute on one path, read with Apple's `xattr` tool (no unsafe here).
@@ -132,131 +279,87 @@ mod tests {
             .success()
     }
 
-    /// A box data dir as `konsensus init --dir` lays it out, plus a folder beside it.
-    #[cfg(target_os = "macos")]
-    fn box_layout() -> (tempfile::TempDir, PathBuf) {
-        let root = tempfile::tempdir().unwrap();
-        let data = root.path().join("box dir");
-        std::fs::create_dir_all(data.join("backups")).unwrap();
-        std::fs::create_dir_all(data.join("ldk")).unwrap();
-        std::fs::create_dir_all(root.path().join("other")).unwrap();
-        for f in ["konsensus.toml", "mnemonic.txt", "audit.jsonl", "konsensus.db", "konsensus.db-wal",
-                  "backups/scb-latest.aes", "backups/scb-20261221T120000Z.aes"] {
-            std::fs::write(data.join(f), b"x").unwrap();
-        }
-        (root, data)
-    }
-
+    /// First setup: the bootstrap config exists, the identity and its store do not. Nothing
+    /// is created, and nothing is said to be protected. After finalize the node made its
+    /// stores: they are excluded, and the channel backup stays in.
     #[cfg(target_os = "macos")]
     #[test]
-    fn only_the_live_stores_are_excluded_and_the_channel_backup_is_kept() {
-        let (root, data) = box_layout();
-        exclude(&data).unwrap();
-        // The live stores the node made: LDK's channel state and the database with its WAL.
-        for live in ["ldk", "konsensus.db", "konsensus.db-wal"] {
+    fn bootstrap_is_not_yet_and_the_running_box_is_excluded_with_its_backup_kept() {
+        let (root, data, config) = setup_box();
+        assert_eq!(protect(&config), Protection::NotYet);
+        assert_eq!(std::fs::read_dir(&data).unwrap().count(), 1, "the exclusion created something");
+        assert!(!data.join("identity").exists());
+        node_runs(&data);
+        assert_eq!(protect(&config), Protection::Excluded);
+        for live in ["identity/ldk", "konsensus.db", "konsensus.db-wal"] {
             assert!(excluded(&data.join(live)), "{live} must be excluded");
         }
         // The encrypted channel backup is made to be restored even when stale: it stays in.
         for kept in ["backups", "backups/scb-latest.aes", "backups/scb-20261221T120000Z.aes"] {
             assert!(!excluded(&data.join(kept)), "{kept} must stay in Time Machine");
         }
-        // Nothing else inside, and nothing outside, is touched.
-        for kept in ["", "konsensus.toml", "mnemonic.txt", "audit.jsonl"] {
+        for kept in ["", "identity", "konsensus.toml"] {
             assert!(!excluded(&data.join(kept)), "{kept:?} must not be touched");
         }
         assert!(!excluded(root.path()));
-        assert!(!excluded(&root.path().join("other")));
-        // Idempotent at every start.
-        exclude(&data).unwrap();
-        assert!(excluded(&data.join("ldk")) && !excluded(&data.join("backups")));
+        // Again at every later start: still excluded, nothing more.
+        assert_eq!(protect(&config), Protection::Excluded);
     }
 
-    /// Nothing is ever created in the data dir: a live store the node has not made
-    /// yet is skipped, and excluded on a later run once it exists.
+    /// A restore writes the identity, then the node makes its store: until it exists the box
+    /// is not yet protected; the run after it exists is.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_live_store_that_is_not_there_yet_is_not_created() {
-        let (_root, data) = box_layout();
-        std::fs::remove_dir(data.join("ldk")).unwrap();
-        std::fs::remove_file(data.join("konsensus.db")).unwrap();
-        std::fs::remove_file(data.join("konsensus.db-wal")).unwrap();
-        exclude(&data).unwrap();
-        for absent in ["ldk", "konsensus.db", "konsensus.db-wal", "konsensus.db-shm"] {
-            assert!(!data.join(absent).exists(), "{absent} was created");
-        }
-        std::fs::create_dir(data.join("ldk")).unwrap();
-        exclude(&data).unwrap();
-        assert!(excluded(&data.join("ldk")));
-    }
-
-    /// The first-run Keychain setup only makes a new credential for an empty data
-    /// dir (`local_owner::may_create_password`). Box start runs the exclusion
-    /// before that check, so it must leave a new box empty and fresh; the node
-    /// then makes its stores, and the run after it is healthy excludes them.
-    #[test]
-    fn a_new_box_stays_fresh_through_first_run_and_its_stores_are_excluded_after() {
-        use super::super::local_owner;
-        let root = tempfile::tempdir().unwrap();
-        let data = root.path().join("box dir");
-        std::fs::create_dir_all(&data).unwrap();
-        // Box start: create_dir_all, then the exclusion, before the freshness check.
-        exclude_live_stores(&data);
-        assert_eq!(std::fs::read_dir(&data).unwrap().count(), 0, "the exclusion wrote into a new box");
-        assert!(local_owner::may_create_password(&data).unwrap(), "a new box no longer looks fresh");
-        // spawn_node: the Keychain step sees a fresh box, then the config is written.
-        let config = data.join("konsensus.toml");
-        let mut saw_fresh = None;
-        local_owner::prepare_launch(&config, |_, fresh| {
-            saw_fresh = Some(fresh);
-            Ok(zeroize::Zeroizing::new(b"test".to_vec()))
-        })
-        .unwrap();
-        assert_eq!(saw_fresh, Some(true));
-        assert!(config.exists(), "the bootstrap config was written");
-        // The node starts and makes its stores and its channel backup.
-        std::fs::create_dir_all(data.join("ldk")).unwrap();
-        std::fs::create_dir_all(data.join("backups")).unwrap();
+    fn a_restore_is_not_protected_until_its_store_exists() {
+        let (_root, data, config) = setup_box();
+        std::fs::create_dir_all(data.join("identity")).unwrap();
         std::fs::write(data.join("konsensus.db"), b"x").unwrap();
-        std::fs::write(data.join("backups/scb-latest.aes"), b"x").unwrap();
-        // After health, and on every later start.
-        exclude_live_stores(&data);
-        #[cfg(target_os = "macos")]
-        {
-            assert!(excluded(&data.join("ldk")) && excluded(&data.join("konsensus.db")));
-            assert!(!excluded(&data) && !excluded(&data.join("backups")));
-            assert!(!excluded(&data.join("backups/scb-latest.aes")) && !excluded(&config));
-        }
+        assert_eq!(protect(&config), Protection::NotYet, "a missing LDK store is not a success");
+        assert!(!data.join("identity/ldk").exists());
+        node_runs(&data);
+        assert_eq!(protect(&config), Protection::Excluded);
+        assert!(excluded(&data.join("identity/ldk")));
     }
 
+    /// A box from before this change: its store has been running for months under
+    /// `identity/ldk`, which the old code never reached. The next start excludes it.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_missing_data_dir_is_an_error_and_touches_nothing() {
-        let root = tempfile::tempdir().unwrap();
-        assert!(exclude(&root.path().join("absent")).is_err());
-        assert!(!root.path().join("absent").exists());
-        assert!(!excluded(root.path()));
+    fn an_existing_box_from_before_is_excluded_at_its_next_start() {
+        let (_root, data, config) = setup_box();
+        node_runs(&data);
+        assert!(!excluded(&data.join("identity/ldk")));
+        assert_eq!(protect(&config), Protection::Excluded);
+        assert!(excluded(&data.join("identity/ldk")) && excluded(&data.join("konsensus.db")));
+        assert!(!excluded(&data.join("backups/scb-latest.aes")));
     }
 
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn elsewhere_nothing_runs() {
-        assert!(exclude(Path::new("/definitely/absent/box")).is_ok());
+        assert_eq!(protect(Path::new("/definitely/absent/box/konsensus.toml")), Protection::Excluded);
     }
 
-    /// Box start excludes the live stores right after creating the data dir, before
-    /// the node is set up or started, and again once the node is healthy (when its
-    /// database exists).
+    /// Every start goes through `spawn_node` and every wait for the box through
+    /// `wait_for_health`: first setup, finalize and restore (`restart_and_verify_with`),
+    /// repair, restart and an ordinary launch. Each excludes, and a status read tries again
+    /// while the box runs and is not yet protected.
     #[test]
-    fn box_start_excludes_the_live_stores_before_and_after_the_node_starts() {
+    fn every_start_and_every_ready_box_runs_the_exclusion() {
         let app = include_str!("app.rs");
-        let start = app.find("async fn run_local_node(").expect("run_local_node");
-        let body = &app[start..start + app[start..].find("\n}\n").unwrap()];
-        let create = body.find("std::fs::create_dir_all(data_dir);").expect("creates the data dir");
-        let first = body.find("exclude_live_stores(data_dir)").expect("excludes at start");
-        let init = body.find("init_node(").expect("init_node");
-        let spawn = body.find("spawn_node(").expect("spawn_node");
-        let health = body.find("wait_for_health(").expect("wait_for_health");
-        let again = body[health..].find("exclude_live_stores(data_dir)").map(|i| i + health).expect("excludes after health");
-        assert!(create < first && first < init && first < spawn && health < again);
+        let body = |name: &str| {
+            let start = app.find(name).unwrap_or_else(|| panic!("{name}"));
+            &app[start..start + app[start..].find("\n}\n").unwrap()]
+        };
+        let spawn = body("fn spawn_node(");
+        let spawned = spawn.find("spawn_child(").expect("spawns the child");
+        assert!(spawn[spawned..].contains("protect_live_stores("), "spawn_node excludes after the child starts");
+        let health = body("async fn wait_for_health(state: &NodeState)");
+        let ok = health.find("return Ok(());").expect("health ok");
+        assert!(health[..ok].contains("protect_live_stores("), "the ready box is excluded again");
+        assert!(body("async fn node_status(").contains("protect_live_stores_again("));
+        let owner = include_str!("local_owner.rs");
+        let restart = &owner[owner.find("pub(crate) async fn restart_and_verify_with(").unwrap()..];
+        assert!(restart.find("spawn_node(").unwrap() < restart.find("wait_for_health(").unwrap());
     }
 }
