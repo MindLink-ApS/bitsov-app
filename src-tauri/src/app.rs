@@ -12553,8 +12553,41 @@ async fn call_status(
 ) -> Result<Option<CallStatusView>, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    let status = read_call_status(state.inner(), &peer, &call_id).await?;
+    let status = read_settled_call_status(state.inner(), &peer, &call_id).await?;
     Ok(status.map(|status| call_status_view(state.inner(), &peer, &call_id, status)))
+}
+
+/// A call's status read for the page, which pays and ends by it. For a call
+/// this app holds a consent for, it is read on that consent's box, and a press
+/// this app asked for is settled against the hold the read shows, in one step
+/// under the consent lock and in the same order as every other read
+/// (`next_hold_read`, `CallConsent::settle_press`): the page never judges a
+/// hold the host has not judged. The hold is admitted or refused only where a
+/// minute is paid (`checked_call_hold`).
+async fn read_settled_call_status(state: &NodeState, peer: &str, call_id: &str) -> Result<Option<control::CallStatus>, ActionError> {
+    let target = control::node_id(peer).map_err(ActionError::invalid)?;
+    let Some(node_id) = act::is_call_id(call_id).then(|| call_consent(state, &target, call_id)).flatten().map(|c| c.node_id) else {
+        return read_call_status(state, peer, call_id).await;
+    };
+    // Taken before the read: an unknown press is withdrawn only by a read begun after it was marked.
+    let started = next_hold_read();
+    let status = read_call_status_on(state, &node_id, peer, call_id).await?;
+    let hold = status.as_ref()
+        .filter(|s| s.direction == "outgoing" && s.state != "ended")
+        .and_then(|s| s.reservation.as_ref())
+        .filter(|h| !h.closed);
+    if let Some(hold) = hold {
+        // Read before the consent lock: spending's own locks are never taken under it.
+        let open = spending_open(state);
+        let mut kept = state.call_consents.lock().unwrap();
+        if let Some(entry) = kept.find_mut(&node_id, &target, call_id) {
+            if consent_closed(&entry.phase).is_none() {
+                let allowed = open && spend_stops(state) == entry.stops;
+                entry.settle_press(hold, allowed, started);
+            }
+        }
+    }
+    Ok(status)
 }
 
 /// A call's status as its node reports it, with what this app holds for the
@@ -21879,6 +21912,56 @@ mod control_act_tests {
         assert_eq!((kept.renewal, kept.press_unknown.is_some(), kept.confirmed_msat, kept.pressed_msat), (None, false, Some(81_000), 40_000));
         assert_eq!(minutes_sent(&node), 6, "minute 5, past the first card's four, is paid");
         assert!(!compose_kinds(&node).contains(&403), "never hung up");
+    }
+
+    /// The page's own status poll, not only a minute's hold check, settles a press
+    /// whose answer was lost: the box applied it, so the poll's view names the raised
+    /// most and its confirmation, and the page never judges the grown hold against
+    /// the old most (it would stop paying and hang up an applied press).
+    #[tokio::test]
+    async fn the_pages_status_poll_settles_a_lost_press_the_box_applied() {
+        let (routes, asked) = RenewingHold { minutes: 4, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let lost: Routes = Arc::new(move |m, p, b| if p == "/calls/renew" { let _ = routes(m, p, b); (0, String::new()) } else { routes(m, p, b) });
+        let node = renewing_call_of(lost, PRESS_FIRST, 4).await;
+        for seq in 0..2 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        assert_eq!(do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_go_on_unknown");
+        assert_eq!(asked.lock().unwrap().len(), 1, "the box got the press");
+        let status = read_settled_call_status(&node.state, A, CALL_ID).await.unwrap().expect("listed");
+        assert_eq!(status.reservation.as_ref().map(|h| h.reserved_msat), Some(81_000), "the box holds the pressed stretch");
+        let view = call_status_view(&node.state, A, CALL_ID, status);
+        assert_eq!((view.host_most_msat, view.host_confirmed_msat), (Some(81_000), Some(81_000)), "the poll names the raise");
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.press_unknown.is_some(), kept.pressed_msat), (None, false, 40_000), "raised once");
+        // A second poll raises nothing more.
+        let again = read_settled_call_status(&node.state, A, CALL_ID).await.unwrap().expect("listed");
+        assert_eq!(call_status_view(&node.state, A, CALL_ID, again).host_most_msat, Some(81_000));
+        assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().pressed_msat, 40_000);
+        for seq in 2..6 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {} {}", e.code, e.message));
+        }
+        assert_eq!(minutes_sent(&node), 6);
+        assert!(!compose_kinds(&node).contains(&403), "never hung up");
+    }
+
+    /// The poll reads the old hold after a lost press the box never applied: the ask
+    /// is withdrawn there, as at a minute's read, and the most stays as it was.
+    #[tokio::test]
+    async fn the_pages_status_poll_withdraws_a_lost_press_the_box_did_not_apply() {
+        let (routes, asked) = RenewingHold { minutes: 4, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let routes: Routes = Arc::new(move |m, p, b| if p == "/calls/renew" { (0, String::new()) } else { routes(m, p, b) });
+        let node = renewing_call_of(routes, PRESS_FIRST, 4).await;
+        for seq in 0..2 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
+        }
+        assert_eq!(do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_go_on_unknown");
+        assert!(asked.lock().unwrap().is_empty());
+        let status = read_settled_call_status(&node.state, A, CALL_ID).await.unwrap().expect("listed");
+        let view = call_status_view(&node.state, A, CALL_ID, status);
+        assert_eq!((view.host_most_msat, view.host_confirmed_msat), (Some(41_000), Some(41_000)));
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.press_unknown.is_some()), (None, false), "withdrawn");
     }
 
     /// The press's answer was lost and the box did not apply it. The minutes already

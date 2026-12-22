@@ -624,22 +624,28 @@ export function createCallMinutes(opts: {
     if (!deps.goOn || !payable() || !view.confirmed || view.goingOn || !hold || minutes <= 0) return;
     const heldBefore = hold.max_call_minutes;
     const stretchMsat = minutes * (hold.per_block_msat + hold.per_block_fee_msat);
+    const mostBefore = view.reservationMaxMsat;
     emit({ goingOn: true, goOnAnswer: null });
     let r: Outcome<boolean>;
     try { r = await deps.goOn(peer, callId, minutes); } catch (error) { r = { ok: false, error: asActionError(error) }; }
     if (disposed) return;
-    const renewed = r.ok && r.value;
-    const lost = !r.ok && r.error.code === 'call_go_on_unknown';
+    // A read while the press was out may already have taken the host's raise (`takeHostRaise`): the
+    // host confirmed the box's renewed hold, so the press went through, whatever its own answer says
+    // later. A raise once taken is never undone, and never taken twice.
+    const raised = mostBefore !== null && view.reservationMaxMsat !== null && view.reservationMaxMsat > mostBefore;
+    const renewed = (r.ok && r.value) || raised;
+    const lost = !renewed && !r.ok && r.error.code === 'call_go_on_unknown';
     emit({
       goingOn: false,
       goOnAnswer: renewed ? 'gone_on' : lost ? 'unknown' : 'refused',
-      goOnRefusal: r.ok ? null : { code: r.error.code, message: r.error.message },
+      goOnRefusal: renewed || r.ok ? null : { code: r.error.code, message: r.error.message },
       ...(lost && view.heldMinutes == null ? { heldMinutes: heldBefore } : {}),
-      // The press was its own consent for this stretch: the most this call may hold grows by exactly it.
-      ...(renewed && view.reservationMaxMsat !== null ? { reservationMaxMsat: view.reservationMaxMsat + stretchMsat } : {}),
+      ...(renewed ? { heldMinutes: null } : {}),
+      // The press was its own consent for this stretch: the most this call may hold grows by exactly it, once.
+      ...(renewed && !raised && mostBefore !== null ? { reservationMaxMsat: mostBefore + stretchMsat } : {}),
     });
     // The renewed hold is read at once: its next minute is due as before.
-    if (r.ok && r.value && running && !inFlight && !reading) { clearTimeout(timer); timer = undefined; void tick(); }
+    if (renewed && running && !inFlight && !reading) { clearTimeout(timer); timer = undefined; void tick(); }
   };
 
   return {

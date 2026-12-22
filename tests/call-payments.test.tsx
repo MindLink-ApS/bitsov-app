@@ -1742,9 +1742,10 @@ describe('node-routed calls carry audio only, and a dead media session stops the
       });
       await e.engine.place(A, 'audio', QUOTE);
       await vi.waitFor(() => expect(offered.length).toBe(1));
-      // No renewal agreed: the most is the first stretch as the card shows it (10 minutes, the offer and
-      // the closing hangup), not the 4-hour ceiling. Going on past it is a press of its own.
-      const first = 10 * (BLOCK + FEE) + QUOTE.offer_msat! + QUOTE.offer_max_routing_fee_msat + Math.max(QUOTE.signal_msat + QUOTE.signal_max_routing_fee_msat, 1_000);
+      // No renewal agreed: the most is the first stretch, not the 4-hour ceiling. Going on past it is a press
+      // of its own. The consent is exactly what the box holds, 10 minutes and the closing hangup: the offer
+      // is paid before the hold and is not in it.
+      const first = 10 * (BLOCK + FEE) + Math.max(QUOTE.signal_msat + QUOTE.signal_max_routing_fee_msat, 1_000);
       expect(offered[0]).toEqual({ kind: 400, minutes: { ...CONSENT, max_hold_msat: first } });
       await vi.waitFor(() => expect(e.last().minutes?.renews).toBe(false));
     }

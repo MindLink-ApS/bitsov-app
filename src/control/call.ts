@@ -18,7 +18,7 @@ import { provenUnpaid } from './paymentOutcome';
 import { asActionError, messagePerPaymentMax, peerPlainName, velocityShort } from './state';
 import { amount } from './format';
 import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
-import { callHoldBounds } from './ringBudget';
+import { callHoldBounds, callReservationMsat } from './ringBudget';
 import { SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
 import type { AudioCodecName, CallAudioDiagnostics } from './callAudio';
 import type { ActionError, CallQuote, CallReceipt, CallStatus, Message, MinutesConsent, NodeGrantSummary, OpView } from './types';
@@ -1740,9 +1740,10 @@ export function createCallEngine(deps: CallDeps) {
       // limit the node can hold (whole minutes, 1-240) is agreed; any other agrees no renewal.
       const renews = limit !== null && Number.isSafeInteger(limit) && limit >= 1 && limit <= ASSUMED_CALL_LIMIT_MINUTES
         && deps.holdRenew?.() === true;
-      // No renewal agreed (the beta): the most is the first stretch as the card shows it ("at most this for
-      // N minutes"), not the 4-hour ceiling. Going on past it is a press of its own, with its own figure.
-      const first = !renews ? callHoldBounds(q, limit, false).hold : null;
+      // No renewal agreed (the beta): the most is the first stretch, not the 4-hour ceiling. Going on past
+      // it is a press of its own, with its own figure. The consent names exactly what the box holds (the
+      // minutes and the closing hangup); the offer is paid before the hold and is never in it.
+      const first = !renews ? callReservationMsat(q, limit) : null;
       const agreedMost = first !== null && most !== null ? Math.min(first, most) : most;
       const consent: MinutesConsent | undefined = deps.minutes && block !== null && agreedMost !== null
         ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: agreedMost, ...(renews ? { renew_minutes: limit } : {}) } : undefined;

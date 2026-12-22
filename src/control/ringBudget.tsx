@@ -62,6 +62,17 @@ export function callHoldMsat(q: CallQuote | null, callLimitMinutes: number | nul
 }
 
 /**
+ * What the box itself holds for a call's minutes: minutes × (per-minute price
+ * + its routing allowance) + the closing hangup (its price and allowance, at
+ * least the node's minimum). The offer is paid before the hold and is not in
+ * it. This, not `callHoldMsat`, is the most a consent to the box's hold names.
+ */
+export function callReservationMsat(q: CallQuote | null, callLimitMinutes: number | null): number | null {
+  const all = callHoldMsat(q, callLimitMinutes);
+  return all === null || !q || q.offer_msat == null ? null : all - q.offer_msat - q.offer_max_routing_fee_msat;
+}
+
+/**
  * The least a call can take from the budget with the node's call limit known:
  * minutes × per-minute price + the closing hangup (its price, at least the
  * node's minimum) + the offer, with no routing allowance at all (a direct
