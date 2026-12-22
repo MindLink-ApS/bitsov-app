@@ -432,6 +432,7 @@ def main():
     sub.add_parser("redact")
     args = parser.parse_args()
     return {"inputs": cmd_inputs, "inspect": cmd_inspect, "team": cmd_team, "image": cmd_image, "manifest": cmd_manifest, "redact": cmd_redact}[args.cmd](args)
+    return {"inputs": cmd_inputs, "inspect": cmd_inspect, "manifest": cmd_manifest, "redact": cmd_redact}[args.cmd](args)
 
 
 if __name__ == "__main__":
