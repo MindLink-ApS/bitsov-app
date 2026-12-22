@@ -5435,12 +5435,22 @@ async fn room_members(
     read_room_members(state.inner(), &room_id).await
 }
 
+/// `message_delivery`: the box answered 404 for the operation, so it does not know it.
+const MESSAGE_OPERATION_UNKNOWN: &str = "message_operation_unknown";
+
 /// Delivery evidence only. Unlike spend reconciliation, this GET never
 /// abandons, retries, changes a journal, or dispatches a payment.
 async fn read_message_delivery(state: &NodeState, operation_id: &str, message_id: &str) -> Result<Option<control::LiveEvent>, String> {
     let id = control::room_id(operation_id).map_err(|_| "expected an operation UUID".to_string())?;
     let message = control::node_id(message_id).map_err(|_| "expected a hex message ID".to_string())?;
-    let reply: act::SendReply = get_json(state, &format!("/messages/operations/{id}")).await?;
+    let path = format!("/messages/operations/{id}");
+    let (status, body) = call_api(state, reqwest::Method::GET, &path, None).await?;
+    // The box does not know this operation: a fixed answer the page can tell from a read
+    // that failed for the moment (`src/control/deliveryRecall.ts`, OPERATION_UNKNOWN).
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Err(MESSAGE_OPERATION_UNKNOWN.into());
+    }
+    let reply: act::SendReply = decode("/messages/operations", status, &body)?;
     if reply.operation_id.as_deref() != Some(id.as_str()) || reply.message_id != message {
         return Err("The node answered for a different message operation".into());
     }
@@ -19479,6 +19489,16 @@ mod control_act_tests {
         let node = fake(AuthMode::Local, Arc::new(|_, _, _| panic!("invalid ID must not reach the node")));
         assert!(read_message_delivery(&node.state, "../other?x", A).await.is_err());
         assert!(read_message_delivery(&node.state, id, "invalid-message").await.is_err());
+        // Only the box's 404 is the fixed "unknown"; a read that failed for the moment is not.
+        for (code, body, unknown) in [
+            (404, r#"{"error":"operation not found","code":404}"#, true),
+            (503, r#"{"error":"busy"}"#, false),
+            (500, "", false),
+        ] {
+            let node = fake(AuthMode::Local, Arc::new(move |_, _, _| (code, body.to_string())));
+            let error = read_message_delivery(&node.state, id, A).await.unwrap_err();
+            assert_eq!(error == MESSAGE_OPERATION_UNKNOWN, unknown, "{code}: {error}");
+        }
     }
 
     #[tokio::test]
