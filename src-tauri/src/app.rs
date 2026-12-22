@@ -413,7 +413,7 @@ struct NodeState {
     setup_box_starting: AtomicBool,
     /// Tests whose stand-in API is a thread of the test process, not the child: its answer is
     /// taken as the child's. Off in the tests of that proof (`own_answer`).
-    #[cfg(test)]
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
     test_unproven_answer_ok: AtomicBool,
     /// This app is stopping its own box to start it again: its exit is no surprise.
     #[cfg(all(desktop, not(feature = "mobile")))]
@@ -1079,7 +1079,7 @@ impl NodeState {
             link_unreadable: AtomicBool::new(false),
             box_slow: AtomicBool::new(false),
             setup_box_starting: AtomicBool::new(false),
-            #[cfg(test)]
+            #[cfg(all(test, desktop, not(feature = "mobile")))]
             test_unproven_answer_ok: AtomicBool::new(true),
             #[cfg(all(desktop, not(feature = "mobile")))]
             box_stop_expected: AtomicBool::new(false),
@@ -1748,7 +1748,7 @@ async fn wait_while_starting(state: &NodeState) -> Result<(), String> {
 /// Checked before a session, a phrase, a backup check or a device key goes to the box.
 #[cfg(all(desktop, not(feature = "mobile")))]
 fn own_answer(state: &NodeState) -> bool {
-    #[cfg(test)]
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
     if state.test_unproven_answer_ok.load(Ordering::SeqCst) { return true; }
     state.remote_mode.load(Ordering::SeqCst)
         || state.external_node.lock().unwrap().is_some()
@@ -2608,7 +2608,13 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
     if state.require_local_peer().is_err() { return; }
     // A session is asked of this app's own box only.
     #[cfg(all(desktop, not(feature = "mobile")))]
-    if let Err(error) = require_own_answer(state) { return set_error(state, error); }
+    if let Err(error) = require_own_answer(state) {
+        // No session with it, and nothing that came before is ready.
+        *state.token.lock().unwrap() = None;
+        *state.auth.lock().unwrap() = AuthMode::Unauthenticated;
+        *state.ready.lock().unwrap() = false;
+        return set_error(state, error);
+    }
     if let Err(error) = prepare_operation_history(data_dir).await {
         return set_error(state, error.message);
     }
