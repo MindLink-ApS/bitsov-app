@@ -41,6 +41,7 @@
     "allow-price-quote",
     "allow-first-contact-quote",
     "allow-introduction-mine",
+    "allow-invite-address-mine",
     "allow-introduction-read",
     "allow-introduction-open",
     "allow-front-door-mine",

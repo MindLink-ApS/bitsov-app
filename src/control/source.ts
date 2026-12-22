@@ -125,6 +125,8 @@ export interface Source {
   firstContactQuote(peer: string): Promise<FirstContactQuote>;
   /** K1: this node's signed introduction for the QR (read). */
   introductionMine(): Promise<Introduction>;
+  /** This Mac's private-network address with its box's port, when the box listens there. Null otherwise. */
+  inviteAddressMine(): Promise<string | null>;
   /** K1: verify a scanned or pasted introduction. Local only: nothing is sent. */
   introductionRead(text: string): Promise<Introduction>;
   /** K1: Continue: the node dials the introduced node, unprivileged. Pays nothing. */
@@ -353,6 +355,7 @@ export const hostSource: Source = {
   priceQuote: (peer) => invoke<PriceQuote>('price_quote', { peer: peer ?? null }),
   firstContactQuote: (peer) => invoke<FirstContactQuote>('first_contact_quote', { peer }),
   introductionMine: () => invoke<Introduction>('introduction_mine'),
+  inviteAddressMine: () => invoke<string | null>('invite_address_mine'),
   introductionRead: (text) => invoke<Introduction>('introduction_read', { text }),
   introductionOpen: (text, allowLocal) => invoke<Introduction>('introduction_open', { text, allow_local: allowLocal }),
   frontDoorMine: () => invoke<FrontDoor>('front_door_mine'),

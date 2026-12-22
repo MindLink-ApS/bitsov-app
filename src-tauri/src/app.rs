@@ -4780,6 +4780,46 @@ async fn introduction_mine(
     read_own_introduction(state.inner()).await
 }
 
+/// This Mac's private-network address with its box's port (`100.64/10`, what
+/// Tailscale hands out), to start the invite form with. `None` unless this app runs
+/// the box here and the box's own config listens on that address. Reads the
+/// interface list and that config; no request is made and nothing is stored.
+#[tauri::command(rename_all = "snake_case")]
+async fn invite_address_mine(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+) -> Result<Option<String>, String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    Ok(own_invite_address(state.inner(), private_network_addresses))
+}
+
+#[cfg(all(desktop, not(feature = "mobile"), unix))]
+fn private_network_addresses() -> Vec<std::net::Ipv4Addr> {
+    bitsov_ffi::point_to_point_ipv4().unwrap_or_default()
+}
+
+#[cfg(not(all(desktop, not(feature = "mobile"), unix)))]
+fn private_network_addresses() -> Vec<std::net::Ipv4Addr> {
+    Vec::new()
+}
+
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn own_invite_address(state: &NodeState, addresses: impl FnOnce() -> Vec<std::net::Ipv4Addr>) -> Option<String> {
+    // A box reached over the network, or one this app did not start, is not on this Mac's address.
+    if state.remote_mode.load(Ordering::SeqCst) || !state.child.lock().ok()?.as_deref().is_some_and(child_is_live) {
+        return None;
+    }
+    let config = state.config.lock().ok()?.clone()?;
+    let listen = bitsov_app::invite_address::listen_addr(&std::fs::read_to_string(config).ok()?)?;
+    bitsov_app::invite_address::private_network(listen, &addresses())
+}
+
+#[cfg(not(all(desktop, not(feature = "mobile"))))]
+fn own_invite_address(_state: &NodeState, _addresses: impl FnOnce() -> Vec<std::net::Ipv4Addr>) -> Option<String> {
+    None
+}
+
 async fn read_own_introduction(state: &NodeState) -> Result<bitsov_app::introduction::DoorCard, String> {
     use bitsov_app::introduction as intro;
     let status: serde_json::Value = get_json(state, "/status").await?;
@@ -13536,6 +13576,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             price_quote,
             first_contact_quote,
             introduction_mine,
+            invite_address_mine,
             introduction_read,
             introduction_open,
             front_door_mine,
@@ -28340,7 +28381,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let routes: Routes = Arc::new(|_: &str, _: &str, _: &str| (403, "token lacks required scope: admin".into()));
         let node = fake(AuthMode::Local, routes);
         spend_advance(&node.state, true).await.unwrap();
-        assert_eq!(do_invite_create(&node.state, A, "h:1", 1).await.unwrap_err().code, "owner_only");
+        assert_eq!(do_invite_create(&node.state, A, "203.0.113.5:1", 1).await.unwrap_err().code, "owner_only");
         assert_eq!(spend_advance(&node.state, false).await.unwrap().state, act::SpendState::Open);
     }
 
@@ -34746,6 +34787,35 @@ mod stop_adapter_tests {
     }
 
     #[test]
+    fn the_invite_address_is_offered_only_for_a_box_this_app_runs_here() {
+        let own = bitsov_app::invite_address::SHARED_NETWORK;
+        let tailnet = || vec![own];
+        let state = NodeState::default();
+        let config = tempfile::tempdir().unwrap();
+        let path = config.path().join("konsensus.toml");
+        std::fs::write(&path, "[network]\nlisten_addr = \"0.0.0.0:9736\"\n").unwrap();
+        *state.config.lock().unwrap() = Some(path.clone());
+        // No running box of this app, and the interfaces are not even read.
+        assert_eq!(own_invite_address(&state, || panic!("read")), None);
+
+        let (mut cmd, dir) = fixture(HONOURS_TERM);
+        let child = state.spawn_child(&mut cmd).unwrap();
+        await_file(&dir.path().join("ready"), "test child never signalled readiness");
+        assert_eq!(own_invite_address(&state, tailnet), Some(format!("{own}:9736")));
+        // A box reached over the network is not on this Mac's address.
+        state.remote_mode.store(true, Ordering::SeqCst);
+        assert_eq!(own_invite_address(&state, || panic!("read")), None);
+        state.remote_mode.store(false, Ordering::SeqCst);
+        // The box listens on this Mac only.
+        std::fs::write(&path, "[network]\nlisten_addr = \"127.0.0.1:9736\"\n").unwrap();
+        assert_eq!(own_invite_address(&state, tailnet), None);
+        std::fs::write(&path, "[network]\nlisten_addr = \"0.0.0.0:9736\"\n").unwrap();
+        // It stopped.
+        let _ = stop_supervised_node(&child, Duration::from_secs(10));
+        assert_eq!(own_invite_address(&state, tailnet), None);
+    }
+
+    #[test]
     fn quit_during_a_restart_stop_still_stops_the_node() {
         // The restore deregistered the old node before its
         // stop, so a quit meanwhile found nothing, the host exited and took the restore
@@ -35106,6 +35176,7 @@ mod assistant_acl_tests {
                 "price_quote",
                 "first_contact_quote",
                 "introduction_mine",
+                "invite_address_mine",
                 "introduction_read",
                 "introduction_open",
                 "front_door_mine",

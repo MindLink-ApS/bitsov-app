@@ -95,6 +95,7 @@ fn main() {
             "price_quote",
             "first_contact_quote",
             "introduction_mine",
+            "invite_address_mine",
             "introduction_read",
             "introduction_open",
             "front_door_mine",
