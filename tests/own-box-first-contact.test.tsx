@@ -6,6 +6,7 @@ import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LO
 import type { BudgetView } from '../src/control/types';
 import { readAddRequest } from '../src/control/addRequest';
 import { setPetname } from '../src/control/petnames';
+import { setLanguagePref } from '../src/i18n';
 
 // A Mac that runs its own box (paired over the local API, not remote), on a box
 // that takes its only owner device's approval locally (node #820): one press of
@@ -279,13 +280,19 @@ it('with an empty field neither the most it can cost nor the invitation line is 
 // own, and the host refuses it "at your node". On this Mac's own box that is this person, here:
 // the step that works is a first message (one Touch ID), then files and calls go.
 const HOST_REFUSAL = 'Approve this contact at your node first. Nothing was sent.';
-const OWN_MAC_STEP = 'Your box has not let this contact in yet. Send them a message first: it asks for your Touch ID once, and then files and calls to them work. Nothing was sent.';
+const OWN_MAC_STEP = {
+  en: 'Your box has not let this contact in yet. Send them a message first: it asks for your Touch ID once, and then files and calls to them work. Nothing was sent.',
+  da: 'Din boks har ikke lukket denne kontakt ind endnu. Send en besked til dem først: den beder om dit Touch ID én gang, og derefter virker filer og opkald til dem. Intet blev sendt.',
+};
+// The host's sentence as the app shows it in Danish (hostCopy): never left on this Mac either.
+const HOST_REFUSAL_DA = 'Godkend først denne kontakt på din boks. Intet blev sendt.';
 
-it.each([
+it.each(([
   ['own box that lets a contact in with Touch ID', LOCAL, undefined, true],
   ['a box at home', LOCAL, true, false],
   ['own box without the local capability', [OWNER_DEVICE_APPROVAL], undefined, false],
-] as const)('a refusal "at your node" for a contact not let in: %s', async (_, caps, remote, ownWords) => {
+] as const).flatMap((row) => (['en', 'da'] as const).map((lang) => [...row, lang] as const)))('a refusal "at your node" for a contact not let in: %s (%s, %s, %s, %s)', async (_, caps, remote, ownWords, lang) => {
+  setLanguagePref(lang);
   const source = setup([...caps], true, true, remote);
   source.send = vi.fn(async () => { throw { code: 'owner_only', message: HOST_REFUSAL }; }) as never;
   await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
@@ -294,10 +301,12 @@ it.each([
   element<HTMLButtonElement>('[data-send]').click();
   if (ownWords) {
     await vi.waitFor(() => expect(source.send).toHaveBeenCalled());
-    await vi.waitFor(() => expect(mount.textContent).toContain(OWN_MAC_STEP));
+    await vi.waitFor(() => expect(mount.textContent).toContain(OWN_MAC_STEP[lang]));
     expect(mount.textContent).not.toContain(HOST_REFUSAL);
+    expect(mount.textContent).not.toContain(HOST_REFUSAL_DA);
   } else {
     await new Promise((r) => setTimeout(r, 1500));
-    expect(mount.textContent).not.toContain(OWN_MAC_STEP);
+    expect(mount.textContent).not.toContain(OWN_MAC_STEP[lang]);
   }
+  setLanguagePref('en');
 });

@@ -1984,17 +1984,21 @@ export function ControlCenter(props: Props) {
    * that works is a message to them first. A box at home keeps its words.
    */
   const ownMacContactFirst = () => props.remote !== true && props.phone !== true && actions.firstContactSelfOffered?.() === true;
-  const ownMacContactWords = (error: ActionError): ActionError =>
-    error.code === 'owner_only' && error.message === HOST_APPROVE_CONTACT_FIRST && ownMacContactFirst()
+  // Matched on the host's own answer, before it is put in the app's language: the host gives
+  // this refusal no code of its own (`owner_only` is shared), only its fixed English sentence.
+  const ownMacContactWords = (raw: unknown, error: ActionError): ActionError => {
+    const host = raw && typeof raw === 'object' ? raw as { code?: unknown; message?: unknown } : null;
+    return host?.code === 'owner_only' && host.message === HOST_APPROVE_CONTACT_FIRST && ownMacContactFirst()
       ? { ...error, message: tr('ownMacContactMessageFirst') }
       : error;
+  };
   const act = async <T,>(run: () => Promise<T>, about?: TrackRef): Promise<Outcome<T>> => {
     const asked = askNow();
     setPairingBlockingActions(n => n + 1);
     try {
       return { ok: true, value: await run() };
     } catch (e) {
-      const error = ownMacContactWords(asActionError(e));
+      const error = ownMacContactWords(e, asActionError(e));
       // Sent to them, so it is news about them whatever chat is open now: a card about it stays in theirs.
       if (about && recipientOffline(error)) sawOffline(about, asked);
       if (needsApproval(error) || error.code === 'spend_refused' || error.code === 'grant_ended') void loadSpend();
@@ -2115,11 +2119,16 @@ export function ControlCenter(props: Props) {
   // and after seven days at most. An older app's mark ("1") had no week: the card is offered once more.
   const weeklyLaterKey = () => `bitsov.weeklyLater.${(props.ownId ?? '').toLowerCase()}`;
   const [weeklyLaterAt, setWeeklyLaterAt] = createSignal<number | null>(null);
+  // The grant "Later" was pressed under (its end time, the box's own figure), or none: that grant,
+  // spent or not, is never the next week.
+  const [weeklyLaterGrant, setWeeklyLaterGrant] = createSignal<number | null>(null);
   createEffect(on(() => props.ownId, () => {
     try {
-      const v = JSON.parse(localStorage.getItem(weeklyLaterKey()) ?? 'null') as { at?: unknown } | null;
-      setWeeklyLaterAt(v && typeof v === 'object' && Number.isSafeInteger(v.at) ? v.at as number : null);
-    } catch { setWeeklyLaterAt(null); }
+      const v = JSON.parse(localStorage.getItem(weeklyLaterKey()) ?? 'null') as { at?: unknown; grant?: unknown } | null;
+      const ok = v && typeof v === 'object' && Number.isSafeInteger(v.at);
+      setWeeklyLaterAt(ok ? v.at as number : null);
+      setWeeklyLaterGrant(ok && Number.isSafeInteger(v.grant) ? v.grant as number : null);
+    } catch { setWeeklyLaterAt(null); setWeeklyLaterGrant(null); }
   }));
   const weeklyLater = () => {
     const at = weeklyLaterAt();
@@ -2129,16 +2138,20 @@ export function ControlCenter(props: Props) {
   const dropWeeklyLater = () => {
     try { localStorage.removeItem(weeklyLaterKey()); } catch { /* the signal still ends it here */ }
     setWeeklyLaterAt(null);
+    setWeeklyLaterGrant(null);
   };
   createEffect(() => {
     const g = budget()?.node_grant;
-    // A week was approved since: the next week's card is offered again.
-    if (weeklyLaterAt() !== null && g && g.expires_at_ms > now()) untrack(dropWeeklyLater);
+    // A new week was approved since (another grant, live, with money left): its card is offered again
+    // when that week ends. The grant "Later" was pressed under never counts, spent or not.
+    if (weeklyLaterAt() !== null && g && g.expires_at_ms > now() && g.remaining_msat > 0 && g.expires_at_ms !== weeklyLaterGrant()) untrack(dropWeeklyLater);
   });
   const putWeeklyOff = () => {
     const at = Date.now();
-    try { localStorage.setItem(weeklyLaterKey(), JSON.stringify({ at })); } catch { /* kept for this session only */ }
+    const grant = budget()?.node_grant?.expires_at_ms ?? null;
+    try { localStorage.setItem(weeklyLaterKey(), JSON.stringify({ at, grant })); } catch { /* kept for this session only */ }
     setWeeklyLaterAt(at);
+    setWeeklyLaterGrant(grant);
   };
   /** Why the app may not pay now: never set up, paused, or set up but its approval is not open. */
   const roomSpendBlock = (): 'unset' | 'paused' | 'closed' | null => {

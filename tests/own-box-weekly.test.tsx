@@ -227,3 +227,19 @@ it('"Later" ends with the next approved week: when that week ends, the card is o
   $<HTMLButtonElement>('[data-tab="budget"]')!.click();
   await vi.waitFor(() => expect($('[data-weekly-home]')).not.toBeNull(), { timeout: 8000 });
 });
+
+it('"Later" pressed under a spent grant: that same grant, still running, never brings the card back', async () => {
+  const until = Date.now() + 86_400_000;
+  const source = setup();
+  source.budgetStatus = async () => ({ ...budget(), node_grant: { expires_at_ms: until, budget_msat: 17_500_000, remaining_msat: 0, per_call_max_msat: 700_000, message_per_payment_max_msat: 6_000 } as never });
+  $<HTMLButtonElement>('[data-tab="budget"]')?.click();
+  await vi.waitFor(() => expect($('[data-weekly-later]')).not.toBeNull(), { timeout: 8000 });
+  $<HTMLButtonElement>('[data-weekly-later]')!.click();
+  await vi.waitFor(() => expect($('[data-weekly-home]')).toBeNull());
+  expect(JSON.parse(localStorage.getItem(laterKey())!).grant).toBe(until);
+  // Reads of the same spent grant come and go: the mark stays, and so does the card's absence.
+  $<HTMLButtonElement>('[data-tab="budget"]')!.click();
+  await new Promise((r) => setTimeout(r, 2500));
+  expect(localStorage.getItem(laterKey())).not.toBeNull();
+  expect($('[data-weekly-home]')).toBeNull();
+});
