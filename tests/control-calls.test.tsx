@@ -3246,7 +3246,7 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect($('[data-call-panel="calling"]')).not.toBeNull());
     const note = $('[data-call-panel] [data-call-network-note]');
     if (stun) expect(note).toBeNull();
-    else expect(note?.textContent).toMatch(/calls may not connect across networks/i);
+    else expect(note?.textContent).toMatch(/calls may not connect between networks/i);
     expect(mount.querySelectorAll('[data-call-network-note]').length).toBe(stun ? 0 : 1);
     $<HTMLButtonElement>('[data-call-hangup]')!.click();
   });
@@ -4175,7 +4175,7 @@ describe('calls in the shell', () => {
     await openShell();
     await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('aria-label')).toBe('Call Robin, up to 42 sats'));
     expect($('[data-call="video"]')!.getAttribute('aria-label')).toBe('Video call Robin, up to 42 sats');
-    expect($('[data-call="audio"]')!.getAttribute('title')).toMatch(/No helper for finding a way between networks \(STUN\) is chosen/);
+    expect($('[data-call="audio"]')!.getAttribute('title')).toMatch(/No call helper is chosen, so calls connect only on the same network/);
     ring('audio');
     await vi.waitFor(() => expect($('[data-call-panel="calling"]')).not.toBeNull());
     const cancel = $<HTMLButtonElement>('[data-call-hangup]')!;
@@ -4444,7 +4444,9 @@ describe('calls in the shell', () => {
     $<HTMLButtonElement>('[data-open-settings]')!.click();
     $<HTMLButtonElement>('[data-tab="general"]')!.click();
     await vi.waitFor(() => expect($('[data-call-settings]')).not.toBeNull());
-    expect(text('[data-stun-note]')).toMatch(/No STUN server: calls contact no third party/);
+    expect(text('[data-stun-note]')).toMatch(/^No call helper: calls contact no third party\. They work only on the same network or a VPN\. Choose one/);
+    // The line under it follows the state: without a helper, choosing one is the way across networks.
+    expect(text('[data-call-relay-limit]')).toBe('With a call helper, calls get through most networks, but not all.');
     const input = $<HTMLInputElement>('[data-stun-input]')!;
     input.value = 'turn:relay.example.org';
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -4452,17 +4454,20 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect(text('[data-stun-error]')).toMatch(/TURN relays are not supported/));
     // A typed turn: entry is refused and changes nothing.
     expect(localStorage.getItem('bitsov.stun')).toBeNull();
-    expect(text('[data-stun-note]')).toMatch(/No STUN server/);
+    expect(text('[data-stun-note]')).toMatch(/^No call helper: calls contact no third party/);
     input.value = 'stun:own-node.example:3478';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     $<HTMLButtonElement>('[data-stun-save]')!.click();
     await vi.waitFor(() => expect(text('[data-stun-note]')).toBe('Server you chose: own-node.example:3478. That server sees your IP when you place or take a call.'));
+    // With a helper, strict networks are what is left, and nothing more can be done yet.
+    expect(text('[data-call-relay-limit]')).toBe('Some networks, often mobile data, still block calls. Nothing more can be done about that yet.');
     // The next call uses it.
     ring('audio');
     await vi.waitFor(() => expect(FakePc.made).toHaveLength(1));
     expect(FakePc.made[0].config.iceServers).toEqual([{ urls: 'stun:own-node.example:3478' }]);
     $<HTMLButtonElement>('[data-stun-clear]')!.click();
-    await vi.waitFor(() => expect(text('[data-stun-note]')).toMatch(/STUN is turned off/));
+    await vi.waitFor(() => expect(text('[data-stun-note]')).toMatch(/^The call helper is turned off: calls contact no third party/));
+    expect(text('[data-call-relay-limit]')).toBe('With a call helper, calls get through most networks, but not all.');
   });
 
   const overviewWith = (extra: Record<string, unknown>) => () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
@@ -4491,7 +4496,7 @@ describe('calls in the shell', () => {
     $<HTMLButtonElement>('[data-stun-clear]')!.click();
     await vi.waitFor(() => expect($('[data-stun-note]')?.getAttribute('data-stun-using')).toBe('off'));
     expect(localStorage.getItem('bitsov.stun')).toBe('off');
-    expect($('[data-call="audio"]')!.getAttribute('title')).toContain('The helper that finds a way between networks (STUN) is turned off');
+    expect($('[data-call="audio"]')!.getAttribute('title')).toContain('The call helper is turned off, so calls connect only on the same network');
     $<HTMLButtonElement>('[data-call-dismiss]')?.click();
     ring('audio');
     await vi.waitFor(() => expect(FakePc.made).toHaveLength(2));
@@ -4583,12 +4588,12 @@ describe('calls in the shell', () => {
     // The host drops an unclassified URL; cover that projected shape too.
     stubHost({ node_overview: overviewWith({ stun_source: source, stun_port: 3478, stun_url: url }) });
     await openShell();
-    expect($('[data-call="audio"]')!.getAttribute('title')).toContain('No helper for finding a way between networks (STUN) is chosen');
+    expect($('[data-call="audio"]')!.getAttribute('title')).toContain('No call helper is chosen, so calls connect only on the same network');
     $<HTMLButtonElement>('[data-profile]')!.click();
     $<HTMLButtonElement>('[data-open-settings]')!.click();
     $<HTMLButtonElement>('[data-tab="general"]')!.click();
     await vi.waitFor(() => expect($('[data-stun-note]')?.getAttribute('data-stun-using')).toBe('none'));
-    expect(text('[data-stun-note]')).toMatch(/No STUN server: calls contact no third party/);
+    expect(text('[data-stun-note]')).toMatch(/^No call helper: calls contact no third party\. They work only on the same network or a VPN\. Choose one/);
     expect($('[data-stun-own]')).toBeNull();
     expect($('[data-stun-own-hint]')).toBeNull();
     ring('audio');

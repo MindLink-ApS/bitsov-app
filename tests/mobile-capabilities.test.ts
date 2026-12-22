@@ -15,6 +15,7 @@ const commands = (raw: string): string[] =>
  */
 const desktopOnly: Record<string, string> = {
   'allow-open-privacy-settings': "opens the Mac's own Microphone or Camera pane in System Settings; a phone opens its app page instead",
+  'allow-app-quit': 'quits BitSov, box first, when the box on this computer did not start or has stopped; a phone runs no box',
 };
 
 /**

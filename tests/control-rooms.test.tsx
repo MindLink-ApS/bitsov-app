@@ -387,7 +387,7 @@ describe('rooms in the shell', { timeout: 20_000 }, () => {
     click('[data-track="new"]');
     await vi.waitFor(() => expect($('[data-new-track]')).not.toBeNull());
     expect(mount.textContent).not.toMatch(/coming soon|not on the protocol/i);
-    expect(mount.textContent?.includes('This node does not support rooms yet.')).toBe(!supported);
+    expect(mount.textContent?.includes('Your box cannot use rooms yet.')).toBe(!supported);
     expect($('[data-room-new]') !== null).toBe(supported);
   });
 
@@ -402,7 +402,7 @@ describe('rooms in the shell', { timeout: 20_000 }, () => {
     stubHost({ node_overview: () => overview(['call_meeting_v1']) });
     await openShell();
     await vi.waitFor(() => expect($('[data-rooms-coming-soon]')).not.toBeNull());
-    expect(text('[data-rooms-coming-soon]')).toMatch(/This node does not support rooms yet/);
+    expect(text('[data-rooms-coming-soon]')).toMatch(/Your box cannot use rooms yet/);
     expect($('[data-room-new]')).toBeNull();
   });
 
