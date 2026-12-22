@@ -171,7 +171,7 @@ for (const screen of SCREENS) {
         await page.evaluate((c) => { (window as unknown as { __refuse: string }).__refuse = c; }, code);
         await page.locator(CONFIRM).click();
         const paying = page.locator('[data-composer-paying]');
-        await expect(paying).toHaveText('Betaler op til 405 sats…');
+        await expect(paying).toHaveText('Betaler op til 405 sats… Testpenge');
         await page.waitForTimeout(300);
         expect(await readable(page, '[data-composer-paying]'), 'the line about the running payment').toBe(true);
         expect(await page.locator(PAY).isDisabled()).toBe(true);
