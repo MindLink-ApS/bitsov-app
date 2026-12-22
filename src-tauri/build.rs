@@ -85,6 +85,7 @@ fn main() {
             "pairing_link_take",
             "open_app_settings",
             "open_tailscale",
+            "open_privacy_settings",
             "secure_setup_retry",
             "remote_access_forget",
             "node_overview",

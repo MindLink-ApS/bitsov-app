@@ -3,10 +3,11 @@ import { copyPlainText } from '../assistant/copy';
 import { HelpLink, HelpPage } from './HelpPage';
 import brandMark from '../assets/bitsov-mark.png';
 import { createMissedCalls } from './missedCalls';
+import { createMicOffer, MicOfferPanel } from './MicOffer';
 import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab } from './PhoneShell';
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
-import { MicAccessNote } from './MicAccessNote';
+import { macSettingsButton, MicAccessNote } from './MicAccessNote';
 import { currentCallLimit, directChannelTo, knownCallLimit, ringBlockedByContactBudget, ringBudgetShort, ringBudgetText, RingBudgetNote, ringVelocityShort } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
@@ -501,6 +502,10 @@ export const quoteRetryAfterMs = (error: unknown): number | null => {
 
 export function ControlCenter(props: Props) {
   const notifications = isTauri() ? createMessageNotifications({ mobile: isMobilePlatform(), ios: appPlatform() === 'ios' }) : null;
+  const micOffer = createMicOffer({
+    enabled: macSettingsButton(),
+    getUserMedia: (c) => navigator.mediaDevices?.getUserMedia ? navigator.mediaDevices.getUserMedia(c) : Promise.reject(new DOMException('', 'NotFoundError')),
+  });
   onMount(() => { void notifications?.checkPermission(); });
   onCleanup(() => notifications?.dispose());
   const phoneLayout = createPhoneLayout();
@@ -979,7 +984,8 @@ export function ControlCenter(props: Props) {
     if (untrack(unreadFrom)?.key !== key) setUnreadFrom(null);
     if (key && seen) readTrack(key);
   }));
-  const unreadTotal = createMemo(() => Object.values(threads.unread).reduce((sum, n) => sum + (n > 0 ? n : 0), 0));
+  // Missed calls count too, until they are seen in their chat: a missed call is something to come back to.
+  const unreadTotal = createMemo(() => [...Object.values(threads.unread), ...Object.values(missedCalls.unread())].reduce((sum, n) => sum + (n > 0 ? n : 0), 0));
   createEffect(() => notifications?.badge(unreadTotal()));
   const readFocusedMissedCalls = () => {
     const key = openKey();
@@ -3099,6 +3105,11 @@ export function ControlCenter(props: Props) {
             <CallRepairs source={source} refreshKey={callView().error} blocked={moneyBlocked()}
               onEnded={() => { void loadBudget(); void loadWallet(); }} />
           </Show>
+          {/* Mac: the microphone once, at a calm moment after the first contact, never in the middle of a ring. */}
+          <Show when={props.active && !contextOpen() && walletTab() === null}>
+            <MicOfferPanel offer={micOffer} due={micOffer.due(peers().length,
+              callView().phase === 'idle' && waitingCalls().length === 0 && !(notifications?.offerOnMac() ?? false))} />
+          </Show>
           <Show when={notifications && props.active && !contextOpen() && walletTab() === null}>
             {/* Mac: once at first run (it can be skipped), and when a call needs the OS. Phones: after the first real incoming message, never at launch. */}
             <Show when={(notifications!.calls && (callView().phase !== 'idle' || waitingCalls().length > 0)) || notifications!.offerOnMac() || notifications!.offerOnPhone()}><NotificationSettings notifications={notifications!} offer /></Show>
@@ -4848,7 +4859,11 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const [armed, setArmed] = createSignal<CallMedia | null>(null);
   let ringBtn: HTMLButtonElement | undefined;
   let wrap: HTMLDivElement | undefined;
-  createEffect(on(() => props.peer, () => setArmed(null), { defer: true }));
+  // Only another contact closes the confirm. A missed-call row hands its peer through a record
+  // that is replaced when it is marked read (the click that opens the confirm can do that, by
+  // focusing the window); the same peer again must not close what that click opened.
+  const peerNow = createMemo(() => props.peer);
+  createEffect(on(peerNow, () => setArmed(null), { defer: true }));
   // Never closes by itself while the price is fetched: only Cancel, outside, Escape, or a read that rules the call out.
   createEffect(() => { if (buttonOff()) setArmed(null); });
   const arm = (media: CallMedia) => {
@@ -4899,7 +4914,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   return (
     <>
     <div class="call-buttons" data-call-buttons ref={wrap}>
-      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} disabled={buttonOff()} aria-describedby={gateDescribed()} title={title()} aria-label={props.callbackMedia ? tr('incomingCallBack') : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) + minuteSpoken() : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
+      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} disabled={buttonOff()} aria-describedby={gateDescribed()} title={title()} aria-label={props.callbackMedia ? (cost() !== null ? tr('incomingCallBackCost', fmtAmount(cost()!, 'up')) + minuteSpoken() : tr('incomingCallBack')) : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) + minuteSpoken() : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" /></svg>
         <Show when={props.callbackMedia}>{tr('incomingCallBack')}</Show>
       </button>
@@ -4921,6 +4936,35 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
       <Show when={armed()}>
         {(media) => (
           <div class="call-confirm" role="dialog" aria-label={`${callWord(media())} ${props.name}?`} data-call-confirm-box={media()}
+            // A missed call's Call back opens under its row in the thread: keep the whole confirm in
+            // view with the thread's own scroll (as the "N new" line does), also when its price and
+            // lines arrive or the thread follows its bottom, until the person scrolls it themselves.
+            ref={(el) => {
+              if (!props.callbackMedia || typeof ResizeObserver === 'undefined') return;
+              let stream: HTMLElement | null = null;
+              let person = false;
+              const fit = () => {
+                if (person || !stream || !el.isConnected || getComputedStyle(el).position === 'fixed') return;
+                const box = el.getBoundingClientRect(), view = stream.getBoundingClientRect();
+                const down = Math.min(box.bottom - view.bottom, box.top - view.top);
+                if (down > 0) stream.scrollTo?.({ top: stream.scrollTop + down });
+              };
+              const byPerson = () => { person = true; };
+              const later = () => requestAnimationFrame(fit);
+              const seen = new ResizeObserver(() => {
+                if (!stream && (stream = el.closest<HTMLElement>('.stream'))) {
+                  for (const type of ['wheel', 'touchmove', 'keydown']) stream.addEventListener(type, byPerson, { passive: true });
+                  stream.addEventListener('scroll', later, { passive: true });
+                }
+                fit();
+              });
+              seen.observe(el);
+              onCleanup(() => {
+                seen.disconnect();
+                for (const type of ['wheel', 'touchmove', 'keydown']) stream?.removeEventListener(type, byPerson);
+                stream?.removeEventListener('scroll', later);
+              });
+            }}
             onKeyDown={(e) => {
               // Tab and Shift-Tab stay inside the confirm and wrap, as in the other sheets: focus starts
               // on Ring, the last control, and leaving the box closes it, so Cancel was out of reach.
@@ -5409,6 +5453,14 @@ export function CallPanel(props: {
             never set up, paused, or set up but not approved right now. The way to approve sits in the card's one Details,
             after Answer and Decline, never a spending form over the ringing card. Approving cannot lift a pause, so a paused
             card offers none. */}
+        {/* Answer was pressed and the system is asking for the microphone: said, so the card is not just "connecting". */}
+        <Show when={v().phase === 'connecting' && v().micWait}>
+          <p class="hint" role="status" data-call-mic-wait>{tr('callMicWait')}</p>
+        </Show>
+        {/* The microphone was refused while it still rings: where to allow it, then Answer again (or Decline). */}
+        <Show when={v().phase === 'incoming' && v().mediaDenied}>
+          <MicAccessNote media={v().media} />
+        </Show>
         <Show when={v().phase === 'incoming' && props.spendingReady === false}>
           <p class="hint" role="status" data-call-spend-needed>
             {tr(props.spendBlock === 'paused' ? 'callSpendingPaused' : props.spendBlock === 'closed' ? 'caAnswerNeedsSpendingApproval' : 'callNotSetUp')}
@@ -5556,7 +5608,7 @@ export function CallPanel(props: {
             </p>
           )}
         </Show>
-        <Show when={v().phase !== 'ended' && v().error}>
+        <Show when={v().phase !== 'ended' && v().error && !(v().phase === 'incoming' && v().mediaDenied)}>
           {/* Only a recovery that could not start is framed as one (the call still waits); any other error (a camera, say) as it is. */}
           <p class="hint" data-call-error>{v().recoveryError === RECOVERY_CLOSING ? tr('caRecoveryClosing') : v().phase === 'reconnecting' && v().recoveryError !== null ? tr('uiRecoveryCouldNotStartStillWaitingForThe', v().recoveryError ?? '') : v().error}</p>
         </Show>
@@ -6241,7 +6293,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
         {a => {
           const call = () => a() as Extract<Artifact, { type: 'missed-call' }>;
           return <article class="msg in" data-missed-call={call().id}>
-            <div class="bubble">{tr('incomingMissed')}</div>
+            <div class="bubble">{tr(call().media === 'video' ? 'incomingMissedVideo' : 'incomingMissedAudio')}</div>
             <time class="stamp" datetime={new Date(call().at).toISOString()}>{clock(call().at)}</time>
             <Show when={props.callActions}>{actions => <CallButtons peer={call().peer} name={peerPlainName(call().peer)}
               blocked={props.moneyBlocked} actions={actions()} callbackMedia={call().media} offline={props.offlineOf?.(call().peer) ?? false} />}</Show>

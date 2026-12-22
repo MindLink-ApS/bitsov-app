@@ -29,6 +29,7 @@ const denied = () => Promise.reject(Object.assign(new Error('denied'), { name: '
 
 function routed(getUserMedia: CallDeps['getUserMedia']) {
   const log: string[] = [];
+  const missed: string[] = [];
   const views: CallView[] = [];
   const minutes: MinutesDeps = {
     status: vi.fn(async () => { log.push('call_status'); return no(); }),
@@ -57,11 +58,12 @@ function routed(getUserMedia: CallDeps['getUserMedia']) {
     },
     now: () => Date.now(),
     onView: (v) => views.push(v),
+    onMissed: (c) => missed.push(c.callId),
     onStreams: () => {},
     newCallId: () => ID,
     endCall: async () => { log.push('op_end_call'); return ok({ op_id: 'end', kind: 'call_hangup', peer: A, call_id: ID, state: 'settled', cap_msat: 0, paid_msat: 0, message_id: null } as never); },
   };
-  return { engine: createCallEngine(deps), log, minutes, last: () => views[views.length - 1] };
+  return { engine: createCallEngine(deps), log, minutes, missed, last: () => views[views.length - 1] };
 }
 const offer = { id: 'off', kind: 400, sender: A, recipient: OWN, timestamp: 0, plaintext: JSON.stringify({ v: 1, call_id: ID, media: 'audio', sdp: nodeRoutedSdp('offer', ID) }), payment_amount_msat: 1 };
 
@@ -79,14 +81,56 @@ describe('microphone permission before anything is sent or paid', () => {
     expect(e.last()).toMatchObject({ phase: 'ended', mediaDenied: true, paidMsat: 0, pendingCount: 0, unknownCount: 0, minutes: null });
   });
 
-  it('Accept: a denied microphone sends 0 call_signal and pays 0 call_block', async () => {
+  it('Accept: a denied microphone sends 0 call_signal and pays 0 call_block, and the call rings on', async () => {
     const e = routed(denied);
     await e.engine.receive(offer, OWN);
     expect(e.last().phase).toBe('incoming');
     await e.engine.accept(QUOTE);
+    // Still ringing at their end: the card rings again with the reason, so Answer (or Decline) is still there.
+    expect(e.last()).toMatchObject({ phase: 'incoming', mediaDenied: true, micWait: false, paidMsat: 0 });
+    expect(e.last().error).toBeTruthy();
     await vi.advanceTimersByTimeAsync(120_000);
     expect(e.log).toEqual(['getUserMedia audio']);
-    expect(e.last()).toMatchObject({ phase: 'ended', mediaDenied: true, paidMsat: 0, pendingCount: 0, unknownCount: 0 });
+    expect(e.last()).toMatchObject({ phase: 'ended', reason: 'timeout', paidMsat: 0, pendingCount: 0, unknownCount: 0 });
+  });
+
+  it('Accept: a slow system dialog is waited for (the card says so), then the answer goes out', async () => {
+    let give: (s: MediaStream) => void = () => {};
+    const e = routed(() => new Promise<MediaStream>((resolve) => { give = resolve; }));
+    await e.engine.receive(offer, OWN);
+    await vi.advanceTimersByTimeAsync(5_000);
+    void e.engine.accept(QUOTE);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(e.last()).toMatchObject({ phase: 'connecting', micWait: true });
+    // Well past the old 15 s and the 30 s connect wait, still inside the 60 s ring.
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(e.last()).toMatchObject({ phase: 'connecting', micWait: true });
+    expect(e.log).toEqual(['getUserMedia audio']);
+    give(stream());
+    await vi.advanceTimersByTimeAsync(10);
+    expect(e.last().micWait).toBe(false);
+    expect(e.log.slice(0, 3)).toEqual(['getUserMedia audio', 'media_open', 'call_signal 401']);
+  });
+
+  it('Accept: a dialog that is never answered ends with the ring, nothing sent or paid', async () => {
+    const e = routed(() => new Promise<MediaStream>(() => {}));
+    await e.engine.receive(offer, OWN);
+    void e.engine.accept(QUOTE);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(e.log).toEqual(['getUserMedia audio']);
+    expect(e.last()).toMatchObject({ phase: 'ended', paidMsat: 0, micWait: false });
+  });
+
+  it('Accept again after allowing the microphone: the second Answer goes through', async () => {
+    let allowed = false;
+    const e = routed(() => (allowed ? Promise.resolve(stream()) : denied()));
+    await e.engine.receive(offer, OWN);
+    await e.engine.accept(QUOTE);
+    expect(e.last()).toMatchObject({ phase: 'incoming', mediaDenied: true });
+    allowed = true;
+    await e.engine.accept(QUOTE);
+    expect(e.last().mediaDenied).toBe(false);
+    expect(e.log.slice(0, 4)).toEqual(['getUserMedia audio', 'getUserMedia audio', 'media_open', 'call_signal 401']);
   });
 
   it('a microphone that is there but busy is not a permission screen', async () => {
@@ -103,5 +147,31 @@ describe('microphone permission before anything is sent or paid', () => {
     await answer.engine.receive(offer, OWN);
     await answer.engine.accept(QUOTE);
     expect(answer.log.slice(0, 3)).toEqual(['getUserMedia audio', 'media_open', 'call_signal 401']);
+  });
+});
+
+describe('an incoming call is missed when its answer never went out, whatever phase it ended in', () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_790_000_000_000); });
+  afterEach(() => { vi.useRealTimers(); });
+  const never = () => new Promise<MediaStream>(() => {});
+  const cancel = { id: 'end', kind: 403, sender: A, recipient: OWN, timestamp: 0, plaintext: JSON.stringify({ v: 1, call_id: ID, reason: 'hangup' }), payment_amount_msat: 1 };
+  type Engine = ReturnType<typeof routed>['engine'];
+  const cases: [string, CallDeps['getUserMedia'], (e: Engine) => Promise<unknown>, boolean][] = [
+    ['left ringing until the ring ends', never, async () => {}, true],
+    ['the caller gives up while it rings', never, (e) => e.receive(cancel, OWN), true],
+    ['Answer pressed, the microphone dialog left open until the ring ends', never, async (e) => { void e.accept(QUOTE); }, true],
+    ['Answer pressed, the microphone refused, then the ring ends', denied, (e) => e.accept(QUOTE), true],
+    ['Answer pressed, the caller gives up while the dialog is open', never, async (e) => { void e.accept(QUOTE); await vi.advanceTimersByTimeAsync(5_000); await e.receive(cancel, OWN); }, true],
+    ['declined', never, (e) => e.decline(QUOTE), false],
+    ['Answer pressed, then the owner hangs up while the dialog is open', never, async (e) => { void e.accept(QUOTE); await vi.advanceTimersByTimeAsync(5_000); await e.hangup(); }, false],
+    ['answered: the answer went out, then the caller hangs up', async () => stream(), async (e) => { await e.accept(QUOTE); await e.receive(cancel, OWN); }, false],
+  ];
+  it.each(cases)('%s', async (_how, getUserMedia, act, isMissed) => {
+    const e = routed(getUserMedia);
+    await e.engine.receive(offer, OWN);
+    await act(e.engine);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(e.last().phase).toBe('ended');
+    expect(e.missed).toEqual(isMissed ? [ID] : []);
   });
 });

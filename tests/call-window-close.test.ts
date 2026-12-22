@@ -280,3 +280,74 @@ describe('what else cancels a setup that waits for approval', () => {
     e.calls.endLocal();
   });
 });
+
+describe('a microphone dialog left open for most of the ring', () => {
+  const stream = (stop: () => void) => {
+    const track = { kind: 'audio', enabled: true, stop };
+    return { getTracks: () => [track], getAudioTracks: () => [track], getVideoTracks: () => [] } as unknown as MediaStream;
+  };
+  const refusal = () => Object.assign(new Error('no'), { name: 'NotAllowedError' });
+
+  // End tells the caller with its own paid hangup, as it did before; the answer itself never goes.
+  it.each([
+    ['close', [], (e: ReturnType<typeof engine>) => e.calls.endForClose()],
+    ['End', [403], (e: ReturnType<typeof engine>) => e.calls.hangup()],
+    ['the shell going away', [], async (e: ReturnType<typeof engine>) => e.calls.endLocal()],
+    ['the caller hanging up', [], (e: ReturnType<typeof engine>) => e.calls.receive({ ...offer(), id: 'h', kind: 403, plaintext: JSON.stringify({ v: 1, call_id: ID, reason: 'hangup' }) } as never, OWN)],
+    ['the ring running out', [], async () => { await vi.advanceTimersByTimeAsync(120_000); }],
+  ] as const)('%s: the late microphone is closed, no answer is sent', async (_name, sent, stopIt) => {
+    vi.useFakeTimers();
+    try {
+      const mic = later<MediaStream>();
+      const e = engine({ getUserMedia: mic.ask });
+      await e.calls.receive(offer(), OWN);
+      const accepting = e.calls.accept(QUOTE);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(e.calls.view()).toMatchObject({ phase: 'connecting', micWait: true });
+      await stopIt(e);
+      await accepting;
+      const stop = vi.fn();
+      mic.asks[0].resolve(stream(stop));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(e.signals).toEqual(sent);
+      expect(['idle', 'ended']).toContain(e.calls.view().phase);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['close', 'Decline'])('refused, Answer pressed again, then %s while its approval is open: nothing opens', async (how) => {
+    const mic = later<MediaStream>();
+    const approval = later<boolean>();
+    const e = engine({ getUserMedia: mic.ask, authorize: approval.ask });
+    await e.calls.receive(offer(), OWN);
+    const first = e.calls.accept(QUOTE);
+    approval.asks[0].resolve(true);
+    await vi.waitFor(() => expect(mic.asks).toHaveLength(1));
+    mic.asks[0].reject(refusal());
+    await first;
+    expect(e.calls.view()).toMatchObject({ phase: 'incoming', mediaDenied: true });
+    const second = e.calls.accept(QUOTE);
+    if (how === 'close') await e.calls.endForClose(); else await e.calls.decline(QUOTE);
+    approval.asks[1].resolve(true);
+    await second;
+    expect(mic.asks).toHaveLength(1);
+    expect(e.signals).toEqual(how === 'close' ? [] : [403]);
+  });
+
+  it('refused, Answer pressed again and allowed: one answer goes out', async () => {
+    const mic = later<MediaStream>();
+    const e = engine({ getUserMedia: mic.ask });
+    await e.calls.receive(offer(), OWN);
+    const first = e.calls.accept(QUOTE);
+    await vi.waitFor(() => expect(mic.asks).toHaveLength(1));
+    mic.asks[0].reject(refusal());
+    await first;
+    const second = e.calls.accept(QUOTE);
+    await vi.waitFor(() => expect(mic.asks).toHaveLength(2));
+    const s = stream(vi.fn());
+    mic.asks[1].resolve(s);
+    await second;
+    expect(e.signals).toEqual([401]);
+    e.calls.endLocal();
+  });
+});
