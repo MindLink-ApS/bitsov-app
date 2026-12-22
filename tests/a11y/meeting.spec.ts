@@ -1,14 +1,17 @@
 import { expect, test, type Page } from '@playwright/test';
+import { HOME_RANGES, PRIVATE_RANGE } from '../../src/control/inviteAddress';
+import { edges } from '../helpers/ipv4Range';
 
 // Two people meet, each in their own window of the real app with a stand-in host: no node.
 // One job on the screen at a time, reachable by keyboard, and the code with its one button in
 // view without scrolling. It starts on the first screen of two new boxes. MEET_SHOTS=<folder> also writes a picture of each step.
-const host = (me: { own: string; other: string; name: string; caps: string[] }) => {
+const host = (me: { own: string; other: string; name: string; caps: string[]; shared: string }) => {
   const OWN = me.own;
   /** The week is approved here, by the person; until then nothing may pay. */
   const paid = () => w.__approved === true;
   const weekly = () => ({ op_id: 'wk', node: 'fp', client_id: 'this-mac', client_pubkey: 'ab'.repeat(32), epoch: 2, grant_op: null, request: { kind: 'weekly_budget', terms: w.__terms }, nonce: '11'.repeat(16), expires_at: Math.floor(Date.now() / 1000) + 300, approval_message: 'm', status: 'pending', owner_action: null, self_approval: true });
   const ADDR = '203.0.113.7:9736';
+  const SHARED = `${me.shared}:9736`;
   const w = window as unknown as Record<string, unknown>;
   localStorage.setItem('bitsov.language', 'da');
   Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t: string) => { w.__copied = t; } } });
@@ -29,12 +32,13 @@ const host = (me: { own: string; other: string; name: string; caps: string[] }) 
     weekly_budget_open: () => R.spend_status({}),
     budget_status: () => ({ paused: false, waiting_for_owner: false, ceiling_msat: 500000, max_daily_msat: 100000000, spent_msat: 0, unsettled_msat: 0, preset: 'careful', presets: [{ id: 'careful', contact_msat: 50000, room_msat: 100000, ceiling_msat: 500000 }], rows: [], autopay: paid() ? { state: 'open', open_until_ms: Date.now() + 86400000, ceiling_msat: 500000, basis: 'node_grant' } : { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, window_ms: 600000, node_grant: null }),
     op_list: () => ({ operations: [], skipped: 0, has_more: false }), live_link: () => null,
-    invite_address_mine: () => ADDR, device_key_status: () => ({ state: 'registered', fingerprint: 'AB' }),
+    invite_address_mine: () => ('__tailscale' in w ? (w.__tailscale === 'on' ? SHARED : null) : ADDR), introduction_mine: () => { if (!w.__card) throw new Error('none'); return { endpoint: w.__card }; },
+    tailscale_state: () => w.__tailscale ?? null, tailscale_open_app: () => null, tailscale_open_download: () => null, device_key_status: () => ({ state: 'registered', fingerprint: 'AB' }),
     owner_device_keys: () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null, local_owner_device: true, device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] }),
-    invite_own_ask: (a) => { const kind = a.kind === 'create' ? 'invite_create' : 'invite_accept'; return { op_id: 'o', approval_message: 'm', kind, asked: { kind, terms: {} }, peer: me.other, address: ADDR, expiry_unix: 1798200000 }; },
+    invite_own_ask: (a) => { const kind = a.kind === 'create' ? 'invite_create' : 'invite_accept'; return { op_id: 'o', approval_message: 'm', kind, asked: { kind, terms: {} }, peer: me.other, address: '__tailscale' in w ? SHARED : ADDR, expiry_unix: 1798200000 }; },
     invite_own_approve: (a) => (a.asked as { kind: string }).kind === 'invite_create'
       ? { kind: 'invite_create', invite_id: 'i', invite_link: `bitsov://invite/${'eyJ2Ijoy'.repeat(80)}`, invitee: me.other, expires_at_ms: 1798200000000 }
-      : { kind: 'invite_accept', inviter_pubkey: me.other, addr: ADDR },
+      : { kind: 'invite_accept', inviter_pubkey: me.other, addr: '__tailscale' in w ? SHARED : ADDR },
     'plugin:event|listen': () => 1, 'plugin:event|unlisten': () => null,
   };
   w.__TAURI_INTERNALS__ = {
@@ -64,7 +68,7 @@ const inView = async (page: Page, ...selectors: string[]) => {
 const CAPS = ['room_binding_v1', 'front_door_v1', 'owner_device_approval_v1', 'owner_device_approval_local_self_v1', 'owner_device_approval_local_invites_v1', 'owner_device_approval_weekly_budget_v1', 'owner_device_approval_weekly_budget_self_v1'];
 /** The first screen after setup: nobody to write to yet. */
 const first = async (page: Page, own: string, other: string, name: string, caps = CAPS) => {
-  await page.addInitScript(host, { own, other, name, caps });
+  await page.addInitScript(host, { own, other, name, caps, shared: edges(PRIVATE_RANGE).last });
   await page.goto('/');
   await page.locator('button', { hasText: 'Jeg forstår' }).first().click();
   await expect(page.locator('[data-welcome-next]')).toBeVisible();
@@ -151,6 +155,53 @@ test('while the box catches up, the switched-off button says so', async ({ brows
   await expect(page.locator('[data-meet-waits]')).toHaveText('Venter på, at din boks henter det nyeste fra Bitcoin.');
   await inView(page, '[data-meet-waits]');
   if (shots) await page.screenshot({ path: `${shots}/meet-venter.png`, animations: 'disabled' });
+  await page.context().close();
+});
+
+test('Tailscale: what this Mac lacks is said with one button, and the invitation goes on by itself', async ({ browser, baseURL }) => {
+  test.setTimeout(120_000);
+  const page = await (await browser.newContext({ baseURL, viewport })).newPage();
+  const shot = async (name: string) => { if (shots) await page.screenshot({ path: `${shots}/ts-${name}.png`, animations: 'disabled' }); };
+  const mac = (state: string) => page.evaluate((s) => { (window as unknown as { __tailscale: string }).__tailscale = s; }, state);
+  await page.addInitScript(() => { (window as unknown as { __tailscale: string }).__tailscale = 'missing'; });
+  await first(page, ANNA, BO, 'Anna');
+  await page.locator('[data-welcome-meet="paste"]').click();
+  await page.locator('[data-meet-paste]').fill(BO);
+  await expect(page.locator('[data-tailscale="missing"]')).toBeVisible();
+  await inView(page, '[data-ts-get]', '[data-ts-installed]');
+  await shot('1-mangler');
+  await mac('off');
+  await expect(page.locator('[data-ts-open]')).toBeVisible();
+  await inView(page, '[data-ts-open]');
+  await shot('2-slukket');
+  await mac('on');
+  await expect(page.locator('[data-invite-own-confirm]')).toBeVisible();
+  await expect(page.locator('[data-tailscale]')).toHaveCount(0);
+  await shot('3-taendt-gaar-videre');
+  await page.context().close();
+});
+
+test('Tailscale: the same wifi needs none of it, and after a minute the two things to check are said', async ({ browser, baseURL }) => {
+  test.setTimeout(120_000);
+  const page = await (await browser.newContext({ baseURL, viewport })).newPage();
+  await page.clock.install();
+  await page.addInitScript((card) => { Object.assign(window, { __tailscale: 'missing', __card: card }); }, `${edges(HOME_RANGES[2]).last}:9736`);
+  await first(page, BO, ANNA, 'Bo');
+  await page.locator('[data-welcome-meet="paste"]').click();
+  await page.locator('[data-meet-paste]').fill(ANNA);
+  await expect(page.locator('[data-invite-create-submit]')).toBeEnabled();
+  await inView(page, '[data-meet-address-why]', '[data-invite-create-submit]');
+  if (shots) await page.screenshot({ path: `${shots}/ts-4-samme-wifi.png`, animations: 'disabled' });
+  await page.locator('[data-meet-back]').click();
+  await page.evaluate(() => { (window as unknown as { __tailscale: string }).__tailscale = 'on'; });
+  await page.locator('[data-meet-job="paste"]').click();
+  await page.locator('[data-meet-paste]').fill('bitsov://invite/eyJ2IjoyfQ');
+  await page.locator('[data-inviter-name]').fill('Anna');
+  await page.locator('[data-invite-own-approve]').click();
+  await expect(page.locator('[data-redeemed]')).toBeVisible();
+  for (let i = 0; i < 8; i++) await page.clock.runFor(10_000);
+  await expect(page.locator('[data-redeemed-next]')).toHaveText('Er Tailscale tændt hos Anna?');
+  if (shots) await page.screenshot({ path: `${shots}/ts-5-efter-et-minut.png`, animations: 'disabled' });
   await page.context().close();
 });
 

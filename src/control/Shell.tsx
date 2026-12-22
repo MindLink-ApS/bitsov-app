@@ -143,6 +143,7 @@ import { ACCEPT_WAIT_MS, meetState } from './meetState';
 import { PersonCode } from './CodeToCompare';
 import { addressKind, addressNote, addressRefusal, startAddress, usableAddress } from './inviteAddress';
 import { recipientOffline, refusalLine, type Reach } from './offlineWords';
+import { createTailscaleWatch, TailscaleHelp } from './TailscaleHelp';
 import { decideKnownFrom, decideKnownLater, invitePending, knownUndecided, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
 import { ownNames, selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
@@ -11451,12 +11452,16 @@ function NewTrack(props: {
     const own = <T,>(read: Promise<T>) => read.catch(() => null);
     void Promise.all([own(props.source.introductionMine()), own(props.source.inviteAddressMine())]).then(([mineCard, mac]) => {
       if (!active || addrTyped || untrack(() => props.ownId) !== box) return;
-      const own = startAddress(mineCard?.endpoint ?? null, mac);
-      setAddr(own);
-      setAddrWhy(own === '' ? 'meetAddressNeeded' : addressKind(own) === 'home' ? 'meetAddressHome' : null);
+      cardAddr = mineCard?.endpoint ?? null;
+      startWith(startAddress(cardAddr, mac));
       setAddrRead(true);
     });
   }));
+  let cardAddr: string | null = null;
+  const startWith = (own: string) => batch(() => {
+    setAddr(own);
+    setAddrWhy(own === '' ? 'meetAddressNeeded' : addressKind(own) === 'home' ? 'meetAddressHome' : null);
+  });
   const [hours, setHours] = createSignal(72);
   const [made, setMade] = createSignal<{ link: string; until: number; id?: string; invitee?: string; name: string; /** The address only works on one shared private network. */ sharedNet: boolean } | null>(null);
   // An invite act the box stated and the owner has not yet approved. Any edit
@@ -11641,6 +11646,22 @@ function NewTrack(props: {
   // After every other effect of the same paste: an edit's own effect withdraws what was asked before it.
   createEffect(on([pasteRead, canAsk], () => queueMicrotask(askOnce)));
   const who = (name: string) => name.trim() || tr('meetThem');
+  // Two Macs that are not on one wifi find each other through Tailscale. Whether this Mac has it is seen, never
+  // asked, and only while the meeting waits for it: an invitation with no address, or one for the same home; or
+  // an accepted invitation whose address is on such a network. On the same wifi nothing here is needed.
+  const addrWaits = createMemo(() => props.ownInvites === true && job() === 'add' && !!invitee() && addrWhy() !== null && !ownAsk() && !made() && !lost());
+  const acceptWaits = createMemo(() => { const r = redeemed(); return !!r && !props.remote && addressKind(r.addr) === 'private' && !inviterConnected(); });
+  const tailscale = createTailscaleWatch(props.source, () => addrWaits() || acceptWaits(), (state) => {
+    // On: the box's address on it is there now, and the invitation goes on by itself. Never over what was typed.
+    if (state !== 'on' || !addrWaits() || addrTyped) return;
+    const box = props.ownId;
+    void props.source.inviteAddressMine().then((mac) => {
+      if (!active || addrTyped || !mac || !addrWaits() || props.ownId !== box) return;
+      startWith(startAddress(cardAddr, mac));
+    }, () => {});
+  });
+  const tailscaleHelps = () => tailscale.state() === 'missing' || tailscale.state() === 'off';
+  const Tailscale = () => <TailscaleHelp beside={addrWhy() === 'meetAddressHome' && addrWaits()} source={props.source} state={tailscale.state()} look={tailscale.look} />;
   /** What to do with their code, what the same code shows, and what it does not. */
   const Compare = (p: { id: string; name: string }) => (
     <>
@@ -11704,7 +11725,7 @@ function NewTrack(props: {
   const Waits = () => <Show when={props.moneyBlocked && props.blockedWhy}>{(why) => <p class="hint" role="status" data-meet-waits>{tr(why())}</p>}</Show>;
   const AddressField = () => (
     <>
-      <input data-addr placeholder={tr('caYourNodeSReachableAddressHostPort')} value={addr()} onInput={(e) => { addrTyped = true; setAddrChecked(false); setAddr(e.currentTarget.value); }} onBlur={() => setAddrChecked(true)} aria-label={tr('caYourNodeSAddress')} aria-invalid={addrRefused() ? 'true' : undefined} aria-describedby={addrLineId} />
+      <input data-addr placeholder={tr('caYourNodeSReachableAddressHostPort')} value={addr()} onInput={(e) => { addrTyped = e.currentTarget.value.trim() !== ''; setAddrChecked(false); setAddr(e.currentTarget.value); }} onBlur={() => setAddrChecked(true)} aria-label={tr('caYourNodeSAddress')} aria-invalid={addrRefused() ? 'true' : undefined} aria-describedby={addrLineId} />
       <Show when={addrRefused()} fallback={<Show when={addressNote(addr())}>{(line) => <p class="hint" id={addrLineId} data-addr-note>{line()}</p>}</Show>}>
         {(line) => <p class="err-note" id={addrLineId} role="alert" data-addr-refused>{line()}</p>}
       </Show>
@@ -11827,6 +11848,7 @@ function NewTrack(props: {
     known: props.peersKnown && !knownUndecided(props.ownId, r.inviter),
     usable: usableAddress(r.addr),
     net: addressKind(r.addr),
+    tailscale: tailscale.state(),
     onThisMac: !props.remote && isMacOS(),
     connected: props.connectedNow(r.inviter),
     // A connection, a message or an admission shows the box reached them, also one that came and
@@ -12281,7 +12303,16 @@ function NewTrack(props: {
                   <input data-invitee-name value={inviteeName()} onInput={(e) => setInviteeName(e.currentTarget.value)} maxLength={60} />
                 </label>
               </Show>
-              <Show when={old() ? null : addrWhy()}>{(why) => <><p data-meet-address-why>{tr(why())}</p>{AddressField()}</>}</Show>
+              <Show when={old() || (props.ownInvites && !tailscale.looked()) ? null : addrWhy()}>{(why) => (
+                <Show when={tailscaleHelps()} fallback={<><p data-meet-address-why>{tr(why())}</p>{AddressField()}</>}>
+                  <Show when={why() === 'meetAddressHome'}><p data-meet-address-why>{tr('meetSameWifi')}</p></Show>
+                  <Tailscale />
+                  <details data-meet-address-self>
+                    <summary>{tr(why() === 'meetAddressHome' ? 'meetOtherAddress' : 'meetTypeAddress')}</summary>
+                    {AddressField()}
+                  </details>
+                </Show>
+              )}</Show>
               <Show when={old()}>{AddressField()}</Show>
               <details data-invite-details open={addrOpen()} onToggle={(e) => setAddrOpen(e.currentTarget.open)}>
                 <summary>{tr('uiDetails')}</summary>
@@ -12297,10 +12328,13 @@ function NewTrack(props: {
               </details>
               {/* Without the box's own confirm screen the comparison stands here, before the button. */}
               <Show when={old() && invitee()}><Compare id={invitee()} name={inviteeName()} /></Show>
+              {/* With no address there is nothing to go on with: what to press stands above. */}
+              <Show when={old() || !addrWhy() || !!addr().trim() || !tailscaleHelps()}>
               <button type="submit" class="primary" classList={{ money: !ready() }} data-invite-create-submit disabled={unsure() || props.moneyBlocked || busy() || (ready() ? !invitee() || !addr() : waiting())}>
                 {unsure() || (props.ownInvites && busy()) ? tr('meetAsking') : props.ownInvites ? tr('meetNext') : inviteButton(tr('caCreateInvite'))}
               </button>
               <Waits />
+              </Show>
             </Show>
             <OwnConfirm which="create" />
             <Show when={losing('create') ? null : made()}>
@@ -12387,7 +12421,8 @@ function NewTrack(props: {
                 <div class={inviterConnected() ? 'ok-note' : 'hint'} data-redeemed role="status">
                   <span data-redeemed-line>{acceptState(r()).line}</span>
                   <Show when={acceptState(r()).next}>{(next) => <div data-redeemed-next>{next()}</div>}</Show>
-                  <Show when={acceptState(r()).also}>{(also) => <div data-redeemed-also>{also()}</div>}</Show>
+                  <For each={acceptState(r()).also ?? []}>{(also) => <div data-redeemed-also>{also}</div>}</For>
+                  <Show when={acceptState(r()).needsTailscale}><Tailscale /></Show>
                   {/* Always here while it is what is missing, also after "Not now" on the first screen. */}
                   <Show when={acceptState(r()).needsBudget}><div data-redeemed-approve>{props.budgetCard?.()}</div></Show>
                   <Show when={acceptState(r()).canWrite}>

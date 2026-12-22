@@ -873,6 +873,9 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     // K1: sample cards are not signed; the host verifies real ones.
     inviteAddressMine: () => ok(null),
     accountFirstName: () => ok(null),
+    tailscaleState: () => ok(null),
+    tailscaleOpenApp: () => ok(undefined),
+    tailscaleOpenDownload: () => ok(undefined),
     introductionMine: () => ok(sampleIntroduction(SAMPLE_OWN_ID, 'node.example.org:9735', 'public', 10_000)),
     introductionRead: (text) =>
       text.trim() === SAMPLE_INTRO_LINK

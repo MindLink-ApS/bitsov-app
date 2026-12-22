@@ -4895,6 +4895,47 @@ async fn invite_address_mine(
     Ok(own_invite_address(state.inner(), private_network_addresses))
 }
 
+/// Whether this Mac has Tailscale and whether it is on, by looking only (`tailscale_mac`).
+/// `None` where it says nothing about the box: not a Mac, or a box this app reaches elsewhere.
+#[tauri::command]
+async fn tailscale_state(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+) -> Result<Option<bitsov_app::tailscale_mac::TailscaleState>, String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    if !cfg!(all(target_os = "macos", not(feature = "mobile"))) || state.remote_mode.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let own = std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join("Applications"));
+    let mut folders = vec![std::path::Path::new("/Applications")];
+    folders.extend(own.as_deref());
+    Ok(Some(bitsov_app::tailscale_mac::state(bitsov_app::tailscale_mac::installed(&folders), &private_network_addresses())))
+}
+
+/// Opens the Tailscale app on this Mac. Takes nothing from the page.
+#[tauri::command]
+async fn tailscale_open_app(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    open_on_mac(bitsov_app::tailscale_mac::open_app).await
+}
+
+/// Opens Tailscale's own download page in the browser. Takes nothing from the page.
+#[tauri::command]
+async fn tailscale_open_download(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    open_on_mac(bitsov_app::tailscale_mac::open_download_page).await
+}
+
+async fn open_on_mac(open: fn() -> Result<(), String>) -> Result<(), String> {
+    if !cfg!(all(target_os = "macos", not(feature = "mobile"))) {
+        return Err("only on a Mac".into());
+    }
+    tauri::async_runtime::spawn_blocking(open).await.map_err(|_| "could not open it".to_string())?
+}
+
 /// The first name on this computer's own user account, to start the name field with.
 /// Shown to the person, who may change it, before it is put in any message; the host
 /// sends it nowhere.
@@ -13933,6 +13974,9 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             introduction_mine,
             invite_address_mine,
             account_first_name,
+            tailscale_state,
+            tailscale_open_app,
+            tailscale_open_download,
             introduction_read,
             introduction_open,
             front_door_mine,
@@ -36250,6 +36294,9 @@ mod assistant_acl_tests {
                 "introduction_mine",
                 "invite_address_mine",
                 "account_first_name",
+                "tailscale_state",
+                "tailscale_open_app",
+                "tailscale_open_download",
                 "introduction_read",
                 "introduction_open",
                 "front_door_mine",
