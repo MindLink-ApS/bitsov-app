@@ -874,6 +874,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     inviteAddressMine: () => ok(null),
     accountFirstName: () => ok(null),
     tailscaleState: () => ok(null),
+    contactReach: () => ok(null),
     tailscaleOpenApp: () => ok(undefined),
     tailscaleOpenDownload: () => ok(undefined),
     introductionMine: () => ok(sampleIntroduction(SAMPLE_OWN_ID, 'node.example.org:9735', 'public', 10_000)),

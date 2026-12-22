@@ -4,7 +4,7 @@ import { ACCEPT_WAIT_MS, meetState, type MeetFacts } from '../src/control/meetSt
 
 afterEach(() => setLanguagePref('en'));
 
-const ready: MeetFacts = { known: true, usable: true, net: 'public', onThisMac: true, tailscale: null, connected: true, reached: true, waited: 0, session: true, cost: 3000, funds: 3000, approved: true, keepsDialing: true, remote: false };
+const ready: MeetFacts = { known: true, usable: true, net: 'public', onThisMac: true, tailscale: null, reach: null, connected: true, reached: true, waited: 0, session: true, cost: 3000, funds: 3000, approved: true, keepsDialing: true, remote: false };
 const linked = "You're connected with Anna.";
 
 // Each row changes one fact from "everything works".
@@ -22,7 +22,7 @@ it.each<[string, Partial<MeetFacts>, string, string | undefined, boolean]>([
   ['a minute later', { connected: false, reached: false, waited: ACCEPT_WAIT_MS }, 'Your box has not reached Anna yet.', 'Is their computer on? Your box keeps trying by itself.', false],
   ['a minute later, an older box', { connected: false, reached: false, waited: ACCEPT_WAIT_MS, keepsDialing: false }, 'Your box has not reached Anna yet.', 'Quit BitSov and open it again to try now.', false],
   ['a minute later, over the link', { connected: false, reached: false, waited: ACCEPT_WAIT_MS, keepsDialing: false, remote: true }, 'Your box has not reached Anna yet.', 'Ask them if their box is on.', false],
-  ['a minute later, an address on a shared private network', { connected: false, reached: false, waited: ACCEPT_WAIT_MS, net: 'private' }, 'Your box has not reached Anna yet.', 'Check that Tailscale is on, on both Macs.', false],
+  ['a minute later, an address on a shared private network', { connected: false, reached: false, waited: ACCEPT_WAIT_MS, net: 'private' }, 'Your box has not reached Anna yet.', 'You must be on the same Tailscale network. Have you accepted the invitation to it?', false],
   ['a minute later, an address that only works in their home', { connected: false, reached: false, waited: ACCEPT_WAIT_MS, net: 'home' }, 'Your box has not reached Anna yet.', 'This invitation only works on the same wifi. Otherwise you both need Tailscale, and Anna must send a new one.', false],
   ['the same, but not a minute yet', { connected: false, reached: false, waited: ACCEPT_WAIT_MS - 1, net: 'private' }, 'Anna is saved, but not connected yet.', undefined, false],
   ['the same, connected', { net: 'private' }, linked, 'You can write now.', true],
@@ -38,14 +38,14 @@ it.each<[string, Partial<MeetFacts>, string, string | undefined, boolean]>([
 // asked, never said, and only where that answer could be the reason.
 describe('the other possible reason', () => {
   const late: Partial<MeetFacts> = { connected: false, reached: false, waited: ACCEPT_WAIT_MS };
-  const SAME = 'You must be on the same Tailscale network, or have shared your Macs with each other there.';
+  const BOTH = 'Check that Tailscale is on, on both Macs.';
   const ASKED = 'Did you say no to local network? Open System Settings and search for “Local Network”.';
   it.each<[string, Partial<MeetFacts>, string[] | undefined]>([
-    ['a shared private network, after a minute', { ...late, net: 'private' }, [SAME, ASKED]],
-    ['the same, with Tailscale seen on here', { ...late, net: 'private', tailscale: 'on' }, [SAME, ASKED]],
+    ['a shared private network, after a minute', { ...late, net: 'private' }, [BOTH, ASKED]],
+    ['the same, with Tailscale seen on here', { ...late, net: 'private', tailscale: 'on' }, ['Is Tailscale on at Anna’s?', ASKED]],
     ['the same home, after a minute', { ...late, net: 'home' }, [ASKED]],
     ['a public address', { ...late, net: 'public' }, undefined],
-    ['a box that is not on this Mac', { ...late, net: 'private', onThisMac: false }, [SAME]],
+    ['a box that is not on this Mac', { ...late, net: 'private', onThisMac: false }, [BOTH]],
     ['not a minute yet', { ...late, net: 'private', waited: ACCEPT_WAIT_MS - 1 }, undefined],
     ['reached before', { ...late, net: 'private', reached: true }, undefined],
     ['connected', { net: 'private' }, undefined],
@@ -60,8 +60,8 @@ describe('the other possible reason', () => {
     setLanguagePref('da');
     const state = meetState({ ...ready, ...late, net: 'private' }, 'Anna');
     expect([state.next, ...state.also!]).toEqual([
+      'I skal være på samme Tailscale-netværk. Har du taget imod invitationen til det?',
       'Tjek, at Tailscale er tændt på begge Macs.',
-      'I skal være på samme Tailscale-netværk eller have delt jeres Macs med hinanden dér.',
       'Har du sagt nej til lokalt netværk? Åbn Systemindstillinger, og søg efter “Lokalt netværk”.',
     ]);
   });
@@ -80,9 +80,29 @@ describe('Tailscale on this Mac, seen by looking', () => {
     }
   });
   it('on: the question is about their side only', () => {
-    expect(meetState({ ...ready, ...away, waited: ACCEPT_WAIT_MS, tailscale: 'on' }, 'Anna').next).toBe('Is Tailscale on at Anna’s?');
+    expect(meetState({ ...ready, ...away, waited: ACCEPT_WAIT_MS, tailscale: 'on' }, 'Anna').also![0]).toBe('Is Tailscale on at Anna’s?');
   });
   it.each<[string, Partial<MeetFacts>]>([['the same wifi', { ...away, net: 'home' }], ['a public address', { ...away, net: 'public' }], ['connected', { net: 'private' }], ['reached before', { ...away, reached: true }]])('%s needs no Tailscale', (_name, change) => {
     for (const waited of [0, ACCEPT_WAIT_MS]) for (const tailscale of ['missing', 'off'] as const) expect(meetState({ ...ready, ...change, waited, tailscale }, 'Anna').needsTailscale).toBeUndefined();
+  });
+});
+
+describe('whether their computer answers on that network', () => {
+  const late = { ...ready, connected: false, reached: false, net: 'private', waited: ACCEPT_WAIT_MS, tailscale: 'on' } as const;
+  it('nothing comes back: said as it is, with the network first', () => {
+    const state = meetState({ ...late, reach: 'silent' }, 'Anna');
+    expect([state.line, state.next, state.also![0]]).toEqual(['Your Mac cannot reach Anna’s Mac.', 'You must be on the same Tailscale network. Have you accepted the invitation to it?', 'Is Tailscale on at Anna’s?']);
+  });
+  it.each([['no_box', 'Their Mac answers. Is BitSov open at Anna’s?'], ['answers', 'Their Mac answers. Your box tries again by itself.']] as const)('%s: nothing about the network is asked', (reach, next) => {
+    expect(meetState({ ...late, reach }, 'Anna')).toEqual({ line: 'Your box has not reached Anna yet.', next, canWrite: false });
+  });
+  it.each([['Anna', 'Din Mac kan ikke nå Annas Mac.'], ['Jens', 'Din Mac kan ikke nå Jens’ Mac.']])('in Danish: %s', (name, line) => {
+    setLanguagePref('da');
+    expect(meetState({ ...late, reach: 'silent' }, name).line).toBe(line);
+  });
+  it('does not matter before the minute, on the same wifi, or when connected', () => {
+    for (const change of [{ waited: 0 }, { net: 'home' }, { connected: true }] as const) {
+      expect(meetState({ ...late, reach: 'silent', ...change }, 'Anna').line).not.toContain('cannot reach');
+    }
   });
 });

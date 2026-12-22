@@ -101,6 +101,7 @@ fn main() {
             "invite_address_mine",
             "account_first_name",
             "tailscale_state",
+            "contact_reach",
             "tailscale_open_app",
             "tailscale_open_download",
             "introduction_read",

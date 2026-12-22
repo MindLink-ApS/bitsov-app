@@ -7,9 +7,9 @@
  * app cannot see whether the other person can write back.
  */
 
-import { t as tr } from '../i18n';
+import { possessive, t as tr } from '../i18n';
 import type { AddressKind } from './inviteAddress';
-import type { TailscaleState } from './source';
+import type { ContactReach, TailscaleState } from './source';
 
 export type MeetFacts = {
   /** The box's contacts list is its current answer. */
@@ -20,6 +20,8 @@ export type MeetFacts = {
   net: AddressKind;
   /** Tailscale on this Mac, seen by looking; null when it says nothing about the box. */
   tailscale: TailscaleState | null;
+  /** What came back from their computer on that network; null while it was not tried. */
+  reach: ContactReach | null;
   /** The box runs on this Mac, so this Mac's own answer about the local network can be in the way. */
   onThisMac: boolean;
   connected: boolean;
@@ -59,12 +61,19 @@ export function meetState(f: MeetFacts, name: string): { line: string; next?: st
   // Without it on, this Mac has no way to an address on that network: said at once, with what to press.
   if (f.net === 'private' && (f.tailscale === 'missing' || f.tailscale === 'off')) return { ...say(tr('inviteSavedNotConnected', name)), needsTailscale: true };
   if (f.waited < ACCEPT_WAIT_MS) return say(tr('inviteSavedNotConnected', name));
-  // The app cannot tell why. What to check, the likely one first, each asked and never claimed: Tailscale
-  // on their side (on this one it is seen), two Tailscale networks that do not know each other, and a
+  // The app cannot tell why. What to check, the likely one first, each asked and never claimed: two
+  // networks that do not know each other (who installs Tailscale alone gets one of their own), Tailscale on
+  // their side (on this one it is seen), and a
   // "Don't Allow" to the Mac's question about the local network.
   const local = f.onThisMac && (f.net === 'private' || f.net === 'home') ? [tr('meetLocalNetworkAsked')] : [];
   const also = local.length ? { also: local } : {};
-  if (f.net === 'private') return { ...say(tr('contactNotReachedYet', name), f.tailscale === 'on' ? tr('meetTailscaleTheirs', name) : tr('meetCheckTailscale')), also: [tr('meetTailscaleSame'), ...local] };
+  if (f.net === 'private') {
+    // Their computer answers there: the network is right, and nothing about it is worth checking.
+    if (f.reach === 'no_box') return say(tr('contactNotReachedYet', name), tr('meetBoxClosed', name));
+    if (f.reach === 'answers') return say(tr('contactNotReachedYet', name), tr('meetTryingAgain'));
+    const theirs = f.tailscale === 'on' ? tr('meetTailscaleTheirs', name) : tr('meetCheckTailscale');
+    return { ...say(f.reach === 'silent' ? tr('meetMacSilent', possessive(name)) : tr('contactNotReachedYet', name), tr('meetTailscaleSame')), also: [theirs, ...local] };
+  }
   // Trying again never helps across two homes: the address exists only inside theirs.
   if (f.net === 'home') return { ...say(tr('contactNotReachedYet', name), tr('meetHomeOnly', name)), ...also };
   return { ...say(tr('contactNotReachedYet', name), tr(f.keepsDialing ? 'meetRetries' : f.remote ? 'contactNotReachedAsk' : 'contactNotReachedReopen')), ...also };

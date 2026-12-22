@@ -144,6 +144,7 @@ import { PersonCode } from './CodeToCompare';
 import { addressKind, addressNote, addressRefusal, startAddress, usableAddress } from './inviteAddress';
 import { recipientOffline, refusalLine, type Reach } from './offlineWords';
 import { createTailscaleWatch, TailscaleHelp } from './TailscaleHelp';
+import type { ContactReach } from './source';
 import { decideKnownFrom, decideKnownLater, invitePending, knownUndecided, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
 import { ownNames, selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
@@ -11660,6 +11661,19 @@ function NewTrack(props: {
       startWith(startAddress(cardAddr, mac));
     }, () => {});
   });
+  // After a minute without them, on such a network: whether their computer answers at all. Tried again now and
+  // then while it stands, so the words follow what is true.
+  const [reach, setReach] = createSignal<ContactReach | null>(null);
+  const reachWaits = createMemo(() => (acceptWaits() && tailscale.state() === 'on' && props.now - redeemed()!.at >= ACCEPT_WAIT_MS ? redeemed()!.inviter : null));
+  createEffect(on(reachWaits, (peer) => {
+    setReach(null);
+    if (!peer) return;
+    let current = true;
+    const look = () => void props.source.contactReach(peer).then((r) => { if (current) setReach(r); }, () => {});
+    look();
+    const timer = setInterval(look, 20_000);
+    onCleanup(() => { current = false; clearInterval(timer); });
+  }));
   const tailscaleHelps = () => tailscale.state() === 'missing' || tailscale.state() === 'off';
   const Tailscale = () => <TailscaleHelp beside={addrWhy() === 'meetAddressHome' && addrWaits()} source={props.source} state={tailscale.state()} look={tailscale.look} />;
   /** What to do with their code, what the same code shows, and what it does not. */
@@ -11849,6 +11863,7 @@ function NewTrack(props: {
     usable: usableAddress(r.addr),
     net: addressKind(r.addr),
     tailscale: tailscale.state(),
+    reach: reach(),
     onThisMac: !props.remote && isMacOS(),
     connected: props.connectedNow(r.inviter),
     // A connection, a message or an admission shows the box reached them, also one that came and

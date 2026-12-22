@@ -2,9 +2,12 @@
 //! bundle is there or not, and an interface has an address in the shared range or not.
 //! Tailscale's command line is not run, none of its files are read, no request is made.
 //!
+//! `reach` is the one thing here that touches the network: it opens and closes a
+//! connection to a contact's box on such a network, after the box itself has failed to.
+//!
 //! Opening is for a person's press only: one of two fixed bundle ids, or one fixed page.
 
-use std::{net::Ipv4Addr, path::Path};
+use std::{net::{IpAddr, Ipv4Addr, SocketAddr}, path::Path, time::Duration};
 
 /// The App Store app and the one from tailscale.com. Both are named `Tailscale.app`.
 const BUNDLE_IDS: [&str; 2] = ["io.tailscale.ipn.macos", "io.tailscale.ipn.macsys"];
@@ -60,6 +63,36 @@ pub fn open_download_page() -> Result<(), String> {
     open_first(system_open, &[&[DOWNLOAD_PAGE]])
 }
 
+/// Whether anything answers at a contact's address on a private network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reach {
+    /// Something listens there. Nothing was said to it.
+    Answers,
+    /// Their computer answers, but no box is listening on that port.
+    NoBox,
+    /// Nothing came back: another network, off, or asleep.
+    Silent,
+}
+
+/// The address the box holds for a contact, when it is one on a private network.
+pub fn private_address(addr: &str) -> Option<SocketAddr> {
+    let socket: SocketAddr = addr.parse().ok()?;
+    match socket.ip() {
+        IpAddr::V4(ip) if crate::invite_address::shared(ip) && socket.port() != 0 => Some(socket),
+        _ => None,
+    }
+}
+
+/// One connection, opened and closed. No byte is sent.
+pub async fn reach(to: SocketAddr, wait: Duration) -> Reach {
+    match tokio::time::timeout(wait, tokio::net::TcpStream::connect(to)).await {
+        Ok(Ok(_)) => Reach::Answers,
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => Reach::NoBox,
+        _ => Reach::Silent,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,6 +115,36 @@ mod tests {
             assert_eq!(state(installed, &addresses), want);
         }
         assert_eq!(serde_json::to_string(&TailscaleState::Missing).unwrap(), "\"missing\"");
+    }
+
+    #[test]
+    fn only_a_contacts_private_network_address_is_tried() {
+        let first = u32::from(SHARED_NETWORK);
+        let inside = SocketAddr::from((Ipv4Addr::from(first + 9), 9736));
+        assert_eq!(private_address(&inside.to_string()), Some(inside));
+        let below = SocketAddr::from((Ipv4Addr::from(first - 1), 9736)).to_string();
+        let no_port = SocketAddr::from((Ipv4Addr::from(first + 9), 0)).to_string();
+        for other in [below.as_str(), no_port.as_str(), "0.0.0.0:0", "127.0.0.1:9736", "203.0.113.5:9736", "box.example.org:9736", ""] {
+            assert_eq!(private_address(other), None, "{other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tells_a_listening_box_from_a_closed_port_and_sends_nothing() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let heard = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut got = Vec::new();
+            let _ = socket.read_to_end(&mut got).await;
+            got
+        });
+        assert_eq!(reach(at, Duration::from_secs(3)).await, Reach::Answers);
+        assert!(heard.await.unwrap().is_empty());
+        // The listener is gone: the computer still answers, with a refusal.
+        assert_eq!(reach(at, Duration::from_secs(3)).await, Reach::NoBox);
+        assert_eq!(serde_json::to_string(&Reach::NoBox).unwrap(), "\"no_box\"");
     }
 
     #[test]

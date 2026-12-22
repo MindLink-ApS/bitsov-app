@@ -33,7 +33,7 @@ const host = (me: { own: string; other: string; name: string; caps: string[]; sh
     budget_status: () => ({ paused: false, waiting_for_owner: false, ceiling_msat: 500000, max_daily_msat: 100000000, spent_msat: 0, unsettled_msat: 0, preset: 'careful', presets: [{ id: 'careful', contact_msat: 50000, room_msat: 100000, ceiling_msat: 500000 }], rows: [], autopay: paid() ? { state: 'open', open_until_ms: Date.now() + 86400000, ceiling_msat: 500000, basis: 'node_grant' } : { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, window_ms: 600000, node_grant: null }),
     op_list: () => ({ operations: [], skipped: 0, has_more: false }), live_link: () => null,
     invite_address_mine: () => ('__tailscale' in w ? (w.__tailscale === 'on' ? SHARED : null) : ADDR), introduction_mine: () => { if (!w.__card) throw new Error('none'); return { endpoint: w.__card }; },
-    tailscale_state: () => w.__tailscale ?? null, tailscale_open_app: () => null, tailscale_open_download: () => null, device_key_status: () => ({ state: 'registered', fingerprint: 'AB' }),
+    tailscale_state: () => w.__tailscale ?? null, contact_reach: () => 'silent', tailscale_open_app: () => null, tailscale_open_download: () => null, device_key_status: () => ({ state: 'registered', fingerprint: 'AB' }),
     owner_device_keys: () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null, local_owner_device: true, device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] }),
     invite_own_ask: (a) => { const kind = a.kind === 'create' ? 'invite_create' : 'invite_accept'; return { op_id: 'o', approval_message: 'm', kind, asked: { kind, terms: {} }, peer: me.other, address: '__tailscale' in w ? SHARED : ADDR, expiry_unix: 1798200000 }; },
     invite_own_approve: (a) => (a.asked as { kind: string }).kind === 'invite_create'
@@ -200,7 +200,8 @@ test('Tailscale: the same wifi needs none of it, and after a minute the two thin
   await page.locator('[data-invite-own-approve]').click();
   await expect(page.locator('[data-redeemed]')).toBeVisible();
   for (let i = 0; i < 8; i++) await page.clock.runFor(10_000);
-  await expect(page.locator('[data-redeemed-next]')).toHaveText('Er Tailscale tændt hos Anna?');
+  await expect(page.locator('[data-redeemed-line]')).toHaveText('Din Mac kan ikke nå Annas Mac.');
+  await expect(page.locator('[data-redeemed-next]')).toHaveText('I skal være på samme Tailscale-netværk. Har du taget imod invitationen til det?');
   if (shots) await page.screenshot({ path: `${shots}/ts-5-efter-et-minut.png`, animations: 'disabled' });
   await page.context().close();
 });

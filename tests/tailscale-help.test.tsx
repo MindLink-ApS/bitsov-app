@@ -7,7 +7,7 @@ import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_S
 import { addRequest, inviteText } from '../src/control/addRequest';
 import { HOME_RANGES, PRIVATE_RANGE } from '../src/control/inviteAddress';
 import { TAILSCALE_LOOK_MS } from '../src/control/TailscaleHelp';
-import type { TailscaleState } from '../src/control/source';
+import type { ContactReach, TailscaleState } from '../src/control/source';
 import { edges } from './helpers/ipv4Range';
 import { resetContactsForTests } from '../src/control/petnames';
 import { resetSelfNamesForTests } from '../src/control/selfName';
@@ -20,14 +20,14 @@ const BO = 'b0'.repeat(32), ANNA = 'a5'.repeat(32);
 const SHARED = `${edges(PRIVATE_RANGE).last}:9736`, HOME = `${edges(HOME_RANGES[2]).last}:9736`;
 let dispose: (() => void) | undefined;
 let mount: HTMLElement;
-let mac: { tailscale: TailscaleState | null; address: string | null; card: string | null };
+let mac: { tailscale: TailscaleState | null; address: string | null; card: string | null; reach: ContactReach | null };
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => mount.querySelector<T>(s);
 const text = (s: string) => $(s)?.textContent?.trim() ?? '';
 const press = (s: string) => $<HTMLButtonElement>(s)!.click();
 const type = (s: string, value: string) => { const el = $<HTMLInputElement>(s)!; el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); };
 const look = () => vi.advanceTimersByTimeAsync(TAILSCALE_LOOK_MS + 50);
 
-beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); mac = { tailscale: null, address: null, card: null }; });
+beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); mac = { tailscale: null, address: null, card: null, reach: 'silent' }; });
 afterEach(() => {
   dispose?.(); mount?.remove(); dispose = undefined; vi.useRealTimers(); vi.restoreAllMocks();
   setLanguagePref('en'); resetContactsForTests(); resetSelfNamesForTests(); resetSentInvitesForTests(); localStorage.clear();
@@ -42,6 +42,7 @@ async function meet(pasted: string, inviter = SHARED) {
   source.introductionMine = async () => { if (!mac.card) throw 'none'; return { endpoint: mac.card } as never; };
   source.inviteAddressMine = vi.fn(async () => mac.address);
   source.tailscaleState = vi.fn(async () => mac.tailscale);
+  source.contactReach = vi.fn(async () => mac.reach);
   source.tailscaleOpenApp = vi.fn(async () => {});
   source.tailscaleOpenDownload = vi.fn(async () => {});
   source.inviteOwnAsk = vi.fn(async (r) => (r.kind === 'create'
@@ -181,14 +182,24 @@ const accepted = async (inviter = SHARED) => {
 
 it('after an accept: off here is said with its button; on, the question is about the other side and the network', async () => {
   mac.tailscale = 'off';
-  await accepted();
+  const source = await accepted();
   await vi.waitFor(() => expect($('[data-redeemed] [data-ts-open]')).not.toBeNull());
   mac.tailscale = 'on';
   await look();
   expect($('[data-tailscale]')).toBeNull();
-  await vi.advanceTimersByTimeAsync(70_000);
-  expect(text('[data-redeemed-next]')).toBe('Is Tailscale on at Anna’s?');
-  expect(text('[data-redeemed-also]')).toBe('You must be on the same Tailscale network, or have shared your Macs with each other there.');
+  await vi.advanceTimersByTimeAsync(30_000);
+  // Nobody tries their computer before the box had its minute.
+  expect(source.contactReach).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(text('[data-redeemed-line]')).toBe('Your Mac cannot reach Anna’s Mac.');
+  expect(text('[data-redeemed-next]')).toBe('You must be on the same Tailscale network. Have you accepted the invitation to it?');
+  expect(text('[data-redeemed-also]')).toBe('Is Tailscale on at Anna’s?');
+  // Only the person is named; the address is the box's.
+  expect(source.contactReach).toHaveBeenCalledWith(ANNA);
+  mac.reach = 'no_box';
+  await vi.advanceTimersByTimeAsync(21_000);
+  expect(text('[data-redeemed-next]')).toBe('Their Mac answers. Is BitSov open at Anna’s?');
+  expect($('[data-redeemed-also]')).toBeNull();
 });
 
 it('after an accept on the same wifi nobody looks for Tailscale', async () => {

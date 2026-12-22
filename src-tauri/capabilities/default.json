@@ -45,6 +45,7 @@
     "allow-invite-address-mine",
     "allow-account-first-name",
     "allow-tailscale-state",
+    "allow-contact-reach",
     "allow-tailscale-open-app",
     "allow-tailscale-open-download",
     "allow-introduction-read",

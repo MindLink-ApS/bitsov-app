@@ -93,6 +93,9 @@ export type RemoteImportView = {
 /** `off`: the app is there, but it is not on or nobody is signed in; which one is not seen. */
 export type TailscaleState = 'missing' | 'off' | 'on';
 
+/** Whether a contact's computer answers on the private network this Mac is on. `no_box`: it does, but no box listens there. */
+export type ContactReach = 'answers' | 'no_box' | 'silent';
+
 export interface Source {
   readonly mode: 'node' | 'sample';
   // first run
@@ -139,6 +142,8 @@ export interface Source {
   inviteAddressMine(): Promise<string | null>;
   /** Whether this Mac has Tailscale and whether it is on, by looking only. Null: not a Mac, or the box is elsewhere. */
   tailscaleState(): Promise<TailscaleState | null>;
+  /** Tries the address the box holds for a contact, when it is on a private network. Opens a connection and closes it. */
+  contactReach(peer: string): Promise<ContactReach | null>;
   /** Opens the Tailscale app, on a press. */
   tailscaleOpenApp(): Promise<void>;
   /** Opens Tailscale's own download page, on a press. */
@@ -387,6 +392,7 @@ export const hostSource: Source = {
   introductionMine: () => invoke<Introduction>('introduction_mine'),
   inviteAddressMine: () => invoke<string | null>('invite_address_mine'),
   tailscaleState: () => invoke<TailscaleState | null>('tailscale_state'),
+  contactReach: (peer) => invoke<ContactReach | null>('contact_reach', { peer }),
   tailscaleOpenApp: () => invoke<void>('tailscale_open_app'),
   tailscaleOpenDownload: () => invoke<void>('tailscale_open_download'),
   accountFirstName: () => invoke<string | null>('account_first_name'),

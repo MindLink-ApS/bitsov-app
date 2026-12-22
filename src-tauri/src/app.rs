@@ -4913,6 +4913,32 @@ async fn tailscale_state(
     Ok(Some(bitsov_app::tailscale_mac::state(bitsov_app::tailscale_mac::installed(&folders), &private_network_addresses())))
 }
 
+/// Whether a contact's computer answers on the private network this Mac is on. The page
+/// names only the contact; the address is the one the box holds for them, and only one on
+/// such a network is tried. One connection is opened and closed; nothing is sent.
+/// `None` where it says nothing: not this Mac's own box, no such contact, another address.
+#[tauri::command]
+async fn contact_reach(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    peer: String,
+) -> Result<Option<bitsov_app::tailscale_mac::Reach>, String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    if state.remote_mode.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let Some(to) = contact_private_address(state.inner(), &peer).await? else { return Ok(None) };
+    Ok(Some(bitsov_app::tailscale_mac::reach(to, std::time::Duration::from_secs(4)).await))
+}
+
+async fn contact_private_address(state: &NodeState, peer: &str) -> Result<Option<std::net::SocketAddr>, String> {
+    let id = control::node_id(peer)?;
+    let peers: Vec<control::Peer> = get_json(state, "/peers").await?;
+    Ok(peers.iter().find(|p| p.node_id.eq_ignore_ascii_case(&id))
+        .and_then(|p| bitsov_app::tailscale_mac::private_address(p.addr.as_deref()?)))
+}
+
 /// Opens the Tailscale app on this Mac. Takes nothing from the page.
 #[tauri::command]
 async fn tailscale_open_app(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
@@ -13975,6 +14001,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             invite_address_mine,
             account_first_name,
             tailscale_state,
+            contact_reach,
             tailscale_open_app,
             tailscale_open_download,
             introduction_read,
@@ -32769,6 +32796,26 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         node.targets().iter().filter(|t| t.starts_with("POST /pair/approval/")).count()
     }
 
+    /// The address tried is the one the box holds for that contact, and only one on a
+    /// private network; the page's word is an id, never an address.
+    #[tokio::test]
+    async fn a_contact_is_tried_only_at_the_box_s_own_private_network_address() {
+        let inside = std::net::SocketAddr::from((std::net::Ipv4Addr::from(u32::from(bitsov_app::invite_address::SHARED_NETWORK) + 9), 9736));
+        let route: Routes = Arc::new(move |m, p, _| match m {
+            "GET" if p == "/peers" => (200, serde_json::json!([
+                {"node_id": C, "addr": inside.to_string(), "label": null, "connected": false, "auto_connect": true, "fingerprint": "cccccccc", "safety_number": "1"},
+                {"node_id": D, "addr": "203.0.113.5:9736", "label": null, "connected": false, "auto_connect": true, "fingerprint": "dddddddd", "safety_number": "2"},
+            ]).to_string()),
+            _ => (0, String::new()),
+        });
+        let (node, _dir, _) = g1_node_with(&["read", "receive"], Some(route));
+        assert_eq!(contact_private_address(&node.state, C).await, Ok(Some(inside)));
+        assert_eq!(contact_private_address(&node.state, D).await, Ok(None));
+        assert_eq!(contact_private_address(&node.state, &"ab".repeat(32)).await, Ok(None), "no such contact");
+        assert!(contact_private_address(&node.state, &inside.to_string()).await.is_err(), "an address is not an id");
+        assert!(node.posts().is_empty());
+    }
+
     /// Create on a Mac's own box: the box states the invite as signed lines,
     /// the app shows exactly those, Touch ID names the same node, address
     /// and end, and the box's exact bytes are signed once.
@@ -36295,6 +36342,7 @@ mod assistant_acl_tests {
                 "invite_address_mine",
                 "account_first_name",
                 "tailscale_state",
+                "contact_reach",
                 "tailscale_open_app",
                 "tailscale_open_download",
                 "introduction_read",
