@@ -710,18 +710,19 @@ export function ControlCenter(props: Props) {
   const loadPrice = async (t: TrackRef) => {
     if (!track() || trackKey(track()!) !== trackKey(t)) return;
     const read = ++quoteRead;
+    const asked = askNow();
     setQuote(null);
     setQuoteError(undefined);
     try {
       const q = await source.priceQuote((t as { id: string }).id);
       // An answer for a chat that was left, or for an older read, is old news: nothing is taken from it.
       if (read !== quoteRead || !track() || trackKey(track()!) !== trackKey(t)) return;
-      if (recipientOffline(q.send_unavailable)) sawOffline(t);
+      if (recipientOffline(q.send_unavailable)) sawOffline(t, asked);
       setQuote(q);
     } catch (error) {
       if (read !== quoteRead || !track() || trackKey(track()!) !== trackKey(t)) return;
       setQuoteError({ error });
-      if (recipientOffline(error)) sawOffline(t);
+      if (recipientOffline(error)) sawOffline(t, asked);
     }
   };
   const [roomQuote, setRoomQuote] = createSignal<RoomQuote | null>(null);
@@ -1115,25 +1116,33 @@ export function ControlCenter(props: Props) {
       if (touchSendFirstEnabled() && revision === overviewRevision) setOverviewConfirmed(false);
     }, () => revision === overviewRevision);
   };
-  // The list may be older than a refusal: "connected now" is said only from a read begun after the last one.
-  let offlineRefusals = 0;
+  // A contacts list and a refusal as offline each speak of the moment they were asked. One count
+  // orders all those questions, so the answer to the newest question is the one that is told,
+  // whatever order the answers come in.
+  let questions = 0;
+  const askNow = () => ++questions;
+  let listAsked = 0;
   let refusalReadAt = 0;
-  // Who was refused as offline since the list was read, and when (a count). Only about that person:
-  // a refusal says nothing about anyone else.
+  // Who was refused as offline since the list was asked for, and when that question was asked. Only
+  // about that person: a refusal says nothing about anyone else.
   const [refusedSince, setRefusedSince] = createSignal<Record<string, number>>({});
-  const sawOffline = (t: TrackRef) => {
-    if (t.kind !== 'peer') return;
-    const at = ++offlineRefusals;
-    setRefusedSince((all) => ({ ...all, [t.id.toLowerCase()]: at }));
+  /** `asked` is `askNow()` from before the question: a list asked for later already knows better. */
+  const sawOffline = (t: TrackRef, asked: number) => {
+    if (t.kind !== 'peer' || asked < listAsked) return;
+    const id = t.id.toLowerCase();
+    setRefusedSince((all) => ({ ...all, [id]: Math.max(all[id] ?? 0, asked) }));
     // At most one extra read in five seconds: a read can lead to a quote that is refused again.
     // The regular read does the rest.
     if (Date.now() - refusalReadAt < 5000) return;
     refusalReadAt = Date.now();
     void loadPeers();
   };
-  const loadPeers = (): Promise<void> => { const seen = offlineRefusals; return attempt('peers', () => source.peers(), (value) => {
+  const loadPeers = (): Promise<void> => { const asked = askNow(); return attempt('peers', () => source.peers(), (value) => {
+    // An older read that answers late does not replace a newer list.
+    if (asked < listAsked) return;
+    listAsked = asked;
     setPeers(value);
-    setRefusedSince((all) => (Object.keys(all).length === 0 ? all : Object.fromEntries(Object.entries(all).filter(([, at]) => at > seen))));
+    setRefusedSince((all) => (Object.keys(all).length === 0 ? all : Object.fromEntries(Object.entries(all).filter(([, at]) => at > asked))));
     setPeersLoaded(true);
     if (!track() && !phoneLayout()) openAtStart(value);
   }); };
@@ -1893,13 +1902,14 @@ export function ControlCenter(props: Props) {
   };
   /** Run one action (`about`: the person it goes to). An approval error re-reads the window; the caller shows the rest. */
   const act = async <T,>(run: () => Promise<T>, about?: TrackRef): Promise<Outcome<T>> => {
+    const asked = askNow();
     setPairingBlockingActions(n => n + 1);
     try {
       return { ok: true, value: await run() };
     } catch (e) {
       const error = asActionError(e);
       // Sent to them, so it is news about them whatever chat is open now: a card about it stays in theirs.
-      if (about && recipientOffline(error)) sawOffline(about);
+      if (about && recipientOffline(error)) sawOffline(about, asked);
       if (needsApproval(error) || error.code === 'spend_refused' || error.code === 'grant_ended') void loadSpend();
       // Only the box's own refusal holds Send. spend_locked is this app's local approval
       // (closed or changed mid-send); approving again changes nothing in the hold key, so
@@ -2611,7 +2621,10 @@ export function ControlCenter(props: Props) {
       void loadBudget();
       return { ...approvalResult(r), readsFrom };
     },
-    doorQuote: (peer) => source.firstContactQuote(peer).catch((error) => { if (recipientOffline(error)) sawOffline({ kind: 'peer', id: peer }); throw error; }),
+    doorQuote: (peer) => {
+      const asked = askNow();
+      return source.firstContactQuote(peer).catch((error) => { if (recipientOffline(error)) sawOffline({ kind: 'peer', id: peer }, asked); throw error; });
+    },
     dialDoor: async (step) => {
       try {
         await source.frontDoorOpen(step.link, false);
