@@ -1440,7 +1440,7 @@ button.danger { background: var(--err); color: var(--err-ink); border: none; }
 /* A plain .soft button is a neutral pill; money and danger variants keep their own fill. */
 button.soft:not(.primary):not(.attach):not(.icon-btn):not(.danger) { background: var(--raised); color: var(--ink); border: 1px solid var(--line-strong); border-radius: var(--r-chip); padding: 7px 14px; font-size: var(--t-sm); font-weight: 500; transition: background var(--d-fast) var(--ease); }
 button.soft:not(.primary):not(.attach):not(.icon-btn):not(.danger):hover:not(:disabled) { background: var(--line-strong); }
-button.soft[aria-pressed='true'] { background: var(--ink) !important; color: var(--bg) !important; }
+button.soft[aria-pressed='true'], button.soft[data-muted] { background: var(--ink) !important; color: var(--bg) !important; }
 button.danger.soft { border-radius: var(--r-chip); padding: 7px 14px; font-weight: 600; }
 
 /* Calls and meetings: a calm floating card; the price sits on the button that pays it. */

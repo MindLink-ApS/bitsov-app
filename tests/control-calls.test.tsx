@@ -2715,12 +2715,13 @@ describe('calls in the shell', () => {
     expect($('[data-call-mic-off]')).toBeNull();
     $<HTMLButtonElement>('[data-call-mute]')!.click();
     await vi.waitFor(() => expect($('[data-call-mic-off]')).not.toBeNull());
-    expect(text('[data-call-mic-off]')).toBe('Your microphone is off. They cannot hear you. Press Mute again to talk.');
+    expect(text('[data-call-mic-off]')).toBe('Your microphone is off. They cannot hear you. Press Unmute microphone to talk.');
+    expect(text('[data-call-mute]')).toBe('Unmute microphone');
     expect($('[data-call-camera-off]')).toBeNull();
     try {
       setLanguagePref('da');
-      expect(text('[data-call-mic-off]')).toBe('Din mikrofon er slukket. De kan ikke høre dig. Tryk Slå lyd fra igen for at tale.');
-      expect(text('[data-call-mute]')).toBe('Slå lyd fra');
+      expect(text('[data-call-mic-off]')).toBe('Din mikrofon er slukket. De kan ikke høre dig. Tryk Slå mikrofon til for at tale.');
+      expect(text('[data-call-mute]')).toBe('Slå mikrofon til');
     } finally { setLanguagePref('en'); }
     $<HTMLButtonElement>('[data-call-mute]')!.click();
     await vi.waitFor(() => expect($('[data-call-mic-off]')).toBeNull());
@@ -2776,7 +2777,7 @@ describe('calls in the shell', () => {
     payHost();
     await liveCall(); enterCallAmount('7');
     $<HTMLButtonElement>('[data-call-mute]')!.click();
-    expect($<HTMLButtonElement>('[data-call-mute]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(text('[data-call-mute]')).toBe('Unmute microphone');
     expect($<HTMLInputElement>('[data-in-call-pay] [data-pay-amount]')!.value).toBe('7');
     expect($<HTMLButtonElement>('[data-call-pay-confirm]')!.disabled).toBe(false);
   });
@@ -3872,8 +3873,9 @@ describe('calls in the shell', () => {
     expect($('[data-track="peer:' + A + '"]')?.getAttribute('aria-current')).toBe('true');
 
     $<HTMLButtonElement>('[data-call-mute]')!.click();
-    await vi.waitFor(() => expect($('[data-call-mute]')!.getAttribute('aria-pressed')).toBe('true'));
-    expect(text('[data-call-mute]')).toBe('Mute');
+    // The words say what a press does; a pressed state beside them would say the opposite.
+    await vi.waitFor(() => expect(text('[data-call-mute]')).toBe('Unmute microphone'));
+    expect($('[data-call-mute]')!.hasAttribute('aria-pressed')).toBe(false);
     $<HTMLButtonElement>('[data-call-hangup]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
     expect(host.used('call_signal').map((c) => c.args!.kind)).toEqual([401, 403]);
