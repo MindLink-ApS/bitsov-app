@@ -116,6 +116,18 @@ describe('the first time in the wallet', () => {
     expect(first()).toBeNull();
   });
 
+  it('test box, then another box, then back: the sentence is not shown again for the box already seen', () => {
+    setMoneyNetwork(A, 'signet');
+    dispose = render(() => <TestMoneyFirst />, host);
+    expect(first()).not.toBeNull();
+    for (const other of [[B, 'mainnet'], [B, null], [A, 'mainnet'], [null, null]] as const) {
+      setMoneyNetwork(other[0], other[1]);
+      expect(first()).toBeNull();
+      setMoneyNetwork(A, 'signet');
+      expect(first()).toBeNull();
+    }
+  });
+
   it('goes away at once if the box turns out not to be a test box', () => {
     setMoneyNetwork(A, 'signet');
     dispose = render(() => <TestMoneyFirst />, host);

@@ -60,6 +60,8 @@ export function TestMoneyFirst() {
   };
   createEffect(() => {
     const b = box();
+    // Left for another box, or no longer test money: this visit's showing is over, so coming back does not show it again.
+    if (shownFor() !== null && shownFor() !== b) { setShownFor(null); return; }
     if (!b || !show() || shownFor() === b) return;
     // Rendered for this box now: from here it counts as seen.
     seenNow.add(b);
