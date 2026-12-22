@@ -70,7 +70,8 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
   /** Mac: the calls the Dock is bouncing for, while they ring. */
   const bouncing = new Map<string, () => boolean>();
   const bounced = new Set<string>();
-  let badgeShown = 0;
+  /** What the Dock badge was last set to; unknown at start, so the first call always reaches the system. */
+  let badgeShown: number | null = null;
   let listener: ReturnType<typeof onAction> | undefined;
   const listenForCalls = () => listener ??= onAction(event => {
     const call = callActions.get(event.notification?.id ?? -1);
@@ -265,7 +266,13 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
      * was answering about permission gets no alert at all.
      */
     callStopping(id: string, current?: () => boolean) { if (mobile) void notify(`call-stopping:${id}`, t('notificationCallStopping'), current); },
-    dispose() { disposed = true; seen.clear(); callActions.clear(); heldByContact.clear(); bounced.clear(); bouncing.clear(); void listener?.then(l => l.unregister()).catch(() => {}); },
+    dispose() {
+      // The Dock badge outlives this page's shell (a locked box unmounts it): leave it clear.
+      if (calls && badgeShown !== 0) void Promise.resolve().then(() => getCurrentWindow().setBadgeCount(undefined)).catch(() => {});
+      badgeShown = null;
+      disposed = true; seen.clear(); callActions.clear(); heldByContact.clear(); bounced.clear(); bouncing.clear();
+      void listener?.then(l => l.unregister()).catch(() => {});
+    },
   };
 }
 export type MessageNotifications = ReturnType<typeof createMessageNotifications>;

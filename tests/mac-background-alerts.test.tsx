@@ -27,11 +27,12 @@ const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve()
 const message = { id: 'm', kind: 0, sender: 'peer', recipient: 'me', timestamp: 1, plaintext: 'SECRET content', payment_amount_msat: 2000 };
 const bodies = () => native.sendNotification.mock.calls.map(([o]) => o.body as string);
 
-async function shell() {
+async function shell(tune?: (source: ReturnType<typeof import('../src/control/sample').sampleSource>) => void) {
   const { ControlCenter } = await import('../src/control/Shell');
   const { sampleSource, SAMPLE_OWN_ID } = await import('../src/control/sample');
   mac(); vi.stubGlobal('isTauri', true);
   const source = sampleSource({ firstLiveMs: 1e9 });
+  tune?.(source);
   let live!: Parameters<typeof source.onLive>[0];
   source.onLive = async callback => { live = callback; return () => {}; };
   mount = document.createElement('div'); document.body.append(mount);
@@ -71,8 +72,9 @@ it('the first-run offer is for the Mac only, and gone once answered', async () =
 it('a Mac Dock badge shows the unread total and clears when it is all read; never on other systems', async () => {
   mac();
   const n = createMessageNotifications();
+  // The first call always reaches the system: a badge left from before is cleared.
   n.badge(0); n.badge(3); n.badge(3); n.badge(5); n.badge(0); await flush();
-  expect(native.setBadgeCount.mock.calls).toEqual([[3], [5], [undefined]]);
+  expect(native.setBadgeCount.mock.calls).toEqual([[undefined], [3], [5], [undefined]]);
   n.dispose();
   native.setBadgeCount.mockClear();
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (X11; Linux x86_64)');
@@ -80,6 +82,61 @@ it('a Mac Dock badge shows the unread total and clears when it is all read; neve
   expect(native.setBadgeCount).not.toHaveBeenCalled(); linux.dispose();
   const phone = createMessageNotifications({ mobile: true }); phone.badge(2); await flush();
   expect(native.setBadgeCount).not.toHaveBeenCalled(); phone.dispose();
+});
+
+it('a Mac Dock badge is cleared when the shell goes away (the box locks), and a new shell starts from the system', async () => {
+  mac();
+  const before = createMessageNotifications();
+  before.badge(4); await flush();
+  before.dispose(); await flush();
+  expect(native.setBadgeCount).toHaveBeenLastCalledWith(undefined);
+  native.setBadgeCount.mockClear();
+  before.badge(2); await flush();
+  expect(native.setBadgeCount).not.toHaveBeenCalled();
+  const after = createMessageNotifications();
+  after.badge(0); await flush();
+  expect(native.setBadgeCount.mock.calls).toEqual([[undefined]]);
+  after.dispose();
+});
+
+// The "N new" line holds the reading place: history that loads after it, new arrivals and the
+// bottom scroll do not pull the chat away, until the person scrolls or sends.
+async function heldPlace(tune?: Parameters<typeof shell>[0]) {
+  const robin = 'a'.repeat(64), kim = 'b'.repeat(64);
+  const scrolls: number[] = [];
+  const intoView = vi.fn();
+  vi.spyOn(HTMLElement.prototype, 'scrollTo').mockImplementation(function (this: HTMLElement, o?: ScrollToOptions | number) { if (this.matches('[data-stream]') && typeof o === 'object') scrolls.push(o.top ?? -1); });
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: intoView });
+  vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(9999);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const top = this.matches('[data-unread-divider]') ? 500 : this.matches('[data-stream]') ? 100 : 0;
+    return { top, bottom: top, left: 0, right: 0, width: 0, height: 0, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+  });
+  const { live, root } = await shell(tune);
+  await vi.waitFor(() => expect(root.querySelector(`[data-track="peer:${kim}"]`)).not.toBeNull());
+  root.querySelector<HTMLButtonElement>(`[data-track="peer:${kim}"]`)!.click(); await flush();
+  live({ id: 'u-1', sender: robin, timestamp: Date.now() + 1 }); live({ id: 'u-2', sender: robin, timestamp: Date.now() + 2 }); await flush();
+  // Opening the chat reads its history after the line is drawn.
+  const opened = scrolls.length;
+  root.querySelector<HTMLButtonElement>(`[data-track="peer:${robin}"]`)!.click();
+  await vi.waitFor(() => expect(root.querySelector('[data-unread-divider]')).not.toBeNull());
+  await flush(); await new Promise(r => setTimeout(r, 50)); await flush();
+  return { live, root, robin, scrolls, intoView, opened };
+}
+it('the "N new" line holds its place while history loads and new messages arrive, with the thread\'s own scroll', async () => {
+  const { live, robin, scrolls, intoView, opened } = await heldPlace();
+  expect(scrolls[scrolls.length - 1]).toBe(400);
+  live({ id: 'u-3', sender: robin, timestamp: Date.now() + 3 }); await flush(); await new Promise(r => setTimeout(r, 0)); await flush();
+  expect(scrolls[scrolls.length - 1]).toBe(400);
+  expect(scrolls.slice(opened)).toContain(400);
+  expect(scrolls.slice(opened)).not.toContain(9999);
+  expect(intoView).not.toHaveBeenCalled();
+});
+it('once the person scrolls, new messages go back to following the bottom', async () => {
+  const { live, root, robin, scrolls } = await heldPlace();
+  root.querySelector('[data-stream]')!.dispatchEvent(new Event('wheel', { bubbles: true }));
+  live({ id: 'u-4', sender: robin, timestamp: Date.now() + 4 }); await flush(); await new Promise(r => setTimeout(r, 0)); await flush();
+  expect(scrolls[scrolls.length - 1]).toBe(9999);
 });
 
 // 2 + 3 · The open chat while the window is away, through the real shell
@@ -225,4 +282,19 @@ it('through the real shell, a call banner says the most answering costs only onc
   expect(cost).toContain(`at most ${figure}.`);
   expect(native.requestUserAttention).toHaveBeenCalledWith(1);
   expect(JSON.stringify(native.sendNotification.mock.calls)).not.toContain('private-sdp');
+});
+it('once the person sends, new messages go back to following the bottom', async () => {
+  const sent = vi.fn();
+  const { live, root, robin, scrolls } = await heldPlace(source => {
+    source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600000, pending: null, window_ms: 600000 });
+    const send = source.send.bind(source);
+    source.send = async (...args: Parameters<typeof source.send>) => { sent(); return send(...args); };
+  });
+  const input = root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;
+  input.value = 'hello'; input.dispatchEvent(new Event('input', { bubbles: true }));
+  await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('[data-send]')?.disabled).toBe(false));
+  root.querySelector<HTMLButtonElement>('[data-send]')!.click();
+  await vi.waitFor(() => expect(sent).toHaveBeenCalled());
+  live({ id: 'u-5', sender: robin, timestamp: Date.now() + 5 }); await flush(); await new Promise(r => setTimeout(r, 0)); await flush();
+  expect(scrolls[scrolls.length - 1]).toBe(9999);
 });

@@ -4175,16 +4175,39 @@ function Conversation(props: {
     item.type === 'message' ? `message:${item.message.id}` : `artifact:${item.artifact.id}`, item,
   ])));
 
+  /**
+   * Back to a chat with unread messages: it starts at its "N new" line and stays there while
+   * history loads and more arrive, until the person scrolls or sends. Then it follows the bottom.
+   */
+  let holdAt: string | null = null;
+  const release = () => { holdAt = null; };
+  /** The thread's own scroll (never scrollIntoView, which can pan the whole webview). */
+  const toUnread = (id: string): boolean => {
+    const line = stream?.querySelector<HTMLElement>(`[data-unread-divider="${CSS.escape(id)}"]`);
+    if (!stream || !line) return false;
+    stream.scrollTo?.({ top: Math.max(0, line.getBoundingClientRect().top - stream.getBoundingClientRect().top + stream.scrollTop) });
+    return true;
+  };
   createEffect(
     on(
       () => props.messages.length + props.artifacts.length,
-      () => queueMicrotask(() => stream?.scrollTo?.({ top: stream.scrollHeight })),
+      () => queueMicrotask(() => {
+        if (holdAt !== null && toUnread(holdAt)) return;
+        stream?.scrollTo?.({ top: stream.scrollHeight });
+      }),
     ),
   );
-  // Back to a chat with unread messages: start at the first of them, not at the bottom.
-  createEffect(on(() => props.unreadFrom?.id, (id) => {
-    if (id) queueMicrotask(() => stream?.querySelector(`[data-unread-divider="${CSS.escape(id)}"]`)?.scrollIntoView?.({ block: 'start' }));
+  createEffect(on(() => props.unreadFrom?.id ?? null, (id) => {
+    holdAt = id;
+    if (id) queueMicrotask(() => { if (holdAt === id) toUnread(id); });
   }));
+  const heldActions = createMemo<Actions>(() => ({
+    ...props.actions,
+    send: (...args) => { release(); return props.actions.send(...args); },
+    file: (...args) => { release(); return props.actions.file(...args); },
+  }));
+  /** Only the person's own scrolling lets go of the line; a press on the scrollbar lands on the stream itself. */
+  const scrolledByPerson = (e: Event) => { if (e.type !== 'pointerdown' || e.target === stream) release(); };
 
   const callGateId = createUniqueId();
   const sub = () =>
@@ -4233,7 +4256,7 @@ function Conversation(props: {
         <p class="hint thread-read-status" role="status" data-thread-not-read>{tr('caChatNotReadYet')}</p>
       </Show>
       <StreamFrame>
-      <div class="stream" ref={stream} data-stream>
+      <div class="stream" ref={stream} data-stream onWheel={scrolledByPerson} onTouchMove={scrolledByPerson} onKeyDown={scrolledByPerson} onPointerDown={scrolledByPerson}>
         <div class="chat-column">
         <Show when={props.track.kind === 'peer' && props.peer && !petnameOf(props.track.id) ? props.peer : null}>
           {(p) => (
@@ -4379,7 +4402,7 @@ function Conversation(props: {
         approvalError={props.approvalError}
         budgetStale={props.budgetStale}
         relationEnvelopeIdCapable={props.relationEnvelopeIdCapable}
-        actions={props.actions}
+        actions={heldActions()}
         nameOf={props.nameOf}
         now={props.now}
         prefill={props.prefill}
