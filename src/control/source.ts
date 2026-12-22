@@ -48,6 +48,7 @@ import type {
   InvoiceView,
   PaymentRecord,
   InviteView,
+  OpenInvite,
   InviteOwnAsk,
   InviteOwnAsked,
   InviteOwnDone,
@@ -90,6 +91,12 @@ export type RemoteImportView = {
   hosted_by?: string | null;
   restart_required: boolean;
 };
+
+/** `off`: the app is there, but it is not on or nobody is signed in; which one is not seen. */
+export type TailscaleState = 'missing' | 'off' | 'on';
+
+/** Whether a contact's computer answers on the private network this Mac is on. `no_box`: it does, but no box listens there. */
+export type ContactReach = 'answers' | 'no_box' | 'silent';
 
 export interface Source {
   readonly mode: 'node' | 'sample';
@@ -141,6 +148,16 @@ export interface Source {
   introductionMine(): Promise<Introduction>;
   /** This Mac's private-network address with its box's port, when the box listens there. Null otherwise. */
   inviteAddressMine(): Promise<string | null>;
+  /** Whether this Mac has Tailscale and whether it is on, by looking only. Null: not a Mac, or the box is elsewhere. */
+  tailscaleState(): Promise<TailscaleState | null>;
+  /** Tries the address the box holds for a contact, when it is on a private network. Opens a connection and closes it. */
+  contactReach(peer: string): Promise<ContactReach | null>;
+  /** Opens the Tailscale app, on a press. */
+  tailscaleOpenApp(): Promise<void>;
+  /** Opens Tailscale's own download page, on a press. */
+  tailscaleOpenDownload(): Promise<void>;
+  /** The first name on this Mac's own user account, to start the name field with. Null when there is none. */
+  accountFirstName(): Promise<string | null>;
   /** K1: verify a scanned or pasted introduction. Local only: nothing is sent. */
   introductionRead(text: string): Promise<Introduction>;
   /** K1: Continue: the node dials the introduced node, unprivileged. Pays nothing. */
@@ -234,7 +251,7 @@ export interface Source {
    * Whether this device's signature of the named approval would bring a Touch ID sheet now, by the
    * host's own rule (the one that decides at signing). Optional: without it, every signature asks.
    */
-  approvalPrompts?(kind: 'weekly_budget' | 'first_contact', budgetMsat?: number): Promise<boolean>;
+  approvalPrompts?(kind: 'weekly_budget' | 'first_contact' | 'invite', budgetMsat?: number): Promise<boolean>;
   /** Node #696: after a weekly budget was approved, withdraw the console request and ask again inside it. */
   weeklyOpen(): Promise<SpendView>;
   /**
@@ -294,6 +311,8 @@ export interface Source {
   inviteOwnAsk(request: InviteOwnRequest): Promise<InviteOwnAsk>;
   /** Node #821, second press: Touch ID signs exactly what was shown, and the box carries it out. */
   inviteOwnApprove(opId: string, approvalMessage: string, asked: InviteOwnAsked): Promise<InviteOwnDone>;
+  /** The box's own invites that nobody has used yet, newest first, each with its link. A read. */
+  invitesOpen(): Promise<OpenInvite[]>;
   /** An approved invite act whose answer was lost: what the box lists now settles it (reads only). */
   inviteOwnSettle(asked: InviteOwnAsked, signed: { peer: string; address: string; expiry_unix: number; invite: string }, knownBefore: boolean): Promise<InviteOwnDone>;
   filePrice(): Promise<PaymentQuote>;
@@ -385,6 +404,11 @@ export const hostSource: Source = {
   firstContactQuote: (peer) => invoke<FirstContactQuote>('first_contact_quote', { peer }),
   introductionMine: () => invoke<Introduction>('introduction_mine'),
   inviteAddressMine: () => invoke<string | null>('invite_address_mine'),
+  tailscaleState: () => invoke<TailscaleState | null>('tailscale_state'),
+  contactReach: (peer) => invoke<ContactReach | null>('contact_reach', { peer }),
+  tailscaleOpenApp: () => invoke<void>('tailscale_open_app'),
+  tailscaleOpenDownload: () => invoke<void>('tailscale_open_download'),
+  accountFirstName: () => invoke<string | null>('account_first_name'),
   introductionRead: (text) => invoke<Introduction>('introduction_read', { text }),
   introductionOpen: (text, allowLocal) => invoke<Introduction>('introduction_open', { text, allow_local: allowLocal }),
   frontDoorMine: () => invoke<FrontDoor>('front_door_mine'),
@@ -485,6 +509,7 @@ export const hostSource: Source = {
     : request.kind === 'accept' ? { kind: 'accept', invite: request.invite } : { kind: 'cancel', invite_id: request.invite_id }),
   // The page picks only the sheet's fixed wording; its code and date come from the box's signed lines.
   inviteOwnApprove: (opId, approvalMessage, asked) => invoke<InviteOwnDone>('invite_own_approve', { op_id: opId, approval_message: approvalMessage, asked, lang: language() }),
+  invitesOpen: () => invoke<OpenInvite[]>('invites_open'),
   inviteOwnSettle: (asked, signed, knownBefore) => invoke<InviteOwnDone>('invite_own_settle', { asked, signed, known_before: knownBefore }),
   filePrice: () => invoke<PaymentQuote>('file_price'),
   fileSend: (recipient, filename, mimeType, dataB64, maxMsat, firstContactMsat) =>
