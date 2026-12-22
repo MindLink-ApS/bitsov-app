@@ -599,6 +599,27 @@ it.each([
   resetSelfNamesForTests();
 });
 
+it('the "ends soon" alert counts as given only when it was sent: in front at 1:59 and away at 1:30 is one banner; in front all along is none', async () => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Macintosh');
+  const mac = createMessageNotifications();
+  // In front at 1:59: no banner, and nothing is spent.
+  native.isFocused.mockResolvedValue(true);
+  mac.callEndsSoon('c7:20', 'Kim', () => true, vi.fn()); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  // Away at 1:30: the one banner of this held time; later updates of it add none.
+  native.isFocused.mockResolvedValue(false);
+  mac.callEndsSoon('c7:20', 'Kim', () => true, vi.fn()); await flush();
+  mac.callEndsSoon('c7:20', 'Kim', () => true, vi.fn()); await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(1);
+  // In front all along: none.
+  native.isFocused.mockResolvedValue(true);
+  for (let i = 0; i < 3; i++) { mac.callEndsSoon('c8:20', 'Kim', () => true, vi.fn()); await flush(); }
+  expect(native.sendNotification).toHaveBeenCalledTimes(1);
+  mac.dispose();
+  vi.unstubAllGlobals();
+});
+
 it('the "ends soon" alert is about the call in progress: muting messages does not silence it', async () => {
   vi.stubGlobal('__TAURI_INTERNALS__', {});
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Macintosh');
