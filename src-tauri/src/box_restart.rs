@@ -218,7 +218,8 @@ impl LastWords {
 
 fn reason(line: &str) -> Option<End> {
     const SAID: [(End, &[&str]); 8] = [
-        (End::Newer, &["state_generation_newer", "newer than this binary", "missing in the resolved migrations"]),
+        (End::Newer, &["state_generation_newer", "newer than this binary", "missing in the resolved migrations",
+            "was written by a newer node", "is unreadable (unknown field", "is unreadable (unknown variant"]),
         (End::Moved, &["host_binding_mismatch"]),
         (End::Busy, &["state_generation_busy", "database is locked"]),
         (End::Disk, &["(os error 28)", "database or disk is full"]),
@@ -227,7 +228,7 @@ fn reason(line: &str) -> Option<End> {
         (End::Data, &["state_generation_invalid", "refusing state startup", "host_binding_", "INSTANCE invalid",
             "(state_without_identity)", "(initialized_missing_identity)", "(initialized_store_corrupt)",
             "database disk image is malformed", "file is not a database", "move-home migration journal exists",
-            "failed to read mnemonic", "has been modified"]),
+            "failed to read mnemonic", "has been modified", "is unreadable ("]),
         (End::Config, &["mainnet_not_approved", "chain_network_mismatch", "failed to prepare startup from", "config invalid"]),
     ];
     SAID.iter().find(|(_, words)| words.iter().any(|w| line.contains(w))).map(|(end, _)| *end)

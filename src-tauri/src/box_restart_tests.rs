@@ -26,6 +26,11 @@ fn every_refusal_of_the_box_is_named_and_never_a_crash() {
         (End::Newer, &["Error: state_generation_newer: data generation 9, binary supports 3"]),
         (End::Newer, &["Error: failed to build node", "", "Caused by:", "    0: failed to open SQLite at /x/konsensus.db",
             "    1: migration error: migration 99 was previously applied but is missing in the resolved migrations"]),
+        // The pairing store has a version of its own: newer while the data generation is the same.
+        (End::Newer, &["Error: failed to open pairing state: pairing store error: pairing store at /x/pairing/clients.json was written by a newer node (version 10 > 9). Repair: upgrade the node, or remove the file to re-pair from scratch."]),
+        // It is parsed before its version is read, and parts of it refuse what they do not know.
+        (End::Newer, &["Error: failed to open pairing state: pairing store error: pairing store at /x/pairing/clients.json is unreadable (unknown field `later`, expected one of `v`, `terms` at line 1 column 90). Refusing to treat it as empty, which would reopen the pairing ceremony. Repair: restore pairing/clients.json from backup, or delete it deliberately to re-pair from scratch."]),
+        (End::Data, &["Error: failed to open pairing state: pairing store error: pairing store at /x/pairing/clients.json is unreadable (EOF while parsing a value at line 1 column 0). Refusing to treat it as empty, which would reopen the pairing ceremony."]),
         (End::Busy, &["Error: state_generation_busy: Resource temporarily unavailable (os error 35)"]),
         (End::Disk, &["Error: failed to build node", "", "Caused by:", "    0: failed to open SQLite at /x/konsensus.db",
             "    1: database error: error returned from database: (code: 13) database or disk is full"]),
