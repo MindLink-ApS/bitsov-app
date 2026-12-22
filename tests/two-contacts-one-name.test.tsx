@@ -148,7 +148,7 @@ describe('two contacts that already share a name (from before this check)', () =
 });
 
 describe('"You can write now" only when what is left covers the price, at a price that is not stale', () => {
-  const ready: MeetFacts = { known: true, usable: true, net: 'public', onThisMac: true, tailscale: null, reach: null, connected: true, reached: true, waited: 0, session: true, cost: 3000, funds: 3000, approved: true, keepsDialing: true, remote: false };
+  const ready: MeetFacts = { known: true, usable: true, net: 'public', onThisMac: true, tailscale: null, reach: null, connected: true, reached: true, waited: 0, answering: 0, session: true, cost: 3000, funds: 3000, approved: true, keepsDialing: true, remote: false };
 
   it('says the approved amount is used up when less is left than a message costs', () => {
     const s = meetState({ ...ready, left: 2999 }, 'Anna');

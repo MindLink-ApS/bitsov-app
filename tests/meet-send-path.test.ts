@@ -31,7 +31,7 @@ function view(autopay: boolean, bookUsed: boolean, weekly: Weekly): BudgetView {
 }
 
 const facts = (b: BudgetView, windowOpen: boolean, touchable: boolean, deviceMaySpend = true): MeetFacts => ({
-  known: true, usable: true, net: 'public', onThisMac: true, tailscale: null, reach: null, connected: true, reached: true, waited: 0,
+  known: true, usable: true, net: 'public', onThisMac: true, tailscale: null, reach: null, connected: true, reached: true, waited: 0, answering: 0,
   session: true, cost: COST, funds: 100_000, keepsDialing: true, remote: false,
   ...gatedPay(deviceMaySpend, messageSendPath({
     budget: b, target: PEER, room: false, costMsat: COST, nowMs: NOW, budgetStale: false, spendPending: false,
