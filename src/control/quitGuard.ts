@@ -18,9 +18,9 @@ export type KeepRunning = {
   endCall: () => Promise<void>;
 };
 
-/** Whose call a close asks about where the window hides: the call on the card, else one still ringing beside it. */
-export function callToEndOnHide(view: CallView, waiting: CallView[]): string | null {
-  return onCard(view) ? view.peer : stillRinging(waiting)[0]?.peer ?? null;
+/** Which call a close asks about where the window hides: the one on the card, else one still ringing beside it. */
+export function callToEndOnHide(view: CallView, waiting: CallView[]): CallView | null {
+  return onCard(view) ? view : stillRinging(waiting)[0] ?? null;
 }
 const onCard = (view: CallView) => !!view.peer && (view.state === 'ringing' || view.state === 'connecting' || view.state === 'live' || view.state === 'reconnecting');
 const stillRinging = (waiting: CallView[]) => waiting.filter((v) => v.phase === 'incoming' && !v.silenced && !!v.peer);
@@ -29,6 +29,9 @@ const stillRinging = (waiting: CallView[]) => waiting.filter((v) => v.phase === 
 export function missedOnHide(view: CallView, waiting: CallView[], meeting = false): CallView[] {
   return meeting || onCard(view) ? stillRinging(waiting) : stillRinging(waiting).slice(1);
 }
+
+/** The call a question is about: `key` tells it from every other call, `name` is who it is with. */
+export type NamedCall = { key: string; name: string };
 
 /**
  * Closing the window during a call asks first: "You are in a call with X. …".
@@ -46,13 +49,19 @@ export function missedOnHide(view: CallView, waiting: CallView[], meeting = fals
  * waiting for its approval: that is cancelled before the window hides, so no
  * microphone opens and nothing is paid behind it. A page that does not answer
  * hides nothing: the close was already held open for it.
+ *
+ * The question is about the one call it names. When that call ends by itself the
+ * question goes, also while another one still waits: a yes meant for the first
+ * never ends the second, and closing again asks about that one.
  */
 export function createCallQuitGuard(
-  inCallWith: () => string | null,
+  inCallWith: () => NamedCall | null,
   win: () => ClosableWindow | null,
   keep: () => KeepRunning | null = () => null,
 ) {
-  const [asking, setAsking] = createSignal<string | null>(null);
+  const [askedAbout, setAskedAbout] = createSignal<string | null>(null);
+  /** The call the last question named, kept for a press that comes just as it goes. */
+  let named: string | null = null;
   const live = createMemo(() => inCallWith() !== null);
   const keeping = createMemo(() => keep() !== null);
   let ending = false;
@@ -65,7 +74,7 @@ export function createCallQuitGuard(
       .catch(() => { /* The window stays; nothing else changes. */ })
       .finally(() => { ending = false; });
   };
-  createEffect(() => { if (!live()) setAsking(null); });
+  createEffect(() => { const about = askedAbout(); if (about !== null && inCallWith()?.key !== about) setAskedAbout(null); });
   // Where the window hides, one listener lives as long as the page: a new one is only there once its
   // promise resolves, and a close in between would destroy the window. So calls never replace it; the
   // handler reads what is on at that moment. Elsewhere it is there during a call only.
@@ -78,20 +87,23 @@ export function createCallQuitGuard(
     let unlisten: (() => void) | null = null;
     let disposed = false;
     w.onCloseRequested((event) => untrack(() => {
-      const name = inCallWith();
+      const call = inCallWith();
       const k = keep();
-      if (name === null && k === null) return;
+      if (call === null && k === null) return;
       event.preventDefault();
-      if (name !== null) { setAsking(name); return; }
+      if (call !== null) { named = call.key; setAskedAbout(call.key); return; }
       if (k) endAndHide(k);
     })).then((stop) => { if (disposed) stop(); else unlisten = stop; }, () => { /* No window API: nothing to guard. */ });
     onCleanup(() => { disposed = true; unlisten?.(); });
   });
   return {
-    asking,
-    stay: () => setAsking(null),
+    /** The name in the open question, or null. */
+    asking: () => (askedAbout() === null ? null : inCallWith()?.name ?? null),
+    stay: () => setAskedAbout(null),
     quit: () => {
-      setAsking(null);
+      setAskedAbout(null);
+      const now = inCallWith();
+      if (now !== null && now.key !== named) return;
       const k = keep();
       if (k) { endAndHide(k); return; }
       try { void win()?.destroy().catch(() => { /* The window is already gone. */ }); } catch { /* No window API. */ }

@@ -113,6 +113,8 @@ const track = () => ({ kind: 'audio', enabled: true, stop: vi.fn() }) as unknown
 
 /** The least Web Audio the engine needs: a context whose worklet loads and whose nodes connect. */
 class FakeAudioNode {
+  static made: FakeAudioNode[] = [];
+  constructor(_ctx?: unknown, public name = '') { FakeAudioNode.made.push(this); }
   port = { postMessage: vi.fn(), onmessage: null as unknown };
   gain = { value: 1 };
   connect<T>(next: T) { return next; }
@@ -186,7 +188,7 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     // Tauri 2 sets window.isTauri; the shell picks the host media bridge on it.
     vi.stubGlobal('isTauri', true);
     FakePc.made = 0;
-    FakeAudioContext.made = [];
+    FakeAudioContext.made = []; FakeAudioNode.made = [];
     vi.stubGlobal('RTCPeerConnection', FakePc);
     vi.stubGlobal('AudioContext', FakeAudioContext);
     vi.stubGlobal('AudioWorkletNode', FakeAudioNode);
@@ -581,6 +583,25 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     host.media({ link: 'open', detail: null });
     await vi.waitFor(() => expect($('[data-call-panel="live"]')).not.toBeNull());
   }
+
+  it.each([
+    ['Macintosh', 'en', 'Your microphone gives no sound. They cannot hear you. Choose a microphone under Sound in System Settings.'],
+    ['Macintosh', 'da', 'Din mikrofon giver ingen lyd. De kan ikke høre dig. Vælg en mikrofon under Lyd i Systemindstillinger.'],
+    ['Windows NT 10.0', 'en', 'Your microphone gives no sound. They cannot hear you.'],
+  ] as const)('a microphone that gives nothing at all for ten seconds is said in the call, and gone when sound comes (%s, %s)', async (agent, lang, words) => {
+    await routedLive(stubHost());
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent); vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => null, transformCallback: () => 0 });
+    setLanguagePref(lang);
+    const capture = FakeAudioNode.made.find((n) => n.name === 'bitsov-call-capture')!;
+    const hear = (sample: number, frames: number) => { for (let i = 0; i < frames; i++) (capture.port.onmessage as (e: unknown) => void)({ data: { type: 'frame', pcm: new Float32Array(960).fill(sample) } }); };
+    hear(0, 499);
+    expect($('[data-call-mic-silent]')).toBeNull();
+    hear(0, 1);
+    await vi.waitFor(() => expect($('[data-call-mic-silent]')?.textContent).toBe(words));
+    expect($('[data-call-panel="live"]')).not.toBeNull();
+    hear(0.001, 1);
+    await vi.waitFor(() => expect($('[data-call-mic-silent]')).toBeNull());
+  });
 
   it('a short live card: no Pay button or Lightning-address note while the call lasts; the contact can be paid again after it ends', async () => {
     const host = stubHost();

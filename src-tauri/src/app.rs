@@ -14353,9 +14353,9 @@ const CLOSE_NOTICE_MARKER: &str = "close-keeps-running-notice";
 /// The notice, in Danish when the first preferred language is Danish.
 fn close_notice_body(danish: bool) -> &'static str {
     if danish {
-        "BitSov kører videre, så du kan få beskeder og opkald. Vælg Afslut BitSov i menuen for at stoppe den."
+        "BitSov kører videre, mens din Mac er tændt, vågen og på nettet. Sover den, kan ingen ringe til dig. Vælg Afslut BitSov i menuen for at stoppe den."
     } else {
-        "BitSov keeps running so you can get messages and calls. Choose Quit BitSov in the menu to stop it."
+        "BitSov keeps running while this Mac is on, awake and online. While it sleeps, nobody can call you. Choose Quit BitSov in the menu to stop it."
     }
 }
 

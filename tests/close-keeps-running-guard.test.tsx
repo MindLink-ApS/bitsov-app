@@ -29,6 +29,9 @@ function fakeWindow() {
   return win;
 }
 
+/** One call per name here: the name is its identity too. */
+const named = (who: () => string | null) => () => { const name = who(); return name === null ? null : { key: name, name }; };
+
 function setup(phase: string | null) {
   const win = fakeWindow();
   const hide = vi.fn(async () => {});
@@ -36,7 +39,7 @@ function setup(phase: string | null) {
   const [inCall, setInCall] = createSignal<string | null>(phase === null ? null : 'Robin');
   let guard!: ReturnType<typeof createCallQuitGuard>;
   const stop = createRoot((dispose) => {
-    guard = createCallQuitGuard(inCall, () => win, () => ({ hide, endCall }));
+    guard = createCallQuitGuard(named(inCall), () => win, () => ({ hide, endCall }));
     return dispose;
   });
   return { win, hide, endCall, guard, setInCall, stop };
@@ -109,14 +112,50 @@ describe('closing the window while the box keeps running (Mac)', () => {
   });
 });
 
+describe('the call the question names ends while another still waits', () => {
+  it('the question goes: a press on it never ends the other call, and a new close asks about that one', async () => {
+    const s = setup('ringing');
+    await vi.waitFor(() => expect(s.win.listening()).toBe(true));
+    await s.win.close();
+    expect(s.guard.asking()).toBe('Robin');
+    s.setInCall('Kim');
+    expect(s.guard.asking()).toBeNull();
+    // The press that was already on its way.
+    s.guard.quit();
+    await Promise.resolve();
+    expect(s.endCall).not.toHaveBeenCalled();
+    expect(s.hide).not.toHaveBeenCalled();
+    await s.win.close();
+    expect(s.guard.asking()).toBe('Kim');
+    s.guard.quit();
+    await vi.waitFor(() => expect(s.hide).toHaveBeenCalledTimes(1));
+    expect(s.endCall).toHaveBeenCalledTimes(1);
+    s.stop();
+  });
+
+  it('the same person ringing again is another call; the same call with a new name for them is not', async () => {
+    const win = fakeWindow();
+    const [now, setNow] = createSignal<{ key: string; name: string } | null>({ key: 'robin:1', name: 'Robin' });
+    let guard!: ReturnType<typeof createCallQuitGuard>;
+    const stop = createRoot((dispose) => { guard = createCallQuitGuard(now, () => win, () => ({ hide: async () => {}, endCall: async () => {} })); return dispose; });
+    await vi.waitFor(() => expect(win.listening()).toBe(true));
+    await win.close();
+    setNow({ key: 'robin:1', name: 'Robin R.' });
+    expect(guard.asking()).toBe('Robin R.');
+    setNow({ key: 'robin:2', name: 'Robin R.' });
+    expect(guard.asking()).toBeNull();
+    stop();
+  });
+});
+
 describe('whose call the close asks about', () => {
   const call = (over: Partial<CallView>): CallView => ({ ...IDLE, ...over });
   const ringing = call({ phase: 'incoming', state: 'ringing', peer: 'robin' });
 
   it('the call on the card first, else a second one still ringing beside an empty or ended card', () => {
-    expect(callToEndOnHide(call({ phase: 'live', state: 'live', peer: 'kim' }), [ringing])).toBe('kim');
-    expect(callToEndOnHide(IDLE, [ringing])).toBe('robin');
-    expect(callToEndOnHide(call({ phase: 'ended', state: 'ended', peer: 'kim' }), [ringing])).toBe('robin');
+    expect(callToEndOnHide(call({ phase: 'live', state: 'live', peer: 'kim' }), [ringing])?.peer).toBe('kim');
+    expect(callToEndOnHide(IDLE, [ringing])?.peer).toBe('robin');
+    expect(callToEndOnHide(call({ phase: 'ended', state: 'ended', peer: 'kim' }), [ringing])?.peer).toBe('robin');
   });
 
   it('the calls beside it are the ones that become missed: never the named one, nor one already turned down', () => {
@@ -157,7 +196,7 @@ describe('one listener for the life of the page', () => {
     const hide = vi.fn(async () => {});
     const [inCall, setInCall] = createSignal(name);
     let guard!: ReturnType<typeof createCallQuitGuard>;
-    const stop = createRoot((dispose) => { guard = createCallQuitGuard(inCall, () => w.win, () => ({ hide, endCall: async () => {} })); return dispose; });
+    const stop = createRoot((dispose) => { guard = createCallQuitGuard(named(inCall), () => w.win, () => ({ hide, endCall: async () => {} })); return dispose; });
     return { ...w, hide, setInCall, guard, stop };
   }
 

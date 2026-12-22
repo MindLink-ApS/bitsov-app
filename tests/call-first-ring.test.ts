@@ -204,7 +204,7 @@ describe('a ringing call follows the node', () => {
     await vi.advanceTimersByTimeAsync(RING_WATCH_MS);
     expect(e.last().phase).toBe('ringing');
     await vi.advanceTimersByTimeAsync(RING_WATCH_MS);
-    expect(e.last()).toMatchObject({ phase: 'ended', error: 'Your node ended the call.' });
+    expect(e.last()).toMatchObject({ phase: 'ended', error: 'The call ended before New contact answered. Their computer may be asleep, or BitSov closed there.' });
     expect(minutes.pay).not.toHaveBeenCalled();
   });
 
@@ -215,7 +215,7 @@ describe('a ringing call follows the node', () => {
     await e.engine.place(A, 'audio', QUOTE);
     listed = false;
     await vi.advanceTimersByTimeAsync(RING_WATCH_MS * 2);
-    expect(e.last()).toMatchObject({ phase: 'ended', error: 'Your node ended the call.' });
+    expect(e.last()).toMatchObject({ phase: 'ended', error: 'The call ended before New contact answered. Their computer may be asleep, or BitSov closed there.' });
   });
 
   it('a failed read is no evidence: the card keeps ringing', async () => {
