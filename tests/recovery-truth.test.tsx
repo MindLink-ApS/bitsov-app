@@ -229,3 +229,27 @@ describe('the device list says what it could read, in every case', () => {
     expect(want.none && want.error).toBe(false);
   });
 });
+
+// #958 counts a device as able to approve only while the box has device approvals on
+// (device_approvals === 'enabled', with owner_device_count). The list's "can approve"
+// line follows the same rule, so the two never disagree.
+describe('who can approve agrees with first-contact self approval', () => {
+  const keysWith = (device_approvals: string, n: number): DeviceKeysView => ({
+    device_approvals, owner_device_count: n,
+    device_keys: Array.from({ length: n }, (_, i) => ({ key_id: `k${i}`, fingerprint: `f${i}`, name: `Enhed ${i}`, registered_at: 1_765_000_000 })),
+  });
+  it.each([
+    ['enabled', 1, 'Din boks har 1 enhed, der kan godkende.'],
+    ['enabled', 2, 'Din boks har 2 enheder, der kan godkende.'],
+    ['seed_not_encrypted', 1, null],
+    ['unavailable', 2, null],
+    ['enabled', 0, null],
+  ] as const)('approvals %s with %i owner devices', async (state, n, line) => {
+    setLanguagePref('da');
+    show(() => <DeviceList loadPaired={async () => []} load={async () => keysWith(state, n)} ownFingerprint={() => null} kind="computer" />);
+    await vi.waitFor(() => expect(mount.textContent).toContain('Ingen enheder at vise.'));
+    await new Promise((r) => setTimeout(r, 10));
+    const count = mount.querySelector('[data-device-owner-count]');
+    expect(count?.textContent ?? null).toBe(line);
+  });
+});

@@ -20,7 +20,7 @@ type Rows = { rows: PairedDevice[]; all: boolean };
  * (`GET /pair/device-keys`) and says the full list could not be read. There
  * "this device" is only the row whose fingerprint is this device's own, as
  * `approveWhere` matches it; without a match no row is labelled.
- * The approver count always comes from device-keys. Nothing here removes a
+ * The approver count comes from device-keys, and only while device approvals are on. Nothing here removes a
  * device, and no key, fingerprint or id is shown.
  */
 export function DeviceList(props: { loadPaired: () => Promise<PairedDevice[]>; load: () => Promise<DeviceKeysView>; ownFingerprint: () => string | null; kind: DeviceKind }) {
@@ -37,7 +37,12 @@ export function DeviceList(props: { loadPaired: () => Promise<PairedDevice[]>; l
       };
     }
   });
-  const count = () => (keys.error ? 0 : keys()?.owner_device_count ?? 0);
+  // Devices that can approve: only while the box has device approvals on, the same
+  // rule first-contact self approval uses (device_approvals 'enabled' + owner_device_count).
+  const count = () => {
+    const k = keys.error ? undefined : keys();
+    return k?.device_approvals === 'enabled' ? k.owner_device_count : 0;
+  };
   return (
     <section class="panel device-list" data-device-list>
       <h3>{t('devListTitle')}</h3>
