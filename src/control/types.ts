@@ -910,7 +910,7 @@ export type Artifact =
    * `refused` (the send was refused before paying) or `held` (never dispatched
    * because an earlier payment's result is not known yet).
    */
-  | { id: string; at: number; type: 'unsent'; text: string; why: 'refused' | 'held'; reason: string }
+  | { id: string; at: number; type: 'unsent'; text: string; why: 'refused' | 'held'; reason: string; /** The refusal behind `reason`, when its words depend on what is known now. */ error?: ActionError }
   /**
    * A message this app sent whose result its host never saw (a restart, a lost
    * reply), restored from the host's op list. The host keeps no text: only

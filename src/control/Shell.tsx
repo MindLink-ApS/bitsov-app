@@ -14,7 +14,7 @@ import { isTauri, invoke } from '@tauri-apps/api/core';
 import { OwnerApprovalSheets } from './OwnerApprovalSheet';
 import { FirstSpendSheet, type FirstSpendChoice } from './FirstSpendSheet';
 import { createAmountDraft } from './amountDraft';
-import { t as tr, possessive, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
+import { t as tr, possessive, type CopyKey, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
 import { CallRepairs } from './CallRepairs';
 import { checkFacts, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
 import { hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
@@ -141,6 +141,7 @@ import {
   asActionError,
   peerNotReadyMessage,
   quoteProblemMessage,
+  recipientOffline,
   admissionCopy,
   undeliveredCopy,
   appRoomLeft,
@@ -309,6 +310,10 @@ export type Actions = {
   linkDown?: () => boolean;
   /** An invite brought this person and the box has not reached them since. */
   neverReached?: (peer: string) => boolean;
+  /** The box lists them as connected now. */
+  connected?: (peer: string) => boolean;
+  /** A refused send in words, from what is known when they are shown. `peer` is null for a room. */
+  refusalWords?: (peer: string | null, error: ActionError) => string;
   /** The request was made (open, or pending at the node), with the host's ids for it (#227). */
   approve: (callPeerOrBudget?: string | number) => Promise<ApprovalResult>;
   lock: () => Promise<void>;
@@ -676,7 +681,8 @@ export function ControlCenter(props: Props) {
     if ((t?.kind === 'peer' || t?.kind === 'bound') && node) writeLastTrack(node, t);
   });
   const [quote, setQuote] = createSignal<PriceQuote | null>(null);
-  const [quoteError, setQuoteError] = createSignal<string | undefined>();
+  /** Why the price read failed, as it came: the words are worked out when they are shown. */
+  const [quoteError, setQuoteError] = createSignal<{ error: unknown } | undefined>();
   let quoteRead = 0;
   const loadPrice = async (t: TrackRef) => {
     if (!track() || trackKey(track()!) !== trackKey(t)) return;
@@ -687,7 +693,7 @@ export function ControlCenter(props: Props) {
       const q = await source.priceQuote((t as { id: string }).id);
       if (read === quoteRead && track() && trackKey(track()!) === trackKey(t)) setQuote(q);
     } catch (error) {
-      if (read === quoteRead && track() && trackKey(track()!) === trackKey(t)) setQuoteError(quoteProblemMessage(error, t.kind === 'peer' ? nameOf(t.id) : tr('caThisPeer'), t.kind === 'peer' && neverReached(t.id)) ?? tr('caPriceUnavailableCouldNotReadPeerPrice'));
+      if (read === quoteRead && track() && trackKey(track()!) === trackKey(t)) setQuoteError({ error });
     }
   };
   const [roomQuote, setRoomQuote] = createSignal<RoomQuote | null>(null);
@@ -1715,7 +1721,7 @@ export function ControlCenter(props: Props) {
           here.setDraft(text);
           if (!here.note()) here.setNote(tr('caNotSentYourMessageIsBackInTheBox'));
         } else {
-          addArtifact(t, { type: 'unsent', text, why: 'refused', reason: r.error.message });
+          addArtifact(t, { type: 'unsent', text, why: 'refused', reason: r.error.message, error: r.error });
           if (here && !here.note()) here.setNote(tr('caNotSentNothingWasPaidTheMessageIsKept'));
         }
       }
@@ -1813,11 +1819,6 @@ export function ControlCenter(props: Props) {
       return { ok: false, error };
     } finally { setPairingBlockingActions(n => n - 1); }
   };
-  /** "They're offline" is not said of a person the box has never reached. */
-  const offlineWords = <T,>(t: TrackRef, r: Outcome<T>): Outcome<T> =>
-    !r.ok && r.error.recipient_offline && t.kind === 'peer' && neverReached(t.id)
-      ? { ok: false, error: { ...r.error, message: tr('contactNotReachedUnsent', nameOf(t.id)) } }
-      : r;
   /** A message the node took: show it in the thread with what it paid. */
   const sentOne = (t: TrackRef, receipt: SendReceipt, text: string, entrance = true) => {
     confirmOperation(t, receipt.operation_id, receipt.message_id);
@@ -2283,6 +2284,9 @@ export function ControlCenter(props: Props) {
     moneyBlocked,
     linkDown: () => !live(),
     neverReached,
+    connected: connectedNow,
+    // "They're offline" is not said of a person the box has never reached.
+    refusalWords: (peer, error) => (error.recipient_offline && peer !== null && neverReached(peer) ? tr('contactNotReachedUnsent', nameOf(peer)) : error.message),
     callQuote: (peer) => act(() => source.callQuote(peer)),
     placeCallByRing: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true); },
     callView,
@@ -2576,7 +2580,7 @@ export function ControlCenter(props: Props) {
         : Object.fromEntries((roomQuote()?.members ?? []).map((m) => [m.node_id, m.msat]));
       paymentGeneration++;
       const settled = await act(() => source.send(t.id, t.kind === 'room', text, maxMsat, t.kind === 'room' ? memberCaps : undefined, firstContactMsat));
-      const r = offlineWords(t, settled);
+      const r = settled;
       noteUnknownTo(t, r);
       // Classified by error code only. An error's operation_id is a link: the
       // host reuses an id for a resend over a resumable record, and names its
@@ -2751,7 +2755,7 @@ export function ControlCenter(props: Props) {
       const data = await readBase64(file).catch(() => null);
       if (data === null) return { ok: false, error: { code: 'invalid', message: tr('caTheFileCouldNotBeRead') } };
       paymentGeneration++;
-      const r = offlineWords(t, await act(() => source.fileSend(t.id, file.name, file.type, data, maxMsat, firstContactMsat)));
+      const r = await act(() => source.fileSend(t.id, file.name, file.type, data, maxMsat, firstContactMsat));
       void loadBudget();
       void loadWallet();
       if (!r.ok && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) void attempt('quote', () => source.filePrice(), setFilePrice);
@@ -3433,7 +3437,7 @@ export function ControlCenter(props: Props) {
         videoCanvas={routedVideo ? callVideoCanvas() : null}
         videoStatus={routedVideo ? callVideoStatus() : null}
         nameOf={nameOf}
-        quote={actions.callQuote}
+        quote={actions.callQuote} connected={connectedNow}
         answerGate={answerGate(callView().peer)}
         accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused' || answerGate(callView().peer)) return; void calls.accept(shown); }}
         decline={(shown) => void calls.decline(shown)}
@@ -4065,7 +4069,7 @@ function Conversation(props: {
   homeNetwork: string | null;
   nameOf: (id: string) => string;
   quote: PriceQuote | null;
-  quoteError?: string;
+  quoteError?: { error: unknown };
   refreshPrice: () => void;
   roomQuote: RoomQuote | null;
   filePrice: PaymentQuote | null;
@@ -4311,7 +4315,7 @@ function Conversation(props: {
                     )}
                   </Match>
                   <Match when={artifact()}>
-                    {(a) => <ArtifactView callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} />}
+                    {(a) => <ArtifactView callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} peer={props.track.kind === 'peer' ? props.track.id : null} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} />}
                   </Match>
                 </Switch>
               </>
@@ -4599,7 +4603,9 @@ const callStunLabel = () => effectiveStun()
  */
 function CallButtons(props: { peer: string; name: string; blocked: boolean; actions: Actions; callbackMedia?: CallMedia; offline?: boolean; gateId?: string }) {
   const [quote, setQuote] = createSignal<CallQuote | null>(null);
-  const [why, setWhy] = createSignal<string | null>(null);
+  // The failed read and the plain line for one the app has no words for: said when shown.
+  const [failure, setFailure] = createSignal<{ error: unknown; plain: CopyKey } | null>(null);
+  const why = () => { const f = failure(); return f && (quoteProblemMessage(f.error, props.name) ?? tr(f.plain)); };
   const [refreshing, setRefreshing] = createSignal(false);
   // Only the latest read counts: one begun while they were offline can answer after the one begun when they came back.
   let dialogRead = 0;
@@ -4609,12 +4615,12 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     onCleanup(() => { dialogRead++; });
     setRefreshing(false);
     setQuote(null);
-    setWhy(null);
+    setFailure(null);
     void props.actions.callQuote(peer).then((r) => {
       if (props.peer !== peer || read !== dialogRead) return;
       if (r.ok) setQuote(r.value);
       // Never the host's own text: the app's words for what it knows, else one plain line.
-      else setWhy(quoteProblemMessage(r.error, props.name) ?? tr('caPriceCannotBeReadNow'));
+      else setFailure({ error: r.error, plain: 'caPriceCannotBeReadNow' });
     });
   }));
   const cost = () => {
@@ -4672,12 +4678,12 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
       // Re-read the minutes consent for each opening, including after a node restart.
       const read = ++dialogRead;
       setRefreshing(true);
-      setWhy(null);
+      setFailure(null);
       void props.actions.callQuote(props.peer).then((r) => {
         if (read !== dialogRead) return;
         if (r.ok) setQuote(r.value);
         // A price read pays nothing: the confirm says so, in the app's words.
-        else setWhy(quoteProblemMessage(r.error, props.name) ?? tr('caCallPriceUnreadNothingPaid'));
+        else setFailure({ error: r.error, plain: 'caCallPriceUnreadNothingPaid' });
         setRefreshing(false);
         queueMicrotask(() => { if (read === dialogRead && armed()) ringBtn?.focus(); });
       });
@@ -5049,6 +5055,8 @@ export function CallPanel(props: {
   /** H2: end the earlier call the host still holds open to this contact. */
   endStuck: () => void;
   callAgain: (peer: string, media: CallMedia, quote: CallQuote) => void;
+  /** The box lists them as connected now. */
+  connected?: (peer: string) => boolean;
   /** Why "Call again" cannot ring with this price right now (the 10-minute spending window), or null. */
   ringShort?: (quote: CallQuote) => string | null;
   /** Close this ended card and go to that chat's text field. Sends nothing. */
@@ -5072,7 +5080,14 @@ export function CallPanel(props: {
   const [shown, setShown] = createSignal<CallQuote | null>(null);
   const [noPrice, setNoPrice] = createSignal(false);
   const [again, setAgain] = createSignal<CallQuote | null>(null);
-  const [againError, setAgainError] = createSignal<string | null>(null);
+  const [againFailure, setAgainError] = createSignal<string | { error: unknown; peer: string } | null>(null);
+  /** A failed read in words, from what is known now: "offline" is not said of someone who is back. */
+  const againError = (): string | null => {
+    const f = againFailure();
+    if (f === null || typeof f === 'string') return f;
+    if (recipientOffline(f.error) && props.connected?.(f.peer)) return null;
+    return quoteProblemMessage(f.error, props.nameOf(f.peer)) ?? tr('caCallPriceUnreadNothingPaid');
+  };
   createEffect(on(() => props.view.callId, () => { setAgain(null); setAgainError(null); }));
   const againGateId = createUniqueId();
   const offerAgain = async () => {
@@ -5089,7 +5104,7 @@ export function CallPanel(props: {
       if (short !== null) setAgainError(short);
       else setAgain(q.value);
     }
-    else setAgainError(q.ok ? tr('uiTheirNodeDoesNotTakeCallsYet') : quoteProblemMessage(q.error, props.nameOf(peer)) ?? tr('caCallPriceUnreadNothingPaid'));
+    else setAgainError(q.ok ? tr('uiTheirNodeDoesNotTakeCallsYet') : { error: q.error, peer });
   };
   let panel: HTMLElement | undefined;
   createEffect(on(() => props.view.phase === 'incoming' ? props.view.callId : null, (callId) => {
@@ -6023,7 +6038,8 @@ function DoorView(props: { card: DoorCard; at: number; nameOf: (id: string) => s
   );
 }
 
-function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: Artifact; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void }) {
+function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: Artifact; /** The person this thread is with; null in a room. */ peer?: string | null; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void }) {
+  const words = (error: ActionError) => props.callActions?.refusalWords?.(props.peer ?? null, error) ?? error.message;
   return (
     <Switch>
       <Match when={props.a.type === 'call-line' && props.a}>
@@ -6054,7 +6070,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
             <article class="msg out unsent" data-unsent={u().why}>
               <div class="bubble">{u().text}</div>
               <div class="stamp">
-                <span class="sats" data-unsent-reason>{u().why === 'held' ? tr('chatWaitingForPaymentCheck') : tr('chatNotSentNothingPaid')}{u().reason}</span>
+                <span class="sats" data-unsent-reason>{u().why === 'held' ? tr('chatWaitingForPaymentCheck') : tr('chatNotSentNothingPaid')}{u().error ? words(u().error!) : u().reason}</span>
               </div>
               <div class="unsent-actions">
                 <button type="button" class="link" data-unsent-restore onClick={() => props.onRestore?.(u().id)}>{tr('chatPutBackInTheBox')}</button>
@@ -6186,7 +6202,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
           return (
             <div class="artifact out failed" data-artifact="failed" data-code={f().error.code}>
               <span class="kind">{f().action}</span>
-              <FailedReason message={f().error.message} />
+              <FailedReason message={words(f().error)} />
               {/* A payment whose result is not proven either way: do not pay again. */}
               <Show when={f().payment && unknown()}>
                 <span class="hint" data-pay-unknown>{tr('chatPaymentUnknownDontPayAgain')}</span>
@@ -6768,7 +6784,7 @@ function Composer(props: {
   name: string;
   cost: ReturnType<typeof costToSend>;
   quote: PriceQuote | null;
-  quoteError?: string;
+  quoteError?: { error: unknown };
   refreshPrice: () => void;
   roomQuote: RoomQuote | null;
   filePrice: PaymentQuote | null;
@@ -6813,7 +6829,12 @@ function Composer(props: {
   const [raisedFrom, setRaisedFrom] = createSignal<number | null>(null);
   createEffect(on(draft, (text) => { if (text.trim()) setPaidLine(null); }));
   const [busy, setBusy] = createSignal(false);
-  const [note, setNote] = createSignal<string | null>(null);
+  // A refusal is kept as it came, so its words follow what is known when they are shown.
+  const [noteSaid, setNote] = createSignal<string | ActionError | null>(null);
+  const note = (): string | null => {
+    const said = noteSaid();
+    return said !== null && typeof said === 'object' ? props.actions.refusalWords?.(props.track.kind === 'peer' ? target() : null, said) ?? said.message : said;
+  };
   // pay
   const [payKind, setPayKind] = createSignal<'invoice' | 'keysend'>('invoice');
   const [bolt11, setBolt11] = createSignal('');
@@ -7584,7 +7605,7 @@ function Composer(props: {
     if (!room() && !cardPriced()) {
       // Priced live, but the send would dial this expired card first.
       if (cardExpired()) return tr('uiTheirCardHasExpired');
-      if (props.quoteError) return props.quoteError;
+      if (props.quoteError) return quoteProblemMessage(props.quoteError.error, moneyWho(), !room() && props.actions.neverReached?.(target()) === true) ?? tr('caPriceUnavailableCouldNotReadPeerPrice');
       if (!props.quote) return tr('uiPriceLoading');
       if (props.quote.send_unavailable) return sendUnavailableLine(props.quote.send_unavailable);
     }
@@ -7673,6 +7694,11 @@ function Composer(props: {
     if (doorWanted() && door()) setDoor(null);
     props.refreshPrice();
   };
+
+  // A price refused because they were offline says nothing once they are connected: read it again.
+  createEffect(on(() => !room() && props.actions.connected?.(target()) === true, (connected) => {
+    if (connected && [props.quoteError?.error, props.quote?.send_unavailable, door()?.error].some(recipientOffline)) retryPrice();
+  }, { defer: true }));
 
   /** What this mode costs, shown before the button is pressed. */
   /** What one message costs here, whatever the current mode (Send in chat uses it too). */
@@ -8477,7 +8503,7 @@ function Composer(props: {
       } else if (!r.ok && unchanged && (isBudgetStop(r.error) || ['owner_only', 'owner_contact_unavailable'].includes(r.error.code))) setNote(r.error.message);
       // A file whose card could not be dialled never reached the file send, so no
       // card says why: say it here. The file stays chosen for another try.
-      else if (!r.ok && unchanged && submittedMode === 'file' && unreachable) setNote(r.error.message);
+      else if (!r.ok && unchanged && submittedMode === 'file' && unreachable) setNote(r.error);
       if (submittedMode === 'message') queue.settled(r, submittedTrack, submittedText, pressedAt(submittedRevision));
       };
       // The owner approved (at the node or on another device): the press becomes
@@ -8697,7 +8723,7 @@ function Composer(props: {
         if ((r.ok || paidUndelivered(r) || r.error.code === 'failed_paid') && unchanged()) fileGone();
         else if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
         // Its card could not be dialled: nothing was sent, and no card says so. The file stays chosen.
-        else if (!r.ok && unchanged() && r.error.code === 'not_dispatched') setNote(r.error.message);
+        else if (!r.ok && unchanged() && r.error.code === 'not_dispatched') setNote(r.error);
         break;
     }
     setBusy(false);

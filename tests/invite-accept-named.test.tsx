@@ -509,6 +509,49 @@ describe('accepting and making invites', () => {
       expect(mount.textContent).not.toContain('has not reached Anna');
     }, 10_000);
 
+    it('works the words out when they are shown: a quote before the history, then a message, then a link', async () => {
+      const peers = { list: [robin, inviter(false)] };
+      let history: (m: unknown[]) => void = () => {};
+      const priced = { kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false };
+      const host = await openInviter({}, true, {
+        peers_list: () => peers.list,
+        messages_list: (args) => (args?.peer === C ? new Promise((done) => { history = done; }) : []),
+        price_quote: (args) => {
+          if (args?.peer === C && !peers.list[1].connected) throw '/pricing failed (400): Recipient is offline. Message will be queued';
+          return priced;
+        },
+      });
+      await waitFor(() => expect(mount.textContent).toContain('Your box has not reached Anna yet.'));
+      // Their earlier message loads: the box did reach them once.
+      history([{ id: 'm0', kind: 0, sender: C, recipient: OWN, timestamp: 1, plaintext: 'hi', payment_amount_msat: null }]);
+      await waitFor(() => expect(mount.textContent).toContain('Anna is offline. Try again when they are online.'));
+      expect(mount.textContent).not.toContain('has not reached Anna');
+      // The link comes up: the price is read again, and nothing says offline.
+      const reads = () => host.used('price_quote').filter((c) => c.args?.peer === C).length;
+      const before = reads();
+      peers.list = [robin, inviter(true)];
+      await vi.advanceTimersByTimeAsync(16_000);
+      await waitFor(() => expect(mount.textContent).not.toContain('Anna is offline'));
+      expect(reads()).toBe(before + 1);
+      expect(mount.textContent).not.toContain('has not reached Anna');
+    }, 20_000);
+
+    it('a refused send kept in the thread follows what is known later', async () => {
+      await openInviter({}, true, {
+        price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
+        message_send: () => { throw offline; },
+        spend_status: () => openView(),
+      }).then(async (host) => {
+        type('[data-message-draft]', 'hello');
+        await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false), { timeout: 8000 });
+        $<HTMLButtonElement>('[data-send]')!.click();
+        await waitFor(() => expect(text('[data-failed-reason]')).toContain('Your box has not reached Anna yet. Nothing was sent or paid.'), { timeout: 5000 });
+        host.emitLive({ type: 'message', message: { id: 'c1', kind: 0, sender: C, recipient: OWN, timestamp: Date.now(), plaintext: 'hi', payment_amount_msat: null } } as LiveEvent);
+        await waitFor(() => expect(text('[data-failed-reason]')).toContain('They’re offline. Nothing was sent or paid.'));
+        expect(mount.textContent).not.toContain('has not reached Anna');
+      });
+    }, 20_000);
+
     it('says the same when a send is refused', async () => {
       const host = await openInviter({}, true, {
         price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
