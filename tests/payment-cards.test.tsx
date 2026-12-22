@@ -170,19 +170,32 @@ describe('the request someone sent the owner', () => {
     expect($('[data-request-card] [data-spend-reconcile]')).not.toBeNull();
   });
 
-  it('a payment cut off by a restart is not offered again until a check clears it', async () => {
-    startAttempt(SAMPLE_OWN_ID, HASH);
-    // The start after it: no call of that run can still be on its way.
-    vi.setSystemTime(NOW + 10 * 60_000);
-    const { source } = box(received(), new Map());
-    await open(source);
-    await vi.waitFor(() => expect($('[data-request-unresolved]')).not.toBeNull());
-    await vi.advanceTimersByTimeAsync(POLL_MS + 100);
-    expect($('[data-request-pay]')).toBeNull();
-    // The app has nothing pending and the box has no such payment: it may be paid.
-    $<HTMLButtonElement>('[data-request-card] [data-spend-reconcile]')!.click();
-    await vi.waitFor(() => expect($('[data-request-pay]')).not.toBeNull());
-  });
+  // The box writes its record just after a payment leaves: stopped in between, it has none of one it did send.
+  it.each([['da', 'Boksen kan ikke se, om betalingen gik igennem. Spørg Robin, før du betaler igen.'], ['en', 'Your box cannot see if the payment went through. Ask Robin before you pay again.']] as const)(
+    'an attempt saved, the box restarted, its list silent (%s): no Pay, not after a check, not after hours, not after it expired', async (lang, line) => {
+      setLanguagePref(lang);
+      startAttempt(SAMPLE_OWN_ID, HASH);
+      const spendReconcile = vi.fn(async () => 'No pending spend.');
+      const { source, reads } = box(received(), new Map(), { spendReconcile });
+      await open(source);
+      await vi.waitFor(() => expect($('[data-request-unresolved]')).not.toBeNull());
+      expect($('[data-request-pay]')).toBeNull();
+      // The app has nothing pending, and the box has no such payment: silence, not proof.
+      vi.setSystemTime(NOW + 30 * 60_000);
+      $<HTMLButtonElement>('[data-request-card] [data-spend-reconcile]')!.click();
+      await vi.waitFor(() => expect(spendReconcile).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(POLL_MS + 100);
+      expect(reads.mock.calls.length).toBeGreaterThan(1);
+      expect($('[data-request-unresolved]')).not.toBeNull();
+      expect($('[data-request-pay]')).toBeNull();
+      // Expired, and in a new start: still not "expired, ask for a new one", which would invite a second payment.
+      vi.setSystemTime(NOW + 26 * HOUR);
+      await open(box(received(), new Map(), { spendReconcile }).source);
+      await vi.waitFor(() => expect(text('[data-request-untold]')).toBe(line));
+      expect($('[data-request-expired]')).toBeNull();
+      expect($('[data-request-pay]')).toBeNull();
+      expect($('[data-request-card] [data-spend-reconcile]')).not.toBeNull();
+    });
 
   it('an unknown result keeps Pay away, also after a restart', async () => {
     const pay = vi.fn(async () => { throw { code: 'spend_unknown', message: 'Outcome unknown; another spend is blocked until reconciled. The node did not return a complete response.' }; });
@@ -283,7 +296,7 @@ describe('attempts and reads', () => {
   const hashOf = (n: number) => n.toString(16).padStart(64, '0');
   /** The record module alone, as one window. */
   function window_(requests: { hash: string; own?: boolean }[], read: (hash: string) => PaymentRecord) {
-    const [checked, setChecked] = createSignal<{ fenceCleared: boolean; since: number } | null>(null);
+    const [checked, setChecked] = createSignal<object | null>(null);
     const reads: string[][] = [];
     const made = createRoot((end) => ({ end, records: createPaymentRecords({
       box: () => SAMPLE_OWN_ID,
@@ -292,7 +305,7 @@ describe('attempts and reads', () => {
       live: () => true, checked,
     }) }));
     dispose = made.end;
-    return { records: made.records, reads, check: async (since: number) => { setChecked({ fenceCleared: true, since }); await vi.advanceTimersByTimeAsync(10); } };
+    return { records: made.records, reads, check: async () => { setChecked({}); await vi.advanceTimersByTimeAsync(10); } };
   }
 
   it('no unpaid answer of a second attempt takes the first one away', () => {
@@ -321,26 +334,43 @@ describe('attempts and reads', () => {
     expect([records.tried(HASH), records.settled(HASH)?.at]).toEqual([false, PAID_AT]);
   });
 
-  it('"failed" at the box may be an earlier attempt\'s: it clears no attempt by itself', async () => {
-    const { records } = window_([{ hash: HASH }], (h) => row(h, 'failed', 'sent'));
-    startAttempt(SAMPLE_OWN_ID, HASH);
+  const T = NOW - 60_000;
+  const none = (h: string) => row(h, 'none', null);
+  const failedAt = (at: number | null) => (h: string) => row(h, 'failed', 'sent', at);
+  it.each<[string, ((h: string) => PaymentRecord) | null, (h: string) => PaymentRecord, boolean]>([
+    ['nothing before, a failure since', none, failedAt(NOW + 1000), false],
+    ['nothing before, a failure without a time', none, failedAt(null), false],
+    ['an older failure, a newer one since', failedAt(T), failedAt(NOW + 1000), false],
+    ['the same older failure', failedAt(T), failedAt(T), true],
+    ['an older failure, one without a time', failedAt(T), failedAt(null), true],
+    ['not known before', null, failedAt(NOW + 1000), true],
+    ['nothing before, nothing since', none, none, true],
+    ['nothing before, no answer since', none, (h) => row(h, 'unread', null), true],
+    ['nothing before, payments may not be read', none, (h) => row(h, 'hidden', null), true],
+    ['nothing before, a failed request of one\'s own', none, (h) => row(h, 'failed', 'received', NOW + 1000), true],
+  ])('an attempt with %s', async (_name, before, since, kept) => {
+    let answer = before ?? ((h: string) => row(h, 'unread', null));
+    const { records, check } = window_([{ hash: HASH }], (h) => answer(h));
     await records.refresh();
-    expect(records.tried(HASH)).toBe(true);
+    startAttempt(SAMPLE_OWN_ID, HASH);
+    answer = since;
+    await records.refresh();
+    await check();
+    expect(records.tried(HASH)).toBe(kept);
   });
 
-  it('a check speaks only for attempts that had ended before it began', async () => {
-    const { records, check } = window_([{ hash: HASH }], (h) => row(h, 'none', null));
-    // Just started in another window: its call may reach the box after this check.
-    startAttempt(SAMPLE_OWN_ID, HASH, 'on-its-way');
-    await check(Date.now());
+  it('a failure clears nothing while two attempts are open: it does not say whose it is', async () => {
+    let answer: (h: string) => PaymentRecord = none;
+    const { records } = window_([{ hash: HASH }], (h) => answer(h));
+    await records.refresh();
+    const first = startAttempt(SAMPLE_OWN_ID, HASH);
+    startAttempt(SAMPLE_OWN_ID, HASH);
+    answer = failedAt(NOW + 1000);
+    await records.refresh();
     expect(records.tried(HASH)).toBe(true);
-    // Answered, but only after the check began.
-    const since = Date.now();
-    await vi.advanceTimersByTimeAsync(1000);
-    endAttempt(SAMPLE_OWN_ID, HASH, 'on-its-way', 'open');
-    await check(since);
-    expect(records.tried(HASH)).toBe(true);
-    await check(Date.now());
+    // The first one's own answer: one is left, and what failed is its.
+    endAttempt(SAMPLE_OWN_ID, HASH, first, 'not_paid');
+    await records.refresh();
     expect(records.tried(HASH)).toBe(false);
   });
 
@@ -395,6 +425,9 @@ describe('what a card may say', () => {
     ['this session failed', { record: none, session: 'failed' }, 'payable'],
     ['box silent', { record: row(HASH, 'unread', null) }, 'unread'],
     ['this session may not read payments', { record: row(HASH, 'hidden', null) }, 'payable'],
+    ['tried, box silent, expired', { record: none, tried: true, expired: true }, 'untold'],
+    ['tried, in flight, expired', { record: row(HASH, 'open', 'sent'), tried: true, expired: true }, 'unresolved'],
+    ['tried, no answer, expired', { record: row(HASH, 'unread', null), tried: true, expired: true }, 'unresolved'],
     ['tried where payments cannot be read', { record: row(HASH, 'hidden', null), tried: true }, 'unresolved'],
   ])('%s', (_name, given, state) => {
     expect(payerState({ settled: null, record: undefined, tried: false, session: undefined, expired: false, ...given })).toBe(state);

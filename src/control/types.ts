@@ -758,7 +758,7 @@ export type PaymentRecord = {
   direction: 'sent' | 'received' | null;
   state: 'settled' | 'open' | 'failed' | 'none' | 'unread' | 'hidden';
   amount_msat: number | null;
-  /** `settled` only: the box's own time, Unix ms; null when it named none. */
+  /** `settled` and `failed`: the box's own time, Unix ms; null when it named none. */
   at_ms: number | null;
 };
 export type PaymentReceipt = {
