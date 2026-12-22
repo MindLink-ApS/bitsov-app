@@ -192,7 +192,7 @@ type Replies = Arc<Mutex<Vec<(String, u16, Value)>>>;
 
 /// Answers each request with the next scripted reply, checking its line, and
 /// records every request body.
-async fn scripted(replies: Vec<(String, u16, Value)>) -> (Arc<NodeState>, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
+pub(crate) async fn scripted(replies: Vec<(String, u16, Value)>) -> (Arc<NodeState>, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
     scripted_hook(replies, None).await
 }
 
@@ -264,17 +264,17 @@ async fn scripted_hook(replies: Vec<(String, u16, Value)>, hook: Option<Hook>) -
 
 const KEY: &str = "abababababababababababababababab";
 
-fn keys(count: u64, ids: &[&str], cooldown: Option<i64>) -> Value {
+pub(crate) fn keys(count: u64, ids: &[&str], cooldown: Option<i64>) -> Value {
     json!({"device_approvals": "enabled", "owner_device_count": count, "owner_device_root": true,
         "owner_key_cooldown_until": cooldown,
         "device_keys": ids.iter().map(|k| json!({"key_id": k, "fingerprint": "AB", "name": null, "registered_at": 1})).collect::<Vec<_>>()})
 }
 
-fn line(method: &str, path: &str) -> String {
+pub(crate) fn line(method: &str, path: &str) -> String {
     format!("{method} /api/v1{path} HTTP/1.1")
 }
 
-fn status_with(caps: &[&str]) -> (String, u16, Value) {
+pub(crate) fn status_with(caps: &[&str]) -> (String, u16, Value) {
     (line("GET", "/status"), 200, json!({"api_capabilities": caps}))
 }
 

@@ -30,6 +30,7 @@ import type { BudgetView, CustodyMode, FundingAddress, InvoiceAmount, InvoiceSta
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { CustodyBadgeView } from './custody';
 import { spendLine } from './state';
+import type { PayPath } from './payOnce';
 import {
   activityTotals, bitcoinUri, channelWords, filterActivity, loggedActivity, mergeActivity, messageActivity, openInvoices, readRecipient,
   sortedChannels, splitBalance, statusWords, updateInvoice,
@@ -49,6 +50,8 @@ export type WalletActions = {
   invoice: (msat: number, note: string) => Promise<Outcome<unknown>>;
   /** The one tap that asks the node to open the ten-minute window. Pays nothing. */
   approve: () => Promise<void>;
+  /** How a request is paid from here (payOnce.ts); absent keeps the window. */
+  payPath?: () => PayPath;
 };
 
 /** Reads only. */
@@ -732,8 +735,11 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
 /** One payment as it will be sent. `maxMsat` is the cap in that request: the review shows it, and the
  *  pay call sends it, so the two can never differ. */
 type Review =
-  | { kind: 'invoice'; bolt11: string; msat: number; maxMsat: number; payee: string }
+  | { kind: 'invoice'; bolt11: string; msat: number; maxMsat: number; payee: string; description?: string | null }
   | { kind: 'keysend'; pubkey: string; msat: number; maxMsat: number; memo: string };
+
+/** An invoice's description, as its payee's own words: never as the app's. */
+const payeeWrites = (words: string) => t('payPayeeWrites', t('payThePayee'), words.trim());
 
 function SendView(props: {
   moneyBlocked: boolean; hold: string | null; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions;
@@ -750,6 +756,10 @@ function SendView(props: {
   const [result, setResult] = createSignal<{ ok: boolean; text: string; settledMsat?: number } | null>(null);
   const line = () => spendLine(props.spend, props.now);
   const recipient = () => readRecipient(to());
+  /** A request on the box's own Mac: one Touch ID pays it, or it cannot be paid yet (payOnce.ts). */
+  const way = (): PayPath => (recipient().kind === 'invoice' ? props.actions.payPath?.() ?? 'window' : 'window');
+  /** A spend window must be opened before this can pay. */
+  const windowClosed = () => !line().open && way() === 'window';
   const msat = () => typedMsat(amount());
 
   // The host's decode of a pasted invoice: its amount and payee are the only ones shown.
@@ -768,7 +778,7 @@ function SendView(props: {
   }));
   // Any edit, or spending closing, withdraws the review. Nothing is paid until its own button.
   createEffect(on([amount, to, memo], () => { setReview(null); setResult(null); }, { defer: true }));
-  createEffect(() => { if (props.moneyBlocked || props.hold || !line().open) setReview(null); });
+  createEffect(() => { if (props.moneyBlocked || props.hold || windowClosed() || way() === 'cannot') setReview(null); });
 
   const mismatch = () => {
     const r = read();
@@ -781,7 +791,7 @@ function SendView(props: {
     if (m === null) return null;
     if (r.kind === 'invoice') {
       const inv = read();
-      return inv && inv.amount_msat === m ? { kind: 'invoice', bolt11: inv.bolt11, msat: inv.amount_msat, maxMsat: allIn(inv.amount_msat), payee: inv.payee } : null;
+      return inv && inv.amount_msat === m ? { kind: 'invoice', bolt11: inv.bolt11, msat: inv.amount_msat, maxMsat: allIn(inv.amount_msat), payee: inv.payee, description: inv.description } : null;
     }
     if (r.kind === 'node') return { kind: 'keysend', pubkey: r.pubkey, msat: m, maxMsat: allIn(m), memo: memo() };
     return null;
@@ -804,9 +814,9 @@ function SendView(props: {
   };
   // Not ready and an unknown result already have their own line below.
   const precheckLine = () => { const p = precheck(); return p && p.code !== 'not_ready' ? p : null; };
-  const ready = () => !props.moneyBlocked && !props.hold && line().open && !busy() && planned() !== null && precheck() === null;
+  const ready = () => !props.moneyBlocked && !props.hold && !windowClosed() && way() !== 'cannot' && !busy() && planned() !== null && precheck() === null;
   // Closed window: the same button is the one tap that asks for it; the review comes after.
-  const needsApproval = () => !props.moneyBlocked && !line().open;
+  const needsApproval = () => !props.moneyBlocked && windowClosed();
   const approvable = () => needsApproval() && !busy() && planned() !== null && precheckLine() === null && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable';
   const buttonLabel = () => {
     if (!needsApproval()) return t('extraReview');
@@ -828,7 +838,7 @@ function SendView(props: {
   };
   const confirm = async () => {
     const rv = review();
-    if (!rv || props.moneyBlocked || props.hold || busy() || !line().open || precheck() !== null) return;
+    if (!rv || props.moneyBlocked || props.hold || busy() || windowClosed() || way() === 'cannot' || precheck() !== null) return;
     // Consumed at dispatch: one review pays at most once.
     setReview(null);
     setBusy(true);
@@ -854,6 +864,7 @@ function SendView(props: {
   const hint = (): string | null => {
     const r = recipient();
     if (r.kind === 'onchain') return t('extraSendingOnChainIsAnOwnerActionAt');
+    if (r.kind === 'invoice' && way() === 'cannot') return t('payCannotYet');
     if (r.kind === 'unknown' && to().trim()) return t('extraThatIsNotALightningInvoiceOrA');
     if (r.kind === 'invoice' && !read() && !readError()) return t('extraReadingTheInvoice');
     return null;
@@ -876,7 +887,7 @@ function SendView(props: {
               {(inv) => (
                 <p class="hint" data-send-invoice={inv().amount_msat}>
                   {t('uiInvoiceFor')} {fmtAmount(inv().amount_msat, 'up')} {t('extraToNode')} {shortId(inv().payee)}
-                  {inv().description ? ` · “${inv().description}”` : ''}
+                  {inv().description?.trim() ? ` · ${payeeWrites(inv().description!)}` : ''}
                 </p>
               )}
             </Show>
@@ -901,7 +912,7 @@ function SendView(props: {
             <Show when={precheckLine()}>{(p) => <p class="err-note" role="status" data-send-precheck={p().code}>{p().line}</p>}</Show>
             <Show when={props.moneyBlocked}><p class="hint" data-send-blocked>{t('extraPaymentsAreNotReadyYet')}</p></Show>
             <Show when={!props.moneyBlocked && props.hold}><p class="hint" data-send-hold>{props.hold}</p></Show>
-            <Show when={!props.moneyBlocked && !line().open}>
+            <Show when={!props.moneyBlocked && windowClosed()}>
               <p class="hint" data-send-window>{t('extraPaymentsNeedYourTenMinuteApprovalAtYour')}</p>
               {props.spendGate}
             </Show>
@@ -914,6 +925,9 @@ function SendView(props: {
             <p class="hint" data-review-payee>
               {t('extraToNode95')} {shortId(rv().kind === 'invoice' ? (rv() as { payee: string }).payee : (rv() as { pubkey: string }).pubkey)}
             </p>
+            <Show when={rv().kind === 'invoice' && (rv() as { description?: string | null }).description?.trim()}>
+              {(d) => <p class="hint" data-review-description>{payeeWrites(d())}</p>}
+            </Show>
             <dl>
               <dt>{t('uiAmount')}</dt>
               <dd data-review-amount>{fmtAmount(rv().msat, 'up')}</dd>
@@ -931,7 +945,7 @@ function SendView(props: {
             <div class="composer-bar">
               <button type="button" class="link" data-review-back disabled={busy()} onClick={() => setReview(null)}>{t('uiBack')}</button>
               <span class="basis">{t('uiYouPayTheRealFeeNeverAboveThis')}</span>
-              <button type="button" class="primary soft money" data-wallet-confirm disabled={busy() || props.moneyBlocked || !!props.hold || !line().open || precheck() !== null} onClick={() => void confirm()}>
+              <button type="button" class="primary soft money" data-wallet-confirm disabled={busy() || props.moneyBlocked || !!props.hold || windowClosed() || precheck() !== null} onClick={() => void confirm()}>
                 {t('uiConfirmAndPay')}
               </button>
             </div>

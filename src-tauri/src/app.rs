@@ -117,6 +117,8 @@ mod add_device;
 mod owner_approval;
 #[path = "weekly_budget.rs"]
 mod weekly_budget;
+#[path = "pay_once.rs"]
+mod pay_once;
 #[path = "first_contact_self.rs"]
 mod first_contact_self;
 #[path = "owner_contact.rs"]
@@ -11908,6 +11910,22 @@ async fn payment_pay(
     do_payment_pay(state.inner(), &bolt11, amount_msat, max_msat).await
 }
 
+/// One invoice paid on one Touch ID approval for exactly it (`pay_once`).
+#[tauri::command(rename_all = "snake_case")]
+async fn payment_pay_once(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    bolt11: String,
+    amount_msat: u64,
+    max_msat: u64,
+) -> Result<act::PaymentReceipt, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    let existing_operation = pending_operation_id(state.inner()).unwrap_or_default();
+    let result = pay_once::pay(state.inner(), &bolt11, amount_msat, max_msat).await;
+    act::with_op(Fallback(existing_operation.as_deref()), result)
+}
+
 /// `POST /payments/keysend`.
 #[tauri::command(rename_all = "snake_case")]
 async fn payment_keysend(
@@ -13638,6 +13656,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             invoice_status,
             payment_outcome,
             payment_pay,
+            payment_pay_once,
             payment_keysend,
             invite_create,
             invite_redeem,
@@ -35426,6 +35445,7 @@ mod assistant_acl_tests {
                 "invoice_status",
                 "payment_outcome",
                 "payment_pay",
+                "payment_pay_once",
                 "payment_keysend",
                 "invite_create",
                 "invite_redeem",
@@ -36129,7 +36149,7 @@ mod assistant_acl_tests {
         for action in ["load", "forget"] {
             assert_acl_denied(invoke(&sealed, "ai_read", serde_json::json!({"assistant": "wallet", "thread": {"action": action}})), "ai_read");
         }
-        for cmd in ["ai_send", "ai_cancel", "payment_pay", "payment_keysend", "spend_request", "channel_open", "message_compose"] {
+        for cmd in ["ai_send", "ai_cancel", "payment_pay", "payment_pay_once", "payment_keysend", "spend_request", "channel_open", "message_compose"] {
             assert_acl_denied(invoke(&sealed, cmd, serde_json::json!({"disclosure_id": "invalid"})), cmd);
         }
     }

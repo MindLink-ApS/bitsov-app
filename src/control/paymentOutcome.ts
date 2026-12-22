@@ -32,6 +32,11 @@ const PROVEN_UNPAID = new Set([
   'call_hangup_above_message_max', 'call_price_unknown', 'call_minutes_above_hold',
   // A free call reply carries a zero cap: whatever happened to it, nothing could be paid.
   'call_reply_not_free', 'call_reply_not_sent', 'call_reply_unknown',
+  // A request paid by one approval (pay_once.rs): the box refused it before it paid, this box
+  // cannot pay requests, or its statement did not match and nothing was signed or sent.
+  'pay_refused', 'pay_once_unavailable', 'approval_changed',
+  // The box's ten-minute, daily or weekly limit, which payments and messages share: refused before paying.
+  'grant_box_limit',
 ]);
 export const provenUnpaid = (code: string) => PROVEN_UNPAID.has(code);
 

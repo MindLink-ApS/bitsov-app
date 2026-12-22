@@ -146,6 +146,33 @@ weekly), keeps this version's defaults: 2 500 / 2 500 / 17 500 / 1 000 sats.
   and the app never writes `allow_on_mainnet`: raised bounds on real money need
   the owner's own act at the box.
 
+## Paying a request on the box's own Mac (`owner_device_approval_pay_invoice_v1`)
+
+When the app runs its box on this Mac as the owner device, no spend window can
+pay an invoice: every grant a device approves is a messaging grant, and that box
+has no owner console. A box with this capability pays one invoice on one
+approval for exactly it (`payment_pay_once`, `src-tauri/src/pay_once.rs`):
+
+- The host decodes the invoice and holds it to the review (amount, and at most
+  the all-in cost). It asks the box (`kind: pay_invoice`), reads the box's
+  statement twice, rebuilds the signed bytes from its fields, and compares them
+  byte for byte. The box may lower the fee ceiling, never raise it.
+- Touch ID says the payee, the amount and the most it can cost, from the host's
+  own decode. Never the invoice's description: the review shows that as the
+  payee's own words ("… writes: …").
+- The box refuses a payment it could not make (its bounds, its breakers, one
+  unresolved payment) when asked, before any signature. Each reason has plain
+  words; no Touch ID is asked.
+- The signed approval is the payment. The attempt is saved in the spend journal
+  before it is sent; a lost answer is an unknown payment, settled from the box's
+  record of the approval or its payment record, never "not approved".
+- Every payment asks for Touch ID. This kind is never one a prompt-free
+  signature may release.
+
+A box without the capability cannot pay a request from here. The app says so
+before anything is pressed and offers no approval that cannot work. The contact
+card (a messaging approval) is not offered in Pay on any box.
+
 ## One message, in order
 
 1. `plan_message` (before any request): pause → the target's budget → if the

@@ -518,4 +518,4 @@ thread_local! {
 
 #[cfg(test)]
 #[path = "weekly_budget_tests.rs"]
-mod tests;
+pub(crate) mod tests;

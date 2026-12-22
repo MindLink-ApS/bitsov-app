@@ -1,0 +1,388 @@
+// One payment, one approval: an invoice paid from the box's own Mac with one
+// Touch ID, for exactly that invoice (box capability
+// `owner_device_approval_pay_invoice_v1`).
+//
+// Every grant an owner device approves is a messaging grant on the box, which
+// refuses an explicit payment under it, and the bundled box has no console to
+// grant one. So the box takes one more approval kind, `pay_invoice`: one
+// invoice, its amount and the most its routing may cost, approved by this
+// Mac's owner device key. The signed approval IS the payment: the box pays it
+// when the approval arrives and answers with the payment's result. There is
+// no spend window, no token refresh and no `/payments/pay` here.
+//
+// The host owns every number. It decodes the invoice itself, asks the box,
+// reads the box's statement of the request twice, rebuilds the bytes the box
+// signs from those fields and compares them byte for byte, holds every field
+// to its own decode, and only then asks Touch ID, with a text built from its
+// own decode: the payee, the amount and the most it can cost. Never the
+// invoice's description (the payee wrote it) and never anything the page sent.
+//
+// The box refuses a request it could not pay (its bounds, its breakers, one
+// unresolved payment at a time) when it is asked, before anything is signed:
+// that refusal is said in plain words and no Touch ID is asked.
+//
+// Every payment asks for Touch ID: the device signer here always prompts. This
+// kind is never one a prompt-free signature may release.
+//
+// Because the approval pays, a lost answer to it is an unknown payment, never
+// "not approved": the attempt (its payment hash) is saved in the spend journal
+// before the approval is sent, and stays there, fencing every other payment,
+// until the box's result or its payment record settles it.
+
+use super::*;
+use serde::Deserialize;
+use serde_json::Value;
+
+/// The box pays an invoice on a `pay_invoice` approval from an owner device.
+pub(crate) const CAPABILITY: &str = "owner_device_approval_pay_invoice_v1";
+/// The approval kind, as the box names it.
+pub(crate) const KIND: &str = "pay_invoice";
+
+/// What this host decoded, and so what the person was shown and signs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Payment {
+    pub bolt11: String,
+    pub payment_hash: String,
+    pub payee: String,
+    pub amount_msat: u64,
+    /// The most routing may cost, as the review showed it. The box may lower it.
+    pub max_fee_msat: u64,
+    /// When the invoice stops being payable, Unix seconds.
+    pub expires_at: i64,
+}
+
+impl Payment {
+    /// From the invoice alone, held to what the review showed: its amount and
+    /// its all-in cost. Anything else is refused before the box is asked.
+    pub(crate) fn decode(bolt11: &str, amount_msat: u64, max_msat: u64) -> Result<Self, ActionError> {
+        Self::decode_at(bolt11, amount_msat, max_msat, now_ms())
+    }
+
+    pub(crate) fn decode_at(bolt11: &str, amount_msat: u64, max_msat: u64, now_ms: u64) -> Result<Self, ActionError> {
+        let inv = act::invoice_amount(bolt11)?;
+        let quote = act::payment_quote(inv.amount_msat)?;
+        if inv.amount_msat != amount_msat || quote.total_msat != max_msat {
+            return Err(ActionError::invalid(
+                "The invoice amount does not match the cost you confirmed. Nothing was paid.",
+            ));
+        }
+        if inv.expires_at_ms <= now_ms {
+            return Err(ActionError::new("pay_refused", EXPIRED));
+        }
+        Ok(Self {
+            bolt11: inv.bolt11,
+            payment_hash: inv.payment_hash.to_ascii_lowercase(),
+            payee: inv.payee.to_ascii_lowercase(),
+            amount_msat: inv.amount_msat,
+            max_fee_msat: quote.max_routing_fee_msat,
+            expires_at: i64::try_from(inv.expires_at_ms / 1000).unwrap_or(i64::MAX),
+        })
+    }
+
+    /// `POST /pair/approval-request`. The box decodes the invoice again; its
+    /// statement is what is checked. The fee may only lower its ceiling.
+    pub(crate) fn request(&self) -> Value {
+        serde_json::json!({"kind": KIND, "terms": {"invoice": self.bolt11, "max_fee_msat": self.max_fee_msat}})
+    }
+}
+
+/// The box's own reading of the invoice (`payment` in its answer and view).
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Stated {
+    pub payment_hash: String,
+    pub payee: String,
+    pub amount_msat: u64,
+    pub max_fee_msat: u64,
+    pub max_total_msat: u64,
+    pub invoice_expires_at: i64,
+}
+
+/// A `pay_invoice` approval view, as far as the host relies on it.
+#[derive(Deserialize, Debug, Clone)]
+pub(crate) struct View {
+    pub op_id: String,
+    pub node: String,
+    pub client_id: String,
+    pub client_pubkey: String,
+    pub epoch: u64,
+    pub grant_op: Option<String>,
+    pub request: Value,
+    pub nonce: String,
+    pub expires_at: i64,
+    #[serde(default)]
+    pub self_approval: bool,
+    pub approval_message: String,
+    pub status: String,
+    pub payment: Stated,
+}
+
+impl View {
+    /// The bytes the box signs for exactly these fields (owner approval v1,
+    /// `pay_invoice`), then `self_approval:true` on a self approval.
+    pub(crate) fn expected_message(&self) -> String {
+        let p = &self.payment;
+        format!(
+            "bitsov-owner-approval-v1\nnode:{}\nkind:{KIND}\nclient:{}\nclient_pubkey:{}\nepoch:{}\ngrant_op:-\nrecipient:{}\nmax_total_msat:{}\nbudget_msat:-\nper_call_max_msat:-\nwindow_secs:-\nop_id:{}\nnonce:{}\nexpires_at:{}\npayment_amount_msat:{}\npayment_max_fee_msat:{}\npayment_hash:{}\npayment_expires_at:{}{}",
+            self.node, self.client_id, self.client_pubkey, self.epoch, p.payee, p.max_total_msat,
+            self.op_id, self.nonce, self.expires_at,
+            p.amount_msat, p.max_fee_msat, p.payment_hash, p.invoice_expires_at,
+            if self.self_approval { "\nself_approval:true" } else { "" },
+        )
+    }
+}
+
+/// The Touch ID text: this host's decode, with the cost the box signs (never
+/// above the reviewed one). No description: the payee wrote that.
+pub(crate) fn prompt(payment: &Payment, stated: &Stated) -> String {
+    let sats = bitsov_app::format::grouped_amount;
+    let payee = &payment.payee;
+    format!(
+        "Pay {} to {}…{} · At most {} with the network fee · This payment only",
+        sats(payment.amount_msat),
+        &payee[..8.min(payee.len())],
+        &payee[payee.len().saturating_sub(4)..],
+        sats(stated.max_total_msat),
+    )
+}
+
+fn changed() -> ActionError {
+    ActionError::new(
+        "approval_changed",
+        "Your box described this payment differently. Nothing was signed or paid.",
+    )
+}
+
+/// The box's statement, held field by field to this host's decode. Returns
+/// the bytes to sign and the box's terms.
+pub(crate) fn checked(view: &Value, client: &str, op_id: &str, payment: &Payment) -> Result<(String, Stated), ActionError> {
+    let v: View = serde_json::from_value(view.clone()).map_err(|_| changed())?;
+    let p = &v.payment;
+    let lower = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let same = v.op_id == op_id
+        && v.status == "pending"
+        && v.self_approval
+        && v.client_id == client
+        && v.grant_op.is_none()
+        && v.request["kind"] == KIND
+        && lower(&p.payment_hash)
+        && lower(&p.payee)
+        && p.payment_hash == payment.payment_hash
+        && p.payee == payment.payee
+        && p.amount_msat == payment.amount_msat
+        && p.invoice_expires_at == payment.expires_at
+        // The box may lower the fee ceiling, never raise it past the review.
+        && p.max_fee_msat <= payment.max_fee_msat
+        && p.amount_msat.checked_add(p.max_fee_msat) == Some(p.max_total_msat);
+    if !same || v.approval_message.as_bytes() != v.expected_message().as_bytes() {
+        return Err(changed());
+    }
+    Ok((v.approval_message, v.payment))
+}
+
+const EXPIRED: &str = "This request has expired. Ask for a new one. Nothing was paid.";
+
+/// Plain words for each refusal the box gives when it is asked (and again at
+/// the signature, before it pays). Every one of them proves nothing was paid.
+pub(crate) fn refusal_words(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        "payment_invoice_invalid" => "This is not a payment request your box can read. Nothing was paid.",
+        "payment_no_amount" => "This request names no amount. Ask for one with an amount. Nothing was paid.",
+        "payment_invoice_expired" => EXPIRED,
+        "payment_own_invoice" => "This request is from your own box. Nothing was paid.",
+        "payment_wrong_network" => "This request is for another Bitcoin network than your box's. Nothing was paid.",
+        "local_app_required" => "Only the app on your box's own Mac can pay this way. Nothing was paid.",
+        "payment_unresolved" => "An earlier payment has no final result yet. Wait for it, then pay. Nothing was paid.",
+        "payment_already_made" => "This request was paid already. Nothing was paid again.",
+        "payment_limit_per_payment" => "This is more than one payment may cost on your box. Nothing was paid.",
+        "payment_limit_10_minutes" => "This is more than may leave your box within ten minutes. Try again later. Nothing was paid.",
+        "payment_limit_daily" => "This is more than may leave your box today. Messages and payments count together. Nothing was paid.",
+        "payment_limit_weekly" => "This is more than may leave your box this week. Messages and payments count together. Nothing was paid.",
+        _ => return None,
+    })
+}
+
+const CANT_NOW: &str = "Your box can't make this payment now. Nothing was paid.";
+
+/// A box refusal before the payment: the reason's own words, else a plain
+/// line (an owner-approval refusal such as "device approvals are off" keeps its own).
+fn refusal(status: u16, body: &str) -> ActionError {
+    let value: Value = serde_json::from_str(body).unwrap_or_default();
+    let reason = value["reason"].as_str().unwrap_or_default();
+    let mut error = match refusal_words(reason) {
+        Some(words) => ActionError::new("pay_refused", words),
+        None => {
+            let e = owner_approval::refusal(status, body);
+            if matches!(e.code, "approval_off" | "approval_key_cooldown") {
+                return e;
+            }
+            ActionError::new("pay_refused", CANT_NOW)
+        }
+    };
+    let plain = |s: &str| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if !reason.is_empty() && plain(reason) {
+        error.reason = Some(reason.to_owned());
+    }
+    error
+}
+
+pub(crate) fn unavailable() -> ActionError {
+    ActionError::new("pay_once_unavailable", "Your box can't pay requests yet. Nothing was paid.")
+}
+
+const UNKNOWN: &str = "The payment went to your box, but its result did not come back. Do not pay again: the app checks it with your box.";
+const USED: &str = "The payment did not go through, and this approval is used up. The app checks with your box before you pay again.";
+
+/// A request with the status kept: `None` when no answer came back at all.
+async fn exchange(state: &NodeState, method: reqwest::Method, path: &str, body: Option<Value>) -> Option<(u16, String)> {
+    call_api(state, method, path, body).await.ok().map(|(s, t)| (s.as_u16(), t))
+}
+
+/// Ask the box for this one payment and check its statement twice. Returns
+/// the operation, the bytes to sign and the box's terms. Nothing is signed.
+pub(crate) async fn prepare(state: &NodeState, client: &str, key_id: &str, payment: &Payment) -> Result<(String, String, Stated), ActionError> {
+    if !node_offers(state, CAPABILITY).await {
+        return Err(unavailable());
+    }
+    weekly_budget::check_single_owner(state, key_id, (now_ms() / 1000) as i64).await?;
+    let asked = match exchange(state, reqwest::Method::POST, "/pair/approval-request", Some(payment.request())).await {
+        Some((s, text)) if (200..300).contains(&s) => serde_json::from_str::<Value>(&text).map_err(|_| changed())?,
+        Some((s, text)) => return Err(refusal(s, &text)),
+        None => return Err(ActionError::node("Could not reach your box. Nothing was paid.")),
+    };
+    let op_id = asked["op_id"].as_str().ok_or_else(changed)?.to_owned();
+    owner_approval::operation_path(&op_id)?;
+    let (first, stated) = checked(&asked, client, &op_id, payment)?;
+    let again = owner_approval::status(state, &op_id).await?;
+    let (fresh, _) = checked(&again, client, &op_id, payment)?;
+    if fresh.as_bytes() != first.as_bytes() {
+        return Err(changed());
+    }
+    Ok((op_id, first, stated))
+}
+
+/// The box's `result` for this approved payment, as a receipt: settled, in
+/// flight, or failed (the box proves nothing left), for exactly this hash and
+/// amount. Anything else is not a result.
+fn receipt(result: &Value, stated: &Stated) -> Option<act::PaymentReceipt> {
+    let status = match result["status"].as_str()? {
+        "settled" => "settled",
+        "in_flight" => "inflight",
+        "failed" => "failed",
+        _ => return None,
+    };
+    if result["payment_hash"].as_str()? != stated.payment_hash || result["amount_msat"].as_u64()? != stated.amount_msat {
+        return None;
+    }
+    let fee = result["fee_paid_msat"].as_u64();
+    if fee.is_some_and(|f| f > stated.max_fee_msat) {
+        return None;
+    }
+    Some(act::PaymentReceipt {
+        fee_paid_msat: fee,
+        max_routing_fee_msat: stated.max_fee_msat,
+        method: "invoice",
+        amount_msat: stated.amount_msat,
+        status: status.into(),
+        paid_at_ms: now_ms(),
+        pending_id: None,
+    })
+}
+
+/// Signs (Touch ID, through `sign`) and sends the approval, which pays. The
+/// attempt is in the spend journal before the approval leaves; it is cleared
+/// only on a settled result or a refusal that proves nothing was paid.
+pub(crate) async fn approve_and_pay<F, Fut>(
+    state: &NodeState,
+    client: &str,
+    key_id: &str,
+    payment: &Payment,
+    sign: F,
+) -> Result<act::PaymentReceipt, ActionError>
+where
+    F: FnOnce(String, String) -> Fut,
+    Fut: std::future::Future<Output = Result<String, ActionError>>,
+{
+    let (op_id, message, stated) = prepare(state, client, key_id, payment).await?;
+    let path = owner_approval::operation_path(&op_id)?;
+    let signature = sign(message, prompt(payment, &stated)).await?;
+    // The pairing may have been refreshed during the prompt: never send under another.
+    if self::client(state).ok().as_deref() != Some(client) {
+        return Err(changed());
+    }
+    let _money = state.money.lock().await;
+    refuse_if_paused(state)?;
+    let journal = locked_spend_journal(state)?;
+    let node_id = state.node_id.lock().unwrap().clone().ok_or_else(|| ActionError::new("app_not_ready", "No node identity."))?;
+    let body = serde_json::json!({"bolt11": payment.bolt11, "approval_op": op_id});
+    let mut pending = journal.begin_operation(&node_id, "/payments/pay", &body, stated.max_total_msat, None)?;
+    pending.target = Some(spend_journal::Target::Payment { hash: stated.payment_hash.clone() });
+    pending.dispatched_at = Some(now_ms());
+    journal.save(&pending)?;
+    let sent = exchange(
+        state,
+        reqwest::Method::POST,
+        &format!("{path}/approve"),
+        Some(serde_json::json!({"approver_key_id": key_id, "signature": signature})),
+    )
+    .await;
+    let mut used = false;
+    let answer = match sent {
+        Some((s, text)) if (200..300).contains(&s) => serde_json::from_str::<Value>(&text).ok(),
+        Some((s, text)) => {
+            let value: Value = serde_json::from_str(&text).unwrap_or_default();
+            let reason = value["reason"].as_str().unwrap_or_default();
+            if (400..500).contains(&s) && refusal_words(reason).is_some() {
+                // Checked again at the signature, before it paid: nothing left.
+                journal.clear()?;
+                return Err(refusal(s, &text));
+            }
+            // `approval_used`: it failed after the approval. Only the box's
+            // record of it (below) proves nothing left; until then it is unknown.
+            used = reason == "approval_used";
+            None
+        }
+        None => None,
+    };
+    // No readable answer: the box's own record of the approval.
+    let answer = match answer {
+        Some(a) => Some(a),
+        None => match exchange(state, reqwest::Method::GET, &path, None).await {
+            Some((s, text)) if (200..300).contains(&s) => serde_json::from_str::<Value>(&text).ok(),
+            _ => None,
+        },
+    };
+    let Some(receipt) = answer.as_ref().and_then(|a| receipt(&a["result"], &stated)) else {
+        return Err(spend_journal::unknown(if used { USED } else { UNKNOWN }));
+    };
+    // Settled, or proven unpaid: nothing about it is open any more.
+    if receipt.status == "settled" || receipt.status == "failed" {
+        journal.clear()?;
+    }
+    // In flight: the journal keeps it until the payment record settles it.
+    Ok(receipt)
+}
+
+/// The paired client this request is made under. The box decides whether
+/// this pairing may approve its own request (an app on its own machine); the
+/// host only never mixes two pairings.
+fn client(state: &NodeState) -> Result<String, ActionError> {
+    match &*state.auth.lock().unwrap() {
+        AuthMode::Paired(session) => Ok(session.client_id.clone()),
+        _ => Err(ActionError::new("approval_forbidden", "This app is not paired with your box. Nothing was paid.")),
+    }
+}
+
+/// The whole press: one review, one Touch ID, the box pays.
+pub(crate) async fn pay(state: &NodeState, bolt11: &str, amount_msat: u64, max_msat: u64) -> Result<act::PaymentReceipt, ActionError> {
+    let payment = Payment::decode(bolt11, amount_msat, max_msat)?;
+    refuse_if_paused(state)?;
+    no_pending_spend(state)?;
+    let client = client(state)?;
+    let (blob, key_id) = owner_approval::registered_key(state)?;
+    approve_and_pay(state, &client, &key_id, &payment, |message, reason| device_sign(blob, message, reason)).await
+}
+
+#[cfg(test)]
+#[path = "pay_once_tests.rs"]
+mod tests;

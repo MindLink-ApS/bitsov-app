@@ -44,7 +44,7 @@ pub(crate) fn refusal(status: u16, body: &str) -> ActionError {
     error
 }
 
-async fn request(
+pub(crate) async fn request(
     state: &NodeState,
     method: reqwest::Method,
     path: &str,

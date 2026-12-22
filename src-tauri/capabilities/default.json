@@ -101,6 +101,7 @@
     "allow-invoice-amount",
     "allow-invoice-status",
     "allow-payment-pay",
+    "allow-payment-pay-once",
     "allow-payment-keysend",
     "allow-payment-outcome",
     "allow-invite-create",

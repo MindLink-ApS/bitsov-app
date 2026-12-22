@@ -39,6 +39,7 @@ import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQr
 import { appPlatform, deviceWord, isMobilePlatform } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
+import { payPath, type PayPath } from './payOnce';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, weeklyBudgetTerms, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
 import { sendPromptReason } from './sendPrompt';
@@ -229,6 +230,8 @@ type Props = {
   onWatchSamples?: (read: (() => WatchSamples) | null) => void;
   watchUpdates?: WatchUpdates;
   watchError?: string | null;
+  /** This app runs its box on this Mac as the owner device (host `local_owner`). */
+  localOwner?: boolean;
   remote?: boolean;
   /** AuthMode::Local (rc7 fallback), independent of transport location. */
   localApproval?: boolean;
@@ -447,6 +450,8 @@ export type Actions = {
   readInvoice: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
   /** `maxMsat`: the cap a review already showed, sent as is; without one, the all-in cap. */
   pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
+  /** How a request is paid from here (payOnce.ts); absent keeps today's path. */
+  payPath?: () => PayPath;
   keysend: (t: TrackRef, pubkey: string, msat: number, memo: string, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
   file: (t: TrackRef, file: File, maxMsat: number, firstContactMsat?: number) => Promise<Outcome<unknown>>;
   /** Read-only: a playable URL for a voice note in the thread. Never pays. */
@@ -2585,6 +2590,7 @@ export function ControlCenter(props: Props) {
     approvalRequest: (request) => act(() => source.approvalRequest(request)),
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
     weeklyOffer: () => weeklyOffer(overview()?.capabilities, approvalsCapable() ? deviceKeys() : null, device()?.state === 'registered', now(), budget()?.spend_bounds),
+    payPath: () => payPath(overview()?.capabilities, props.localOwner === true && props.remote !== true),
     approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
     weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...weeklyBudgetTerms(undefined, budget()?.spend_bounds) } })),
     weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
@@ -2815,8 +2821,13 @@ export function ControlCenter(props: Props) {
     },
     readInvoice: (bolt11) => act(() => source.invoiceAmount(bolt11)),
     pay: async (t, bolt11, msat, maxMsat) => {
+      // On the box's own Mac a request is paid by one approval for exactly it,
+      // or not at all: never through a spend window that cannot pay it.
+      const path = actions.payPath?.() ?? 'window';
+      if (path === 'cannot') return { ok: false, error: { code: 'pay_once_unavailable', message: tr('payCannotYet') } };
       paymentGeneration++;
-      const r = await act(() => source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
+      const payOnce = source.payOnce;
+      const r = await act(() => path === 'one_approval' && payOnce ? payOnce(bolt11, msat, maxMsat ?? allIn(msat)) : source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
       void loadBudget();
       if (r.ok) {
         addArtifact(t, { type: 'payment', receipt: r.value, invoice: bolt11, at: r.value.paid_at_ms });
@@ -2935,6 +2946,7 @@ export function ControlCenter(props: Props) {
     keysend: (pubkey, msat, memo, maxMsat) => actions.keysend(WALLET, pubkey, msat, memo, maxMsat),
     invoice: (msat, note) => actions.invoice(WALLET, msat, note),
     approve: async () => { await actions.approve(); },
+    payPath: () => actions.payPath?.() ?? 'window',
   };
   const openWallet = (tab: WalletTab = 'activity') => {
     // Settings is replaced by Wallet; its hidden controls cannot receive focus on return.
@@ -6767,10 +6779,10 @@ function InCallPay(props: {
 
 type Mode = 'message' | 'pay' | 'request' | 'file';
 /** An invoice review: only the host's decode, paid as its canonical string. */
-const invoiceReview = (read: InvoiceAmount): PayReview => ({ kind: 'invoice', bolt11: read.bolt11, msat: read.amount_msat, payee: read.payee });
+const invoiceReview = (read: InvoiceAmount): PayReview => ({ kind: 'invoice', bolt11: read.bolt11, msat: read.amount_msat, payee: read.payee, description: read.description ?? null });
 
 type PayReview =
-  | { kind: 'invoice'; bolt11: string; msat: number; payee: string }
+  | { kind: 'invoice'; bolt11: string; msat: number; payee: string; description?: string | null }
   | { kind: 'keysend'; pubkey: string; msat: number; memo: string };
 
 /**
@@ -7477,10 +7489,23 @@ function Composer(props: {
 
   const line = () => spendLine(props.spend, props.now);
   const spends = () => mode() !== 'request';
+  /**
+   * How this pay press pays (payOnce.ts): on the box's own Mac a request is
+   * paid by one Touch ID for exactly it, or cannot be paid yet. Messages, files
+   * and node payments keep the spend window.
+   */
+  const payWay = (): PayPath => (mode() === 'pay' && payKind() === 'invoice' ? props.actions.payPath?.() ?? 'window' : 'window');
+  /** A spend window must be opened before this press can spend. */
+  const windowClosed = () => !line().open && payWay() === 'window';
   const target = () => (props.track as { id: string }).id;
   // The name every sentence about money in the composer uses: the name you gave the contact, else a plain
   // "New contact"; never the contact's self-chosen name. A room keeps its room name.
   const moneyWho = () => (props.track.kind === 'peer' ? peerPlainName(target()) : props.name);
+  /** An invoice's description, said as its payee's own words: "<name> writes: …". */
+  const payeeWrites = (payee: string, words: string) => {
+    const v = payeeView(payee, contactLightningId(target()), moneyWho());
+    return tr('payPayeeWrites', v.verified ? v.text : tr('payThePayee'), words.trim());
+  };
   /** One contact, and this Mac approves with Touch ID. */
   const touchable = () => spends() && !room() && props.actions.device()?.state === 'registered' && props.actions.deviceApprovalRefused?.() !== true;
   /** A phone that cannot spend: every send from it is refused, so Send waits with the reason. */
@@ -7526,6 +7551,8 @@ function Composer(props: {
   const refusedFor = (peer: string) => props.actions.doorRefusedFor(peer);
   /** The next tap here needs a new contact approval, not an already live grant. */
   const needsTouch = () =>
+    // A contact approval is a messaging approval: it never pays a request (F4).
+    mode() !== 'pay' &&
     touchable() && !budget()?.paused && props.spend?.state !== 'pending' && liveGrantRemaining() === null &&
     // A higher door total after a refusal is never sent on the old approval: a fresh Touch ID.
     (refusedFor(target()) !== null || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
@@ -7705,7 +7732,7 @@ function Composer(props: {
           setInvoiceRead(r.value);
           setNote(null);
           // Same as pressing Pay: the review, with the host's reading of the invoice.
-          if (fromCard && mode() === 'pay' && payKind() === 'invoice' && !props.moneyBlocked && line().open && !busy()) {
+          if (fromCard && mode() === 'pay' && payKind() === 'invoice' && !props.moneyBlocked && !windowClosed() && !busy()) {
             setReview(invoiceReview(r.value));
           }
         } else setNote(r.error.message);
@@ -7984,7 +8011,7 @@ function Composer(props: {
         default: return tr('uiSend230', price);
       }
     }
-    if (spends() && !line().open) {
+    if (spends() && windowClosed()) {
       if (props.spend?.state === 'pending') return tr('uiWaitingForApproval');
       if (props.spend?.state === 'unavailable') return tr('uiSpendingUnavailable');
       return canContinue('grant') ? tr('uiApproveSend') : tr('uiSend');
@@ -7997,7 +8024,7 @@ function Composer(props: {
   const sendTitle = () => {
     if (props.budgetStale) return tr('uiSend');
     if (liveGrantRemaining() !== null) return tr('uiSend');
-    if (!needsTouch() && !viaBudget() && spends() && !line().open && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable' && canContinue('grant')) {
+    if (!needsTouch() && !viaBudget() && spends() && windowClosed() && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable' && canContinue('grant')) {
       return tr('uiApproveSend');
     }
     if (needsTouch()) return touchLabel();
@@ -8145,7 +8172,7 @@ function Composer(props: {
       if (noteText !== null) setNote(noteText);
     } else props.actions.settleWaiting(c.track, c.bubble, reason);
   };
-  const approvalCleared = () => !needsTouch() && (viaBudget() ? stand().kind === 'ok' || stand().kind === 'first' : !spends() || line().open);
+  const approvalCleared = () => !needsTouch() && (viaBudget() ? stand().kind === 'ok' || stand().kind === 'first' : !spends() || !windowClosed());
   /**
    * The approval action answered (before busy clears, so nothing continues on
    * another approval first). Refused: the wait ends. Touch ID: its contact
@@ -8504,6 +8531,8 @@ function Composer(props: {
     }
     if (!pressed && mode() === 'message' && !draft().trim()) return;
     if (phoneGate()) return;
+    // This box cannot pay a request yet: said before the press, and nothing is asked.
+    if (payWay() === 'cannot') { setNote(tr('payCannotYet')); return; }
     if (props.moneyBlocked || (spends() && props.budgetStale) || busy() || contactWaiting()) return;
     if (mode() === 'message' && !readmitPrice() && doorLapsed(Math.max(Date.now(), props.now))) {
       // Their quote expired: read it again, quietly, before anything is approved
@@ -8828,7 +8857,7 @@ function Composer(props: {
       setBusy(false);
       return;
     }
-    if (spends() && !line().open) {
+    if (spends() && windowClosed()) {
       if (pressed) { setNote(tr('uiSpendingNeedsApprovingAgainPressSendToAsk')); return; }
       // The one tap asks the node for a spending window. Where the host names the
       // request or the grant it armed, the message then goes once (Approve & send).
@@ -8966,7 +8995,7 @@ function Composer(props: {
   /** The confirm tap: pays exactly the reviewed amount through the same host command. */
   const confirmPay = async () => {
     const rv = review();
-    if (!rv || props.moneyBlocked || props.budgetStale || busy() || !line().open || queue.blocked() || payPrecheck() !== null) return;
+    if (!rv || props.moneyBlocked || props.budgetStale || busy() || windowClosed() || payWay() === 'cannot' || queue.blocked() || payPrecheck() !== null) return;
     // Consumed at dispatch: a review pays at most once, whatever happens to
     // the draft while the host answers. Paying again needs a new review.
     setReview(null);
@@ -9036,17 +9065,17 @@ function Composer(props: {
   const payPrecheckLine = () => { const p = payPrecheck(); return p && p.code !== 'not_ready' ? p : null; };
 
   // A closed spending window, money going offline or an open payment result withdraws the review.
-  createEffect(() => { if (props.moneyBlocked || props.budgetStale || !line().open || queue.blocked()) setReview(null); });
+  createEffect(() => { if (props.moneyBlocked || props.budgetStale || windowClosed() || queue.blocked()) setReview(null); });
 
   const disabled = () =>
-    phoneGate() !== null || (mode() === 'message' && !draft().trim()) || (mode() === 'file' && !file()) || props.moneyBlocked || (spends() && !!props.budgetStale) || busy() || contactWaiting() || (mode() === 'message' && priceProblem() !== null) ||
+    phoneGate() !== null || payWay() === 'cannot' || (mode() === 'message' && !draft().trim()) || (mode() === 'file' && !file()) || props.moneyBlocked || (spends() && !!props.budgetStale) || busy() || contactWaiting() || (mode() === 'message' && priceProblem() !== null) ||
     // A file to a read card dials that card first, as a message does: an expired one stops it too.
     (mode() === 'file' && cardExpired()) ||
     // A payment result is not known yet: a file never goes until it is checked.
     ((mode() === 'file' || mode() === 'pay') && queue.blocked() !== null) ||
     (needsTouch() ? false : viaBudget()
       ? ['waiting', 'contact_used', 'total_used', 'grant_limited', 'unknown'].includes(stand().kind) || ((stand().kind === 'first' || stand().kind === 'ok' || stand().kind === 'off') && !ready())
-      : spends() && !line().open
+      : spends() && windowClosed()
       ? props.spend?.state === 'pending' || props.spend?.state === 'unavailable' || props.spend === null
       : !ready());
 
@@ -9058,6 +9087,7 @@ function Composer(props: {
     if (mode() === 'file' && queue.blocked()) return queue.blocked();
     if (phoneGate()) return gatedFirstTotal() ? `${phoneGate()} ${tr('phoneSendFirstMessagePrice', moneyWho(), gatedFirstTotal()!)}` : phoneGate();
     if (mode() === 'pay' && queue.blocked()) return tr('payHoldUnknown');
+    if (payWay() === 'cannot') return tr('payCannotYet');
     if (props.moneyBlocked) return tr('firstSpendOffline');
     if (spends() && props.budgetStale) return tr('firstSpendChecking');
     if (busy()) return tr('firstSpendBusy');
@@ -9074,7 +9104,7 @@ function Composer(props: {
         case 'unknown': return tr('firstSpendChecking');
       }
     }
-    if (spends() && !line().open && !viaBudget()) {
+    if (spends() && windowClosed() && !viaBudget()) {
       if (props.spend?.state === 'pending') return tr('uiWaitingForApproval');
       if (!props.spend || props.spend.state === 'unavailable') return tr('uiSpendingUnavailable');
     }
@@ -9420,6 +9450,10 @@ function Composer(props: {
                     {/* Whoever sent or pasted the invoice need not be who it pays. */}
                     <p class="pay-review-title">{tr('uiPayThisLightningInvoice')}</p>
                     <PayeeLine payee={(rv() as { payee: string }).payee} peer={target()} name={moneyWho()} />
+                    {/* The payee's own words, said as theirs: never part of what Touch ID confirms. */}
+                    <Show when={(rv() as { description?: string | null }).description?.trim()}>
+                      {(d) => <p class="hint" data-review-description>{payeeWrites((rv() as { payee: string }).payee, d())}</p>}
+                    </Show>
                   </Show>
                   <dl>
                     <dt>{tr('uiAmount')}</dt>
@@ -9443,6 +9477,7 @@ function Composer(props: {
                 </div>
               )}
             </Show>
+            <Show when={payWay() === 'cannot'}><p class="err-note" role="status" data-pay-cannot>{tr('payCannotYet')}</p></Show>
             <Show when={payPrecheckLine()}>{(p) => <p class="err-note" role="status" data-pay-precheck={p().code}>{p().line}</p>}</Show>
           </div>
         </Match>

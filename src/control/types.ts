@@ -473,6 +473,8 @@ export type ActionError = {
     // signed quote (`admission`) is the new all-in price; nothing was paid. The
     // owner sends once more at that price; the same message keeps its operation.
     | 'readmission_quoted'
+    // A request paid by one approval (pay_once.rs), and the box's shared limits: refused before paying.
+    | 'pay_refused' | 'pay_once_unavailable' | 'grant_box_limit'
     // Porch reads (src-tauri/src/porch.rs). Refused before paying:
     | 'porch_knock_first' | 'porch_unreachable' | 'porch_busy' | 'porch_own_node' | 'porch_path_invalid'
     | 'porch_not_found' | 'porch_quote_unavailable' | 'porch_quote_invalid' | 'porch_room'

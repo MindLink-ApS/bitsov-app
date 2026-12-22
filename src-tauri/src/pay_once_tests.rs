@@ -1,0 +1,429 @@
+use super::*;
+use crate::app::weekly_budget::tests::{keys, line, scripted, status_with};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+const OP: &str = "12345678-1234-1234-1234-123456789abc";
+const KEY: &str = "abababababababababababababababab";
+
+fn payment() -> Payment {
+    let quote = act::payment_quote(1_000).unwrap();
+    Payment::decode_at(act::TEST_INVOICE_1000, 1_000, quote.total_msat, 0).unwrap()
+}
+
+/// The box's answer and view: its reading of the invoice and the bytes it signs.
+fn statement(p: &Payment) -> Value {
+    let mut v = json!({
+        "op_id": OP, "node": "fp", "client_id": "requester", "client_pubkey": "ABCDEF000000123456",
+        "epoch": 2, "grant_op": null,
+        "request": {"kind": KIND, "terms": {"invoice": p.bolt11, "max_fee_msat": p.max_fee_msat}},
+        "nonce": "ab".repeat(16), "expires_at": 1_790_000_300,
+        "self_approval": true, "approval_message": "", "status": "pending",
+        "payment": {
+            "payment_hash": p.payment_hash, "payee": p.payee, "amount_msat": p.amount_msat,
+            "max_fee_msat": p.max_fee_msat, "max_total_msat": p.amount_msat + p.max_fee_msat,
+            "invoice_expires_at": p.expires_at,
+        },
+    });
+    v["approval_message"] = json!(signed(&v));
+    v
+}
+
+/// The box's bytes, written out here as the box writes them.
+fn signed(v: &Value) -> String {
+    let p = &v["payment"];
+    format!(
+        "bitsov-owner-approval-v1\nnode:fp\nkind:pay_invoice\nclient:requester\nclient_pubkey:ABCDEF000000123456\nepoch:2\ngrant_op:-\nrecipient:{}\nmax_total_msat:{}\nbudget_msat:-\nper_call_max_msat:-\nwindow_secs:-\nop_id:{OP}\nnonce:{}\nexpires_at:1790000300\npayment_amount_msat:{}\npayment_max_fee_msat:{}\npayment_hash:{}\npayment_expires_at:{}\nself_approval:true",
+        p["payee"].as_str().unwrap(), p["max_total_msat"], "ab".repeat(16), p["amount_msat"], p["max_fee_msat"],
+        p["payment_hash"].as_str().unwrap(), p["invoice_expires_at"],
+    )
+}
+
+fn settled(p: &Payment) -> Value {
+    let mut v = statement(p);
+    v["status"] = json!("consumed");
+    v["result"] = json!({"status": "settled", "payment_hash": p.payment_hash, "amount_msat": p.amount_msat, "fee_paid_msat": 12, "preimage": "00"});
+    v
+}
+
+fn caps() -> (String, u16, Value) {
+    status_with(&["owner_device_approval_v1", CAPABILITY])
+}
+
+fn approval() -> String {
+    line("GET", &format!("/pair/approval/{OP}"))
+}
+
+fn approve() -> String {
+    line("POST", &format!("/pair/approval/{OP}/approve"))
+}
+
+/// The box up to the signature: capability, one owner device, the ask, the re-read.
+fn up_to_signature(p: &Payment) -> Vec<(String, u16, Value)> {
+    vec![
+        caps(),
+        (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)),
+        (line("POST", "/pair/approval-request"), 200, statement(p)),
+        (approval(), 200, statement(p)),
+    ]
+}
+
+fn with_journal(state: &NodeState) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    *state.app_dir.lock().unwrap() = Some(dir.path().to_path_buf());
+    *state.node_id.lock().unwrap() = Some("02".to_owned() + &"cd".repeat(32));
+    dir
+}
+
+fn no_prompt(_: String, _: String) -> std::future::Ready<Result<String, ActionError>> {
+    panic!("Touch ID was asked for a payment the box did not take as stated");
+}
+
+fn pending(state: &NodeState) -> Option<spend_journal::Pending> {
+    spend_journal(state).unwrap().pending().unwrap()
+}
+
+#[test]
+fn the_host_reads_the_invoice_and_holds_it_to_the_reviewed_cost() {
+    let p = payment();
+    assert_eq!(p.amount_msat, 1_000);
+    assert_eq!(p.max_fee_msat, act::routing_fee(1_000));
+    assert!(p.payee.starts_with("0324653e"));
+    // Another amount or another cap than the review showed: refused before the box is asked.
+    assert!(Payment::decode_at(act::TEST_INVOICE_1000, 2_000, p.amount_msat + p.max_fee_msat, 0).is_err());
+    assert!(Payment::decode_at(act::TEST_INVOICE_1000, 1_000, p.amount_msat + p.max_fee_msat + 1, 0).is_err());
+    // An expired request is never asked for.
+    let late = Payment::decode_at(act::TEST_INVOICE_1000, 1_000, p.amount_msat + p.max_fee_msat, u64::MAX).unwrap_err();
+    assert!(late.message.contains("expired"));
+    // The ask carries the invoice and the reviewed fee ceiling; the box decodes it itself.
+    assert_eq!(p.request(), json!({"kind": "pay_invoice", "terms": {"invoice": p.bolt11, "max_fee_msat": p.max_fee_msat}}));
+}
+
+#[test]
+fn the_touch_id_text_is_the_host_decode_and_never_the_payees_words() {
+    let p = payment();
+    let s = statement(&p);
+    let (_, stated) = checked(&s, "requester", OP, &p).unwrap();
+    let text = prompt(&p, &stated);
+    assert_eq!(
+        text,
+        format!(
+            "Pay 1 sat to 0324653e…{} · At most {} with the network fee · This payment only",
+            &p.payee[p.payee.len() - 4..],
+            bitsov_app::format::grouped_amount(stated.max_total_msat)
+        )
+    );
+    // The description is the payee's text: never in what Touch ID says.
+    if let Some(d) = act::invoice_amount(act::TEST_INVOICE_1000).unwrap().description.filter(|d| !d.is_empty()) {
+        assert!(!text.contains(&d), "{text}");
+    }
+    for word in ["budget", "window", "week"] {
+        assert!(!text.to_lowercase().contains(word), "{text}");
+    }
+}
+
+#[test]
+fn a_statement_that_names_anything_else_is_not_signed() {
+    let p = payment();
+    let good = statement(&p);
+    assert_eq!(checked(&good, "requester", OP, &p).unwrap().0, good["approval_message"].as_str().unwrap());
+    // The box lowers the fee ceiling: taken, and signed as the box states it.
+    let mut lower = good.clone();
+    lower["payment"]["max_fee_msat"] = json!(p.max_fee_msat - 1);
+    lower["payment"]["max_total_msat"] = json!(p.amount_msat + p.max_fee_msat - 1);
+    lower["approval_message"] = json!(signed(&lower));
+    assert_eq!(checked(&lower, "requester", OP, &p).unwrap().1.max_total_msat, p.amount_msat + p.max_fee_msat - 1);
+    let other_key = "02".to_owned() + &"11".repeat(32);
+    let edits: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+        ("amount", Box::new(|v| v["payment"]["amount_msat"] = json!(2_000))),
+        ("fee above the review", Box::new(|v| {
+            v["payment"]["max_fee_msat"] = json!(20_000);
+            v["payment"]["max_total_msat"] = json!(21_000);
+        })),
+        ("total not amount plus fee", Box::new(|v| v["payment"]["max_total_msat"] = json!(1))),
+        ("payee", Box::new(move |v| v["payment"]["payee"] = json!(other_key.clone()))),
+        ("hash", Box::new(|v| v["payment"]["payment_hash"] = json!("00".repeat(32)))),
+        ("upper-case hash", Box::new(|v| {
+            let up = v["payment"]["payment_hash"].as_str().unwrap().to_ascii_uppercase();
+            v["payment"]["payment_hash"] = json!(up);
+        })),
+        ("expiry", Box::new(|v| v["payment"]["invoice_expires_at"] = json!(1))),
+        ("extra payment field", Box::new(|v| v["payment"]["note"] = json!("x"))),
+        ("kind", Box::new(|v| v["request"]["kind"] = json!("weekly_budget"))),
+        ("grant op", Box::new(|v| v["grant_op"] = json!("op"))),
+        ("pairing", Box::new(|v| v["client_id"] = json!("someone-else"))),
+        ("status", Box::new(|v| v["status"] = json!("approved"))),
+        ("not self", Box::new(|v| v["self_approval"] = json!(false))),
+        ("operation", Box::new(|v| v["op_id"] = json!("87654321-1234-1234-1234-123456789abc"))),
+        ("no payment", Box::new(|v| { v.as_object_mut().unwrap().remove("payment"); })),
+    ];
+    for (what, edit) in &edits {
+        // The box's bytes follow its fields: the fields are what is refused.
+        let mut v = good.clone();
+        edit(&mut v);
+        if v.get("payment").is_some() && v["payment"].get("note").is_none() {
+            v["approval_message"] = json!(signed(&v).replace("client:requester", &format!("client:{}", v["client_id"].as_str().unwrap())));
+        }
+        assert_eq!(checked(&v, "requester", OP, &p).unwrap_err().code, "approval_changed", "{what}");
+    }
+    // The fields agree, the bytes do not.
+    let mut forged = good.clone();
+    forged["approval_message"] = json!(good["approval_message"].as_str().unwrap().replace("payment_amount_msat:1000", "payment_amount_msat:9000000"));
+    assert_eq!(checked(&forged, "requester", OP, &p).unwrap_err().code, "approval_changed");
+    let mut description = good.clone();
+    description["approval_message"] = json!(format!("{}\ndescription:lunch", good["approval_message"].as_str().unwrap()));
+    assert_eq!(checked(&description, "requester", OP, &p).unwrap_err().code, "approval_changed");
+}
+
+#[tokio::test]
+async fn one_touch_id_pays_exactly_this_request_and_the_box_pays_it() {
+    let p = payment();
+    let mut replies = up_to_signature(&p);
+    replies.push((approve(), 200, settled(&p)));
+    let (state, seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    let signed_with = Arc::new(Mutex::new(Vec::new()));
+    let record = signed_with.clone();
+    let journal_at_sign = Arc::new(Mutex::new(None));
+    let at_sign = journal_at_sign.clone();
+    let s2 = state.clone();
+    let receipt = approve_and_pay(&state, "requester", KEY, &p, move |message, reason| {
+        record.lock().unwrap().push((message, reason));
+        *at_sign.lock().unwrap() = Some(pending(&s2).is_some());
+        std::future::ready(Ok("3045".to_string()))
+    })
+    .await
+    .unwrap();
+    server.await.unwrap();
+    let s = statement(&p);
+    let signed_with = signed_with.lock().unwrap().clone();
+    assert_eq!(signed_with.len(), 1, "one Touch ID");
+    assert_eq!(signed_with[0].0.as_bytes(), s["approval_message"].as_str().unwrap().as_bytes());
+    assert!(signed_with[0].1.starts_with("Pay 1 sat to 0324653e"));
+    let seen = seen.lock().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&seen[2].1).unwrap(), p.request());
+    assert_eq!(serde_json::from_str::<Value>(&seen[4].1).unwrap(), json!({"approver_key_id": KEY, "signature": "3045"}));
+    // No `/payments/pay`, no spend request, no token refresh: five requests, the last one pays.
+    assert_eq!(seen.len(), 5);
+    assert!(seen.iter().all(|(l, _)| !l.contains("/payments") && !l.contains("/pair/spend") && !l.contains("/pair/token")));
+    assert_eq!(receipt.status, "settled");
+    assert_eq!(receipt.amount_msat, 1_000);
+    assert_eq!(receipt.fee_paid_msat, Some(12));
+    // Nothing was journaled before the signature; the settled payment leaves nothing behind.
+    assert_eq!(*journal_at_sign.lock().unwrap(), Some(false));
+    assert!(pending(&state).is_none());
+}
+
+#[tokio::test]
+async fn the_attempt_is_saved_before_the_approval_leaves_and_a_lost_answer_stays_unknown() {
+    let p = payment();
+    let mut replies = up_to_signature(&p);
+    // The approval's answer is unreadable, and the box's record has no result yet.
+    replies.push((approve(), 502, json!({})));
+    replies.push((approval(), 200, statement(&p)));
+    let (state, _seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    let err = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string())))
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+    assert_eq!(err.code, "spend_unknown");
+    assert!(err.message.contains("Do not pay again"), "{}", err.message);
+    let kept = pending(&state).expect("the attempt stays until the box settles it");
+    assert_eq!(kept.target, Some(spend_journal::Target::Payment { hash: p.payment_hash.clone() }));
+    assert_eq!(kept.max_msat, p.amount_msat + p.max_fee_msat);
+    assert!(kept.dispatched_at.is_some());
+    // Fenced: no other payment goes until it is settled.
+    assert!(no_pending_spend(&state).is_err());
+}
+
+#[tokio::test]
+async fn a_lost_answer_is_settled_from_the_boxs_record_of_the_approval() {
+    let p = payment();
+    let mut replies = up_to_signature(&p);
+    replies.push((approve(), 504, json!({"error": "timeout"})));
+    replies.push((approval(), 200, settled(&p)));
+    let (state, _seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    let receipt = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string())))
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(receipt.status, "settled");
+    assert!(pending(&state).is_none());
+}
+
+#[tokio::test]
+async fn in_flight_stays_fenced_until_the_payment_record_settles_it() {
+    let p = payment();
+    let mut replies = up_to_signature(&p);
+    let mut flying = settled(&p);
+    flying["result"]["status"] = json!("in_flight");
+    flying["result"]["fee_paid_msat"] = Value::Null;
+    replies.push((approve(), 202, flying));
+    let (state, _seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    let receipt = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string())))
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(receipt.status, "inflight");
+    assert!(pending(&state).is_some());
+}
+
+#[tokio::test]
+async fn a_result_for_another_payment_is_not_this_ones() {
+    let p = payment();
+    let mut replies = up_to_signature(&p);
+    let mut other = settled(&p);
+    other["result"]["payment_hash"] = json!("00".repeat(32));
+    replies.push((approve(), 200, other.clone()));
+    replies.push((approval(), 200, other));
+    let (state, _seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    let err = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string())))
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+    assert_eq!(err.code, "spend_unknown");
+    assert!(pending(&state).is_some());
+}
+
+#[tokio::test]
+async fn a_refusal_at_the_signature_proves_nothing_paid_and_approval_used_does_not() {
+    let p = payment();
+    let mut replies = up_to_signature(&p);
+    replies.push((approve(), 409, json!({"error": "x", "reason": "payment_limit_daily"})));
+    let (state, _seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    let err = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string())))
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+    assert_eq!((err.code, err.reason.as_deref()), ("pay_refused", Some("payment_limit_daily")));
+    assert!(pending(&state).is_none());
+
+    // Failed after the approval, and the box's record does not say so yet: unknown, kept.
+    let mut replies = up_to_signature(&p);
+    replies.push((approve(), 409, json!({"error": "payment failed", "reason": "approval_used"})));
+    replies.push((approval(), 200, statement(&p)));
+    let (state, _seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    let err = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string())))
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+    assert_eq!(err.code, "spend_unknown");
+    assert!(err.message.contains("approval is used up"), "{}", err.message);
+    assert!(pending(&state).is_some(), "a failure after the approval is proven by the box's record, not assumed");
+
+    // The box's record says `failed`: proven that nothing left; the request may be paid again.
+    let mut failed = settled(&p);
+    failed["result"] = json!({"status": "failed", "payment_hash": p.payment_hash, "amount_msat": p.amount_msat});
+    let mut replies = up_to_signature(&p);
+    replies.push((approve(), 409, json!({"error": "payment failed", "reason": "approval_used"})));
+    replies.push((approval(), 200, failed));
+    let (state, _seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    let receipt = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string())))
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(receipt.status, "failed");
+    assert!(pending(&state).is_none());
+}
+
+#[tokio::test]
+async fn a_box_without_the_capability_is_never_asked_and_no_touch_id_is_shown() {
+    let (state, seen, server) = scripted(vec![status_with(&["owner_device_approval_v1"])]).await;
+    let err = approve_and_pay(&state, "requester", KEY, &payment(), no_prompt).await.unwrap_err();
+    server.await.unwrap();
+    assert_eq!(err.code, "pay_once_unavailable");
+    assert_eq!(err.message, "Your box can't pay requests yet. Nothing was paid.");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_payment_the_box_could_not_make_is_refused_in_plain_words_before_any_touch_id() {
+    let reasons = [
+        (400, "payment_invoice_invalid"), (400, "payment_no_amount"), (400, "payment_invoice_expired"),
+        (400, "payment_own_invoice"), (400, "payment_wrong_network"), (403, "local_app_required"),
+        (409, "payment_unresolved"), (409, "payment_already_made"), (409, "payment_limit_per_payment"),
+        (409, "payment_limit_10_minutes"), (409, "payment_limit_daily"), (409, "payment_limit_weekly"),
+    ];
+    let mut words = std::collections::HashSet::new();
+    for (status, reason) in reasons {
+        let (state, seen, server) = scripted(vec![
+            caps(),
+            (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)),
+            (line("POST", "/pair/approval-request"), status, json!({"error": "raw box text", "reason": reason})),
+        ])
+        .await;
+        let err = approve_and_pay(&state, "requester", KEY, &payment(), no_prompt).await.unwrap_err();
+        server.await.unwrap();
+        assert_eq!(err.code, "pay_refused", "{reason}");
+        assert_eq!(err.reason.as_deref(), Some(reason));
+        assert!(!err.message.contains("raw box text") && !err.message.contains('_'), "{}", err.message);
+        assert!(err.message.ends_with("Nothing was paid.") || err.message.ends_with("Nothing was paid again."), "{}", err.message);
+        assert!(words.insert(err.message.clone()) || reason == "payment_invoice_expired", "{reason}");
+        assert_eq!(seen.lock().unwrap().len(), 3);
+    }
+    // A refusal without a known reason: one plain line, still no Touch ID.
+    let (state, _seen, server) = scripted(vec![
+        caps(),
+        (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)),
+        (line("POST", "/pair/approval-request"), 409, json!({"error": "something new"})),
+    ])
+    .await;
+    let err = approve_and_pay(&state, "requester", KEY, &payment(), no_prompt).await.unwrap_err();
+    server.await.unwrap();
+    assert_eq!(err.message, "Your box can't make this payment now. Nothing was paid.");
+}
+
+#[tokio::test]
+async fn a_second_owner_device_or_a_changed_statement_never_reaches_touch_id() {
+    let (state, _seen, server) = scripted(vec![caps(), (line("GET", "/pair/device-keys"), 200, keys(2, &[KEY, "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"], None))]).await;
+    assert!(approve_and_pay(&state, "requester", KEY, &payment(), no_prompt).await.is_err());
+    server.await.unwrap();
+
+    let p = payment();
+    let mut other = statement(&p);
+    other["nonce"] = json!("cd".repeat(16));
+    other["approval_message"] = json!(signed(&other));
+    let (state, _seen, server) = scripted(vec![
+        caps(),
+        (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)),
+        (line("POST", "/pair/approval-request"), 200, statement(&p)),
+        (approval(), 200, other),
+    ])
+    .await;
+    let err = approve_and_pay(&state, "requester", KEY, &p, no_prompt).await.unwrap_err();
+    server.await.unwrap();
+    assert_eq!(err.code, "approval_changed");
+}
+
+/// Every payment asks for Touch ID. A prompt-free signature (the unlocked
+/// weekly allowance) may release budgets and contacts, never this kind: if
+/// anyone teaches the prompt-free path to read it, this fails.
+#[test]
+fn a_payment_approval_is_never_one_that_skips_touch_id() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".rs") || name.starts_with("pay_once") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        // The prompt-free path: whatever can decide a signature needs no prompt.
+        if text.contains("Presence::Unlocked") || name.starts_with("presence") {
+            for word in [KIND, "payment_amount_msat", "payment_hash", "pay_once", "PayInvoice"] {
+                assert!(!text.contains(word), "{name} reads `{word}`: a payment must always ask for Touch ID");
+            }
+        }
+    }
+    // This path signs only through the prompting device signer.
+    let own = include_str!("pay_once.rs");
+    assert!(own.contains("device_sign(blob, message, reason)"));
+    assert!(!own.contains("presence::") && !own.contains("Unlocked"));
+}
