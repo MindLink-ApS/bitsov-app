@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, onCleanup, Show, type JSX } from 'soli
 import { language, t } from '../i18n';
 import { deviceWord, isMobilePlatform } from '../platform';
 import type { ActionError, SpendView } from './types';
+import { BETA_PER_PAYMENT_MSAT, BETA_WEEK_MSAT } from './betaSpendLimits';
 import {
   approvalSats, refusalText, secondsLeft, termLines,
   WEEKLY_BUDGET_TERMS, type ApprovalView, type WeeklyBudgetTerms, type WeeklyOffer,
@@ -151,6 +152,9 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
           <strong>{t('weeklyAskTitle')}.</strong>{' '}
           {t('weeklyAskTerms', approvalSats(terms().daily_msat), approvalSats(terms().per_call_max_msat), terms().days)}
         </p>
+        <Show when={props.offer.below}>
+          {(b) => <p class="hint" data-weekly-box-below>{t('weeklyBoxBelowBeta', approvalSats(b().perPaymentMsat), approvalSats(b().weekMsat), approvalSats(BETA_PER_PAYMENT_MSAT), approvalSats(BETA_WEEK_MSAT))}</p>}
+        </Show>
         <p class="hint" data-weekly-hint>{props.offer.self ? t('weeklyAskSelfHint', device()) : t('weeklyAskOtherHint')}</p>
         <Show when={phase() === 'waiting' && view()}>
           {(v) => <>

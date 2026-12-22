@@ -138,11 +138,20 @@ weekly), keeps this version's defaults: 2 500 / 2 500 / 17 500 / 1 000 sats.
   numbers before a self approval.
 - The checks before Confirm also say the box's per-payment and 10-minute
   numbers, but only ones the box reported.
+- With the flag, when the reported per-payment or weekly number is below the
+  beta's (an edited section, or a box without one), the weekly card says so in
+  one line under its limits, with the box's numbers; the box's numbers decide.
 - A new test-network box made by this app gets the beta `[spend]` section
   (6 010 / 25 000 / 25 000 / 12 100 sats) only under the flag and only when the
   bundled box version takes it (v0.3.0-rc28 or later; earlier boxes refuse
-  unknown keys). The pin in `scripts/fetch-node-sidecar.sh` decides; a box made
-  earlier keeps its config. A mainnet box never gets `[spend]` from the app,
+  unknown keys). The pin in `scripts/fetch-node-sidecar.sh` decides. A
+  test-network box made earlier gets the same section at its next start,
+  before the box runs, only when its file has no `[spend]` and names signet:
+  the file's own bytes stay as they were with the section appended, the file
+  is replaced in one step with its mode kept, and a failed write leaves it as
+  it was and the box starts on its built-in limits. A `[spend]` section that is
+  there, the beta's or one a person edited, is never changed. A mainnet box
+  never gets `[spend]` from the app,
   and the app never writes `allow_on_mainnet`: raised bounds on real money need
   the owner's own act at the box.
 

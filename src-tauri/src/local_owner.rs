@@ -1097,6 +1097,15 @@ pub fn prepare_launch_for_network(
     network: &str,
     load: impl FnOnce(&Path, bool) -> Result<Zeroizing<Vec<u8>>, String>,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
+    prepare_launch_with(config, network, spend_keys_for_this_build(), load)
+}
+
+pub(super) fn prepare_launch_with(
+    config: &Path,
+    network: &str,
+    spend_keys: bool,
+    load: impl FnOnce(&Path, bool) -> Result<Zeroizing<Vec<u8>>, String>,
+) -> Result<Zeroizing<Vec<u8>>, String> {
     let dir = config.parent().ok_or("node data directory is unknown")?;
     let fresh = may_create_password(dir)?;
     // Save/read Keychain first: writing config makes this an existing installation.
@@ -1113,8 +1122,81 @@ pub fn prepare_launch_for_network(
         write.map_err(|_| {
             "Could not durably write the bootstrap config; the node was not started."
         })?;
+    } else if add_spend_section_if_absent(config, network, spend_keys) == SpendSection::Failed {
+        // The file is as it was: the box starts on its built-in limits, which
+        // are lower, and reports them; the cards show what it reports.
+        eprintln!("[local-owner] the beta spend limits were not added to the box config; the box keeps its built-in limits");
     }
     Ok(password)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SpendSection {
+    /// The beta section was appended.
+    Added,
+    /// The file has a `[spend]` section (the beta's or a person's): never changed.
+    Present,
+    /// Not a signet box of a build whose box takes the keys: nothing to do.
+    NotThisBox,
+    /// The file could not be read or written; it is as it was.
+    Failed,
+}
+
+/// A box set up before the beta limits has a settings file without `[spend]`,
+/// and its file is never rewritten at setup. At each start, before the box
+/// runs: append the beta section only when the file has none, the app and the
+/// file both say signet, and this build's box takes the keys
+/// (`spend_keys_for_this_build`). The file is replaced atomically with its own
+/// bytes followed by the section, keeping its mode; any failure leaves it as it
+/// was. Never on mainnet or an unknown network, never a section that is there.
+pub(super) fn add_spend_section_if_absent(config: &Path, network: &str, spend_keys: bool) -> SpendSection {
+    if !spend_keys || network != "signet" {
+        return SpendSection::NotThisBox;
+    }
+    append_spend_section(config).unwrap_or(SpendSection::Failed)
+}
+
+fn append_spend_section(config: &Path) -> Result<SpendSection, Box<dyn std::error::Error>> {
+    use std::io::Write;
+    const KEYS: [&str; 4] = ["max_per_payment_sats", "max_daily_sats", "max_weekly_sats", "breaker_sats_per_10_minutes"];
+    let meta = std::fs::symlink_metadata(config)?;
+    if !meta.file_type().is_file() {
+        return Err("not a plain file".into());
+    }
+    let before = std::fs::read(config)?;
+    let parsed: toml::Table = toml::from_str(std::str::from_utf8(&before)?)?;
+    let on_signet = parsed.get("lightning").and_then(|l| l.get("network")).and_then(|n| n.as_str()) == Some("signet");
+    if !on_signet {
+        return Ok(SpendSection::NotThisBox);
+    }
+    if parsed.contains_key("spend") {
+        return Ok(SpendSection::Present);
+    }
+    let spend = spend_section("signet").ok_or("no beta section")?;
+    let mut text = before.clone();
+    if !text.is_empty() && !text.ends_with(b"\n") {
+        text.push(b'\n');
+    }
+    text.extend_from_slice(b"\n[spend]\n");
+    for key in KEYS {
+        let n = spend[key].as_u64().ok_or("beta section key")?;
+        text.extend_from_slice(format!("{key} = {n}\n").as_bytes());
+    }
+    // The result must read back as the same file plus exactly the beta section.
+    let after: toml::Table = toml::from_str(std::str::from_utf8(&text)?)?;
+    let added = after.get("spend").and_then(|s| s.as_table()).ok_or("section did not read back")?;
+    if added.len() != KEYS.len() || KEYS.iter().any(|k| added.get(*k).and_then(|v| v.as_integer()) != spend[*k].as_i64()) {
+        return Err("section did not read back".into());
+    }
+    let dir = config.parent().ok_or("missing config directory")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(&text)?;
+    tmp.as_file().set_permissions(meta.permissions())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(config)?;
+    // The file is replaced; a folder sync that fails does not undo that.
+    let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    Ok(SpendSection::Added)
 }
 
 /// #237 has no config-only CLI. Match prepare_start's default_for_tier(Full),
@@ -1288,6 +1370,158 @@ pub fn may_create_password(dir: &Path) -> Result<bool, String> {
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod spend_upgrade_tests {
+    use super::*;
+
+    const BETA: &str = "\n[spend]\nmax_per_payment_sats = 6010\nmax_daily_sats = 25000\nmax_weekly_sats = 25000\nbreaker_sats_per_10_minutes = 12100\n";
+
+    /// A box set up before this update: its file has no [spend].
+    fn box_file(network: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("konsensus.toml");
+        write_bootstrap_config_full(&config, network, None, false).unwrap();
+        (dir, config)
+    }
+    fn bytes(p: &Path) -> Vec<u8> {
+        std::fs::read(p).unwrap()
+    }
+    fn load(_: &Path, _: bool) -> Result<Zeroizing<Vec<u8>>, String> {
+        Ok(Zeroizing::new(b"pw".to_vec()))
+    }
+
+    #[test]
+    fn a_signet_box_without_the_section_gets_it_and_nothing_else_changes() {
+        let (dir, config) = box_file("signet");
+        #[cfg(unix)]
+        std::fs::set_permissions(&config, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
+        let before = bytes(&config);
+        assert_eq!(add_spend_section_if_absent(&config, "signet", true), SpendSection::Added);
+        let after = bytes(&config);
+        assert!(after.starts_with(&before), "the rest of the file byte for byte");
+        assert_eq!(&after[before.len()..], BETA.as_bytes());
+        let read: toml::Value = toml::from_str(std::str::from_utf8(&after).unwrap()).unwrap();
+        assert_eq!(read["spend"]["max_per_payment_sats"].as_integer(), Some(6_010));
+        assert_eq!(read["spend"].as_table().unwrap().len(), 4);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&config).unwrap().permissions()) & 0o777, 0o640);
+        // No temp file left behind.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_file_without_a_last_newline_gets_one_before_the_section() {
+        let (_dir, config) = box_file("signet");
+        let mut text = bytes(&config);
+        while text.last() == Some(&b'\n') {
+            text.pop();
+        }
+        std::fs::write(&config, &text).unwrap();
+        assert_eq!(add_spend_section_if_absent(&config, "signet", true), SpendSection::Added);
+        let after = bytes(&config);
+        assert!(after.starts_with(&text));
+        assert_eq!(&after[text.len()..], format!("\n{BETA}").as_bytes());
+    }
+
+    #[test]
+    fn a_section_that_is_there_is_never_changed_beta_or_edited() {
+        for section in [BETA, "\n[spend]\nmax_per_payment_sats = 1000\n", "\n[spend]\nmax_weekly_sats = 90000 # mine\n", "\n[spend]\n"] {
+            let (_dir, config) = box_file("signet");
+            let mut text = bytes(&config);
+            text.extend_from_slice(section.as_bytes());
+            std::fs::write(&config, &text).unwrap();
+            assert_eq!(add_spend_section_if_absent(&config, "signet", true), SpendSection::Present, "{section}");
+            assert_eq!(bytes(&config), text, "{section}");
+        }
+    }
+
+    #[test]
+    fn never_on_mainnet_an_unknown_network_or_without_the_keys() {
+        let (_dir, config) = box_file("bitcoin");
+        let before = bytes(&config);
+        // A mainnet file is never changed, whatever network the app was told.
+        for network in ["bitcoin", "signet"] {
+            assert_eq!(add_spend_section_if_absent(&config, network, true), SpendSection::NotThisBox, "{network}");
+            assert_eq!(bytes(&config), before);
+        }
+        let (_dir, config) = box_file("signet");
+        let before = bytes(&config);
+        for network in ["bitcoin", "regtest", "testnet", ""] {
+            assert_eq!(add_spend_section_if_absent(&config, network, true), SpendSection::NotThisBox, "{network}");
+        }
+        // This build, or the box it bundles, does not take the keys.
+        assert_eq!(add_spend_section_if_absent(&config, "signet", false), SpendSection::NotThisBox);
+        assert_eq!(bytes(&config), before);
+        // A file that names no network, another one, or not as text.
+        for text in ["tier = \"full\"\n", "[lightning]\nnetwork = \"regtest\"\n", "[lightning]\nnetwork = 7\n", "lightning = 1\n"] {
+            std::fs::write(&config, text).unwrap();
+            assert_eq!(add_spend_section_if_absent(&config, "signet", true), SpendSection::NotThisBox, "{text}");
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_file_is_left_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("konsensus.toml");
+        assert_eq!(add_spend_section_if_absent(&config, "signet", true), SpendSection::Failed, "missing");
+        let broken = "[lightning\nnetwork = \"signet\"\n";
+        std::fs::write(&config, broken).unwrap();
+        assert_eq!(add_spend_section_if_absent(&config, "signet", true), SpendSection::Failed, "not TOML");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), broken);
+        std::fs::write(&config, [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(add_spend_section_if_absent(&config, "signet", true), SpendSection::Failed, "not text");
+        assert_eq!(bytes(&config), vec![0xff, 0xfe, 0x00]);
+        // A link is never replaced by a file, and what it points to stays.
+        #[cfg(unix)]
+        {
+            let (_other, real) = box_file("signet");
+            let link = dir.path().join("linked.toml");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let before = bytes(&real);
+            assert_eq!(add_spend_section_if_absent(&link, "signet", true), SpendSection::Failed);
+            assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+            assert_eq!(bytes(&real), before);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_leaves_the_file_and_the_box_starts_as_before() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, config) = box_file("signet");
+        let before = bytes(&config);
+        // The folder takes no new file, so the temp file cannot be made.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let got = add_spend_section_if_absent(&config, "signet", true);
+        let started = prepare_launch_with(&config, "signet", true, load);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(got, SpendSection::Failed);
+        assert_eq!(bytes(&config), before);
+        assert_eq!(started.unwrap().as_slice(), b"pw", "the start goes on");
+    }
+
+    #[test]
+    fn two_starts_add_it_once() {
+        let (_dir, config) = box_file("signet");
+        prepare_launch_with(&config, "signet", true, load).unwrap();
+        let once = bytes(&config);
+        assert!(std::str::from_utf8(&once).unwrap().ends_with(BETA));
+        prepare_launch_with(&config, "signet", true, load).unwrap();
+        assert_eq!(bytes(&config), once);
+        // Without the keys in this build, a start leaves the file as it is.
+        let (_dir, config) = box_file("signet");
+        let before = bytes(&config);
+        prepare_launch_with(&config, "signet", false, load).unwrap();
+        assert_eq!(bytes(&config), before);
+        // A mainnet start never adds it.
+        let (_dir, config) = box_file("bitcoin");
+        let before = bytes(&config);
+        prepare_launch_with(&config, "bitcoin", true, load).unwrap();
+        assert_eq!(bytes(&config), before);
+    }
 }
 
 #[cfg(test)]
