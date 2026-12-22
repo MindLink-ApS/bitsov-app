@@ -192,3 +192,47 @@ describe('the one who was called, when the time is up', () => {
     expect(callEndLine({ ...ended, calleeTimeUp: false }, 'Kim').text).not.toContain('Opkaldstiden');
   });
 });
+
+describe('what the press offers, from the box', () => {
+  it('a box whose call limit is 10 offers and asks for 10, not the first hold\'s 20', () => {
+    vi.setSystemTime(ANSWERED + 18 * MIN);
+    card(() => live(minutesAt(18 * MIN, { boxMinutes: 10 })), vi.fn());
+    const press = $('[data-call-go-on-press]')!;
+    expect(press.getAttribute('data-call-go-on-minutes')).toBe('10');
+    expect(press.textContent).toMatch(/^Fortsæt 10 minutter mere, højst/);
+    expect($('[data-call-go-on-last]')).toBeNull();
+  });
+
+  it('only in the last two minutes', () => {
+    vi.setSystemTime(ANSWERED + 17 * MIN);
+    card(() => live(minutesAt(17 * MIN, { boxMinutes: 10 })), vi.fn());
+    expect($('[data-call-go-on-press]')).toBeNull();
+  });
+
+  it.each(['da', 'en'] as const)('the last stretch any call can have is said before the press, and at the most there is no button (%s)', (lang) => {
+    setLanguagePref(lang);
+    // 230 minutes held: 10 more reach the most minutes a call may last.
+    const at = 228 * MIN;
+    vi.setSystemTime(ANSWERED + at);
+    const [view, setView] = createSignal(live(minutesAt(at, { boxMinutes: 20 }, 230)));
+    card(view, vi.fn());
+    expect($('[data-call-go-on-press]')!.getAttribute('data-call-go-on-minutes')).toBe('10');
+    expect($('[data-call-go-on-last]')!.textContent).toBe(lang === 'da' ? 'Det er sidste gang, opkaldet kan forlænges.' : 'This is the last time the call can go on longer.');
+    expect($('[data-call-go-on-cap]')).toBeNull();
+    // At 240 minutes held: no press, one true line.
+    const end = 238 * MIN;
+    vi.setSystemTime(ANSWERED + end);
+    setView(live(minutesAt(end, { boxMinutes: 20 }, 240)));
+    expect($('[data-call-go-on-press]')).toBeNull();
+    expect($('[data-call-go-on-last]')).toBeNull();
+    expect($('[data-call-go-on-cap]')!.textContent).toBe(lang === 'da' ? 'Opkaldet kan ikke forlænges mere. Det slutter til den aftalte tid.' : 'This call cannot go on any longer. It ends at its agreed time.');
+  });
+
+  it('a box that stops sooner than 240 minutes says so only in its refusal, and the press is not offered again', () => {
+    vi.setSystemTime(ANSWERED + 18 * MIN);
+    card(() => live(minutesAt(18 * MIN, { boxMinutes: 10, goOnAnswer: 'refused', goOnRefusal: { code: 'call_total_cap', message: 'x' } })), vi.fn());
+    expect($('[data-call-go-on-press]')).toBeNull();
+    expect($('[data-call-go-on-refused="call_total_cap"]')).not.toBeNull();
+  });
+});
+

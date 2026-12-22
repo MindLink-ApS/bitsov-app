@@ -108,11 +108,25 @@ export function renewalMinutes(hold: CallReservation, renewMinutes: number | nul
  * minutes again, never past the 4-hour ceiling. The press is a consent of its own for them, at the
  * hold's pinned per-minute price plus routing fee: it is not held within the most agreed before Ring.
  */
-export function pressMinutes(hold: CallReservation, firstMinutes: number | null): number {
-  if (firstMinutes === null || !Number.isSafeInteger(firstMinutes) || firstMinutes <= 0) return 0;
+export function pressMinutes(hold: CallReservation, perAsk: number | null): number {
+  if (perAsk === null || !Number.isSafeInteger(perAsk) || perAsk <= 0) return 0;
   const minute = hold.per_block_msat + hold.per_block_fee_msat;
   if (!Number.isSafeInteger(minute) || minute <= 0) return 0;
-  return Math.max(0, Math.min(firstMinutes, CALL_MAX_MINUTES - hold.max_call_minutes));
+  return Math.max(0, Math.min(perAsk, minutesLeftToGoOn(hold)));
+}
+
+/**
+ * How many more minutes any press could still add to this call: up to the most minutes one
+ * call may last (240). A box may stop sooner (`[calls] max_renewed_call_minutes`, 120 by
+ * default), but it does not say so before it refuses, so that is said only from its refusal.
+ */
+export function minutesLeftToGoOn(hold: CallReservation): number {
+  return Math.max(0, CALL_MAX_MINUTES - hold.max_call_minutes);
+}
+
+/** What one press asks the box for: its own limit per ask when known, else the first hold's minutes. */
+export function pressAsk(m: Pick<MinutesView, 'boxMinutes' | 'firstMinutes'>): number | null {
+  return m.boxMinutes ?? m.firstMinutes ?? null;
 }
 
 /**
@@ -243,8 +257,13 @@ export type MinutesView = {
   paidUntilBlocks: number;
   /** Minutes paid so far (the node's next block sequence). */
   blocks: number;
-  /** The minutes of the first hold: the agreed time, and what one press to go on adds. */
+  /** The minutes of the first hold: the agreed time. */
   firstMinutes?: number | null;
+  /**
+   * The box's call limit (`max_call_minutes` in its status): the most one press may add, since
+   * the box refuses a renewal of more. Null when not known (then the first hold's minutes).
+   */
+  boxMinutes?: number | null;
   /** The press to go on is with the host. */
   goingOn?: boolean;
   /**
@@ -323,6 +342,8 @@ export function createCallMinutes(opts: {
   reservationMaxMsat: number | null;
   /** The call may go on past its first hold, this many minutes per renewal (see `MinutesView.renews`). */
   renewMinutes?: number | null;
+  /** The box's call limit now (see `MinutesView.boxMinutes`), read when a status comes in. */
+  boxMinutes?: () => number | null;
   /** Outgoing: pay the blocks. Incoming: only watch the node end the call (the caller pays). */
   pays: boolean;
   deps: MinutesDeps;
@@ -341,8 +362,13 @@ export function createCallMinutes(opts: {
   confirmWithinAgreed?: boolean;
 }): CallMinutes {
   const { peer, callId, deps, now } = opts;
+  const boxLimit = (): number | null => {
+    const n = opts.boxMinutes?.() ?? null;
+    return n !== null && Number.isSafeInteger(n) && n > 0 ? n : null;
+  };
   let view: MinutesView = {
     agreedBlockMsat: opts.agreedBlockMsat, reservationMaxMsat: opts.reservationMaxMsat, renews: (opts.renewMinutes ?? 0) > 0, renewMinutes: (opts.renewMinutes ?? 0) > 0 ? opts.renewMinutes! : null,
+    boxMinutes: boxLimit(),
     reservation: null, confirmed: false, confirming: false, autoConfirming: false, holdError: null,
     paidUntilMs: null, paidUntilBlocks: 0, blocks: 0, receiptsMsat: 0, paying: false, lostMinute: false, undeliveredMinute: false, undeliveredPendingId: null, stop: null, settled: false, final: false,
   };
@@ -379,6 +405,7 @@ export function createCallMinutes(opts: {
       paidUntilMs: status.paid_until_ms ?? view.paidUntilMs,
       paidUntilBlocks: status.paid_until_ms != null ? status.next_block_seq : view.paidUntilBlocks,
       blocks: Math.max(view.blocks, status.next_block_seq),
+      boxMinutes: boxLimit(),
     });
     takeHostRaise(status);
     confirmWithinAgreed();
@@ -590,12 +617,13 @@ export function createCallMinutes(opts: {
   };
 
   const goOn = async (): Promise<void> => {
-    const minutes = view.firstMinutes ?? null;
-    if (!deps.goOn || !payable() || !view.confirmed || view.goingOn || minutes === null) return;
     // Taken before the wait: the status poll may replace the reservation meanwhile.
     const hold = view.reservation;
-    const heldBefore = hold?.max_call_minutes ?? null;
-    const stretchMsat = hold ? pressMinutes(hold, minutes) * (hold.per_block_msat + hold.per_block_fee_msat) : 0;
+    // Exactly what the button shows: what the box can add now, never a fixed figure.
+    const minutes = hold ? pressMinutes(hold, pressAsk(view)) : 0;
+    if (!deps.goOn || !payable() || !view.confirmed || view.goingOn || !hold || minutes <= 0) return;
+    const heldBefore = hold.max_call_minutes;
+    const stretchMsat = minutes * (hold.per_block_msat + hold.per_block_fee_msat);
     emit({ goingOn: true, goOnAnswer: null });
     let r: Outcome<boolean>;
     try { r = await deps.goOn(peer, callId, minutes); } catch (error) { r = { ok: false, error: asActionError(error) }; }
@@ -606,7 +634,7 @@ export function createCallMinutes(opts: {
       goingOn: false,
       goOnAnswer: renewed ? 'gone_on' : lost ? 'unknown' : 'refused',
       goOnRefusal: r.ok ? null : { code: r.error.code, message: r.error.message },
-      ...(lost && view.heldMinutes == null && heldBefore !== null ? { heldMinutes: heldBefore } : {}),
+      ...(lost && view.heldMinutes == null ? { heldMinutes: heldBefore } : {}),
       // The press was its own consent for this stretch: the most this call may hold grows by exactly it.
       ...(renewed && view.reservationMaxMsat !== null ? { reservationMaxMsat: view.reservationMaxMsat + stretchMsat } : {}),
     });

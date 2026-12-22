@@ -1507,6 +1507,8 @@ export function createCallEngine(deps: CallDeps) {
     minutes?.dispose();
     const session: CallMinutes = createCallMinutes({
       peer, callId, agreedBlockMsat, reservationMaxMsat, pays, renewMinutes, deps: deps.minutes!, now: deps.now,
+      // The box's own call limit: the most one press to go on may add.
+      boxMinutes: () => deps.callLimitMinutes?.() ?? null,
       // Only the owner's own tap on a priced Ring button arms this, for the call that tap placed.
       confirmWithinAgreed: pays && byRing,
       onChange: (m) => { if (view.callId === callId) set({ minutes: m }); },

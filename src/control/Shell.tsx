@@ -94,7 +94,7 @@ import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANT
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
 import { AUDIO_PLAYOUT_DELAY_MS, createCallVideo, trackVideoSource, type VideoStatus } from './callVideo';
 import { createNodeRoutedConnection, sealLabelScope, type SealState } from './nodeRoutedConnection';
-import { callEndsAt, ENDS_SOON_MS, lastPaidMinute, pressMinutes, renewalMinutes, waitUntilPaid, type MinutesDeps, type MinutesView } from './callMinutes';
+import { callEndsAt, ENDS_SOON_MS, lastPaidMinute, minutesLeftToGoOn, pressAsk, pressMinutes, renewalMinutes, waitUntilPaid, type MinutesDeps, type MinutesView } from './callMinutes';
 import { callEndLine, callTotalMsat } from './callEnd';
 import { callLines, isCallControlMessage } from './callHistory';
 import { hostCallSeal, hostMediaBridge, unavailableMediaBridge } from './mediaBridge';
@@ -5440,8 +5440,14 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
     // A refusal that passes by itself (the breaker) may be pressed again; any other keeps the agreed end.
     const refusal = m().goOnAnswer === 'refused' ? m().goOnRefusal?.code ?? null : null;
     if (m().goOnAnswer === 'refused' && !(refusal && GO_ON_AGAIN.has(refusal))) return null;
-    const adds = pressMinutes(h, m().firstMinutes ?? null);
-    return adds > 0 ? { adds, msat: adds * (h.per_block_msat + h.per_block_fee_msat) } : null;
+    const adds = pressMinutes(h, pressAsk(m()));
+    // The last press any box can make (the call reaches the most minutes a call may last): said before it.
+    return adds > 0 ? { adds, msat: adds * (h.per_block_msat + h.per_block_fee_msat), last: adds >= minutesLeftToGoOn(h) } : null;
+  };
+  /** At the most minutes a call may last: no button, one true line instead. */
+  const atCap = () => {
+    const h = hold();
+    return !!props.goOn && !props.ended && !m().renews && m().confirmed && !m().stop && !!h && !h.closed && soon() !== null && minutesLeftToGoOn(h) === 0;
   };
   const refusedWhy = () => goOnRefusalWhy(m().goOnRefusal?.code ?? null, props.name ?? '');
   const goOnLine = () => (
@@ -5451,8 +5457,12 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
           <div data-call-go-on>
             <p class="hint" role="timer" aria-live="off" data-call-ends-in={Math.ceil(left() / 1000)}>{tr('callEndsIn', mss(left()))}</p>
             <Show when={goOnOffer()}>
-              {(o) => <button type="button" class="primary money" data-call-go-on-press data-call-go-on-line={o().msat} disabled={m().goingOn === true} onClick={() => props.goOn?.()}>{tr('callGoOnFor', String(o().adds), fmtAmount(o().msat, 'up'))}</button>}
+              {(o) => <>
+                <Show when={o().last}><p class="hint" data-call-go-on-last>{tr('callGoOnLastTime')}</p></Show>
+                <button type="button" class="primary money" data-call-go-on-press data-call-go-on-line={o().msat} data-call-go-on-minutes={o().adds} disabled={m().goingOn === true} onClick={() => props.goOn?.()}>{tr('callGoOnFor', String(o().adds), fmtAmount(o().msat, 'up'))}</button>
+              </>}
             </Show>
+            <Show when={atCap()}><p class="hint" role="status" data-call-go-on-cap>{tr('callGoOnAtCap')}</p></Show>
             <Show when={m().goOnAnswer === 'refused' && endsAt()}>
               {(at) => <p class="hint" role="status" data-call-go-on-refused={m().goOnRefusal?.code ?? ''}>{tr('callGoOnNot', refusedWhy(), clock(at()))}</p>}
             </Show>

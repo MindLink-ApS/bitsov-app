@@ -100,7 +100,7 @@ describe('paying the minutes of one outgoing call', () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_790_000_000_000); });
   afterEach(() => { vi.useRealTimers(); });
 
-  function session(node: ReturnType<typeof fakeNode>, pay?: MinutesDeps['pay'], pays = true, hold?: MinutesDeps['hold'], most: number = QUOTE.reservation_max_msat!) {
+  function session(node: ReturnType<typeof fakeNode>, pay?: MinutesDeps['pay'], pays = true, hold?: MinutesDeps['hold'], most: number = QUOTE.reservation_max_msat!, boxMinutes?: number) {
     const views: MinutesView[] = [];
     const stops: MinutesStop[] = [];
     const deps: MinutesDeps = {
@@ -110,6 +110,7 @@ describe('paying the minutes of one outgoing call', () => {
     };
     const minutes = createCallMinutes({
       peer: A, callId: ID, agreedBlockMsat: BLOCK, reservationMaxMsat: most, pays, deps, now: () => Date.now(),
+      ...(boxMinutes ? { boxMinutes: () => boxMinutes } : {}),
       onChange: (v) => views.push(v), onStop: (s) => stops.push(s),
     });
     const last = () => views[views.length - 1];
@@ -354,6 +355,23 @@ describe('paying the minutes of one outgoing call', () => {
     // Minute 21 and on are paid from the stretch pressed; nothing stopped.
     expect(s.deps.pay).toHaveBeenCalledTimes(22);
     expect(s.stops).toEqual([]);
+  });
+
+  it('a box whose call limit is 10 is asked for 10 by one press, whatever the first hold held', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 6 });
+    const status = node.status;
+    node.status = () => { const st = status(); return st.next_block_seq >= node.reservation!.max_call_minutes ? { ...st, next_block_due_ms: null } : st; };
+    const s = session(node, undefined, true, undefined, 6 * (BLOCK + FEE), 10);
+    const asked: number[] = [];
+    s.deps.goOn = renewing(node, asked);
+    await s.confirmed();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(s.last().boxMinutes).toBe(10);
+    await s.minutes.goOn();
+    expect(asked).toEqual([10]);
+    expect(s.last()).toMatchObject({ goOnAnswer: 'gone_on', reservationMaxMsat: 16 * (BLOCK + FEE) });
   });
 
   it('a press whose answer was lost, then applied: the host\'s raise arrives on its own, the card says gone on, and minute 21 is paid', async () => {
