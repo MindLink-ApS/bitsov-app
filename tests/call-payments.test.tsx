@@ -3708,6 +3708,22 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_media_open')).toHaveLength(0);
   });
 
+  it.each([[false], [true]] as const)('the weekly limit says "call again" only when the host knows when the week opens (known: %s)', async (known) => {
+    const message = 'The weekly limit cannot cover this.';
+    const opens = Date.now() + 3 * 86_400_000;
+    const host = stubHost({ block: () => { throw { code: 'week_exhausted', message, ...(known ? { opens_at_ms: opens } : {}) }; } });
+    await openShell();
+    await ringAndAnswer(host);
+    await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
+    const detail = $('[data-call-budget-limit="week_exhausted"]');
+    expect(detail?.textContent).toContain('The weekly limit frees up as the 7 days roll on.');
+    expect(detail?.textContent?.includes('Call again then.'), detail?.textContent ?? '').toBe(known);
+    expect(detail?.textContent?.includes('It opens again')).toBe(known);
+    setLanguagePref('da');
+    expect(detail?.textContent).toContain('Ugegrænsen bliver fri, efterhånden som de 7 dage går.');
+    expect(detail?.textContent?.includes('Ring igen til den tid.')).toBe(known);
+  });
+
   it.each([
     ['budget_exhausted', 'You have used 42 sats of 50 sats for this contact in the last 24 hours, and this costs 10 sats. Raise the budget to send.',
       'This contact’s rolling 24-hour limit cannot cover the next minute, so the call ended. Nothing was paid for that minute.',

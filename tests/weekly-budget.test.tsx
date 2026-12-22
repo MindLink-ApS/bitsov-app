@@ -61,14 +61,14 @@ describe('weekly budget contract (renderer side)', () => {
     expect(weeklyOffer(WEEKLY, { ...keys(1), device_approvals: 'seed_password_not_typed' }, true, now)).toBeNull();
     expect(weeklyOffer(WEEKLY, keys(0), true, now)).toBeNull();
     // This Mac is the only owner device, and the node lets it approve its own.
-    expect(weeklyOffer(SELF, keys(1), true, now)).toEqual({ self: true, pausedUntilMs: null });
+    expect(weeklyOffer(SELF, keys(1), true, now)).toEqual({ self: true, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
     // This Mac is the only owner device but the node cannot take its own approval: no other device exists, so today's card.
     expect(weeklyOffer(WEEKLY, keys(1), true, now)).toBeNull();
     // With a second device, or when the one owner device is not this one: the other device approves.
-    expect(weeklyOffer(SELF, keys(2), true, now)).toEqual({ self: false, pausedUntilMs: null });
-    expect(weeklyOffer(SELF, keys(1), false, now)).toEqual({ self: false, pausedUntilMs: null });
+    expect(weeklyOffer(SELF, keys(2), true, now)).toEqual({ self: false, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
+    expect(weeklyOffer(SELF, keys(1), false, now)).toEqual({ self: false, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
     // A key-change pause, until a future time only.
-    expect(weeklyOffer(SELF, keys(1, now / 1000 + 3600), true, now)).toEqual({ self: true, pausedUntilMs: now + 3_600_000 });
+    expect(weeklyOffer(SELF, keys(1, now / 1000 + 3600), true, now)).toEqual({ self: true, pausedUntilMs: now + 3_600_000, asked: WEEKLY_BUDGET_TERMS });
     expect(weeklyOffer(SELF, keys(1, now / 1000 - 1), true, now)?.pausedUntilMs).toBeNull();
   });
 
@@ -76,8 +76,8 @@ describe('weekly budget contract (renderer side)', () => {
     // `overview` is what the host's projection of `status` gives (control.rs checks it against this same file).
     const now = 1_790_000_000_000;
     const caps = NODE_STATUS_OVERVIEW.overview.capabilities;
-    expect(weeklyOffer(caps, keys(1), true, now)).toEqual({ self: true, pausedUntilMs: null });
-    expect(weeklyOffer(caps, keys(2), true, now)).toEqual({ self: false, pausedUntilMs: null });
+    expect(weeklyOffer(caps, keys(1), true, now)).toEqual({ self: true, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
+    expect(weeklyOffer(caps, keys(2), true, now)).toEqual({ self: false, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
   });
 
   it('words the pause refusal plainly in both languages', () => {
