@@ -9,7 +9,7 @@
  * left: nobody is locked out for good.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fundingGate, fundingSource, openInvoiceMsat, readWallet, resetSponsorAsks } from '../src/control/fundingGate';
+import { fundingGate, fundingSource, openInvoiceMsat, readWallet, reconcileFundingHolds, resetSponsorAsks, restartForTests } from '../src/control/fundingGate';
 import type { Source } from '../src/control/source';
 import type { WalletOverview } from '../src/control/types';
 import { logActivity, resetActivityLog } from '../src/control/wallet';
@@ -26,14 +26,16 @@ function rng(seed: number) {
 
 type Payable = { kind: 'invoice' | 'gift'; id: string; msat: number; expiresAtMs: number; paid: boolean; learned: boolean };
 type Box = { id: string; sats: number; items: Payable[]; source: Source };
-type Deferred = { box: Box; settle: () => void };
+type Deferred = { box: Box; run: number; settle: () => void };
 
 function world(seed: number) {
   const pick = rng(seed);
   const deferred: Deferred[] = [];
-  const calls: Promise<unknown>[] = [];
-  let finished = 0;
-  const start = (p: Promise<unknown>) => { calls.push(p.catch(() => null).finally(() => { finished += 1; })); };
+  // The app's run: a restart starts a new one. A call from an earlier run never hears its answer.
+  let run = 0;
+  const calls: { run: number; done: boolean }[] = [];
+  const start = (p: Promise<unknown>) => { const c = { run, done: false }; calls.push(c); void p.catch(() => null).finally(() => { c.done = true; }); };
+  const open = () => calls.some((c) => c.run === run && !c.done);
   const log: string[] = [];
   let counter = 0;
   let current = 0;
@@ -43,8 +45,9 @@ function world(seed: number) {
     + ' holds=' + (JSON.parse(localStorage.getItem('bitsov.funding-holds') ?? '[]') as { id: string; msat: number; expiresAtMs: number; settledSeq?: number }[])
       .map((h) => h.id.slice(0, 10) + '/' + h.msat / 1000 + '@' + mins(h.expiresAtMs) + (h.settledSeq !== undefined ? 'S' : '')).join(',') + ` def=${deferred.length}`;
   const offerEnds = new Map<string, number>();
-  const later = <T,>(box: Box, run: (ok: (v: T) => void, fail: (e: unknown) => void) => void) =>
-    new Promise<T>((ok, fail) => deferred.push({ box, settle: () => run(ok, fail) }));
+  // The box acts when the test lets it; the answer reaches the app only if the app is still the run that asked.
+  const later = <T,>(box: Box, act: (ok: (v: T) => void, fail: (e: unknown) => void) => void) =>
+    new Promise<T>((ok, fail) => { const asked = run; deferred.push({ box, run: asked, settle: () => (asked === run ? act(ok, fail) : act(() => {}, () => {})) }); });
 
   const boxes: Box[] = BOXES.map((id) => {
     const box = { id, sats: 30_000 + 1_000 * (BOXES.indexOf(id) * 3), items: [] } as unknown as Box;
@@ -86,7 +89,8 @@ function world(seed: number) {
     return box;
   });
 
-  const guarded = fundingSource(() => boxes[current].source, () => ({ nodeId: boxes[current].id, exempt: true }), () => CAP);
+  const guard = () => fundingSource(() => boxes[current].source, () => ({ nodeId: boxes[current].id, exempt: true }), () => CAP);
+  let guarded = guard();
   const payable = (box: Box) => box.items.filter((i) => !i.paid && i.expiresAtMs > Date.now()).reduce((s, i) => s + i.msat, 0);
   const check = (step: string) => {
     for (const box of boxes) {
@@ -117,6 +121,14 @@ function world(seed: number) {
       else if (b === boxes[current]) await guarded.sponsorRequestStatus(i.id);
     },
     box: () => { current = 1 - current; },
+    // The app stops and starts again, possibly in the middle of a request or between a settlement and the
+    // next reading. The box still acts on what it received, as the app stopped; the old run hears nothing.
+    restart: () => {
+      run += 1;
+      for (const d of deferred.splice(0).filter((x) => x.run < run)) d.settle();
+      restartForTests();
+      guarded = guard();
+    },
     time: () => { vi.setSystemTime(Date.now() + pick(40) * 60_000); },
   };
   const names = Object.keys(steps);
@@ -134,13 +146,22 @@ function world(seed: number) {
     /** Every answer given, every payment learned, two days later: the whole room is free again. */
     async drain() {
       // Answer everything, including reads the calls make again, until every call has ended.
-      for (let i = 0; i < 2_000 && (deferred.length || finished < calls.length); i++) {
+      for (let i = 0; i < 2_000 && (deferred.length || open()); i++) {
         if (deferred.length) deferred.shift()!.settle();
         await flush();
         log.push('drain ' + state());
         check('drain');
       }
-      expect(finished).toBe(calls.length);
+      expect(open()).toBe(false);
+      // Every settlement learned: the next reading takes every settled hold away, restart or not.
+      for (const b of boxes) for (const i of b.items) if (i.paid && !i.learned && i.kind === 'invoice') {
+        i.learned = true;
+        logActivity([{ id: `i:${i.id}`, at: Date.now(), kind: 'invoice', direction: 'in', msat: i.msat, who: null, status: 'paid', bolt11: i.id, expiresAt: i.expiresAtMs }] as never);
+      }
+      for (const b of boxes) await reconcileFundingHolds(b.source, b.id);
+      await readWallet(() => Promise.resolve(walletOf(boxes[current].sats)));
+      const stuck = (JSON.parse(localStorage.getItem('bitsov.funding-holds') ?? '[]') as { id: string; settledSeq?: number }[]).filter((h) => h.settledSeq !== undefined);
+      if (stuck.length) throw new Error(`seed ${seed}: settled holds left after a reading: ${stuck.map((h) => h.id).join(', ')}\n${log.join('\n')}`);
       vi.setSystemTime(Date.now() + 2 * 86_400_000);
       for (const b of boxes) for (const i of b.items) if (i.paid && !i.learned && i.kind === 'invoice') {
         i.learned = true;
@@ -164,6 +185,50 @@ describe('the ceiling under any order of events', () => {
     const { box, gate } = await w.drain();
     expect(openInvoiceMsat()).toBe(0);
     expect(gate.roomMsat).toBe(Math.max(0, CAP - box.sats) * 1000);
+  });
+
+  it('a restart between a settlement and the next reading: that reading still releases the hold', async () => {
+    let sats = 30_000;
+    const source = {
+      wallet: async () => walletOf(sats),
+      introductionRead: async () => ({ node_id: 'f'.repeat(64), starter: { gift_msat: 15_000_000, expires_at: Math.floor(Date.now() / 1000) + 3_600 } }),
+      sponsorRequest: async () => ({ payment_hash: '2'.repeat(64), amount_msat: 15_000_000, expires_at: Math.floor(Date.now() / 1000) + 3_600 }),
+      sponsorRequestStatus: async (h: string) => ({ payment_hash: h, state: 'received', amount_msat: 15_000_000 }),
+      fundState: async () => null,
+    } as unknown as Source;
+    const before = fundingSource(() => source, () => ({ nodeId: BOXES[0], exempt: true }), () => CAP);
+    await before.sponsorRequest('bitsov://introduce#x');
+    sats = 45_000;
+    await before.sponsorRequestStatus('2'.repeat(64));
+    expect(openInvoiceMsat()).toBe(15_000_000);
+    restartForTests();
+    const after = fundingSource(() => source, () => ({ nodeId: BOXES[0], exempt: true }), () => CAP);
+    await after.wallet();
+    expect(openInvoiceMsat()).toBe(0);
+  });
+
+  it('a restart in the middle of a request: its hold lasts the full hour from the new start, then ends', async () => {
+    const source = {
+      wallet: async () => walletOf(30_000),
+      invoiceCreate: () => new Promise(() => {}),
+      fundState: async () => null,
+    } as unknown as Source;
+    const before = fundingSource(() => source, () => ({ nodeId: BOXES[0], exempt: true }), () => CAP);
+    void before.invoiceCreate(20_000_000, '');
+    await vi.waitFor(() => expect(openInvoiceMsat()).toBe(20_000_000));
+    // The request is out for 50 minutes; the app stops; the box may have made it just then, for an hour.
+    vi.setSystemTime(Date.now() + 50 * 60_000);
+    const stopped = Date.now();
+    restartForTests();
+    const after = fundingSource(() => source, () => ({ nodeId: BOXES[0], exempt: true }), () => CAP);
+    vi.setSystemTime(stopped + 59 * 60_000);
+    await after.wallet();
+    expect(openInvoiceMsat()).toBe(20_000_000);
+    // A second restart does not restart it again.
+    restartForTests();
+    vi.setSystemTime(stopped + 61 * 60_000);
+    await after.wallet();
+    expect(openInvoiceMsat()).toBe(0);
   });
 
   it('the reviewed case: a gift settles while an earlier wallet answer is out; that answer gives no room', async () => {
