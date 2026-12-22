@@ -1085,7 +1085,13 @@ describe('call lifecycle hardening', () => {
       const { e, sent } = engine({ getUserMedia: async () => { throw new DOMException('capture failed', String(name)); } });
       if (direction === 'incoming') await e.receive(msg(400, { media: 'video', sdp: 'offer' }), OWN);
       await (direction === 'incoming' ? e.accept(QUOTE) : e.place(A, 'video', QUOTE));
-      expect(e.view()).toMatchObject({ phase: 'ended', state: 'ended', error: expect.stringMatching(message) });
+      if (direction === 'incoming') {
+        // The caller still hears it ring: the card rings on with the reason, so Answer can be pressed again.
+        expect(e.view()).toMatchObject({ phase: 'incoming', error: expect.stringMatching(message) });
+        await vi.advanceTimersByTimeAsync(60_000);
+      }
+      expect(e.view()).toMatchObject({ phase: 'ended', state: 'ended' });
+      if (direction === 'outgoing') expect(e.view().error).toMatch(message);
       expect(sent).toEqual([]);
       e.dismiss();
       expect(e.view()).toMatchObject({ phase: 'idle', state: 'idle' });
@@ -1435,7 +1441,8 @@ describe('call engine', () => {
     const { e, sent } = engine({ getUserMedia: () => new Promise((resolve) => { release = resolve; }) });
     if (direction === 'incoming') await e.receive(msg(400, { media: 'video', sdp: 'offer' }), OWN);
     const pending = direction === 'outgoing' ? e.place(A, 'video', QUOTE) : e.accept(QUOTE);
-    await vi.advanceTimersByTimeAsync(15_000);
+    // Answering waits for a slow system dialog as long as the call still rings (60 s); calling out waits 15 s.
+    await vi.advanceTimersByTimeAsync(direction === 'outgoing' ? 15_000 : 60_000);
     expect(e.view()).toMatchObject({ phase: 'ended', paidMsat: 0, error: expect.stringContaining('Camera/microphone not available — check System Settings → Privacy') });
     await pending;
     const late = stream(true);
@@ -3379,7 +3386,7 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect($(`[data-track="peer:${A}"] .badge`)?.textContent).toBe('1'));
     $<HTMLButtonElement>(`[data-track="peer:${A}"]`)!.click();
     await vi.waitFor(() => expect($('[data-missed-call]')).not.toBeNull());
-    expect(text('[data-missed-call]')).toContain('Missed call');
+    expect(text('[data-missed-call]')).toContain('Missed voice call');
     expect($('[data-missed-call] time')?.getAttribute('datetime')).toBeTruthy();
     expect($(`[data-track="peer:${A}"] .badge`)).toBeNull();
     host.emitLive({ type: 'message', room_id: null, message: offer });

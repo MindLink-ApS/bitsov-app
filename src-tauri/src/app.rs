@@ -3812,6 +3812,40 @@ async fn open_app_settings(window: WebviewWindow<impl tauri::Runtime>) -> Result
     crate::phone_recovery::open(false).await
 }
 
+/// The Mac's own Microphone or Camera pane in System Settings, for a call whose
+/// microphone (or camera) was refused. The page names only which pane; the
+/// address is fixed here, never taken from the page.
+fn privacy_pane_url(pane: &str) -> Option<&'static str> {
+    match pane {
+        "microphone" => Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"),
+        "camera" => Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"),
+        _ => None,
+    }
+}
+
+/// Open the Microphone or Camera pane of System Settings (Mac only), scoped to the main webview.
+#[tauri::command]
+async fn open_privacy_settings(window: WebviewWindow<impl tauri::Runtime>, pane: String) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    let url = privacy_pane_url(&pane).ok_or_else(|| "Could not open System Settings.".to_string())?;
+    #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+    {
+        let opened = tauri::async_runtime::spawn_blocking(move || std::process::Command::new("/usr/bin/open").arg(url).status())
+            .await
+            .map_err(|_| "Could not open System Settings.".to_string())?;
+        match opened {
+            Ok(status) if status.success() => Ok(()),
+            _ => Err("Could not open System Settings.".into()),
+        }
+    }
+    #[cfg(not(all(target_os = "macos", not(feature = "mobile"))))]
+    {
+        let _ = url;
+        Err("Could not open System Settings.".into())
+    }
+}
+
 #[tauri::command]
 async fn open_tailscale(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
     reject_sealed_window(&window)?;
@@ -13541,6 +13575,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             pairing_link_take,
             open_app_settings,
             open_tailscale,
+            open_privacy_settings,
             secure_setup_retry,
             remote_access_forget,
             node_overview,
@@ -35156,6 +35191,15 @@ mod assistant_acl_tests {
             .collect()
     }
 
+    #[test]
+    fn privacy_settings_open_only_their_two_fixed_panes() {
+        assert_eq!(super::privacy_pane_url("microphone"), Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"));
+        assert_eq!(super::privacy_pane_url("camera"), Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"));
+        for other in ["", "Microphone", "x-apple.systempreferences:com.apple.preference.security", "https://example.org", "location"] {
+            assert_eq!(super::privacy_pane_url(other), None, "{other}");
+        }
+    }
+
     fn handler_commands(source: &str) -> Vec<String> {
         let marker = "generate_handler![";
         let start = source.find(marker).expect("generate_handler");
@@ -35326,6 +35370,7 @@ mod assistant_acl_tests {
                 "pairing_link_take",
                 "open_app_settings",
                 "open_tailscale",
+                "open_privacy_settings",
                 "secure_setup_retry",
                 "remote_access_forget",
                 // Control center reads (main window only, ACL + reject_sealed_window).

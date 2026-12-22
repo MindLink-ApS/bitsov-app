@@ -79,14 +79,56 @@ describe('microphone permission before anything is sent or paid', () => {
     expect(e.last()).toMatchObject({ phase: 'ended', mediaDenied: true, paidMsat: 0, pendingCount: 0, unknownCount: 0, minutes: null });
   });
 
-  it('Accept: a denied microphone sends 0 call_signal and pays 0 call_block', async () => {
+  it('Accept: a denied microphone sends 0 call_signal and pays 0 call_block, and the call rings on', async () => {
     const e = routed(denied);
     await e.engine.receive(offer, OWN);
     expect(e.last().phase).toBe('incoming');
     await e.engine.accept(QUOTE);
+    // Still ringing at their end: the card rings again with the reason, so Answer (or Decline) is still there.
+    expect(e.last()).toMatchObject({ phase: 'incoming', mediaDenied: true, micWait: false, paidMsat: 0 });
+    expect(e.last().error).toBeTruthy();
     await vi.advanceTimersByTimeAsync(120_000);
     expect(e.log).toEqual(['getUserMedia audio']);
-    expect(e.last()).toMatchObject({ phase: 'ended', mediaDenied: true, paidMsat: 0, pendingCount: 0, unknownCount: 0 });
+    expect(e.last()).toMatchObject({ phase: 'ended', reason: 'timeout', paidMsat: 0, pendingCount: 0, unknownCount: 0 });
+  });
+
+  it('Accept: a slow system dialog is waited for (the card says so), then the answer goes out', async () => {
+    let give: (s: MediaStream) => void = () => {};
+    const e = routed(() => new Promise<MediaStream>((resolve) => { give = resolve; }));
+    await e.engine.receive(offer, OWN);
+    await vi.advanceTimersByTimeAsync(5_000);
+    void e.engine.accept(QUOTE);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(e.last()).toMatchObject({ phase: 'connecting', micWait: true });
+    // Well past the old 15 s and the 30 s connect wait, still inside the 60 s ring.
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(e.last()).toMatchObject({ phase: 'connecting', micWait: true });
+    expect(e.log).toEqual(['getUserMedia audio']);
+    give(stream());
+    await vi.advanceTimersByTimeAsync(10);
+    expect(e.last().micWait).toBe(false);
+    expect(e.log.slice(0, 3)).toEqual(['getUserMedia audio', 'media_open', 'call_signal 401']);
+  });
+
+  it('Accept: a dialog that is never answered ends with the ring, nothing sent or paid', async () => {
+    const e = routed(() => new Promise<MediaStream>(() => {}));
+    await e.engine.receive(offer, OWN);
+    void e.engine.accept(QUOTE);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(e.log).toEqual(['getUserMedia audio']);
+    expect(e.last()).toMatchObject({ phase: 'ended', paidMsat: 0, micWait: false });
+  });
+
+  it('Accept again after allowing the microphone: the second Answer goes through', async () => {
+    let allowed = false;
+    const e = routed(() => (allowed ? Promise.resolve(stream()) : denied()));
+    await e.engine.receive(offer, OWN);
+    await e.engine.accept(QUOTE);
+    expect(e.last()).toMatchObject({ phase: 'incoming', mediaDenied: true });
+    allowed = true;
+    await e.engine.accept(QUOTE);
+    expect(e.last().mediaDenied).toBe(false);
+    expect(e.log.slice(0, 4)).toEqual(['getUserMedia audio', 'getUserMedia audio', 'media_open', 'call_signal 401']);
   });
 
   it('a microphone that is there but busy is not a permission screen', async () => {

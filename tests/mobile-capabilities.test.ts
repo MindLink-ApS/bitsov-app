@@ -13,7 +13,9 @@ const commands = (raw: string): string[] =>
  * Commands the phone must never call. Each one needs a reason; an empty list
  * means every app command the computer may call, the phone may call too.
  */
-const desktopOnly: Record<string, string> = {};
+const desktopOnly: Record<string, string> = {
+  'allow-open-privacy-settings': "opens the Mac's own Microphone or Camera pane in System Settings; a phone opens its app page instead",
+};
 
 /**
  * Commands only the phone may call. The phone is the less trusted side, so a

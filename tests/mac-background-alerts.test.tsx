@@ -2,7 +2,7 @@
 // it asks for notifications once at first run, keeps a Dock badge, does not mark the open
 // chat read while nobody looks, groups banners per contact, and rings a call with sound,
 // a Dock bounce and what answering costs at most.
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import { CALL_PRICE_WAIT_MS, createMessageNotifications, DOCK_BOUNCE_EVERY_MS, PHONE_NOTIFY_COOLDOWN_MS } from '../src/control/messageNotifications';
 import { setLanguagePref } from '../src/i18n';
@@ -463,4 +463,101 @@ it('two ringing calls with the same id each get their own caller’s figure in t
   expect(robinBody).toBe('Robin is calling\nAt most 9 sats to answer. Declining is free.');
   expect(kimBody).toBe('Kim is calling\nAt most 1 sat to answer. Declining is free.');
   expect(root).toBeTruthy();
+});
+
+// 5 · Missed calls: the Dock badge counts them until seen; the row says voice or video, and its Call back stays open
+it.each(['en', 'da'] as const)('a missed call counts in the Dock badge until it is seen, and its Call back confirm stays open (%s)', async lang => {
+  setLanguagePref(lang);
+  const robin = 'a'.repeat(64);
+  const { SAMPLE_OWN_ID } = await import('../src/control/sample');
+  localStorage.setItem(`bitsov.missed-calls.${SAMPLE_OWN_ID.toLowerCase()}`, JSON.stringify([
+    { id: `missed:${robin}:c1`, callId: 'c1', peer: robin, at: Date.now() - 60_000, media: 'video', type: 'missed-call', unread: true },
+  ]));
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+  const { root } = await shell();
+  const railTotal = () => [...root.querySelectorAll('[data-track] .badge')].reduce((sum, b) => sum + Number(b.textContent), 0);
+  const badge = () => { const calls = native.setBadgeCount.mock.calls; return calls.length ? (calls[calls.length - 1][0] ?? 0) : null; };
+  await vi.waitFor(() => expect(root.querySelector(`[data-track="peer:${robin}"] .badge`)).not.toBeNull());
+  // Away: the missed call is counted on its contact and in the Dock, like an unread message.
+  await vi.waitFor(() => expect(badge()).toBe(railTotal()));
+  expect(railTotal()).toBeGreaterThan(0);
+  root.querySelector<HTMLButtonElement>(`[data-track="peer:${robin}"]`)!.click(); await flush();
+  await vi.waitFor(() => expect(root.querySelector('[data-missed-call]')).not.toBeNull());
+  expect(root.querySelector('[data-missed-call] .bubble')!.textContent).toBe(lang === 'en' ? 'Missed video call' : 'Ubesvaret videoopkald');
+  // Still away: not seen yet, still counted.
+  expect(badge()).toBe(railTotal());
+  const robinBefore = Number(root.querySelector(`[data-track="peer:${robin}"] .badge`)?.textContent ?? 0);
+  expect(robinBefore).toBeGreaterThan(0);
+  // Back at the Mac, the first press is on Call back: that same return marks the call seen, and the confirm stays open.
+  const back = root.querySelector<HTMLButtonElement>('[data-call-back]')!;
+  await vi.waitFor(() => expect(back.disabled).toBe(false));
+  expect(back.getAttribute('aria-label')).toMatch(lang === 'en' ? /^Call back, at most / : /^Ring tilbage, højst /);
+  back.click(); await flush();
+  expect(root.querySelector('[data-missed-call] [data-call-confirm-box]')).not.toBeNull();
+  focus.mockReturnValue(true);
+  window.dispatchEvent(new Event('focus')); await flush();
+  expect(root.querySelector('[data-missed-call] [data-call-confirm-box]')).not.toBeNull();
+  expect(back.getAttribute('aria-expanded')).toBe('true');
+  // Seen: the count leaves the contact and the Dock.
+  await vi.waitFor(() => expect(badge()).toBe(railTotal()));
+  expect(root.querySelector(`[data-track="peer:${robin}"] .badge`)).toBeNull();
+});
+
+// 6 · The microphone, once, at a calm moment, before the first call needs it
+it.each(['en', 'da'] as const)('a Mac offers the microphone once, with one line before the system asks (%s); refused, it opens the Microphone pane', async lang => {
+  setLanguagePref(lang);
+  const ask = vi.fn(async (_c: MediaStreamConstraints): Promise<MediaStream> => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); });
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: ask } });
+  onTestFinished(() => { delete (navigator as { mediaDevices?: unknown }).mediaDevices; });
+  // Not asked yet on this Mac (the test DOM says every permission is granted).
+  vi.spyOn(navigator.permissions, 'query').mockResolvedValue({ state: 'prompt' } as PermissionStatus);
+  const { root } = await shell();
+  const host = vi.fn(async () => undefined);
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke: host, transformCallback: () => 1 });
+  await vi.waitFor(() => expect(root.querySelector('[data-mic-offer="ask"]')).not.toBeNull());
+  // Nothing is asked of the system until the line was read and Continue pressed.
+  expect(ask).not.toHaveBeenCalled();
+  expect(root.querySelector('[data-mic-offer-line]')!.textContent).toBe(lang === 'en'
+    ? 'Your Mac will now ask if BitSov may use the microphone. Say yes, so you can talk with your friends.'
+    : "Mac'en spørger nu, om BitSov må bruge mikrofonen. Sig ja, så du kan tale med dine venner.");
+  root.querySelector<HTMLButtonElement>('[data-mic-offer-go]')!.click();
+  await vi.waitFor(() => expect(root.querySelector('[data-mic-offer="denied"]')).not.toBeNull());
+  expect(ask).toHaveBeenCalledTimes(1);
+  expect(ask).toHaveBeenCalledWith({ audio: true });
+  const open = root.querySelector<HTMLButtonElement>('[data-mic-offer] [data-call-permission-open]')!;
+  expect(open.textContent).toBe(lang === 'en' ? 'Open System Settings' : 'Åbn Systemindstillinger');
+  open.click(); await flush();
+  expect(host).toHaveBeenCalledWith('open_privacy_settings', { pane: 'microphone' }, undefined);
+  root.querySelector<HTMLButtonElement>('[data-mic-offer-close]')!.click(); await flush();
+  expect(root.querySelector('[data-mic-offer]')).toBeNull();
+  // Asked once: the next start offers nothing.
+  expect(localStorage.getItem('bitsov.mic.offered')).toBe('1');
+  dispose?.(); dispose = undefined; mount?.remove();
+  const again = await shell();
+  await flush();
+  expect(again.root.querySelector('[data-mic-offer]')).toBeNull();
+  expect(ask).toHaveBeenCalledTimes(1);
+});
+
+it('the microphone offer waits for a contact and a calm moment, and an allowed microphone needs none', async () => {
+  const { createRoot } = await import('solid-js');
+  const { createMicOffer } = await import('../src/control/MicOffer');
+  const track = { stop: vi.fn() };
+  const stream = { getTracks: () => [track] } as unknown as MediaStream;
+  await createRoot(async (done) => {
+    const offer = createMicOffer({ enabled: true, getUserMedia: async () => stream, query: async () => 'prompt' });
+    await flush();
+    expect(offer.due(0, true)).toBe(false); // no contact yet
+    expect(offer.due(1, false)).toBe(false); // a call rings, or another offer is up
+    expect(offer.due(1, true)).toBe(true);
+    expect(await offer.ask()).toBe('granted');
+    expect(stream.getTracks()[0].stop).toHaveBeenCalled(); // the microphone is not kept on
+    expect(offer.due(1, true)).toBe(false);
+    localStorage.clear();
+    const allowed = createMicOffer({ enabled: true, getUserMedia: async () => stream, query: async () => 'granted' });
+    await flush();
+    expect(allowed.due(1, true)).toBe(false);
+    expect(createMicOffer({ enabled: false, getUserMedia: async () => stream }).due(1, true)).toBe(false); // not a Mac app
+    done();
+  });
 });
