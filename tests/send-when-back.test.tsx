@@ -149,4 +149,19 @@ describe('send when back', () => {
     expect(cards()[0].querySelector('[data-unsent-discard]')).not.toBeNull();
     expect(source.send).not.toHaveBeenCalled();
   });
+
+  it('in an empty chat, the line under Send speaks instead of the sentence about both Macs once words are typed', async () => {
+    const C = 'c'.repeat(64);
+    const { source } = offlineSource();
+    mount = document.createElement('div'); document.body.appendChild(mount);
+    dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+    await vi.waitFor(() => expect($(`[data-track="peer:${C}"]`)).not.toBeNull());
+    $<HTMLElement>(`[data-track="peer:${C}"]`)!.click();
+    await vi.waitFor(() => expect($('[data-both-awake]')).not.toBeNull());
+    type('hello there');
+    await vi.waitFor(() => expect($('[data-send-when-back-line]')).not.toBeNull());
+    expect($('[data-both-awake]')).toBeNull();
+    type('');
+    await vi.waitFor(() => expect($('[data-both-awake]')).not.toBeNull());
+  });
 });

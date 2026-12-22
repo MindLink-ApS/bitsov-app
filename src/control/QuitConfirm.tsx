@@ -37,7 +37,7 @@ export function QuitConfirm(props: { name: string | null; unsent?: boolean; onSt
         <p id="quit-confirm-text">{props.name === null ? tr('quitUnsent') : props.unsent ? tr('quitCallAndUnsent', props.name) : tr('quitDuringCall', props.name)}</p>
         <div class="row" style={{ 'justify-content': 'flex-end', gap: 'var(--s-2)' }}>
           <button type="button" class="quiet" data-quit-stay onClick={() => props.onStay()}>{tr(props.unsent ? 'quitStay' : 'quitStayInCall')}</button>
-          <button type="button" class="danger" data-quit-yes onClick={() => props.onClose()}>{tr(props.unsent ? 'quitAnyway' : 'quitCloseAndDrop')}</button>
+          <button type="button" class="danger soft" data-quit-yes onClick={() => props.onClose()}>{tr(props.unsent ? 'quitAnyway' : 'quitCloseAndDrop')}</button>
         </div>
       </div>
     </dialog>

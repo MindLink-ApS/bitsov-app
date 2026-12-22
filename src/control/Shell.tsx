@@ -1631,7 +1631,7 @@ export function ControlCenter(props: Props) {
 
   const addArtifact = (t: TrackRef, artifact: NewArtifact) => {
     const key = trackKey(t);
-    if (artifact.type === 'unsent') return typed.addCard(typedBox(), key, { text: artifact.text, why: artifact.why, reason: artifact.reason, at: artifact.at ?? Date.now() });
+    if (artifact.type === 'unsent') return typed.addCard(typedBox(), key, { text: artifact.text, why: artifact.why, reason: artifact.reason, at: artifact.at ?? Date.now(), ...(artifact.until !== undefined ? { until: artifact.until } : {}) });
     const full = { id: `local-${artifactSeq++}`, at: artifact.at ?? Date.now(), ...artifact } as Artifact;
     setArtifacts(key, (old) => [...(old ?? []), full]);
     return full.id;
@@ -2688,15 +2688,15 @@ export function ControlCenter(props: Props) {
     },
     keepUnsent: (t, text, reason) => { addArtifact(t, { type: 'unsent', text, why: 'refused', reason }); },
     keepForBack: (t, text) => {
-      const waiting = (artifacts[trackKey(t)] ?? []).filter((a) => a.type === 'unsent' && a.why === 'back').length;
+      const waiting = typed.cards(typedBox(), trackKey(t)).filter((a) => a.why === 'back').length;
       if (waiting >= BACK_PER_FRIEND) return false;
       addArtifact(t, { type: 'unsent', text, why: 'back', reason: '', until: Date.now() + BACK_KEEP_MS });
       return true;
     },
     backSince: (peer) => backWatch.since(peer),
     sendUnsent: (t, id, msat) => {
-      const a = (artifacts[trackKey(t)] ?? []).find((x) => x.id === id);
-      if (a?.type !== 'unsent' || a.why !== 'back') return;
+      const a = typed.cards(typedBox(), trackKey(t)).find((x) => x.id === id);
+      if (a?.why !== 'back') return;
       backPresses.set(`${trackKey(t)}\n${a.text}`, a.until);
       setPrefill({ seq: ++prefillSeq, key: trackKey(t), mode: 'message', text: a.text, sats: null, unsentId: id, sendAt: msat });
     },
@@ -2971,8 +2971,8 @@ export function ControlCenter(props: Props) {
     for (const p of peers()) {
       const since = backWatch.since(p.node_id);
       if (since === null) continue;
-      const cards = artifacts[trackKey({ kind: 'peer', id: p.node_id })] ?? [];
-      if (cards.some((a) => a.type === 'unsent' && a.why === 'back' && backState(a.until, since, t) === 'back')) {
+      const cards = typed.cards(typedBox(), trackKey({ kind: 'peer', id: p.node_id }));
+      if (cards.some((a) => a.why === 'back' && backState(a.until, since, t) === 'back')) {
         notifications?.friendBack(`${p.node_id}:${since}`, callNameOf(p.node_id));
       }
     }
@@ -4528,7 +4528,9 @@ function Conversation(props: {
                   <p class="hint">{tr('chatEachMessage', moneyWho())}</p>
                 </Show>
                 {/* Said once, before the first message: a box on this computer sleeps when it does, and so does theirs. */}
-                <Show when={props.track.kind === 'peer' && !props.actions.remote?.()}>
+                {/* Offline with words typed, the composer's "send when they are back" line says it instead. */}
+                <Show when={props.track.kind === 'peer' && !props.actions.remote?.()
+                  && !(props.peer?.connected === false && !!props.actions.keepForBack && !!props.actions.drafts?.text(props.track).trim())}>
                   <p class="hint" data-both-awake>{tr('bothMacsAwake')}</p>
                 </Show>
               </div>

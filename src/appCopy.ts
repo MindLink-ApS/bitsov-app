@@ -49,7 +49,7 @@ export const appEn = {
   "sendWhenBackFull": "{1} messages already wait for {0}. Send or discard some first.",
   "backWaiting": "Waiting for {0} to be back · nothing paid",
   "backReady": "{0} is back.",
-  "backReadyApprove": "{0} is back. Put it back in the box and send it from there.",
+  "backReadyApprove": "{0} is back. Put it back in the field and send it from there.",
   "backSendNow": "Send now · at most {0}",
   "backReadingPrice": "{0} is back. Reading the price …",
   "backExpired": "Not sent: {0} was not back within 3 days · nothing paid",
