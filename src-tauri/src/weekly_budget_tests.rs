@@ -225,7 +225,12 @@ async fn scripted_hook(replies: Vec<(String, u16, Value)>, hook: Option<Hook>) -
             if replies.lock().unwrap().is_empty() {
                 return;
             }
-            let (mut socket, _) = listener.accept().await.unwrap();
+            // A request the host never makes fails the test by name, never hangs it.
+            let next = replies.lock().unwrap()[0].0.clone();
+            let (mut socket, _) = tokio::time::timeout(std::time::Duration::from_secs(30), listener.accept())
+                .await
+                .unwrap_or_else(|_| panic!("the host never asked: {next}"))
+                .unwrap();
             let mut bytes = Vec::new();
             let mut chunk = [0u8; 8192];
             let (line, body) = loop {
