@@ -14,7 +14,7 @@ const GATE = {
   en: 'Approve spending on the computer next to your box to send from this phone.',
   da: 'Godkend forbrug på computeren ved siden af din boks for at sende fra denne telefon.',
 } as const;
-const NOTE = { en: 'This sends a message, not a reaction', da: 'Dette sender en besked, ikke en reaktion' } as const;
+const NOTE = { en: 'Sent as a message', da: 'Sendes som en besked' } as const;
 const peer = SAMPLE_PEERS[0];
 
 let dispose: (() => void) | undefined;
@@ -108,7 +108,8 @@ it('not gated (the phone has a grant): the same 👍 draft keeps its emoji price
   await mount(source, true);
   type('👍');
   await vi.waitFor(() => expect($('[data-emoji-price]')).not.toBeNull());
-  expect($('[data-emoji-price]')!.textContent).toMatch(/^This sends a message, not a reaction: .+ sats?\.$/);
+  // One price for every message, the header's: the line says only what the press sends.
+  expect($('[data-emoji-price]')!.textContent).toBe('Sent as a message.');
   expect(reason()).not.toBe(GATE.en);
 });
 
@@ -117,7 +118,9 @@ it('not gated (the computer): a 👍 draft to a new contact keeps its emoji pric
   await mount(source, false);
   type('👍');
   await vi.waitFor(() => expect($('[data-emoji-price]')).not.toBeNull());
-  expect($('[data-emoji-price]')!.textContent).toContain('This sends a message, not a reaction: ');
+  expect($('[data-emoji-price]')!.textContent).toBe('Sent as a message.');
+  // A first contact: the most it can cost stands by the field instead.
+  await vi.waitFor(() => expect($('[data-first-message-max]')).not.toBeNull());
 });
 
 it('gated, a text draft: no emoji note either way (only an emoji-only draft gets one)', async () => {

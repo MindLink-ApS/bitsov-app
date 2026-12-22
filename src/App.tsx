@@ -1204,8 +1204,9 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                   <div class="fill" style={{ width: `${progress()}%` }} />
                 </div>
                 <div class="numbers">
-                  <strong>{fmtAmount(received() * 1000, 'down')}</strong>{t('obOfAmountSeen', fmtAmount(required() * 1000, 'up'))} <TestMoneyMark />
+                  <strong>{fmtAmount(received() * 1000, 'down')}</strong>{t('obOfAmountSeen', fmtAmount(required() * 1000, 'up'))}
                 </div>
+                <TestMoneyMark />
               </div>
               {/* Waiting for the deposit is true only with an address to send to, below the ceiling, and while the status reads. */}
               <Show when={depositAddress() && !capHeld() && !error()}>
