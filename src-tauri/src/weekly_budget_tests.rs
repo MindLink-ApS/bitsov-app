@@ -616,17 +616,28 @@ fn the_allowance_is_read_strictly_and_its_absence_is_none() {
 }
 
 #[test]
-fn beta_terms_are_the_beta_figures_as_far_as_the_node_signs_them() {
+fn every_limit_this_app_asks_the_node_to_sign_is_within_the_node_bounds() {
     assert_eq!(STANDARD, Terms { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 });
     assert_eq!(asked(false), STANDARD);
     assert_eq!(asked(true), BETA);
-    // The node's weekly-budget bounds: daily at most 2,500 sats, per payment
-    // at most the daily cap, the week at most the daily cap times the days.
-    assert!(BETA.daily_msat <= NODE_WEEKLY_MAX_DAILY_MSAT);
-    assert!(BETA.per_call_max_msat <= BETA.daily_msat);
-    assert!(BETA.weekly_msat <= BETA.daily_msat * u64::from(BETA.days));
-    assert_eq!(BETA.per_call_max_msat, crate::budget::BETA_PER_PAYMENT_MSAT.min(NODE_WEEKLY_MAX_DAILY_MSAT));
-    assert_eq!(BETA.weekly_msat, crate::budget::BETA_WEEK_MSAT.min(NODE_WEEKLY_MAX_DAILY_MSAT * 7));
+    // The node's weekly-budget bounds, as compiled in here: a daily cap of at
+    // most 2,500 sats, a per-payment cap of at most the daily cap, at most
+    // seven days, and a week of at most the daily cap times the days.
+    for t in [STANDARD, BETA, ASKED] {
+        assert!(t.daily_msat <= NODE_WEEKLY_MAX_DAILY_MSAT, "{t:?}");
+        assert!(t.per_call_max_msat <= t.daily_msat, "{t:?}");
+        assert!(t.days <= NODE_WEEKLY_MAX_DAYS, "{t:?}");
+        assert!(t.weekly_msat <= t.daily_msat * u64::from(t.days), "{t:?}");
+    }
+    // The requested beta figures are above what the node signs today. The
+    // card does not shrink them quietly: it asks for the node's own ceiling,
+    // stated as such, and its lines show the number that is signed.
+    assert!(crate::budget::BETA_PER_PAYMENT_MSAT > NODE_WEEKLY_MAX_DAILY_MSAT);
+    assert!(crate::budget::BETA_WEEK_MSAT > NODE_WEEKLY_MAX_DAILY_MSAT * u64::from(NODE_WEEKLY_MAX_DAYS));
+    assert_eq!(BETA.per_call_max_msat, NODE_WEEKLY_MAX_DAILY_MSAT);
+    assert_eq!(BETA.weekly_msat, NODE_WEEKLY_MAX_DAILY_MSAT * u64::from(NODE_WEEKLY_MAX_DAYS));
+    let shown = lines(&BETA).join("\n");
+    assert!(shown.contains(&bitsov_app::format::grouped_amount(BETA.per_call_max_msat)), "{shown}");
     // Never below what the card asked before.
     assert!(BETA.per_call_max_msat >= STANDARD.per_call_max_msat && BETA.weekly_msat >= STANDARD.weekly_msat);
 }

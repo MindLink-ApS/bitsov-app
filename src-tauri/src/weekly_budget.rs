@@ -164,18 +164,23 @@ pub(crate) const STANDARD: Terms = Terms {
     days: 7,
 };
 
-/// The node's highest daily cap in a weekly budget. It also refuses a
-/// per-payment cap above the daily cap, and a week above the daily cap times
-/// the days, so the beta card cannot ask for more than this allows.
+/// What the node signs in a weekly budget today, compiled in so a test holds
+/// every card to it: a daily cap of at most 2,500 sats, a per-payment cap of
+/// at most the daily cap, at most seven days, and a week of at most the daily
+/// cap times the days. Anything above is refused, not shrunk.
 pub(crate) const NODE_WEEKLY_MAX_DAILY_MSAT: u64 = 2_500_000;
+pub(crate) const NODE_WEEKLY_MAX_DAYS: u32 = 7;
 
-/// With VITE_BETA_SPEND_LIMITS (ownerApproval.ts `WEEKLY_BUDGET_TERMS_BETA`):
-/// the beta figures, as far as the node signs a weekly budget.
+/// With VITE_BETA_SPEND_LIMITS (ownerApproval.ts `WEEKLY_BUDGET_TERMS_BETA`).
+/// The requested beta figures (`budget::BETA_PER_PAYMENT_MSAT`,
+/// `budget::BETA_WEEK_MSAT`) are above what the node signs, so the card asks
+/// for the node's own ceiling, and its lines state that number: what is
+/// signed is what is shown.
 pub(crate) const BETA: Terms = Terms {
-    weekly_msat: 17_500_000,
+    weekly_msat: NODE_WEEKLY_MAX_DAILY_MSAT * NODE_WEEKLY_MAX_DAYS as u64,
     daily_msat: NODE_WEEKLY_MAX_DAILY_MSAT,
-    per_call_max_msat: 2_500_000,
-    days: 7,
+    per_call_max_msat: NODE_WEEKLY_MAX_DAILY_MSAT,
+    days: NODE_WEEKLY_MAX_DAYS,
 };
 
 pub(crate) const fn asked(beta: bool) -> Terms {
