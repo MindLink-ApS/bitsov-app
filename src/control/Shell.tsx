@@ -435,6 +435,8 @@ export type Actions = {
   weeklyOffer?: () => WeeklyOffer | null;
   /** This Mac on its own box could approve its own weekly budget, and nothing lets the app pay yet. */
   weeklyNeeded?: () => boolean;
+  /** A Mac's own box whose weekly budget this Mac approves itself: that one approval covers every send, never a contact's. */
+  weeklyBox?: () => boolean;
   /** Where this device's approval request can be approved (owner devices by name). */
   approveWhere?: () => ApproveWhere | null;
   weeklyAsk?: WeeklyActions['weeklyAsk'];
@@ -2036,9 +2038,10 @@ export function ControlCenter(props: Props) {
    * card is offered once after setup, stays under Budget, and the first Send
    * says so in one line instead of failing.
    */
+  const weeklyBox = () => localSelf() && weeklyOffer(overview()?.capabilities, deviceKeys(), device()?.state === 'registered', now())?.self === true;
   const weeklyNeeded = () => {
     if (!localSelf() || roomCanSpend()) return false;
-    if (!weeklyOffer(overview()?.capabilities, deviceKeys(), device()?.state === 'registered', now())?.self) return false;
+    if (!weeklyBox()) return false;
     const g = budget()?.node_grant;
     return !(g && g.expires_at_ms > now() && g.remaining_msat > 0);
   };
@@ -2713,6 +2716,7 @@ export function ControlCenter(props: Props) {
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
     weeklyOffer: () => weeklyOffer(overview()?.capabilities, keysReadable() ? deviceKeys() : null, device()?.state === 'registered', now(), budget()?.spend_bounds),
     weeklyNeeded,
+    weeklyBox,
     approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
     weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...weeklyBudgetTerms(undefined, budget()?.spend_bounds) } })),
     weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
@@ -7271,10 +7275,23 @@ function Composer(props: {
   createEffect(() => {
     if (!emojiOpen()) return;
     if (emojiPicker && emojiBtn) onCleanup(followAnchor(emojiPicker, emojiBtn, 'start', emojiBtn.closest<HTMLElement>('[data-composer-bar]') ?? undefined));
-    // Escape closes the picker and returns focus to the emoji button; opening moves focus into
-    // it without scrolling, since the picker is already placed where it can be seen.
-    queueMicrotask(() => emojiPicker?.querySelector<HTMLElement>('[data-emoji-pick]')?.focus({ preventScroll: true }));
-    onCleanup(onEscape(() => { setEmojiOpen(false); emojiBtn?.focus(); }));
+    // Opening moves focus into the picker without scrolling, since it is already placed where it
+    // can be seen: on a computer to the search, so typing finds an emoji at once; on a touch
+    // screen to the grid's one tab stop, so no on-screen keyboard comes up by itself.
+    const typing = typeof window.matchMedia === 'function' && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    queueMicrotask(() => emojiPicker?.querySelector<HTMLElement>(typing ? '[data-emoji-search]' : '[data-emoji-pick][tabindex="0"], [data-emoji-recent][tabindex="0"]')?.focus({ preventScroll: true }));
+    // Escape closes it and goes back to the draft, text and caret as they were (after the last
+    // pick, if any). Only a draft that cannot take focus sends it to the emoji button instead.
+    const draftEl = draftInput;
+    const before = draftEl ? { start: draftEl.selectionStart, end: draftEl.selectionEnd } : null;
+    onCleanup(onEscape(() => {
+      setEmojiOpen(false);
+      const el = draftInput;
+      if (!el || el.disabled) { emojiBtn?.focus(); return; }
+      const picked = pendingCaret !== null;
+      el.focus({ preventScroll: true });
+      if (!picked && before) el.setSelectionRange(Math.min(before.start, el.value.length), Math.min(before.end, el.value.length));
+    }));
     // The picker stays open for several picks; a tap anywhere else (the draft, Send) closes it.
     const outside = (e: PointerEvent) => {
       const target = e.target as Node | null;
@@ -7751,8 +7768,9 @@ function Composer(props: {
   const refusedFor = (peer: string) => props.actions.doorRefusedFor(peer);
   /** The next tap here needs a new contact approval, not an already live grant. */
   const needsTouch = () =>
-    // On a Mac with its own box and no weekly budget, the weekly budget is the one approval (owner decision): never a contact's too.
-    props.actions.weeklyNeeded?.() !== true &&
+    // On a Mac with its own box the weekly budget is the one approval (owner decision): never a contact's too,
+    // before it is approved (its card comes instead) or after (the next Send sends).
+    props.actions.weeklyNeeded?.() !== true && props.actions.weeklyBox?.() !== true &&
     touchable() && !budget()?.paused && props.spend?.state !== 'pending' && liveGrantRemaining() === null &&
     // A higher door total after a refusal is never sent on the old approval: a fresh Touch ID.
     (refusedFor(target()) !== null || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
@@ -9237,18 +9255,17 @@ function Composer(props: {
           if (r.ok) props.actions.setDoorRefused(peer, null);
           if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer, price: r.error.admission });
           else if (!r.ok && r.error.code === 'reply_not_admitted') {
-            // No approval is offered: the box would refuse it. The words stay; one plain line and a ready message to send them.
+            // No approval is offered: the box would refuse it. One plain line and a ready message to send them;
+            // the words come back once, by queue.settled below, as in the budget path.
             setReadmitFor(null);
             setAskInviteFor(peer);
             setAskInviteCopied(null);
-            if (unchanged() && !draft().trim()) { setDraft(text); setDrafted(true); }
           }
           else if (!r.ok && r.error.code === 'grant_readmission') {
             // The box wants this contact's door paid first (a reply on a price_open box, or a
             // reconnect): its quote shows, the words come back, and the next press approves it.
             if (target() === peer) setDoor(null);
             setReadmitFor(peer);
-            if (unchanged() && !draft().trim()) { setDraft(text); setDrafted(true); }
           }
           else if (!r.ok && pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
             // A contact not yet admitted refused this total before paying: read
