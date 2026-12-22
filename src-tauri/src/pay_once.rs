@@ -338,6 +338,8 @@ where
         Some(serde_json::json!({"approver_key_id": key_id, "signature": signature})),
     )
     .await;
+    // Any HTTP answer: the box's handler, and so its pay call, is over.
+    let answered = sent.is_some();
     let mut used = false;
     // The box answered this approval with a refusal: its handler is done.
     let mut refused: Option<(u16, String)> = None;
@@ -379,6 +381,23 @@ where
             finish(state, &journal, &mut pending, Proven::Unpaid)?;
             return Err(words);
         }
+        // The approval's record cannot say (used, without its result; or not
+        // found for this pairing): the wallet's own record of this hash. Its
+        // `failed` counts only once the box answered the approval, so its pay
+        // call is over.
+        if record_silent(answer.as_ref(), read_status) {
+            match by_hash(state, &stated.payment_hash, stated.max_total_msat, answered).await {
+                Proven::Open => {}
+                Proven::Unpaid => {
+                    finish(state, &journal, &mut pending, Proven::Unpaid)?;
+                    return Ok(failed_receipt(&stated));
+                }
+                Proven::Settled { msat, fee_known } => {
+                    finish(state, &journal, &mut pending, Proven::Settled { msat, fee_known })?;
+                    return Ok(settled_receipt(&stated, msat, fee_known));
+                }
+            }
+        }
         return Err(spend_journal::unknown(if used { USED } else { UNKNOWN }));
     };
     let proven = proven(answer.as_ref().unwrap(), &stated.payment_hash, stated.max_total_msat);
@@ -397,6 +416,65 @@ pub(crate) enum Proven {
     Unpaid,
     /// Not known yet.
     Open,
+}
+
+/// The approval's record says nothing about the payment: used without a
+/// result (this pairing may not read the wallet), or not found for this pairing
+/// (paired again under a new id, or the box forgot an unused one).
+pub(crate) fn record_silent(view: Option<&Value>, read_status: Option<u16>) -> bool {
+    match view {
+        Some(view) => view["result"].is_null() && view["status"] == "consumed",
+        None => read_status == Some(404),
+    }
+}
+
+/// `GET /payments/{hash}`: the wallet's own record of this payment. `failed`
+/// proves nothing left only when `final_now` (the box's pay call is over).
+async fn by_hash(state: &NodeState, hash: &str, max_msat: u64, final_now: bool) -> Proven {
+    match exchange(state, reqwest::Method::GET, &format!("/payments/{hash}"), None).await {
+        Some((s, text)) if (200..300).contains(&s) => wallet_row(&serde_json::from_str(&text).unwrap_or_default(), hash, max_msat, final_now),
+        _ => Proven::Open,
+    }
+}
+
+/// One wallet row, for exactly this hash, sent, at most this cost.
+pub(crate) fn wallet_row(row: &Value, hash: &str, max_msat: u64, final_now: bool) -> Proven {
+    let lower = |k: &str| row[k].as_str().map(str::to_ascii_lowercase);
+    if !row["payment_hash"].as_str().is_some_and(|h| h.eq_ignore_ascii_case(hash)) || lower("direction").as_deref() != Some("outgoing") {
+        return Proven::Open;
+    }
+    match lower("status").as_deref() {
+        Some("settled") => {
+            let Some(amount) = row["amount_msat"].as_u64() else { return Proven::Open };
+            match row["fee_paid_msat"].as_u64().and_then(|f| amount.checked_add(f)) {
+                Some(paid) if paid <= max_msat => Proven::Settled { msat: paid, fee_known: true },
+                Some(_) => Proven::Open,
+                None if amount <= max_msat => Proven::Settled { msat: max_msat, fee_known: false },
+                None => Proven::Open,
+            }
+        }
+        Some("failed" | "expired") if final_now => Proven::Unpaid,
+        _ => Proven::Open,
+    }
+}
+
+fn failed_receipt(stated: &Stated) -> act::PaymentReceipt {
+    act::PaymentReceipt {
+        fee_paid_msat: None,
+        max_routing_fee_msat: stated.max_fee_msat,
+        method: "invoice",
+        amount_msat: stated.amount_msat,
+        status: "failed".into(),
+        paid_at_ms: now_ms(),
+        pending_id: None,
+    }
+}
+
+fn settled_receipt(stated: &Stated, msat: u64, fee_known: bool) -> act::PaymentReceipt {
+    let mut r = failed_receipt(stated);
+    r.status = "settled".into();
+    r.fee_paid_msat = fee_known.then(|| msat.saturating_sub(stated.amount_msat));
+    r
 }
 
 /// `GET /pair/approval/{op}`: the box's record, or nothing.
@@ -519,8 +597,14 @@ pub(crate) async fn settle(state: &NodeState, journal: &Journal, pending: &mut s
     let (Some(op_id), Some(spend_journal::Target::Payment { hash })) = (pending.approval_op.clone(), pending.target.clone()) else {
         return Ok(None);
     };
-    let Some(view) = read_approval(state, &op_id).await else { return Ok(None) };
-    let proven = proven(&view, &hash, pending.max_msat);
+    let Some((status, view)) = read_record(state, &op_id).await else { return Ok(None) };
+    let mut proven = view.as_ref().map_or(Proven::Open, |view| proven(view, &hash, pending.max_msat));
+    // The approval's record cannot say: the wallet's own record of this hash.
+    // A `failed` there counts once the box's pay call must be over.
+    if proven == Proven::Open && record_silent(view.as_ref(), Some(status)) {
+        let over = pending.dispatched_at.is_some_and(|at| now_ms() >= at.saturating_add(PAY_CALL_OVER_MS));
+        proven = by_hash(state, &hash, pending.max_msat, over).await;
+    }
     finish(state, journal, pending, proven)?;
     Ok(match proven {
         Proven::Settled { .. } => Some("Previous payment settled. Nothing was dispatched again.".into()),
@@ -528,6 +612,10 @@ pub(crate) async fn settle(state: &NodeState, journal: &Journal, pending: &mut s
         Proven::Open => None,
     })
 }
+
+/// No pay call of the box is still running this long after the approval left
+/// (the box's own payment timeout is well inside it).
+const PAY_CALL_OVER_MS: u64 = 600_000;
 
 /// The paired client this request is made under. The box decides whether
 /// this pairing may approve its own request (an app on its own machine); the

@@ -4518,6 +4518,7 @@ function Conversation(props: {
                         onPay={props.track.kind === 'peer' ? (bolt11) => setPayRequest({ seq: ++payRequestSeq, bolt11 }) : undefined}
                         readInvoice={props.track.kind === 'peer' ? props.actions.readInvoice : undefined}
                         paidInvoices={paidInvoices()}
+                        payCannot={props.actions.payPath?.() === 'cannot'}
                         records={records}
                         callActions={props.actions}
                         voiceUrl={props.actions.voiceUrl}
@@ -4626,6 +4627,8 @@ function MessageView(props: {
   readInvoice?: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
   /** This thread's invoice payments since the app started, by payment hash. */
   paidInvoices?: Map<string, { status: string; at: number }>;
+  /** This box cannot pay a request at all: request cards offer no Pay, only the code for another wallet. */
+  payCannot?: boolean;
   /** The box's own payment record for the requests in this thread. */
   records?: PaymentRecords;
   callActions?: Actions;
@@ -4719,7 +4722,7 @@ function MessageView(props: {
         </Show>}
       >
         {(inv) => <RequestCard inv={inv()} name={moneyName(props.nameOf, props.m.sender)} now={props.now ?? Date.now()} blocked={!!props.moneyBlocked}
-          records={props.records} session={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!}
+          records={props.records} session={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} cannotPay={props.payCannot}
           payee={<PayeeLine payee={inv().payee} peer={props.m.sender} name={moneyName(props.nameOf, props.m.sender)} />}
           check={<Show when={props.callActions}>{(acts) => <Reconcile actions={acts()} hasPending />}</Show>} />}
       </Show>

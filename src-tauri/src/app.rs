@@ -3077,6 +3077,28 @@ async fn call_api(
     call_api_on(state, None, method, path, body).await
 }
 
+tokio::task_local! {
+    /// Inside [`with_box_time`]: the box's own clock from the `Date` of the last answer read.
+    static BOX_TIME: std::cell::Cell<Option<u64>>;
+}
+
+/// `HTTP-date` (`Tue, 22 Dec 2026 10:00:00 GMT`) as Unix ms; None for anything else.
+fn http_date_ms(date: &str) -> Option<u64> {
+    let at = chrono::DateTime::parse_from_rfc2822(date.trim()).ok()?;
+    u64::try_from(at.timestamp_millis()).ok().filter(|ms| *ms > 0)
+}
+
+/// Runs `read` and returns, with its result, the box's clock from the same
+/// answers (the `Date` the box's server wrote), when it gave one.
+async fn with_box_time<T>(read: impl std::future::Future<Output = T>) -> (T, Option<u64>) {
+    BOX_TIME
+        .scope(std::cell::Cell::new(None), async move {
+            let out = read.await;
+            (out, BOX_TIME.with(|t| t.get()))
+        })
+        .await
+}
+
 /// `call_api`, for a read that only `bound`'s node may answer. Each step that
 /// could cross to another node is checked: before the token is refreshed, before
 /// each request goes out, when the answer arrives (a refusal of the token
@@ -3143,6 +3165,8 @@ async fn call_api_gated(
             .map_err(|e| format!("{path} request failed: {e}"))?;
         if !still() { return Err(changed()); }
         let status = response.status();
+        let date = response.headers().get(reqwest::header::DATE).and_then(|v| v.to_str().ok()).and_then(http_date_ms);
+        let _ = BOX_TIME.try_with(|t| if date.is_some() { t.set(date) });
 
         // A token is good for 24h and the app may outlive it; refresh once.
         if status == reqwest::StatusCode::UNAUTHORIZED && !refreshed {
@@ -8740,7 +8764,9 @@ async fn do_payment_records(state: &NodeState, invoices: &[String]) -> Result<Ve
         return Ok(hashes.iter().map(|hash| act::PaymentRecord::without(hash, "unread")).collect());
     }
     let all = |state: &'static str| Ok(hashes.iter().map(|hash| act::PaymentRecord::without(hash, state)).collect());
-    let (status, body) = call_api(state, reqwest::Method::GET, &format!("/payments?limit={}", act::PAYMENT_PAGE), None).await?;
+    let (read, box_now_ms) = with_box_time(call_api(state, reqwest::Method::GET, &format!("/payments?limit={}", act::PAYMENT_PAGE), None)).await;
+    let (status, body) = read?;
+    let all = |state: &'static str| all(state).map(|mut records: Vec<act::PaymentRecord>| { records.iter_mut().for_each(|r| r.box_now_ms = box_now_ms); records });
     if act::payments_hidden(status.as_u16()) { return all("hidden"); }
     if !status.is_success() { return all("unread"); }
     let Ok(rows) = serde_json::from_str::<Vec<act::PaymentRow>>(&body) else { return all("unread") };
@@ -8748,14 +8774,16 @@ async fn do_payment_records(state: &NodeState, invoices: &[String]) -> Result<Ve
     for hash in &hashes {
         if hash.is_empty() { records.push(act::PaymentRecord::without(hash, "unread")); continue; }
         let row = rows.iter().find(|row| row.payment_hash.eq_ignore_ascii_case(hash));
-        records.push(if let Some(row) = row {
+        let mut record = if let Some(row) = row {
             row.record(hash)
         } else if rows.len() < act::PAYMENT_PAGE {
             act::PaymentRecord::without(hash, "none")
         } else {
             let (status, body) = call_api(state, reqwest::Method::GET, &format!("/payments/{hash}"), None).await?;
             act::payment_record_by_hash(hash, status.as_u16(), &body)
-        });
+        };
+        record.box_now_ms = box_now_ms;
+        records.push(record);
     }
     Ok(records)
 }
@@ -16818,7 +16846,7 @@ mod control_act_tests {
                     let mut out = stream;
                     let _ = write!(
                         out,
-                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                        "HTTP/1.1 {status} X\r\ndate: Tue, 14 Nov 2023 22:13:20 GMT\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
                         reply.len()
                     );
                 });
@@ -34779,6 +34807,8 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             assert_eq!(got.len(), 1);
             assert_eq!((got[0].payment_hash.as_str(), got[0].direction, got[0].state), (hash.as_str(), direction, state));
             assert_eq!(got[0].at_ms, timed.then_some(1_700_000_000_000));
+            // The box's clock from the same read: its server's Date.
+            assert_eq!(got[0].box_now_ms, Some(1_700_000_000_000), "{state}");
             assert_eq!(node.targets().iter().filter(|t| t.starts_with("GET /payments")).count(), reads, "{state}");
             let wire = serde_json::to_string(&got).unwrap();
             assert!(!wire.contains("PREIMAGE") && !wire.contains("secret"), "{wire}");

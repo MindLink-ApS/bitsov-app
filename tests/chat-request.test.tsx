@@ -9,6 +9,7 @@ import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { assumeWordsSavedForTests, wordsRecorded } from '../src/control/fundingGate';
 import { resetActivityLog } from '../src/control/wallet';
 import { resetPaymentRecords } from '../src/control/paymentRecords';
+import { setLanguagePref } from '../src/i18n';
 
 // Demo gap 6: Request's invoice travels as an ordinary paid chat message, and
 // a received one renders as a request card whose Pay only opens the review.
@@ -838,6 +839,107 @@ describe('a request in chat', () => {
       expect(host.used('payment_pay')).toHaveLength(0);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  // ---- on the box's own Mac (one approval per payment, payOnce.ts) ----
+
+  const PAY_CAP = 'owner_device_approval_pay_invoice_v1';
+  /** A box started on this Mac: its capabilities as given. */
+  const oneMac = (caps: string[], more: Record<string, Reply> = {}) => ({
+    node_status: () => ({ ready: true, node_id: OWN, error: null, local_owner: true }),
+    node_overview: () => ({
+      node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+      lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
+      network: 'regtest', capabilities: caps,
+    }),
+    device_key_status: () => ({ available: true, state: 'registered', fingerprint: 'AB', owner_action: null, expires_at_ms: null }),
+    ...more,
+  });
+  const closeShell = () => { dispose?.(); dispose = undefined; mount.remove(); vi.unstubAllGlobals(); };
+  const tried = () => JSON.parse(localStorage.getItem('bitsov.payment-records.v1') ?? '{}')[OWN]?.tried ?? {};
+
+  it.each([
+    ['en', 'Your box can’t pay requests yet. Another wallet can pay it: scan the code or copy the request.'],
+    ['da', 'Din boks kan ikke betale anmodninger endnu. En anden tegnebog kan betale den: scan koden eller kopier anmodningen.'],
+  ] as const)('%s: a box that cannot pay a request: the card offers no Pay, one line, and the code and copy for another wallet', async (locale, line) => {
+    try {
+      const bolt11 = invoice({ purpose: 'tacos' });
+      const host = stubHost(oneMac(['owner_device_approval_v1'], { messages_list: () => [msg('in-1', bolt11)] }));
+      await openShell();
+      setLanguagePref(locale);
+      await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-cannot]')).not.toBeNull());
+      const card = $('[data-message="in-1"] [data-request-card]')!;
+      expect(text('[data-message="in-1"] [data-request-cannot]')).toBe(line);
+      expect(card.querySelector('[data-request-pay]')).toBeNull();
+      expect(card.querySelector('[data-request-qr]')).not.toBeNull();
+      expect(card.querySelector('[data-copy-invoice]')).not.toBeNull();
+      // The request's text is never printed on the card.
+      expect(card.textContent).not.toContain(bolt11);
+      for (const cmd of ['payment_pay', 'payment_pay_once', 'spend_request']) expect(host.used(cmd), cmd).toHaveLength(0);
+    } finally {
+      setLanguagePref('en');
+    }
+  });
+
+  it('with the capability the card’s Pay is one approval for exactly it, marked before it leaves', async () => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    let seenBefore: unknown = null;
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_pay_once: (args) => {
+        // Saved before the payment leaves: a restart now never offers it as unpaid.
+        seenBefore = tried()[hash];
+        return { method: 'invoice', amount_msat: args!.amount_msat, max_routing_fee_msat: 5000, fee_paid_msat: 3, status: 'settled', paid_at_ms: Date.now() };
+      },
+    }));
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    expect($('[data-message="in-1"] [data-request-cannot]')).toBeNull();
+    $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+    expect(host.used('payment_pay_once')[0].args).toEqual({ bolt11, amount_msat: 21_000, max_msat: 26_000 });
+    expect(host.used('payment_pay')).toHaveLength(0);
+    expect(seenBefore).not.toBeNull();
+    // Settled: the attempt stays until the box's record says "paid".
+    await vi.waitFor(() => expect(Object.values(tried()[hash] ?? {}).every((a) => typeof (a as { ended?: number }).ended === 'number')).toBe(true));
+  });
+
+  it('a refusal proven unpaid takes this attempt away: the card offers Pay again', async () => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_pay_once: () => { throw { code: 'pay_refused', message: 'This is more than may leave your box today. Messages and payments count together. Nothing was paid.', reason: 'payment_limit_daily' }; },
+    }));
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+    await vi.waitFor(() => expect(tried()[hash]).toBeUndefined());
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('payable'));
+  });
+
+  it('a request expires by the box’s clock from the same read, not this computer’s', async () => {
+    const bolt11 = invoice({ purpose: 'tacos', expiry: 3600 });
+    const ahead = (ms: number): Reply => (args) => (args!.bolt11 as string[]).map((b) => ({ ...noRecord(hostDecode(b).payment_hash), box_now_ms: Date.now() + ms }));
+    // The box is two hours ahead: its request has run out there.
+    stubHost({ messages_list: () => [msg('in-1', bolt11)], payment_records: ahead(2 * 3_600_000) });
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('expired'));
+    expect($('[data-message="in-1"] [data-request-pay]')).toBeNull();
+    closeShell();
+    // The same box on time: payable. And a box that names no time: this computer's clock.
+    for (const read of [ahead(0), undefined]) {
+      stubHost({ messages_list: () => [msg('in-1', bolt11)], ...(read ? { payment_records: read } : {}) });
+      await openShell();
+      await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('payable'));
+      closeShell();
     }
   });
 });

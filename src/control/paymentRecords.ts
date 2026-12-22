@@ -134,6 +134,11 @@ export type PaymentRecords = {
   record: (hash: string) => PaymentRecord | undefined;
   /** Ask the box now: for this one, or for every request in the chat that is not settled. */
   refresh: (hash?: string) => Promise<void>;
+  /**
+   * This computer's time `now` on the box's clock, from the box's last read
+   * that gave one: a request expires by the box's clock. `now` itself until then.
+   */
+  boxNow?: (now: number) => number;
 };
 
 export function createPaymentRecords(opts: {
@@ -148,6 +153,10 @@ export function createPaymentRecords(opts: {
   checked?: () => { fenceCleared: boolean; since: number } | null;
 }): PaymentRecords {
   const [records, setRecords] = createSignal<Record<string, PaymentRecord>>({});
+  /** The box's clock minus this computer's, from the last read that gave one. */
+  const [offset, setOffset] = createSignal<number | null>(null);
+  // Another box: its clock is not known until it answers.
+  createEffect(on(() => opts.box(), () => setOffset(null), { defer: true }));
   const book = createMemo(() => bookOf(opts.box()));
   /** Newest first: what is on screen is answered first. */
   const open = () => opts.requests().filter((r) => !book().settled[r.hash] && !book().closed[r.hash]).reverse();
@@ -161,8 +170,11 @@ export function createPaymentRecords(opts: {
   const readBatch = async (asked: ChatRequest[]): Promise<boolean> => {
     const box = untrack(opts.box);
     const answers = await opts.read(asked.map((r) => r.bolt11)).catch(() => null);
+    const readAt = Date.now();
     // Another box, or the chat is gone: this answer is about something else.
     if (!alive || untrack(opts.box) !== box) return false;
+    const boxTime = answers?.find((a) => typeof a?.box_now_ms === 'number' && a.box_now_ms > 0)?.box_now_ms;
+    if (boxTime !== undefined) setOffset(boxTime - readAt);
     const got: Record<string, PaymentRecord> = {};
     asked.forEach((r, i) => {
       const a = answers?.[i];
@@ -170,7 +182,7 @@ export function createPaymentRecords(opts: {
       got[r.hash] = a && a.payment_hash === r.hash ? a : { payment_hash: r.hash, direction: null, state: 'unread', amount_msat: null, at_ms: null };
     });
     setRecords((old) => ({ ...old, ...got }));
-    const now = Date.now();
+    const now = Date.now() + (untrack(offset) ?? 0);
     const settled = Object.values(got).filter((r) => r.state === 'settled' && r.direction !== null);
     const closed = asked.filter((r) => r.expiresAtMs + CLOSED_AFTER_MS < now && (got[r.hash].state === 'none' || got[r.hash].state === 'failed'));
     if (settled.length || closed.length) change(box, (b) => {
@@ -246,6 +258,7 @@ export function createPaymentRecords(opts: {
     record: (hash) => records()[hash]
       ?? (book().closed[hash] ? { payment_hash: hash, direction: null, state: 'none', amount_msat: null, at_ms: null } : undefined),
     refresh,
+    boxNow: (now) => now + (offset() ?? 0),
   };
 }
 

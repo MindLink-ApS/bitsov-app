@@ -1600,6 +1600,10 @@ pub struct PaymentRecord {
     /// `settled` only: the box's own time for it, Unix ms. Null when only the
     /// single-payment route answered, which names no time.
     pub at_ms: Option<u64>,
+    /// The box's clock when it answered this read (its server's `Date`), Unix
+    /// ms: a request expires by it, not by this computer's. Absent when not given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub box_now_ms: Option<u64>,
 }
 
 /// `GET /payments?limit=100`, newest first: the node's maximum. A record missing
@@ -1610,7 +1614,7 @@ pub const PAYMENT_RECORDS_MAX: usize = 50;
 
 impl PaymentRecord {
     pub fn without(payment_hash: &str, state: &'static str) -> Self {
-        Self { payment_hash: payment_hash.to_string(), direction: None, state, amount_msat: None, at_ms: None }
+        Self { payment_hash: payment_hash.to_string(), direction: None, state, amount_msat: None, at_ms: None, box_now_ms: None }
     }
 }
 
@@ -1648,6 +1652,7 @@ impl PaymentRow {
             state,
             amount_msat: self.amount_msat,
             at_ms: (state == "settled").then(|| self.timestamp.filter(|t| *t > 0).and_then(|t| t.checked_mul(1000))).flatten(),
+            box_now_ms: None,
         }
     }
 }

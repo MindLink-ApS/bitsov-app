@@ -68,6 +68,16 @@ fn up_to_signature(p: &Payment) -> Vec<(String, u16, Value)> {
     ]
 }
 
+fn by_hash_line(p: &Payment) -> String {
+    line("GET", &format!("/payments/{}", p.payment_hash))
+}
+
+fn wallet(p: &Payment, status: &str, fee: Option<u64>) -> Value {
+    let mut row = json!({"payment_hash": p.payment_hash, "status": status, "direction": "Outgoing", "amount_msat": p.amount_msat});
+    if let Some(f) = fee { row["fee_paid_msat"] = json!(f); }
+    row
+}
+
 fn with_journal(state: &NodeState) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     *state.app_dir.lock().unwrap() = Some(dir.path().to_path_buf());
@@ -282,12 +292,15 @@ async fn an_open_attempt_is_settled_from_the_boxs_record_after_a_restart() {
         assert!(pending(&state).is_none(), "{what}");
         assert_eq!(book(&state), booked.into_iter().collect::<Vec<_>>(), "{what}");
     }
-    // Still pending, or no record: nothing is proven, the attempt stays.
+    // Still pending, or no record and a wallet that cannot tell: nothing is proven, the attempt stays.
     for later in [Some(statement(&p)), None] {
         let (mut replies, _) = open_attempt(None, "pending");
         match later {
             Some(v) => replies.push((approval(), 200, v)),
-            None => replies.push((approval(), 404, json!({"error": "unknown"}))),
+            None => {
+                replies.push((approval(), 404, json!({"error": "unknown"})));
+                replies.push((by_hash_line(&p), 502, json!({"error": format!("payment not found: {}", p.payment_hash)})));
+            }
         }
         let (state, _seen, server) = scripted(replies).await;
         let _dir = with_journal(&state);
@@ -569,7 +582,12 @@ async fn a_box_refusal_of_the_approval_itself_ends_cleared_unless_the_approval_w
     for (case, refused, record) in kept {
         let mut replies = up_to_signature(&p);
         replies.push((approve(), refused.0, refused.1));
+        let silent = record.1["status"] == "consumed";
         replies.push((approval(), record.0, record.1));
+        if silent {
+            // Used without its result: the wallet's record is asked, and cannot tell.
+            replies.push((by_hash_line(&p), 502, json!({"error": "lightning error: timed out"})));
+        }
         let (state, _seen, server) = scripted(replies).await;
         let _dir = with_journal(&state);
         let err = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string())))
@@ -580,4 +598,89 @@ async fn a_box_refusal_of_the_approval_itself_ends_cleared_unless_the_approval_w
         assert!(pending(&state).is_some(), "{case}: kept until the box's record settles it");
         assert_eq!(book(&state), vec![(p.amount_msat + p.max_fee_msat, false)], "{case}");
     }
+}
+
+/// The approval's record cannot say (used without its result: no wallet
+/// read; or not found: paired again under a new id, or a restart): the
+/// wallet's own record of the hash decides, and only when that cannot tell
+/// either does the attempt stay unknown (the check stays offered).
+#[tokio::test]
+async fn a_silent_approval_record_falls_back_to_the_wallets_record_of_the_hash() {
+    let p = payment();
+    let max = p.amount_msat + p.max_fee_msat;
+    let mut used = statement(&p);
+    used["status"] = json!("consumed");
+    // (case, approve answer, approval record, wallet row, outcome: Some(book) cleared / None kept)
+    let cases: Vec<(&str, (u16, Value), (u16, Value), (u16, Value), Option<Vec<(u64, bool)>>, &str)> = vec![
+        ("used, wallet settled", (409, json!({"error": "x", "reason": "approval_used"})), (200, used.clone()), (200, wallet(&p, "Settled", Some(9))), Some(vec![(p.amount_msat + 9, true)]), "settled"),
+        ("used, wallet settled, no fee", (200, used.clone()), (0, json!(null)), (200, wallet(&p, "Settled", None)), Some(vec![(max, true)]), "settled"),
+        ("paired again, wallet settled", (409, json!({"error": "x", "reason": "approval_used"})), (404, json!({"error": "unknown"})), (200, wallet(&p, "Settled", Some(3))), Some(vec![(p.amount_msat + 3, true)]), "settled"),
+        ("used, wallet failed after the box answered", (409, json!({"error": "x", "reason": "approval_used"})), (200, used.clone()), (200, wallet(&p, "Failed", None)), Some(vec![]), "failed"),
+        ("used, wallet still in flight", (409, json!({"error": "x", "reason": "approval_used"})), (200, used.clone()), (200, wallet(&p, "InFlight", None)), None, ""),
+        ("used, wallet cannot tell", (409, json!({"error": "x", "reason": "approval_used"})), (200, used.clone()), (502, json!({"error": "timed out"})), None, ""),
+        ("settled over the reviewed cost", (409, json!({"error": "x", "reason": "approval_used"})), (200, used.clone()), (200, wallet(&p, "Settled", Some(max))), None, ""),
+    ];
+    for (case, answer, record, row, cleared, status) in cases {
+        let mut replies = up_to_signature(&p);
+        let direct = answer.0 == 200;
+        replies.push((approve(), answer.0, answer.1));
+        if !direct { replies.push((approval(), record.0, record.1)); }
+        replies.push((by_hash_line(&p), row.0, row.1));
+        let (state, _seen, server) = scripted(replies).await;
+        let _dir = with_journal(&state);
+        let got = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string()))).await;
+        server.await.unwrap();
+        match cleared {
+            Some(booked) => {
+                assert_eq!(got.unwrap().status, status, "{case}");
+                assert!(pending(&state).is_none(), "{case}");
+                assert_eq!(book(&state), booked, "{case}");
+            }
+            None => {
+                assert_eq!(got.unwrap_err().code, "spend_unknown", "{case}");
+                assert!(pending(&state).is_some(), "{case}");
+                assert_eq!(book(&state), vec![(max, false)], "{case}");
+            }
+        }
+    }
+
+    // After a restart: the same fallback. A wallet `failed` counts only once
+    // the box's pay call must be over.
+    for (case, row, aged, cleared) in [
+        ("settled", wallet(&p, "Settled", Some(4)), false, true),
+        ("failed, just sent", wallet(&p, "Failed", None), false, false),
+        ("failed, long ago", wallet(&p, "Failed", None), true, true),
+    ] {
+        let mut replies = up_to_signature(&p);
+        replies.push((approve(), 502, json!({})));
+        replies.push((approval(), 200, statement(&p)));
+        replies.push((approval(), 404, json!({"error": "unknown"})));
+        replies.push((by_hash_line(&p), 200, row));
+        let (state, _seen, server) = scripted(replies).await;
+        let _dir = with_journal(&state);
+        approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap_err();
+        let journal = spend_journal(&state).unwrap();
+        let mut open = journal.pending().unwrap().unwrap();
+        if aged {
+            open.dispatched_at = Some(now_ms() - PAY_CALL_OVER_MS - 1);
+        }
+        let said = settle(&state, &journal, &mut open).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(said.is_some(), cleared, "{case}");
+        assert_eq!(pending(&state).is_none(), cleared, "{case}");
+    }
+}
+
+#[test]
+fn a_wallet_row_proves_only_this_sent_payment_at_most_its_cost() {
+    let p = payment();
+    let max = p.amount_msat + p.max_fee_msat;
+    assert_eq!(wallet_row(&wallet(&p, "Settled", Some(2)), &p.payment_hash, max, false), Proven::Settled { msat: p.amount_msat + 2, fee_known: true });
+    assert_eq!(wallet_row(&wallet(&p, "Failed", None), &p.payment_hash, max, false), Proven::Open);
+    assert_eq!(wallet_row(&wallet(&p, "Failed", None), &p.payment_hash, max, true), Proven::Unpaid);
+    let mut incoming = wallet(&p, "Settled", Some(2));
+    incoming["direction"] = json!("Incoming");
+    assert_eq!(wallet_row(&incoming, &p.payment_hash, max, true), Proven::Open);
+    assert_eq!(wallet_row(&wallet(&p, "Settled", Some(2)), &"ff".repeat(32), max, true), Proven::Open);
+    assert!(record_silent(None, Some(404)) && !record_silent(None, Some(500)) && !record_silent(None, None));
 }
