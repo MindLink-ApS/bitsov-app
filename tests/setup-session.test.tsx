@@ -7,6 +7,7 @@ import {
   resetLocalSetupCompletedForTests,
 } from '../src/control/setupSession';
 import { setLanguagePref } from '../src/i18n';
+import { wordsRecorded } from '../src/control/fundingGate';
 import { INITIAL_PAIRING } from '../src/onboarding/pairing';
 
 const PHRASE = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
@@ -152,6 +153,7 @@ describe('App local owner ceremony marks setupSession', () => {
 
     await finishLocalOwnerCreate();
     await vi.waitFor(() => expect(localSetupCompletedFor(NODE_A)).toBe(true));
+    expect(wordsRecorded(NODE_A)).toBe(true);
     expect(localSetupCompletedFor(NODE_A.toLowerCase())).toBe(true);
     expect(localSetupCompletedFor(NODE_B)).toBe(false);
   });
@@ -280,6 +282,7 @@ describe('App local owner ceremony marks setupSession', () => {
     host.ready = true;
     await vi.advanceTimersByTimeAsync(3000);
     expect(localSetupCompletedFor(NODE_A)).toBe(false);
+    expect(wordsRecorded(NODE_A)).toBe(false);
   });
 
   it('marks the node id after a local owner restore completes', async () => {
@@ -298,6 +301,7 @@ describe('App local owner ceremony marks setupSession', () => {
     await press(() => mount!.querySelector<HTMLButtonElement>('[data-owner-restore-submit]'));
 
     await vi.waitFor(() => expect(localSetupCompletedFor(NODE_B)).toBe(true));
+    expect(wordsRecorded(NODE_B)).toBe(true);
   });
 
   it('does not mark an already-ready local box launched without the ceremony', async () => {
@@ -307,6 +311,7 @@ describe('App local owner ceremony marks setupSession', () => {
     await vi.advanceTimersByTimeAsync(1);
     await vi.advanceTimersByTimeAsync(3000);
     expect(localSetupCompletedFor(NODE_A)).toBe(false);
+    expect(wordsRecorded(NODE_A)).toBe(false);
   });
 
   it('does not mark a remote node if pairing switches to remote before local becomes ready', async () => {
@@ -332,6 +337,7 @@ describe('App local owner ceremony marks setupSession', () => {
     host.nodeId = NODE_REMOTE;
     await vi.advanceTimersByTimeAsync(1500);
     expect(localSetupCompletedFor(NODE_REMOTE)).toBe(false);
+    expect(wordsRecorded(NODE_REMOTE)).toBe(false);
 
     // Pending mark was disarmed on remote switch, so a later local box is not marked either.
     host.remote = false;
