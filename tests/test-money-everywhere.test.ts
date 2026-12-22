@@ -46,7 +46,8 @@ const EXEMPT: Record<string, [number, string]> = {
   'control/Shell.tsx AmountField': [2, WORDS],
   'control/Shell.tsx ArtifactView': [4, PRICE],
   'control/Shell.tsx BudgetBar': [14, LIMIT],
-  'control/Shell.tsx CallButtons': [15, PRICE],
+  // The buttons' own words and tooltips, Call back's spoken price among them; the question they open has the mark.
+  'control/Shell.tsx CallButtons': [16, PRICE],
   'control/Shell.tsx CallMinutesLine': [18, INSIDE],
   'control/Shell.tsx CallPanel': [13, INSIDE],
   'control/Shell.tsx Composer': [39, PRICE],

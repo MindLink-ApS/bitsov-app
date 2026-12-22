@@ -142,13 +142,13 @@ const COPY = {
     start: 'Connect to your box', words: 'Are the same 4 words on your computer?', open: 'Open BitSov',
     trust: 'Do you trust the host of this box?', trustSaveFailed: 'Could not save. Try again.',
     stateFailed: 'Could not read the deposit status from your node. BitSov tries again by itself every few seconds.',
-    stateStopped: 'Could not read the deposit status from your node. BitSov will not check again by itself. Check that your node is running, then close and reopen BitSov.',
+    stateStopped: 'Could not read the deposit status from your node. BitSov will not check again by itself. Check that your node is running, then quit BitSov and open it again.',
   },
   da: {
     start: 'Forbind til din boks', words: 'Står de samme 4 ord på din computer?', open: 'Åbn BitSov',
     trust: 'Stoler du på boksens vært?', trustSaveFailed: 'Kunne ikke gemme. Prøv igen.',
     stateFailed: 'Kunne ikke hente status for indbetalingen fra din node. BitSov prøver igen af sig selv med få sekunders mellemrum.',
-    stateStopped: 'Kunne ikke hente status for indbetalingen fra din node. BitSov tjekker ikke igen af sig selv. Tjek at din node kører, og luk og åbn så BitSov igen.',
+    stateStopped: 'Kunne ikke hente status for indbetalingen fra din node. BitSov tjekker ikke igen af sig selv. Tjek at din node kører, afslut så BitSov, og åbn den igen.',
   },
 } as const;
 // Full phone user agents, so the app also takes its phone layout (Android needs "Mobile").
