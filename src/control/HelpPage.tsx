@@ -3,6 +3,7 @@ import { Portal } from 'solid-js/web';
 import { t, type CopyKey } from '../i18n';
 import { amount } from './format';
 import type { LiveStoreBackup } from '../onboarding/pairing';
+import { currentHelpReport, helpStatusLine } from './helpFacts';
 
 /**
  * Plain answers to the questions people ask whoever set up their box. No links
@@ -34,10 +35,15 @@ export const lostCapText = (weeklyMsat: number | null | undefined) =>
  * liveStoreBackup: whether Time Machine leaves out the box's live payment state. Only `excluded`
  * says it does; anything else known says it may still copy it; unknown says nothing.
  */
-export function HelpPage(props: { headingId?: string; onDevices?: () => void; weeklyMsat?: number | null; localBox?: boolean; liveStoreBackup?: LiveStoreBackup | null }) {
+export function HelpPage(props: {
+  headingId?: string; onDevices?: () => void; weeklyMsat?: number | null; localBox?: boolean; liveStoreBackup?: LiveStoreBackup | null;
+  copy?: (text: string) => Promise<void>;
+}) {
   return (
     <section class="panel help-page" data-help-page aria-labelledby={props.headingId}>
       <h3 id={props.headingId}>{t('helpTitle')}</h3>
+      <HelpStatusLine />
+      <HelpDetailsCard copy={props.copy} />
       <p class="hint">{t('helpLede')}</p>
       <For each={HELP_SECTIONS}>
         {(s) => (
@@ -62,6 +68,30 @@ export function HelpPage(props: { headingId?: string; onDevices?: () => void; we
     </section>
   );
 }
+
+/** Version, day and the box's state in one line, so a photo of the screen carries them. */
+export function HelpStatusLine() {
+  return <p class="hint" data-help-status-line>{helpStatusLine()}</p>;
+}
+
+/** The text for whoever helps (`helpReport`): fixed lines, nothing that names anyone or anything. */
+function HelpDetailsCard(props: { copy?: (text: string) => Promise<void> }) {
+  const [said, setSaid] = createSignal<'helpCopied' | 'helpCopyFailed' | null>(null);
+  const copy = async () => {
+    const write = props.copy ?? ((text: string) => navigator.clipboard.writeText(text));
+    try { await write(currentHelpReport()); setSaid('helpCopied'); } catch { setSaid('helpCopyFailed'); }
+  };
+  return (
+    <div class="help-section" data-help-details>
+      <button type="button" class="soft" data-help-copy onClick={() => void copy()}>{t('helpCopyDetails')}</button>
+      <p class="hint">{t('helpCopyDetailsHint')}</p>
+      <Show when={said()}>{(key) => <p role="status" data-help-copy-said>{t(key())}</p>}</Show>
+    </div>
+  );
+}
+
+/** The card's words: under the same guard as the answers. */
+export const HELP_CARD_KEYS: CopyKey[] = ['helpCopyDetails', 'helpCopyDetailsHint', 'helpCopied', 'helpCopyFailed'];
 
 /**
  * "Help" after a line that says to ask whoever set up the box. It opens the

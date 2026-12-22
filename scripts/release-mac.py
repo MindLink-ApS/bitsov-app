@@ -136,6 +136,10 @@ def expected_flags(env):
     }
 
 
+def version_key(version):
+    return tuple(int(part) for part in version.split("."))
+
+
 def cmd_inputs(args):
     env = os.environ
     problems = []
@@ -144,6 +148,8 @@ def cmd_inputs(args):
         problems.append("BITSOV_APP_VERSION must be the version of this beta drop, as X.Y.Z")
     elif version == args.base_version:
         problems.append(f"BITSOV_APP_VERSION is still {version}, the version in the repository; bump it for this drop")
+    elif VERSION.match(args.base_version) and version_key(version) < version_key(args.base_version):
+        problems.append(f"BITSOV_APP_VERSION {version} is lower than {args.base_version}, the version in the repository")
     expect = env.get("BITSOV_EXPECT_NODE_TAG", "")
     if not expect:
         problems.append(f"BITSOV_EXPECT_NODE_TAG is not set; this checkout bundles box {args.tag}")
