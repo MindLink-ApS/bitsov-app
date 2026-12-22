@@ -22,6 +22,7 @@ export function createTypedText() {
   const [cards, setCards] = createStore<Record<string, UnsentCard[] | undefined>>({});
   let seq = 0;
   let unnamed = 0;
+  let live = '';
   /** What a box that had not said its name yet turned out to be. A place taken before that stays right. */
   const names = new Map<string, string>();
   const boxOf = (box: string) => names.get(box) ?? box.toLowerCase();
@@ -71,6 +72,10 @@ export function createTypedText() {
         }
       });
     },
+    /** The box the app is on at this moment, as its shell knows it; '' while that is not known. */
+    setLive(box: string) { live = box; },
+    /** Money and words of this place may go out now: the box is known, and it is the one of the press. */
+    isLive: (p: Place) => live !== '' && boxOf(p.box) === boxOf(live),
     same: (a: Place, b: Place) => at(a.box, a.chat) === at(b.box, b.chat),
     /** Something typed is not sent, in any chat on any box: quitting would lose it. */
     any: (): boolean => Object.values(drafts).some((d) => !!d?.text.trim()) || Object.values(cards).some((c) => !!c?.length),

@@ -62,7 +62,7 @@ import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
 import { QuitButton } from './QuitButton';
 import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
-import { batch, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
+import { batch, createComputed, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { HEAD_SPIN_TIMEOUT_MS, headChip, headStatus, headStatusShown, headStatusWord, type HeadStatus } from './threadHead';
 import { createStore, produce, reconcile } from 'solid-js/store';
@@ -319,6 +319,8 @@ export type ChatDrafts = {
   /** This box and that chat, now. Taken at a press or key press; what lands later is written there, never to the box of that moment. */
   place: (t: TrackRef) => Place;
   same: (a: Place, b: Place) => boolean;
+  /** Asked right before a send: is the app on the box of that press now? */
+  isLive: (p: Place) => boolean;
   text: (p: Place) => string;
   setText: (p: Place, text: string) => void;
   byAi: (p: Place) => boolean;
@@ -467,7 +469,8 @@ export type Actions = {
   /** `maxMsat`: the cap a review already showed, sent as is; without one, the all-in cap. */
   pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
   keysend: (t: TrackRef, pubkey: string, msat: number, memo: string, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
-  file: (t: TrackRef, file: File, maxMsat: number, firstContactMsat?: number) => Promise<Outcome<unknown>>;
+  /** `place`: the press's own; the file is not sent once the app is on another box. */
+  file: (t: TrackRef, file: File, maxMsat: number, firstContactMsat?: number, place?: Place) => Promise<Outcome<unknown>>;
   /** Read-only: a playable URL for a voice note in the thread. Never pays. */
   voiceUrl: (messageId: string) => Promise<string>;
   /** Read-only: fetch a received file (refuses over 1.4 MB). */
@@ -935,6 +938,15 @@ export function ControlCenter(props: Props) {
   const unnamed = typed.unnamedBox();
   const typedBox = createMemo((last: string) => ownId().toLowerCase() || last, unnamed);
   createEffect(on(typedBox, (box, before) => { if (before === unnamed && box !== unnamed) typed.nameBox(unnamed, box); }));
+  // What may still be sent for a press asks this at its turn, after every wait: a shell that is gone, another
+  // box, or a box that has stopped saying who it is counts as no. A last overview is no proof of who it is now.
+  let toldId = false;
+  createComputed(() => {
+    const told = props.ownId?.toLowerCase();
+    if (told) toldId = true;
+    typed.setLive(told || (toldId ? '' : typedBox()));
+  });
+  onCleanup(() => typed.setLive(''));
   const placeOf = (t: TrackRef): Place => ({ box: typedBox(), chat: trackKey(t) });
   /** An unsent card, on the place its words were pressed on. */
   const addUnsent = (place: Place, text: string, why: 'refused' | 'held', reason: string) => { typed.addCard(place.box, place.chat, { text, why, reason, at: Date.now() }); };
@@ -2694,6 +2706,7 @@ export function ControlCenter(props: Props) {
     drafts: {
       place: placeOf,
       same: typed.same,
+      isLive: typed.isLive,
       text: (p) => typed.draft(p.box, p.chat),
       setText: (p, text) => typed.setDraft(p.box, p.chat, text),
       byAi: (p) => typed.byAi(p.box, p.chat),
@@ -2881,10 +2894,11 @@ export function ControlCenter(props: Props) {
       holdIfOpen(r);
       return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, true);
     },
-    file: async (t, file, maxMsat, firstContactMsat) => {
+    file: async (t, file, maxMsat, firstContactMsat, place = placeOf(t)) => {
       if (t.kind !== 'peer') return { ok: false, error: { code: 'invalid', message: tr('caFilesGoToOnePeerAtATime') } };
       const data = await readBase64(file).catch(() => null);
       if (data === null) return { ok: false, error: { code: 'invalid', message: tr('caTheFileCouldNotBeRead') } };
+      if (!typed.isLive(place)) return { ok: false, error: { code: 'invalid', message: tr('uiBoxChangedBeforeItWasSent') } };
       paymentGeneration++;
       const r = await act(() => source.fileSend(t.id, file.name, file.type, data, maxMsat, firstContactMsat));
       void loadBudget();
@@ -7055,7 +7069,7 @@ function Composer(props: {
   const drafts: ChatDrafts = props.actions.drafts ?? (() => {
     const own = createTypedText();
     return {
-      place: (t) => ({ box: '', chat: trackKey(t) }), same: own.same,
+      place: (t) => ({ box: '', chat: trackKey(t) }), same: own.same, isLive: () => true,
       text: (p) => own.draft(p.box, p.chat), setText: (p, text) => own.setDraft(p.box, p.chat, text),
       byAi: (p) => own.byAi(p.box, p.chat), setByAi: (p, byAi) => own.setByAi(p.box, p.chat, byAi),
     };
@@ -8709,12 +8723,14 @@ function Composer(props: {
         ?? (submittedMode === 'message' ? refusedAtSend(submittedPeer, cap, passed) : null);
       const unbound = submittedMode === 'message' && bubble && pressed ? stillBound(pressed) : null;
       if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound, submittedPlace); return; }
+      // Nothing waits between this and the send: another box never sends or pays for this press.
+      if (submittedMode === 'message' && bubble && !drafts.isLive(submittedPlace)) { passed = null; queue.withdraw(submittedTrack, bubble, submittedText, tr('uiBoxChangedBeforeItWasSent'), submittedPlace); return; }
       // The dial failed, so send never runs and never replaces the bubble: take it away
       // here, or "Sending" stays forever and holds back restoring the host's open ops.
       if (unreachable && bubble) props.actions.dropSending(submittedTrack, bubble);
       const r = unreachable ? { ok: false as const, error: unreachable }
         : submittedMode === 'file'
-        ? await props.actions.file(submittedTrack, submittedFile!, cap, first)
+        ? await props.actions.file(submittedTrack, submittedFile!, cap, first, submittedPlace)
         : await props.actions.send(submittedTrack, submittedText, cap, first, bubble);
       const unchanged = composerRevision === submittedRevision;
       noteBreaker(r);
@@ -8960,6 +8976,8 @@ function Composer(props: {
           const unreachable = refusedAtSend(peer, cap, passed) ?? await dialFirst(t, atPress.card, atPress.dial) ?? refusedAtSend(peer, cap, passed);
           const unbound = pressed ? stillBound(pressed) : null;
           if (unbound) { queue.withdraw(t, bubble, text, unbound, at); return; }
+          // As in the budget path: another box never sends or pays for this press.
+          if (!drafts.isLive(at)) { passed = null; queue.withdraw(t, bubble, text, tr('uiBoxChangedBeforeItWasSent'), at); return; }
           // As in the budget path: a failed dial never reaches send, which would take the bubble away.
           if (unreachable) props.actions.dropSending(t, bubble);
           const r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.send(t, text, cap, undefined, bubble);
@@ -9008,7 +9026,7 @@ function Composer(props: {
           const frozenCap = shown().msat!;
           const atPress = dialAtPress();
           const unreachable = await dialFirst(t, atPress.card, atPress.dial);
-          r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.file(t, frozenFile, frozenCap);
+          r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.file(t, frozenFile, frozenCap, undefined, at);
           // The file reached them: their card is dialled for good, as after a message.
           if (r.ok && atPress.card && t.kind === 'peer') props.actions.doorOpened(t.id);
         }

@@ -268,6 +268,53 @@ describe('another box in the same shell, never built again', () => {
     expect(onFirst(s)).toEqual({ draft: 'beside the file', cards: [] });
   });
 
+  const good = { message_id: 'm1', recipient: A, is_room: false, delivered: true, amount_msat: 2250, fee_paid_msat: 0, max_routing_fee_msat: 7500, total_msat: 9750, sent_at_ms: Date.now() };
+  it.each([['in the same shell', false], ['in a shell built again', true]])('a message queued behind another (%s): never sent through the other box, back where it was pressed', async (_name, rebuilt) => {
+    const s = setup(rebuilt);
+    await go(chat);
+    await press('one');
+    await vi.waitFor(() => expect(s.pending).toHaveLength(1));
+    await press('two');
+    await press('three');
+    s.setOwn(OTHER_BOX);
+    await go(chat);
+    s.pending[0].settle(good);
+    await settled();
+    expect(s.pending.map((p) => p.text)).toEqual(['one']);
+    nothingOnSecond(s);
+    expect($('[data-sending]')).toBeNull();
+    expect(onFirst(s)).toEqual({ draft: '', cards: ['two', 'three'] });
+    s.setOwn(SAMPLE_OWN_ID);
+    await go(chat);
+    await vi.waitFor(() => expect(unsent()).toEqual(['two', 'three']));
+    expect(s.sends()).toBe(1);
+    expect(mount.querySelector('[data-unsent-reason]')!.textContent).toContain('The box changed, or could not be seen, before it was sent. Nothing was paid.');
+  });
+
+  it('the box is not named at the turn of a queued message: it is not sent on a guess', async () => {
+    const s = setup(false);
+    await go(chat);
+    await press('one');
+    await vi.waitFor(() => expect(s.pending).toHaveLength(1));
+    await press('two');
+    s.setOwn(null);
+    s.pending[0].settle(good);
+    await settled();
+    expect(s.sends()).toBe(1);
+    expect(onFirst(s).cards).toEqual(['two']);
+  });
+
+  it('queued behind another on the same box: sent in its turn, once', async () => {
+    const s = setup(false);
+    await go(chat);
+    await press('one');
+    await vi.waitFor(() => expect(s.pending).toHaveLength(1));
+    await press('two');
+    s.pending[0].settle(good);
+    await vi.waitFor(() => expect(s.pending.map((p) => p.text)).toEqual(['one', 'two']));
+    expect(onFirst(s)).toEqual({ draft: '', cards: [] });
+  });
+
   it('typing goes to the box that is there at that key press', async () => {
     const s = setup(false);
     await go(chat);
