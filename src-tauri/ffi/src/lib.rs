@@ -42,6 +42,50 @@ pub fn effective_uid() -> u32 {
     unsafe { libc::getuid() as u32 }
 }
 
+/// IPv4 addresses of the point-to-point interfaces that are up, from the operating
+/// system's own list. A private network such as Tailscale is one of these; Wi-Fi and
+/// Ethernet are not. Nothing is sent and no program is run.
+#[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
+pub fn point_to_point_ipv4() -> std::io::Result<Vec<std::net::Ipv4Addr>> {
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: an out-pointer to a local; on success the list is ours to free below.
+    if unsafe { libc::getifaddrs(&mut list) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let wanted = (libc::IFF_UP | libc::IFF_RUNNING | libc::IFF_POINTOPOINT) as libc::c_uint;
+    let mut found = Vec::new();
+    let mut next = list;
+    while !next.is_null() {
+        // SAFETY: a non-null entry of the list getifaddrs returned, not freed yet.
+        let entry = unsafe { &*next };
+        next = entry.ifa_next;
+        if entry.ifa_addr.is_null() || entry.ifa_flags & wanted != wanted {
+            continue;
+        }
+        // SAFETY: ifa_addr is non-null and every socket address starts with its family.
+        if i32::from(unsafe { (*entry.ifa_addr).sa_family }) != libc::AF_INET {
+            continue;
+        }
+        // SAFETY: an AF_INET address is a sockaddr_in; read without assuming alignment.
+        let addr = unsafe { std::ptr::read_unaligned(entry.ifa_addr.cast::<libc::sockaddr_in>()) };
+        found.push(std::net::Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr)));
+    }
+    // SAFETY: the list from the successful call above, freed once; no reference into it is left.
+    unsafe { libc::freeifaddrs(list) };
+    Ok(found)
+}
+
+#[cfg(all(test, unix, not(any(target_os = "ios", target_os = "android"))))]
+mod interface_tests {
+    /// The machine's own addresses are never printed: only loopback, which every
+    /// computer has and which is not a point-to-point interface, is checked for.
+    #[test]
+    fn the_interface_list_reads_and_leaves_loopback_out() {
+        let found = super::point_to_point_ipv4().expect("interface list");
+        assert!(!found.iter().any(|ip| ip.is_loopback() || ip.is_unspecified()));
+    }
+}
+
 /// The user id of the process at the other end of a connected Unix socket
 /// (macOS `getpeereid`). The MCP endpoint refuses any peer but this user.
 #[cfg(target_os = "macos")]

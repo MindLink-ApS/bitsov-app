@@ -1,5 +1,5 @@
 import { cleanSelfName, shownSelfName } from './selfName';
-import { hostText } from './hostCopy';
+import { hostText, RECIPIENT_OFFLINE } from './hostCopy';
 import { t as tr } from '../i18n';
 import { t, possessive } from '../i18n';
 import { isChainUnavailable, MONEY_NOT_READY } from './readiness';
@@ -246,9 +246,9 @@ export function recipientOffline(error: unknown): boolean {
  * peer's readiness or an offline recipient. Null for anything else, so the
  * caller says its own generic line; host text never reaches the composer.
  */
-export function quoteProblemMessage(error: unknown, name: string): string | null {
+export function quoteProblemMessage(error: unknown, name: string, neverReached = false): string | null {
   if (isChainUnavailable(error)) return tr('chainUnavailable');
-  if (recipientOffline(error)) return t('caContactOfflineTryWhenOnline', name);
+  if (recipientOffline(error)) return t(neverReached ? 'contactNotReachedYet' : 'caContactOfflineTryWhenOnline', name);
   return peerNotReadyMessage(error, name);
 }
 
@@ -265,6 +265,7 @@ export function asActionError(e: unknown): ActionError {
       : code === 'call_hangup_unpayable' ? tr('caCallHangupUnpayable')
       : code === 'call_hangup_above_message_max' ? tr('caCallHangupAboveMessageMax')
       : code === 'call_unsupported' ? tr('caTheirNodeDoesNotTakeCallsYetNothingWas') : hostText(String(message)) };
+    if (code === 'not_dispatched' && message === RECIPIENT_OFFLINE) out.recipient_offline = true;
     if (typeof pending_id === 'string' && pending_id) out.pending_id = pending_id;
     if (typeof operation_id === 'string' && operation_id) out.operation_id = operation_id;
     // Owner approval refusals: only the node's known reasons, and an amount that is one.

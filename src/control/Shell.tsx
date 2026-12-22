@@ -130,7 +130,8 @@ import {
   type ThemePref,
 } from './prefs';
 import { petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
-import { nameInvitedContact, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
+import { addressNote, addressRefusal, startAddress, usableAddress } from './inviteAddress';
+import { markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
 import { selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
@@ -306,6 +307,8 @@ export type Actions = {
   moneyBlocked: () => boolean;
   /** The box is not reachable right now: what is held waits for the connection, not for payments. */
   linkDown?: () => boolean;
+  /** An invite brought this person and the box has not reached them since. */
+  neverReached?: (peer: string) => boolean;
   /** The request was made (open, or pending at the node), with the host's ids for it (#227). */
   approve: (callPeerOrBudget?: string | number) => Promise<ApprovalResult>;
   lock: () => Promise<void>;
@@ -684,7 +687,7 @@ export function ControlCenter(props: Props) {
       const q = await source.priceQuote((t as { id: string }).id);
       if (read === quoteRead && track() && trackKey(track()!) === trackKey(t)) setQuote(q);
     } catch (error) {
-      if (read === quoteRead && track() && trackKey(track()!) === trackKey(t)) setQuoteError(quoteProblemMessage(error, t.kind === 'peer' ? nameOf(t.id) : tr('caThisPeer')) ?? tr('caPriceUnavailableCouldNotReadPeerPrice'));
+      if (read === quoteRead && track() && trackKey(track()!) === trackKey(t)) setQuoteError(quoteProblemMessage(error, t.kind === 'peer' ? nameOf(t.id) : tr('caThisPeer'), t.kind === 'peer' && neverReached(t.id)) ?? tr('caPriceUnavailableCouldNotReadPeerPrice'));
     }
   };
   const [roomQuote, setRoomQuote] = createSignal<RoomQuote | null>(null);
@@ -909,6 +912,7 @@ export function ControlCenter(props: Props) {
   const noticeJoin = (key: string | null | undefined, sign: JoinSign = {}) => untrack(() => {
     const box = ownId();
     if (!box || !key || key.toLowerCase() === box.toLowerCase()) return;
+    markReached(box, key);
     const hit = takeJoined(box, key, sign);
     if (!hit) return;
     const notice = { id: hit.key, name: nameInvitedContact(hit.key, hit.name) };
@@ -918,6 +922,20 @@ export function ControlCenter(props: Props) {
     for (const p of peers()) if (p.connected) noticeJoin(p.node_id, { connected: true });
     for (const e of membrane()) if (e.verdict === 'admitted') noticeJoin(e.sender, { at: e.at });
   });
+  /** The contacts list is the box's current answer, not one kept from before a failed read. */
+  const peersKnown = () => peersLoaded() && !errors.peers && props.ready;
+  const connectedNow = (key: string) => peerById().get(key.trim().toLowerCase())?.connected === true;
+  /**
+   * An invite brought this person, and nothing says the box ever reached them: no
+   * connection seen since, no session, no message either way. Without all of that,
+   * they are only known to be offline.
+   */
+  const neverReached = (key: string): boolean => {
+    const id = key.toLowerCase();
+    const peer = peerById().get(id);
+    return peersKnown() && !peer?.connected && peer?.session !== true
+      && !(threads.t[trackKey({ kind: 'peer', id })]?.length) && notReachedSinceInvite(ownId(), id);
+  };
   const openKey = () => (phoneShell() && phoneTab() !== 'chats') ? null : (track() ? trackKey(track()!) : null);
   createEffect(() => { const key = openKey(); if (key) setThreads('unread', key, 0); });
   const readFocusedMissedCalls = () => {
@@ -1795,6 +1813,11 @@ export function ControlCenter(props: Props) {
       return { ok: false, error };
     } finally { setPairingBlockingActions(n => n - 1); }
   };
+  /** "They're offline" is not said of a person the box has never reached. */
+  const offlineWords = <T,>(t: TrackRef, r: Outcome<T>): Outcome<T> =>
+    !r.ok && r.error.recipient_offline && t.kind === 'peer' && neverReached(t.id)
+      ? { ok: false, error: { ...r.error, message: tr('contactNotReachedUnsent', nameOf(t.id)) } }
+      : r;
   /** A message the node took: show it in the thread with what it paid. */
   const sentOne = (t: TrackRef, receipt: SendReceipt, text: string, entrance = true) => {
     confirmOperation(t, receipt.operation_id, receipt.message_id);
@@ -2259,6 +2282,7 @@ export function ControlCenter(props: Props) {
     spendScoped: () => props.spendScoped === true,
     moneyBlocked,
     linkDown: () => !live(),
+    neverReached,
     callQuote: (peer) => act(() => source.callQuote(peer)),
     placeCallByRing: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true); },
     callView,
@@ -2552,7 +2576,7 @@ export function ControlCenter(props: Props) {
         : Object.fromEntries((roomQuote()?.members ?? []).map((m) => [m.node_id, m.msat]));
       paymentGeneration++;
       const settled = await act(() => source.send(t.id, t.kind === 'room', text, maxMsat, t.kind === 'room' ? memberCaps : undefined, firstContactMsat));
-      const r = settled;
+      const r = offlineWords(t, settled);
       noteUnknownTo(t, r);
       // Classified by error code only. An error's operation_id is a link: the
       // host reuses an id for a resend over a resumable record, and names its
@@ -2727,7 +2751,7 @@ export function ControlCenter(props: Props) {
       const data = await readBase64(file).catch(() => null);
       if (data === null) return { ok: false, error: { code: 'invalid', message: tr('caTheFileCouldNotBeRead') } };
       paymentGeneration++;
-      const r = await act(() => source.fileSend(t.id, file.name, file.type, data, maxMsat, firstContactMsat));
+      const r = offlineWords(t, await act(() => source.fileSend(t.id, file.name, file.type, data, maxMsat, firstContactMsat)));
       void loadBudget();
       void loadWallet();
       if (!r.ok && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) void attempt('quote', () => source.filePrice(), setFilePrice);
@@ -3020,7 +3044,11 @@ export function ControlCenter(props: Props) {
                     nodeRooms={nodeRooms()}
                     moneyBlocked={moneyBlocked()}
                     ownId={ownId()}
-                    connectedNow={(key) => peers().some((p) => p.connected && p.node_id.toLowerCase() === key.trim().toLowerCase())}
+                    remote={props.remote === true}
+                    connectedNow={connectedNow}
+                    peersKnown={peersKnown()}
+                    contacts={() => (peersLoaded() ? peerById() : null)}
+                    onAccepted={() => void loadPeers()}
                     source={source}
                     spend={spend()}
                     now={now()}
@@ -7539,7 +7567,7 @@ function Composer(props: {
    * words for says the price can't be read, and its detail stays behind ⓘ.
    */
   const sendUnavailableLine = (reason: string): string => {
-    const known = quoteProblemMessage(reason, moneyWho());
+    const known = quoteProblemMessage(reason, moneyWho(), !room() && props.actions.neverReached?.(target()) === true);
     if (known) return known;
     if (reason === UPGRADE_FOR_ALL_IN) return tr('uiPriceUnavailable', hostText(reason));
     return tr('caPriceCannotBeReadNow');
@@ -7565,7 +7593,7 @@ function Composer(props: {
     if (doorWanted() && door()) {
       const d = door()!;
       if (d.loading) return tr('uiPriceLoading');
-      if (!d.quote) return quoteProblemMessage(d.error, moneyWho()) ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
+      if (!d.quote) return quoteProblemMessage(d.error, moneyWho(), props.actions.neverReached?.(target()) === true) ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
       if (!Number.isSafeInteger(d.quote.total_msat) || d.quote.total_msat <= 0) return tr('uiPriceUnavailableInvalidPrice');
       // An expired quote is read again when Send is pressed (doorLapsed), with no
       // line of its own; a read card's own quote cannot be read again.
@@ -10101,12 +10129,23 @@ export function setShowLegacyRoomsUi(enabled: boolean) {
   showLegacyRoomsUi = enabled;
 }
 
+/** How long after an accept the app waits before it says the box has not reached the inviter. */
+const ACCEPT_WAIT_MS = 60_000;
+
 function NewTrack(props: {
   nodeRooms: boolean;
   moneyBlocked: boolean;
   ownId: string;
   /** This key is connected right now: then being connected later is no sign an invite was taken. */
   connectedNow: (key: string) => boolean;
+  /** The app reaches its box over the network: reopening the app does not restart the box. */
+  remote: boolean;
+  /** `connectedNow` is the box's current answer. */
+  peersKnown: boolean;
+  /** Everyone the box has now, by key. Null until its list is read. */
+  contacts: () => ReadonlyMap<string, Peer> | null;
+  /** An invite was accepted: read the contacts again. */
+  onAccepted: () => void;
   source: Source;
   spend: SpendView | null;
   now: number;
@@ -10408,11 +10447,28 @@ function NewTrack(props: {
   const [invitee, setInvitee] = createSignal('');
   const [ownIdCopied, setOwnIdCopied] = createSignal<'ok' | 'fail' | null>(null);
   const [addr, setAddr] = createSignal('');
+  // What the person typed is theirs: a start address read later never replaces it.
+  let addrTyped = false;
+  // A refusal waits until they leave the field or press the button.
+  const [addrChecked, setAddrChecked] = createSignal(false);
+  const addrLineId = createUniqueId();
+  const addrRefused = () => (addrChecked() && addr().trim() ? addressRefusal(addr()) : null);
+  createEffect(on(() => props.ownId, (box) => {
+    if (addrTyped) return;
+    setAddr('');
+    if (!box) return;
+    const own = <T,>(read: Promise<T>) => read.catch(() => null);
+    void Promise.all([own(props.source.introductionMine()), own(props.source.inviteAddressMine())]).then(([mineCard, mac]) => {
+      if (active && !addrTyped && untrack(() => props.ownId) === box) setAddr(startAddress(mineCard?.endpoint ?? null, mac));
+    });
+  }));
   const [hours, setHours] = createSignal(72);
   const [made, setMade] = createSignal<{ link: string; until: number } | null>(null);
   const [token, setToken] = createSignal('');
   const [inviteeName, setInviteeName] = createSignal('');
-  const [redeemed, setRedeemed] = createSignal<{ inviter: string; addr: string; name: string } | null>(null);
+  const [redeemed, setRedeemed] = createSignal<{ inviter: string; addr: string; name: string; at: number } | null>(null);
+  /** The box was connected to the inviter at some point since the accept. */
+  const [reached, setReached] = createSignal(false);
   const [errs, setErrs] = createStore<{ create?: string; redeem?: string }>({});
   const [busy, setBusy] = createSignal(false);
 
@@ -10434,6 +10490,20 @@ function NewTrack(props: {
   const button = (what: string) =>
     open() ? what : props.spend?.state === 'pending' ? tr('uiWaitingForApproval') : tr('caApproveFirst');
   const waiting = () => props.spend?.state === 'pending' || props.spend?.state === 'unavailable';
+  const inviterConnected = () => { const r = redeemed(); return !!r && props.peersKnown && props.connectedNow(r.inviter); };
+  createEffect(() => { if (inviterConnected()) setReached(true); });
+  /**
+   * What is true after an accept. The box answers when the invite is stored, which is
+   * before any connection, so "connected" is said only when it lists them as connected.
+   */
+  const acceptState = (r: NonNullable<ReturnType<typeof redeemed>>): { line: string; next?: string } => {
+    if (inviterConnected()) return { line: tr('inviteConnectedWith', r.name) };
+    if (!usableAddress(r.addr)) return { line: tr('inviteAcceptedBadAddress', r.name), next: tr('inviteAskForNewOne') };
+    if (!props.peersKnown) return { line: tr('inviteSaved', r.name) };
+    if (reached()) return { line: tr('inviteSavedAway', r.name) };
+    if (props.now - r.at < ACCEPT_WAIT_MS) return { line: tr('inviteSavedNotConnected', r.name) };
+    return { line: tr('contactNotReachedYet', r.name), next: tr(props.remote ? 'contactNotReachedAsk' : 'contactNotReachedReopen') };
+  };
 
   return (
     <>
@@ -10769,11 +10839,15 @@ function NewTrack(props: {
             data-invite-create
             onSubmit={(e) => {
               e.preventDefault();
+              setAddrChecked(true);
+              // Before the approval: an address that cannot work is not worth one.
+              if (addrRefused()) return;
               void run('create', async () => {
-                const v = await props.source.inviteCreate(invitee(), addr(), hours());
+                const known = props.contacts()?.has(invitee().trim().toLowerCase()) ?? true;
+                const v = await props.source.inviteCreate(invitee(), addr().trim(), hours());
                 // Kept on this device so the owner is told when this person first reaches the box.
                 const key = v.invitee || invitee();
-                rememberInvite(props.ownId, key, inviteeName(), v.expires_at_ms, { made: Date.now(), present: props.connectedNow(key) });
+                rememberInvite(props.ownId, key, inviteeName(), v.expires_at_ms, { made: Date.now(), present: props.connectedNow(key), known });
                 setMade({ link: v.invite_link, until: v.expires_at_ms });
               });
             }}
@@ -10783,7 +10857,10 @@ function NewTrack(props: {
               {tr('caAnInviteIsBoundToOnePersonSKey')}</p>
             <input data-invitee placeholder={tr('caTheirNodeId64Hex')} value={invitee()} onInput={(e) => setInvitee(e.currentTarget.value)} aria-label={tr('caTheirNodeId')} />
             <input data-invitee-name placeholder={tr('inviteeNameOptional')} value={inviteeName()} onInput={(e) => setInviteeName(e.currentTarget.value)} aria-label={tr('inviteeNameOptional')} maxLength={60} />
-            <input data-addr placeholder={tr('caYourNodeSReachableAddressHostPort')} value={addr()} onInput={(e) => setAddr(e.currentTarget.value)} aria-label={tr('caYourNodeSAddress')} />
+            <input data-addr placeholder={tr('caYourNodeSReachableAddressHostPort')} value={addr()} onInput={(e) => { addrTyped = true; setAddrChecked(false); setAddr(e.currentTarget.value); }} onBlur={() => setAddrChecked(true)} aria-label={tr('caYourNodeSAddress')} aria-invalid={addrRefused() ? 'true' : undefined} aria-describedby={addrLineId} />
+            <Show when={addrRefused()} fallback={<Show when={addressNote(addr())}>{(line) => <p class="hint" id={addrLineId} data-addr-note>{line()}</p>}</Show>}>
+              {(line) => <p class="err-note" id={addrLineId} role="alert" data-addr-refused>{line()}</p>}
+            </Show>
             <label class="row">
               <span class="hint">{tr('caValidFor')}</span>
               <select value={hours()} onChange={(e) => setHours(Number(e.currentTarget.value))} aria-label={tr('caValidFor')}>
@@ -10815,9 +10892,16 @@ function NewTrack(props: {
             onSubmit={(e) => {
               e.preventDefault();
               void run('redeem', async () => {
+                // Read before the accept: the box adds the inviter to its contacts with it.
+                const before = props.contacts();
                 const v = await props.source.inviteRedeem(token());
+                const known = before?.has(v.inviter_pubkey.toLowerCase()) ?? true;
+                rememberAccepted(props.ownId, v.inviter_pubkey, { known });
+                // Someone the box already had may have been reached before, unless an earlier invite says not.
+                setReached(known && !notReachedSinceInvite(props.ownId, v.inviter_pubkey));
                 // An invite carries no name: the owner's own name for them, else a short form of the key.
-                setRedeemed({ inviter: v.inviter_pubkey, addr: v.addr, name: nameInvitedContact(v.inviter_pubkey) });
+                setRedeemed({ inviter: v.inviter_pubkey, addr: v.addr, name: nameInvitedContact(v.inviter_pubkey), at: Date.now() });
+                props.onAccepted();
                 setToken('');
               });
             }}
@@ -10830,8 +10914,9 @@ function NewTrack(props: {
             </button>
             <Show when={redeemed()}>
               {(r) => (
-                <div class="ok-note" data-redeemed role="status">
-                  <span data-redeemed-line>{tr('inviteConnectedWith', r().name)}</span>
+                <div class={inviterConnected() ? 'ok-note' : 'hint'} data-redeemed role="status">
+                  <span data-redeemed-line>{acceptState(r()).line}</span>
+                  <Show when={acceptState(r()).next}>{(next) => <div data-redeemed-next>{next()}</div>}</Show>
                   <details>
                     <summary>{tr('uiDetails')}</summary>
                     <code class="address">{r().inviter}</code>

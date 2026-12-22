@@ -12,9 +12,13 @@ import { HOST_COPY_MONEY_DA } from './hostMoneyCopy';
 /** The host's one quote refusal with its own plain advice (control.rs, `price_cap_unavailable`). */
 export const UPGRADE_FOR_ALL_IN = 'Upgrade the node to enforce an all-in message ceiling.';
 
+/** The host's refusal of a send to someone who is not connected (`act::RECIPIENT_OFFLINE`). */
+export const RECIPIENT_OFFLINE = 'They’re offline. Nothing was sent or paid.';
+
 export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ...HOST_COPY_MONEY_DA,
   ['A contact approval requires the exact retry price.', 'En godkendelse af kontakten kræver den præcise pris for det nye forsøg.'],
+  ['This address cannot be used in an invite. Write numbers and a port, like 203.0.113.7:9736.', 'Adressen kan ikke bruges i en invitation. Skriv tal og en port, fx 203.0.113.7:9736.'],
   ['No app storage.', 'Appen har ikke sit lager klar.'],
   ['Your box’s approval ends before this call could end, and the call would stop there. Nothing was sent or paid. Ask the person who set up your box for a new approval.', 'Godkendelsen fra din boks udløber, før opkaldet kan nå at slutte, så opkaldet ville stoppe der. Intet blev sendt eller betalt. Bed den, der har sat din boks op, om en ny godkendelse.'],
   ['The connection changed during authentication.', 'Forbindelsen ændrede sig under godkendelsen.'],
@@ -57,7 +61,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['This call belongs to another node identity. Nothing was paid.', 'Dette opkald hører til en anden boks’ identitet. Intet blev betalt.'],
   ['This call record belongs to another node identity. Nothing was acknowledged or paid.', 'Denne opkaldspost hører til en anden boks’ identitet. Intet blev kvitteret eller betalt.'],
   ["Your node's channel cannot hold this call's reservation right now. Nothing was paid. If your node just restarted, wait a minute and call again. If this keeps happening, add outbound capacity.", 'Din boks’ kanal kan ikke rumme reservationen til dette opkald lige nu. Intet blev betalt. Hvis din boks lige er genstartet, så vent et minut og ring igen. Hvis det bliver ved, så tilføj udgående kapacitet.'],
-  ['They’re offline. Nothing was sent or paid.', 'De er offline. Intet blev sendt eller betalt.'],
+  [RECIPIENT_OFFLINE, 'De er offline. Intet blev sendt eller betalt.'],
   ["Your node could not check whether its channel can hold this call's reservation. Nothing was paid. Try again shortly.", 'Din boks kunne ikke tjekke, om kanalen kan rumme reservationen til dette opkald. Intet blev betalt. Prøv igen om lidt.'],
   ["This app is signed in to your node as its owner, not paired with a spending grant. Your node then keeps no reservation for a call's minutes, so the app cannot pay them. Pair the app with a spending grant to make calls. Nothing was paid.", 'Denne app er logget ind på din boks som ejer og ikke parret med et forbrugsbudget. Så holder din boks ingen reservation til et opkalds minutter, og appen kan ikke betale dem. Par appen med et forbrugsbudget for at ringe. Intet blev betalt.'],
   ['Calls go to contacts you have already paid. Send them a message first. Nothing was paid.', 'Du kan ringe til kontakter, du allerede har betalt. Send dem en besked først. Intet blev betalt.'],
