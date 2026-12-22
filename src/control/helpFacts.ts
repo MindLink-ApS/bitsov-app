@@ -10,10 +10,19 @@ import type { NodeOverview } from './types';
  * so Help follows every read, a read that throws included. Read only; nothing here asks the box.
  */
 const [boxSource, setBoxSource] = createSignal<() => BoxState>(() => 'ukendt');
+// `null` until the app says; then whether its box is elsewhere (a link) or the one it starts itself.
+const [remoteSource, setRemoteSource] = createSignal<() => boolean | null>(() => null);
 const [overview, setOverview] = createSignal<NodeOverview | null>(null);
-/** The app's own page answer; `null` when the app goes away. */
-export const followHelpBox = (read: (() => BoxState) | null) => setBoxSource(() => read ?? (() => 'ukendt' as const));
+/** The app's own page answer and whether its box is elsewhere; `null` when the app goes away. */
+export const followHelpBox = (read: (() => BoxState) | null, remote: (() => boolean | null) | null = null) => {
+  setBoxSource(() => read ?? (() => 'ukendt' as const));
+  setRemoteSource(() => remote ?? (() => null));
+};
 export const helpBox = (): BoxState => boxSource()();
+const helpRemote = () => remoteSource()();
+
+/** The box version this build bundles: the pin scripts/fetch-node-sidecar.sh fetches and verifies. */
+export const BOX_BUNDLED: string = typeof __BOX_BUNDLED__ === 'string' ? __BOX_BUNDLED__ : 'unknown';
 export const noteHelpOverview = (next: NodeOverview | null) => setOverview(next);
 
 /** A drop built with `scripts/package-mac.sh --release` names its version; every other build is a development one. */
@@ -39,23 +48,32 @@ const NETS = ['signet', 'testnet', 'mainnet', 'regtest'];
 /** Each line's only allowed shape. Anything else is `ukendt`; nothing else is ever written. */
 export const HELP_REPORT_SHAPES: [string, RegExp][] = [
   ['app_version', /^(\d{1,4}\.\d{1,4}\.\d{1,6}|udvikling)$/],
-  ['app_build', /^([0-9a-f]{12}|ukendt)$/],
+  ['app_build', /^([0-9a-f]{12}(-dirty)?|ukendt)$/],
   ['app_sprog', /^(da|en|ukendt)$/],
-  ['box_version', /^(v?\d{1,4}\.\d{1,4}\.\d{1,6}(-[a-z0-9.]{1,16})?|ukendt)$/],
+  ['box_version', /^(v?\d{1,4}\.\d{1,4}\.\d{1,6}(-[a-z0-9.]{1,16})?( medfoelgende)?|ukendt)$/],
   ['box_net', /^(signet|testnet|mainnet|regtest|ukendt)$/],
   ['box_tilstand', /^(koerer|starter|traege|stoppet|svarer_ikke|laast|skal_saettes_op|net_afvist|holdt|reparation|link_ulaeseligt|ukendt)$/],
   ['kontakter_forbundet', /^(\d{1,3}|ukendt)$/],
-  ['seneste_afvisninger', /^ukendt$/],
-  ['macos', /^ukendt$/],
-  ['mac_arkitektur', /^ukendt$/],
-  ['tailscale', /^ukendt$/],
-  ['mikrofon', /^ukendt$/],
-  ['notifikationer', /^ukendt$/],
-  ['lokalt_netvaerk', /^ukendt$/],
   ['tid', /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/],
 ];
 
-export type HelpReportInput = { box: BoxState; overview: NodeOverview | null; released?: boolean; version?: string; commit?: string; lang?: string; now?: Date };
+export type HelpReportInput = {
+  box: BoxState; overview: NodeOverview | null;
+  /** Whether the box is elsewhere; `null` or absent when not known. */
+  remote?: boolean | null;
+  /** The box version this build bundles (`BOX_BUNDLED`). */
+  bundled?: string;   released?: boolean; version?: string; commit?: string; lang?: string; now?: Date;
+};
+
+/**
+ * The box's version, from a true source only. The host has no running box's release to give
+ * (`overview.version` is its API label, "api v2", never a release). A release build's own box
+ * on this computer is the build it bundles: said as that, "medfoelgende". Anything else is unknown.
+ */
+function boxVersion(input: HelpReportInput): string {
+  const released = input.released ?? APP_RELEASED;
+  return released && input.remote === false ? `${input.bundled ?? BOX_BUNDLED} medfoelgende` : UNKNOWN;
+}
 
 /**
  * The text for whoever helps: fixed keys, each value checked against its own shape. No id,
@@ -69,7 +87,7 @@ export function helpReport(input: HelpReportInput): string {
     app_version: (input.released ?? APP_RELEASED) && VERSION.test(input.version ?? APP_VERSION) ? (input.version ?? APP_VERSION) : 'udvikling',
     app_build: input.commit ?? APP_COMMIT,
     app_sprog: input.lang ?? language(),
-    box_version: o?.version ?? UNKNOWN,
+    box_version: boxVersion(input),
     box_net: o?.network && NETS.includes(o.network) ? o.network : UNKNOWN,
     box_tilstand: input.box,
     kontakter_forbundet: peers,
@@ -82,4 +100,4 @@ export function helpReport(input: HelpReportInput): string {
   return ['BitSov hjaelp-oplysninger', ...lines].join('\n');
 }
 
-export const currentHelpReport = () => helpReport({ box: helpBox(), overview: overview() });
+export const currentHelpReport = () => helpReport({ box: helpBox(), overview: overview(), remote: helpRemote() });

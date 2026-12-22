@@ -221,6 +221,12 @@ export function appVersion(env: Record<string, string | undefined> = {}): string
   if (/^\d+\.\d+\.\d+$/.test(named)) return named;
   try { return String(JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).version ?? 'unknown'); } catch { return 'unknown'; }
 }
+// The box version this checkout bundles: the pin in scripts/fetch-node-sidecar.sh, which fetches,
+// verifies and places that build (a release checks the bundled box is it). Nothing else is read.
+export function bundledBoxTag(script: string = readFileSync(resolve(root, 'scripts/fetch-node-sidecar.sh'), 'utf8')): string {
+  const tag = /^TAG="(v\d{1,4}\.\d{1,4}\.\d{1,6}(-[a-z0-9.]{1,16})?)"$/m.exec(script)?.[1];
+  return tag ?? 'unknown';
+}
 // Only a release (scripts/package-mac.sh --release) shows its version; every other build says it is a development one.
 export function appReleased(env: Record<string, string | undefined> = {}): boolean {
   return env.BITSOV_RELEASE === '1' && /^\d+\.\d+\.\d+$/.test(env.BITSOV_APP_VERSION?.trim() ?? '');
@@ -311,6 +317,7 @@ export default defineConfig({
     __APP_COMMIT__: JSON.stringify(appCommit(process.env)),
     __APP_VERSION__: JSON.stringify(appVersion(process.env)),
     __APP_RELEASED__: JSON.stringify(appReleased(process.env)),
+    __BOX_BUNDLED__: JSON.stringify(bundledBoxTag()),
   },
   plugins: [solid(), assistantDevCsp(), uiE2eDriver(), releaseFlagsPlugin(process.env)],
   clearScreen: false,

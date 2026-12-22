@@ -8,7 +8,9 @@ import type { NodeOverview } from '../src/control/types';
 import type { NodeStatus } from '../src/onboarding/pairing';
 import { appDa, appEn } from '../src/appCopy';
 import { setLanguagePref } from '../src/i18n';
-import { appReleased } from '../vite.config';
+import { appReleased, bundledBoxTag } from '../vite.config';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 // Made-up values that look private, put together here so that no scan of the source mistakes them for real ones.
 const IP = [100, 101, 102, 103].join('.');
@@ -34,7 +36,7 @@ describe('the text for whoever helps', () => {
   afterEach(() => { setLanguagePref('en'); });
 
   it('carries none of the canaries, however they are put in', () => {
-    const text = helpReport({ box: 'koerer', overview: overview(), released: true, version: '0.1.4', commit: loud, lang: loud });
+    const text = helpReport({ box: 'koerer', remote: false, bundled: loud, overview: overview(), released: true, version: '0.1.4', commit: loud, lang: loud });
     for (const c of CANARIES) expect(text, c).not.toContain(c);
     expect(text).not.toMatch(/[0-9a-f]{8}/i);
     // No run of six digits outside the time, no path or address signs, nothing outside ASCII.
@@ -46,17 +48,46 @@ describe('the text for whoever helps', () => {
   it('is the fixed lines only, each in its own shape, and unknown for anything else', () => {
     const odd = ['', ' ', '9.9', '1.2.3.4', 'Anna', 'x'.repeat(40), '-1', '1e3', 'NaN', 'mainnet2', '<script>', '0.1.4 ', 'v', '1000'];
     for (const value of odd) {
-      const text = helpReport({ box: 'koerer', overview: overview({ version: value, network: value, connected_peers: Number(value) }), commit: value, lang: value, released: true, version: value });
+      const text = helpReport({ box: 'koerer', remote: false, bundled: value, overview: overview({ version: value, network: value, connected_peers: Number(value) }), commit: value, lang: value, released: true, version: value });
       const lines = text.split('\n');
       expect(lines[0]).toBe('BitSov hjaelp-oplysninger');
       expect(lines.slice(1).map((l) => l.split(': ')[0])).toEqual(HELP_REPORT_SHAPES.map(([k]) => k));
       lines.slice(1).forEach((line, i) => expect(line.slice(HELP_REPORT_SHAPES[i][0].length + 2), line).toMatch(HELP_REPORT_SHAPES[i][1]));
     }
-    const good = helpReport({ box: 'koerer', overview: overview({ version: '0.3.0-rc26', network: 'signet', connected_peers: 3 }),
+    const good = helpReport({ box: 'koerer', remote: false, bundled: 'v0.3.0-rc25', overview: overview({ version: 'api v2', network: 'signet', connected_peers: 3 }),
       released: true, version: '0.1.4', commit: '0123456789ab', lang: 'da', now: new Date('2026-12-22T10:00:00Z') });
-    expect(good).toContain('app_version: 0.1.4\napp_build: 0123456789ab\napp_sprog: da\nbox_version: 0.3.0-rc26\nbox_net: signet\nbox_tilstand: koerer\nkontakter_forbundet: 3');
-    expect(good).toContain('tailscale: ukendt\nmikrofon: ukendt');
+    expect(good).toContain('app_version: 0.1.4\napp_build: 0123456789ab\napp_sprog: da\nbox_version: v0.3.0-rc25 medfoelgende\nbox_net: signet\nbox_tilstand: koerer\nkontakter_forbundet: 3');
+    expect(good).toContain('kontakter_forbundet: 3\ntid: ');
     expect(good.endsWith('tid: 2026-12-22T10:00:00.000Z')).toBe(true);
+  });
+
+  it('takes the box version from a true source only, never the API label', () => {
+    // What the host hands the page for a real node's owner /status (control.rs node_overview):
+    // the node's `version` is its protocol number, which the host writes as "api v2".
+    const host: NodeOverview = JSON.parse(`{"node_id":"${NODE}","status":"ok","version":"api v2","connected_peers":2,"e2ee_sessions":1,
+      "pending_deliveries":0,"lightning_available":true,"block_height":230000,"uptime_secs":61,"lightning_backend":"ldk","chain_backend":"esplora",
+      "capabilities":["energy_v1"],"network":"signet","read_at":1}`);
+    const lines = (over: Partial<Parameters<typeof helpReport>[0]>) => helpReport({ box: 'koerer', overview: host, released: true, version: '0.1.4', bundled: 'v0.3.0-rc25', ...over });
+    // A release's own box on this computer is the build it bundles, and says so.
+    expect(lines({ remote: false })).toContain('box_version: v0.3.0-rc25 medfoelgende\nbox_net: signet\nbox_tilstand: koerer\nkontakter_forbundet: 2');
+    // A box elsewhere, a box not yet known to be this one, or a development build: no true version.
+    expect(lines({ remote: true })).toContain('box_version: ukendt');
+    expect(lines({ remote: null })).toContain('box_version: ukendt');
+    expect(lines({ remote: false, released: false })).toContain('box_version: ukendt');
+    expect(lines({ remote: false })).not.toContain('api');
+  });
+
+  it('the bundled version is the pin the fetch script verifies', () => {
+    const script = readFileSync(resolve(__dirname, '../scripts/fetch-node-sidecar.sh'), 'utf8');
+    const pin = /^TAG="([^"]+)"$/m.exec(script)![1];
+    expect(bundledBoxTag()).toBe(pin);
+    expect(helpReport({ box: 'koerer', overview: null, released: true, version: '0.1.4', remote: false, bundled: bundledBoxTag() })).toContain(`box_version: ${pin} medfoelgende`);
+    expect(bundledBoxTag('TAG="v1.2.3"; rm -rf /')).toBe('unknown');
+    expect(bundledBoxTag('# no pin')).toBe('unknown');
+  });
+
+  it('a development build may say it has changes', () => {
+    expect(helpReport({ box: 'ukendt', overview: null, commit: '0123456789ab-dirty' })).toContain('app_build: 0123456789ab-dirty');
   });
 
   it('says a development build is one, and works with no box at all', () => {
