@@ -484,3 +484,119 @@ for (const lang of ['en', 'da'] as const) {
     });
   }
 }
+
+// The chat's nav bar on a phone: a title with no contact button (a room, a card read before its
+// contact row) stays on the first line above the price, and a banner above the chat never sits
+// under the back chevron: the bar comes first, the banner after it.
+test('a bare thread title sits above the price line, not across it', async ({ page }) => {
+  await page.goto(`${preview}?scene=list&lang=en`);
+  await page.locator('[data-phone-list] [data-track^="peer:"]').first().click();
+  await expect(page.locator('section.track > .track-head > .thread-meta')).toBeVisible();
+  // As a room or an unloaded contact renders it: the h1 straight in the header.
+  await page.evaluate(() => {
+    const btn = document.querySelector('section.track > .track-head > .track-title-btn')!;
+    btn.replaceWith(btn.querySelector('h1')!);
+  });
+  const r = await page.evaluate(() => {
+    const h = document.querySelector('section.track > .track-head > h1')!.getBoundingClientRect();
+    const m = document.querySelector('section.track > .track-head > .thread-meta')!.getBoundingClientRect();
+    return { titleBottom: h.bottom, metaTop: m.top, titleH: h.height };
+  });
+  expect(r.titleH).toBeGreaterThan(0);
+  expect(r.titleBottom).toBeLessThanOrEqual(r.metaTop + 0.5);
+});
+
+test('a banner above the chat never sits under the back chevron', async ({ page }) => {
+  await page.goto(`${preview}?scene=list&lang=en`);
+  await page.locator('[data-phone-list] [data-track^="peer:"]').first().click();
+  await expect(page.locator('section.track > .track-head')).toBeVisible();
+  // An in-flow banner (an intro notice, the notification offer) before the header in the DOM.
+  await page.evaluate(() => {
+    const p = document.createElement('p');
+    p.className = 'ok-note intro-notice';
+    p.setAttribute('data-test-banner', '');
+    p.textContent = 'Connected to Robin from their introduction. Nothing was paid. Open conversation';
+    const head = document.querySelector('section.track > .track-head')!;
+    head.parentElement!.insertBefore(p, head);
+  });
+  const r = await page.evaluate(() => {
+    const box = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+    const back = box('section.track > .phone-back');
+    const head = box('section.track > .track-head');
+    const banner = box('[data-test-banner]');
+    return { backTop: back.top, backBottom: back.bottom, headTop: head.top, headBottom: head.bottom, bannerTop: banner.top, bannerBottom: banner.bottom };
+  });
+  // The chevron lines up with the bar, and the banner is drawn below both.
+  expect(r.backTop).toBeGreaterThanOrEqual(r.headTop - 0.5);
+  expect(r.backBottom).toBeLessThanOrEqual(r.headBottom + 0.5);
+  expect(r.bannerTop).toBeGreaterThanOrEqual(r.headBottom - 0.5);
+});
+
+
+// Tapping the subtitle opens the price panel: each of its lines is really on screen and on top
+// (hit-tested, not only measured), with a touch and with a mouse; closed again, Call takes its own tap.
+for (const touch of [true, false]) {
+  test.describe(touch ? 'touch' : 'mouse', () => {
+    test.use({ hasTouch: touch, isMobile: touch });
+    test(`the price panel opened from the subtitle is visible and on top (${touch ? 'touch' : 'mouse'})`, async ({ page }) => {
+      await page.goto(`${preview}?scene=list&lang=en`);
+      await page.locator('[data-phone-list] [data-track^="peer:"]').first().click();
+      const summary = page.locator('section.track > .track-head .head-info > summary');
+      await expect(summary).toBeVisible();
+      if (touch) await summary.tap(); else await summary.click();
+      await expect(page.locator('section.track > .track-head .head-info')).toHaveAttribute('open', '');
+      const lines = await page.evaluate(() => {
+        const panel = document.querySelector<HTMLElement>('section.track > .track-head .head-panel')!;
+        return [...panel.querySelectorAll<HTMLElement>('p, dt, dd')].filter((e) => e.getBoundingClientRect().height > 0).map((e) => {
+          const r = e.getBoundingClientRect();
+          const x = r.left + Math.min(r.width / 2, 20), y = r.top + r.height / 2;
+          const top = document.elementFromPoint(x, y);
+          return { text: e.textContent, inView: y > 0 && y < window.innerHeight && x > 0 && x < window.innerWidth, onTop: !!top && panel.contains(top) };
+        });
+      });
+      expect(lines.length, 'the panel has lines').toBeGreaterThan(0);
+      for (const l of lines) expect(l, String(l.text)).toMatchObject({ inView: true, onTop: true });
+      await page.keyboard.press('Escape');
+      await expect(page.locator('section.track > .track-head .head-info')).not.toHaveAttribute('open', '');
+      const callHit = await page.evaluate(() => {
+        const call = document.querySelector<HTMLElement>('section.track > .track-head .call-buttons button');
+        if (!call) return null;
+        const r = call.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!top && call.contains(top);
+      });
+      expect(callHit, 'Call takes its own tap').toBe(true);
+    });
+  });
+}
+
+// With the new header in a chat, the emoji picker, the message field and Send are all on screen
+// and each takes its own tap (hit-tested, not only measured); a pick lands in the draft.
+test('emoji picker in a chat: picker, message field and Send are all visible and tappable', async ({ page }) => {
+  await page.goto(`${preview}?scene=budget-open&lang=en`);
+  await page.locator('[data-phone-list] [data-track^="peer:"]').first().click();
+  await expect(page.locator('section.track > .track-head > .thread-meta')).toBeVisible();
+  const field = page.locator('[data-composer-bar] textarea');
+  await field.tap();
+  await field.fill('hi');
+  await page.locator('[data-emoji]').tap();
+  await expect(page.locator('[data-emoji-picker]')).toBeVisible();
+  const hits = await page.evaluate(() => {
+    const at = (sel: string) => {
+      const el = document.querySelector<HTMLElement>(sel);
+      if (!el) return { sel, found: false };
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const top = document.elementFromPoint(x, y);
+      return { sel, found: true, inView: r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth, onTop: !!top && el.contains(top) };
+    };
+    return [at('[data-emoji-picker] [data-emoji-search]'), at('[data-emoji-picker] [data-emoji-pick]'), at('[data-composer-bar] textarea'), at('[data-send]')];
+  });
+  for (const h of hits) expect(h, h.sel).toMatchObject({ found: true, inView: true, onTop: true });
+  // The picker sits below the header, never under it.
+  const clear = await page.evaluate(() => document.querySelector('section.track > .track-head')!.getBoundingClientRect().bottom <= document.querySelector('[data-emoji-picker]')!.getBoundingClientRect().top + 0.5);
+  expect(clear, 'the picker is below the header').toBe(true);
+  const first = await page.locator('[data-emoji-picker] [data-emoji-pick]').first().getAttribute('data-emoji-pick');
+  await page.locator('[data-emoji-picker] [data-emoji-pick]').first().tap();
+  await expect(field).toHaveValue(`hi${first}`);
+});

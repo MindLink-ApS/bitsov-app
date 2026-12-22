@@ -60,6 +60,8 @@ import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } f
 import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
 import { batch, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
+import { Portal } from 'solid-js/web';
+import { HEAD_SPIN_TIMEOUT_MS, headChip, headStatus, headStatusShown, headStatusWord, type HeadStatus } from './threadHead';
 import { createStore, produce, reconcile } from 'solid-js/store';
 import { qrSvg } from '../qr';
 import type { Proposal } from './ai';
@@ -142,6 +144,7 @@ import {
   asActionError,
   peerNotReadyMessage,
   quoteProblemMessage,
+  recipientOffline,
   admissionCopy,
   undeliveredCopy,
   appRoomLeft,
@@ -2920,7 +2923,7 @@ export function ControlCenter(props: Props) {
   const streamNote = { show: () => moneyBlocked() && !phoneShell(), note: moneyNotice, frame: (d: 1 | -1) => setStreamFrames((n) => n + d) };
 
   return (
-    <div class="cc" data-phone-shell={phoneShell() ? "true" : undefined} classList={{ 'no-context': !props.active }} data-mode={source.mode}
+    <div class="cc" data-phone-shell={phoneShell() ? "true" : undefined} data-phone-in-chat={phoneShell() && phoneTab() === 'chats' && track() !== null ? 'true' : undefined} classList={{ 'no-context': !props.active }} data-mode={source.mode}
       data-swipe-call={!['idle', 'ended'].includes(callView().phase) || !['idle', 'ended'].includes(meetingView().phase)}>
       <Show when={props.active && !isMobilePlatform()}>
         <OwnerApprovalSheets approvals={approvals()} error={approvalsError()} now={now()}
@@ -3002,7 +3005,15 @@ export function ControlCenter(props: Props) {
       <Show when={props.active} fallback={<section class="track">{props.firstRun}</section>}>
         <StreamNoteContext.Provider value={streamNote}>
         <section class="track" aria-label={tr('caTrack')} hidden={phoneShell() && (phoneTab() !== 'chats' || track() === null)} inert={walletTab() !== null || contextOpen()}>
-          <Show when={track()}><button type="button" class="link ios-back" data-ios-back="thread" onClick={phoneBack}><Show when={phoneShell()}><span aria-hidden="true">‹ </span></Show>{tr('uiBack')}</button></Show>
+          <Show when={track()}>
+            <Show when={phoneShell()} fallback={<button type="button" class="link ios-back" data-ios-back="thread" onClick={phoneBack}>{tr('uiBack')}</button>}>
+              {/* The phone's nav bar: a chevron alone, with its word for a screen reader. */}
+              <button type="button" class="ios-back phone-back" data-ios-back="thread" aria-label={tr('uiBack')} onClick={phoneBack}>
+                <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7" /></svg>
+                <span class="sr-only">{tr('uiBack')}</span>
+              </button>
+            </Show>
+          </Show>
           <Show when={!phoneShell()}>
             {props.offline}
             {/* The chain source is a Settings → Node fact, never a banner over the chat or a call. */}
@@ -3252,6 +3263,10 @@ export function ControlCenter(props: Props) {
         <Show when={phoneTab() === 'you'}>
           <section class="phone-page" data-phone-you inert={contextOpen()} aria-label={tr('uiYou')}>
             <h1>{tr('uiYou')}</h1>
+            <button type="button" class="phone-node-status in-you" data-pill={pill().tone} aria-haspopup="dialog" onClick={() => openPhoneSettings('node')}>
+              <span class={`dot ${pill().tone}`} classList={{ live: pill().live }} aria-hidden="true" />
+              <span class="what">{pill().text}</span>
+            </button>
             <button class="primary" data-phone-share onClick={() => openPhoneSettings('frontdoor')}>{tr('phoneShare')}</button>
             <button class="soft" data-phone-settings onClick={() => openPhoneSettings('body')}>{tr('uiProfileAndSettings')}</button>
             <button class="soft" data-phone-devices onClick={() => openPhoneSettings('devices')}>{tr('phoneAddDevice')}</button>
@@ -3808,7 +3823,17 @@ function Rail(props: {
 
   return (
     <nav class={props.phone ? 'phone-chat-list' : 'rail'} hidden={props.hidden} ref={props.listRef} tabindex={props.phone ? -1 : undefined} data-phone-list={props.phone ? '' : undefined} classList={{ 'rail-setup': !props.active }} aria-label={tr(props.phone ? 'phoneChats' : 'uiTracks')} inert={props.behind}>
-      <Show when={props.phone}><h1>{tr('phoneChats')}</h1></Show>
+      <Show when={props.phone}>
+        <div class="phone-list-head">
+          <h1>{tr('phoneChats')}</h1>
+          {/* The box's state lives here on a phone, not over every chat: a dot, and its words when they matter. */}
+          <button type="button" class="phone-node-status" data-phone-node-status data-pill={props.pill.tone} title={tr('uiOpenNodeSettings', props.pill.text)}
+            aria-haspopup="dialog" onClick={() => (props.onNode ?? props.onProfile)()} disabled={!props.active}>
+            <span class={`dot ${props.pill.tone}`} classList={{ live: props.pill.live }} aria-hidden="true" />
+            <span class="what">{props.pill.text}</span>
+          </button>
+        </div>
+      </Show>
       <Show when={!props.phone}>
       <div class="mark" role="img" aria-label={tr('uiBrandName')} data-brand-mark>
         <img src={brandMark} alt="" width="32" height="32" />
@@ -4019,6 +4044,8 @@ function TrackHead(props: {
   onContact?: () => void;
   verified?: boolean;
   keyChanged?: boolean;
+  /** Where a chat puts its rate, status and refresh: right after the name, which truncates first. */
+  metaRef?: (el: HTMLElement) => void;
 }) {
   return (
     <header class="track-head">
@@ -4026,6 +4053,7 @@ function TrackHead(props: {
         when={props.onContact}
         fallback={<h1>{props.title}</h1>}
       >
+        <span class="head-avatar" aria-hidden="true">{initials(props.title)}</span>
         <button
           type="button"
           class="track-title-btn"
@@ -4046,6 +4074,7 @@ function TrackHead(props: {
           </Show>
         </button>
       </Show>
+      <Show when={props.metaRef}><div class="thread-meta" data-thread-meta ref={(el) => props.metaRef?.(el)} /></Show>
       <div class="sub">{props.sub}</div>
       {props.extra}
       <button
@@ -4227,13 +4256,10 @@ function Conversation(props: {
   const scrolledByPerson = (e: Event) => { if (e.type !== 'pointerdown' || e.target === stream) release(); };
 
   const callGateId = createUniqueId();
+  // The rate, status and refresh the composer puts beside the name.
+  const [metaSlot, setMetaSlot] = createSignal<HTMLElement>();
   const sub = () =>
-    props.track.kind === 'peer' ? (
-      <span class="row" style={{ gap: 'var(--s-2)' }}>
-        {/* The node key lives on the contact sheet under Technical, not next to the name. */}
-        <span class={`dot ${props.peer?.connected ? 'ok' : ''}`} />
-      </span>
-    ) : (
+    props.track.kind === 'peer' ? undefined : (
       <span class="id">
         {props.members === null ? tr('chatReadingMembers') : tr('chatMembers', props.members.length, tr(props.nodeRooms ? 'chatLegacyRoom' : 'chatRoomsUnavailable'))}
       </span>
@@ -4244,6 +4270,7 @@ function Conversation(props: {
       <TrackHead
         title={props.name}
         sub={sub()}
+        metaRef={setMetaSlot}
         extra={
           <Show when={props.track.kind === 'peer' && props.peer ? props.track.id : null}>
             {(peer) => <CallButtons peer={peer()} name={peerPlainName(peer())} blocked={props.moneyBlocked} actions={props.actions} offline={props.peer?.connected === false} gateId={callGateId} />}
@@ -4430,6 +4457,8 @@ function Conversation(props: {
         noChannel={props.noChannel}
         hasPending={pendingCards().length > 0 || Boolean(props.spend?.pending) || Boolean(props.budget && props.budget.unsettled_msat > 0)}
         pendingKey={pendingKey()}
+        headSlot={metaSlot()}
+        peerConnected={props.track.kind === 'peer' ? props.peer?.connected : undefined}
       />
     </>
   );
@@ -6683,9 +6712,11 @@ type PayReview =
  * tall composer keeps scrolling while either is open and neither is clipped by it. Each sits
  * above its button inside the visual viewport and follows the button while the composer,
  * the chat or the viewport moves. While the button is scrolled out of the composer, the
- * overlay waits at the composer's edge. Placement only: it never sends, pays or approves.
+ * overlay waits at the composer's edge. With `clear`, it sits above that element as well (the
+ * emoji picker stays above the whole message bar, so the field and Send are never under it when
+ * the bar wraps onto two lines). Placement only: it never sends, pays or approves.
  */
-function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'end'): () => void {
+function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'end', clear?: HTMLElement): () => void {
   const gap = 8, edge = 8;
   const place = () => {
     if (!pop.isConnected || !anchor.isConnected) return;
@@ -6696,9 +6727,15 @@ function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'e
     const viewBottom = Math.min(layoutH, viewTop + (vv?.height ?? layoutH));
     const viewRight = Math.min(layoutW, viewLeft + (vv?.width ?? layoutW));
     const a = anchor.getBoundingClientRect();
+    const above = clear?.isConnected ? Math.min(a.top, clear.getBoundingClientRect().top) : a.top;
     const box = anchor.closest('.composer')?.getBoundingClientRect();
-    const top = Math.min(box ? Math.min(Math.max(a.top, box.top), box.bottom) : a.top, viewBottom);
-    pop.style.setProperty('--overlay-room', `${Math.max(0, top - gap - viewTop - edge)}px`);
+    const top = Math.min(box ? Math.min(Math.max(above, box.top), box.bottom) : above, viewBottom);
+    // Not over the chat's own bar (name, price, Call) while a good part of the screen is left
+    // under it; with very large text it is not, and the overlay may reach over the bar instead
+    // of shrinking to nothing.
+    const head = anchor.closest('.track')?.querySelector(':scope > .track-head')?.getBoundingClientRect();
+    const ceiling = head && top - gap - edge - head.bottom >= 0.4 * layoutH ? Math.max(viewTop, head.bottom) : viewTop;
+    pop.style.setProperty('--overlay-room', `${Math.max(0, top - gap - ceiling - edge)}px`);
     pop.style.bottom = `${layoutH - (top - gap)}px`;
     const w = pop.offsetWidth;
     const want = align === 'start' ? a.left : a.right - w;
@@ -6876,6 +6913,10 @@ function Composer(props: {
   hasPending?: boolean;
   /** What `hasPending` stands on: the composer's check folds away after "nothing pending" until this changes. */
   pendingKey?: string;
+  /** The thread header's slot: the rate chip, status, refresh and ⓘ go there, not under the input. */
+  headSlot?: HTMLElement;
+  /** The node's own word on this contact's link: true, false, or not known. */
+  peerConnected?: boolean;
   paidWaiting?: PaidWaiting | null;
   /** The wallet was read and has no channel: nobody could pay an invoice made now. */
   noChannel?: boolean;
@@ -6936,7 +6977,7 @@ function Composer(props: {
   let emojiPicker: HTMLDivElement | undefined;
   createEffect(() => {
     if (!emojiOpen()) return;
-    if (emojiPicker && emojiBtn) onCleanup(followAnchor(emojiPicker, emojiBtn, 'start'));
+    if (emojiPicker && emojiBtn) onCleanup(followAnchor(emojiPicker, emojiBtn, 'start', emojiBtn.closest<HTMLElement>('[data-composer-bar]') ?? undefined));
     // Escape closes the picker and returns focus to the emoji button; opening moves focus into
     // it without scrolling, since the picker is already placed where it can be seen.
     queueMicrotask(() => emojiPicker?.querySelector<HTMLElement>('[data-emoji-pick]')?.focus({ preventScroll: true }));
@@ -7258,7 +7299,9 @@ function Composer(props: {
         setDraft('');
         setPaidLine(null);
         setRaisedFrom(null);
-        setDoor(null);
+        // A quote already read for the chat just opened is its own: keep it, or its
+        // read would start again (and a Send pressed on it would wait for that).
+        if (untrack(door)?.peer !== target()) setDoor(null);
         dropRecording();
         setFile(null);
         if (fileInput) fileInput.value = '';
@@ -8889,6 +8932,195 @@ function Composer(props: {
     return tr('firstSpendCompleteForm');
   };
 
+  // ---- the thread header's meta: rate chip, status, refresh, ⓘ ---------------
+  /** A refusal or problem with the price, never "loading": the header shows it behind ⓘ. */
+  const headProblem = (): string | null => {
+    const p = priceProblem();
+    return p && p !== tr('uiPriceLoading') ? p : null;
+  };
+  const headLoading = () => priceProblem() === tr('uiPriceLoading');
+  /** The recipient's node refused as offline: the header says offline whatever the peer list last said. */
+  const headOffline = () =>
+    !room() && (recipientOffline(props.quote?.send_unavailable) || recipientOffline(door()?.error) || headProblem() === tr('caContactOfflineTryWhenOnline', moneyWho()));
+  // A room's members each have their own reachability, which the header does not know: it never
+  // claims online for a room, and shows its member count (in the chip) instead.
+  const status = (): HeadStatus => room()
+    ? (props.linkDown ? 'connecting' : 'unknown')
+    : headStatus({ linkDown: !!props.linkDown, connected: props.peerConnected, offline: headOffline(), loading: headLoading() });
+  /** The all-in ceiling Send caps at: the first line behind ⓘ, never the chip. Display only. */
+  const ceilingMsat = () => (headProblem() || headLoading() ? null : messageShown().msat);
+  /** The door's two parts for a first contact (or a readmission): what it takes to reach them, then per message. */
+  const doorParts = () => (headProblem() || headLoading() ? null : readmitPrice() ?? (doorWanted() ? doorQuote() : null));
+  /**
+   * The chip: the contact's own price per message, without the network fee.
+   * A first contact's message part; a room's member prices summed. Display
+   * only: what Send caps at and pays is the ceiling, unchanged.
+   */
+  const chipMsat = (): number | null => {
+    if (ceilingMsat() === null) return null;
+    const door = doorParts();
+    if (door) return door.message_msat;
+    if (room()) {
+      const r = props.roomQuote;
+      return r ? r.members.reduce((sum, m) => sum + m.msat, 0) : null;
+    }
+    // A resume's cap also holds the admission already paid and the fee allowance: that is the
+    // ceiling behind ⓘ. The chip stays their price per message, as for any other message.
+    const c = props.cost;
+    if (!c || !props.quote) return null;
+    return Math.max(0, c.msat - (props.quote.max_routing_fee_msat ?? 0));
+  };
+  const chipText = () => headChip(chipMsat(), messageShown().estimate, room() ? props.roomQuote?.members.length : undefined);
+  const chipTitle = () => headProblem() ?? (ceilingMsat() !== null ? tr('headCeiling', headChip(ceilingMsat(), false)) : tr('headPriceUnknown'));
+  // The ⓘ panel closes on Escape (one layer at a time) and on a tap outside it.
+  const [headOpen, setHeadOpen] = createSignal(false);
+  let headInfo: HTMLDetailsElement | undefined;
+  const closeHead = () => { if (headInfo) headInfo.open = false; setHeadOpen(false); };
+  createEffect(() => {
+    if (!headOpen()) return;
+    onCleanup(onEscape(() => { closeHead(); headInfo?.querySelector('summary')?.focus(); }));
+    const outside = (e: PointerEvent) => { if (headInfo && e.target instanceof Node && !headInfo.contains(e.target)) closeHead(); };
+    document.addEventListener('pointerdown', outside, true);
+    onCleanup(() => document.removeEventListener('pointerdown', outside, true));
+  });
+  /**
+   * The refresh spins while our box connects or the price is read, for at most
+   * HEAD_SPIN_TIMEOUT_MS: then it stops and is the retry mark, and a tap starts
+   * another round.
+   */
+  const wantsSpin = () => !!props.linkDown || headLoading();
+  const [spinStalled, setSpinStalled] = createSignal(false);
+  const [spinRound, setSpinRound] = createSignal(0);
+  createEffect(on([wantsSpin, spinRound], ([want]) => {
+    setSpinStalled(false);
+    if (!want) return;
+    const timer = setTimeout(() => setSpinStalled(true), HEAD_SPIN_TIMEOUT_MS);
+    onCleanup(() => clearTimeout(timer));
+  }));
+  const spinning = () => wantsSpin() && !spinStalled();
+  const refreshTap = () => {
+    if (spinStalled()) setSpinRound((n) => n + 1);
+    retryPrice();
+  };
+  /** A line under the price that asks something of the owner now: it stays in sight there. */
+  const priceNeedsAction = () =>
+    paidLine() !== null || readmitPrice() !== null || refusedHere() !== null || (priceProblem() !== null && cardExpired()) ||
+    (raisedFrom() !== null && (messageShown().msat ?? 0) > raisedFrom()!);
+  /**
+   * Why Send is off, in sight as one short line once there is something to send. Not said
+   * twice: a price problem is the header's (its status, its mark and ⓘ), a phone that cannot
+   * spend keeps its own words (`data-send-gate-line`), and a send already under way is its
+   * bubble. In the normal case (Send on) nothing is said under the input.
+   */
+  const reasonInSight = () => {
+    if (!draft().trim()) return false;
+    const r = disabledReason();
+    if (r === null || phoneGate() !== null || busy()) return false;
+    return !(priceProblem() !== null && r === priceProblem());
+  };
+  /** A room says nothing of a status it does not know: its chip already names the members. */
+  const roomQuiet = () => room() && status() === 'unknown';
+  const gateInSight = () => (mode() === 'message' && draft().trim() && disabled() && disabledReason()?.startsWith(phoneGate() ?? '\u0000') ? phoneGate() : null);
+  const headMeta = () => (
+    <>
+      <details class="composer-info head-info" data-composer-info ref={(el) => { headInfo = el; }} onToggle={(e) => setHeadOpen(e.currentTarget.open)}>
+        <summary
+          aria-label={tr('headStatusDetails', roomQuiet() ? chipText() : headStatusWord(status()), chipTitle())}
+          title={chipTitle()}
+          classList={{ problem: mode() === 'message' && headProblem() !== null }}
+        >
+          <span class="head-chip" classList={{ unknown: chipMsat() === null }} data-head-chip>{chipText()}</span>
+          <Show when={!roomQuiet()}>
+            <span class="head-status" data-head-status={status()}>
+              <Show when={status() !== 'unknown'}>
+                <span class={`dot ${status() === 'online' ? 'ok' : status() === 'connecting' ? 'warn' : ''}`} aria-hidden="true" />
+              </Show>
+              <span class="head-status-word">{headStatusShown(status())}</span>
+            </span>
+          </Show>
+          <span class="head-info-mark" aria-hidden="true">ⓘ</span>
+        </summary>
+        <div class="head-panel">
+          <Show when={mode() === 'message' && ceilingMsat() !== null}>
+            <p class="head-ceiling" data-head-ceiling>{tr('headCeiling', headChip(ceilingMsat(), false))}</p>
+          </Show>
+          <Show when={mode() === 'message' && doorParts()}>
+            {(d) => <p class="hint" data-head-door-price>{tr('headDoorPrice', fmtAmount(d().admission_msat, 'up'), fmtAmount(d().message_msat, 'up'))}</p>}
+          </Show>
+          <Show when={mode() === 'message' && headProblem()}>{(p) => <p class="head-problem" data-head-problem>{p()}</p>}</Show>
+          <Show when={mode() === 'message' && priceDetail()}>{(detail) => <p class="hint" data-price-detail>{detail()}</p>}</Show>
+          <Show when={mode() === 'message' && firstContactCostLine() && firstContactCostLine() !== headProblem() ? firstContactCostLine() : null}>
+            {(line) => <p class="hint" data-head-first-contact-cost>{line()}</p>}
+          </Show>
+          <Show when={breakdown()}>
+            {(b) => (
+              <>
+                <dl class="price-breakdown" data-price-breakdown>
+                  <dt>{tr('uiNamedPrice', possessive(moneyWho()))}</dt>
+                  {/* Exact amounts in this breakdown, so the parts visibly add up to the ceiling. */}
+                  <dd>{exactAmount(b().priceMsat)}</dd>
+                  <dt>{tr('uiRoutingFeeAtMost')}</dt>
+                  <dd>{exactAmount(b().routingMsat)}</dd>
+                  <dt class="total">{tr('uiYouPayAtMost')}</dt>
+                  <dd class="total">{exactAmount(b().ceilingMsat)}</dd>
+                </dl>
+                <p class="hint price-note">
+                  {tr('uiACeilingNotAChargeTheAmountActually')}
+                  <Show when={b().routingMsat >= b().priceMsat}> {tr('uiRoutingCanCostMoreThanTheMessageItself')}</Show>
+                </p>
+              </>
+            )}
+          </Show>
+          <Show when={mode() === 'message' || mode() === 'file'}>
+            <div class="composer-bar cost-only">
+              <div class="cost" data-cost>
+                <span class="label">{tr('uiCostToSend')}</span>
+                <Show when={shown().msat !== null} fallback={<span class="sats">…</span>}>
+                  <span class="sats" data-cost-msat={shown().msat!}>
+                    {estimatedSats(shown().msat!, !!shown().estimate, 'up', true)}
+                    <span class="unit">{satUnit(shown().msat!, 'up')}</span>
+                  </span>
+                </Show>
+                <span class="basis" title={shown().basis}>{shown().basis}</span>
+              </div>
+            </div>
+          </Show>
+          <Show when={mode() === 'pay'}>
+            <p data-budget-payment><strong>{tr('uiPaymentRules')}</strong> {tr('uiAppInvoicePaymentsAndKeysendReservePrincipalPlus')}</p>
+          </Show>
+          <Show when={mode() === 'file'}>
+            <p data-budget-file><strong>{tr('uiFileSpendRules')}</strong> {tr('uiFilesReservePrincipalPlusTheNetworkFeeCeiling')}</p>
+          </Show>
+          <Show when={mode() === 'message' && liveGrantRemaining() !== null}>
+            <p class="hint" data-send-budget>{tr(budget()?.autopay.state === 'open' ? 'sendBudgetRemaining' : 'caNodeGrantSeparateLimits', fmtAmount(liveGrantRemaining()!, 'down'))}</p>
+            <Show when={budget()?.autopay.state !== 'open' ? appBudgetRemaining() : null}>
+              {(left) => <p class="hint" data-send-app-budget>{left().contact === null
+                ? tr('caAppTotalRemaining', fmtAmount(left().total, 'down'))
+                : tr('caAppContactRemaining', fmtAmount(left().contact!, 'down'), fmtAmount(left().total, 'down'), tr(room() ? 'uiThisRoom' : 'caThisContact'))}</p>}
+            </Show>
+          </Show>
+        </div>
+      </details>
+      <button
+        type="button"
+        class="quiet icon-btn head-refresh"
+        classList={{ spinning: spinning() }}
+        data-head-refresh
+        data-price-retry={(headProblem() && !cardExpired()) || spinStalled() ? '' : undefined}
+        aria-busy={spinning() ? 'true' : 'false'}
+        aria-label={spinning() ? tr('headReadingPrice') : tr('headRefreshPrice')}
+        title={spinning() ? tr('headReadingPrice') : tr('headRefreshPrice')}
+        disabled={busy() || spinning()}
+        onClick={refreshTap}
+      >
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 11a8 8 0 1 0-2.34 5.66" />
+          <path d="M20 4v7h-7" />
+        </svg>
+      </button>
+    </>
+  );
+
   // The budget a pending owner request carries moved: that request no longer stands.
   createEffect(on(firstDefault, (now, before) => {
     if (now !== null && before !== null && before !== undefined && now !== before) { composerRevision++; cancelOwner(); }
@@ -9221,21 +9453,17 @@ function Composer(props: {
       <Show when={disabledReason()}>
         {/* An empty box needs no telling before anyone has tried anything: only a screen reader hears why Send is off. */}
         {/* Nor said twice: a reason the price line above already shows is for a screen reader only. */}
-        <p id={sendReasonId} class="hint" classList={{ 'sr-only': mode() === 'message' && (!draft().trim() || disabledReason() === priceLine() || disabledReason() === firstContactCostLine()) }} data-send-disabled-reason>{disabledReason()}</p>
+        {/* The header shows the price and status, and the approval prompt below says what waits: in a message
+            the reason is for a screen reader. Only a phone that cannot spend or a box that cannot pay stays in sight. */}
+        <p id={sendReasonId} class="hint" classList={{ 'sr-only': mode() === 'message' && !reasonInSight() }} data-send-disabled-reason>{disabledReason()}</p>
       </Show>
-      <Show when={mode() === 'message' && liveGrantRemaining() !== null}>
-        <p class="hint" data-send-budget>{tr(budget()?.autopay.state === 'open' ? 'sendBudgetRemaining' : 'caNodeGrantSeparateLimits', fmtAmount(liveGrantRemaining()!, 'down'))}</p>
-        <Show when={budget()?.autopay.state !== 'open' ? appBudgetRemaining() : null}>
-          {(left) => <p class="hint" data-send-app-budget>{left().contact === null
-            ? tr('caAppTotalRemaining', fmtAmount(left().total, 'down'))
-            : tr('caAppContactRemaining', fmtAmount(left().contact!, 'down'), fmtAmount(left().total, 'down'), tr(room() ? 'uiThisRoom' : 'caThisContact'))}</p>}
-        </Show>
-      </Show>
+      <Show when={gateInSight()}>{(words) => <p class="hint" aria-hidden="true" data-send-gate-line>{words()}</p>}</Show>
       <div class="composer-meta">
       <Show when={mode() === 'message'}>
         <div class="send-price" classList={{ priced: !priceProblem() && (paidLine() !== null || messageShown().msat !== null) }}>
-          <span data-send-price aria-live="polite">{priceLine()}</span>
-          <Show when={firstContactCostLine() && firstContactCostLine() !== priceLine()}><span class="first-contact-cost" data-first-contact-cost>{firstContactCostLine()}</span></Show>
+          {/* The rate is the header's chip: this line stays for a screen reader, and in sight only when it asks something of the owner. */}
+          <span data-send-price aria-live="polite" classList={{ 'sr-only': !priceNeedsAction() }}>{priceLine()}</span>
+          <Show when={firstContactCostLine() && firstContactCostLine() !== priceLine()}><span class="first-contact-cost sr-only" data-first-contact-cost>{firstContactCostLine()}</span></Show>
           <Show when={refusedHere()}>
             {(r) => (
               <span class="door-try-again" data-door-try-again>
@@ -9245,58 +9473,15 @@ function Composer(props: {
               </span>
             )}
           </Show>
-          <Show when={priceProblem() && priceProblem() !== tr('uiPriceLoading')}>
-            {' '}<Show when={cardExpired()} fallback={<button type="button" class="link" data-price-retry disabled={busy()} onClick={retryPrice}>{tr('uiRetry')}</button>}>
-              {/* Reading the same link again gives the same expired card: the way on is a new card from them. */}
-              <button type="button" class="link" data-read-new-card disabled={busy()} onClick={() => props.actions.openDiscover()}>{tr('uiReadANewCard')}</button>
-            </Show>
+          {/* Reading the same link again gives the same expired card: the way on is a new card from them. The header's refresh reads any other price again. */}
+          <Show when={priceProblem() && cardExpired()}>
+            {' '}<button type="button" class="link" data-read-new-card disabled={busy()} onClick={() => props.actions.openDiscover()}>{tr('uiReadANewCard')}</button>
           </Show>
         </div>
       </Show>
-      <details class="composer-info" data-composer-info>
-        <summary aria-label={tr('uiCostAndRules')} title={tr('uiCostAndRules')}><span aria-hidden="true">ⓘ</span></summary>
-        <Show when={mode() === 'message' && priceDetail()}>{(detail) => <p class="hint" data-price-detail>{detail()}</p>}</Show>
-        <Show when={breakdown()}>
-          {(b) => (
-            <>
-              <dl class="price-breakdown" data-price-breakdown>
-                <dt>{tr('uiNamedPrice', possessive(moneyWho()))}</dt>
-                {/* Exact amounts in this breakdown, so the parts visibly add up to the ceiling. */}
-                <dd>{exactAmount(b().priceMsat)}</dd>
-                <dt>{tr('uiRoutingFeeAtMost')}</dt>
-                <dd>{exactAmount(b().routingMsat)}</dd>
-                <dt class="total">{tr('uiYouPayAtMost')}</dt>
-                <dd class="total">{exactAmount(b().ceilingMsat)}</dd>
-              </dl>
-              <p class="hint price-note">
-                {tr('uiACeilingNotAChargeTheAmountActually')}
-                <Show when={b().routingMsat >= b().priceMsat}> {tr('uiRoutingCanCostMoreThanTheMessageItself')}</Show>
-              </p>
-            </>
-          )}
-        </Show>
-        <Show when={mode() === 'message' || mode() === 'file'}>
-          <div class="composer-bar cost-only">
-            <div class="cost" data-cost>
-              <span class="label">{tr('uiCostToSend')}</span>
-              <Show when={shown().msat !== null} fallback={<span class="sats">…</span>}>
-                <span class="sats" data-cost-msat={shown().msat!}>
-                  {estimatedSats(shown().msat!, !!shown().estimate, 'up', true)}
-                  <span class="unit">{satUnit(shown().msat!, 'up')}</span>
-                </span>
-              </Show>
-              <span class="basis" title={shown().basis}>{shown().basis}</span>
-            </div>
-          </div>
-        </Show>
-        <Show when={mode() === 'pay'}>
-          <p data-budget-payment><strong>{tr('uiPaymentRules')}</strong> {tr('uiAppInvoicePaymentsAndKeysendReservePrincipalPlus')}</p>
-        </Show>
-        <Show when={mode() === 'file'}>
-          <p data-budget-file><strong>{tr('uiFileSpendRules')}</strong> {tr('uiFilesReservePrincipalPlusTheNetworkFeeCeiling')}</p>
-        </Show>
-      </details>
+      <Show when={!props.headSlot}>{headMeta()}</Show>
       </div>
+      <Show when={props.headSlot}>{(slot) => <Portal mount={slot()}>{headMeta()}</Portal>}</Show>
 
       <Show when={mode() === 'message' && readmitPrice()}>
         {(p) => (
