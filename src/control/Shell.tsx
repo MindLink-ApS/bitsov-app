@@ -522,7 +522,7 @@ export type Actions = {
   /** When a contact's budget can hold a call again, after its one approval did not lift it (`contactUntil`); null otherwise. */
   contactUntil?: (peer: string, q: CallQuote) => number | null;
   /** A Ring confirm to open again for this contact after an approval; taken once by its call button. */
-  ringAgainFor?: () => string | null;
+  ringAgainFor?: () => { peer: string; media: CallMedia } | null;
   ringAgainTaken?: () => void;
   /** Our node renews a call's hold as it goes on (`call_hold_renew_v1`): the first hold is not the whole call. */
   callHoldRenew?: () => boolean;
@@ -2218,6 +2218,16 @@ export function ControlCenter(props: Props) {
     if (spend()?.pending) return null;
     return grant && tried === grant.expires_at_ms && contactShortFor(peer, q) ? grant.expires_at_ms : null;
   };
+  /** The approval the Ring press asked was the contact lift, for this contact and approval; null for any other. */
+  const [liftAsked, setLiftAsked] = createSignal<{ peer: string; grantEnds: number } | null>(null);
+  /** What the last Ring press chose (contact and media): its confirm comes back as that, after an approval. */
+  const [ringPress, setRingPress] = createSignal<{ peer: string; media: CallMedia } | null>(null);
+  /** This approval is the contact lift: for this contact, on the approval in force now. */
+  const markLiftAsked = (peer: string) => {
+    const grant = shownCallGrant();
+    setLiftAsked(grant ? { peer: peer.toLowerCase(), grantEnds: grant.expires_at_ms } : null);
+  };
+  const rememberPress = (peer: string, media: CallMedia) => setRingPress({ peer, media });
   /** The one place a call is placed by Ring. */
   const ringCall = (peer: string, media: CallMedia, q: CallQuote) => {
     if (moneyBlocked() || ringRefusal(peer, q) !== null) return;
@@ -2226,12 +2236,20 @@ export function ControlCenter(props: Props) {
       openCallApproval();
       setCallApprovalPeer(peer);
       setCallApprovalMost(fit?.mostMsat ?? null);
+      markLiftAsked(peer);
+      rememberPress(peer, media);
       return;
     }
+    rememberPress(peer, media);
     return calls.place(peer, media, q, true);
   };
-  /** After an approval: the Ring confirm for this contact opens again (`CallButtons`), never a call by itself. */
-  const [ringAgain, setRingAgain] = createSignal<string | null>(null);
+  /** After an approval: the Ring confirm for this contact opens again (`CallButtons`), as the press chose it, never a call by itself. */
+  const [ringAgain, setRingAgain] = createSignal<{ peer: string; media: CallMedia } | null>(null);
+  // Another contact opened: the press made for the one before is dropped, and its confirm never comes back.
+  createEffect(on(() => { const t = track(); return t?.kind === 'peer' ? t.id.toLowerCase() : null; }, (open) => {
+    if (ringPress() && ringPress()!.peer.toLowerCase() !== open) setRingPress(null);
+    if (ringAgain() && ringAgain()!.peer.toLowerCase() !== open) setRingAgain(null);
+  }, { defer: true }));
   const [waitingCalls, setWaitingCalls] = createSignal<CallView[]>([]);
   const waitingPanels = new Map<string, HTMLElement>();
   const isIncoming = (peer: string, id: string) => [callView(), ...waitingCalls()].some(v => v.peer === peer && v.callId === id && v.phase === 'incoming' && !v.silenced);
@@ -2272,6 +2290,7 @@ export function ControlCenter(props: Props) {
   const clearCallApprovalPeer = () => {
     callApprovalRevision++;
     setCallApprovalPeer(undefined);
+    setLiftAsked(null);
   };
   const [callApproving, setCallApproving] = createSignal(false);
   const [callBudgetSats, setCallBudgetSats] = createSignal<string | null>(null);
@@ -2299,8 +2318,12 @@ export function ControlCenter(props: Props) {
   const closeCallApprovalToRing = () => {
     const peer = callApprovalPeer();
     const placing = callApprovalFrom === null && ['idle', 'ended'].includes(callView().phase);
-    closeCallApproval(!(peer && placing));
-    if (peer && placing) setRingAgain(peer);
+    const press = ringPress();
+    const again = peer && placing && press && press.peer.toLowerCase() === peer.toLowerCase() ? press : null;
+    closeCallApproval(!again);
+    setRingPress(null);
+    // The confirm comes back as the press chose it (audio or video); a press dropped by changing contact, never.
+    if (again) setRingAgain({ peer: again.peer, media: again.media });
   };
   const openCallApproval = (key: string | null = null) => {
     callApprovalFrom = key;
@@ -2344,10 +2367,14 @@ export function ControlCenter(props: Props) {
     try {
       const peer = callBudgetMsat() === undefined ? callApprovalPeer() : null;
       const before = shownCallGrant()?.expires_at_ms ?? null;
+      // Only the contact lift Ring asked, for this contact on this approval, counts as tried.
+      const lift = liftAsked();
       const result = await actions.approve(callBudgetMsat() ?? callApprovalPeer());
       // Asked once for this contact on this approval: if the same approval is still the one
       // in force once the request is over, Ring says when it ends instead of asking again.
-      if (peer && before !== null && result.ok) setContactLiftTried(m => new Map(m).set(peer.toLowerCase(), before));
+      if (peer && before !== null && result.ok && lift && lift.peer === peer.toLowerCase() && lift.grantEnds === before) {
+        setContactLiftTried(m => new Map(m).set(peer.toLowerCase(), before));
+      }
       if (result.ok && spendLine(spend(), now()).open && !spend()?.pending) closeCallApprovalToRing();
       return result;
     } finally { setCallApproving(false); }
@@ -5298,9 +5325,10 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   };
   // Back from an approval asked for this contact's call: the Ring confirm opens again, once.
   createEffect(() => {
-    if (props.callbackMedia || props.actions.ringAgainFor?.() !== props.peer) return;
+    const again = props.actions.ringAgainFor?.();
+    if (props.callbackMedia || !again || again.peer !== props.peer) return;
     props.actions.ringAgainTaken?.();
-    if (armed() !== 'audio') arm('audio');
+    if (armed() !== again.media) arm(again.media);
   });
   createEffect(() => {
     if (!armed()) return;

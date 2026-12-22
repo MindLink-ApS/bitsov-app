@@ -2885,10 +2885,10 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_signal')).toHaveLength(0);
     expect(host.used('call_block')).toHaveLength(0);
   });
-  async function ringAndAnswer(host: ReturnType<typeof stubHost>) {
-    $<HTMLButtonElement>('[data-call="audio"]')!.click();
-    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
-    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+  async function ringAndAnswer(host: ReturnType<typeof stubHost>, media: 'audio' | 'video' = 'audio') {
+    $<HTMLButtonElement>(`[data-call="${media}"]`)!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>(`[data-call-confirm="${media}"]`)?.disabled).toBe(false));
+    $<HTMLButtonElement>(`[data-call-confirm="${media}"]`)!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
     // One action is enough: the hold is within what Ring showed, so the app confirms the node's
     // exact total itself. No second button is ever on screen.
@@ -3174,9 +3174,11 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   }
 
   it.each([
-    ['the limit the app writes for a new box', (): number => written.minutes],
-    ['20 minutes', (): number => 20],
-  ] as const)('two new friends on a box the app made (%s): Ring rings with no second approval, and the first minute is paid', async (_name, limit) => {
+    ['the limit the app writes for a new box', (): number => written.minutes, 'audio'],
+    ['20 minutes', (): number => 20, 'audio'],
+    ['the limit the app writes for a new box', (): number => written.minutes, 'video'],
+    ['20 minutes', (): number => 20, 'video'],
+  ] as const)('two new friends on a box the app made (%s, %s): Ring rings with no second approval, and the first minute is paid', async (_name, limit, media) => {
     const minutes = limit();
     expect(Number.isInteger(minutes) && minutes > 0).toBe(true);
     expect(written.price).toBeGreaterThan(0);
@@ -3187,8 +3189,14 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(hold).toBeLessThanOrEqual(BETA_SPEND_BOUNDS.daily_max_msat - firstMessage);
     expect(hold).toBeLessThanOrEqual(BETA_SPEND_BOUNDS.max_msat_per_10_minutes - firstMessage);
     expect(written.price + FEE).toBeLessThanOrEqual(BETA_SPEND_BOUNDS.per_payment_max_msat);
+    if (media === 'video') {
+      // A camera too: a real stream object, so the call's own picture can show it.
+      const tracks = [{ kind: 'audio', enabled: true, stop: vi.fn() }, { kind: 'video', enabled: true, stop: vi.fn() }];
+      const stream = () => Object.assign(new MediaStream(), { getTracks: () => tracks, getAudioTracks: () => tracks.slice(0, 1), getVideoTracks: () => tracks.slice(1), addTrack: () => {}, removeTrack: () => {} });
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => stream() } });
+    }
     await openShell();
-    const callId = await ringAndAnswer(host);
+    const callId = await ringAndAnswer(host, media);
     expect(host.used('spend_request')).toHaveLength(0);
     expect(host.used('call_signal')[0].args).toMatchObject({ kind: 400, minutes: { max_hold_msat: callReservationMsat(quote, minutes) } });
     await vi.waitFor(() => expect(host.used('call_block')).toHaveLength(1));
@@ -3557,6 +3565,119 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('spend_request')).toHaveLength(1);
     expect(host.used('call_block')).toHaveLength(0);
   }, 15_000);
+
+  /** A box with a 10-minute call limit and a contact budget too small for a 10-minute call. */
+  const liftBox = (over: { peers?: string[] } = {}) => {
+    let left = 50_000;
+    const ends = Date.now() + 86_400_000;
+    const host = stubHost({ minutes: 10, confirmFailsOnce: true, peers: over.peers, budget: () => ({
+      paused: false, waiting_for_owner: false, ceiling_msat: 500_000, max_daily_msat: 100_000_000, spent_msat: 0, unsettled_msat: 0,
+      preset: 'careful', presets: [{ id: 'careful', contact_msat: 50_000, room_msat: 100_000, ceiling_msat: 500_000 }],
+      rows: [], autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, window_ms: 600_000,
+      node_grant: { expires_at_ms: ends, budget_msat: 5_000_000, remaining_msat: 5_000_000, per_call_max_msat: 5_000_000,
+        recipient_left_msat_by_recipient: { [A]: left } },
+    }) });
+    const openSpending = () => {
+      host.setSpending({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600_000,
+        pending: null, granted_op: 'ab12', armed_by_request: 'ab12', window_ms: 600_000 });
+      host.emitLive({ type: 'link', state: 'open' });
+    };
+    return { host, ends, openSpending, lift: (to: number) => { left = to; } };
+  };
+  /** The first call teaches the app the box's 10-minute limit; then the next Ring knows the call does not fit. */
+  const learnLimit = async () => {
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-hold]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-dismiss]')?.disabled).toBe(false), { timeout: 4_000 });
+    $<HTMLButtonElement>('[data-call-dismiss]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
+  };
+
+  it('spending approved from an ordinary Ring is not the contact lift: a later call too big for the contact still asks the one approval sized for it', async () => {
+    const { host, openSpending } = liftBox();
+    // Spending is not open: the first Ring asks for it (the ordinary approval, with the contact named).
+    host.setSpending({ state: 'expired', basis: null, open_until_ms: null, pending: null, window_ms: 600_000, lapse: 'lost' } as never);
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-approve]')?.disabled).toBe(false));
+    expect($('[data-call-approval-most]')).toBeNull();
+    $<HTMLButtonElement>('[data-call-approve]')!.click();
+    await vi.waitFor(() => expect(host.used('spend_request')).toHaveLength(1));
+    openSpending();
+    await vi.waitFor(() => expect($('[data-call-approval]')).toBeNull());
+    // Back at Ring, the call goes; the box pins its 10-minute limit; then it ends.
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-hold]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-dismiss]')?.disabled).toBe(false), { timeout: 4_000 });
+    $<HTMLButtonElement>('[data-call-dismiss]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
+    // The next call does not fit the contact's budget: Ring asks the one approval sized for it, never "wait until it ends".
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-contact-approve]')).not.toBeNull());
+    expect($('[data-call-wait="contact"]')).toBeNull();
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-approval-most]')).not.toBeNull());
+    expect($('[data-call-approval-most]')!.getAttribute('data-call-approval-most')).toBe(String(callHoldMsat(QUOTE, 10)));
+  }, 20_000);
+
+  it('a video Ring that asked the contact approval comes back as the video confirm, and is still counted as tried for that contact', async () => {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    const { host, openSpending } = liftBox();
+    await openShell();
+    await learnLimit();
+    $<HTMLButtonElement>('[data-call="video"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="video"]')?.disabled).toBe(false));
+    expect($('[data-call-contact-approve]')).not.toBeNull();
+    $<HTMLButtonElement>('[data-call-confirm="video"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-approve]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-approve]')!.click();
+    await vi.waitFor(() => expect(host.used('spend_request')).toHaveLength(1));
+    openSpending();
+    await vi.waitFor(() => expect($('[data-call-approval]')).toBeNull());
+    // The same approval is still in force and the budget is what it was: the wait line, under the video confirm's own media.
+    await vi.waitFor(() => expect($('[data-call-wait="contact"]')).not.toBeNull());
+    expect($('[data-call-confirm-box="audio"]')).toBeNull();
+    expect($('[data-call-confirm-box="video"]')).not.toBeNull();
+    expect(host.used('call_block')).toHaveLength(0);
+  }, 20_000);
+
+  it('a video Ring whose approval lifts the budget comes back as video; leaving for another contact drops it', async () => {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    const other = 'b'.repeat(64);
+    for (const leave of [false, true]) {
+      dispose?.(); mount?.remove();
+      const { host, openSpending, lift } = liftBox({ peers: [A, other] });
+      await openShell();
+      await learnLimit();
+      $<HTMLButtonElement>('[data-call="video"]')!.click();
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="video"]')?.disabled).toBe(false));
+      $<HTMLButtonElement>('[data-call-confirm="video"]')!.click();
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-approve]')?.disabled).toBe(false));
+      $<HTMLButtonElement>('[data-call-approve]')!.click();
+      await vi.waitFor(() => expect(host.used('spend_request')).toHaveLength(1));
+      if (leave) $<HTMLButtonElement>(`[data-track="peer:${other}"]`)!.click();
+      lift(5_000_000);
+      openSpending();
+      await vi.waitFor(() => expect($('[data-call-approval]')).toBeNull());
+      if (leave) {
+        $<HTMLButtonElement>(`[data-track="peer:${A}"]`)!.click();
+        await vi.waitFor(() => expect($('[data-call="audio"]')).not.toBeNull());
+        await new Promise((r) => setTimeout(r, 50));
+        expect($('[data-call-confirm-box]')).toBeNull();
+      } else {
+        await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="video"]')?.disabled).toBe(false));
+        expect($('[data-call-confirm-box="audio"]')).toBeNull();
+      }
+      expect(host.used('call_block')).toHaveLength(0);
+    }
+  }, 30_000);
 
   it.each(['en', 'da'] as const)('the phone icon of a contact who is offline says why when pressed, and pays nothing (%s)', async (lang) => {
     const host = stubHost({ replies: {
