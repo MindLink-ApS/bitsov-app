@@ -28,7 +28,7 @@ export type Settled = { direction: 'sent' | 'received'; msat: number | null; at:
  * from an older one. Absent when it was not known. `shared`: another attempt at the
  * same request was open meanwhile, so a failure at the box may be that one's.
  */
-type Attempt = { at: number; shared?: true; before?: { state: 'none' | 'failed'; at: number | null } };
+type Attempt = { at: number; boxAt?: number; shared?: true; before?: { state: 'none' | 'failed'; at: number | null } };
 /**
  * `tried`: this device's attempts, by attempt id, that may have paid. `closed`: expired, and not paid when last read.
  * `unknown`: the box's final word was "unknown": never offered again as unpaid, until the box says it settled.
@@ -55,7 +55,7 @@ function load(): Record<string, Book> {
       if (isObject(saved.tried)) for (const [hash, attempts] of Object.entries(saved.tried)) {
         if (!isObject(attempts)) continue;
         for (const [id, a] of Object.entries(attempts)) {
-          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(a.shared === true ? { shared: true as const } : {}), ...(isObject(a.before) && (a.before.state === 'none' || a.before.state === 'failed') ? { before: { state: a.before.state, at: typeof a.before.at === 'number' ? a.before.at : null } } : {}) };
+          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(typeof a.boxAt === 'number' ? { boxAt: a.boxAt } : {}), ...(a.shared === true ? { shared: true as const } : {}), ...(isObject(a.before) && (a.before.state === 'none' || a.before.state === 'failed') ? { before: { state: a.before.state, at: typeof a.before.at === 'number' ? a.before.at : null } } : {}) };
         }
       }
       out[box] = book;
@@ -91,6 +91,8 @@ function change(box: string, edit: (book: Book) => void) {
 /** The last "none" or "failed" read of each request, by box and hash. */
 const seen = new Map<string, NonNullable<Attempt['before']>>();
 const seenKey = (box: string, hash: string) => `${box.toLowerCase()} ${hash}`;
+/** Each box's clock minus this computer's, from its last read that gave one. */
+const boxOffsets = new Map<string, number>();
 
 /**
  * Saved before a payment leaves: a restart in the middle still knows not to offer
@@ -104,7 +106,9 @@ export function startAttempt(box: string, hash: string, id: string = crypto.rand
   const before = seen.get(seenKey(box, hash));
   change(box, (b) => {
     const attempts = (b.tried[hash] ??= {});
-    attempts[id] = { at: Date.now(), ...(before ? { before } : {}) };
+    // When the box's clock is known, the start in its time: its failures are dated by it.
+    const offset = boxOffsets.get(box.toLowerCase());
+    attempts[id] = { at: Date.now(), ...(offset !== undefined ? { boxAt: Date.now() + offset } : {}), ...(before ? { before } : {}) };
     if (Object.keys(attempts).length > 1) for (const a of Object.values(attempts)) a.shared = true;
     delete b.closed[hash];
   });
@@ -141,13 +145,14 @@ export function markTriedUnknown(box: string) {
 /**
  * This failure is the attempt's own: no other attempt was ever open beside it, and the
  * box dates it after the attempt began and after what it said before. A failure without
- * a time proves nothing.
+ * a time proves nothing. The start is the box's own time when its clock was known, so a
+ * computer whose clock runs behind never takes an older failure for a newer one.
  */
 function failedSince(attempts: Record<string, Attempt> | undefined, record: PaymentRecord): boolean {
   const open = Object.values(attempts ?? {});
   if (open.length !== 1 || record.state !== 'failed' || record.direction !== 'sent' || record.at_ms === null) return false;
-  const [{ at, before, shared }] = open;
-  if (shared || before === undefined || record.at_ms < at) return false;
+  const [{ at, boxAt, before, shared }] = open;
+  if (shared || before === undefined || record.at_ms < (boxAt ?? at)) return false;
   return before.state === 'none' || (before.at !== null && record.at_ms > before.at);
 }
 /** Tests only. */
@@ -155,6 +160,7 @@ export function resetPaymentRecords() {
   try { globalThis.localStorage?.removeItem(KEY); } catch { /* none */ }
   saves = true;
   seen.clear();
+  boxOffsets.clear();
   store.setBooks({});
 }
 
@@ -213,7 +219,10 @@ export function createPaymentRecords(opts: {
     // Another box, or the chat is gone: this answer is about something else.
     if (!alive || untrack(opts.box) !== box) return false;
     const boxTime = answers?.find((a) => typeof a?.box_now_ms === 'number' && a.box_now_ms > 0)?.box_now_ms;
-    if (boxTime !== undefined) setOffset(boxTime - readAt);
+    if (boxTime !== undefined) {
+      setOffset(boxTime - readAt);
+      boxOffsets.set(box.toLowerCase(), boxTime - readAt);
+    }
     const got: Record<string, PaymentRecord> = {};
     asked.forEach((r, i) => {
       const a = answers?.[i];
