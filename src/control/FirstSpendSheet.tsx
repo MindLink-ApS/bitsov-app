@@ -1,3 +1,4 @@
+import { TestMoneyMark } from './testMoney';
 import { createMemo, createSignal, createUniqueId, For, onCleanup, onMount, Show } from 'solid-js';
 import { isMacOS, isMobilePlatform } from '../platform';
 import { t } from '../i18n';
@@ -121,6 +122,7 @@ export function FirstSpendSheet(props: {
           onPointerUp={e => { if (dragY !== null && e.clientY - dragY > 60) props.onCancel(); dragY = null; }}
           onPointerCancel={() => { dragY = null; }} />
         <h2 id={titleId}>{daily() === null ? t('firstSpendTitleUnavailable') : t('firstSpendTitle', daily()!)}</h2>
+        <TestMoneyMark />
         <Show when={props.startsNow} fallback={
           <Show when={props.mayStartNow} fallback={<>
             <p>{t('firstSpendOwnerBox')}</p>

@@ -1,3 +1,4 @@
+import { TestMoneyMark } from './control/testMoney';
 import { t } from './i18n';
 import { hostText } from './control/hostCopy';
 import { invoke } from '@tauri-apps/api/core';
@@ -270,7 +271,7 @@ function AppScreen() {
   // cannot be read, a box elsewhere or a box that stopped, it is not known.
   const ownBoxConnected = () => !onPhone && status().local_owner === true && status().ready === true
     && status().box_stopped !== true && !pairing().remote && lastRead()?.link_unreadable !== true;
-  followHelpBox(boxNow, ownBoxConnected);
+  followHelpBox(boxNow, ownBoxConnected, () => status().node_id);
   onCleanup(() => followHelpBox(null));
   const offlineScreen = (level: () => 1 | 2 = () => 2) => <Show when={offline()}><OfflineNode remote={pairing().remote} level={level()}
     lastSeen={!status().node_id || status().node_id === lastSeen()?.nodeId ? lastSeen()?.at : null}
@@ -1172,6 +1173,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
             fallback={
               <div class="panel funded">
                 <h2>{t('obFundingSeen')}</h2>
+                <TestMoneyMark />
                 <p class="hint">
                   {t('obObservedAmount', fmtAmount(received() * 1000, 'down'))}{t('obFundingNext')}</p>
                 <Show when={fund()!.funding_evidence}>
@@ -1222,6 +1224,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                 <div class="numbers">
                   <strong>{fmtAmount(received() * 1000, 'down')}</strong>{t('obOfAmountSeen', fmtAmount(required() * 1000, 'up'))}
                 </div>
+                <TestMoneyMark />
               </div>
               {/* Waiting for the deposit is true only with an address to send to, below the ceiling, and while the status reads. */}
               <Show when={depositAddress() && !capHeld() && !error()}>

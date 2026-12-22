@@ -1,3 +1,4 @@
+import { TestMoneyMark } from './testMoney';
 import { t as tr } from '../i18n';
 /**
  * Rooms MVP UI (room.ts): the "New room" picker and a room's thread.
@@ -369,6 +370,7 @@ export function RoomThread(props: {
               <p class="pay-review-title">{t('roomSendTo', rv().legs.filter((l) => l.state === 'pay').length, rv().legs.length)}</p>
               <p>{roomCostCopy(rv().legs.flatMap((l) => l.state === 'pay' ? [l.msat] : []), 'pay', rv().legs.every((l) => l.state === 'pay'))}</p>
               <blockquote class="pay-review-text" data-review-text>{rv().text}</blockquote>
+              <TestMoneyMark />
               <dl>
                 <For each={rv().legs}>
                   {(l) => (

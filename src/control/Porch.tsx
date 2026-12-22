@@ -1,3 +1,4 @@
+import { TestMoneyMark } from './testMoney';
 import { t as tr } from '../i18n';
 // Porch reads (Browse): a contact's profile card or a flat page, fetched by
 // this node from theirs. Each read pays once, after one review the owner
@@ -188,6 +189,7 @@ export function PorchPanel(props: Props) {
               {rv().path === PORCH_CARD_PATH ? tr('caReadSProfileCard', props.nameOf(rv().peer)) : tr('caReadFrom', rv().path, props.nameOf(rv().peer))}
             </p>
             <p class="hint">{tr('caPaidToTheirNodeOnceNothingIsRetriedReading')}</p>
+            <TestMoneyMark />
             <dl>
               <dt>{tr('caRead')}</dt>
               <dd data-review-amount>{fmtAmount(rv().quote.principal_msat, 'up')}</dd>
@@ -296,7 +298,7 @@ function PorchPageView(props: { page: PorchRead }) {
   return (
     <article class="porch-page" data-porch-page={p().path} data-porch-kind={p().kind}>
       <p class="meta">
-        {p().path}{' '}{tr('caPaid')}{' '}{fmtAmount(p().amount_msat, 'up')}
+        {p().path}{' '}{tr('caPaid')}{' '}{fmtAmount(p().amount_msat, 'up')} <TestMoneyMark />
       </p>
       <Switch>
         <Match when={p().status === 'not_found'}>
