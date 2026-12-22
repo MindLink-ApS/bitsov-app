@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLanguagePref } from '../src/i18n';
 import { sendPrecheck, type SendPrecheckInput } from '../src/control/sendPrecheck';
-import { DEFAULT_SPEND_BOUNDS, HARD_MAX_SPEND_BOUNDS, WEEKLY_BUDGET_TERMS_BETA, WEEKLY_BUDGET_TERMS_STANDARD, weeklyBudgetTerms, weeklyOffer, type DeviceKeysView } from '../src/control/ownerApproval';
+import { boxBelowBeta, DEFAULT_SPEND_BOUNDS, HARD_MAX_SPEND_BOUNDS, WEEKLY_BUDGET_TERMS_BETA, WEEKLY_BUDGET_TERMS_STANDARD, weeklyBudgetTerms, weeklyOffer, type DeviceKeysView } from '../src/control/ownerApproval';
 import { allIn } from '../src/control/format';
 import type { BudgetView, NodeGrantSummary, SpendBoundsView } from '../src/control/types';
 
@@ -101,5 +101,45 @@ describe('the checks before Confirm use the reported figures', () => {
 
   it('a 5 000-sat payment passes on a beta box with a beta grant', () => {
     expect(sendPrecheck(input())).toBeNull();
+  });
+});
+
+describe('a box whose reported limits are below the beta’s says so in one line', () => {
+  it('only with the flag, only from figures the box reported, only when one is lower', () => {
+    expect(boxBelowBeta(bounds(), BETA)).toBeNull();
+    expect(boxBelowBeta(bounds({ per_payment_max_msat: 6_000_000 }), BETA)).toBeNull();
+    expect(boxBelowBeta(bounds({ per_payment_max_msat: 3_000_000 }), {})).toBeNull();
+    expect(boxBelowBeta({ ...DEFAULT_SPEND_BOUNDS, reported: false }, BETA)).toBeNull();
+    expect(boxBelowBeta(null, BETA)).toBeNull();
+    expect(boxBelowBeta(undefined, BETA)).toBeNull();
+    expect(boxBelowBeta(bounds({ per_payment_max_msat: 3_000_000 }), BETA)).toEqual({ perPaymentMsat: 3_000_000, weekMsat: 25_000_000 });
+    expect(boxBelowBeta(bounds({ weekly_max_msat: 10_000_000 }), BETA)).toEqual({ perPaymentMsat: 6_000_000, weekMsat: 10_000_000 });
+    // A day bound caps the week as the box counts it.
+    expect(boxBelowBeta(bounds({ daily_max_msat: 2_000_000 }), BETA)).toEqual({ perPaymentMsat: 2_000_000, weekMsat: 14_000_000 });
+    // A person's edited file with the node's defaults, reported.
+    expect(boxBelowBeta({ ...DEFAULT_SPEND_BOUNDS, reported: true }, BETA)).toEqual({ perPaymentMsat: 2_500_000, weekMsat: 17_500_000 });
+  });
+
+  it('the weekly offer carries it, and the card shows it under the limits (en, da)', async () => {
+    const offer = weeklyOffer(CAPS, keys(), true, NOW, bounds({ per_payment_max_msat: 3_000_000 }), BETA)!;
+    expect(offer.below).toEqual({ perPaymentMsat: 3_000_000, weekMsat: 25_000_000 });
+    expect(weeklyOffer(CAPS, keys(), true, NOW, bounds(), BETA)!.below).toBeUndefined();
+    const { render } = await import('solid-js/web');
+    const { WeeklyBudgetCard } = await import('../src/control/WeeklyBudget');
+    const never = async () => ({ ok: false as const, error: { code: 'node' as const, message: 'x' } });
+    for (const [lang, words] of [['en', 'This box allows at most 3 000 sats a payment and 25 000 sats a week'], ['da', 'Denne boks tillader højst 3 000 sats pr. betaling og 25 000 sats om ugen']] as const) {
+      setLanguagePref(lang);
+      const mount = document.createElement('div');
+      const dispose = render(() => <WeeklyBudgetCard offer={offer} actions={{ weeklyAsk: never, weeklySelfApprove: never, weeklyOpen: never, approvalStatus: never }}
+        now={NOW} other={<p />} />, mount);
+      const line = mount.querySelector('[data-weekly-box-below]');
+      expect(line?.textContent?.replace(/\u202f/g, ' ')).toContain(words);
+      dispose();
+      const plain = document.createElement('div');
+      const gone = render(() => <WeeklyBudgetCard offer={{ ...offer, below: null }} actions={{ weeklyAsk: never, weeklySelfApprove: never, weeklyOpen: never, approvalStatus: never }}
+        now={NOW} other={<p />} />, plain);
+      expect(plain.querySelector('[data-weekly-box-below]')).toBeNull();
+      gone();
+    }
   });
 });

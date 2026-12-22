@@ -129,6 +129,20 @@ export function weeklyBudgetTerms(env?: BetaSpendLimitsEnv, bounds?: Bounds | nu
   };
 }
 export const WEEKLY_BUDGET_TERMS: WeeklyAsked = weeklyBudgetTerms();
+/** What a box allows when it reported less than the beta's 6,000 a payment or 25,000 a week. */
+export type BoxBelowBeta = { perPaymentMsat: number; weekMsat: number };
+/**
+ * With the flag, the box's reported bounds when one of them is below the
+ * beta's (a box whose settings a person edited, or one that never got the beta
+ * section): the cards ask for these, and one line says so. The week is as the
+ * box counts it, at most seven of its days. Defaults it did not report: null.
+ */
+export function boxBelowBeta(bounds: (Bounds & { reported?: boolean }) | null | undefined, env?: BetaSpendLimitsEnv): BoxBelowBeta | null {
+  if (!betaSpendLimitsEnabled(env) || !bounds?.reported) return null;
+  const perPaymentMsat = Math.min(BETA_PER_PAYMENT_MSAT, bounds.per_payment_max_msat, bounds.daily_max_msat);
+  const weekMsat = Math.min(BETA_WEEK_MSAT, bounds.weekly_max_msat, bounds.daily_max_msat * 7);
+  return perPaymentMsat < BETA_PER_PAYMENT_MSAT || weekMsat < BETA_WEEK_MSAT ? { perPaymentMsat, weekMsat } : null;
+}
 /** What tripped this pairing's spend grant. Only grant_paused needs a reset; the others recover with time. */
 export type BreakerTrip = 'grant_paused' | 'rate_limit_minute' | 'rate_limit_hour' | 'velocity_limit';
 /** The node's breaker state for a grant (all counts u64; `paused` is the failure pause). */
@@ -232,6 +246,8 @@ export type WeeklyOffer = {
   pausedUntilMs: number | null;
   /** What the card asks for on this box (`weeklyBudgetTerms`); absent: WEEKLY_BUDGET_TERMS. */
   asked?: WeeklyAsked;
+  /** The box reported less than the beta's figures (`boxBelowBeta`); absent or null: nothing to say. */
+  below?: BoxBelowBeta | null;
 };
 
 /**
@@ -242,7 +258,7 @@ export type WeeklyOffer = {
  */
 export function weeklyOffer(
   caps: readonly string[] | undefined, keys: DeviceKeysView | null, thisDeviceEnrolled: boolean, nowMs: number,
-  bounds?: Bounds | null, env?: BetaSpendLimitsEnv,
+  bounds?: (Bounds & { reported?: boolean }) | null, env?: BetaSpendLimitsEnv,
 ): WeeklyOffer | null {
   if (!caps?.includes(OWNER_DEVICE_APPROVAL) || !caps.includes(OWNER_DEVICE_WEEKLY_BUDGET)) return null;
   if (!keys || keys.device_approvals !== 'enabled' || !(keys.owner_device_count >= 1)) return null;
@@ -254,7 +270,8 @@ export function weeklyOffer(
   // Otherwise another owner device (two or more, or one that is not this) approves.
   const until = keys.owner_key_cooldown_until;
   const pausedUntilMs = typeof until === 'number' && until * 1000 > nowMs ? until * 1000 : null;
-  return { self, pausedUntilMs, asked: weeklyBudgetTerms(env, bounds) };
+  const below = boxBelowBeta(bounds, env);
+  return { self, pausedUntilMs, asked: weeklyBudgetTerms(env, bounds), ...(below ? { below } : {}) };
 }
 
 export const APPROVAL_ERROR_CODES = [
