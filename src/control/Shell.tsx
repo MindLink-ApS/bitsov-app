@@ -714,11 +714,14 @@ export function ControlCenter(props: Props) {
     setQuoteError(undefined);
     try {
       const q = await source.priceQuote((t as { id: string }).id);
-      if (recipientOffline(q.send_unavailable)) sawOffline();
-      if (read === quoteRead && track() && trackKey(track()!) === trackKey(t)) setQuote(q);
+      // An answer for a chat that was left, or for an older read, is old news: nothing is taken from it.
+      if (read !== quoteRead || !track() || trackKey(track()!) !== trackKey(t)) return;
+      if (recipientOffline(q.send_unavailable)) sawOffline(t);
+      setQuote(q);
     } catch (error) {
-      if (read === quoteRead && track() && trackKey(track()!) === trackKey(t)) setQuoteError({ error });
-      if (recipientOffline(error)) sawOffline();
+      if (read !== quoteRead || !track() || trackKey(track()!) !== trackKey(t)) return;
+      setQuoteError({ error });
+      if (recipientOffline(error)) sawOffline(t);
     }
   };
   const [roomQuote, setRoomQuote] = createSignal<RoomQuote | null>(null);
@@ -967,7 +970,7 @@ export function ControlCenter(props: Props) {
     return peersKnown() && !peer?.connected && peer?.session !== true
       && !(threads.t[trackKey({ kind: 'peer', id })]?.length) && notReachedSinceInvite(ownId(), id);
   };
-  const reach = (key: string): Reach => ({ connected: peersKnown() && peersAfterRefusal() && connectedNow(key), reached: !neverReached(key) });
+  const reach = (key: string): Reach => ({ connected: peersKnown() && refusedSince()[key.toLowerCase()] === undefined && connectedNow(key), reached: !neverReached(key) });
   const openKey = () => (phoneShell() && phoneTab() !== 'chats') ? null : (track() ? trackKey(track()!) : null);
   /**
    * Desktop: someone is looking at the window (shown and in front). While nobody looks, the open
@@ -1115,10 +1118,13 @@ export function ControlCenter(props: Props) {
   // The list may be older than a refusal: "connected now" is said only from a read begun after the last one.
   let offlineRefusals = 0;
   let refusalReadAt = 0;
-  const [peersAfterRefusal, setPeersAfterRefusal] = createSignal(true);
-  const sawOffline = () => {
-    offlineRefusals++;
-    setPeersAfterRefusal(false);
+  // Who was refused as offline since the list was read, and when (a count). Only about that person:
+  // a refusal says nothing about anyone else.
+  const [refusedSince, setRefusedSince] = createSignal<Record<string, number>>({});
+  const sawOffline = (t: TrackRef) => {
+    if (t.kind !== 'peer') return;
+    const at = ++offlineRefusals;
+    setRefusedSince((all) => ({ ...all, [t.id.toLowerCase()]: at }));
     // At most one extra read in five seconds: a read can lead to a quote that is refused again.
     // The regular read does the rest.
     if (Date.now() - refusalReadAt < 5000) return;
@@ -1127,7 +1133,7 @@ export function ControlCenter(props: Props) {
   };
   const loadPeers = (): Promise<void> => { const seen = offlineRefusals; return attempt('peers', () => source.peers(), (value) => {
     setPeers(value);
-    setPeersAfterRefusal(seen === offlineRefusals);
+    setRefusedSince((all) => (Object.keys(all).length === 0 ? all : Object.fromEntries(Object.entries(all).filter(([, at]) => at > seen))));
     setPeersLoaded(true);
     if (!track() && !phoneLayout()) openAtStart(value);
   }); };
@@ -1885,14 +1891,15 @@ export function ControlCenter(props: Props) {
     if (grant !== null || envelopeLive) return null;
     return tr('phoneSendNeedsSpendApproval');
   };
-  /** Run one action. An approval error re-reads the window; the caller shows the rest. */
-  const act = async <T,>(run: () => Promise<T>): Promise<Outcome<T>> => {
+  /** Run one action (`about`: the person it goes to). An approval error re-reads the window; the caller shows the rest. */
+  const act = async <T,>(run: () => Promise<T>, about?: TrackRef): Promise<Outcome<T>> => {
     setPairingBlockingActions(n => n + 1);
     try {
       return { ok: true, value: await run() };
     } catch (e) {
       const error = asActionError(e);
-      if (recipientOffline(error)) sawOffline();
+      // Sent to them, so it is news about them whatever chat is open now: a card about it stays in theirs.
+      if (about && recipientOffline(error)) sawOffline(about);
       if (needsApproval(error) || error.code === 'spend_refused' || error.code === 'grant_ended') void loadSpend();
       // Only the box's own refusal holds Send. spend_locked is this app's local approval
       // (closed or changed mid-send); approving again changes nothing in the hold key, so
@@ -1933,7 +1940,7 @@ export function ControlCenter(props: Props) {
     const outcomes = await sendRoom(legs, plaintext, async (peer, body, maxMsat) => {
       const t: TrackRef = { kind: 'peer', id: peer };
       paymentGeneration++;
-      const r = await act(() => source.send(peer, false, body, maxMsat));
+      const r = await act(() => source.send(peer, false, body, maxMsat), t);
       void loadBudget();
       if (r.ok) sentOne(t, r.value, body);
       else if (r.error.code === 'payment_settled_undelivered' && r.error.undelivered) {
@@ -2239,7 +2246,7 @@ export function ControlCenter(props: Props) {
     holdRenew: () => holdRenewal(overview()?.capabilities),
     freeReply: (peer) => freeReplies(overview()?.capabilities, peerById().get(peer.toLowerCase())),
     sendFree: (peer, kind, plaintext) => act(() => source.callFreeReply(peer, kind, plaintext)),
-    quote: (peer) => act(() => source.callQuote(peer)),
+    quote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
     signal: async (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => {
       const r = await act(() => source.callSignal(peer, kind, plaintext, maxMsat, minutes, maxHangupMsat));
       if (!r.ok && (needsApproval(r.error) || r.error.code === 'grant_ended' || r.error.code === 'spend_refused' || /token lacks.*spend|403/i.test(r.error.message))) setCallApproval(true);
@@ -2352,7 +2359,7 @@ export function ControlCenter(props: Props) {
   // Our own node takes meeting legs (genome `call_meeting_v1` on /status).
   const nodeMeets = () => overview()?.capabilities?.includes('call_meeting_v1') === true;
   const meetings = createMeetingEngine({
-    quote: (peer) => act(() => source.callQuote(peer)),
+    quote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
     signal: async (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => {
       const r = await act(() => source.callSignal(peer, kind, plaintext, maxMsat, minutes, maxHangupMsat));
       void loadBudget();
@@ -2405,7 +2412,7 @@ export function ControlCenter(props: Props) {
     linkDown: () => !live(),
     connected: connectedNow,
     reach,
-    callQuote: (peer) => act(() => source.callQuote(peer)),
+    callQuote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
     placeCallByRing: (peer, media, quote) => ringCall(peer, media, quote),
     callView,
     callActive: () => !['idle', 'ended'].includes(callView().phase) || meetingOn(),
@@ -2604,7 +2611,7 @@ export function ControlCenter(props: Props) {
       void loadBudget();
       return { ...approvalResult(r), readsFrom };
     },
-    doorQuote: (peer) => source.firstContactQuote(peer).catch((error) => { if (recipientOffline(error)) sawOffline(); throw error; }),
+    doorQuote: (peer) => source.firstContactQuote(peer).catch((error) => { if (recipientOffline(error)) sawOffline({ kind: 'peer', id: peer }); throw error; }),
     dialDoor: async (step) => {
       try {
         await source.frontDoorOpen(step.link, false);
@@ -2708,7 +2715,7 @@ export function ControlCenter(props: Props) {
         ? pressed.memberCaps
         : Object.fromEntries((roomQuote()?.members ?? []).map((m) => [m.node_id, m.msat]));
       paymentGeneration++;
-      const settled = await act(() => source.send(t.id, t.kind === 'room', text, maxMsat, t.kind === 'room' ? memberCaps : undefined, firstContactMsat));
+      const settled = await act(() => source.send(t.id, t.kind === 'room', text, maxMsat, t.kind === 'room' ? memberCaps : undefined, firstContactMsat), t);
       const r = settled;
       noteUnknownTo(t, r);
       // Classified by error code only. An error's operation_id is a link: the
@@ -2794,7 +2801,7 @@ export function ControlCenter(props: Props) {
         }
       }
       update({ ownerApproval: null });
-      const r = await act(() => source.retry(t.id, text, approvedMsat));
+      const r = await act(() => source.retry(t.id, text, approvedMsat), t);
       void loadBudget();
       const withoutDue = ({ message_due_msat: _, ...rest }: Undelivered) => rest;
       if (r.ok) {
@@ -2884,7 +2891,7 @@ export function ControlCenter(props: Props) {
       const data = await readBase64(file).catch(() => null);
       if (data === null) return { ok: false, error: { code: 'invalid', message: tr('caTheFileCouldNotBeRead') } };
       paymentGeneration++;
-      const r = await act(() => source.fileSend(t.id, file.name, file.type, data, maxMsat, firstContactMsat));
+      const r = await act(() => source.fileSend(t.id, file.name, file.type, data, maxMsat, firstContactMsat), t);
       void loadBudget();
       void loadWallet();
       if (!r.ok && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) void attempt('quote', () => source.filePrice(), setFilePrice);
