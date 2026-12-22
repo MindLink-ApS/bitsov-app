@@ -270,7 +270,9 @@ describe('it never asks when the person said no, or once the money came', () => 
     mount(c, { setupDone: false });
     await minutes(30);
     expect(c.asks).toHaveLength(0);
-    expect(starterWaitLine(NODE)).toBeNull();
+    // Given once already, and no channel seen: no waiting, only what is true and whom to ask.
+    expect(word()).toBe('afvist');
+    expect(starterWaitLine(NODE)?.line).toMatch(/^(The starter box already gave|Startboksen har allerede givet)/);
   });
 
   it('money to send: no ask', async () => {

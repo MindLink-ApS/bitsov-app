@@ -287,6 +287,8 @@ export const appEn = {
   "starterMakingReady": "The starter money is being made ready in your box.",
   "starterBoxNotReady": "Your box is getting its wallet ready. Then it asks for starter money.",
   "starterOwnBoxNoAnswer": "Your box did not answer just now. The app keeps asking it.",
+  "starterGaveNone": "The starter box gave this box no starter money. Write to the person who invited you.",
+  "starterServedNoChannel": "The starter box already gave this box starter money once and gives no more. Write to the person who invited you.",
   "starterBoxNotReadyLate": "Your box is still getting its wallet ready. It asks for starter money as soon as it is.",
 
   "amountUseSpaces": "Use spaces: 1 000",
@@ -1554,6 +1556,8 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "starterMakingReady": "Startpengene bliver gjort klar i din boks.",
   "starterBoxNotReady": "Din boks er ved at gøre pungen klar. Så spørger den efter startpenge.",
   "starterOwnBoxNoAnswer": "Din boks svarede ikke lige nu. Appen bliver ved med at spørge den.",
+  "starterGaveNone": "Startboksen gav ingen startpenge til denne boks. Skriv til den, der inviterede dig.",
+  "starterServedNoChannel": "Startboksen har allerede givet denne boks startpenge én gang og giver ikke flere. Skriv til den, der inviterede dig.",
   "starterBoxNotReadyLate": "Din boks er stadig ved at gøre pungen klar. Den spørger efter startpenge, så snart den er klar.",
 
   "amountUseSpaces": "Brug mellemrum: 1 000",

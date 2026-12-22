@@ -3,7 +3,7 @@ import { language, t, type CopyKey } from '../i18n';
 import type { BoxState } from './boxPage';
 import { APP_COMMIT, APP_VERSION } from './BuildVersions';
 import type { NodeOverview } from './types';
-import { STARTER_WAIT_WORDS, starterWait, type StarterWait } from './starterWait';
+import { STARTER_FINAL_REASONS, STARTER_WAIT_WORDS, starterFinalReason, starterWait, type StarterWait } from './starterWait';
 
 /**
  * What the Help page may say about this app and its box. The box's state is not a copy kept
@@ -75,7 +75,7 @@ export const HELP_REPORT_SHAPES: [string, RegExp][] = [
   ['box_tilstand', /^(koerer|starter|traege|stoppet|svarer_ikke|laast|skal_saettes_op|net_afvist|holdt|reparation|link_ulaeseligt|ukendt)$/],
   ['kontakter_forbundet', /^(\d{1,3}|ukendt)$/],
   // The automatic starter request's fixed word (starterWait.ts), and whether half an hour has passed.
-  ['startpenge', new RegExp(`^((${STARTER_WAIT_WORDS.join('|')})( efter_30_min)?|ukendt)$`)],
+  ['startpenge', new RegExp(`^((${STARTER_WAIT_WORDS.filter((w) => w !== 'afvist').join('|')})( efter_30_min)?|afvist (${STARTER_FINAL_REASONS.join('|')}|ukendt)|ukendt)$`)],
   ['tid', /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/],
 ];
 
@@ -120,7 +120,10 @@ export function helpReport(input: HelpReportInput): string {
     box_net: o?.network && NETS.includes(o.network) ? o.network : UNKNOWN,
     box_tilstand: input.box,
     kontakter_forbundet: peers,
-    startpenge: input.starter ? `${input.starter.word}${input.starter.late ? ' efter_30_min' : ''}` : UNKNOWN,
+    // Refused for good: the reason, one of the node's fixed codes, so the owner can act on it.
+    startpenge: !input.starter ? UNKNOWN : input.starter.word === 'afvist'
+      ? `afvist ${starterFinalReason(input.starter.reason) ?? UNKNOWN}`
+      : `${input.starter.word}${input.starter.late ? ' efter_30_min' : ''}`,
     tid: (input.now ?? new Date()).toISOString(),
   };
   const lines = HELP_REPORT_SHAPES.map(([key, shape]) => {

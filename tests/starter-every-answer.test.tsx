@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
-import { autoNext, StarterAutoRequest } from '../src/control/StarterBalance';
+import { autoNext, StarterAutoRequest, StarterBalance } from '../src/control/StarterBalance';
+import { helpReport } from '../src/control/helpFacts';
 import { setLanguagePref } from '../src/i18n';
-import { starterWait, starterWaitLine } from '../src/control/starterWait';
+import { STARTER_FINAL_REASONS, starterWait, starterWaitLine, type StarterChannels } from '../src/control/starterWait';
 import type { StarterStatus } from '../src/control/starter';
 
 /**
@@ -36,7 +38,7 @@ describe('one decision for every answer', () => {
         if (detail?.startsWith('adopt:')) { expect(next).toEqual({ act: 'wait', word: 'venter' }); continue; }
         if (FINAL.has(reason)) {
           // Nothing more will come of this request: no asking, no line that money is on its way or that it tries again.
-          if (!(scheduledByNode && detail !== 'auto_retry_exhausted')) expect(next, `${reason}`).toEqual({ act: 'stop', word: null });
+          if (!(scheduledByNode && detail !== 'auto_retry_exhausted')) expect(next, `${reason}`).toEqual({ act: 'stop', word: 'afvist' });
           continue;
         }
         expect(next.act, `${reason} ${detail}`).not.toBe('stop');
@@ -70,7 +72,9 @@ describe('a POST answered with a final refusal stops at once', () => {
   afterEach(() => { dispose?.(); dispose = undefined; document.body.innerHTML = ''; vi.useRealTimers(); setLanguagePref('en'); });
   const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
-  it.each([...FINAL])('%s: no more reads, no asks, no line', async (reason) => {
+  it('the final set is the one Help knows', () => { expect(new Set(STARTER_FINAL_REASONS)).toEqual(FINAL); });
+
+  it.each([...FINAL])('%s: no more reads, no asks; one line that stays, and Help names the reason', async (reason) => {
     const id = '12345678-1234-4234-8234-123456789abc';
     const api = {
       current: vi.fn(async (): Promise<StarterStatus> => status({ state: 'not_requested', request_id: null })),
@@ -82,11 +86,80 @@ describe('a POST answered with a final refusal stops at once', () => {
     await flush();
     await vi.advanceTimersByTimeAsync(0); await flush();
     expect(api.request).toHaveBeenCalledTimes(1);
-    expect(starterWait()).toBeNull();
-    expect(starterWaitLine(NODE)).toBeNull();
+    const line = reason === 'already_served'
+      ? 'Startboksen har allerede givet denne boks startpenge én gang og giver ikke flere. Skriv til den, der inviterede dig.'
+      : 'Startboksen gav ingen startpenge til denne boks. Skriv til den, der inviterede dig.';
+    expect(starterWait()).toMatchObject({ nodeId: NODE, word: 'afvist', reason });
+    expect(starterWaitLine(NODE)).toEqual({ line });
+    expect(helpReport({ box: 'ukendt', overview: null, starter: starterWait() })).toContain(`startpenge: afvist ${reason}\n`);
     const reads = api.current.mock.calls.length;
     await vi.advanceTimersByTimeAsync(10 * 60_000); await flush();
     expect(api.current.mock.calls.length).toBe(reads);
     expect(api.request).toHaveBeenCalledTimes(1);
+    // Still said after the asking ended.
+    expect(starterWaitLine(NODE)).toEqual({ line });
+  });
+
+  const finalWith = async (reason: string, channels: () => StarterChannels | null) => {
+    const api = {
+      current: vi.fn(async (): Promise<StarterStatus> => status({ state: 'not_requested', request_id: null })),
+      request: vi.fn(async (): Promise<StarterStatus> => status({ state: 'refused', request_id: '12345678-1234-4234-8234-123456789abc', reason })),
+    };
+    const mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <StarterAutoRequest auto enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId={NODE} setupDone channels={channels()} api={api as never} />, mount);
+    await flush();
+    await vi.advanceTimersByTimeAsync(0); await flush();
+  };
+
+  it('already_served with a channel says nothing: that channel is the money', async () => {
+    const [c, setC] = createSignal<StarterChannels | null>('none');
+    await finalWith('already_served', c);
+    expect(starterWaitLine(NODE)?.line).toContain('allerede givet');
+    setC('not_active'); await flush();
+    expect(starterWaitLine(NODE)).toBeNull();
+    setC('none'); await flush();
+    expect(starterWaitLine(NODE)?.line).toContain('allerede givet');
+  });
+
+  it('any final reason with money to send says nothing', async () => {
+    const [c, setC] = createSignal<StarterChannels | null>('active_empty');
+    await finalWith('budget_exhausted', c);
+    expect(starterWaitLine(NODE)?.line).toBe('Startboksen gav ingen startpenge til denne boks. Skriv til den, der inviterede dig.');
+    setC('funded'); await flush();
+    expect(starterWaitLine(NODE)).toBeNull();
+  });
+
+  it('a reason Help does not know reads "afvist ukendt", never the raw text', () => {
+    expect(helpReport({ box: 'ukendt', overview: null, starter: { nodeId: NODE, word: 'afvist', late: false, reason: null } })).toContain('startpenge: afvist ukendt\n');
+  });
+
+  it('English', async () => {
+    setLanguagePref('en');
+    await finalWith('revoked', () => null);
+    expect(starterWaitLine(NODE)?.line).toBe('The starter box gave this box no starter money. Write to the person who invited you.');
+  });
+});
+
+describe('the starter card says the same after a final refusal', () => {
+  const NODE = '02' + 'ab'.repeat(32);
+  let dispose: (() => void) | undefined;
+  afterEach(() => { dispose?.(); dispose = undefined; document.body.innerHTML = ''; setLanguagePref('en'); });
+  it.each([...FINAL].filter((r) => r !== 'already_served'))('%s', async (reason) => {
+    setLanguagePref('da');
+    const api = { current: vi.fn(async () => status({ state: 'refused', reason })), request: vi.fn() };
+    const mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <StarterBalance enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId={NODE} api={api as never} />, mount);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(mount.querySelector('[role="status"]')?.textContent).toContain('Startboksen gav ingen startpenge til denne boks. Skriv til den, der inviterede dig.');
+  });
+  it('already_served says its own reason', async () => {
+    const api = { current: vi.fn(async () => status({ state: 'refused', reason: 'already_served' })), request: vi.fn() };
+    const mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <StarterBalance enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId={NODE} api={api as never} />, mount);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(mount.querySelector('[role="status"]')?.textContent).toBe('Request refused. This box has already had its starter balance.');
   });
 });

@@ -10,15 +10,28 @@ import { spendNow } from './wallet';
 export type StarterWaitWord = 'venter' | 'aabner' | 'klar' | 'not_invited' | 'hub_busy' | 'hub_capacity'
   | 'ln_peer_not_connected' | 'hub_insufficient_funds' | 'daily_cap_reached' | 'intet_svar' | 'boks_ikke_klar'
   /** The person's own box did not answer a read: not the starter box, and nothing for whoever invited them. */
-  | 'boks_svarer_ikke';
+  | 'boks_svarer_ikke'
+  /** The starter box refused this box for good (`reason` says why): a line that stays. */
+  | 'afvist';
 export const STARTER_WAIT_WORDS: readonly StarterWaitWord[] = ['venter', 'aabner', 'klar', 'not_invited', 'hub_busy',
   'hub_capacity', 'ln_peer_not_connected', 'hub_insufficient_funds', 'daily_cap_reached', 'intet_svar', 'boks_ikke_klar',
-  'boks_svarer_ikke'];
+  'boks_svarer_ikke', 'afvist'];
+
+/**
+ * The hub's refusals that are final for this box (the node's starter_hub.rs `refusal(…)` and
+ * konsensus-storage starter.rs; tests/starter-every-answer.test.tsx). Help names the one it was.
+ */
+export const STARTER_FINAL_REASONS = ['already_served', 'network_mismatch', 'invalid_request', 'ln_signature_invalid',
+  'operation_mismatch', 'starter_disabled', 'budget_exhausted', 'expired', 'revoked', 'aborted', 'subsidy_zero_amount',
+  'missing_lightning_addr', 'price_open'] as const;
+export type StarterFinalReason = typeof STARTER_FINAL_REASONS[number];
+export const starterFinalReason = (reason: string | null | undefined): StarterFinalReason | null =>
+  ((STARTER_FINAL_REASONS as readonly string[]).includes(reason ?? '') ? reason as StarterFinalReason : null);
 
 /** After this long without money from the first automatic request, the app says so plainly. */
 export const STARTER_LATE_MS = 30 * 60 * 1000;
 
-export type StarterWait = { nodeId: string; word: StarterWaitWord; late: boolean };
+export type StarterWait = { nodeId: string; word: StarterWaitWord; late: boolean; /** With `afvist`: the final reason. */ reason?: StarterFinalReason | null };
 
 const [wait, setWait] = createSignal<StarterWait | null>(null);
 /** The automatic starter request's own state; null while none runs. */
@@ -65,7 +78,7 @@ export function starterChannels(w: WalletOverview | null | undefined): StarterCh
 /** The automatic request runs for this box: the app itself asks again. */
 export const starterAutoRunsFor = (nodeId: string | null | undefined) => {
   const w = wait();
-  return !!w && !!nodeId && w.nodeId.toLowerCase() === nodeId.toLowerCase() && w.word !== 'klar';
+  return !!w && !!nodeId && w.nodeId.toLowerCase() === nodeId.toLowerCase() && w.word !== 'klar' && w.word !== 'afvist';
 };
 
 /**
@@ -75,6 +88,10 @@ export const starterAutoRunsFor = (nodeId: string | null | undefined) => {
  */
 export function starterWaitLine(nodeId: string | null | undefined): { line: string; state?: string } | null {
   const w = wait();
+  // Refused for good, and no money: one line that stays, and whom to ask. Already given once is said as that.
+  if (w && nodeId && w.word === 'afvist' && w.nodeId.toLowerCase() === nodeId.toLowerCase()) {
+    return { line: t(w.reason === 'already_served' ? 'starterServedNoChannel' : 'starterGaveNone') };
+  }
   if (!w || !starterAutoRunsFor(nodeId)) return null;
   // The person's own box did not answer: said as that, at any time; the app keeps asking it.
   if (w.word === 'boks_svarer_ikke') return { line: t('starterOwnBoxNoAnswer') };

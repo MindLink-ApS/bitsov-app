@@ -5,7 +5,7 @@ import { t, type CopyKey } from '../i18n';
 import { amount } from './format';
 import { localSetupCompletedFor } from './setupSession';
 import { starterNotReady, type StarterApi, type StarterNotReady, type StarterStatus } from './starter';
-import { noteStarterWait, STARTER_LATE_MS, STARTER_WAIT_SENTENCE, starterAutoRunsFor, starterReasonWord, starterWait, type StarterChannels, type StarterWaitWord } from './starterWait';
+import { noteStarterWait, starterFinalReason, type StarterFinalReason, STARTER_LATE_MS, STARTER_WAIT_SENTENCE, starterAutoRunsFor, starterReasonWord, starterWait, type StarterChannels, type StarterWaitWord } from './starterWait';
 
 const inFlight = new Set<string>();
 const requestKey = (nodeId: string) => `bitsov.starter-request.${nodeId}`;
@@ -171,8 +171,9 @@ export function autoNext(s: StarterStatus): AutoNext {
     case 'refused': {
       // The hub gave this box a grant under another request: that one is on its way.
       if (adopting(s)) return { act: 'wait', word: 'venter' };
-      // Served already, on another network, or refused for good: asking again changes nothing.
-      if (!s.reason || !PASSING.has(s.reason)) return { act: 'stop', word: null };
+      // Served already, on another network, or refused for good: asking again changes nothing. What
+      // stays is said where the person waits (`afvist`, with the reason), unless money is there.
+      if (!s.reason || !PASSING.has(s.reason)) return { act: 'stop', word: 'afvist' };
       const word = starterReasonWord(s.reason);
       // The node asks again itself at the hub's time: say why, never that money is coming.
       if (scheduled(s)) return { act: 'wait', word };
@@ -215,15 +216,29 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; channels: () 
     downSince = null;
     if (since() !== null) { try { localStorage.setItem(downKey, String(downMs() + gone)); } catch { /* the half hour then counts it */ } }
   };
+  // Refused for good: the reason (one of the node's fixed codes), once this request ended so.
+  let final: { reason: StarterFinalReason | null } | null = null;
+  /** The staying line after a final refusal, unless there is money to send, or (given once already) a channel. */
+  const showFinal = () => {
+    if (!final || !alive) return;
+    const c = props.channels();
+    // Money to send needs no line; given once already, a channel of any kind is that money.
+    const none = c === 'funded' || (final.reason === 'already_served' && c !== null && c !== 'none');
+    if (none) { if (starterWait()?.nodeId === props.nodeId) noteStarterWait(null); return; }
+    noteStarterWait({ nodeId: props.nodeId, word: 'afvist', late: false, reason: final.reason });
+  };
+  createEffect(() => { props.channels(); showFinal(); });
   const publish = (word: StarterWaitWord | null) => {
     if (!alive) return;
+    if (word === 'afvist') { showFinal(); return; }
     if (word === null) { if (starterWait()?.nodeId === props.nodeId) noteStarterWait(null); return; }
     const begun = since();
     // The own box not answering is never late: it is not the starter box's wait.
     const waited = begun === null ? 0 : Date.now() - begun - downMs() - (downSince === null ? 0 : Date.now() - downSince);
     noteStarterWait({ nodeId: props.nodeId, word, late: word !== 'klar' && word !== 'boks_svarer_ikke' && begun !== null && waited >= STARTER_LATE_MS });
   };
-  const stop = (word: StarterWaitWord | null) => {
+  const stop = (word: StarterWaitWord | null, s?: StarterStatus) => {
+    if (word === 'afvist') final = { reason: starterFinalReason(s?.reason) };
     stopped = true;
     if (timer !== undefined) { window.clearInterval(timer); timer = undefined; }
     publish(word);
@@ -262,7 +277,7 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; channels: () 
       backOff(next.notBefore);
       // The POST's answer is decided like a read's (`autoNext`): a final one stops here, and its line is its own.
       const after = autoNext(result.status);
-      if (after.act === 'stop') { stop(after.word); return; }
+      if (after.act === 'stop') { stop(after.word, result.status); return; }
       publish(after.word);
       return;
     }
@@ -300,7 +315,7 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; channels: () 
       if (s.state === 'not_requested' && s.hub_configured !== true) { publish(null); return; }
       if (held && held.box !== boxSays(s)) held = null;
       const next = autoNext(s);
-      if (next.act === 'stop') { stop(next.word); return; }
+      if (next.act === 'stop') { stop(next.word, s); return; }
       if (next.act === 'wait') {
         // A channel in the list that is not active yet is the money being made ready.
         const word = props.channels() === 'not_active' ? 'aabner' : next.word;
@@ -443,7 +458,12 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
     if (s.detail === 'auto_retry_exhausted') return again(t('starterFailed'));
     if (confirmed(s)) return t('starterReady');
     if (s.state === 'opening' || s.state === 'ready') return t('starterOpening');
-    if (s.state === 'refused') return reasonSentence(s.reason) ? again(refusedWords(s.reason)) : refusedWords(s.reason);
+    if (s.state === 'refused' && reasonSentence(s.reason)) return again(refusedWords(s.reason));
+    // Refused for good: whom to ask, said here too (already given once is said by its own reason).
+    if (s.state === 'refused' && s.reason !== 'already_served' && (!s.reason || !PASSING.has(s.reason))) {
+      return `${refusedWords(s.reason).replace(/[^.!?]$/, '$&.')} ${t('starterGaveNone')}`;
+    }
+    if (s.state === 'refused') return refusedWords(s.reason);
     if (s.state === 'requested' && s.detail && SILENT.has(s.detail)) return again(t('starterNoAnswer'));
     if (s.state === 'requested') return t(s.detail ? 'starterWaiting' : 'starterRequested');
     return '';
