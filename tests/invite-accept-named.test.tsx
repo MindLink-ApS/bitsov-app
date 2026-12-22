@@ -438,10 +438,13 @@ describe('accepting and making invites', () => {
     }, 20_000);
 
     it.each([
-      ['not listed', false, true],
-      ['listed, so already a contact', true, false],
-    ])('an invitation made then: the person is %s', async (_who, listed, notReached) => {
-      const now = () => [robin, ...(listed ? [{ ...inviter(false), node_id: B }] : [])];
+      ['not listed (an older box lists them after a restart)', null, true],
+      // A newer box lists the invited person at once, without an address and never connected.
+      ['listed by the invitation itself', {}, true],
+      ['listed with a session: reached before', { session: true }, false],
+      ['connected', { connected: true }, false],
+    ] as const)('an invitation made then: the person is %s', async (_who, shape, notReached) => {
+      const now = () => [robin, ...(shape ? [{ node_id: B, addr: '0.0.0.0:0', label: null, connected: false, fingerprint: 'bbbbbbbb', session: false, ...shape }] : [])];
       const { state, answer } = holdList(now);
       await openHeld();
       type('[data-invitee]', B);

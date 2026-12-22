@@ -197,9 +197,9 @@ export function decideKnownFrom(box: string, list: readonly { node_id: string; c
     undecided.delete(id);
     changed = true;
     const listed = list.find((p) => norm(p.node_id) === act.key);
-    // Making an invitation lists nobody, so someone listed was there before. Accepting one lists the
-    // inviter, so only a connection or a session shows that the box reached them.
-    const known = act.how === 'sent' ? listed !== undefined : listed?.connected === true || listed?.session === true;
+    // Both acts put the person on the list themselves (an older box lists someone invited after its
+    // next start), so being listed says nothing: only a connection or a session shows contact.
+    const known = listed?.connected === true || listed?.session === true;
     if (act.how === 'accepted') rememberAccepted(act.box, act.key, { known });
     else {
       const s = read();
