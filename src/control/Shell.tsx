@@ -8,7 +8,7 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { MicAccessNote } from './MicAccessNote';
-import { callFit, callWaitText, currentCallLimit, directChannelTo, knownCallLimit, ringBudgetShort, ringVelocityShort, type ReportedBounds } from './ringBudget';
+import { callFit, callHoldMsat, callWaitText, currentCallLimit, directChannelTo, knownCallLimit, ringBudgetShort, ringVelocityShort, type ReportedBounds } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
@@ -40,7 +40,7 @@ import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQr
 import { appPlatform, deviceWord, isMacOS, isMobilePlatform } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
-import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
+import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, weeklyBudgetTerms, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
 import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
@@ -96,7 +96,7 @@ import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
 import { AUDIO_PLAYOUT_DELAY_MS, createCallVideo, trackVideoSource, type VideoStatus } from './callVideo';
 import { createNodeRoutedConnection, sealLabelScope, type SealState } from './nodeRoutedConnection';
 import { callEndsAt, ENDS_SOON_MS, lastPaidMinute, minutesLeftToGoOn, pressAsk, pressMinutes, renewalMinutes, waitUntilPaid, type MinutesDeps, type MinutesView } from './callMinutes';
-import { callEndLine, callTotalMsat } from './callEnd';
+import { callEndLine, callTotalMsat, grantUsedHint } from './callEnd';
 import { callLines, isCallControlMessage } from './callHistory';
 import { hostCallSeal, hostMediaBridge, unavailableMediaBridge } from './mediaBridge';
 import { createCallAudio } from './callAudio';
@@ -217,6 +217,7 @@ import type {
   Artifact,
   BudgetRow,
   BudgetView,
+  BoxBudgetView,
   Delivery,
   DoorCard,
   EnergyRead,
@@ -2812,11 +2813,14 @@ export function ControlCenter(props: Props) {
     knownAtNode: (peer) => peerById().get(peer.toLowerCase())?.session === true,
     approvalRequest: (request) => act(() => source.approvalRequest(request)),
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
-    weeklyOffer: () => weeklyOffer(overview()?.capabilities, keysReadable() ? deviceKeys() : null, device()?.state === 'registered', now()),
+    weeklyOffer: () => weeklyOffer(overview()?.capabilities, keysReadable() ? deviceKeys() : null, device()?.state === 'registered', now(), budget()?.spend_bounds),
     weeklyNeeded,
     weeklyBox,
     approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
-    weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS } })),
+    // Never asked on an old report (the box did not answer its terms just now): the card shows no button then.
+    weeklyAsk: () => budget()?.spend_bounds?.old === true
+      ? Promise.resolve({ ok: false as const, error: { code: 'box_quiet' as const, message: tr('weeklyBoxQuiet') } })
+      : act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...weeklyBudgetTerms(undefined, budget()?.spend_bounds) } })),
     weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
     weeklyPrompts: () => (source.approvalPrompts ? source.approvalPrompts('weekly_budget') : Promise.resolve(true)),
     firstContactSelfOffered: () => {
@@ -3776,6 +3780,7 @@ export function ControlCenter(props: Props) {
         quietRing={() => { const v = callView(); if (v.phase === 'incoming' && v.callId && v.peer) setQuietRing(`${v.peer}:${v.callId}`); }}
         ringQuiet={(() => { const v = callView(); return !!v.callId && !!v.peer && ringQuiet(`${v.peer}:${v.callId}`); })()}
         spendingReady={roomCanSpend()} spendBlock={roomSpendBlock()} approveSpending={openCallApproval}
+        boxBudget={budget()?.box_budget ?? null}
         openCallSettings={() => { setTab('general'); setContextOpen(true); }}
         approvalOpen={callApproval()}
         approval={<Show when={callApproval()}>
@@ -5353,11 +5358,13 @@ function holdLength(q: CallQuote): string {
 function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; limitMinutes?: number | null; renews?: boolean; oneLine?: { minutes: number; mostMsat: number } | null; more?: () => JSX.Element }) {
   // What a call takes on this box: its call limit's minutes (price and routing) plus the ring.
   // This is what the call's approval is sized to, said as "at most" before Ring.
+  // The first hold on this box, one figure with "at most X for N minutes" (`callFit`'s most): the
+  // minutes at their whole ceiling, the offer and the closing hangup (`callHoldMsat`).
   const onThisBox = () => {
     const minutes = knownCallLimit(props.limitMinutes);
-    const minute = (props.quote.block_msat ?? 0) + (props.quote.block_max_routing_fee_msat ?? 0);
     if (minutes === null || props.ringMsat == null || props.quote.block_msat == null) return null;
-    return { minutes, msat: props.ringMsat + minutes * minute };
+    const msat = props.oneLine?.minutes === minutes ? props.oneLine.mostMsat : callHoldMsat(props.quote, minutes);
+    return msat === null ? null : { minutes, msat };
   };
   // One line, per minute first. "At most" is the whole call's ceiling as the host binds it:
   // the ring (offer and hangup, with recovery: `ringMsat`) plus the consent's most held for the
@@ -5426,10 +5433,18 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
 const GO_ON_AGAIN = new Set(['grant_velocity', 'grant_rate_limited']);
 
 /** Why the box did not make the call longer, as the middle of one sentence, from the host's code. */
-function goOnRefusalWhy(code: string | null, name: string): string {
+function goOnRefusalWhy(code: string | null, name: string, box?: BoxBudgetView | null): string {
   switch (code) {
     case 'grant_recipient': case 'grant_no_envelope': return tr('callGoOnWhyContact', name);
-    case 'grant_exhausted': case 'grant_per_call': return tr('callGoOnWhyBudget');
+    // The box's own day or week: said as such. A used approval inside a live weekly budget names
+    // the day or week that has no room left, else the approval (`grantUsedHint` says what to do).
+    case 'box_day_used': return tr('callGoOnWhyDay');
+    case 'box_week_used': return tr('callGoOnWhyWeek');
+    case 'grant_exhausted':
+      if (box && box.week_left_msat < 1_000) return tr('callGoOnWhyWeek');
+      if (box && box.day_left_msat < 1_000) return tr('callGoOnWhyDay');
+      return tr('callGoOnWhyBudget');
+    case 'grant_per_call': return tr('callGoOnWhyBudget');
     case 'grant_ended': return tr('callGoOnWhyApproval');
     case 'grant_velocity': case 'grant_rate_limited': return tr('callGoOnWhyFast');
     case 'call_renew_spending_closed': return tr('callGoOnWhyPaused');
@@ -5446,7 +5461,7 @@ function goOnRefusalWhy(code: string | null, name: string): string {
  * it ended. Every amount is the node's (its reservation on the call status);
  * a node without a reservation is described by its block receipts, "up to".
  */
-function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?: () => void; goOn?: () => void; inTotal?: boolean; name?: string }) {
+function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?: () => void; goOn?: () => void; inTotal?: boolean; name?: string; boxBudget?: BoxBudgetView | null }) {
   const m = () => props.minutes;
   const hold = () => m().reservation;
   // No renewal agreed before Ring (the beta): from two minutes before the held time ends, one line that
@@ -5487,7 +5502,7 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
     const h = hold();
     return !!props.goOn && !props.ended && !m().renews && m().confirmed && !m().stop && !!h && !h.closed && soon() !== null && minutesLeftToGoOn(h) === 0;
   };
-  const refusedWhy = () => goOnRefusalWhy(m().goOnRefusal?.code ?? null, props.name ?? '');
+  const refusedWhy = () => goOnRefusalWhy(m().goOnRefusal?.code ?? null, props.name ?? '', props.boxBudget);
   const goOnLine = () => (
     <>
       <Show when={soon() !== null ? { at: soon()! } : null}>
@@ -5502,7 +5517,13 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
             </Show>
             <Show when={atCap()}><p class="hint" role="status" data-call-go-on-cap>{tr('callGoOnAtCap')}</p></Show>
             <Show when={m().goOnAnswer === 'refused' && endsAt()}>
-              {(at) => <p class="hint" role="status" data-call-go-on-refused={m().goOnRefusal?.code ?? ''}>{tr('callGoOnNot', refusedWhy(), clock(at()))}</p>}
+              {(at) => <>
+                <p class="hint" role="status" data-call-go-on-refused={m().goOnRefusal?.code ?? ''}>{tr('callGoOnNot', refusedWhy(), clock(at()))}</p>
+                {/* A used approval inside a live weekly budget: what to do next, as at a call's end. */}
+                <Show when={m().goOnRefusal?.code === 'grant_exhausted' && props.boxBudget}>
+                  <p class="hint" data-call-go-on-next>{grantUsedHint(props.boxBudget)}</p>
+                </Show>
+              </>}
             </Show>
             <Show when={m().goOnAnswer === 'unknown' && endsAt()}>
               {(at) => <p class="hint" role="status" data-call-go-on-unknown={m().goOnRefusal?.code ?? ''}>{tr(m().goOnRefusal?.code === 'call_go_on_pending' ? 'callGoOnPending' : 'callGoOnLost', clock(at()))}</p>}
@@ -5658,6 +5679,8 @@ export function openPeerKeepingDraft(current: TrackRef | null, peer: string, ope
 
 export function CallPanel(props: {
   waiting?: boolean;
+  /** This pairing's live weekly budget at the box (its day and week left): a used-up approval is then said as the box's day or week, or as Call again. */
+  boxBudget?: BoxBudgetView | null;
   /** Reports the most answering costs as this card shows it, so a banner can say the same figure. */
   shownCeiling?: (peer: string, callId: string, msat: number | null | undefined) => void;
   answerBlocked?: boolean;
@@ -5991,8 +6014,9 @@ export function CallPanel(props: {
               {hostText(limit().message)}{' '}
               {limit().code === 'budget_exhausted' ? tr('caCallContactBudgetSettings')
                 : limit().code === 'ceiling_exhausted' ? tr('caCallTotalBudgetSettings')
-                : limit().code === 'week_exhausted' ? tr('caCallWeekLimitWait')
-                : limit().code === 'grant_exhausted' ? tr('caCallNodeGrantApproval') : ''}
+                // "Call again" only when the host said when the week opens (its message then names the time).
+                : limit().code === 'week_exhausted' ? (limit().opens_at_ms ? `${tr('caCallWeekLimitWait')} ${tr('caCallWeekLimitAgain')}` : tr('caCallWeekLimitWait'))
+                : limit().code === 'grant_exhausted' ? grantUsedHint(props.boxBudget) : ''}
             </p>}
           </Show>
           <Show when={v().reason === 'failed' && !props.routed}>
@@ -6037,7 +6061,7 @@ export function CallPanel(props: {
         {/* M6: the call's paid minutes, from the node's own figures; after the call, what was paid and released.
             Before it is answered the running figures wait under Details, unless the node's hold needs the owner's confirm now. */}
         <Show when={props.routed && v().outgoing && v().minutes && (!preLive() || holdNeedsConfirm()) ? v().minutes : null}>
-          {(m) => <CallMinutesLine minutes={m()} ended={v().phase === 'ended'} confirm={props.confirmMinutes} goOn={props.goOnMinutes} inTotal={totalShown()} name={v().peer ? props.nameOf(v().peer!) : ''} />}
+          {(m) => <CallMinutesLine minutes={m()} ended={v().phase === 'ended'} confirm={props.confirmMinutes} goOn={props.goOnMinutes} inTotal={totalShown()} name={v().peer ? props.nameOf(v().peer!) : ''} boxBudget={props.boxBudget} />}
         </Show>
         {/* Said only once nothing about this call can still be paid: every payment settled, the host closed it, and any minutes hold is settled. */}
         <Show when={nothingMore()}>
@@ -6139,7 +6163,7 @@ export function CallPanel(props: {
             <Show when={answerCeiling()}>{(m) => <p class="hint" data-call-answer-cost>{tr('caCallAnswerCostNote', fmtAmount(m(), 'up'))}</p>}</Show>
             {/* The minutes stay one tap away until the call is answered. */}
             <Show when={props.routed && v().outgoing && v().minutes && preLive() && !holdNeedsConfirm() ? v().minutes : null}>
-              {(m) => <CallMinutesLine minutes={m()} ended={false} confirm={props.confirmMinutes} goOn={props.goOnMinutes} name={v().peer ? props.nameOf(v().peer!) : ''} />}
+              {(m) => <CallMinutesLine minutes={m()} ended={false} confirm={props.confirmMinutes} goOn={props.goOnMinutes} name={v().peer ? props.nameOf(v().peer!) : ''} boxBudget={props.boxBudget} />}
             </Show>
             {/* Not on the ended card: it promises a recovery that can no longer happen. */}
             <Show when={!props.routed}>

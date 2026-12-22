@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, onCleanup, Show, type JSX } from 'soli
 import { language, t } from '../i18n';
 import { deviceWord, isMobilePlatform } from '../platform';
 import type { ActionError, SpendView } from './types';
+import { BETA_DAY_MSAT, BETA_PER_PAYMENT_MSAT, BETA_WEEK_MSAT } from './betaSpendLimits';
 import {
   approvalSats, refusalText, secondsLeft, termLines,
   WEEKLY_BUDGET_TERMS, type ApprovalView, type WeeklyBudgetTerms, type WeeklyOffer,
@@ -40,13 +41,14 @@ const viewTerms = (v: ApprovalView | null): WeeklyBudgetTerms | null =>
  * A self approval signs only the terms this app asked for: every number in
  * the node's request must equal WEEKLY_BUDGET_TERMS (the host checks again).
  */
-export const asksForOurTerms = (v: ApprovalView): boolean => {
+export const asksForOurTerms = (v: ApprovalView, ours: WeeklyOffer['asked'] = WEEKLY_BUDGET_TERMS): boolean => {
   const terms = viewTerms(v);
+  const want = ours ?? WEEKLY_BUDGET_TERMS;
   return terms !== null
-    && terms.weekly_msat === WEEKLY_BUDGET_TERMS.weekly_msat
-    && terms.daily_msat === WEEKLY_BUDGET_TERMS.daily_msat
-    && terms.per_call_max_msat === WEEKLY_BUDGET_TERMS.per_call_max_msat
-    && terms.days === WEEKLY_BUDGET_TERMS.days;
+    && terms.weekly_msat === want.weekly_msat
+    && terms.daily_msat === want.daily_msat
+    && terms.per_call_max_msat === want.per_call_max_msat
+    && terms.days === want.days;
 };
 
 const clock = (secs: number) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
@@ -98,7 +100,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
     if (r.value.state !== 'open') { setStillOpening(true); setPhase('idle'); }
   };
   const ask = async () => {
-    if (phase() !== 'idle' || props.offer.pausedUntilMs) return;
+    if (phase() !== 'idle' || props.offer.pausedUntilMs || props.offer.quiet) return;
     setError(null);
     setStillOpening(false);
     setPhase('busy');
@@ -108,7 +110,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
     setShown(r.value);
     if (r.value.self_approval === true) {
       // Never prompt for numbers other than the ones this card asked for.
-      if (!asksForOurTerms(r.value)) { setError(t('weeklyAskTermsDiffer')); setPhase('idle'); return; }
+      if (!asksForOurTerms(r.value, props.offer.asked)) { setError(t('weeklyAskTermsDiffer')); setPhase('idle'); return; }
       const a = await props.actions.weeklySelfApprove(r.value.op_id, r.value.approval_message);
       if (!alive) return;
       if (!a.ok) { setError(said(a.error)); setPhase('idle'); return; }
@@ -145,24 +147,33 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
 
   const terms = () => {
     const node = viewTerms(shown());
+    // Before the node's request: what this card asks on this box, never more than it allows.
+    const ours = props.offer.asked ?? WEEKLY_BUDGET_TERMS;
     return {
-      daily_msat: node?.daily_msat ?? WEEKLY_BUDGET_TERMS.daily_msat,
-      per_call_max_msat: node?.per_call_max_msat ?? WEEKLY_BUDGET_TERMS.per_call_max_msat,
-      days: node?.days ?? WEEKLY_BUDGET_TERMS.days,
-      weekly_msat: node?.weekly_msat ?? WEEKLY_BUDGET_TERMS.weekly_msat,
+      daily_msat: node?.daily_msat ?? ours.daily_msat,
+      weekly_msat: node?.weekly_msat ?? ours.weekly_msat,
+      per_call_max_msat: node?.per_call_max_msat ?? ours.per_call_max_msat,
+      days: node?.days ?? ours.days,
     };
   };
   return (
     <div class="approval weekly-budget" data-weekly-budget={phase()}>
+      {/* The box did not answer its terms just now: no old figures, and no button that would approve on them. */}
+      <Show when={props.offer.quiet && !props.offer.pausedUntilMs}>
+        <p class="hint" role="status" data-weekly-quiet>{t('weeklyBoxQuiet')}</p>
+      </Show>
+      <Show when={!props.offer.quiet || props.offer.pausedUntilMs}>
       <Show when={props.offer.pausedUntilMs} fallback={<>
         {/* One heading, the amounts, one button; the rest under Details. The card states on its own all
             that is approved: with one press no sheet may repeat it. */}
         {/* Where this Mac approves it itself nobody is asked: the heading names the budget, not a request. */}
         <p><strong data-weekly-title>{props.offer.self ? t('weeklySelfTitle') : t('weeklyAskTitle')}</strong></p>
         <p data-weekly-terms-line>
-          {t('weeklyAskTerms', approvalSats(terms().daily_msat), approvalSats(terms().per_call_max_msat), terms().days)}{' '}
-          <span data-weekly-total>{t('weeklyAskTotalShort', approvalSats(terms().weekly_msat), terms().days)}</span>
+          {t('weeklyAskTerms', approvalSats(terms().daily_msat), approvalSats(terms().weekly_msat), approvalSats(terms().per_call_max_msat), terms().days)}
         </p>
+        <Show when={props.offer.below}>
+          {(b) => <p class="hint" data-weekly-box-below>{t('weeklyBoxBelowBeta', approvalSats(b().perPaymentMsat), approvalSats(b().dayMsat), approvalSats(b().weekMsat), approvalSats(BETA_PER_PAYMENT_MSAT), approvalSats(BETA_DAY_MSAT), approvalSats(BETA_WEEK_MSAT))}</p>}
+        </Show>
         <Show when={phase() === 'waiting' && view()}>
           {(v) => <>
             <p class="hint" role="status" data-weekly-waiting>{t('weeklyAskWaiting', clock(secondsLeft(v(), props.now)))}</p>
@@ -198,6 +209,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
         {(until) => <p class="spend-line" data-weekly-paused>
           <span class="dot warn" /> <span class="line-text">{t('weeklyPaused', pausedUntilText(until()))}</span>
         </p>}
+      </Show>
       </Show>
       <Show when={error()}>
         <p class="err-note" role="alert" data-weekly-error>{error()}</p>

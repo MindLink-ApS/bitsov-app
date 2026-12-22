@@ -64,12 +64,14 @@ pub const fn beta_spend_limits() -> bool {
     }
 }
 
-/// The beta figures: at most 6,000 sats a payment and 25,000 sats a week.
+/// The beta figures: at most 6,000 sats a payment, 12,500 sats a day
+/// (rolling 24 hours) and 25,000 sats a week.
 pub const BETA_PER_PAYMENT_MSAT: u64 = 6_000_000;
+pub const BETA_DAY_MSAT: u64 = 12_500_000;
 pub const BETA_WEEK_MSAT: u64 = 25_000_000;
 /// With the flag, a book this app has never saved starts with this all-in
-/// limit (rolling 24 hours), so the week, not the day, is the bound that binds.
-pub const BETA_BOOK_CEILING_MSAT: u64 = BETA_WEEK_MSAT;
+/// limit (rolling 24 hours): the beta day, the same as the box's.
+pub const BETA_BOOK_CEILING_MSAT: u64 = BETA_DAY_MSAT;
 
 /// The book's rolling week.
 pub const WEEK_MS: u64 = 7 * DAY_MS;
@@ -926,6 +928,34 @@ pub struct BudgetView {
     /// What an owner device may approve on this box (`spend_bounds_v1`), or
     /// this version's fixed numbers when the box does not report them.
     pub spend_bounds: SpendBoundsView,
+    /// The live weekly budget at the box: room left in its rolling day and in
+    /// its week. Absent without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub box_budget: Option<BoxBudgetView>,
+}
+
+/// A live weekly budget as the box counts it (`GET /pair/grant` allowance).
+/// `day_left_msat` leaves out what an open approval already holds.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoxBudgetView {
+    pub daily_msat: u64,
+    pub day_left_msat: u64,
+    pub weekly_msat: u64,
+    pub week_left_msat: u64,
+}
+
+impl BoxBudgetView {
+    pub fn of(allowance: &crate::grant::Allowance, now_s: i64) -> Option<Self> {
+        if !allowance.weekly_live(now_s) {
+            return None;
+        }
+        Some(Self {
+            daily_msat: allowance.daily_msat,
+            day_left_msat: allowance.remaining_msat.min(allowance.daily_msat),
+            weekly_msat: allowance.weekly_msat?,
+            week_left_msat: allowance.weekly_remaining_msat?,
+        })
+    }
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -934,11 +964,19 @@ pub struct SpendBoundsView {
     pub bounds: crate::grant::SpendBounds,
     /// The box reported these; false: the compiled-in defaults.
     pub reported: bool,
+    /// The box did not answer its last read: these are kept from before (or
+    /// the defaults), and no weekly budget is offered or approved on them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub old: bool,
 }
 
 impl SpendBoundsView {
     pub fn of(reported: Option<crate::grant::SpendBounds>) -> Self {
-        Self { bounds: reported.unwrap_or(crate::grant::SpendBounds::DEFAULT), reported: reported.is_some() }
+        Self::kept(reported, false)
+    }
+
+    pub fn kept(reported: Option<crate::grant::SpendBounds>, old: bool) -> Self {
+        Self { bounds: reported.unwrap_or(crate::grant::SpendBounds::DEFAULT), reported: reported.is_some(), old }
     }
 }
 
@@ -981,6 +1019,7 @@ pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: 
         week_msat: book.week_msat,
         week_accounted_msat: book.week_msat.map(|_| book.spent_week(now_ms)),
         spend_bounds: SpendBoundsView::of(None),
+        box_budget: None,
     }
 }
 
@@ -1148,6 +1187,8 @@ mod tests {
         const D: u64 = DAY_MS;
         let t0 = 10 * D;
         let mut b = Book::new_for(ME, true);
+        // The week alone: a day as large as the week.
+        b.set_ceiling(BETA_WEEK_MSAT);
         for (i, msat) in [(0u64, 6_000_000u64), (1, 6_000_000), (2, 6_000_000), (3, 6_000_000)] {
             let id = format!("p{i}");
             b.reserve(&id, INVOICE_PAYMENTS, false, msat, t0 + i * D);
@@ -1200,6 +1241,26 @@ mod tests {
         assert_eq!(loaded.spent_week(5 + 2 * DAY_MS), 1_000_000);
     }
 
+    /// The box's weekly budget in the view: its day and week left, only while
+    /// it is a live weekly budget; a console allowance or an ended one is none.
+    #[test]
+    fn box_budget_shows_the_day_and_the_week_left_of_a_live_weekly_budget() {
+        let a = crate::grant::Allowance {
+            daily_msat: 12_500_000, per_call_max_msat: 6_000_000, until: 2_000, set_by: "device".into(), set_at: 1_000,
+            remaining_msat: 0, weekly_msat: Some(25_000_000), weekly_remaining_msat: Some(13_000_000),
+        };
+        assert_eq!(BoxBudgetView::of(&a, 1_500), Some(BoxBudgetView {
+            daily_msat: 12_500_000, day_left_msat: 0, weekly_msat: 25_000_000, week_left_msat: 13_000_000,
+        }));
+        assert_eq!(BoxBudgetView::of(&a, 2_000), None, "ended");
+        assert_eq!(BoxBudgetView::of(&crate::grant::Allowance { weekly_msat: None, weekly_remaining_msat: None, ..a.clone() }, 1_500), None);
+        // Never more left in the day than the day.
+        let odd = BoxBudgetView::of(&crate::grant::Allowance { remaining_msat: 99_000_000, ..a }, 1_500).unwrap();
+        assert_eq!(odd.day_left_msat, 12_500_000);
+        let shown = serde_json::to_value(view(&Book::new(ME), Autopay::default().view(1), false, 1)).unwrap();
+        assert!(shown.get("box_budget").is_none());
+    }
+
     /// VITE_BETA_SPEND_LIMITS: only a book this app never saved starts at the
     /// beta limit; a saved book keeps the numbers it has, whatever the build.
     #[test]
@@ -1208,14 +1269,15 @@ mod tests {
         assert!(!beta_spend_limits());
         assert_eq!(Book::new(ME).ceiling_msat, preset(PresetId::Careful).ceiling_msat);
         assert_eq!(Book::new_for(ME, false), Book::new(ME));
-        assert_eq!(BETA_BOOK_CEILING_MSAT, 25_000_000);
+        assert_eq!(BETA_BOOK_CEILING_MSAT, 12_500_000);
         let beta = Book::new_for(ME, true);
         assert_eq!(beta.ceiling_msat, BETA_BOOK_CEILING_MSAT);
         assert_eq!(beta.preset, PresetId::Careful);
         assert!(beta.ceiling_msat <= MAX_DAILY_MSAT);
-        // No hidden day limit below the beta figures: the first number of any
-        // profile's new book (a mainnet profile's too) comes from here.
-        assert_eq!(new_book_ceiling_msat(true), BETA_WEEK_MSAT);
+        // The beta day, no lower: the first number of any profile's new book
+        // (a mainnet profile's too) comes from here.
+        assert_eq!(new_book_ceiling_msat(true), BETA_DAY_MSAT);
+        assert!(BETA_DAY_MSAT < BETA_WEEK_MSAT && BETA_DAY_MSAT * 2 >= BETA_WEEK_MSAT);
         assert!(new_book_ceiling_msat(true) >= BETA_PER_PAYMENT_MSAT);
         assert_eq!(new_book_ceiling_msat(false), preset(PresetId::Careful).ceiling_msat);
         assert_eq!(PRESETS[0].id, PresetId::default());

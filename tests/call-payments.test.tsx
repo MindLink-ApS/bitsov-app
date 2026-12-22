@@ -3117,9 +3117,8 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await openShell();
     $<HTMLButtonElement>('[data-call="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-box-ceiling]')).not.toBeNull());
-    const ring = 2 * QUOTE.call_total_msat!;
-    const minute = QUOTE.block_msat! + (QUOTE.block_max_routing_fee_msat ?? 0);
-    expect($('[data-call-box-ceiling]')!.getAttribute('data-call-box-ceiling')).toBe(String(ring + 10 * minute));
+    // One figure with "at most X for N minutes" and the approval: the minutes, the offer and the closing hangup.
+    expect($('[data-call-box-ceiling]')!.getAttribute('data-call-box-ceiling')).toBe(String(callHoldMsat(QUOTE, 10)));
     expect($('[data-call-box-ceiling]')!.textContent).toContain('up to 10 minutes');
     expect($('[data-call-box-ceiling]')!.textContent).toContain('at most');
   });
@@ -3133,7 +3132,8 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await vi.waitFor(() => expect($('[data-call-box-first]')).not.toBeNull());
     const ring = 2 * QUOTE.call_total_msat!;
     const line = $('[data-call-box-ceiling]')!.textContent!;
-    expect(line).toContain('the first 10 minutes cost at most');
+    expect(line).toContain(`the first 10 minutes cost at most ${amount(callHoldMsat(QUOTE, 10)!, 'up')}`);
+    expect($('[data-call-box-ceiling]')!.getAttribute('data-call-box-ceiling')).toBe(String(callHoldMsat(QUOTE, 10)));
     // The real consent ceiling: the ring plus the most any renewal may reach.
     expect(line).toContain(`never past ${amount(ring + QUOTE.reservation_max_msat!, 'up')} in all`);
     expect(line).not.toContain('so this call costs at most');
@@ -4075,6 +4075,22 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(detail?.textContent).toContain(danish);
     expect(host.used('call_block')).toHaveLength(1);
     expect(host.used('call_media_open')).toHaveLength(0);
+  });
+
+  it.each([[false], [true]] as const)('the weekly limit says "call again" only when the host knows when the week opens (known: %s)', async (known) => {
+    const message = 'The weekly limit cannot cover this.';
+    const opens = Date.now() + 3 * 86_400_000;
+    const host = stubHost({ block: () => { throw { code: 'week_exhausted', message, ...(known ? { opens_at_ms: opens } : {}) }; } });
+    await openShell();
+    await ringAndAnswer(host);
+    await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
+    const detail = $('[data-call-budget-limit="week_exhausted"]');
+    expect(detail?.textContent).toContain('The weekly limit frees up as the 7 days roll on.');
+    expect(detail?.textContent?.includes('Call again then.'), detail?.textContent ?? '').toBe(known);
+    expect(detail?.textContent?.includes('It opens again')).toBe(known);
+    setLanguagePref('da');
+    expect(detail?.textContent).toContain('Ugegrænsen bliver fri, efterhånden som de 7 dage går.');
+    expect(detail?.textContent?.includes('Ring igen til den tid.')).toBe(known);
   });
 
   it.each([

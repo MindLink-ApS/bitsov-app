@@ -7,6 +7,7 @@ import { CALL_HANGUP, IDLE, parseSignal, type CallView } from '../src/control/ca
 import { callEndLine } from '../src/control/callEnd';
 import { callEndsAt, type MinutesView } from '../src/control/callMinutes';
 import { setLanguagePref } from '../src/i18n';
+import type { BoxBudgetView } from '../src/control/types';
 
 // A call agreed for 20 minutes, with no renewal agreed before Ring (the beta). From two minutes before
 // its held time ends, the card and the pill say when, to the second; where the box can renew, one press
@@ -43,13 +44,13 @@ beforeEach(() => { vi.useFakeTimers(); setLanguagePref('da'); });
 afterEach(() => { dispose?.(); dispose = null; document.body.innerHTML = ''; vi.useRealTimers(); setLanguagePref('en'); });
 const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel);
 
-function card(view: () => CallView, goOn?: () => void) {
+function card(view: () => CallView, goOn?: () => void, boxBudget: BoxBudgetView | null = null) {
   const noop = () => {};
   dispose = render(() => (
     <CallPanel payment={null} panelRef={noop} approvalOpen={false} approval={null} blocked={false} view={view()} routed
       streams={{ local: null, remote: null }} nameOf={() => 'Kim'} quote={(async () => ({ ok: false, error: { code: 'x', message: 'x' } })) as never}
       accept={noop} decline={noop} ignore={noop} hangup={noop} mute={noop} camera={noop}
-      dismiss={noop} closeAgain={noop} endStuck={noop} callAgain={noop} goOnMinutes={goOn} />
+      dismiss={noop} closeAgain={noop} endStuck={noop} callAgain={noop} goOnMinutes={goOn} boxBudget={boxBudget} />
   ), document.body);
 }
 const endsLine = () => $('[data-call-ends-in]')?.textContent ?? null;
@@ -147,6 +148,36 @@ describe('the card in the last two minutes', () => {
       expect(!!$('[data-call-go-on-press]'), code).toBe(again);
       dispose?.(); dispose = null;
     }
+  });
+
+  it('the box\'s own day or week is said as such; a used approval inside a weekly budget says what is next', () => {
+    vi.setSystemTime(ANSWERED + 18 * MIN + 10_000);
+    const end = new Date(ANSWERED + 20 * MIN);
+    const hhmm = `${String(end.getHours()).padStart(2, '0')}:${String(end.getMinutes()).padStart(2, '0')}`;
+    const box = (day: number, week: number): BoxBudgetView => ({ daily_msat: 12_500_000, day_left_msat: day, weekly_msat: 25_000_000, week_left_msat: week });
+    const cases: [string, BoxBudgetView | null, string, string | null][] = [
+      ['box_day_used', null, 'boksens beløb for de seneste 24 timer er brugt.', null],
+      ['box_week_used', null, 'boksens beløb for de seneste 7 dage er brugt.', null],
+      // A used approval: the day or week with no room left, else the approval, and #974's next step.
+      ['grant_exhausted', box(500, 9_000_000), 'boksens beløb for de seneste 24 timer er brugt.', 'Din boks’ beløb for de seneste 24 timer er brugt.'],
+      ['grant_exhausted', box(500, 500), 'boksens beløb for de seneste 7 dage er brugt.', 'Din boks’ beløb for de seneste 7 dage er brugt.'],
+      ['grant_exhausted', box(4_000_000, 9_000_000), 'dit budget i boksen er brugt.', 'Din boks har 4\u202f000 sats tilbage'],
+      ['grant_exhausted', null, 'dit budget i boksen er brugt.', null],
+    ];
+    for (const [code, budget, why, next] of cases) {
+      card(() => live(minutesAt(18 * MIN + 10_000, { goOnAnswer: 'refused', goOnRefusal: { code, message: '' } })), () => {}, budget);
+      expect($('[data-call-go-on-refused]')!.textContent, code).toBe(`Ikke forlænget: ${why} Opkaldet slutter kl. ${hhmm}. Intet er betalt.`);
+      if (next) expect($('[data-call-go-on-next]')!.textContent, code).toContain(next);
+      else expect($('[data-call-go-on-next]'), code).toBeNull();
+      // Only a refusal that passes by itself offers the press again.
+      expect($('[data-call-go-on-press]'), code).toBeNull();
+      dispose?.(); dispose = null;
+    }
+    setLanguagePref('en');
+    card(() => live(minutesAt(18 * MIN + 10_000, { goOnAnswer: 'refused', goOnRefusal: { code: 'box_week_used', message: '' } })), () => {});
+    expect($('[data-call-go-on-refused]')!.textContent).toContain('your box’s amount for the last 7 days is used.');
+    dispose?.(); dispose = null;
+    setLanguagePref('da');
   });
 
   it('a lost answer is neither renewed nor refused: the end as agreed, no second ask', () => {
