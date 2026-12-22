@@ -162,6 +162,52 @@ it('over the link (phone or remote Mac) a box that takes invites only locally of
   expect($('[data-invite-redeem]')).toBeNull();
 });
 
+/** A phone or a Mac over the link, on Welcome, to a box that takes invites only from its own computer. */
+const overTheLink = async (caps: () => Promise<void> = async () => {}) => {
+  const source = setup(OWN);
+  dispose?.(); mount.remove();
+  source.peers = async () => [] as never;
+  const overview = source.nodeOverview;
+  source.nodeOverview = async () => { await caps(); return overview(); };
+  mount = document.createElement('div'); document.body.appendChild(mount);
+  dispose = render(() => <ControlCenter source={source} active ready remote error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+  await vi.waitFor(() => expect($('[data-welcome-meet="paste"]')).not.toBeNull());
+  return source;
+};
+const ON_THE_BOX = 'Inviting someone and accepting an invite are done on the computer that runs your box.';
+
+it('over the link: "I have a code or link" on Welcome says where to accept it, and opens no page that cannot', async () => {
+  await overTheLink();
+  // The capabilities are read before the press.
+  await new Promise((done) => setTimeout(done, 50));
+  $<HTMLButtonElement>('[data-welcome-meet="paste"]')!.click();
+  await vi.waitFor(() => expect(text('[data-invite-on-box]')).toBe(ON_THE_BOX));
+  expect($('[data-meet-page="choose"]')).not.toBeNull();
+  expect($('[data-meet-paste]')).toBeNull();
+  // Read out where the reader was put.
+  await vi.waitFor(() => expect(document.activeElement).toBe($('[data-invite-on-box]')));
+});
+
+it('over the link: pressed before the box said what it takes, the page goes back once it is known', async () => {
+  let answer: () => void = () => {};
+  const known = new Promise<void>((done) => { answer = done; });
+  await overTheLink(() => known);
+  $<HTMLButtonElement>('[data-welcome-meet="paste"]')!.click();
+  await vi.waitFor(() => expect($('[data-meet-page]')).not.toBeNull());
+  answer();
+  await vi.waitFor(() => expect(text('[data-invite-on-box]')).toBe(ON_THE_BOX));
+  expect($('[data-meet-paste]')).toBeNull();
+});
+
+it('over the link: who sends their own request is told where the answer goes', async () => {
+  await overTheLink();
+  await new Promise((done) => setTimeout(done, 50));
+  $<HTMLButtonElement>('[data-welcome-meet="added"]')!.click();
+  await vi.waitFor(() => expect($('[data-own-request-copy]')).not.toBeNull());
+  await vi.waitFor(() => expect(text('[data-invite-on-box]')).toBe(ON_THE_BOX));
+  expect($('[data-meet-paste]')).toBeNull();
+});
+
 it('own box: the stated invite stays up while the box status is read again and again', async () => {
   const source = setup(OWN);
   source.inviteAddressMine = async () => ADDR as never;

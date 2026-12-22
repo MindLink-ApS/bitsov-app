@@ -849,3 +849,44 @@ describe('a box that does not take the new way', () => {
     await vi.waitFor(() => expect(copied[1]).toBe(LINK));
   });
 });
+
+describe('a name the person wrote is theirs', () => {
+  it('on an invitation they accept: Cancel and Next keep it', async () => {
+    await open();
+    give(inviteText(LINK, ANNA, 'Anna'));
+    await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
+    press('[data-meet-rename]');
+    type('[data-saved-name]', 'Moster Anna');
+    press('[data-invite-own-back]');
+    await vi.waitFor(() => expect($('[data-invite-own-confirm]')).toBeNull());
+    press('[data-invite-accept-submit]');
+    await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
+    expect(text('[data-meet-saved-as]')).toBe('Saved as Moster Anna');
+  });
+
+  it('on a request they answer: the same person pasted again keeps it, another person does not', async () => {
+    await open();
+    give(addRequest(BO, 'Bo'));
+    await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
+    press('[data-meet-rename]');
+    type('[data-saved-name]', 'Lille Bo');
+    const paste = (value: string) => {
+      const e = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(e, 'clipboardData', { value: { getData: () => value } });
+      $('[data-meet-page]')!.dispatchEvent(e);
+    };
+    // An invitation in between empties the request; then the same request again.
+    paste(inviteText(LINK, ANNA, 'Anna'));
+    await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_accept"]')).not.toBeNull());
+    paste(addRequest(BO, 'Bo'));
+    await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull());
+    expect(text('[data-meet-saved-as]')).toBe('Saved as Lille Bo');
+    // Someone else, without a name, after another invitation: never the name of the one before.
+    paste(inviteText(LINK, ANNA, 'Anna'));
+    await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_accept"]')).not.toBeNull());
+    paste(addRequest('d2'.repeat(32), null));
+    await vi.waitFor(() => expect($<HTMLInputElement>('[data-invite-own-confirm="invite_create"] [data-saved-name]')?.value).toBe(''));
+    paste(addRequest('c1'.repeat(32), 'Solvej'));
+    await vi.waitFor(() => expect(text('[data-meet-saved-as]')).toBe('Saved as Solvej'));
+  });
+});

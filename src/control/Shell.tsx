@@ -11419,6 +11419,12 @@ function NewTrack(props: {
   );
   /** What is not finished, or was just made, stays where the reader left it: it is opened again, not lost. */
   const begin = (way: 'added' | 'paste') => go(way === 'added' ? way : lost() ? (lost()!.which === 'create' ? 'add' : 'accept') : made() ? 'add' : 'paste');
+  /**
+   * Over the link the box takes no invitation: no page that needs one stays open there, whichever way led to
+   * it, and also when the box says so only after the press. The reader is put at the line that says where.
+   */
+  const sendToBox = () => { setJob(null); setMoved(null); focusIn('[data-invite-on-box]'); };
+  createEffect(on(() => props.invitesOnTheBoxOnly === true && !old() && job() !== null && job() !== 'added', (closed) => { if (closed) sendToBox(); }));
   // The way in was already pressed on the first screen.
   createEffect(() => {
     const way = props.startJob;
@@ -11442,7 +11448,7 @@ function NewTrack(props: {
     if (!request) return;
     untrack(() => {
       props.onInviteForTaken?.();
-      if (props.invitesOnTheBoxOnly) return;
+      if (props.invitesOnTheBoxOnly) { sendToBox(); return; }
       setMade(null); setOwnAsk(null); setStopped(null); setRequestText(request);
       go('add');
       if (old()) focusIn('[data-invitee-name]');
@@ -11520,16 +11526,23 @@ function NewTrack(props: {
   };
   const [inviteeName, setInviteeName] = createSignal('');
   // Another person's request never keeps the name written for the one before.
-  createEffect(on(invitee, (id, before) => {
-    if (!id) return;
+  // And a name the owner wrote for this person stays, however often the request is read again.
+  let namedFor = '';
+  createEffect(on(invitee, (id) => {
+    if (!id || (id === namedFor && inviteeName().trim())) return;
+    // Whoever was named here last, also with something else pasted in between.
+    const before = namedFor;
+    namedFor = id;
     const said = claimed();
-    const known = petnameOf(id);
+    // The owner's own word for them first, also the one an open invitation was made with.
+    const known = petnameOf(id) ?? sentInviteName(props.ownId, id);
     if (known) setInviteeName(known);
     else if (said && !selfNameClash(id, said)) setInviteeName(said);
     else if (before) setInviteeName('');
   }));
   const invitation = createMemo(() => readInviteText(token()));
   const [inviterName, setInviterName] = createSignal('');
+  let inviterNamedFor = '';
   /** The name a stated inviter gives themselves: only when the pasted text is about the very id the box states. */
   const inviterClaim = (id: string) => { const f = invitation().from; return f && f.id === id.toLowerCase() ? f.name : null; };
   const [redeemed, setRedeemed] = createSignal<{ inviter: string; addr: string; name: string; at: number } | null>(null);
@@ -11690,7 +11703,9 @@ function NewTrack(props: {
     const ask = await askOwn({ kind: 'accept', invite: invitation().invite });
     if (!ask) return;
     const said = inviterClaim(ask.peer);
-    setInviterName(petnameOf(ask.peer) ?? (said && !selfNameClash(ask.peer, said) ? said : ''));
+    // Asked again about the same person: what the owner wrote for them stays.
+    if (inviterNamedFor !== ask.peer || !inviterName().trim()) setInviterName(petnameOf(ask.peer) ?? (said && !selfNameClash(ask.peer, said) ? said : ''));
+    inviterNamedFor = ask.peer;
     setRenaming(!inviterName());
     setOwnAsk({ which: 'redeem', ask });
   });
@@ -11814,6 +11829,7 @@ function NewTrack(props: {
       </Show>
     </>
   );
+  const OnTheBox = () => <p class="hint" tabIndex={-1} data-invite-on-box>{tr('inviteOnTheBoxComputer')}</p>;
   const theirs = () => tr(old() ? 'oldTheirId' : 'meetAddPlaceholder');
   const daysLine = () => tr(hours() === 24 ? 'ca1Day' : hours() === 72 ? 'ca3Days' : 'ca7Days');
   const stating = (which: 'create' | 'redeem') => ownAsk()?.which === which && ownAsk()!.ask.kind !== 'invite_cancel';
@@ -11981,7 +11997,7 @@ function NewTrack(props: {
                   {(row) => <li><button type="button" class="meet-row" data-meet-job={row.job} onClick={() => begin(row.job)}>{tr(row.words)}</button></li>}
                 </For>
               </ul>
-              <Show when={props.invitesOnTheBoxOnly}><p class="hint" data-invite-on-box>{tr('inviteOnTheBoxComputer')}</p></Show>
+              <Show when={props.invitesOnTheBoxOnly}><OnTheBox /></Show>
               <Show when={props.ownInvites && waitingInvites().length > 0}>
                 <h3>{tr('meetOpenTitle')}</h3>
                 <ul data-meet-open-list>
@@ -12024,7 +12040,7 @@ function NewTrack(props: {
                 <p class="hint">{tr('meetOwnCodeHint')}</p>
               </Show>
               {/* The answer comes back here, so nobody has to find another place for it. */}
-              <Show when={!props.invitesOnTheBoxOnly}><PasteHere words={'meetAnswer'} ask={'meetAnswerHint'} /></Show>
+              <Show when={!props.invitesOnTheBoxOnly} fallback={<OnTheBox />}><PasteHere words={'meetAnswer'} ask={'meetAnswerHint'} /></Show>
               <details data-own-id>
                 <summary>{tr('uiDetails')}</summary>
                 <IdQr />
@@ -12400,7 +12416,7 @@ function NewTrack(props: {
               <Show when={asked().ok}>
                 <label class="meet-field">
                   <span class="hint">{tr('meetSavedName')}</span>
-                  <input data-invitee-name value={inviteeName()} onInput={(e) => setInviteeName(e.currentTarget.value)} maxLength={60} />
+                  <input data-invitee-name value={inviteeName()} onInput={(e) => { if (!invitee()) namedFor = ''; setInviteeName(e.currentTarget.value); }} maxLength={60} />
                 </label>
               </Show>
               <Show when={old() || (props.ownInvites && !tailscale.looked()) ? null : addrWhy()}>{(why) => (

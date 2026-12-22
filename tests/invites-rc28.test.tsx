@@ -25,6 +25,12 @@ const paste = async (value: string) => {
   await vi.waitFor(() => expect($('[data-meet-paste]')).not.toBeNull());
   const el = $<HTMLTextAreaElement>('[data-meet-paste]')!; el.value = value; el.dispatchEvent(new Event('input', { bubbles: true }));
 };
+/** Pasted onto the page itself, where no field stands. */
+const paste2 = async (value: string) => {
+  const e = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(e, 'clipboardData', { value: { getData: () => value } });
+  $('[data-meet-page]')!.dispatchEvent(e);
+};
 const quit = () => { dispose?.(); mount?.remove(); dispose = undefined; };
 
 beforeEach(() => {
@@ -110,6 +116,28 @@ it('a paste for someone who has an open invitation shows that one; a new one is 
   await press('[data-invite-copy]');
   await vi.waitFor(() => expect(copied).toHaveLength(1));
   expect(readInviteText(copied[0]).invite).toBe('bitsov://invite/tokinv-2');
+});
+
+it('an open invitation keeps its name, also after someone else stood in the form: a new one asks for no name', async () => {
+  await openApp();
+  await invite();
+  await press('[data-invite-own-approve]');
+  await vi.waitFor(() => expect($('[data-meet-ready]')).not.toBeNull());
+  await press('[data-meet-back]');
+  // Eva's request is read and left; then Bo's open invitation is shown, and made anew.
+  await vi.waitFor(() => expect($('[data-meet-open]')).not.toBeNull());
+  await press('[data-meet-open-show]');
+  await paste2(addRequest(EVA, 'Eva'));
+  await confirm('invite_create');
+  await press('[data-meet-back]');
+  await press('[data-meet-open-show]');
+  await vi.waitFor(() => expect(text('[data-meet-ready]')).toContain('Bo'));
+  await press('[data-meet-remake]');
+  await confirm('invite_cancel');
+  await press('[data-invite-own-approve]');
+  await confirm('invite_create');
+  expect(text('[data-meet-saved-as]')).toBe('Saved as Bo');
+  expect($('[data-saved-name]')).toBeNull();
 });
 
 it('leaving the question about a new one keeps the old one, and a plain cancel later makes nothing', async () => {
