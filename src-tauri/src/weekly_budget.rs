@@ -203,7 +203,7 @@ fn not_single() -> ActionError {
     )
 }
 
-async fn check_single_owner(state: &NodeState, key_id: &str, now_s: i64) -> Result<(), ActionError> {
+pub(crate) async fn check_single_owner(state: &NodeState, key_id: &str, now_s: i64) -> Result<(), ActionError> {
     let keys: DeviceKeys = serde_json::from_value(owner_approval::device_keys(state).await?)
         .map_err(|_| ActionError::node("Your node returned an unreadable device list."))?;
     if keys.device_approvals != "enabled" {
