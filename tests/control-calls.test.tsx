@@ -3372,7 +3372,7 @@ describe('calls in the shell', () => {
 
   it('keeps cancelled calls in the contact thread with time, unread badge and a priced call-back confirmation', async () => {
     const host = stubHost({ messages_list: () => [] }); await openShell();
-    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    $<HTMLButtonElement>('[data-track="add"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
     const offer = msg(400, { media: 'audio', sdp: 'offer' });
     host.emitLive({ type: 'message', room_id: null, message: offer });
     host.emitLive({ type: 'message', room_id: null, message: msg(403, { reason: 'hangup' }) });
@@ -3864,7 +3864,7 @@ describe('calls in the shell', () => {
     const pill = $<HTMLButtonElement>('[data-on-call]')!;
     expect(pill?.textContent).toMatch(/Live · 00:0\d/);
     expect(text('[data-call-title]')).toBe('In call');
-    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    $<HTMLButtonElement>('[data-track="add"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
     pill.click();
     await vi.waitFor(() => expect(document.activeElement).toBe($('[data-call-panel="live"]')));
     expect($('[data-track="peer:' + A + '"]')?.getAttribute('aria-current')).toBe('true');

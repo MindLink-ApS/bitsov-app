@@ -3475,7 +3475,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(shell).toContain("oneCost() ? `${tr('uiCall95', props.name, '')}. ${oneCost()}` :");
     expect(shell).toContain("?? (props.offline && buttonOff() ? offWhy() : null) ?? why() ?? oneCost() ??");
     // The weekly card is not shown twice while the call's approval shows it, and that approval gives one reason.
-    expect(shell).toContain('weeklyNeeded() && !weeklyLater() && !callApproval() ? weeklyCard(actions) : null');
+    expect(shell).toContain("weeklyNeeded() && !weeklyLater() && !callApproval() && track()?.kind !== 'new' ? weeklyCard(actions) : null");
     expect(shell).toContain("!(weeklyNeeded() || (callApprovalPeer() && callApprovalMost() !== null))");
     expect(readFileSync('src/styles.css', 'utf8')).toContain('.call-panel > .call-actions:empty { display: none; }');
   });

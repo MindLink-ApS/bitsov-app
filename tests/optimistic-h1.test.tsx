@@ -392,7 +392,7 @@ describe('pending results after send exceptions', () => {
     await vi.waitFor(() => expect($('[data-retry-approve]')).not.toBeNull());
     $<HTMLButtonElement>('[data-retry-approve]')!.click();
     await vi.waitFor(() => expect(source.firstContactRequest).toHaveBeenCalled());
-    await go('discover');
+    await go('add');
     answer(null);
     await settleTick();
     await go(`peer:${A}`);
@@ -460,7 +460,7 @@ describe('leaving while the first approval request is still being made keeps the
     $<HTMLButtonElement>('[data-send]')!.click();
     await vi.waitFor(() => expect(source.firstContactRequest).toHaveBeenCalled());
     // Leave the chat view entirely: that composer unmounts while the request is out.
-    await go('discover');
+    await go('add');
     expect($('[data-composer]')).toBeNull();
     await new Promise((r) => setTimeout(r, 60));
     await go(`peer:${A}`);

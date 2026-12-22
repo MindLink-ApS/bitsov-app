@@ -33,7 +33,7 @@ pub fn dialable(addr: &str) -> bool {
 pub const SHARED_NETWORK: Ipv4Addr = Ipv4Addr::new(100, 64, 0, 0);
 pub const SHARED_PREFIX: u32 = 10;
 
-fn shared(ip: Ipv4Addr) -> bool {
+pub(crate) fn shared(ip: Ipv4Addr) -> bool {
     let host_bits = 32 - SHARED_PREFIX;
     u32::from(ip) >> host_bits == u32::from(SHARED_NETWORK) >> host_bits
 }
