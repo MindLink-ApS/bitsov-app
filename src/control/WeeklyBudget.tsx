@@ -17,6 +17,8 @@ export type WeeklyActions = {
   /** After approval: the host withdraws the console request and asks again inside the budget. */
   weeklyOpen: () => Promise<Outcome<SpendView>>;
   approvalStatus: (opId: string) => Promise<Outcome<ApprovalView>>;
+  /** Whether signing this card would bring a Touch ID sheet, by the host's own rule. Absent: it does. */
+  weeklyPrompts?: () => Promise<boolean>;
 };
 
 /** How often a request waiting on the other device is read again. */
@@ -61,7 +63,15 @@ export const pausedUntilText = (ms: number) =>
  * does. During a key-change pause it says so in one plain line; the console
  * card stays only under Other ways, as the owner's last resort.
  */
-export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyActions; now: number; stays?: JSX.Element; other: JSX.Element }) {
+export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyActions; now: number; stays?: JSX.Element; other?: JSX.Element }) {
+  // Whether this press brings a Touch ID sheet: the host's own rule says (unknown → it does, as today).
+  const [prompts, setPrompts] = createSignal(true);
+  createEffect(() => {
+    if (!props.offer.self || !props.actions.weeklyPrompts) { setPrompts(true); return; }
+    let current = true;
+    onCleanup(() => { current = false; });
+    void props.actions.weeklyPrompts().then((p) => { if (current && alive) setPrompts(p); }, () => { if (current && alive) setPrompts(true); });
+  });
   const mobile = isMobilePlatform();
   const device = () => (mobile ? (deviceWord() === 'iPad' ? 'iPad' : t('phone')) : t('uiMac'));
   const tap = () => (mobile ? t('biometrics') : t('uiTouchID'));
@@ -139,16 +149,20 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
       daily_msat: node?.daily_msat ?? WEEKLY_BUDGET_TERMS.daily_msat,
       per_call_max_msat: node?.per_call_max_msat ?? WEEKLY_BUDGET_TERMS.per_call_max_msat,
       days: node?.days ?? WEEKLY_BUDGET_TERMS.days,
+      weekly_msat: node?.weekly_msat ?? WEEKLY_BUDGET_TERMS.weekly_msat,
     };
   };
   return (
     <div class="approval weekly-budget" data-weekly-budget={phase()}>
       <Show when={props.offer.pausedUntilMs} fallback={<>
-        <p>
-          <strong>{t('weeklyAskTitle')}.</strong>{' '}
-          {t('weeklyAskTerms', approvalSats(terms().daily_msat), approvalSats(terms().per_call_max_msat), terms().days)}
+        {/* One heading, the amounts, one button; the rest under Details. The card states on its own all
+            that is approved: with one press no sheet may repeat it. */}
+        {/* Where this Mac approves it itself nobody is asked: the heading names the budget, not a request. */}
+        <p><strong data-weekly-title>{props.offer.self ? t('weeklySelfTitle') : t('weeklyAskTitle')}</strong></p>
+        <p data-weekly-terms-line>
+          {t('weeklyAskTerms', approvalSats(terms().daily_msat), approvalSats(terms().per_call_max_msat), terms().days)}{' '}
+          <span data-weekly-total>{t('weeklyAskTotalShort', approvalSats(terms().weekly_msat), terms().days)}</span>
         </p>
-        <p class="hint" data-weekly-hint>{props.offer.self ? t('weeklyAskSelfHint', device()) : t('weeklyAskOtherHint')}</p>
         <Show when={phase() === 'waiting' && view()}>
           {(v) => <>
             <p class="hint" role="status" data-weekly-waiting>{t('weeklyAskWaiting', clock(secondsLeft(v(), props.now)))}</p>
@@ -158,7 +172,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
             </details>
           </>}
         </Show>
-        <Show when={phase() === 'busy' && props.offer.self}>
+        <Show when={phase() === 'busy' && props.offer.self && prompts()}>
           <p class="hint" role="status" data-weekly-busy>{t('weeklyAskBusy', tap())}</p>
         </Show>
         <Show when={phase() === 'opening'}>
@@ -169,11 +183,17 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
         </Show>
         <Show when={phase() === 'idle' || phase() === 'busy'}>
           <div class="form-actions">
-            <button type="button" class="primary soft money" data-weekly-ask disabled={phase() !== 'idle'} onClick={() => void ask()}>
-              {props.offer.self ? t('weeklyAskSelfButton', tap()) : t('weeklyAskOtherButton')}
+            <button type="button" class="primary soft money" data-weekly-ask data-weekly-prompts={prompts() ? 'yes' : 'no'} disabled={phase() !== 'idle'} onClick={() => void ask()}>
+              {props.offer.self ? (prompts() ? t('weeklyAskSelfButton', tap()) : t('weeklyAskSelfButtonPlain')) : t('weeklyAskOtherButton')}
             </button>
           </div>
         </Show>
+        <details class="quiet-detail" data-weekly-details>
+          <summary>{t('uiDetails')}</summary>
+          <p class="hint" data-weekly-exact>{t('weeklyAskExact')}</p>
+          <p class="hint" data-weekly-hint>{props.offer.self ? t('weeklyAskSelfHint', device()) : t('weeklyAskOtherHint')}</p>
+          <Show when={props.stays}>{props.stays}</Show>
+        </details>
       </>}>
         {(until) => <p class="spend-line" data-weekly-paused>
           <span class="dot warn" /> <span class="line-text">{t('weeklyPaused', pausedUntilText(until()))}</span>
@@ -182,11 +202,13 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
       <Show when={error()}>
         <p class="err-note" role="alert" data-weekly-error>{error()}</p>
       </Show>
-      <Show when={props.stays}>{props.stays}</Show>
-      <details class="other-ways" data-other-ways open={props.offer.pausedUntilMs ? true : undefined}>
-        <summary>{t('uiOtherWays')}</summary>
-        {props.other}
-      </details>
+      <Show when={props.offer.pausedUntilMs && props.stays}>{props.stays}</Show>
+      <Show when={props.other}>
+        <details class="other-ways" data-other-ways open={props.offer.pausedUntilMs ? true : undefined}>
+          <summary>{t('uiOtherWays')}</summary>
+          {props.other}
+        </details>
+      </Show>
     </div>
   );
 }

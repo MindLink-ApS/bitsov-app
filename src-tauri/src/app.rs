@@ -119,6 +119,8 @@ mod owner_approval;
 mod weekly_budget;
 #[path = "first_contact_self.rs"]
 mod first_contact_self;
+#[path = "own_invite.rs"]
+mod own_invite;
 #[path = "owner_contact.rs"]
 mod owner_contact;
 
@@ -456,6 +458,8 @@ struct NodeState {
     /// still going to rewrite. Held across awaits, hence async.
     money: tokio::sync::Mutex<()>,
     owner_contact: Mutex<Option<owner_contact::Pending>>,
+    /// This device's own first-contact approval for a message, until a message uses it or it expires.
+    first_contact_armed: Mutex<Option<owner_contact::Armed>>,
     /// Bumped when the main window withdraws a first-contact Send press (the
     /// owner left the chat or changed the draft during the prompt): a self
     /// approval still being made posts nothing after it (`first_contact_self`).
@@ -1102,6 +1106,7 @@ impl NodeState {
             autopay: Mutex::new(budget::Autopay::default()),
             wants: Mutex::new(Wants::default()),
             owner_contact: Mutex::new(None),
+            first_contact_armed: Mutex::new(None),
             first_contact_self_press: std::sync::atomic::AtomicU64::new(0),
             front_door_ask: Mutex::new(None),
             device_policy: Mutex::new(device_key::Policy::Biometry),
@@ -4070,6 +4075,7 @@ async fn remote_access_connect_at<R: tauri::Runtime>(
     *state.all_in_caps_node.lock().unwrap() = None;
     *state.readmission_ask.lock().unwrap() = None;
     *state.owner_contact.lock().unwrap() = None;
+    *state.first_contact_armed.lock().unwrap() = None;
     *state.front_door_ask.lock().unwrap() = None;
     // Config fallbacks describe the old node; the remint cooldown also gates
     // paired auth. Neither its policy/network nor its cooldown transfers.
@@ -4928,6 +4934,46 @@ async fn introduction_mine(
     read_own_introduction(state.inner()).await
 }
 
+/// This Mac's private-network address with its box's port (`100.64/10`, what
+/// Tailscale hands out), to start the invite form with. `None` unless this app runs
+/// the box here and the box's own config listens on that address. Reads the
+/// interface list and that config; no request is made and nothing is stored.
+#[tauri::command(rename_all = "snake_case")]
+async fn invite_address_mine(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+) -> Result<Option<String>, String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    Ok(own_invite_address(state.inner(), private_network_addresses))
+}
+
+#[cfg(all(desktop, not(feature = "mobile"), unix))]
+fn private_network_addresses() -> Vec<std::net::Ipv4Addr> {
+    bitsov_ffi::point_to_point_ipv4().unwrap_or_default()
+}
+
+#[cfg(not(all(desktop, not(feature = "mobile"), unix)))]
+fn private_network_addresses() -> Vec<std::net::Ipv4Addr> {
+    Vec::new()
+}
+
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn own_invite_address(state: &NodeState, addresses: impl FnOnce() -> Vec<std::net::Ipv4Addr>) -> Option<String> {
+    // A box reached over the network, or one this app did not start, is not on this Mac's address.
+    if state.remote_mode.load(Ordering::SeqCst) || !state.child.lock().ok()?.as_deref().is_some_and(child_is_live) {
+        return None;
+    }
+    let config = state.config.lock().ok()?.clone()?;
+    let listen = bitsov_app::invite_address::listen_addr(&std::fs::read_to_string(config).ok()?)?;
+    bitsov_app::invite_address::private_network(listen, &addresses())
+}
+
+#[cfg(not(all(desktop, not(feature = "mobile"))))]
+fn own_invite_address(_state: &NodeState, _addresses: impl FnOnce() -> Vec<std::net::Ipv4Addr>) -> Option<String> {
+    None
+}
+
 async fn read_own_introduction(state: &NodeState) -> Result<bitsov_app::introduction::DoorCard, String> {
     use bitsov_app::introduction as intro;
     let status: serde_json::Value = get_json(state, "/status").await?;
@@ -5686,6 +5732,10 @@ async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64
         return Err(ActionError::new("owner_only", "This contact approval was cancelled."));
     }
     *pending = None;
+    drop(pending);
+    // A message used this device's own approval (a file is refused before it gets here): the mark goes with it.
+    let mut armed = state.first_contact_armed.lock().unwrap();
+    if armed.as_ref().is_some_and(|a| a.recipient.eq_ignore_ascii_case(recipient)) { *armed = None; }
     Ok(true)
     }.await;
     // Discard this attempt's device guard on every return; a newer handoff keeps its own id.
@@ -5734,16 +5784,8 @@ async fn do_first_contact_status_for(state: &NodeState, id: &str, recipient: Opt
     }
     if approval_fence(state) != fence { return Err(fence_broken()); }
     if view.ready {
-        let mut slot = state.owner_contact.lock().unwrap();
-        // A re-read of the same authority this device armed for a message keeps that mark.
-        // The same operation (grant operation, contact, total). Its contact
-        // budget figure may move once the node writes the approved budget.
-        let same = |p: &owner_contact::Pending| p.view.request.grant_op_id == pending.view.request.grant_op_id && p.view.request.recipient == pending.view.request.recipient
-            && p.view.request.max_total_msat == pending.view.request.max_total_msat;
-        let self_armed = slot.as_ref().is_some_and(|p| p.self_armed && same(p));
-        let mut pending = pending;
-        pending.self_armed = self_armed;
-        *slot = Some(pending);
+        // A message-only mark this device armed lives apart (`first_contact_armed`): replacing this record keeps it.
+        *state.owner_contact.lock().unwrap() = Some(pending);
     }
     Ok(view)
 }
@@ -7821,11 +7863,14 @@ async fn do_spend_request(state: &NodeState, budget_msat: Option<u64>, call_peer
     let fence = approval_fence(state);
     let quote = read_call_quote_with_blocks(state, peer).await.map_err(ActionError::node)?;
     if approval_fence(state) != fence { return Err(fence_broken()); }
-    let minimum = quote.reservation_max_msat.zip(quote.call_total_msat)
+    // Sized to what a call takes on this box (its call limit's minutes), not to
+    // a message, and not to the most minutes any node allows.
+    let hold = call_request_hold(state, &quote);
+    let minimum = hold.zip(quote.call_total_msat)
         .and_then(|(hold, signals)| hold.checked_add(signals))
         .filter(|total| *total <= control::MAX_SAFE_MSAT)
         .ok_or_else(|| ActionError::new("call_price_unknown", "The call price is unavailable. Read it again before requesting a call budget."))?;
-    Ok(spend_advance_with_hold(state, Some(Want::Window), None, Some(minimum), quote.reservation_max_msat).await?.view)
+    Ok(spend_advance_with_hold(state, Some(Want::Window), None, Some(minimum), hold).await?.view)
 }
 
 /// Separate the current view from the window this invocation actually armed.
@@ -8489,7 +8534,14 @@ async fn do_message_send_inner(
         let text = resume_admission_send(state, &pending.id, &target, is_room, plaintext, max_msat).await?;
         return send_receipt(text, target, is_room);
     }
-    let (auth, plan) = plan_message(state, &target, is_room, max_msat, first_contact_msat)?;
+    let (auth, plan) = match plan_message(state, &target, is_room, max_msat, first_contact_msat) {
+        // The app's own book takes them for a first contact, but over a live
+        // session the box will not: an approval asked here would be refused.
+        Err(e) if e.code == "first_contact" && !is_room && !room_leg => {
+            return Err(answer_not_admitted(state, &target).await.unwrap_or(e));
+        }
+        planned => planned?,
+    };
     no_pending_spend(state)?;
     let caps = require_price_caps(state, is_room).await?;
     if conversation && !is_room && !room_leg {
@@ -8565,6 +8617,23 @@ async fn do_message_send_inner(
         // it from the budget only for a contact its grant budgets; this one it
         // does not, so the owner confirms once, on the door card.
         Err(e) if e.code == "grant_first_contact" && node_ok.is_none() => {
+            // A Mac that holds its own box's owner key, on a box that takes
+            // none of its approvals locally: no OK can be given from here.
+            if own_box_mac(state) {
+                match owner_approval::local_self(state).await {
+                    owner_approval::LocalSelf::NeedsUpdate => {
+                        return Err(own_box_first_contact_needs_update().for_operation(e.operation_id.as_deref()));
+                    }
+                    owner_approval::LocalSelf::NeedsStart => {
+                        return Err(own_box_first_contact_needs_start().for_operation(e.operation_id.as_deref()));
+                    }
+                    owner_approval::LocalSelf::Ready => {}
+                }
+            }
+            // An answer over a live session: no approval can lift the message limit for it.
+            if let Some(refused) = answer_not_admitted(state, &recipient).await {
+                return Err(refused.for_operation(e.operation_id.as_deref()));
+            }
             return Err(readmission_needs_ok().for_operation(e.operation_id.as_deref()));
         }
         other => other?,
@@ -8653,6 +8722,61 @@ fn take_readmission_ask(state: &NodeState, peer: &str, max_msat: u64) -> Option<
     let mut ask = state.readmission_ask.lock().unwrap();
     let matches = ask.as_ref().is_some_and(|a| a.node_id == node_id && a.peer == peer && a.total_msat == max_msat && a.expires_at_ms > now_ms());
     if matches { ask.take() } else { None }
+}
+
+/// This Mac runs its own box: paired locally and holding its enrolled owner key.
+fn own_box_mac(state: &NodeState) -> bool {
+    !state.remote_mode.load(Ordering::SeqCst) && owner_approval::registered_key(state).is_ok()
+}
+
+fn own_box_first_contact_needs_update() -> ActionError {
+    ActionError::new(
+        "box_needs_update",
+        "Your box must approve this contact first, and it needs an update before this Mac can do that. Nothing was sent.",
+    )
+}
+
+fn own_box_first_contact_needs_start() -> ActionError {
+    ActionError::new(
+        "box_needs_update",
+        "Your box must approve this contact first, and it was started without this Mac as its owner device. Start your box again from this Mac, then send. Nothing was sent.",
+    )
+}
+
+fn reply_not_admitted() -> ActionError {
+    ActionError::new(
+        "reply_not_admitted",
+        "This person has not opened for your answer yet. Ask them to send you an invitation. Nothing was sent.",
+    )
+}
+
+/// The box raises its message limit for a first contact only where no session
+/// exists yet. With a live session, the door total this contact still charges
+/// (their admission and message, and the routing ceiling of each, as the box
+/// quotes them) must fit the message limit, the same one the box applies
+/// (`grant::PaymentCap::Grant`). When it does not, any approval would be
+/// refused after it was given: say so instead. Unknown figures change nothing.
+/// A call refused as a first contact over a live session: its own words, not a message's.
+fn call_not_admitted() -> ActionError {
+    ActionError::new(
+        "call_not_admitted",
+        "This person has not opened for calls from you yet. Ask them to send you an invitation. No call was placed.",
+    )
+}
+
+/// `answer_not_admitted` for a call: the same check, the call's words.
+async fn call_answer_not_admitted(state: &NodeState, peer: &str) -> Option<ActionError> {
+    answer_not_admitted(state, peer).await.map(|_| call_not_admitted())
+}
+
+async fn answer_not_admitted(state: &NodeState, peer: &str) -> Option<ActionError> {
+    // Only a node grant's message limit refuses an answer this way: without one, ask the box nothing.
+    if state.node_grant.lock().unwrap().is_none() || !node_session_with(state, peer).await {
+        return None;
+    }
+    let quote = read_first_contact_quote(state, peer).await.ok()?;
+    let limit = read_grant(state).await.ok().flatten()?.per_payment_max(grant::PaymentCap::Grant)?;
+    (quote.total_msat > limit).then(reply_not_admitted)
 }
 
 fn readmission_needs_ok() -> ActionError {
@@ -8920,7 +9044,33 @@ async fn do_payment_keysend(
     act::with_op(Fallback(existing_operation.as_deref()), result)
 }
 
+/// A refusal for want of the owner, on a Mac that holds its own box's owner
+/// key: "ask the person who set it up" is not true there, the box is too old.
+async fn own_box_refusal(state: &NodeState, error: ActionError) -> ActionError {
+    if error.code == "owner_only" && own_box_mac(state) {
+        return match owner_approval::local_self(state).await {
+            owner_approval::LocalSelf::NeedsStart if node_offers(state, own_invite::CAPABILITY).await => own_invite::needs_start(),
+            _ => own_invite::needs_update(),
+        };
+    }
+    error
+}
+
 async fn do_invite_create(state: &NodeState, invitee: &str, addr: &str, hours: u64) -> Result<act::InviteView, ActionError> {
+    match do_invite_create_admin(state, invitee, addr, hours).await {
+        Err(e) => Err(own_box_refusal(state, e).await),
+        ok => ok,
+    }
+}
+
+async fn do_invite_redeem(state: &NodeState, invite: &str) -> Result<act::RedeemView, ActionError> {
+    match do_invite_redeem_admin(state, invite).await {
+        Err(e) => Err(own_box_refusal(state, e).await),
+        ok => ok,
+    }
+}
+
+async fn do_invite_create_admin(state: &NodeState, invitee: &str, addr: &str, hours: u64) -> Result<act::InviteView, ActionError> {
     state.spend.lock().unwrap().check(now_ms())?;
     let now = now_ms();
     let body = act::invite_body(invitee, addr, hours, now / 1000)?;
@@ -8936,7 +9086,7 @@ async fn do_invite_create(state: &NodeState, invitee: &str, addr: &str, hours: u
     })
 }
 
-async fn do_invite_redeem(state: &NodeState, invite: &str) -> Result<act::RedeemView, ActionError> {
+async fn do_invite_redeem_admin(state: &NodeState, invite: &str) -> Result<act::RedeemView, ActionError> {
     state.spend.lock().unwrap().check(now_ms())?;
     let token = act::invite_token(invite)?;
     let text = gated_post(state, "/invites/accept", serde_json::json!({ "token": token })).await?;
@@ -9819,10 +9969,11 @@ async fn do_call_block(state: &NodeState, peer: &str, call_id: &str, seq: u32) -
                 }))?;
                 (Auth::CallHold(consent.stops), plan)
             }
-            planned => planned.map_err(|e| if e.code == "first_contact" { needs_contact() } else { e })?,
+            Err(e) if e.code == "first_contact" => return Err(call_answer_not_admitted(state, &target).await.unwrap_or_else(needs_contact)),
+            planned => planned?,
         };
         if plan.confirm.is_some() {
-            return Err(needs_contact());
+            return Err(call_answer_not_admitted(state, &target).await.unwrap_or_else(needs_contact));
         }
         if !caps.operations {
             return Err(ActionError::new("call_needs_node_upgrade",
@@ -10022,10 +10173,11 @@ async fn do_call_signal_started(
             Some(held) => held,
             None => return Err(e),
         },
-        planned => planned.map_err(|e| if e.code == "first_contact" { needs_contact() } else { e })?,
+        Err(e) if e.code == "first_contact" => return Err(call_answer_not_admitted(state, &target).await.unwrap_or_else(needs_contact)),
+        planned => planned?,
     };
     if plan.confirm.is_some() {
-        return Err(needs_contact());
+        return Err(call_answer_not_admitted(state, &target).await.unwrap_or_else(needs_contact));
     }
     // The locked money path owns call fencing, including a pending receipt.
     let caps = require_price_caps(state, false).await?;
@@ -10631,6 +10783,9 @@ async fn do_file_send(
     max_msat: u64,
     first_contact_msat: Option<u64>,
 ) -> Result<act::FileReceipt, ActionError> {
+    // A first-contact approval this device armed for a message is never spent by a file:
+    // refused before any quote, upload or payment.
+    first_contact_self::refuse_file(state, recipient)?;
     let existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = async {
     let recipient = control::node_id(recipient).map_err(ActionError::invalid)?;
@@ -11074,6 +11229,11 @@ struct DeviceBinding {
     /// before the node-wide gate.
     #[serde(default)]
     device_approvals: Option<String>,
+    /// Node #820: whether this start of the box takes owner approvals from
+    /// the app paired on it. The capability alone says only that the version
+    /// can; a box started without its local owner device says false here.
+    #[serde(default)]
+    local_owner_device: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -12107,6 +12267,61 @@ async fn invite_create(
     do_invite_create(state.inner(), &invitee, &addr, hours).await
 }
 
+/// Node #821, first press: the box states the invite act as its signed
+/// lines; nothing changes at the box. `kind` is create, accept or cancel.
+#[tauri::command(rename_all = "snake_case")]
+async fn invite_own_ask(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    kind: String,
+    invitee: Option<String>,
+    addr: Option<String>,
+    hours: Option<u64>,
+    invite: Option<String>,
+    invite_id: Option<String>,
+) -> Result<own_invite::Ask, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    let asked = match (kind.as_str(), invitee, addr, hours, invite, invite_id) {
+        ("create", Some(invitee), Some(addr), Some(hours), None, None) => own_invite::create_terms(&invitee, &addr, hours)?,
+        ("accept", None, None, None, Some(invite), None) => own_invite::accept_terms(&invite)?,
+        ("cancel", None, None, None, None, Some(invite_id)) => own_invite::Asked::InviteCancel { invite_id },
+        _ => return Err(ActionError::invalid("Invalid invite request.")),
+    };
+    own_invite::ask(state.inner(), asked).await
+}
+
+/// Node #821: settle an invite act whose answer was lost, by reading what the box lists. Reads only;
+/// nothing is signed, asked or done again.
+#[tauri::command(rename_all = "snake_case")]
+async fn invite_own_settle(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    asked: own_invite::Asked,
+    signed: own_invite::Terms,
+    known_before: bool,
+) -> Result<own_invite::Done, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    own_invite::settle(state.inner(), &asked, &signed, known_before).await
+}
+
+/// Node #821, second press: sign the box's exact bytes for what was shown
+/// (Touch ID) and post them on the local API; approving carries out the act.
+#[tauri::command(rename_all = "snake_case")]
+async fn invite_own_approve(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    op_id: String,
+    approval_message: String,
+    asked: own_invite::Asked,
+    lang: Option<String>,
+) -> Result<own_invite::Done, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    own_invite::approve(state.inner(), &op_id, &approval_message, asked, own_invite::Lang::from_page(lang.as_deref())).await
+}
+
 /// `POST /invites/accept`.
 #[tauri::command(rename_all = "snake_case")]
 async fn invite_redeem(
@@ -12322,18 +12537,36 @@ fn remember_reported_call_limit(state: &NodeState, overview: &control::NodeOverv
     *state.call_limit_reported.lock().unwrap() = overview.max_call_minutes.map(|m| (overview.node_id.clone(), m));
 }
 
+/// This node's call limit in minutes, the same order as the app: its latest
+/// `/status` report, else a limit seen on one of its holds. None while unknown.
+fn own_call_limit(state: &NodeState) -> Option<u64> {
+    let node = state.node_id.lock().unwrap().clone();
+    let own = |pair: &Option<(String, u16)>| pair.as_ref()
+        .filter(|(id, minutes)| node.as_deref() == Some(id.as_str()) && (1..=CALL_LIMIT_MAX_MINUTES).contains(&u64::from(*minutes)))
+        .map(|(_, minutes)| u64::from(*minutes));
+    let reported = own(&state.call_limit_reported.lock().unwrap());
+    reported.or_else(|| own(&state.call_limit_seen.lock().unwrap()))
+}
+
+/// What a call's one hold takes at most on this box: its call limit's minutes,
+/// each at the per-minute price and its routing allowance, plus the closing
+/// hangup the node keeps inside the hold (at least its minimum). Never above
+/// the quote's own ceiling for the most minutes any node allows. Without a
+/// known limit, that ceiling.
+fn call_request_hold(state: &NodeState, quote: &control::CallQuote) -> Option<u64> {
+    let ceiling = quote.reservation_max_msat?;
+    let Some(minutes) = own_call_limit(state) else { return Some(ceiling) };
+    let minute = quote.block_msat?.checked_add(quote.block_max_routing_fee_msat)?;
+    let closing = quote.signal_msat.saturating_add(quote.signal_max_routing_fee_msat).max(1_000);
+    Some(minute.checked_mul(minutes)?.checked_add(closing)?.min(ceiling))
+}
+
 /// A node-routed call lives only as long as the box approval. Refuse, before
 /// anything is sent or paid, a paid offer or answer whose freshly read grant
 /// ends before this node's call limit could (the most any node allows while
 /// that limit is not known yet).
 fn call_window_fits(state: &NodeState, grant_expires_at_ms: u64) -> Result<(), ActionError> {
-    let node = state.node_id.lock().unwrap().clone();
-    let own = |pair: &Option<(String, u16)>| pair.as_ref()
-        .filter(|(id, minutes)| node.as_deref() == Some(id.as_str()) && (1..=CALL_LIMIT_MAX_MINUTES).contains(&u64::from(*minutes)))
-        .map(|(_, minutes)| u64::from(*minutes));
-    // The same order as the app: the node's latest report, else a limit seen on a hold, else the most any node allows.
-    let reported = own(&state.call_limit_reported.lock().unwrap());
-    let limit = reported.or_else(|| own(&state.call_limit_seen.lock().unwrap())).unwrap_or(CALL_LIMIT_MAX_MINUTES);
+    let limit = own_call_limit(state).unwrap_or(CALL_LIMIT_MAX_MINUTES);
     let needed = now_ms().saturating_add(limit * 60_000 + CALL_WINDOW_MARGIN_MS);
     if grant_expires_at_ms < needed {
         return Err(ActionError::new("call_window_short", CALL_WINDOW_SHORT));
@@ -14174,6 +14407,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             price_quote,
             first_contact_quote,
             introduction_mine,
+            invite_address_mine,
             introduction_read,
             introduction_open,
             front_door_mine,
@@ -14208,6 +14442,9 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             weekly_budget_self_approve,
             first_contact_self_approve,
             first_contact_self_withdraw,
+            invite_own_ask,
+            invite_own_approve,
+            invite_own_settle,
             weekly_budget_open,
             owner_device_keys,
             add_device,
@@ -29335,7 +29572,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let routes: Routes = Arc::new(|_: &str, _: &str, _: &str| (403, "token lacks required scope: admin".into()));
         let node = fake(AuthMode::Local, routes);
         spend_advance(&node.state, true).await.unwrap();
-        assert_eq!(do_invite_create(&node.state, A, "h:1", 1).await.unwrap_err().code, "owner_only");
+        assert_eq!(do_invite_create(&node.state, A, "203.0.113.5:1", 1).await.unwrap_err().code, "owner_only");
         assert_eq!(spend_advance(&node.state, false).await.unwrap().state, act::SpendState::Open);
     }
 
@@ -32883,6 +33120,39 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
     }
 
+    /// Asking for the same contact again replaces the pending record, and a re-read
+    /// replaces it again: the message-only mark of this device's live approval stays
+    /// apart, so a file to that contact within the same cap is still refused.
+    #[tokio::test]
+    async fn first_contact_self_mark_survives_a_replaced_pending_record() {
+        let (node, _dir, _approved) = fc_self_node(true, &[FC_KEY]);
+        g1_approved(&node, 500_000).await;
+        let view = owner_approval::create(&node.state, fc_request()).await.unwrap();
+        let shown = view["approval_message"].as_str().unwrap().to_owned();
+        let press = first_contact_self::SendPress::for_test(&node.state);
+        let armed = first_contact_self::self_approve_with(&node.state, Some(&press), "c1", FC_KEY, FC_OP, &shown, fc_asked(), |_, _| {
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap();
+        assert!(armed.ready);
+        // Replace the pending record: a new request for the same contact and cap, then a re-read.
+        assert!(do_first_contact_request(&node.state, C, 10000, Some(50_000)).await.unwrap().is_some(), "replaced");
+        assert!(do_first_contact_status_for(&node.state, "", Some(C), Some(10000)).await.unwrap().ready);
+        assert_eq!(first_contact_self::refuse_file(&node.state, C).unwrap_err().code, "owner_only", "the mark stays");
+        let refused = do_file_send(&node.state, C, "a.txt", "text/plain", "aGk=", 10000, Some(50_000)).await.unwrap_err();
+        assert_eq!(refused.code, "owner_only");
+        assert!(refused.message.contains("Send the message first"), "{}", refused.message);
+        assert!(!node.targets().iter().any(|t| t.contains("/files") || t.contains("/price")), "refused before any quote or upload");
+        assert!(compose_bodies(&node).is_empty());
+        // The message still uses it, once; then the mark is gone.
+        first_contact_self::withdraw(&node.state);
+        do_message_send_with(&node.state, C, false, "first words", 10000, None, Some(50_000)).await.unwrap();
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
+        // An expired mark refuses nothing.
+        *node.state.first_contact_armed.lock().unwrap() = Some(owner_contact::Armed {
+            grant_op_id: "g".into(), recipient: C.into(), max_total_msat: 10000, expires_at_ms: now_ms().saturating_sub(1) });
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
+    }
+
     /// The owner left the chat or changed the draft during the prompt: the
     /// press is withdrawn, and the signature made under it is never posted, so
     /// nothing is armed and the node's one-use grant is not spent.
@@ -32940,12 +33210,367 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(do_message_send_with(&node.state, C, false, "again", 10000, None, Some(50_000)).await.is_err());
     }
 
+    /// A call's approval is sized to what a call takes on this box: its call
+    /// limit's minutes at the minute price and routing allowance, plus the
+    /// closing hangup, capped by the quote's ceiling; the ceiling while the
+    /// limit is unknown. Never a message's price.
+    #[tokio::test]
+    async fn a_call_request_holds_the_minutes_this_box_allows() {
+        let (node, _dir, _) = g1_node_with(&["read", "receive"], None);
+        *node.state.node_id.lock().unwrap() = Some("own-node".into());
+        let own = "own-node".to_string();
+        let quote = control::CallQuote {
+            offer_msat: Some(10_000), offer_max_routing_fee_msat: 5_000, signal_msat: 1_000, signal_max_routing_fee_msat: 5_000,
+            call_total_msat: Some(22_000), block_msat: Some(10_000), block_max_routing_fee_msat: 5_000,
+            reservation_max_msat: Some(240 * 15_000), minutes_payable: true,
+        };
+        assert_eq!(call_request_hold(&node.state, &quote), Some(240 * 15_000), "limit unknown: the ceiling");
+        *node.state.call_limit_reported.lock().unwrap() = Some((own.clone(), 10));
+        assert_eq!(call_request_hold(&node.state, &quote), Some(10 * 15_000 + 6_000));
+        *node.state.call_limit_reported.lock().unwrap() = Some(("another-node".into(), 10));
+        assert_eq!(call_request_hold(&node.state, &quote), Some(240 * 15_000), "only this box's limit counts");
+        assert_eq!(call_request_hold(&node.state, &control::CallQuote { reservation_max_msat: None, ..quote }), None);
+    }
+
+    const INV_OP: &str = "12345678-1234-1234-1234-12345678abcd";
+    const D: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+    const INV_ADDR: &str = "203.0.113.5:9735";
+
+    /// The bytes a box signs for one invite act (node #821), written out here
+    /// on their own so the app's reading of them is pinned independently.
+    fn inv_message(kind: &str, peer: &str, address: &str, expiry: u64, invite: &str, expires_at: i64) -> String {
+        format!("bitsov-owner-approval-v1\nnode:fp\nkind:{kind}\nclient:c1\nclient_pubkey:{}\nepoch:1\ngrant_op:-\nrecipient:{peer}\nmax_total_msat:0\nbudget_msat:-\nper_call_max_msat:-\nwindow_secs:-\nop_id:{INV_OP}\nnonce:{}\nexpires_at:{expires_at}\ninvite_address:{address}\ninvite_expiry_unix:{expiry}\ninvite:{invite}\nself_approval:true",
+            "ef".repeat(32), "22".repeat(16))
+    }
+
+    /// A Mac's own box taking signed invites (`offered`). `inviter` is the
+    /// node an accepted invite names; `tamper` changes what the box states.
+    fn inv_node(offered: bool, inviter: &'static str, tamper: Option<fn(&mut serde_json::Value)>, fail_act: bool) -> (Fake, tempfile::TempDir) {
+        let view = Arc::new(Mutex::new(serde_json::Value::Null));
+        let current = view.clone();
+        let route: Routes = Arc::new(move |m, p, b| {
+            let now = now_unix() as i64;
+            let reply = |v: &serde_json::Value| (200, v.to_string());
+            match m {
+                "GET" if p == "/status" => {
+                    let mut caps = vec!["owner_device_approval_v1", owner_approval::LOCAL_SELF_CAPABILITY];
+                    if offered { caps.push(own_invite::CAPABILITY); }
+                    reply(&serde_json::json!({"api_capabilities": caps}))
+                }
+                "GET" if p == "/invites" => reply(&serde_json::json!([{"invite_id": "inv-1", "invitee_pubkey": C, "state": "pending"}])),
+                "POST" if p == "/pair/approval-request" => {
+                    let asked: serde_json::Value = serde_json::from_str(b).unwrap();
+                    let terms = &asked["terms"];
+                    if asked["kind"] == "invite_create" && terms["invitee_pubkey"] == D {
+                        return (409, r#"{"error":"pending invite already exists for this invitee; revoke it before re-issuing"}"#.into());
+                    }
+                    let (kind, peer, address, expiry, invite) = match asked["kind"].as_str().unwrap() {
+                        "invite_create" => ("invite_create", terms["invitee_pubkey"].as_str().unwrap().to_owned(), terms["addr"].as_str().unwrap().to_owned(), terms["expiry_unix"].as_u64().unwrap(), "-".to_owned()),
+                        "invite_accept" => ("invite_accept", inviter.to_owned(), INV_ADDR.to_owned(), 1_900_000_000, blake3::hash(terms["token"].as_str().unwrap().as_bytes()).to_hex().to_string()),
+                        _ => ("invite_cancel", C.to_owned(), INV_ADDR.to_owned(), 1_900_000_000, terms["invite_id"].as_str().unwrap().to_owned()),
+                    };
+                    let mut v = serde_json::json!({"op_id": INV_OP, "node": "fp", "client_id": "c1", "client_pubkey": "ef".repeat(32),
+                        "epoch": 1, "grant_op": null, "request": asked, "nonce": "22".repeat(16), "expires_at": now + 300,
+                        "invite": {"peer": peer, "address": address, "expiry_unix": expiry, "invite": invite},
+                        "self_approval": true, "status": "pending", "owner_action": "Approve on this Mac"});
+                    v["approval_message"] = inv_message(kind, &peer, &address, expiry, &invite, now + 300).into();
+                    if let Some(change) = tamper { change(&mut v); }
+                    *current.lock().unwrap() = v.clone();
+                    reply(&v)
+                }
+                "GET" if p == format!("/pair/approval/{INV_OP}") => reply(&current.lock().unwrap()),
+                "POST" if p == format!("/pair/approval/{INV_OP}/approve") => {
+                    // The box uses up the operation, then the act fails.
+                    if fail_act {
+                        current.lock().unwrap()["status"] = "consumed".into();
+                        return (409, r#"{"error":"invite already exists"}"#.into());
+                    }
+                    let mut v = current.lock().unwrap().clone();
+                    v["status"] = "consumed".into();
+                    v["result"] = match v["request"]["kind"].as_str().unwrap() {
+                        "invite_create" => serde_json::json!({"invite_id": "inv-2", "invite_token_b64": "tok", "invite_link": "bitsov://invite/tok"}),
+                        "invite_accept" => serde_json::json!({"inviter_pubkey": v["invite"]["peer"], "addr": INV_ADDR, "channel_size_hint": null}),
+                        _ => serde_json::json!({"revoked": true}),
+                    };
+                    reply(&v)
+                }
+                _ => (0, String::new()),
+            }
+        });
+        let (node, dir, _) = g1_node_with(&["read", "receive"], Some(route));
+        (node, dir)
+    }
+
+    /// A box that does the create but whose answer to the approval is lost (`made`), or that
+    /// fails before the act and loses that answer too; `list_fails`: its list cannot be read.
+    fn inv_lost_node(made: bool, list_fails: bool) -> (Fake, tempfile::TempDir) {
+        let current = Arc::new(Mutex::new(serde_json::Value::Null));
+        let listed = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let (view, list) = (current.clone(), listed.clone());
+        let route: Routes = Arc::new(move |m, p, b| {
+            let now = now_unix() as i64;
+            match m {
+                "GET" if p == "/status" => (200, serde_json::json!({"api_capabilities": ["owner_device_approval_v1", owner_approval::LOCAL_SELF_CAPABILITY, own_invite::CAPABILITY]}).to_string()),
+                "GET" if p == "/invites" => if list_fails { (503, String::new()) } else { (200, serde_json::Value::Array(list.lock().unwrap().clone()).to_string()) },
+                "POST" if p == "/pair/approval-request" => {
+                    let asked: serde_json::Value = serde_json::from_str(b).unwrap();
+                    let t = &asked["terms"];
+                    let (peer, address, expiry) = (t["invitee_pubkey"].as_str().unwrap().to_owned(), t["addr"].as_str().unwrap().to_owned(), t["expiry_unix"].as_u64().unwrap());
+                    let mut v = serde_json::json!({"op_id": INV_OP, "node": "fp", "client_id": "c1", "client_pubkey": "ef".repeat(32),
+                        "epoch": 1, "grant_op": null, "request": asked, "nonce": "22".repeat(16), "expires_at": now + 300,
+                        "invite": {"peer": peer, "address": address, "expiry_unix": expiry, "invite": "-"},
+                        "self_approval": true, "status": "pending", "owner_action": "Approve on this Mac"});
+                    v["approval_message"] = inv_message("invite_create", &peer, &address, expiry, "-", now + 300).into();
+                    *view.lock().unwrap() = v.clone();
+                    (200, v.to_string())
+                }
+                "GET" if p == format!("/pair/approval/{INV_OP}") => (200, view.lock().unwrap().to_string()),
+                "POST" if p == format!("/pair/approval/{INV_OP}/approve") => {
+                    let v = view.lock().unwrap().clone();
+                    if made {
+                        list.lock().unwrap().push(serde_json::json!({"id": "inv-7", "invitee_pubkey": v["invite"]["peer"], "expiry_unix": v["invite"]["expiry_unix"],
+                            "addr": v["invite"]["address"], "state": "pending", "created_at": 1, "invite_token_b64": "tok7"}));
+                    }
+                    // The answer never arrives whole.
+                    (502, String::new())
+                }
+                _ => (0, String::new()),
+            }
+        });
+        let (node, dir, _) = g1_node_with(&["read", "receive"], Some(route));
+        (node, dir)
+    }
+
+    /// The box may have made the invite though its answer was lost: never "no invite was
+    /// made" without proof. Its own list settles it: made, with the link to send; not listed,
+    /// not made; the list unreadable, not known.
+    #[tokio::test]
+    async fn own_box_invite_whose_answer_was_lost_is_read_back() {
+        for (made, list_fails, want) in [(true, false, "made"), (false, false, "invite_not_done"), (true, true, "invite_unknown")] {
+            let (node, _dir) = inv_lost_node(made, list_fails);
+            let asked = own_invite::create_terms(C, INV_ADDR, 72).unwrap();
+            let own_invite::Asked::InviteCreate { expiry_unix, .. } = asked.clone() else { unreachable!() };
+            let shown = own_invite::ask_with(&node.state, "c1", asked.clone()).await.unwrap();
+            let result = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked.clone(), own_invite::Lang::En, |_, _| {
+                std::future::ready(Ok("3045".to_string()))
+            }).await;
+            match want {
+                "made" => assert_eq!(result.unwrap(), own_invite::Done::InviteCreate { invite_id: "inv-7".into(), invite_link: "bitsov://invite/tok7".into(), invitee: C.into(), expires_at_ms: expiry_unix * 1000 }),
+                code => assert_eq!(result.unwrap_err().code, code, "made={made} list_fails={list_fails}"),
+            }
+            // Settled by reading only: one approval was posted, never a second.
+            assert_eq!(inv_signed(&node), 1);
+        }
+    }
+
+    /// The box's invite list names an invite `id`: a cancel finds it there.
+    #[tokio::test]
+    async fn own_box_cancel_finds_the_invite_by_the_list_id() {
+        let route: Routes = Arc::new(|m, p, _| match m {
+            "GET" if p == "/invites" => (200, serde_json::json!([{"id": "inv-1", "invitee_pubkey": C, "state": "pending"}]).to_string()),
+            _ => (0, String::new()),
+        });
+        let (node, _dir, _) = g1_node_with(&["read", "receive"], Some(route));
+        assert_eq!(own_invite::settle(&node.state, &own_invite::Asked::InviteCancel { invite_id: "inv-1".into() },
+            &own_invite::Terms { peer: C.into(), address: INV_ADDR.into(), expiry_unix: 1, invite: "inv-1".into() }, false).await.unwrap_err().code, "invite_not_done", "still open");
+    }
+
+    fn inv_signed(node: &Fake) -> usize {
+        node.targets().iter().filter(|t| t.starts_with("POST /pair/approval/")).count()
+    }
+
+    /// Create on a Mac's own box: the box states the invite as signed lines,
+    /// the app shows exactly those, Touch ID names the same node, address
+    /// and end, and the box's exact bytes are signed once.
+    #[tokio::test]
+    async fn own_box_invite_create_signs_exactly_what_is_shown() {
+        let (node, _dir) = inv_node(true, D, None, false);
+        let asked = own_invite::create_terms(C, INV_ADDR, 72).unwrap();
+        let own_invite::Asked::InviteCreate { expiry_unix, .. } = asked.clone() else { unreachable!() };
+        let shown = own_invite::ask_with(&node.state, "c1", asked.clone()).await.unwrap();
+        assert_eq!((shown.kind.as_str(), shown.peer.as_str(), shown.address.as_str(), shown.expiry_unix), ("invite_create", C, INV_ADDR, expiry_unix));
+        assert_eq!(inv_signed(&node), 0, "asking signs and creates nothing");
+        let signed = Arc::new(Mutex::new(None));
+        let record = signed.clone();
+        let done = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked.clone(), own_invite::Lang::En, |message, reason| {
+            *record.lock().unwrap() = Some((message, reason));
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap();
+        assert_eq!(done, own_invite::Done::InviteCreate { invite_id: "inv-2".into(), invite_link: "bitsov://invite/tok".into(), invitee: C.into(), expires_at_ms: expiry_unix * 1000 });
+        let (message, reason) = signed.lock().unwrap().clone().unwrap();
+        assert_eq!(message, shown.approval_message);
+        assert!(message.ends_with(&format!("\ninvite_address:{INV_ADDR}\ninvite_expiry_unix:{expiry_unix}\ninvite:-\nself_approval:true")), "{message}");
+        assert!(reason.starts_with(&format!("Invite {} to your box, until ", own_invite::person_code(C).unwrap())), "{reason}");
+        assert!(!reason.contains("cccc"), "only the code names the person: {reason}");
+        assert_eq!(inv_signed(&node), 1);
+    }
+
+    /// A box that states another address, node or end than asked: nothing is
+    /// shown, signed or posted.
+    #[tokio::test]
+    async fn own_box_invite_with_other_lines_signs_nothing() {
+        for change in [
+            (|v: &mut serde_json::Value| v["invite"]["address"] = "198.51.100.9:9735".into()) as fn(&mut serde_json::Value),
+            |v| v["invite"]["peer"] = D.into(),
+            |v| v["approval_message"] = v["approval_message"].as_str().unwrap().replace("\nself_approval:true", "").into(),
+            |v| v["grant_op"] = "ab12".into(),
+        ] {
+            let (node, _dir) = inv_node(true, D, Some(change), false);
+            let asked = own_invite::create_terms(C, INV_ADDR, 72).unwrap();
+            assert_eq!(own_invite::ask_with(&node.state, "c1", asked.clone()).await.unwrap_err().code, "approval_changed");
+            // Nor on the second press, whatever the renderer passes back.
+            let prompted = Arc::new(AtomicBool::new(false));
+            let flag = prompted.clone();
+            let r = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, "x", asked, own_invite::Lang::En, move |_, _| {
+                flag.store(true, Ordering::SeqCst);
+                std::future::ready(Ok("3045".to_string()))
+            }).await;
+            assert!(r.is_err());
+            assert!(!prompted.load(Ordering::SeqCst), "no Touch ID");
+            assert_eq!(inv_signed(&node), 0);
+        }
+    }
+
+    /// Accept: the signed `invite` line is the token's digest and the shown
+    /// inviter and address are the box's; the box must accept that very one.
+    #[tokio::test]
+    async fn own_box_invite_accept_shows_the_signed_inviter() {
+        let (node, _dir) = inv_node(true, D, None, false);
+        let asked = own_invite::accept_terms("bitsov://invite/tok-abc").unwrap();
+        assert_eq!(asked, own_invite::Asked::InviteAccept { token: "tok-abc".into() });
+        let shown = own_invite::ask_with(&node.state, "c1", asked).await.unwrap();
+        assert_eq!((shown.peer.as_str(), shown.address.as_str()), (D, INV_ADDR));
+        assert!(shown.approval_message.contains(&format!("\ninvite:{}\n", blake3::hash(b"tok-abc").to_hex())));
+        let done = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked, own_invite::Lang::En, |_, reason| {
+            assert!(reason.starts_with(&format!("Accept the invite from {}, until ", own_invite::person_code(D).unwrap())), "{reason}");
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap();
+        assert_eq!(done, own_invite::Done::InviteAccept { inviter_pubkey: D.into(), addr: INV_ADDR.into() });
+    }
+
+    /// Cancel names the invite and its invitee from the box's own list.
+    #[tokio::test]
+    async fn own_box_invite_cancel_is_for_the_listed_invitee() {
+        let (node, _dir) = inv_node(true, D, None, false);
+        let asked = own_invite::Asked::InviteCancel { invite_id: "inv-1".into() };
+        let shown = own_invite::ask_with(&node.state, "c1", asked).await.unwrap();
+        assert_eq!(shown.peer, C);
+        let done = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked, own_invite::Lang::En, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap();
+        assert_eq!(done, own_invite::Done::InviteCancel { invite_id: "inv-1".into() });
+        // Not in the list: nothing is asked.
+        let before = node.targets().len();
+        assert_eq!(own_invite::ask_with(&node.state, "c1", own_invite::Asked::InviteCancel { invite_id: "gone".into() }).await.unwrap_err().code, "invalid");
+        assert!(node.targets()[before..].iter().all(|t| t == "GET /invites"));
+    }
+
+    /// The box used up the signature and the act failed: the app says no
+    /// invite was made and never asks or signs again by itself.
+    #[tokio::test]
+    async fn own_box_invite_failed_after_signing_asks_for_a_new_press() {
+        let (node, _dir) = inv_node(true, D, None, true);
+        let shown = own_invite::ask_with(&node.state, "c1", own_invite::create_terms(C, INV_ADDR, 72).unwrap()).await.unwrap();
+        let e = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked.clone(), own_invite::Lang::En, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap_err();
+        assert_eq!(e.code, "invite_not_done");
+        assert_eq!(e.message, "No invite was made. Press again to ask your box anew.");
+        assert_eq!(inv_signed(&node), 1, "one post, no retry");
+        assert_eq!(node.targets().iter().filter(|t| *t == "POST /pair/approval-request").count(), 1, "not asked again by itself");
+        // The used-up operation is not signed again: a second press on it is refused before Touch ID.
+        assert!(own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked, own_invite::Lang::En, |_, _| -> std::future::Ready<Result<String, ActionError>> { unreachable!("no Touch ID for a used-up operation") }).await.is_err());
+        assert_eq!(inv_signed(&node), 1);
+    }
+
+    /// A second invite for someone with an open one: refused when asking,
+    /// before Touch ID, in plain words.
+    #[tokio::test]
+    async fn own_box_second_invite_for_the_same_person_is_said_plainly() {
+        let (node, _dir) = inv_node(true, D, None, false);
+        let e = own_invite::ask_with(&node.state, "c1", own_invite::create_terms(D, INV_ADDR, 72).unwrap()).await.unwrap_err();
+        assert_eq!(e.code, "invite_pending");
+        assert_eq!(inv_signed(&node), 0);
+    }
+
+    /// Without the capability (today's box) nothing is asked or signed, and
+    /// the words say the box needs an update; another device never signs an
+    /// invite act through the ordinary owner approval.
+    #[tokio::test]
+    async fn own_box_invite_needs_the_capability_and_its_own_device() {
+        let (node, _dir) = inv_node(false, D, None, false);
+        let before = node.targets().len();
+        let e = own_invite::ask(&node.state, own_invite::create_terms(C, INV_ADDR, 72).unwrap()).await.unwrap_err();
+        assert_eq!(e.code, "owner_only");
+        assert!(e.message.contains("needs an update"), "{}", e.message);
+        assert!(node.targets()[before..].iter().all(|t| t == "GET /status"), "{:?}", &node.targets()[before..]);
+        let (node, _dir) = inv_node(true, D, None, false);
+        let shown = own_invite::ask_with(&node.state, "c1", own_invite::create_terms(C, INV_ADDR, 72).unwrap()).await.unwrap();
+        let view = owner_approval::status(&node.state, INV_OP).await.unwrap();
+        assert_eq!(owner_approval::checked_approval(&view, "other", &shown.approval_message).unwrap_err().code, "approval_changed");
+    }
+
+    /// A box that takes its own app's approval locally (node #820): the app
+    /// paired with its own box is the approving pairing, with no Noise session.
+    /// The capability says only that the version can; the device-keys answer
+    /// says whether this start of the box took this app as its owner device.
+    /// Without either, it is refused with words that say which.
+    #[tokio::test]
+    async fn self_client_is_the_local_pairing_only_where_the_box_takes_it() {
+        let cases: [(bool, Option<bool>, Result<&str, &str>); 5] = [
+            (false, Some(true), Err("needs an update")),
+            (true, Some(true), Ok("c1")),
+            (true, Some(false), Err("started without this Mac")),
+            (true, None, Err("started without this Mac")),
+            // An unreadable answer is no proof either.
+            (true, Some(true), Err("started without this Mac")),
+        ];
+        for (i, (offered, local, want)) in cases.into_iter().enumerate() {
+            let unreadable = i == 4;
+            let route: Routes = Arc::new(move |m, p, _| {
+                if m == "GET" && p == "/status" {
+                    let mut caps = vec!["owner_device_approval_v1", first_contact_self::SELF_CAPABILITY];
+                    if offered { caps.push(owner_approval::LOCAL_SELF_CAPABILITY); }
+                    return (200, serde_json::json!({"api_capabilities": caps}).to_string());
+                }
+                if m == "GET" && p == "/pair/device-keys" {
+                    if unreadable { return (500, "{}".into()); }
+                    let mut keys = serde_json::json!({"node": "fp", "client_id": "c1", "device_keys": [], "device_approvals": "enabled"});
+                    if let Some(local) = local { keys["local_owner_device"] = local.into(); }
+                    return (200, keys.to_string());
+                }
+                (0, String::new())
+            });
+            let (node, _dir, _) = g1_node_with(&["read", "receive"], Some(route));
+            assert!(!node.state.remote_mode.load(Ordering::SeqCst));
+            let client = owner_approval::self_client(&node.state).await;
+            match want {
+                Ok(id) => assert_eq!(client.unwrap(), id, "case {i}"),
+                Err(words) => {
+                    let e = client.unwrap_err();
+                    assert_eq!(e.code, "approval_forbidden", "case {i}");
+                    assert!(e.message.contains(words), "case {i}: {}", e.message);
+                }
+            }
+        }
+    }
+
+    /// A box that offers local invites but was started without this Mac as
+    /// its owner device: nothing is asked or signed, and the words say to
+    /// start the box again from this Mac, not that an attempt failed.
+    #[tokio::test]
+    async fn own_box_invite_on_a_box_started_without_this_mac_says_start_again() {
+        let (node, _dir) = inv_node(true, D, None, false);
+        let before = node.targets().len();
+        let e = own_invite::ask(&node.state, own_invite::create_terms(C, INV_ADDR, 72).unwrap()).await.unwrap_err();
+        assert_eq!(e.code, "owner_only");
+        assert!(e.message.contains("Start your box again from this Mac"), "{}", e.message);
+        assert!(node.targets()[before..].iter().all(|t| t == "GET /status" || t == "GET /pair/device-keys"), "{:?}", &node.targets()[before..]);
+        assert_eq!(inv_signed(&node), 0);
+    }
+
     /// A Mac that runs its own box talks to it locally (paired, not remote).
     /// It can hold the box's enrolled owner key, so the node may mark its first
-    /// contact for self approval; but the box takes an owner approval only over
-    /// the remote (Noise) link, so this app does not try one locally. Send here
-    /// reads no key, signs and posts nothing, and sends nothing. (Letting the
-    /// box take this approval locally is a node change, not made here.)
+    /// contact for self approval. A box without `owner_device_approval_local_self_v1`
+    /// (node #820) takes an owner approval only over the remote (Noise) link, so
+    /// this app does not try one locally there: Send reads no key, signs and
+    /// posts nothing, and sends nothing, and says the box needs an update.
     #[tokio::test]
     async fn first_contact_self_never_runs_on_a_local_owner_mac() {
         let (node, _dir, approved) = fc_self_node(true, &[FC_KEY]);
@@ -32966,7 +33591,8 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let production = first_contact_self::self_approve;
         let e = production(&node.state, Some(&press), FC_OP, &shown, fc_asked()).await.unwrap_err();
         assert_eq!(e.code, "approval_forbidden");
-        assert_eq!(node.targets().len(), before, "nothing read or posted");
+        // Only the box's capabilities are read; no key, approval or send.
+        assert!(node.targets()[before..].iter().all(|t| t == "GET /status"), "{:?}", &node.targets()[before..]);
         assert!(!approved.load(Ordering::SeqCst));
         assert_eq!(fc_approve_posts(&node), 0);
         assert_eq!(do_message_send_with(&node.state, C, false, "hello", 10000, None, Some(50_000)).await.unwrap_err().code, "owner_only");
@@ -33809,6 +34435,102 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(first_contact_then_compose(&node).is_none(), "no prompt, no one-time OK");
         let spent = with_book(&node.state, false, |b| Ok(b.spent(A, false, now_ms()))).unwrap();
         assert_eq!(spent, 4000, "the re-admission counts against the contact");
+    }
+
+    /// An answer over a live session: the box raises its message limit only
+    /// for a true first contact (no session yet), so when this contact's door
+    /// (admission, message and each routing ceiling, as the box quotes them) is
+    /// over the message limit, no approval is offered: it would be refused.
+    /// Under the limit, or without a session, the one OK is asked as before.
+    #[tokio::test]
+    async fn an_answer_the_box_would_refuse_after_approval_is_not_offered_one() {
+        // (session, message limit the box reports, quote total, expected code). The
+        // fallback for a box that reports none is pinned in grant.rs.
+        for (session, limit, total, want) in [
+            (true, 7_000, 12_000, "reply_not_admitted"),
+            (true, 7_000, 7_000, "grant_readmission"),
+            (false, 7_000, 12_000, "grant_readmission"),
+        ] {
+            let sessions: Routes = Arc::new(move |m, p, _| {
+                if m == "GET" && p == "/sessions" {
+                    return (200, serde_json::json!([{"peer_id": A, "active": session}]).to_string());
+                }
+                (0, String::new())
+            });
+            let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(sessions));
+            *g1.first_contact.lock().unwrap() =
+                Some((200, serde_json::json!({"recipient": A, "max_total_msat": 9000, "expires_at": now_unix() + 120})));
+            g1.grant.lock().unwrap()["message_per_payment_max_msat"] = limit.into();
+            g1_approved(&node, 500_000).await;
+            // A contact this app budgets: the refusal comes from the box.
+            with_book(&node.state, true, |b| b.set_limit(A, false, 30_000)).unwrap();
+            let fee = 5_000;
+            let part = (total - 2 * fee) / 2;
+            *g1.quote.lock().unwrap() = Some(serde_json::json!({"recipient": A, "admission_msat": part, "message_msat": part,
+                "max_routing_fee_msat": 2 * fee, "total_msat": total, "expires_at": now_unix() + 60}));
+            *g1.compose.lock().unwrap() = Some((409, serde_json::json!({
+                "error": "first contact needs the owner", "code": "budget_exceeded", "reason": "first_contact"})));
+            let e = do_message_send(&node.state, A, false, "thanks", 7000, None).await.unwrap_err();
+            assert_eq!(e.code, want, "{session} {limit} {total}: {}", e.message);
+            if want == "reply_not_admitted" {
+                assert_eq!(e.message, "This person has not opened for your answer yet. Ask them to send you an invitation. Nothing was sent.");
+            }
+            assert!(!node.posts().iter().any(|(p, _)| p == "/pair/first-contact-grant" || p == "/pair/approval-request"), "nothing asked");
+            assert_eq!(with_book(&node.state, false, |b| Ok(b.spent(A, false, now_ms()))).unwrap(), 0, "nothing charged");
+        }
+    }
+
+    /// The same answer when this app's own book has no budget for them yet:
+    /// it would ask the first-contact OK before the box is reached. Over a live
+    /// session that the box would refuse, the plain line comes instead; with
+    /// no session the OK is asked as before.
+    #[tokio::test]
+    async fn an_answer_the_app_book_takes_for_a_first_contact_is_not_offered_an_approval() {
+        for (session, want) in [(true, "reply_not_admitted"), (false, "first_contact")] {
+            let sessions: Routes = Arc::new(move |m, p, _| {
+                if m == "GET" && p == "/sessions" {
+                    return (200, serde_json::json!([{"peer_id": A, "active": session}]).to_string());
+                }
+                (0, String::new())
+            });
+            let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(sessions));
+            *g1.first_contact.lock().unwrap() =
+                Some((200, serde_json::json!({"recipient": A, "max_total_msat": 9000, "expires_at": now_unix() + 120})));
+            g1.grant.lock().unwrap()["message_per_payment_max_msat"] = 7_000.into();
+            g1_approved(&node, 500_000).await;
+            *g1.quote.lock().unwrap() = Some(serde_json::json!({"recipient": A, "admission_msat": 1_000, "message_msat": 1_000,
+                "max_routing_fee_msat": 10_000, "total_msat": 12_000, "expires_at": now_unix() + 60}));
+            let e = do_message_send(&node.state, A, false, "thanks", 7000, None).await.unwrap_err();
+            assert_eq!(e.code, want, "{session}: {}", e.message);
+            assert!(!node.posts().iter().any(|(p, _)| p == "/messages/compose" || p == "/pair/first-contact-grant"), "nothing sent or asked");
+        }
+    }
+
+    /// A call refused the same way gets the call's own words, never the message's line.
+    #[tokio::test]
+    async fn a_call_the_box_would_refuse_as_a_first_contact_says_so_in_call_words() {
+        let sessions: Routes = Arc::new(|m, p, _| {
+            if m == "GET" && p == "/sessions" {
+                return (200, serde_json::json!([{"peer_id": A, "active": true}]).to_string());
+            }
+            (0, String::new())
+        });
+        let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(sessions));
+        // A box that quotes a first contact before paying (as the message test's box).
+        *g1.first_contact.lock().unwrap() =
+            Some((200, serde_json::json!({"recipient": A, "max_total_msat": 9000, "expires_at": now_unix() + 120})));
+        g1.grant.lock().unwrap()["message_per_payment_max_msat"] = 7_000.into();
+        g1_approved(&node, 500_000).await;
+        *g1.quote.lock().unwrap() = Some(serde_json::json!({"recipient": A, "admission_msat": 1_000, "message_msat": 1_000,
+            "max_routing_fee_msat": 10_000, "total_msat": 12_000, "expires_at": now_unix() + 60}));
+        // A paired app holds the box's live grant by the time a call is placed; this test reads it the same way.
+        *node.state.node_grant.lock().unwrap() = read_grant(&node.state).await.unwrap();
+        assert!(node.state.node_grant.lock().unwrap().is_some(), "the box holds a grant");
+        let call = call_answer_not_admitted(&node.state, A).await.expect("refused before any request");
+        assert_eq!(call.code, "call_not_admitted");
+        assert!(call.message.contains("calls from you") && call.message.contains("No call was placed"), "{}", call.message);
+        assert!(!call.message.contains("answer") && !call.message.contains("Nothing was sent"), "{}", call.message);
+        assert_eq!(answer_not_admitted(&node.state, A).await.unwrap().code, "reply_not_admitted", "a message keeps its own line");
     }
 
     #[tokio::test]
@@ -36043,6 +36765,35 @@ mod stop_adapter_tests {
     }
 
     #[test]
+    fn the_invite_address_is_offered_only_for_a_box_this_app_runs_here() {
+        let own = bitsov_app::invite_address::SHARED_NETWORK;
+        let tailnet = || vec![own];
+        let state = NodeState::default();
+        let config = tempfile::tempdir().unwrap();
+        let path = config.path().join("konsensus.toml");
+        std::fs::write(&path, "[network]\nlisten_addr = \"0.0.0.0:9736\"\n").unwrap();
+        *state.config.lock().unwrap() = Some(path.clone());
+        // No running box of this app, and the interfaces are not even read.
+        assert_eq!(own_invite_address(&state, || panic!("read")), None);
+
+        let (mut cmd, dir) = fixture(HONOURS_TERM);
+        let child = state.spawn_child(&mut cmd).unwrap();
+        await_file(&dir.path().join("ready"), "test child never signalled readiness");
+        assert_eq!(own_invite_address(&state, tailnet), Some(format!("{own}:9736")));
+        // A box reached over the network is not on this Mac's address.
+        state.remote_mode.store(true, Ordering::SeqCst);
+        assert_eq!(own_invite_address(&state, || panic!("read")), None);
+        state.remote_mode.store(false, Ordering::SeqCst);
+        // The box listens on this Mac only.
+        std::fs::write(&path, "[network]\nlisten_addr = \"127.0.0.1:9736\"\n").unwrap();
+        assert_eq!(own_invite_address(&state, tailnet), None);
+        std::fs::write(&path, "[network]\nlisten_addr = \"0.0.0.0:9736\"\n").unwrap();
+        // It stopped.
+        let _ = stop_supervised_node(&child, Duration::from_secs(10));
+        assert_eq!(own_invite_address(&state, tailnet), None);
+    }
+
+    #[test]
     fn quit_during_a_restart_stop_still_stops_the_node() {
         // The restore deregistered the old node before its
         // stop, so a quit meanwhile found nothing, the host exited and took the restore
@@ -36414,6 +37165,7 @@ mod assistant_acl_tests {
                 "price_quote",
                 "first_contact_quote",
                 "introduction_mine",
+                "invite_address_mine",
                 "introduction_read",
                 "introduction_open",
                 "front_door_mine",
@@ -36450,6 +37202,9 @@ mod assistant_acl_tests {
                 "weekly_budget_self_approve",
                 "first_contact_self_approve",
                 "first_contact_self_withdraw",
+                "invite_own_ask",
+                "invite_own_approve",
+                "invite_own_settle",
                 "weekly_budget_open",
                 "owner_device_keys",
                 "add_device",
