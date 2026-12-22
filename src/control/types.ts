@@ -229,6 +229,8 @@ export type NodeOverview = {
   reported_custody_mode?: CustodyMode | null;
   /** The node's call limit (`[calls] max_call_minutes`, 1-240) a new call reserves against; absent from older nodes. */
   max_call_minutes?: number | null;
+  /** The running box's own release from owner `/status` (`0.3.0-rc25`); absent when it does not say. */
+  node_version?: string | null;
   /** Unix ms when the host read it. */
   read_at: number;
 };
@@ -931,7 +933,8 @@ export type Delivery = { status: 'accepted' | 'sent' | 'queued' | 'delivered' | 
 
 /** A local, inline artifact in a track: the result of an action taken there. */
 export type Artifact =
-  | { id: string; at: number; type: 'missed-call'; peer: string; media: 'audio' | 'video' }
+  /** `count`/`callIds`: missed calls from one person close together, shown as one row (`foldMissed`). */
+  | { id: string; at: number; type: 'missed-call'; peer: string; media: 'audio' | 'video'; count?: number; callIds?: string[] }
   /** One system line per call in the chat, from its call traffic (never the traffic itself). */
   | { id: string; at: number; type: 'call-line'; callId: string; media: 'audio' | 'video'; minutes: number | null }
   | { id: string; at: number; type: 'invoice'; invoice: InvoiceView }

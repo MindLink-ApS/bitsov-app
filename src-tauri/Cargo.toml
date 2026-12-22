@@ -77,6 +77,10 @@ tauri-plugin-notification = "=2.8.1"
 
 # Phones: local notifications only (generic lines, while the app runs in the
 # background). No push, no action types. Same pinned version as desktop.
+# The Mac's menu-bar item while the box runs with its window hidden.
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 tauri-plugin-notification = "=2.8.1"
 

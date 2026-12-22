@@ -247,13 +247,11 @@ describe('answering and declining within the price shown', () => {
     expect(ceilings).toEqual([6_500]);
   });
 
-  it('a waiting Accept pressed while the engine is starting another call says why nothing happened', async () => {
+  it('a waiting Accept pressed while a Ring still waits for its approval is answered, and that Ring stops', async () => {
     let allow: (yes: boolean) => void = () => {};
     let gate = false;
-    const waitingViews: CallView[][] = [];
     const { e, sent } = engine({
       authorize: () => (gate ? new Promise<boolean>((resolve) => { allow = resolve; }) : Promise.resolve(true)),
-      onWaiting: (calls) => waitingViews.push(calls),
     });
     await e.place(A, 'audio', QUOTE);
     await e.receive(msg(400, { call_id: 'f'.repeat(32), media: 'audio', sdp: 'second' }), OWN);
@@ -262,13 +260,10 @@ describe('answering and declining within the price shown', () => {
     gate = true;
     const placing = e.place(A, 'audio', QUOTE);
     const before = sent.length;
-    await e.acceptWaiting(`${A}:${'f'.repeat(32)}`, QUOTE);
-    expect(sent.length).toBe(before);
-    expect(waitingViews[waitingViews.length - 1][0]).toMatchObject({ phase: 'incoming', error: expect.stringMatching(/another call is waiting|finish/i) });
     gate = false;
-    allow(false);
-    await placing;
     await e.acceptWaiting(`${A}:${'f'.repeat(32)}`, QUOTE);
+    allow(true);
+    await placing;
     expect(sent.slice(before).map((s) => s.kind)).toEqual([401]);
   });
 });
@@ -1085,7 +1080,13 @@ describe('call lifecycle hardening', () => {
       const { e, sent } = engine({ getUserMedia: async () => { throw new DOMException('capture failed', String(name)); } });
       if (direction === 'incoming') await e.receive(msg(400, { media: 'video', sdp: 'offer' }), OWN);
       await (direction === 'incoming' ? e.accept(QUOTE) : e.place(A, 'video', QUOTE));
-      expect(e.view()).toMatchObject({ phase: 'ended', state: 'ended', error: expect.stringMatching(message) });
+      if (direction === 'incoming') {
+        // The caller still hears it ring: the card rings on with the reason, so Answer can be pressed again.
+        expect(e.view()).toMatchObject({ phase: 'incoming', error: expect.stringMatching(message) });
+        await vi.advanceTimersByTimeAsync(60_000);
+      }
+      expect(e.view()).toMatchObject({ phase: 'ended', state: 'ended' });
+      if (direction === 'outgoing') expect(e.view().error).toMatch(message);
       expect(sent).toEqual([]);
       e.dismiss();
       expect(e.view()).toMatchObject({ phase: 'idle', state: 'idle' });
@@ -1435,7 +1436,8 @@ describe('call engine', () => {
     const { e, sent } = engine({ getUserMedia: () => new Promise((resolve) => { release = resolve; }) });
     if (direction === 'incoming') await e.receive(msg(400, { media: 'video', sdp: 'offer' }), OWN);
     const pending = direction === 'outgoing' ? e.place(A, 'video', QUOTE) : e.accept(QUOTE);
-    await vi.advanceTimersByTimeAsync(15_000);
+    // Answering waits for a slow system dialog as long as the call still rings (60 s); calling out waits 15 s.
+    await vi.advanceTimersByTimeAsync(direction === 'outgoing' ? 15_000 : 60_000);
     expect(e.view()).toMatchObject({ phase: 'ended', paidMsat: 0, error: expect.stringContaining('Camera/microphone not available — check System Settings → Privacy') });
     await pending;
     const late = stream(true);
@@ -3379,7 +3381,7 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect($(`[data-track="peer:${A}"] .badge`)?.textContent).toBe('1'));
     $<HTMLButtonElement>(`[data-track="peer:${A}"]`)!.click();
     await vi.waitFor(() => expect($('[data-missed-call]')).not.toBeNull());
-    expect(text('[data-missed-call]')).toContain('Missed call');
+    expect(text('[data-missed-call]')).toContain('Missed voice call');
     expect($('[data-missed-call] time')?.getAttribute('datetime')).toBeTruthy();
     expect($(`[data-track="peer:${A}"] .badge`)).toBeNull();
     host.emitLive({ type: 'message', room_id: null, message: offer });
@@ -3624,8 +3626,8 @@ describe('calls in the shell', () => {
     expect($('[data-call-decline]')!.classList.contains('call-answer')).toBe(false);
     expect(visible('[data-call-panel="incoming"]')).not.toMatch(/\bsats?\b/);
     expect(text('[data-call-decline-note]')).toBe(note);
-    // One way to say no: no second, differently priced button.
-    expect(mount.querySelectorAll('[data-call-panel="incoming"] .call-actions button')).toHaveLength(2);
+    // One way to say no: no second, differently priced button (Stop the sound only quiets the ring here).
+    expect(mount.querySelectorAll('[data-call-panel="incoming"] .call-actions button:not([data-call-stop-sound])')).toHaveLength(2);
     // What answering costs is still there, one tap away under Details.
     const cost = $('[data-call-answer-cost]')!;
     expect(cost.closest('details')?.open).toBe(false);

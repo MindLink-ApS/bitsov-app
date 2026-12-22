@@ -889,7 +889,7 @@ it('asks once before forgetting the box, and Keep it changes nothing', async () 
   const props = mount({ pairing: () => ({ ...INITIAL_PAIRING, remote: true }) });
   await tick();
   button('Forget this box').click(); await tick();
-  expect(document.querySelector('[data-phone-forget-confirm]')?.textContent).toContain('Forget this box? This phone deletes its link to the box. A connection that is already open can last until you close BitSov.');
+  expect(document.querySelector('[data-phone-forget-confirm]')?.textContent).toContain('Forget this box? This phone deletes its link to the box. A connection that is already open can last until you quit BitSov.');
   expect(props.forget).not.toHaveBeenCalled();
   button('Keep it').click(); await tick();
   expect(document.querySelector('[data-phone-forget-confirm]')).toBeNull();
