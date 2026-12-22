@@ -325,6 +325,39 @@ fn answer_lost(e: &ActionError) -> bool {
     matches!(e.code.as_ref(), "node" | "approval_unsaved")
 }
 
+/// An invite act this app signed: what was asked, the lines the box stated, and whether the
+/// inviter was a contact already (read by the host before the approval was posted).
+#[derive(Clone, Debug)]
+pub(crate) struct Signed {
+    asked: Asked,
+    terms: Terms,
+    known_before: bool,
+}
+
+/// The last few signed acts are kept; an older one settles as not known.
+const SIGNED_KEPT: usize = 8;
+
+fn remember(state: &NodeState, op_id: &str, signed: Signed) {
+    let mut kept = state.own_invite_signed.lock().unwrap();
+    kept.retain(|(id, _)| id != op_id);
+    kept.push((op_id.to_owned(), signed));
+    let over = kept.len().saturating_sub(SIGNED_KEPT);
+    kept.drain(..over);
+}
+
+/// `settle` for the page: only an act this app signed under `op_id`, with the same request and
+/// the same node, address and end the page names. Anything else, or nothing kept (another start
+/// of the app, say), is not known: the page's word never names a person or a result.
+pub(crate) async fn settle_signed(state: &NodeState, op_id: &str, asked: &Asked, page: &Terms) -> Result<Done, ActionError> {
+    let kept = state.own_invite_signed.lock().unwrap().iter().find(|(id, _)| id == op_id).map(|(_, s)| s.clone());
+    match kept {
+        Some(s) if s.asked == *asked && s.terms.peer.eq_ignore_ascii_case(&page.peer)
+            && s.terms.address == page.address && s.terms.expiry_unix == page.expiry_unix =>
+            settle(state, op_id, &s.asked, &s.terms, s.known_before).await,
+        _ => Err(unknown(asked)),
+    }
+}
+
 /// The box never used this approval: it still waits for it, or it ran out unused. Only this
 /// proves an act was not done. A used approval, or one that cannot be read (the box restarted,
 /// say), proves nothing: the box uses the approval up before it carries out the act, which may
@@ -478,6 +511,9 @@ where
         Asked::InviteAccept { .. } => listed_peer(state, &first.invite.peer).await.unwrap_or(true),
         _ => false,
     };
+    // What is about to be approved, kept by the host for this operation: a lost answer is read
+    // back against it, never against what the page later says was signed.
+    remember(state, op_id, Signed { asked: asked.clone(), terms: first.invite.clone(), known_before });
     let answer = match owner_approval::post_approve(state, &path, key_id, &signature).await {
         Ok(answer) => answer,
         // The box said it refused, or that the act failed after the approval: proof nothing was done.

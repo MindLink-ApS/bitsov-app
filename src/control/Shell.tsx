@@ -141,7 +141,7 @@ import { petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFi
 import { addressNote, addressRefusal, startAddress, usableAddress } from './inviteAddress';
 import { recipientOffline, refusalLine, type Reach } from './offlineWords';
 import { PersonCode } from './CodeToCompare';
-import { decideKnownFrom, decideKnownLater, invitePending, knownUndecided, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
+import { decideKnownFrom, decideKnownLater, forgetInvite, invitePending, knownUndecided, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
 import { selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
@@ -11427,6 +11427,10 @@ function NewTrack(props: {
         setCancelled(false);
         setUsedBy(nameInvitedContact(done.invitee, sent?.name ?? invited));
       } else {
+        // A proven cancel: the invite this device kept is gone too, so no later connection is
+        // taken for a join through it, and nobody is waited for.
+        const m = made();
+        if (m?.invitee && (!m.id || m.id === done.invite_id)) forgetInvite(props.ownId, m.invitee);
         setMade(null);
         setCancelled(true);
       }
@@ -11439,10 +11443,9 @@ function NewTrack(props: {
     const l = lost();
     if (!l) return;
     void run(l.which, async () => {
+      // The host settles only what it signed under this operation, with its own reading of the contacts.
       const signed = { peer: l.ask.peer, address: l.ask.address, expiry_unix: l.ask.expiry_unix, invite: '-' };
-      // The box may count an accept only by a newly listed inviter: unread contacts cannot show that.
-      const knownBefore = l.before?.has(l.ask.peer.toLowerCase()) ?? true;
-      const done = await props.source.inviteOwnSettle(l.ask.op_id, l.ask.asked, signed, knownBefore);
+      const done = await props.source.inviteOwnSettle(l.ask.op_id, l.ask.asked, signed);
       setLost(null);
       applyDone(done, { invited: l.invited, form: l.form, known: l.known, before: l.before });
     });

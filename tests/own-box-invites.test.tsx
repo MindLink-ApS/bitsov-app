@@ -5,7 +5,7 @@ import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF } from '../src/control/ownerApproval';
 import type { InviteOwnAsk, InviteOwnAsked } from '../src/control/types';
-import { notReachedSinceInvite, resetSentInvitesForTests } from '../src/control/inviteJoin';
+import { invitePending, notReachedSinceInvite, resetSentInvitesForTests } from '../src/control/inviteJoin';
 import vectors from './fixtures/person-code.json';
 
 // A Mac that runs its own box (node #821): invite, accept and cancel are each one
@@ -85,11 +85,14 @@ it('own box: create shows the signed node, address and end, then Touch ID on the
   expect(source.spendRequest).not.toHaveBeenCalled();
   expect(source.inviteCreate).not.toHaveBeenCalled();
   // Cancel is its own stated act and its own approval.
+  expect(invitePending(SAMPLE_OWN_ID, B)).toBe(true);
   $<HTMLButtonElement>('[data-invite-own-cancel]')!.click();
   await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_cancel"]')).not.toBeNull());
   expect(text('[data-invite-own-peer]')).toBe(B);
   $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
   await vi.waitFor(() => expect($('[data-invite-cancelled]')).not.toBeNull());
+  // A proven cancel: this device waits for nobody, and no later connection is a join through it.
+  expect(invitePending(SAMPLE_OWN_ID, B)).toBe(false);
   expect($('[data-invite-link]')).toBeNull();
   expect(source.inviteOwnApprove).toHaveBeenCalledTimes(2);
 });
@@ -307,7 +310,7 @@ it('own box: an approval whose answer was lost never says nothing was made; read
   expect(mount.textContent).not.toContain('No invite was made');
   $<HTMLButtonElement>('[data-invite-check]')!.click();
   await vi.waitFor(() => expect(text('[data-invite-link] code')).toBe('bitsov://invite/listed'));
-  expect(source.inviteOwnSettle).toHaveBeenCalledWith('op-inv', { kind: 'invite_create', terms: { invitee_pubkey: B, addr: ADDR, expiry_unix: EXPIRY } }, { peer: B, address: ADDR, expiry_unix: EXPIRY, invite: '-' }, true);
+  expect(source.inviteOwnSettle).toHaveBeenCalledWith('op-inv', { kind: 'invite_create', terms: { invitee_pubkey: B, addr: ADDR, expiry_unix: EXPIRY } }, { peer: B, address: ADDR, expiry_unix: EXPIRY, invite: '-' });
   expect(source.inviteOwnApprove).toHaveBeenCalledTimes(1);
   expect($('[data-invite-lost]')).toBeNull();
 });

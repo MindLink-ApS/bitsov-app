@@ -460,6 +460,9 @@ struct NodeState {
     owner_contact: Mutex<Option<owner_contact::Pending>>,
     /// This device's own first-contact approval for a message, until a message uses it or it expires.
     first_contact_armed: Mutex<Option<owner_contact::Armed>>,
+    /// The invite acts this app signed, by operation (`own_invite::Signed`): a lost answer is
+    /// settled against these, never against what the page says was signed.
+    own_invite_signed: Mutex<Vec<(String, own_invite::Signed)>>,
     /// Bumped when the main window withdraws a first-contact Send press (the
     /// owner left the chat or changed the draft during the prompt): a self
     /// approval still being made posts nothing after it (`first_contact_self`).
@@ -1088,6 +1091,7 @@ impl NodeState {
             wants: Mutex::new(Wants::default()),
             owner_contact: Mutex::new(None),
             first_contact_armed: Mutex::new(None),
+            own_invite_signed: Mutex::new(Vec::new()),
             first_contact_self_press: std::sync::atomic::AtomicU64::new(0),
             front_door_ask: Mutex::new(None),
             device_policy: Mutex::new(device_key::Policy::Biometry),
@@ -12203,12 +12207,11 @@ async fn invite_own_settle(
     op_id: String,
     asked: own_invite::Asked,
     signed: own_invite::Terms,
-    known_before: bool,
 ) -> Result<own_invite::Done, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
     owner_approval::operation_path(&op_id)?;
-    own_invite::settle(state.inner(), &op_id, &asked, &signed, known_before).await
+    own_invite::settle_signed(state.inner(), &op_id, &asked, &signed).await
 }
 
 /// Node #821, second press: sign the box's exact bytes for what was shown
@@ -32707,6 +32710,35 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             }
             // Settled by reading only: one approval was posted, never a second.
             assert_eq!(inv_signed(&node), 1);
+        }
+    }
+
+    /// The page asks to settle a lost answer: only an act this app signed under that operation,
+    /// as signed. Another person, address or end, another request, or an operation this app never
+    /// signed is not known, and names nobody.
+    #[tokio::test]
+    async fn own_box_settle_reads_back_only_what_this_app_signed() {
+        let (node, _dir) = inv_lost_node(true, false, true);
+        let asked = own_invite::create_terms(C, INV_ADDR, 72).unwrap();
+        let own_invite::Asked::InviteCreate { expiry_unix, .. } = asked.clone() else { unreachable!() };
+        let shown = own_invite::ask_with(&node.state, "c1", asked.clone()).await.unwrap();
+        own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked.clone(), own_invite::Lang::En, |_, _| {
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap();
+        let page = |peer: &str, address: &str, expiry: u64| own_invite::Terms { peer: peer.into(), address: address.into(), expiry_unix: expiry, invite: "-".into() };
+        let done = own_invite::settle_signed(&node.state, INV_OP, &asked, &page(&C.to_ascii_uppercase(), INV_ADDR, expiry_unix)).await.unwrap();
+        assert!(matches!(done, own_invite::Done::InviteCreate { ref invitee, .. } if invitee == C));
+        let other = own_invite::create_terms(D, INV_ADDR, 72).unwrap();
+        for (op, asked, terms) in [
+            (INV_OP, asked.clone(), page(D, INV_ADDR, expiry_unix)),
+            (INV_OP, asked.clone(), page(C, "198.51.100.9:9735", expiry_unix)),
+            (INV_OP, asked.clone(), page(C, INV_ADDR, expiry_unix + 1)),
+            (INV_OP, other, page(C, INV_ADDR, expiry_unix)),
+            ("87654321-4321-4321-4321-cba987654321", asked.clone(), page(C, INV_ADDR, expiry_unix)),
+        ] {
+            let before = node.targets().len();
+            assert_eq!(own_invite::settle_signed(&node.state, op, &asked, &terms).await.unwrap_err().code, "invite_unknown", "{op} {terms:?}");
+            assert_eq!(node.targets().len(), before, "nothing read for a page's word alone");
         }
     }
 
