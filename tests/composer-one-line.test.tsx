@@ -39,6 +39,11 @@ const visibleUnderComposer = () => {
   meta.querySelectorAll('.sr-only, textarea, details, [data-send]').forEach((n) => n.remove());
   return meta.textContent ?? '';
 };
+/** The box's contacts list agrees with the refusal: nobody is connected. */
+const everyoneAway = (source: ReturnType<typeof sourceForSend>) => {
+  const read = source.peers;
+  source.peers = async () => (await read()).map((p) => ({ ...p, connected: false }));
+};
 const count = (text: string, part: string) => text.split(part).length - 1;
 /** The header's line for the price, behind its ⓘ. */
 const headLine = () => mount.querySelector('.track-head [data-head-problem]')?.textContent ?? '';
@@ -50,6 +55,7 @@ it.each([
 ])('names an offline contact in one plain line (%s)', async (locale, reason, expected) => {
   vi.spyOn(navigator, 'language', 'get').mockReturnValue(locale);
   const source = sourceForSend();
+  everyoneAway(source);
   source.priceQuote = async () => ({ ...quote, send_unavailable: reason });
   await open(source);
   await vi.waitFor(() => expect(line()).toBe(expected));
@@ -83,6 +89,7 @@ it('names an offline contact when their own first-contact quote is refused', asy
   const source = sourceForSend();
   const read = source.budgetStatus;
   source.budgetStatus = async () => ({ ...await read(), autopay: { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 100000, ceiling_msat: 500000 }, rows: [] });
+  everyoneAway(source);
   source.firstContactQuote = async () => { throw OFFLINE; };
   await open(source);
   await vi.waitFor(() => expect(line()).toBe('Robin is offline. Try again when they are online.'));

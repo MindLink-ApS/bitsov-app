@@ -1,6 +1,6 @@
 import { createSignal } from 'solid-js';
 import { hostText, RECIPIENT_OFFLINE } from './hostCopy';
-import { recipientOffline } from './state';
+import { recipientOffline } from './offlineWords';
 
 /**
  * "Send when they are back": a message typed while a contact is offline waits on its Unsent

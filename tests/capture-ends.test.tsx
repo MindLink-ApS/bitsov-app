@@ -117,7 +117,8 @@ const ways: Record<string, (s: Shell) => Promise<void>> = {
 /** What stays open, and why: nothing of it leaves the box, it is in front of the person, and they end it there. */
 const stays: Record<string, string[]> = {
   'the box stops': ['a voice note', 'the offer to ask for the microphone', 'the camera that reads a link'],
-  'another box is chosen': ['a voice note', 'the offer to ask for the microphone', 'the camera that reads a link'],
+  // A voice note belongs to the box and chat it was started in: with another box chosen it ends too.
+  'another box is chosen': ['the offer to ask for the microphone', 'the camera that reads a link'],
 };
 
 describe.each(Object.keys(ways))('%s', (way) => {
