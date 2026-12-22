@@ -66,14 +66,6 @@ const INFO: Record<string, { title: string; cards: InfoCard[] }> = {
       { get head() { return tr('caWhyItMatters'); }, get body() { return tr('caWhenALimitIsReachedSpendingPausesUntilYou'); } },
     ],
   },
-  immune: {
-    get title() { return tr('caImmuneMemory'); },
-    cards: [
-      { get head() { return tr('caWhatItIs'); }, get body() { return tr('caAPlaceToKeepEvidenceOfPastProblemsSuch'); } },
-      { get head() { return tr('caWhatYouSee'); }, get body() { return tr('caForNowNotBuiltNothingIsStoredHereYet'); } },
-      { get head() { return tr('caWhyItMatters'); }, get body() { return tr('caOnceItExistsYourNodeCanRememberBadExperiences'); } },
-    ],
-  },
 };
 const [infoKey, setInfoKey] = createSignal<string | null>(null);
 
@@ -177,9 +169,7 @@ export function Organism(props: OrganismProps) {
       <MetabolismOrgan {...props} fresh={liveFresh()} />
       <MembraneOrgan {...props} fresh={liveFresh()} />
       <SetpointsOrgan {...props} />
-      <Organ id="immune" title={tr('caImmuneMemory')} summary={<span>{tr('caNotBuilt')}</span>} fresh={{ label: tr('caNotBuilt170'), stale: false }} sample={props.sample} source={tr('caEvidenceNotYet')}>
-        <p class="organ-line" data-immune>{tr('caEvidenceKeepingNotBuilt')}</p>
-      </Organ>
+      {/* No card for keeping evidence of bad senders: it does not exist yet, and a card that can only say so leads nowhere. */}
       <NucleusOrgan {...props} />
       <InfoModal />
     </div>
