@@ -105,7 +105,7 @@ afterEach(() => {
   setLanguagePref('system');
 });
 
-function phone() {
+function phone(stopWhenSilenced = true) {
   const views: CallView[] = [];
   const ended: string[] = [];
   const reports: boolean[] = [];
@@ -131,7 +131,7 @@ function phone() {
   const deps: CallDeps = {
     routed: true,
     minutes,
-    stopWhenSilenced: true,
+    stopWhenSilenced,
     quote: async () => ok(QUOTE),
     signal: async (_peer, kind) => ok({ operation_id: `op-${kind}`, message_id: 'm', kind, amount_msat: 1, total_msat: 1, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: 0 }),
     getUserMedia: async () => stream,
@@ -172,7 +172,7 @@ function phone() {
     await vi.waitFor(() => expect(engine.view().phase).toBe('live'));
   };
   return {
-    engine, views, ended, reports, pay, status, mic, live, silence: () => { osSilenced = true; },
+    engine, views, ended, reports, pay, status, mic, live, silence: (on = true) => { osSilenced = on; },
     /** The wall clock moves on; no timer fires. */
     suspend: (ms: number) => { skew += ms; },
     hold: () => { holding = true; },
@@ -181,6 +181,35 @@ function phone() {
     heldReplies: () => held.length,
   };
 }
+
+describe('a Mac whose microphone gives no sound', () => {
+  it('says so after ten seconds of nothing at all, never ends the call for it, and stops saying it when sound comes', { timeout: 20_000 }, async () => {
+    const h = phone(false);
+    await h.live();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.engine.view()).toMatchObject({ micSilent: false });
+    h.silence();
+    await vi.advanceTimersByTimeAsync(DETECT_MS - 5 * FRAME_MS);
+    expect(h.engine.view().micSilent).toBe(false);
+    await vi.advanceTimersByTimeAsync(10 * FRAME_MS);
+    expect(h.engine.view()).toMatchObject({ phase: 'live', micSilent: true, stopped: null });
+    // Muted by the person: that has its own line, and is no fault of the microphone.
+    h.engine.toggleMute();
+    expect(h.engine.view()).toMatchObject({ muted: true, micSilent: false });
+    h.silence(false);
+    h.engine.toggleMute();
+    await vi.advanceTimersByTimeAsync(DETECT_MS + 1_000);
+    expect(h.engine.view()).toMatchObject({ phase: 'live', muted: false, micSilent: false, stopped: null });
+    h.silence();
+    await vi.advanceTimersByTimeAsync(DETECT_MS + 1_000);
+    expect(h.engine.view().micSilent).toBe(true);
+    h.silence(false);
+    await vi.advanceTimersByTimeAsync(5 * FRAME_MS);
+    expect(h.engine.view()).toMatchObject({ phase: 'live', micSilent: false });
+    expect(h.ended).toEqual([]);
+    h.engine.endLocal();
+  });
+});
 
 describe('a phone call muted, then unmuted into a silenced microphone', () => {
   // About 40 s of call time with a 20 ms frame through the real capture path, under fake timers:
