@@ -1106,6 +1106,33 @@ pub(crate) fn build_starter_hub() -> Option<BuildStarterHub> {
     (named && option_env!("VITE_STARTER_BALANCE") == Some("1")).then_some(hub)
 }
 
+/// The box version this build bundles (scripts/fetch-node-sidecar.sh `TAG`).
+pub(crate) const PINNED_NODE_TAG: &str = match option_env!("BITSOV_PINNED_NODE_TAG") {
+    Some(tag) => tag,
+    None => "",
+};
+
+/// The beta spend bounds a new box of this build is given (`[spend]`, box
+/// v0.3.0-rc28 and later): 6,000 sats a payment plus a 10-sat routing
+/// allowance, 25,000 sats a day and in any 7 days, two such payments per 10
+/// minutes. Only with VITE_BETA_SPEND_LIMITS, and only when the bundled box
+/// takes the keys: an older box refuses any unknown key and would not start.
+pub(crate) fn spend_keys_for_this_build() -> bool {
+    crate::budget::beta_spend_limits() && crate::box_version::box_takes_spend_keys(PINNED_NODE_TAG)
+}
+
+pub(super) fn spend_section(network: &str) -> serde_json::Value {
+    let mut spend = serde_json::json!({
+        "max_per_payment_sats": 6_010, "max_daily_sats": 25_000,
+        "max_weekly_sats": 25_000, "breaker_sats_per_10_minutes": 12_100
+    });
+    // The owner set these limits for the mainnet beta: a mainnet box needs them named for it.
+    if network == "bitcoin" {
+        spend["allow_on_mainnet"] = true.into();
+    }
+    spend
+}
+
 pub(super) fn write_bootstrap_config_for_network(config: &Path, network: &str) -> Result<(), Box<dyn std::error::Error>> {
     write_bootstrap_config_with_hub(config, network, build_starter_hub().as_ref())
 }
@@ -1118,6 +1145,15 @@ pub(super) fn write_bootstrap_config_with_hub(
     config: &Path,
     network: &str,
     hub: Option<&BuildStarterHub>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    write_bootstrap_config_full(config, network, hub, spend_keys_for_this_build())
+}
+
+pub(super) fn write_bootstrap_config_full(
+    config: &Path,
+    network: &str,
+    hub: Option<&BuildStarterHub>,
+    spend_keys: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Write;
     let (esplora, fallback, chain, chain_fallback) = match network {
@@ -1182,6 +1218,9 @@ pub(super) fn write_bootstrap_config_with_hub(
             "selected_provider": hub.ln_pubkey,
             "providers": [{"node_id": hub.ln_pubkey, "address": hub.ln_addr, "trust_no_reserve": true}]
         });
+    }
+    if spend_keys {
+        value["spend"] = spend_section(network);
     }
     let text = toml::to_string_pretty(&value)?;
     let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;

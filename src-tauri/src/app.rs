@@ -431,6 +431,12 @@ struct NodeState {
     /// under, as last read. `Some` means every paid request re-reads it first.
     /// Memory only, like `spend`.
     node_grant: Mutex<Option<NodeGrant>>,
+    /// The box's spend bounds as last read (`spend_bounds_v1`); None: this
+    /// version's defaults (`grant::SpendBounds::DEFAULT`). Memory only.
+    spend_bounds: Mutex<Option<grant::SpendBounds>>,
+    /// The device spend grant this run asked for an invoice, and the approval
+    /// fence it was asked under (`invoice_grant_request`). Memory only.
+    invoice_grant: Mutex<Option<InvoiceGrantAsk>>,
     /// This run observed the fee-aware quote contract for this node identity.
     all_in_caps_node: Mutex<Option<String>>,
     /// The contact's re-admission quote the owner was last asked about
@@ -1073,6 +1079,8 @@ impl NodeState {
             spend_stops: std::sync::atomic::AtomicU64::new(0),
             held_calls: Mutex::new(HeldCalls::default()),
             node_grant: Mutex::new(None),
+            spend_bounds: Mutex::new(None),
+            invoice_grant: Mutex::new(None),
             all_in_caps_node: Mutex::new(None),
             readmission_ask: Mutex::new(None),
             budget_io: Mutex::new(()),
@@ -7466,6 +7474,22 @@ async fn read_grant_with_envelope_ids(state: &NodeState, envelope_ids: bool) -> 
     Ok(grant)
 }
 
+/// `GET /pair/grant` → `spend_bounds`, from a box that advertises
+/// `spend_bounds_v1`. None (this version's defaults) otherwise, or when the
+/// reply is not as such a box reports it.
+async fn read_spend_bounds(state: &NodeState) -> Option<grant::SpendBounds> {
+    if !node_offers(state, grant::SPEND_BOUNDS_CAPABILITY).await {
+        return None;
+    }
+    let (status, body) = call_api(state, reqwest::Method::GET, "/pair/grant", None).await.ok()?;
+    status.is_success().then(|| grant::parse_spend_bounds(&body)).flatten()
+}
+
+/// The bounds in effect: what the box reported, or this version's defaults.
+fn spend_bounds(state: &NodeState) -> grant::SpendBounds {
+    state.spend_bounds.lock().unwrap().unwrap_or(grant::SpendBounds::DEFAULT)
+}
+
 /// Before opening anything on a paired node: `Ok(None)` on a pre-G1 node, the
 /// live grant on a G1 node, or an error that opens nothing (`grant_ended` when
 /// the node holds no live grant, `grant_unknown` when it could not be read).
@@ -11292,6 +11316,113 @@ async fn do_relation_approve(
     Ok(act::SpendView { envelope_id, ..state.spend.lock().unwrap().view(now_ms()) })
 }
 
+/// A device spend grant asked for one invoice payment: its operation, the
+/// size asked, and the approval fence it was asked under. An answer that comes
+/// after a Lock, Cancel or Pause opens nothing.
+#[derive(Clone, Debug)]
+struct InvoiceGrantAsk {
+    op_id: String,
+    budget_msat: u64,
+    fence: (u64, u64),
+}
+
+/// An invoice grant lasts as long as the app's own spend window.
+const INVOICE_GRANT_SECS: u64 = act::SPEND_WINDOW_MS / 1000;
+
+fn invoice_grant_changed() -> ActionError {
+    ActionError::new(
+        "approval_changed",
+        "That approval is not the one this payment asked for. Nothing was opened; ask again.",
+    )
+}
+
+/// Ask an owner device on another pairing to approve one invoice payment: a
+/// spend grant (`spend_grant`) of exactly its all-in amount, for ten minutes.
+/// The weekly budget's windows never pay invoices, so this is the device route
+/// for one. Never above what the box lets a device approve for one payment.
+async fn do_invoice_grant_request(state: &NodeState, all_in_msat: u64) -> Result<serde_json::Value, ActionError> {
+    if !(act::MIN_PAYMENT_MSAT..=act::MAX_PAYMENT_MSAT).contains(&all_in_msat) {
+        return Err(ActionError::invalid("the amount must be between 1 sat and 1 BTC"));
+    }
+    let most = spend_bounds(state).per_payment_max_msat;
+    if all_in_msat > most {
+        return Err(ActionError::new(
+            "invoice_grant_above_box",
+            format!("Your box lets a device approve at most {} for one payment. Nothing was asked.", bitsov_app::format::amount(most)),
+        ));
+    }
+    if budget_paused(state)? {
+        return Err(ActionError::new("budget_paused", "Payments are paused. Resume them first."));
+    }
+    let fence = approval_fence(state);
+    let request = serde_json::json!({"kind": "spend_grant", "terms": {
+        "budget_msat": all_in_msat, "per_call_max_msat": all_in_msat, "window_secs": INVOICE_GRANT_SECS,
+    }});
+    let view = owner_approval::create(state, request).await?;
+    let op_id = view["op_id"].as_str().filter(|id| !id.is_empty())
+        .ok_or_else(|| ActionError::node("Your node returned no approval request."))?.to_owned();
+    *state.invoice_grant.lock().unwrap() = Some(InvoiceGrantAsk { op_id, budget_msat: all_in_msat, fence });
+    Ok(view)
+}
+
+/// After the other device approved: open the spend window over exactly the
+/// grant asked for, only if nothing was locked, cancelled or paused since.
+async fn do_invoice_grant_open(state: &NodeState, op_id: &str) -> Result<act::SpendView, ActionError> {
+    let ask = state.invoice_grant.lock().unwrap().clone().filter(|a| a.op_id == op_id).ok_or_else(invoice_grant_changed)?;
+    let view = owner_approval::status(state, op_id).await?;
+    let own = match &*state.auth.lock().unwrap() {
+        AuthMode::Paired(session) => Some(session.client_id.clone()),
+        _ => None,
+    };
+    let terms = &view["request"]["terms"];
+    let asked = view["status"] == "consumed"
+        && view["request"]["kind"] == "spend_grant"
+        && terms["budget_msat"].as_u64() == Some(ask.budget_msat)
+        && terms["per_call_max_msat"].as_u64() == Some(ask.budget_msat)
+        && terms.get("recipient").is_none_or(serde_json::Value::is_null)
+        && own.is_some() && view["client_id"].as_str() == own.as_deref();
+    if !asked {
+        return Err(invoice_grant_changed());
+    }
+    // The grant reaches a token only on re-issue.
+    refresh_paired(state).await.map_err(ActionError::node)?;
+    let has_spend = matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(s) if s.scopes.iter().any(|x| x == "spend"));
+    let grant = read_grant(state).await?.filter(|g| g.live(now_ms()) && !g.recipients_only
+        && g.budget_msat == ask.budget_msat && g.per_call_max_msat == ask.budget_msat);
+    let (true, Some(grant)) = (has_spend, grant) else {
+        return Err(ActionError::new(
+            "grant_unknown",
+            "Your other device approved, but the box's grant for this payment could not be confirmed. Nothing was opened; try again.",
+        ));
+    };
+    open_fenced(state, ask.fence, Want::Window, act::SpendBasis::NodeGrant, Some(&grant))?;
+    *state.invoice_grant.lock().unwrap() = None;
+    save_spend_pending(state);
+    Ok(state.spend.lock().unwrap().view(now_ms()))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn invoice_grant_request(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    all_in_msat: u64,
+) -> Result<serde_json::Value, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    do_invoice_grant_request(state.inner(), all_in_msat).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn invoice_grant_open(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    op_id: String,
+) -> Result<act::SpendView, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    do_invoice_grant_open(state.inner(), &op_id).await
+}
+
 // Owner approval v1 uses the renderer's default camelCase invoke arguments.
 #[tauri::command]
 async fn owner_approval_request(
@@ -11550,7 +11681,8 @@ fn budget_view(state: &NodeState) -> Result<budget::BudgetView, ActionError> {
     };
     let waiting = state.wants.lock().unwrap().budget.is_some() && state.spend.lock().unwrap().view(now).pending.is_some();
     let node_grant = state.node_grant.lock().unwrap().as_ref().filter(|g| g.live(now)).map(grant::GrantSummary::from);
-    with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, ..budget::view(book, autopay, waiting, now) }))
+    let spend_bounds = budget::SpendBoundsView::of(*state.spend_bounds.lock().unwrap());
+    with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, spend_bounds, ..budget::view(book, autopay, waiting, now) }))
 }
 
 fn budget_target(target: &str, room: bool) -> Result<String, ActionError> {
@@ -11636,6 +11768,8 @@ async fn do_budget_status(state: &NodeState) -> Result<budget::BudgetView, Actio
         return budget_view(state);
     }
     let mut node = read_grant(state).await?.filter(|g| g.live(now_ms()));
+    // The box's spend bounds, only from a box that says it reports them.
+    *state.spend_bounds.lock().unwrap() = read_spend_bounds(state).await;
     if !state.approvals_restored.load(Ordering::SeqCst) && node.is_some()
         && matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(s) if !s.scopes.iter().any(|s| s == "spend")) {
         // Only startup restoration reissues a token here. During a session,
@@ -13516,6 +13650,8 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             spend_cancel,
             owner_approval_request,
             owner_approval_status,
+            invoice_grant_request,
+            invoice_grant_open,
             owner_approvals_pending,
             owner_approval_approve,
             weekly_budget_self_approve,
@@ -34712,6 +34848,8 @@ mod assistant_acl_tests {
                 "spend_cancel",
                 "owner_approval_request",
                 "owner_approval_status",
+                "invoice_grant_request",
+                "invoice_grant_open",
                 "owner_approvals_pending",
                 "owner_approval_approve",
                 "weekly_budget_self_approve",

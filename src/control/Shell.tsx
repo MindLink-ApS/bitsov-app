@@ -39,7 +39,8 @@ import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQr
 import { appPlatform, deviceWord, isMobilePlatform } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
-import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
+import { invoiceGrantOffer } from './invoiceGrant';
+import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, weeklyBudgetTerms, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
 import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
@@ -2567,9 +2568,9 @@ export function ControlCenter(props: Props) {
     knownAtNode: (peer) => peerById().get(peer.toLowerCase())?.session === true,
     approvalRequest: (request) => act(() => source.approvalRequest(request)),
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
-    weeklyOffer: () => weeklyOffer(overview()?.capabilities, approvalsCapable() ? deviceKeys() : null, device()?.state === 'registered', now()),
+    weeklyOffer: () => weeklyOffer(overview()?.capabilities, approvalsCapable() ? deviceKeys() : null, device()?.state === 'registered', now(), budget()?.spend_bounds),
     approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
-    weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS } })),
+    weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...weeklyBudgetTerms(undefined, budget()?.spend_bounds) } })),
     weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
     weeklyHandoff,
     weeklyOpen: async () => {
@@ -2908,6 +2909,31 @@ export function ControlCenter(props: Props) {
     keysend: (pubkey, msat, memo, maxMsat) => actions.keysend(WALLET, pubkey, msat, memo, maxMsat),
     invoice: (msat, note) => actions.invoice(WALLET, msat, note),
     approve: async () => { await actions.approve(); },
+  };
+  // One invoice the open window cannot pay: a spend grant approved on another owner device (never this one).
+  const walletInvoiceGrant = () => {
+    const request = source.invoiceGrantRequest?.bind(source);
+    const open = source.invoiceGrantOpen?.bind(source);
+    const offer = request && open
+      ? invoiceGrantOffer(overview()?.capabilities, approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, budget()?.spend_bounds, now())
+      : null;
+    if (!offer || !request || !open) return null;
+    return {
+      offer,
+      actions: {
+        request: (allInMsat: number) => act(() => request(allInMsat)),
+        status: (opId: string) => act(() => source.approvalStatus(opId)),
+        open: async (opId: string) => {
+          spendEpoch += 1;
+          const r = await act(() => open(opId));
+          spendEpoch += 1;
+          if (r.ok) setSpend(r.value);
+          else void loadSpend();
+          void loadBudget();
+          return r;
+        },
+      },
+    };
   };
   const openWallet = (tab: WalletTab = 'activity') => {
     // Settings is replaced by Wallet; its hidden controls cannot receive focus on return.
@@ -3575,6 +3601,7 @@ export function ControlCenter(props: Props) {
             spendHeld={!!queue.blocked()}
             spend={spend()}
             budget={budget()}
+            invoiceGrant={walletInvoiceGrant()}
             spendGate={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}
             now={now()}
             ownId={ownId()}

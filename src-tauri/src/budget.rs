@@ -923,6 +923,23 @@ pub struct BudgetView {
     pub week_msat: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub week_accounted_msat: Option<u64>,
+    /// What an owner device may approve on this box (`spend_bounds_v1`), or
+    /// this version's fixed numbers when the box does not report them.
+    pub spend_bounds: SpendBoundsView,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpendBoundsView {
+    #[serde(flatten)]
+    pub bounds: crate::grant::SpendBounds,
+    /// The box reported these; false: the compiled-in defaults.
+    pub reported: bool,
+}
+
+impl SpendBoundsView {
+    pub fn of(reported: Option<crate::grant::SpendBounds>) -> Self {
+        Self { bounds: reported.unwrap_or(crate::grant::SpendBounds::DEFAULT), reported: reported.is_some() }
+    }
 }
 
 pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: u64) -> BudgetView {
@@ -963,6 +980,7 @@ pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: 
         ledger_full: book.full(),
         week_msat: book.week_msat,
         week_accounted_msat: book.week_msat.map(|_| book.spent_week(now_ms)),
+        spend_bounds: SpendBoundsView::of(None),
     }
 }
 

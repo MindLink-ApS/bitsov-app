@@ -121,6 +121,37 @@ invoice or payment.
 - **The Budget panel** shows what the node grant still allows: "Your node
   allows X of Y sats more, at most Z per payment, for N min".
 
+## The box's spend bounds (`spend_bounds_v1`)
+
+A box that lists `spend_bounds_v1` in `/status` reports, beside `grant` and
+`allowance` in `GET /pair/grant`, the most an owner device may approve on it:
+`per_payment_max_msat`, `daily_max_msat`, `weekly_max_msat` and
+`max_msat_per_10_minutes` (the bound, not the room left). The app reads them
+with the budget; a box without the capability, or a reply that is not as such
+a box reports it (zero, above the hard maximum, or per payment > daily >
+weekly), keeps this version's defaults: 2 500 / 2 500 / 17 500 / 1 000 sats.
+
+- The weekly card asks for this build's figures, each at most what the box
+  reports: with `VITE_BETA_SPEND_LIMITS`, 6 000 sats a payment and 25 000 a
+  week; without it, what it always asked. A number above the box's is never
+  asked for or shown. The host checks the node's request against the same
+  numbers before a self approval.
+- The checks before Confirm also say the box's per-payment and 10-minute
+  numbers, but only ones the box reported.
+- Weekly-budget windows pay messages and calls, never an invoice. An invoice
+  the open window cannot pay gets its own press: it asks another owner device
+  for a spend grant of exactly its all-in amount for ten minutes
+  (`invoice_grant_request`), never above the box's per-payment bound and never
+  self-approved. After that device approves, `invoice_grant_open` opens the
+  window over exactly that grant, if nothing was locked, cancelled or paused
+  since; Review and Confirm follow as for any payment. It adds one approval,
+  on the other device, per such payment.
+- A new box made by this app gets the beta `[spend]` section (6 010 / 25 000 /
+  25 000 / 12 100 sats, plus `allow_on_mainnet` on mainnet) only under the flag
+  and only when the bundled box version takes it (v0.3.0-rc28 or later;
+  earlier boxes refuse unknown keys). The pin in `scripts/fetch-node-sidecar.sh`
+  decides; a box made earlier keeps its config.
+
 ## One message, in order
 
 1. `plan_message` (before any request): pause → the target's budget → if the

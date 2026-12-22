@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-import { betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimits';
+import { BETA_PER_PAYMENT_MSAT, BETA_WEEK_MSAT, betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimits';
 /**
  * Owner approval from an enrolled owner device (node owner-approval-v1,
  * capability `owner_device_approval_v1`, node #303). Renderer contract only:
@@ -97,9 +97,30 @@ export const WEEKLY_BUDGET_TERMS_STANDARD = { weekly_msat: 17_500_000, daily_msa
  */
 export const WEEKLY_BUDGET_TERMS_BETA = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 2_500_000, days: 7 } as const;
 type WeeklyAsked = { readonly weekly_msat: number; readonly daily_msat: number; readonly per_call_max_msat: number; readonly days: number };
-/** The weekly card's terms for this build. A card already approved keeps its own numbers. */
-export function weeklyBudgetTerms(env?: BetaSpendLimitsEnv): WeeklyAsked {
-  return betaSpendLimitsEnabled(env) ? WEEKLY_BUDGET_TERMS_BETA : WEEKLY_BUDGET_TERMS_STANDARD;
+/** The box's spend bounds when it does not report them (`spend_bounds_v1`): this version's fixed numbers. Mirrored in grant.rs. */
+export const DEFAULT_SPEND_BOUNDS = { per_payment_max_msat: 2_500_000, daily_max_msat: 2_500_000, weekly_max_msat: 17_500_000, max_msat_per_10_minutes: 1_000_000 } as const;
+/** The most a box ever reports (its `[spend]` hard maximums). */
+export const HARD_MAX_SPEND_BOUNDS = { per_payment_max_msat: 6_010_000, daily_max_msat: 25_000_000, weekly_max_msat: 25_000_000, max_msat_per_10_minutes: 12_100_000 } as const;
+type Bounds = { per_payment_max_msat: number; daily_max_msat: number; weekly_max_msat: number };
+/** With the flag, the owner's beta figures: 6,000 sats a payment, 25,000 in a week, no lower daily figure. */
+const BETA_FIGURES = { weekly_msat: BETA_WEEK_MSAT, daily_msat: BETA_WEEK_MSAT, per_call_max_msat: BETA_PER_PAYMENT_MSAT, days: 7 } as const;
+/**
+ * The weekly card's terms for this build on a box with these bounds (or the
+ * defaults when it reports none): this build's figures, each at most what the
+ * box allows. A card already approved keeps its own numbers. Mirrored in
+ * weekly_budget.rs `asked`.
+ */
+export function weeklyBudgetTerms(env?: BetaSpendLimitsEnv, bounds?: Bounds | null): WeeklyAsked {
+  const beta = betaSpendLimitsEnabled(env);
+  const b = bounds ?? DEFAULT_SPEND_BOUNDS;
+  const want = beta ? BETA_FIGURES : WEEKLY_BUDGET_TERMS_STANDARD;
+  const daily = Math.min(want.daily_msat, b.daily_max_msat);
+  return {
+    weekly_msat: Math.min(want.weekly_msat, b.weekly_max_msat, daily * want.days),
+    daily_msat: daily,
+    per_call_max_msat: Math.min(want.per_call_max_msat, b.per_payment_max_msat, daily),
+    days: want.days,
+  };
 }
 export const WEEKLY_BUDGET_TERMS: WeeklyAsked = weeklyBudgetTerms();
 /** What tripped this pairing's spend grant. Only grant_paused needs a reset; the others recover with time. */
@@ -203,6 +224,8 @@ export type WeeklyOffer = {
   self: boolean;
   /** A running key-change pause, unix ms; nothing can be approved until then. */
   pausedUntilMs: number | null;
+  /** What the card asks for on this box (`weeklyBudgetTerms`); absent: WEEKLY_BUDGET_TERMS. */
+  asked?: WeeklyAsked;
 };
 
 /**
@@ -211,7 +234,10 @@ export type WeeklyOffer = {
  * where some owner device could approve: this one alone (self), or another.
  * The node has the last word on self approval (`ApprovalView.self_approval`).
  */
-export function weeklyOffer(caps: readonly string[] | undefined, keys: DeviceKeysView | null, thisDeviceEnrolled: boolean, nowMs: number): WeeklyOffer | null {
+export function weeklyOffer(
+  caps: readonly string[] | undefined, keys: DeviceKeysView | null, thisDeviceEnrolled: boolean, nowMs: number,
+  bounds?: Bounds | null, env?: BetaSpendLimitsEnv,
+): WeeklyOffer | null {
   if (!caps?.includes(OWNER_DEVICE_APPROVAL) || !caps.includes(OWNER_DEVICE_WEEKLY_BUDGET)) return null;
   if (!keys || keys.device_approvals !== 'enabled' || !(keys.owner_device_count >= 1)) return null;
   // This device is the box's only owner device: no other device exists to
@@ -222,7 +248,7 @@ export function weeklyOffer(caps: readonly string[] | undefined, keys: DeviceKey
   // Otherwise another owner device (two or more, or one that is not this) approves.
   const until = keys.owner_key_cooldown_until;
   const pausedUntilMs = typeof until === 'number' && until * 1000 > nowMs ? until * 1000 : null;
-  return { self, pausedUntilMs };
+  return { self, pausedUntilMs, asked: weeklyBudgetTerms(env, bounds) };
 }
 
 export const APPROVAL_ERROR_CODES = [

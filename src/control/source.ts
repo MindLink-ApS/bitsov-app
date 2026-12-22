@@ -206,6 +206,10 @@ export interface Source {
   approvalRequest(request: ApprovalRequest): Promise<ApprovalView>;
   /** This pairing's own request, as the node sees it now (404 → approval_unknown). */
   approvalStatus(opId: string): Promise<ApprovalView>;
+  /** One invoice payment: ask another owner device for a spend grant of exactly its all-in amount (never above the box's per-payment bound). */
+  invoiceGrantRequest?(allInMsat: number): Promise<ApprovalView>;
+  /** After the other device approved that request: open the spend window over exactly that grant. */
+  invoiceGrantOpen?(opId: string): Promise<SpendView>;
   /** Requests this owner device may approve (never its own pairing's). Remote pairings only. */
   approvalsPending(): Promise<ApprovalView[]>;
   /** Approve with Touch ID: the host re-reads the op, checks `approvalMessage` is unchanged, signs it, posts it. */
@@ -401,6 +405,8 @@ export const hostSource: Source = {
   deviceKeyRegister: () => invoke<DeviceView>('device_key_register'),
   approvalRequest: (request) => invoke<ApprovalView>('owner_approval_request', { request }),
   approvalStatus: (opId) => invoke<ApprovalView>('owner_approval_status', { opId }),
+  invoiceGrantRequest: (allInMsat) => invoke<ApprovalView>('invoice_grant_request', { all_in_msat: allInMsat }),
+  invoiceGrantOpen: (opId) => invoke<SpendView>('invoice_grant_open', { op_id: opId }),
   approvalsPending: () => invoke<ApprovalView[]>('owner_approvals_pending'),
   approvalApprove: (opId, approvalMessage) => invoke<ApprovalView>('owner_approval_approve', { opId, approvalMessage }),
   deviceKeys: () => invoke<DeviceKeysView>('owner_device_keys'),

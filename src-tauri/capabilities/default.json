@@ -70,6 +70,8 @@
     "allow-spend-cancel",
     "allow-owner-approval-request",
     "allow-owner-approval-status",
+    "allow-invoice-grant-request",
+    "allow-invoice-grant-open",
     "allow-owner-approvals-pending",
     "allow-owner-approval-approve",
     "allow-weekly-budget-self-approve",

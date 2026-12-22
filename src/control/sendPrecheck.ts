@@ -47,8 +47,12 @@ export function sendPrecheck(i: SendPrecheckInput): SendPrecheck | null {
   if (i.spendableSats !== null && i.allInMsat > i.spendableSats * 1000) {
     return fail('spendable', t('precheckSpendable', groupDigits(String(i.spendableSats))));
   }
-  // 3. All-in against the signed per-payment limit, and the node's 10-minute room.
+  // 3. All-in against the signed per-payment limit, and the node's 10-minute room;
+  // then against what the box itself takes, only as far as it reported it.
   if (g && i.allInMsat > g.per_call_max_msat) return fail('per_payment', t('precheckPerPayment', satsDown(g.per_call_max_msat)));
+  const box = b?.spend_bounds?.reported ? b.spend_bounds : null;
+  if (box && i.allInMsat > box.per_payment_max_msat) return fail('per_payment', t('precheckPerPayment', satsDown(box.per_payment_max_msat)));
+  if (box && !g?.breakers && i.allInMsat > box.max_msat_per_10_minutes) return fail('speed', t('precheckSpeed', satsDown(box.max_msat_per_10_minutes)));
   if (g?.breakers) {
     const most = g.breakers.limits.max_msat_per_10_minutes;
     // Larger than the whole 10-minute room: waiting never helps, so it is never said.

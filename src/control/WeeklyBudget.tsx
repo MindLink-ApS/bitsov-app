@@ -38,13 +38,14 @@ const viewTerms = (v: ApprovalView | null): WeeklyBudgetTerms | null =>
  * A self approval signs only the terms this app asked for: every number in
  * the node's request must equal WEEKLY_BUDGET_TERMS (the host checks again).
  */
-export const asksForOurTerms = (v: ApprovalView): boolean => {
+export const asksForOurTerms = (v: ApprovalView, ours: WeeklyOffer['asked'] = WEEKLY_BUDGET_TERMS): boolean => {
   const terms = viewTerms(v);
+  const want = ours ?? WEEKLY_BUDGET_TERMS;
   return terms !== null
-    && terms.weekly_msat === WEEKLY_BUDGET_TERMS.weekly_msat
-    && terms.daily_msat === WEEKLY_BUDGET_TERMS.daily_msat
-    && terms.per_call_max_msat === WEEKLY_BUDGET_TERMS.per_call_max_msat
-    && terms.days === WEEKLY_BUDGET_TERMS.days;
+    && terms.weekly_msat === want.weekly_msat
+    && terms.daily_msat === want.daily_msat
+    && terms.per_call_max_msat === want.per_call_max_msat
+    && terms.days === want.days;
 };
 
 const clock = (secs: number) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
@@ -98,7 +99,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
     setShown(r.value);
     if (r.value.self_approval === true) {
       // Never prompt for numbers other than the ones this card asked for.
-      if (!asksForOurTerms(r.value)) { setError(t('weeklyAskTermsDiffer')); setPhase('idle'); return; }
+      if (!asksForOurTerms(r.value, props.offer.asked)) { setError(t('weeklyAskTermsDiffer')); setPhase('idle'); return; }
       const a = await props.actions.weeklySelfApprove(r.value.op_id, r.value.approval_message);
       if (!alive) return;
       if (!a.ok) { setError(said(a.error)); setPhase('idle'); return; }
@@ -135,10 +136,12 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
 
   const terms = () => {
     const node = viewTerms(shown());
+    // Before the node's request: what this card asks on this box, never more than it allows.
+    const ours = props.offer.asked ?? WEEKLY_BUDGET_TERMS;
     return {
-      daily_msat: node?.daily_msat ?? WEEKLY_BUDGET_TERMS.daily_msat,
-      per_call_max_msat: node?.per_call_max_msat ?? WEEKLY_BUDGET_TERMS.per_call_max_msat,
-      days: node?.days ?? WEEKLY_BUDGET_TERMS.days,
+      daily_msat: node?.daily_msat ?? ours.daily_msat,
+      per_call_max_msat: node?.per_call_max_msat ?? ours.per_call_max_msat,
+      days: node?.days ?? ours.days,
     };
   };
   return (
