@@ -43,6 +43,8 @@ PLIST_MIN="$(plutil -extract LSMinimumSystemVersion raw -o - "$PLIST")"
 test "$BUNDLE_ID" = tech.mindlink.bitsov.remotetest
 test "$PRODUCT" = 'BitSov Remote Test'
 test -n "$PLIST_MIN"
+APP_VERSION="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+test -f "$OUT/BitSov_${APP_VERSION}_x86_64.dmg"
 
 # Record every Mach-O deployment minimum, including legacy load commands.
 # Stage metadata until inspection succeeds; an incomplete receipt has no manifest.
@@ -100,7 +102,8 @@ ZIP="$OUT/BitSov-remote-test-macos-x86_64.app.zip"
 ditto -c -k --keepParent "$APP" "$ZIP"
 (
   cd "$OUT"
-  shasum -a 256 ./*.dmg "${ZIP##*/}" build-info.txt | sed 's@  \./@  @' > SHA256SUMS
+  # This build's own DMG only: an earlier one under another name may sit beside it.
+  shasum -a 256 "./BitSov_${APP_VERSION}_x86_64.dmg" "${ZIP##*/}" build-info.txt | sed 's@  \./@  @' > SHA256SUMS
   shasum -a 256 -c SHA256SUMS
 )
 echo "Local Intel artifacts and verified SHA256SUMS: $OUT"
