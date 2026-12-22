@@ -10,7 +10,10 @@ function mount(api: (input: SetupInput) => Promise<SetupView>) {
   dispose = render(() => <RemoteOwnerCeremony api={api} onComplete={() => {}} />, root);
   return root;
 }
+const SHOW = 'Nobody can see my screen. Show the words';
 function click(root: HTMLElement, text: string) {
+  // A test that is not about the page before the words goes past it.
+  if (text === 'I wrote it down' && root.textContent?.includes(SHOW)) click(root, SHOW);
   const button = [...root.querySelectorAll('button')].find(b => b.textContent?.includes(text));
   expect(button).toBeTruthy(); button!.click();
 }
@@ -55,10 +58,19 @@ it('reveals backup only after Match and polls only a submitted confirmation awai
     return {state:'done'};
   });
   await start(root); click(root, 'Match'); await flush();
+  // Nothing of the words before the press, and covered again when they leave.
+  expect(root.innerHTML).not.toContain('three');
+  expect(root.textContent).toContain('Next come your 12 words');
+  expect(root.querySelector('[data-screen-seen]')!.textContent).toBe('Can anyone see your screen? Stop screen sharing and recording first.');
+  click(root, SHOW);
   expect(root.textContent).toContain('one two three');
+  window.dispatchEvent(new Event('blur'));
+  expect(root.innerHTML).not.toContain('three');
+  click(root, SHOW);
   expect(root.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels needs a helper to run the recovery. That takes days.');
   click(root, 'I wrote it down'); await flush();
   expect(root.textContent).not.toContain('one two three');
+  expect(root.querySelector('[data-screen-seen]')).not.toBeNull();
   const inputs = root.querySelectorAll<HTMLInputElement>('[data-backup]');
   ['one','five','ten'].forEach((word,i)=> {inputs[i].value=word;});
   click(root, 'Confirm recovery phrase'); await flush();

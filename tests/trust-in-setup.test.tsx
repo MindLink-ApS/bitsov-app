@@ -6,6 +6,7 @@ import { setLanguagePref } from '../src/i18n';
 import { LocalOwnerCeremony, type OwnerApi } from '../src/onboarding/LocalOwnerCeremony';
 import { INITIAL_PAIRING } from '../src/onboarding/pairing';
 import { trustInSetup } from '../src/onboarding/trustInSetup';
+import { showWords } from './helpers/showWords';
 
 const phrase = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
 const CREATED_NODE_ID = 'a1b2c3d4'.repeat(8);
@@ -38,14 +39,18 @@ afterEach(() => {
 });
 
 const tick = async () => { await new Promise(r => setTimeout(r, 0)); };
-/** The three words are asked for before the confirm goes on; tests that are not about them type any. */
-const anyWords = (root: ParentNode) => root.querySelectorAll<HTMLInputElement>('[data-backup-word]').forEach((input) => {
-  if (input.value) return;
-  input.value = 'abandon';
-  input.dispatchEvent(new Event('input', { bubbles: true }));
-});
-const clickButton = async (root: ParentNode, text: string) => {
+/** Past the page before the words, for tests that are not about it. The three words are asked for before the confirm goes on; tests that are not about them type any. */
+const anyWords = (root: HTMLElement) => {
+  showWords(root);
+  root.querySelectorAll<HTMLInputElement>('[data-backup-word]').forEach((input) => {
+    if (input.value) return;
+    input.value = 'abandon';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+};
+const clickButton = async (root: HTMLElement, text: string) => {
   if (text.startsWith('Confirm')) anyWords(root);
+  if (text === 'I wrote it down' || text === 'Jeg har skrevet den ned') showWords(root);
   [...root.querySelectorAll('button')].find(b => b.textContent === text)!.click();
   await tick();
 };
@@ -511,7 +516,7 @@ describe('App trust-in-setup end-to-end flow', () => {
     await vi.waitFor(() => expect(mount!.querySelector('[data-local-setup-confirm]')).not.toBeNull());
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
 
-    await vi.waitFor(() => expect(mount!.textContent).toContain('abandon'));
+    await vi.waitFor(() => expect(showWords(mount!)).toContain('abandon'));
     anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
 
     await vi.waitFor(() => expect(mount!.querySelectorAll('[data-local-owner] input')).toHaveLength(3));
@@ -541,7 +546,7 @@ describe('App trust-in-setup end-to-end flow', () => {
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
     await vi.advanceTimersByTimeAsync(1);
 
-    expect(mount!.textContent).toContain('abandon');
+    expect(showWords(mount!)).toContain('abandon');
     anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
 
@@ -691,7 +696,7 @@ describe('App trust-in-setup end-to-end flow', () => {
     await vi.waitFor(() => expect(mount!.querySelector('[data-local-setup-confirm]')).not.toBeNull());
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
 
-    await vi.waitFor(() => expect(mount!.textContent).toContain('abandon'));
+    await vi.waitFor(() => expect(showWords(mount!)).toContain('abandon'));
     anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
 
     await vi.waitFor(() => expect(mount!.querySelector('[data-gate="g6-local-trust-in-setup"]')).not.toBeNull());
@@ -747,7 +752,7 @@ describe('App trust-in-setup end-to-end flow', () => {
     await vi.waitFor(() => expect(mount!.querySelector('[data-owner-no-touch-id]')).not.toBeNull());
     anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
 
-    await vi.waitFor(() => expect(mount!.textContent).toContain('abandon'));
+    await vi.waitFor(() => expect(showWords(mount!)).toContain('abandon'));
     anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
 
     await vi.waitFor(() => expect(mount!.querySelectorAll('[data-local-owner] input')).toHaveLength(3));

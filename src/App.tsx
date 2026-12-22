@@ -10,6 +10,7 @@ import { pollWatchBatch, statusWatchSamples, watchPoller, type WatchSamples, typ
 import type { AssistantId } from './control/assistants';
 import { LockedNode, RememberUnlock } from './onboarding/LockedNode';
 import { RemoteOwnerCeremony } from './onboarding/RemoteOwnerCeremony';
+import { ScreenSeen } from './onboarding/wordsCover';
 import { LocalOwnerCeremony } from './onboarding/LocalOwnerCeremony';
 import { LocalTrustDisclosure } from './onboarding/LocalTrustDisclosure';
 import { InitializationRepair } from './onboarding/InitializationRepair';
@@ -271,7 +272,7 @@ function AppScreen() {
   // cannot be read, a box elsewhere or a box that stopped, it is not known.
   const ownBoxConnected = () => !onPhone && status().local_owner === true && status().ready === true
     && status().box_stopped !== true && !pairing().remote && lastRead()?.link_unreadable !== true;
-  followHelpBox(boxNow, ownBoxConnected);
+  followHelpBox(boxNow, ownBoxConnected, () => status().node_id);
   onCleanup(() => followHelpBox(null));
   const offlineScreen = (level: () => 1 | 2 = () => 2) => <Show when={offline()}><OfflineNode remote={pairing().remote} level={level()}
     lastSeen={!status().node_id || status().node_id === lastSeen()?.nodeId ? lastSeen()?.at : null}
@@ -935,6 +936,7 @@ function IdentityGate(props: {
             value={phrase()}
             onInput={(e) => setPhrase(e.currentTarget.value)}
           />
+          <ScreenSeen />
           <p class="hint">
             {t('obRestoreHint')}</p>
           <p class="hint" data-phrase-brings-back>{t('obPhraseBringsBack')}</p>

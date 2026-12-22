@@ -56,17 +56,26 @@ const WROTE = '[data-words-written]';
 const CONFIRM = '[data-backup-confirm]';
 const NOTICE = '[data-gate="g6-local-trust-in-setup"]';
 
-async function openWords(page: Page, lang: Lang, size = SIZES[0]) {
+const SHOW = '[data-words-show]';
+const shots = process.env.SETUP_SHOTS;
+
+/** The page before the words. */
+async function openBefore(page: Page, lang: Lang, size = SIZES[0], words = WORDS) {
   await page.setViewportSize(size);
   // The setup a person meets: the money notice is read inside it (VITE_TRUST_IN_SETUP=1).
   await page.route('**/onboarding/trustInSetup.ts*', (route) => route.fulfill({ contentType: 'text/javascript', body: 'export const trustInSetup = () => true;' }));
   await page.addInitScript((l) => localStorage.setItem('bitsov.language', l), lang);
-  await page.addInitScript(host, WORDS);
+  await page.addInitScript(host, words);
   await page.goto('/', { waitUntil: 'networkidle' });
   await page.evaluate(() => document.fonts.ready);
   await page.getByRole('button', { name: COPY[lang].obSetUpMacConfirm }).click();
-  await page.waitForSelector('.recovery-phrase');
+  await page.waitForSelector(SHOW);
   await page.waitForTimeout(500); // The entrance has settled.
+}
+async function openWords(page: Page, lang: Lang, size = SIZES[0], words = WORDS) {
+  await openBefore(page, lang, size, words);
+  await page.locator(SHOW).click();
+  await page.waitForSelector('.recovery-phrase');
 }
 async function openCheck(page: Page, lang: Lang, size = SIZES[0]) {
   await openWords(page, lang, size);
@@ -135,6 +144,37 @@ for (const lang of ['da', 'en'] as const) for (const size of SIZES) {
   });
 }
 
+for (const lang of ['da', 'en'] as const) for (const size of SIZES) {
+  test(`${lang} ${size.width}×${size.height}: before the words, one question and one button; leaving covers them again`, async ({ page }) => {
+    await openBefore(page, lang, size);
+    const text = await alone(page);
+    expect(text).toContain(COPY[lang].obScreenSeen);
+    expect(await page.content()).not.toContain('absorb');
+    expect(await inSight(page, SHOW)).toBe(true);
+    await expect(page.locator('h1').filter({ visible: true })).toBeFocused();
+    if (shots) await page.screenshot({ path: `${shots}/ord-1-foer-${lang}-${size.width}.png`, animations: 'disabled' });
+    await page.locator(SHOW).click();
+    await expect(page.locator('.recovery-phrase li')).toHaveCount(12);
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect(page.locator('.recovery-phrase')).toHaveCount(0);
+    expect(await page.content()).not.toContain('absorb');
+    expect(await inSight(page, SHOW)).toBe(true);
+    if (shots) await page.screenshot({ path: `${shots}/ord-3-daekket-${lang}-${size.width}.png`, animations: 'disabled' });
+    await page.locator(SHOW).click();
+    await expect(page.locator('.recovery-phrase li')).toHaveCount(12);
+  });
+
+  // The box makes 24 words; twelve is only the shorter kind.
+  test(`${lang} ${size.width}×${size.height}: all 24 words and the button are in the window`, async ({ page }) => {
+    await openWords(page, lang, size, [...WORDS, ...WORDS]);
+    await page.waitForTimeout(300);
+    if (shots) await page.screenshot({ path: `${shots}/ord-2-24-${lang}-${size.width}.png`, animations: 'disabled' });
+    await expect(page.locator('.recovery-phrase li')).toHaveCount(24);
+    expect.soft(await inSight(page, '.recovery-phrase li'), 'every word is in sight').toBe(true);
+    expect.soft(await inSight(page, WROTE), 'and the button').toBe(true);
+  });
+}
+
 test('both main buttons are the app’s ordinary main button', async ({ page }) => {
   await openWords(page, 'da');
   const ordinary = await page.evaluate(() => { const b = document.createElement('button'); b.className = 'primary'; b.textContent = 'x'; document.querySelector('[data-local-owner]')!.append(b); const s = getComputedStyle(b); const out = { bg: s.backgroundColor, ink: s.color, radius: s.borderRadius }; b.remove(); return out; });
@@ -155,6 +195,7 @@ for (const size of SIZES) test(`${size.width}×${size.height}: a double click on
     await expect(page.locator('[data-backup-word]')).toHaveCount(3);
     await page.reload({ waitUntil: 'networkidle' });
     await page.getByRole('button', { name: COPY.en.obSetUpMacConfirm }).click();
+    await page.locator(SHOW).click();
     await page.waitForSelector('.recovery-phrase');
     await page.waitForTimeout(500);
   }
