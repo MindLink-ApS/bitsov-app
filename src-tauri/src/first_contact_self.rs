@@ -66,8 +66,12 @@ fn withdrawn() -> ActionError {
 /// press: it is refused before anything is paid, and the authority stays for
 /// the message.
 pub(crate) fn refuse_file(state: &NodeState, recipient: &str) -> Result<(), ActionError> {
-    let armed = state.owner_contact.lock().unwrap().as_ref()
-        .is_some_and(|p| p.self_armed && p.view.request.recipient.eq_ignore_ascii_case(recipient));
+    let now = now_ms();
+    let armed = {
+        let mut mark = state.first_contact_armed.lock().unwrap();
+        if mark.as_ref().is_some_and(|a| a.expires_at_ms <= now) { *mark = None; }
+        mark.as_ref().is_some_and(|a| a.recipient.eq_ignore_ascii_case(recipient))
+    };
     if armed {
         return Err(ActionError::new(
             "owner_only",
@@ -247,7 +251,7 @@ pub async fn self_approve(state: &NodeState, press: Option<&SendPress>, op_id: &
     }
     let _connection = state.remote_recovery.lock().await;
     let _device = state.add_device.lock().await;
-    let client = owner_approval::remote_client(state)?;
+    let client = owner_approval::self_client(state).await?;
     let (blob, key_id) = owner_approval::registered_key(state)?;
     self_approve_with(state, press, &client, &key_id, op_id, displayed, asked, |message, reason| {
         device_sign(blob, message, reason)
@@ -341,9 +345,9 @@ where
     // Armed for this message: a file never spends it (`refuse_file`). If the
     // press was withdrawn after the post, it stays for the next Send of a
     // message to this contact with these limits; nothing sends by itself.
-    if let Some(p) = state.owner_contact.lock().unwrap().as_mut().filter(|p| p.view.request.grant_op_id == armed.request.grant_op_id && p.view.request.recipient == asked.recipient
-        && p.view.request.max_total_msat == armed.request.max_total_msat) {
-        p.self_armed = true;
-    }
+    *state.first_contact_armed.lock().unwrap() = Some(owner_contact::Armed {
+        grant_op_id: armed.request.grant_op_id.clone(), recipient: asked.recipient.clone(),
+        max_total_msat: armed.request.max_total_msat, expires_at_ms: armed.expires_at_ms,
+    });
     Ok(armed)
 }
