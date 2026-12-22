@@ -3327,7 +3327,7 @@ export function ControlCenter(props: Props) {
               joinDevice={input => source.joinDevice(input)}
               onRegister={async () => setDevice(await source.deviceKeyRegister())}
               onCancel={async () => setDevice(await source.deviceKeyCancel())} />
-            <DeviceList loadPaired={() => source.pairedDevices()} load={() => source.deviceKeys()} kind={!isMobilePlatform() ? 'computer' : isIpad() ? 'tablet' : 'phone'} />
+            <DeviceList loadPaired={() => source.pairedDevices()} load={() => source.deviceKeys()} ownFingerprint={() => device()?.fingerprint ?? null} kind={!isMobilePlatform() ? 'computer' : isIpad() ? 'tablet' : 'phone'} />
           </Match>
           <Match when={tab() === 'wallet'}>
             <button type="button" class="primary soft" data-open-wallet-page onClick={() => openWallet()}>{tr('caOpenWallet')}</button>

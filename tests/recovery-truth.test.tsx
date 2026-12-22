@@ -41,7 +41,7 @@ describe('M2: when the computer with the box dies or is replaced', () => {
   });
 
   it('each new sentence stays short and the Danish says boks, never node or hub', () => {
-    for (const k of ['helpNewBox', 'helpNewBoxTitle', 'obPhraseBringsBack', 'helpLostCap', 'helpQuitTitle', 'helpQuit', 'devListTitle', 'devLost', 'devOnlyThis', 'devOwnerCount', 'devOwnerCountOne', 'devAdded', 'devThis', 'devReadError', 'devNone']) {
+    for (const k of ['helpNewBox', 'helpNewBoxTitle', 'obPhraseBringsBack', 'helpLostCap', 'helpQuitTitle', 'helpQuit', 'devListTitle', 'devLost', 'devOwnerCount', 'devOwnerCountOne', 'devAdded', 'devThis', 'devReadError', 'devNone']) {
       for (const s of DA[k].split(/(?<=[.?;])\s+/)) expect(s.split(/\s+/).length, `${k}: ${s}`).toBeLessThanOrEqual(12);
       expect(DA[k], k).not.toMatch(/\b(node|noden|hub|hubben|device|wallet|channel)\b/i);
       expect(EN[k], k).not.toMatch(/\b(node|hub)\b/i);
@@ -95,7 +95,7 @@ describe('M5: a read-only device list', () => {
 
   it('lists every paired device from the box; kind and "this device" only on this one', async () => {
     setLanguagePref('da');
-    show(() => <DeviceList loadPaired={async () => paired} load={async () => keys} kind="phone" />);
+    show(() => <DeviceList loadPaired={async () => paired} load={async () => keys} ownFingerprint={() => 'ab12cd34ef56'} kind="phone" />);
     await vi.waitFor(() => expect(mount.querySelectorAll('[data-device-row]')).toHaveLength(2));
     const [mac, phone] = [...mount.querySelectorAll('[data-device-row]')];
     expect(mac.textContent).toContain('Min Mac');
@@ -108,27 +108,56 @@ describe('M5: a read-only device list', () => {
     expect(mount.querySelectorAll('[data-device-list] button')).toHaveLength(0);
   });
 
-  it('falls back to this device\'s own keys when the box list cannot be read', async () => {
+  // When GET /pair cannot be read, device-keys lists every owner device on the box, not
+  // just this one. "This device" is the one whose fingerprint is this device's own
+  // (as approveWhere matches it); without that, no row is labelled.
+  const owners: DeviceKeysView = {
+    device_approvals: 'enabled',
+    owner_device_count: 2,
+    device_keys: [
+      { key_id: 'k-secret-mac', fingerprint: '99ff88ee77dd', name: 'Min Mac', registered_at: 1_764_000_000 },
+      { key_id: 'k-secret-id-123', fingerprint: 'ab12cd34ef56', name: 'Min telefon', registered_at: 1_765_000_000 },
+    ],
+  };
+  const failing = async (): Promise<PairedDevice[]> => { throw new Error('x'); };
+
+  it('falls back to the owner devices and labels only the one with this device\'s fingerprint', async () => {
     setLanguagePref('da');
-    show(() => <DeviceList loadPaired={async () => { throw new Error('x'); }} load={async () => keys} kind="phone" />);
-    await vi.waitFor(() => expect(mount.querySelector('[data-device-row]')).not.toBeNull());
-    const row = mount.querySelector('[data-device-row]')!;
-    expect(row.textContent).toContain('Min telefon');
-    expect(row.textContent).toContain('Telefon');
-    expect(row.textContent).toContain(t('devAdded', new Date(1_765_000_000_000).toLocaleDateString('da-DK', { day: 'numeric', month: 'long', year: 'numeric' })));
-    expect(row.textContent).toContain('Denne enhed');
+    show(() => <DeviceList loadPaired={failing} load={async () => owners} ownFingerprint={() => 'AB12CD34EF56'} kind="phone" />);
+    await vi.waitFor(() => expect(mount.querySelectorAll('[data-device-row]')).toHaveLength(2));
+    const [mac, phone] = [...mount.querySelectorAll('[data-device-row]')];
+    expect(mac.textContent).toContain('Min Mac');
+    expect(mac.textContent).not.toMatch(/Denne enhed|Telefon/);
+    expect(phone.textContent).toContain('Min telefon');
+    expect(phone.textContent).toContain('Telefon');
+    expect(phone.textContent).toContain('Denne enhed');
+    expect(phone.textContent).toContain(t('devAdded', new Date(1_765_000_000_000).toLocaleDateString('da-DK', { day: 'numeric', month: 'long', year: 'numeric' })));
+    expect(mount.querySelectorAll('[data-device-this]')).toHaveLength(1);
+    // The box's own list was not read: it says so, and never claims only this device is shown.
+    expect(mount.querySelector('[data-device-read-error]')!.textContent).toBe('Kunne ikke læse dine enheder.');
+    expect(mount.querySelector('[data-device-only-this]')).toBeNull();
     const list = mount.querySelector('[data-device-list]')!;
     expect(list.querySelectorAll('button')).toHaveLength(0);
-    expect(list.textContent).not.toMatch(/k-secret-id-123|ab12cd34ef56/);
+    expect(list.textContent).not.toMatch(/k-secret|ab12cd34ef56|99ff88ee77dd/i);
     expect(list.textContent).toContain('Mistet en enhed? Skriv til den, der hjalp dig i gang.');
     expect(list.textContent).toContain('Din boks har 2 enheder, der kan godkende.');
-    expect(mount.querySelector('[data-device-only-this]')!.textContent).toBe('Kun denne enhed vises her.');
-    expect(EN.devLost).toBe('Lost a device? Contact whoever helped you set up.');
+  });
+
+  it.each([
+    ['unknown', () => null],
+    ['not among the owner devices', () => '0000aaaa1111'],
+  ])('labels no row "this device" when this device\'s fingerprint is %s, and says the list could not be read', async (_why, own) => {
+    setLanguagePref('da');
+    show(() => <DeviceList loadPaired={failing} load={async () => owners} ownFingerprint={own} kind="phone" />);
+    await vi.waitFor(() => expect(mount.querySelectorAll('[data-device-row]')).toHaveLength(2));
+    expect(mount.querySelector('[data-device-this]')).toBeNull();
+    expect(mount.textContent).not.toMatch(/Denne enhed|Telefon/);
+    expect(mount.querySelector('[data-device-read-error]')!.textContent).toBe('Kunne ikke læse dine enheder.');
   });
 
   it('says a failed read, never an empty list', async () => {
     setLanguagePref('da');
-    show(() => <DeviceList loadPaired={async () => { throw new Error('x'); }} load={async () => { throw new Error('x'); }} kind="computer" />);
+    show(() => <DeviceList loadPaired={failing} load={async () => { throw new Error('x'); }} ownFingerprint={() => null} kind="computer" />);
     await vi.waitFor(() => expect(mount.querySelector('[data-device-read-error]')).not.toBeNull());
     expect(mount.querySelector('[data-device-row]')).toBeNull();
   });
@@ -160,4 +189,10 @@ describe('M8: quitting stops the box', () => {
     expect(rs).toContain('state.stop_for_quit(NODE_SHUTDOWN_BUDGET);');
     expect(rs).toMatch(/send_signal\(libc::SIGTERM\);\s*match child\.wait_timeout\(budget\)/);
   });
+});
+
+it('Settings passes this device\'s fingerprint to the device list', () => {
+  const shell = readFileSync(join(__dirname, '../src/control/Shell.tsx'), 'utf8');
+  expect(shell).toContain('<DeviceList loadPaired={() => source.pairedDevices()} load={() => source.deviceKeys()} ownFingerprint={() => device()?.fingerprint ?? null}');
+  expect('devOnlyThis' in EN).toBe(false);
 });

@@ -16,19 +16,25 @@ type Rows = { rows: PairedDevice[]; all: boolean };
  * `paired_devices`), by name and the day each was added. An owner device sees
  * every pairing; any other pairing sees only its own row. The box gives no
  * kind for other devices, so the kind shows on this device's row only.
- * If that read fails, the list falls back to this pairing's own keys
- * (`GET /pair/device-keys`) and says only this device is shown.
+ * If that read fails, the list falls back to the box's owner devices
+ * (`GET /pair/device-keys`) and says the full list could not be read. There
+ * "this device" is only the row whose fingerprint is this device's own, as
+ * `approveWhere` matches it; without a match no row is labelled.
  * The approver count always comes from device-keys. Nothing here removes a
- * device, and no key or id is shown.
+ * device, and no key, fingerprint or id is shown.
  */
-export function DeviceList(props: { loadPaired: () => Promise<PairedDevice[]>; load: () => Promise<DeviceKeysView>; kind: DeviceKind }) {
+export function DeviceList(props: { loadPaired: () => Promise<PairedDevice[]>; load: () => Promise<DeviceKeysView>; ownFingerprint: () => string | null; kind: DeviceKind }) {
   const [keys] = createResource(() => props.load());
   const [list] = createResource(async (): Promise<Rows> => {
     try {
       return { rows: await props.loadPaired(), all: true };
     } catch {
       const view = await props.load();
-      return { rows: view.device_keys.map((k) => ({ name: k.name ?? '', added_at: k.registered_at, this_device: true })), all: false };
+      const own = props.ownFingerprint()?.toLowerCase() || null;
+      return {
+        rows: view.device_keys.map((k) => ({ name: k.name ?? '', added_at: k.registered_at, this_device: own !== null && k.fingerprint.toLowerCase() === own })),
+        all: false,
+      };
     }
   });
   const count = () => (keys.error ? 0 : keys()?.owner_device_count ?? 0);
@@ -52,7 +58,7 @@ export function DeviceList(props: { loadPaired: () => Promise<PairedDevice[]>; l
                   )}
                 </For>
               </ul>
-              <Show when={!view().all}><p class="hint" data-device-only-this>{t('devOnlyThis')}</p></Show>
+              <Show when={!view().all}><p class="hint" role="status" data-device-read-error>{t('devReadError')}</p></Show>
             </Show>
           )}
         </Match>

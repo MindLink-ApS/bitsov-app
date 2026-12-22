@@ -2373,7 +2373,9 @@ async fn run_local_node(
 ) {
     let _ = std::fs::create_dir_all(data_dir);
     // The live stores never go in a Time Machine backup: a restored stale copy can
-    // lose channel money. backups/ (the encrypted channel backup) stays in.
+    // lose channel money. backups/ (the encrypted channel backup) stays in. This
+    // only marks stores that already exist (a later start); it creates nothing, so
+    // a new box stays fresh for the first-run Keychain setup.
     // Best effort: a refusal is logged and never stops the box.
     backup_exclusion::exclude_live_stores(data_dir);
 
@@ -2406,7 +2408,7 @@ async fn run_local_node(
     if let Err(e) = wait_for_health(state).await {
         return set_error(state, e);
     }
-    // Again now the node has made its database, so it holds from the first start.
+    // Again now the node has made its stores, so they are excluded from the first start.
     backup_exclusion::exclude_live_stores(data_dir);
     finish_auth(state, data_dir).await;
 }

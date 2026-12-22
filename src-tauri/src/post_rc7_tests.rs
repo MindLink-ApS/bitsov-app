@@ -567,6 +567,7 @@ fn scripted_first_run_node(dir: &Path) -> (PathBuf, PathBuf) {
     std::fs::write(&program, format!(r#"#!/bin/sh
 printf '%s\n' "$*" >> '{}'
 if [ "$1" = init ]; then
+  ls -A "$3" > '{}.before-init'
   mkdir -p "$3/identity" "$3/ldk"
   printf placeholder > "$3/identity/mnemonic.txt"
   printf placeholder > "$3/ldk/wallet"
@@ -574,7 +575,7 @@ if [ "$1" = init ]; then
   exit 0
 fi
 exit 1
-"#, calls.display())).unwrap();
+"#, calls.display(), calls.display())).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     (program, calls)
 }
@@ -646,6 +647,15 @@ async fn fresh_profile_startup_creates_nothing_until_the_owner_chooses_this_mac(
     );
     assert!(lines[1].starts_with("start --config "), "{log}");
     assert_eq!(created_node_files(&app_data).len(), 5);
+    // Box start ran the Time Machine exclusion before init: it created nothing,
+    // so init found only what the app itself keeps in the data dir.
+    let before_init = std::fs::read_to_string(dir.path().join("calls.before-init")).unwrap();
+    for entry in before_init.lines() {
+        assert!(
+            entry == PAIRING_STORE_DIR || app_data.join(entry) == local_setup_consent_path(&app_data),
+            "{entry} was in the data dir before init"
+        );
+    }
     assert!(!state.status_snapshot().local_setup_needed);
 
     // The choice is used once; a second call cannot run init again.
