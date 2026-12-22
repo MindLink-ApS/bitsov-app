@@ -2,6 +2,7 @@ import { t as tr } from '../i18n';
 import { createSignal, Show } from 'solid-js';
 import { Dynamic } from 'solid-js/web';
 import { BoxIllustration } from '../onboarding/BoxIllustration';
+import { HelpLink, HelpStatusLine } from './HelpPage';
 
 /** Connection recovery only; retry uses the existing host pairing path. */
 export function OfflineNode(props: {
@@ -25,7 +26,8 @@ export function OfflineNode(props: {
   return <section class="node-offline" data-node-offline aria-label={tr('caNodeOffline')}>
     <BoxIllustration offline />
     <Dynamic component={props.level === 1 ? 'h1' : 'h2'} data-offline-title>{tr('caYourNodeIsOffline')}</Dynamic>
-    <p>{tr('caWeCanTReachItRightNowBitSovKeeps')}</p>
+    <p>{tr('caWeCanTReachItRightNowBitSovKeeps')}<HelpLink /></p>
+    <HelpStatusLine />
     <p class="hint">{tr('caLastSeen')}{' '}<Show when={props.lastSeen != null} fallback={tr('caUnknownLower')}>
       <time dateTime={new Date(props.lastSeen!).toISOString()}>{new Date(props.lastSeen!).toLocaleString()}</time>
     </Show></p>

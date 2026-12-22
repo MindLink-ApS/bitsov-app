@@ -14,6 +14,8 @@ import { LocalTrustDisclosure } from './onboarding/LocalTrustDisclosure';
 import { InitializationRepair } from './onboarding/InitializationRepair';
 import { restoreFailureKind } from './onboarding/restoreFailure';
 import { OfflineNode } from './control/OfflineNode';
+import { noteHelpStatus } from './control/helpFacts';
+import { HelpLink, HelpStatusLine } from './control/HelpPage';
 import { softenError } from './control/userFacing';
 import { SoftError } from './control/SoftError';
 import { DelayedSpinner } from './control/DelayedSpinner';
@@ -298,6 +300,7 @@ function AppScreen() {
         if (next.returning !== null) setReturning(prev => prev === true || next.returning === true);
         setLastRead(next);
         setStatus(next);
+        noteHelpStatus(next);
       });
       notePillStatus(next);
       if (next.ready && !next.retry_after_secs && next.node_id) {
@@ -575,7 +578,8 @@ function AppScreen() {
       <div class="first-run phone-first-run" data-secure-setup-held>
         <div class="state error">
           <h1>{t('obSecureSetupHeldTitle')}</h1>
-          <p role="alert">{t('obSecureSetupHeld', deviceWord() === 'iPad' ? 'iPad' : t('obPhone'))}</p>
+          <p role="alert">{t('obSecureSetupHeld', deviceWord() === 'iPad' ? 'iPad' : t('obPhone'))}<HelpLink /></p>
+          <HelpStatusLine />
           <button type="button" class="primary" data-secure-setup-retry disabled={setupRetrying()} onClick={async () => {
             if (setupRetrying()) return;
             setSetupRetrying(true);
@@ -590,7 +594,8 @@ function AppScreen() {
       <div class="panel" role="alert" data-network-refusal>
         <p>{t(status().network_refusal === 'local_unavailable' ? 'obBetaLocalUnavailable'
           : status().network_refusal === 'mainnet' ? (pairing().remote ? 'obBetaMainnet' : 'obBetaLocalConfig')
-          : 'obBetaUnknown')}</p>
+          : 'obBetaUnknown')}<HelpLink /></p>
+        <HelpStatusLine />
       </div>
     </Show>
     <div class="pairing-link-layer" classList={{ reviewing: pairingRequest() !== null }}>

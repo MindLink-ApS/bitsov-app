@@ -5,7 +5,7 @@ export default defineConfig({
   cacheDir: '.cache/vitest',
   plugins: [solid()],
   // A fixed build identity for tests (vite.config.ts resolves the real one).
-  define: { __APP_COMMIT__: JSON.stringify('0123456789ab'), __APP_VERSION__: JSON.stringify('0.0.1') },
+  define: { __APP_COMMIT__: JSON.stringify('0123456789ab'), __APP_VERSION__: JSON.stringify('0.0.1'), __APP_RELEASED__: 'false' },
   test: {
     environment: 'happy-dom',
     setupFiles: ['tests/setup.ts'],
