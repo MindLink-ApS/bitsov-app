@@ -103,9 +103,11 @@ import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileN
 import { bigEmojiCount, insertEmoji, loadRecent, nextRecent, pickerMove, saveRecent } from './emoji';
 import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
-import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
+import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice, requestIn } from './bolt11';
+import { CopyInvoice, OwnRequestCard, OwnText, RequestCard } from './RequestCards';
+import { type ChatRequest, createPaymentRecords, endAttempt, startAttempt, type PaymentRecords } from './paymentRecords';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
-import type { InviteOwnAsk, InviteOwnDone, InviteOwnRequest, PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
+import type { InviteOwnAsk, InviteOwnDone, InviteOwnRequest, PaymentReceipt, PaymentRecord, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
 import {
   doorCard,
   gateWords,
@@ -432,6 +434,8 @@ export type Actions = {
   weeklyOffer?: () => WeeklyOffer | null;
   /** This Mac on its own box could approve its own weekly budget, and nothing lets the app pay yet. */
   weeklyNeeded?: () => boolean;
+  /** A Mac's own box whose weekly budget this Mac approves itself: that one approval covers every send, never a contact's. */
+  weeklyBox?: () => boolean;
   /** Where this device's approval request can be approved (owner devices by name). */
   approveWhere?: () => ApproveWhere | null;
   weeklyAsk?: WeeklyActions['weeklyAsk'];
@@ -460,6 +464,10 @@ export type Actions = {
   invoice: (t: TrackRef, msat: number, note: string) => Promise<Outcome<unknown>>;
   /** The host's read-only decode of an invoice: the only payee and amount shown. */
   readInvoice: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
+  /** A new object each time a pending result was checked. */
+  lastCheck: () => object | null;
+  /** Read only: the box's own payment record for each of these invoices. */
+  paymentRecords: (bolt11: string[]) => Promise<PaymentRecord[]>;
   /** `maxMsat`: the cap a review already showed, sent as is; without one, the all-in cap. */
   pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
   keysend: (t: TrackRef, pubkey: string, msat: number, memo: string, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
@@ -782,6 +790,7 @@ export function ControlCenter(props: Props) {
   // A check or dismissal, from any card, that settled what a payment is. `pendingId`:
   // the record the host still holds for it, which only stopping retries or End releases.
   const [lastReconciliation, setLastReconciliation] = createSignal<Reconciliation | null>(null);
+  const [lastCheck, setLastCheck] = createSignal<object | null>(null);
   // The host's one current paid-undelivered record, as its own last answer named it. Only a card for
   // this record holds new sends in the app; anything else lets Send reach the host, which decides.
   const [hostPending, setHostPending] = createSignal<string | null>(null);
@@ -2028,9 +2037,10 @@ export function ControlCenter(props: Props) {
    * card is offered once after setup, stays under Budget, and the first Send
    * says so in one line instead of failing.
    */
+  const weeklyBox = () => localSelf() && weeklyOffer(overview()?.capabilities, deviceKeys(), device()?.state === 'registered', now())?.self === true;
   const weeklyNeeded = () => {
     if (!localSelf() || roomCanSpend()) return false;
-    if (!weeklyOffer(overview()?.capabilities, deviceKeys(), device()?.state === 'registered', now())?.self) return false;
+    if (!weeklyBox()) return false;
     const g = budget()?.node_grant;
     return !(g && g.expires_at_ms > now() && g.remaining_msat > 0);
   };
@@ -2616,6 +2626,7 @@ export function ControlCenter(props: Props) {
         return { ok: false, error: { code: 'spend_unknown', message: tr('caANewerPaymentStartedCheckPendingResultAgain') } };
       }
       const facts = checkFacts(r);
+      setLastCheck({});
       if (facts.paymentKnown) {
         if (facts.fenceCleared) setReconciled((v) => v + 1);
         setLastReconciliation({ ...facts, text: r.ok ? r.value : r.error.message, pendingId: r.ok ? null : r.error.pending_id ?? null });
@@ -2704,6 +2715,7 @@ export function ControlCenter(props: Props) {
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
     weeklyOffer: () => weeklyOffer(overview()?.capabilities, keysReadable() ? deviceKeys() : null, device()?.state === 'registered', now()),
     weeklyNeeded,
+    weeklyBox,
     approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
     weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS } })),
     weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
@@ -2936,9 +2948,17 @@ export function ControlCenter(props: Props) {
       return r;
     },
     readInvoice: (bolt11) => act(() => source.invoiceAmount(bolt11)),
+    lastCheck,
+    paymentRecords: (bolt11) => source.paymentRecords(bolt11),
     pay: async (t, bolt11, msat, maxMsat) => {
       paymentGeneration++;
+      const box = props.ownId;
+      const hash = invoicePaymentHash(bolt11);
+      // Before it leaves: a restart in the middle never offers this request again as unpaid.
+      const attempt = hash && box ? startAttempt(box, hash) : null;
       const r = await act(() => source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
+      // Proof about this attempt only: another window's try at the same request keeps its own mark.
+      if (hash && box && attempt) endAttempt(box, hash, attempt, (r.ok ? r.value.status === 'failed' : provenUnpaid(r.error.code)) ? 'not_paid' : 'open');
       void loadBudget();
       if (r.ok) {
         addArtifact(t, { type: 'payment', receipt: r.value, invoice: bolt11, at: r.value.paid_at_ms });
@@ -4402,14 +4422,33 @@ function Conversation(props: {
     const st = verifyState(props.track.id);
     return { verified: st === 'verified', keyChanged: st === 'key-changed' };
   };
-  // Invoice payments made in this thread, by payment hash: a card they paid shows it.
-  // Only this session's records; after a restart the node's duplicate refusal remains.
+  // The payment requests in this chat, both ways, and what the box's own record says of each.
+  const requests = createMemo((): ChatRequest[] => {
+    if (props.track.kind !== 'peer') return [];
+    const out = new Map<string, ChatRequest>();
+    const add = (text: string | null, own: boolean) => {
+      const read = readChatInvoice(text, 0, props.homeNetwork);
+      if (read?.ok) out.set(read.invoice.paymentHash, { bolt11: read.invoice.bolt11, hash: read.invoice.paymentHash, own, expiresAtMs: read.invoice.expiresAtMs });
+    };
+    for (const m of props.messages) if (m.kind !== 200) add(m.plaintext, isOutgoing(m, props.ownId));
+    for (const a of props.artifacts) if (a.type === 'invoice') add(a.invoice.bolt11, true);
+    return [...out.values()];
+  });
+  const records = createPaymentRecords({
+    box: () => props.ownId,
+    requests,
+    read: (bolt11) => props.actions.paymentRecords(bolt11),
+    live: () => !props.moneyBlocked,
+    changed: () => props.artifacts.filter((a) => a.type === 'payment' || (a.type === 'failed' && a.payment)).length,
+    checked: () => props.actions.lastCheck(),
+  });
+  // Invoice payments made in this thread since the app started: the box's own replies, by payment hash.
   const paidInvoices = createMemo(() => {
-    const out = new Map<string, PaymentStatus>();
+    const out = new Map<string, { status: PaymentStatus; at: number }>();
     for (const a of props.artifacts) {
       if (a.type !== 'payment' || !a.invoice) continue;
       const hash = invoicePaymentHash(a.invoice);
-      if (hash && out.get(hash) !== 'settled') out.set(hash, a.receipt.status);
+      if (hash && out.get(hash)?.status !== 'settled') out.set(hash, { status: a.receipt.status, at: a.receipt.paid_at_ms });
     }
     return out;
   });
@@ -4425,7 +4464,10 @@ function Conversation(props: {
     const own = props.messages.filter((m) => !isPorchKind(m.kind) && !(props.track.kind === 'peer' && roomOf(m, props.ownId)));
     const missed = new Set(props.artifacts.flatMap((a) => a.type === 'missed-call' ? [a.id.slice(a.id.lastIndexOf(':') + 1)] : []));
     const lines = props.track.kind === 'peer' ? callLines(own, (callId) => missed.has(callId)) : [];
-    return streamItems(own.filter((m) => !isCallControlMessage(m)), [...props.artifacts, ...lines]);
+    // Sent as a message, a request is that message's card: the one it was made on gives way.
+    const sent = new Set(own.flatMap((m) => (isOutgoing(m, props.ownId) ? [invoicePaymentHash(m.plaintext ?? '')] : [])).filter((h) => h !== null));
+    const artifacts = props.artifacts.filter((a) => a.type !== 'invoice' || !sent.has(invoicePaymentHash(a.invoice.bolt11) ?? ''));
+    return streamItems(own.filter((m) => !isCallControlMessage(m)), [...artifacts, ...lines]);
   });
   // Solid's For keys by identity. Primitive ids keep rows mounted when reads replace objects.
   const keyedItems = createMemo(() => new Map(items().map((item) => [
@@ -4611,6 +4653,8 @@ function Conversation(props: {
                         onPay={props.track.kind === 'peer' ? (bolt11) => setPayRequest({ seq: ++payRequestSeq, bolt11 }) : undefined}
                         readInvoice={props.track.kind === 'peer' ? props.actions.readInvoice : undefined}
                         paidInvoices={paidInvoices()}
+                        records={records}
+                        callActions={props.actions}
                         voiceUrl={props.actions.voiceUrl}
                         fileFetch={props.actions.fileFetch}
                         fileSave={props.actions.fileSave}
@@ -4618,7 +4662,7 @@ function Conversation(props: {
                     )}
                   </Match>
                   <Match when={artifact()}>
-                    {(a) => <ArtifactView callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} peer={props.track.kind === 'peer' ? props.track.id : null} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} />}
+                    {(a) => <ArtifactView records={records} now={props.now} to={props.track.kind === 'peer' ? props.track.id : null} callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} peer={props.track.kind === 'peer' ? props.track.id : null} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} />}
                   </Match>
                 </Switch>
               </>
@@ -4696,44 +4740,7 @@ function PayeeLine(props: { payee: string; peer: string; name: string }) {
   );
 }
 
-/**
- * A received message whose whole body is a payable invoice. Display only:
- * Pay opens the composer's amount-first review, and only its confirm pays.
- */
 type PaymentStatus = Extract<Artifact, { type: 'payment' }>['receipt']['status'];
-
-function RequestCard(props: { inv: InvoiceAmount; peer: string; name: string; blocked: boolean; paid?: PaymentStatus; onPay: (bolt11: string) => void }) {
-  // A failed attempt may be tried again; a settled or unresolved one may not.
-  const done = () => (props.paid && props.paid !== 'failed' ? props.paid : null);
-  const purpose = () => (props.inv.description === null ? null : cleanPurpose(props.inv.description));
-  return (
-    <div class="request-card" data-request-card data-request-msat={props.inv.amount_msat} data-request-status={done() ?? 'open'}>
-      <span class="kind">{tr('chatPaymentRequestFrom')} {props.name}</span>
-      <span class="sats big">{sats(props.inv.amount_msat, 'up', true)} <span class="unit">{satUnit(props.inv.amount_msat, 'up')}</span></span>
-      <Show when={purpose()} fallback={<span class="hint">{tr('chatNoPurposeGiven')}</span>}>
-        <span class="purpose" data-request-purpose>{tr('chatFor')} {purpose()}</span>
-      </Show>
-      <PayeeLine payee={props.inv.payee} peer={props.peer} name={props.name} />
-      <Show
-        when={done()}
-        fallback={
-          <>
-            <span class="hint">{tr('chatExpiresAt')} {clock(props.inv.expires_at_ms)}{tr('chatNothingIsPaidUntilYouConfirm')}</span>
-            <button type="button" class="primary money" data-request-pay disabled={props.blocked} onClick={() => props.onPay(props.inv.bolt11)}>
-              {tr('uiPay')}
-            </button>
-          </>
-        }
-      >
-        {(status) => (
-          <span class="request-paid" data-request-paid={status()}>
-            {status() === 'settled' ? tr('chatPaidYouPaidThisInvoice') : tr('chatPaymentInProgressCheckItsReceiptBelowBefore')}
-          </span>
-        )}
-      </Show>
-    </div>
-  );
-}
 
 function MessageView(props: {
   m: Message;
@@ -4752,8 +4759,11 @@ function MessageView(props: {
   onPay?: (bolt11: string) => void;
   /** The host's decode; a card shows only what it returns. */
   readInvoice?: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
-  /** This thread's invoice payments by payment hash. */
-  paidInvoices?: Map<string, PaymentStatus>;
+  /** This thread's invoice payments since the app started, by payment hash. */
+  paidInvoices?: Map<string, { status: string; at: number }>;
+  /** The box's own payment record for the requests in this thread. */
+  records?: PaymentRecords;
+  callActions?: Actions;
   voiceUrl?: (messageId: string) => Promise<string>;
   fileFetch?: (messageId: string) => Promise<VoiceBlob>;
   fileSave?: (messageId: string) => Promise<FileSaveResult>;
@@ -4772,8 +4782,11 @@ function MessageView(props: {
   const request = createMemo(() =>
     props.out || props.room || !props.onPay || props.m.kind === 200
       ? null
-      : readChatInvoice(props.m.plaintext, props.now ?? Date.now(), props.homeNetwork ?? null),
+      // Expiry aside (`0`): an expired request keeps its card, which says so or that it was paid.
+      : readChatInvoice(props.m.plaintext, 0, props.homeNetwork ?? null),
   );
+  // A request the owner sent: its own card, whatever became of it; never its text.
+  const ownRequest = createMemo(() => (props.out && !props.room && props.m.kind !== 200 ? requestIn(props.m.plaintext) : null));
   // The shape filter passed: ask the host. Nothing is shown as payable until it answers.
   const [hostRead] = createResource(
     () => {
@@ -4788,7 +4801,7 @@ function MessageView(props: {
     const read = hostRead.loading ? undefined : hostRead();
     if (read === undefined) return null;
     if (!read.ok) return { ok: false, reason: 'invalid' };
-    const problem = hostReadProblem(read.value, props.now ?? Date.now(), props.homeNetwork ?? null);
+    const problem = hostReadProblem(read.value, 0, props.homeNetwork ?? null);
     return problem ? { ok: false, reason: problem } : { ok: true, inv: read.value };
   };
   const payable = () => {
@@ -4810,10 +4823,10 @@ function MessageView(props: {
       </Show>
       <Show
         when={payable()}
-        fallback={
+        fallback={<Show when={ownRequest()} fallback={
           <div class="bubble" classList={{ file: props.m.kind === 200, 'big-emoji': bigEmoji() > 0 }} data-kind={props.m.kind} data-big-emoji={bigEmoji() || undefined}>
             <Show when={props.m.kind === 200} fallback={
-              <Show when={attachmentOf(props.m.plaintext)} fallback={props.m.plaintext ?? tr('extraEncryptedContentNotAvailableOnThisDevice')}>
+              <Show when={attachmentOf(props.m.plaintext)} fallback={request()?.ok && hostVerdict() === null ? tr('chatRequestPreview') : props.m.plaintext ?? tr('extraEncryptedContentNotAvailableOnThisDevice')}>
                 {(a) => <AttachmentCard attachment={a()} />}
               </Show>
             }>
@@ -4836,9 +4849,14 @@ function MessageView(props: {
               </Show>
             </Show>
           </div>
-        }
+        }>
+          {(r) => <OwnRequestCard msat={r().msat} purpose={r().purpose} expiresAtMs={r().expiresAtMs} hash={r().paymentHash} to={props.m.recipient} now={props.now ?? Date.now()} records={props.records} />}
+        </Show>}
       >
-        {(inv) => <RequestCard inv={inv()} peer={props.m.sender} name={moneyName(props.nameOf, props.m.sender)} blocked={!!props.moneyBlocked} paid={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} />}
+        {(inv) => <RequestCard inv={inv()} name={moneyName(props.nameOf, props.m.sender)} now={props.now ?? Date.now()} blocked={!!props.moneyBlocked}
+          records={props.records} session={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!}
+          payee={<PayeeLine payee={inv().payee} peer={props.m.sender} name={moneyName(props.nameOf, props.m.sender)} />}
+          check={<Show when={props.callActions}>{(acts) => <Reconcile actions={acts()} hasPending />}</Show>} />}
       </Show>
       <Show when={notPayable()}>
         {(reason) => <p class="hint request-note" data-request-plain={reason()}>{NOT_PAYABLE_NOTE[reason()]}</p>}
@@ -6375,7 +6393,7 @@ function DoorView(props: { card: DoorCard; at: number; nameOf: (id: string) => s
   );
 }
 
-function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: Artifact; /** The person this thread is with; null in a room. */ peer?: string | null; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void }) {
+function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The contact a request made here is for, by id. */ to?: string | null; callActions?: Actions; moneyBlocked: boolean; a: Artifact; /** The person this thread is with; null in a room. */ peer?: string | null; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void }) {
   const words = (error: ActionError) => {
     const now = reachNow();
     return now ? refusalLine(error, now, peerPlainName(props.peer!)) : error.message;
@@ -6411,7 +6429,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
           const u = () => a() as Extract<Artifact, { type: 'unsent' }>;
           return (
             <article class="msg out unsent" data-unsent={u().why}>
-              <div class="bubble">{u().text}</div>
+              <div class="bubble"><OwnText text={u().text} /></div>
               <div class="stamp">
                 <span class="sats" data-unsent-reason>{/* An offline refusal says itself that nothing was sent or paid. */}
                   {u().why === 'held' ? tr('chatWaitingForPaymentCheck') : u().error?.recipient_offline ? '' : tr('chatNotSentNothingPaid')}{plainLine(u().error ? words(u().error!) : u().reason)}</span>
@@ -6442,7 +6460,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
           }));
           return (
             <article class="msg out sending" data-sending={m().waiting ? 'waiting' : ''} aria-busy="true">
-              <div class="bubble">{m().text}</div>
+              <div class="bubble"><OwnText text={m().text} /></div>
               <div class="stamp">
                 <span class="sats" data-sending-cap={m().capMsat}>{m().waiting ? (m().waitWord === 'allowed' ? tr('chatSendsWhenAllowed') : tr('chatSendsWhenApproved')) : tr('chatSending')} {tr('chatUpTo')} {fmtAmount(m().capMsat, 'up', true)}</span>
               </div>
@@ -6463,19 +6481,15 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
           });
           return (
             <div class="artifact out" data-artifact="invoice">
-              <span class="kind">{tr('chatInvoiceYouReceive')}</span>
-              <span class="sats big"><AmountWithExact msat={inv().amount_msat} round="down" nowrap /></span>
-              <Show when={inv().note}>
-                <span class="hint">{inv().note}</span>
-              </Show>
+              <OwnRequestCard msat={inv().amount_msat} purpose={inv().note} expiresAtMs={inv().expires_at_ms} hash={invoicePaymentHash(inv().bolt11)} to={props.to ?? null} now={props.now ?? Date.now()} records={props.records}>
               <Show when={qr()}>
                 <svg class="qr" viewBox={`0 0 ${qr()!.extent} ${qr()!.extent}`} shape-rendering="crispEdges" role="img" aria-label={tr('chatInvoiceAsAQRCode')}>
                   <rect width={qr()!.extent} height={qr()!.extent} fill="#ffffff" />
                   <path d={qr()!.path} fill="#000000" />
                 </svg>
               </Show>
-              <code class="address" data-bolt11>{inv().bolt11}</code>
-              <span class="hint">{tr('chatExpiresAt')} {clock(inv().expires_at_ms)}{tr('chatPayingItSendsSatsToYourNode')}</span>
+              <CopyInvoice bolt11={inv().bolt11} />
+              </OwnRequestCard>
             </div>
           );
         }}
@@ -6554,7 +6568,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
               </Show>
               <Show when={f().text !== undefined}>
                 {/* The whole message stays readable here; no resend while the payment result is open. */}
-                <blockquote class="failed-text" data-failed-text>{f().text}</blockquote>
+                <blockquote class="failed-text" data-failed-text><OwnText text={f().text!} /></blockquote>
                 <Show when={unknown()}>
                   <span class="hint" data-failed-check>{tr('chatCheckPendingResultBeforeSendingItAgain')}</span>
                 </Show>
@@ -7256,10 +7270,23 @@ function Composer(props: {
   createEffect(() => {
     if (!emojiOpen()) return;
     if (emojiPicker && emojiBtn) onCleanup(followAnchor(emojiPicker, emojiBtn, 'start', emojiBtn.closest<HTMLElement>('[data-composer-bar]') ?? undefined));
-    // Escape closes the picker and returns focus to the emoji button; opening moves focus into
-    // it without scrolling, since the picker is already placed where it can be seen.
-    queueMicrotask(() => emojiPicker?.querySelector<HTMLElement>('[data-emoji-pick]')?.focus({ preventScroll: true }));
-    onCleanup(onEscape(() => { setEmojiOpen(false); emojiBtn?.focus(); }));
+    // Opening moves focus into the picker without scrolling, since it is already placed where it
+    // can be seen: on a computer to the search, so typing finds an emoji at once; on a touch
+    // screen to the grid's one tab stop, so no on-screen keyboard comes up by itself.
+    const typing = typeof window.matchMedia === 'function' && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    queueMicrotask(() => emojiPicker?.querySelector<HTMLElement>(typing ? '[data-emoji-search]' : '[data-emoji-pick][tabindex="0"], [data-emoji-recent][tabindex="0"]')?.focus({ preventScroll: true }));
+    // Escape closes it and goes back to the draft, text and caret as they were (after the last
+    // pick, if any). Only a draft that cannot take focus sends it to the emoji button instead.
+    const draftEl = draftInput;
+    const before = draftEl ? { start: draftEl.selectionStart, end: draftEl.selectionEnd } : null;
+    onCleanup(onEscape(() => {
+      setEmojiOpen(false);
+      const el = draftInput;
+      if (!el || el.disabled) { emojiBtn?.focus(); return; }
+      const picked = pendingCaret !== null;
+      el.focus({ preventScroll: true });
+      if (!picked && before) el.setSelectionRange(Math.min(before.start, el.value.length), Math.min(before.end, el.value.length));
+    }));
     // The picker stays open for several picks; a tap anywhere else (the draft, Send) closes it.
     const outside = (e: PointerEvent) => {
       const target = e.target as Node | null;
@@ -7736,8 +7763,9 @@ function Composer(props: {
   const refusedFor = (peer: string) => props.actions.doorRefusedFor(peer);
   /** The next tap here needs a new contact approval, not an already live grant. */
   const needsTouch = () =>
-    // On a Mac with its own box and no weekly budget, the weekly budget is the one approval (owner decision): never a contact's too.
-    props.actions.weeklyNeeded?.() !== true &&
+    // On a Mac with its own box the weekly budget is the one approval (owner decision): never a contact's too,
+    // before it is approved (its card comes instead) or after (the next Send sends).
+    props.actions.weeklyNeeded?.() !== true && props.actions.weeklyBox?.() !== true &&
     touchable() && !budget()?.paused && props.spend?.state !== 'pending' && liveGrantRemaining() === null &&
     // A higher door total after a refusal is never sent on the old approval: a fresh Touch ID.
     (refusedFor(target()) !== null || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
@@ -9223,18 +9251,17 @@ function Composer(props: {
           if (r.ok) props.actions.setDoorRefused(peer, null);
           if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer, price: r.error.admission });
           else if (!r.ok && r.error.code === 'reply_not_admitted') {
-            // No approval is offered: the box would refuse it. The words stay; one plain line and a ready message to send them.
+            // No approval is offered: the box would refuse it. One plain line and a ready message to send them;
+            // the words come back once, by queue.settled below, as in the budget path.
             setReadmitFor(null);
             setAskInviteFor(peer);
             setAskInviteCopied(null);
-            if (unchanged() && !draft().trim()) { setDraft(text); setDrafted(true); }
           }
           else if (!r.ok && r.error.code === 'grant_readmission') {
             // The box wants this contact's door paid first (a reply on a price_open box, or a
             // reconnect): its quote shows, the words come back, and the next press approves it.
             if (target() === peer) setDoor(null);
             setReadmitFor(peer);
-            if (unchanged() && !draft().trim()) { setDraft(text); setDrafted(true); }
           }
           else if (!r.ok && pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
             // A contact not yet admitted refused this total before paying: read

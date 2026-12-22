@@ -6,6 +6,8 @@
 import { isCallControlMessage } from './callHistory';
 import { parseRoomChat } from './room';
 import { attachmentOf } from './voice';
+import { t } from '../i18n';
+import { requestIn } from './bolt11';
 
 export type PreviewMessage = { kind: number; plaintext: string | null; timestamp: number };
 
@@ -31,6 +33,8 @@ export function lastLine(
     if (!best || m.timestamp >= best.timestamp) best = m;
   }
   if (!best) return null;
+  // A payment request is named, never its invoice text (and no amount in the list).
+  if (requestIn(best.plaintext)) return { text: t('chatRequestPreview'), at: best.timestamp };
   const text = (best.plaintext ?? "").replace(/\s+/g, ' ').trim();
   const chars = Array.from(text);
   return { text: chars.length > PREVIEW_MAX ? `${chars.slice(0, PREVIEW_MAX).join('')}…` : text, at: best.timestamp };

@@ -5,7 +5,7 @@ import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF } from '../src/control/ownerApproval';
 import type { InviteOwnAsk, InviteOwnAsked } from '../src/control/types';
-import { invitePending, notReachedSinceInvite, resetSentInvitesForTests } from '../src/control/inviteJoin';
+import { decideKnownLater, forgetInvite, invitePending, knownUndecided, notReachedSinceInvite, rememberInvite, resetSentInvitesForTests } from '../src/control/inviteJoin';
 import vectors from './fixtures/person-code.json';
 
 // A Mac that runs its own box (node #821): invite, accept and cancel are each one
@@ -95,6 +95,22 @@ it('own box: create shows the signed node, address and end, then Touch ID on the
   expect(invitePending(SAMPLE_OWN_ID, B)).toBe(false);
   expect($('[data-invite-link]')).toBeNull();
   expect(source.inviteOwnApprove).toHaveBeenCalledTimes(2);
+  // Back in the chat with them, nothing of the cancelled invite holds back the
+  // "invite needed" line and its button (the composer reads exactly these three).
+  expect(knownUndecided(SAMPLE_OWN_ID, B)).toBe(false);
+  expect(notReachedSinceInvite(SAMPLE_OWN_ID, B)).toBe(false);
+});
+
+it('a cancelled invite leaves nothing behind: not its record, not its open "did the box have them" question', () => {
+  resetSentInvitesForTests();
+  rememberInvite(SAMPLE_OWN_ID, B, 'Kim', Date.now() + 60_000, { made: Date.now(), present: false });
+  decideKnownLater(SAMPLE_OWN_ID, B, 'sent', Date.now());
+  expect(invitePending(SAMPLE_OWN_ID, B)).toBe(true);
+  expect(knownUndecided(SAMPLE_OWN_ID, B)).toBe(true);
+  forgetInvite(SAMPLE_OWN_ID, B);
+  expect(invitePending(SAMPLE_OWN_ID, B)).toBe(false);
+  expect(knownUndecided(SAMPLE_OWN_ID, B)).toBe(false);
+  expect(notReachedSinceInvite(SAMPLE_OWN_ID, B)).toBe(false);
 });
 
 it('own box: an edit after the box stated the invite drops it; nothing is signed', async () => {

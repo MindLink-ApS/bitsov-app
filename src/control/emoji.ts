@@ -78,11 +78,46 @@ export function emojiName(emoji: string, lang: 'en' | 'da'): string {
   return lang === 'da' && row.da ? row.da : row.name;
 }
 
-let index: { emoji: string; names: string; words: string[]; later: boolean }[] | null = null;
+/**
+ * Everyday emoji, most used first. Inside each search group these come ahead of the
+ * rest, so "hjerte" gives ❤️ before 💘 and "tommel" 👍 before 🤏. Order only: a search
+ * still finds every emoji it finds without this list.
+ */
+export const EVERYDAY_EMOJI: readonly string[] = [
+  '😂', '❤️', '🤣', '👍', '😭', '🙏', '😘', '🥰', '😍', '😊', '🎉', '😁', '💕', '🥺', '😅', '🔥',
+  '☺️', '🤦', '♥️', '🤷', '🙄', '😆', '🤗', '😉', '🎂', '🤔', '👏', '🙂', '😳', '🥳', '😎', '👌',
+  '💜', '😔', '💪', '✨', '💖', '👀', '😋', '😏', '😢', '👉', '💗', '😩', '💯', '🌹', '💞', '🎈',
+  '💙', '😃', '😡', '💐', '😜', '🙈', '🤞', '😄', '🤤', '🙌', '🤪', '❣️', '😀', '💋', '💀', '👇',
+  '💔', '😌', '💓', '🤩', '🙃', '😬', '😱', '😴', '🤭', '😐', '☀️', '⭐', '🌞', '😒', '😇', '🌸', '😈', '🎶',
+  '✌️', '🎊', '🥵', '😞', '💚', '🖤', '😚', '👑', '🎁', '💥', '🙋', '😑', '🥴', '👈', '💩',
+  '✅', '👋', '🤮', '😤', '🤢', '🌟', '❗', '😥', '🌈', '💛', '😝', '😫', '😲', '🤯', '💃', '👊',
+  '😠', '🤬', '😕', '⚡', '☕', '🍀', '💦', '🦋', '🤨', '🌺', '😹', '🤘', '🌷', '💝', '💤',
+  '🤝', '🐶', '🐱', '🍺', '🍻', '🥂', '🍷', '🍕', '🎄', '🏠', '🚗', '✈️', '📷', '⚽', '👎', '✋',
+  '💘', '😟', '😣', '🧐', '🤠', '😻', '🌙', '😛', '🤙', '🙊', '😮', '😯', '😪', '🥲', '🫶',
+];
+const EVERYDAY_RANK = new Map(EVERYDAY_EMOJI.map((e, i) => [e, i]));
 
 /**
- * Emoji whose English or Danish name or keywords hold every word of `query`, best first:
- * a whole keyword or name, then a word that starts with it, then anywhere. Case does not count.
+ * The emoji a person means by a common word, where the names and keywords of the
+ * Unicode data alone would put a rarer one first (😼 "kat med ironisk smil" for
+ * "smil", 🥮 "månekage" for "kage"). Only a search for exactly this word is moved,
+ * and only to an emoji it finds anyway.
+ */
+export const FIRST_FOR: Readonly<Record<string, string>> = {
+  trist: '😢', sad: '😢', græd: '😭', cry: '😭', smile: '😊',
+  kage: '🎂', stjerne: '⭐', star: '⭐', kat: '🐱', cat: '🐱',
+  øjne: '👀', eyes: '👀', øl: '🍺', sleep: '😴',
+  vred: '😡', kram: '🤗', hug: '🤗', think: '🤔',
+};
+
+let index: { emoji: string; words: string[]; parts: string[]; named: string[]; later: boolean; everyday: number }[] | null = null;
+
+/**
+ * Emoji whose English or Danish name or keywords hold every word of `query`, best first.
+ * Three groups: every word of the query is a whole word there, then each one starts a
+ * word, then the rest (a word found inside a longer one). Inside a group the everyday
+ * emoji come first, then those whose own name holds the words, then the set's order.
+ * A search for exactly a word in FIRST_FOR puts that emoji first. Case does not count.
  */
 export function searchEmoji(query: string): string[] {
   const terms = query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
@@ -90,18 +125,26 @@ export function searchEmoji(query: string): string[] {
   const row = (e: EmojiRow, later: boolean) => {
     const r = parse(e);
     const words = [r.name.toLowerCase(), r.da.toLowerCase(), ...(r.words ? r.words.split('|') : [])].filter(Boolean);
-    return { emoji: e[0], names: words.join('\n'), words, later };
+    const split = (w: string) => w.split(/[\s:,.()\u201c\u201d]+/).filter(Boolean);
+    const parts = [...new Set(words.flatMap(split))];
+    const named = [...new Set([r.name.toLowerCase(), r.da.toLowerCase()].flatMap(split))];
+    return { emoji: e[0], words, parts, named, later, everyday: EVERYDAY_RANK.get(e[0]) ?? EVERYDAY_RANK.size };
   };
   // Two people in two tones come after every other hit: they are variants, not the first answer.
   index ??= [...EMOJI_DATA.flatMap((c) => c.emoji.map((e) => row(e, false))), ...EMOJI_MIXED_TONES.map((e) => row(e, true))];
-  const hits: { emoji: string; rank: number; at: number }[] = [];
+  const q = terms.join(' ');
+  const hits: { emoji: string; rank: number; named: number; everyday: number; at: number }[] = [];
   index.forEach((row, at) => {
-    if (!terms.every((t) => row.names.includes(t))) return;
-    const q = terms.join(' ');
-    const rank = row.words.includes(q) ? 0 : row.words.some((w) => w.split(/[\s:]+/).some((p) => p.startsWith(terms[0]))) ? 1 : 2;
-    hits.push({ emoji: row.emoji, rank: row.later ? rank + 3 : rank, at });
+    if (!terms.every((t) => row.words.some((w) => w.includes(t)))) return;
+    const rank = row.words.includes(q) || terms.every((t) => row.parts.includes(t)) ? 0
+      : terms.every((t) => row.parts.some((p) => p.startsWith(t))) ? 1 : 2;
+    // Inside a group, an emoji whose own name holds the words goes before one that only lists them.
+    const named = terms.every((t) => row.named.some((p) => (rank === 0 ? p === t : p.startsWith(t)))) ? 0 : 1;
+    hits.push({ emoji: row.emoji, rank: row.later ? rank + 3 : rank, named, everyday: row.everyday, at });
   });
-  return hits.sort((a, b) => a.rank - b.rank || a.at - b.at).map((h) => h.emoji);
+  const order = hits.sort((a, b) => a.rank - b.rank || a.everyday - b.everyday || a.named - b.named || a.at - b.at).map((h) => h.emoji);
+  const first = Object.prototype.hasOwnProperty.call(FIRST_FOR, q) ? FIRST_FOR[q] : undefined;
+  return first && order.includes(first) ? [first, ...order.filter((e) => e !== first)] : order;
 }
 
 /** Insert `emoji` into `text` at [start, end), returning the next text and caret. */

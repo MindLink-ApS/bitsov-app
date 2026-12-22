@@ -528,6 +528,16 @@ where
     }
 }
 
+/// The person, address and end inside an invite link (`bitsov://invite/` and the box's
+/// URL-safe base64 of the invite's JSON). None when the link cannot be read so.
+fn link_terms(link: &str) -> Option<(String, String, u64)> {
+    use base64::Engine;
+    let token = link.strip_prefix("bitsov://invite/")?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(token).ok()?;
+    let invite: Value = serde_json::from_slice(&bytes).ok()?;
+    Some((invite["invitee_pubkey"].as_str()?.to_owned(), invite["addr"].as_str()?.to_owned(), invite["expiry_unix"].as_u64()?))
+}
+
 /// What the box reports it did, checked against what was signed.
 fn carried_out(result: &Value, asked: Asked, signed: &Terms) -> Result<Done, ActionError> {
     let kept = asked.clone();
@@ -535,12 +545,20 @@ fn carried_out(result: &Value, asked: Asked, signed: &Terms) -> Result<Done, Act
     let text = |name: &str| result[name].as_str().map(str::to_owned)
         .ok_or_else(|| ActionError::new("invite_unreadable", "Your box returned an unreadable invite."));
     Ok(match asked {
-        Asked::InviteCreate { invitee_pubkey, expiry_unix, .. } => Done::InviteCreate {
-            invite_id: text("invite_id")?,
-            invite_link: text("invite_link")?,
-            invitee: invitee_pubkey,
-            expires_at_ms: expiry_unix * 1000,
-        },
+        Asked::InviteCreate { invitee_pubkey, expiry_unix, .. } => {
+            let invite_link = text("invite_link")?;
+            // The link shown is the invite that was signed: for that person, to this address, to that end.
+            match link_terms(&invite_link) {
+                None => return Err(ActionError::new("invite_unreadable", "Your box returned an unreadable invite.")),
+                Some((invitee, addr, expiry)) => {
+                    if !invitee.eq_ignore_ascii_case(&invitee_pubkey) || !invitee.eq_ignore_ascii_case(&signed.peer)
+                        || addr != signed.address || expiry != expiry_unix || expiry != signed.expiry_unix {
+                        return Err(ActionError::node("Your box made a different invite than the one shown."));
+                    }
+                }
+            }
+            Done::InviteCreate { invite_id: text("invite_id")?, invite_link, invitee: invitee_pubkey, expires_at_ms: expiry_unix * 1000 }
+        }
         Asked::InviteAccept { .. } => {
             let inviter = text("inviter_pubkey")?;
             let addr = text("addr")?;
@@ -562,6 +580,30 @@ fn carried_out(result: &Value, asked: Asked, signed: &Terms) -> Result<Done, Act
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A made invite is shown only when its link is the invite that was signed: that person,
+    /// that address, that end. Another one is refused; an unreadable link is read from the lists.
+    #[test]
+    fn a_made_invite_link_is_bound_to_what_was_signed() {
+        use base64::Engine;
+        let peer = "c".repeat(64);
+        let signed = terms(&peer);
+        let asked = Asked::InviteCreate { invitee_pubkey: peer.clone(), addr: signed.address.clone(), expiry_unix: signed.expiry_unix };
+        let link = |invitee: &str, addr: &str, expiry: u64| {
+            let invite = serde_json::json!({"version": 1, "invitee_pubkey": invitee, "addr": addr, "expiry_unix": expiry});
+            format!("bitsov://invite/{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(invite.to_string()))
+        };
+        let result = |l: String| serde_json::json!({"invite_id": "inv-1", "invite_link": l});
+        let good = link(&peer.to_ascii_uppercase(), &signed.address, signed.expiry_unix);
+        assert_eq!(carried_out(&result(good.clone()), asked.clone(), &signed).unwrap(),
+            Done::InviteCreate { invite_id: "inv-1".into(), invite_link: good, invitee: peer.clone(), expires_at_ms: signed.expiry_unix * 1000 });
+        for other in [link(&"d".repeat(64), &signed.address, signed.expiry_unix), link(&peer, "198.51.100.7:9735", signed.expiry_unix), link(&peer, &signed.address, signed.expiry_unix + 1)] {
+            assert_eq!(carried_out(&result(other), asked.clone(), &signed).unwrap_err().code, "node");
+        }
+        for unreadable in ["bitsov://invite/tok".to_owned(), "https://example.com/x".to_owned(), link(&peer, &signed.address, signed.expiry_unix).replace("bitsov://", "other://")] {
+            assert_eq!(carried_out(&result(unreadable), asked.clone(), &signed).unwrap_err().code, "invite_unreadable");
+        }
+    }
 
     /// The host's code is the page's code: both read the same vectors.
     #[test]

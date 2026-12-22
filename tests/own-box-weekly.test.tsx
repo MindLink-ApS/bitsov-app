@@ -147,3 +147,34 @@ it('after the one approval on the composer card, the card goes and the field say
   expect(input.value).toBe('hello');
   expect(source.send).not.toHaveBeenCalled();
 });
+
+it('after the weekly budget is approved, Send sends: no contact Touch ID for someone with no envelope yet (one approval)', async () => {
+  const source = setup();
+  let granted = false;
+  source.budgetStatus = async () => ({ ...budget(), node_grant: granted
+    ? { expires_at_ms: Date.now() + 600_000, budget_msat: 17_500_000, remaining_msat: 17_500_000, per_call_max_msat: 700_000, message_per_payment_max_msat: 6_000, envelopes: {} } as never
+    : null });
+  source.spendStatus = async () => (granted
+    ? { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600_000, pending: null, window_ms: 600_000 }
+    : { state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 }) as never;
+  source.weeklyOpen = vi.fn(async () => { granted = true; return { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600_000, pending: null, window_ms: 600_000 }; }) as never;
+  source.send = vi.fn(async (recipient: string) => ({ message_id: 'sent-weekly', recipient, is_room: false, delivered: true, amount_msat: 6_000, sent_at_ms: Date.now() })) as never;
+  const touch = vi.fn(async () => { throw new Error('no contact Touch ID after the weekly budget'); });
+  source.relationApprove = touch as never;
+  await vi.waitFor(() => expect($('[data-weekly-later]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-weekly-later]')!.click();
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
+  const input = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+  input.value = 'hello'; input.dispatchEvent(new Event('input', { bubbles: true }));
+  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+  $<HTMLButtonElement>('[data-send]')!.click();
+  await vi.waitFor(() => expect($('[data-weekly-composer] [data-weekly-ask]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-weekly-composer] [data-weekly-ask]')!.click();
+  await vi.waitFor(() => expect(text('[data-composer-note]')).toBe('The weekly budget is approved. Press Send to send your message.'), { timeout: 4000 });
+  // The send button names no Touch ID, and its press sends.
+  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+  expect($<HTMLButtonElement>('[data-send]')!.textContent).not.toContain('Touch ID');
+  $<HTMLButtonElement>('[data-send]')!.click();
+  await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1));
+  expect(touch).not.toHaveBeenCalled();
+});

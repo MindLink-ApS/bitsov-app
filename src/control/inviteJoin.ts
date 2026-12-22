@@ -114,6 +114,9 @@ export function invitePending(box: string, key: string): boolean {
 export function forgetInvite(box: string, key: string) {
   const b = norm(box);
   const k = norm(key);
+  // Its open "did the box have them before" question goes too: nothing is decided for a cancelled invite.
+  const open = undecided.get(slot(b, k));
+  if (open?.how === 'sent' && undecided.delete(slot(b, k))) setRevision((n) => n + 1);
   const s = read();
   if (!s[b]?.some((r) => r.key === k)) return;
   s[b] = s[b].filter((r) => r.key !== k);
