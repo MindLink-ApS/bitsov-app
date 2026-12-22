@@ -71,3 +71,33 @@ fn only_a_fault_a_kill_or_a_panic_is_a_crash() {
     log.hear("WARN state_generation_newer mentioned while running");
     assert_eq!(end_of(&Ok(by(libc::SIGKILL)), &log), End::Crashed);
 }
+
+/// The new box may end at any moment, also just before the restart of the old one is closed.
+#[cfg(unix)]
+#[test]
+fn closing_a_restart_never_hides_the_end_of_the_box_it_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("konsensus.toml");
+    // Names an encrypted identity, as a finished setup does. The file itself is never made.
+    std::fs::write(&config, format!("[identity]\nmnemonic_file = {:?}\n", dir.path().join("identity.enc"))).unwrap();
+    for (end, shown) in [(End::Crashed, Shown::Starting), (End::Disk, Shown::Disk)] {
+        let state = NodeState::for_api("http://127.0.0.1:1/api/v1");
+        *state.config.lock().unwrap() = Some(config.clone());
+        let ended_box = || {
+            let child = state.spawn_child(std::process::Command::new("/bin/sh").args(["-c", "exit 0"])).unwrap();
+            child.wait().unwrap();
+            child
+        };
+        let old = ended_box();
+        state.record_node_exit(&old, false, false, End::Crashed);
+        assert!(state.box_keeper.restarts(&old));
+        state.box_keeper.book.lock().unwrap().starting = true;
+        let new = ended_box();
+        assert!(state.box_keeper.restarts(&old), "until the new one is signed in to");
+        state.record_node_exit(&new, false, false, end);
+        state.box_keeper.came_back(&old);
+        state.box_keeper.give_up(&state, &old);
+        assert_eq!(state.box_keeper.shown(), Some(shown));
+        assert_eq!(state.box_keeper.restarts(&new), end == End::Crashed, "its next try is still to come");
+    }
+}
