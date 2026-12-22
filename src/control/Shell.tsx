@@ -7092,10 +7092,23 @@ function Composer(props: {
   createEffect(() => {
     if (!emojiOpen()) return;
     if (emojiPicker && emojiBtn) onCleanup(followAnchor(emojiPicker, emojiBtn, 'start', emojiBtn.closest<HTMLElement>('[data-composer-bar]') ?? undefined));
-    // Escape closes the picker and returns focus to the emoji button; opening moves focus into
-    // it without scrolling, since the picker is already placed where it can be seen.
-    queueMicrotask(() => emojiPicker?.querySelector<HTMLElement>('[data-emoji-pick]')?.focus({ preventScroll: true }));
-    onCleanup(onEscape(() => { setEmojiOpen(false); emojiBtn?.focus(); }));
+    // Opening moves focus into the picker without scrolling, since it is already placed where it
+    // can be seen: on a computer to the search, so typing finds an emoji at once; on a touch
+    // screen to the grid's one tab stop, so no on-screen keyboard comes up by itself.
+    const typing = typeof window.matchMedia === 'function' && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    queueMicrotask(() => emojiPicker?.querySelector<HTMLElement>(typing ? '[data-emoji-search]' : '[data-emoji-pick][tabindex="0"], [data-emoji-recent][tabindex="0"]')?.focus({ preventScroll: true }));
+    // Escape closes it and goes back to the draft, text and caret as they were (after the last
+    // pick, if any). Only a draft that cannot take focus sends it to the emoji button instead.
+    const draftEl = draftInput;
+    const before = draftEl ? { start: draftEl.selectionStart, end: draftEl.selectionEnd } : null;
+    onCleanup(onEscape(() => {
+      setEmojiOpen(false);
+      const el = draftInput;
+      if (!el || el.disabled) { emojiBtn?.focus(); return; }
+      const picked = pendingCaret !== null;
+      el.focus({ preventScroll: true });
+      if (!picked && before) el.setSelectionRange(Math.min(before.start, el.value.length), Math.min(before.end, el.value.length));
+    }));
     // The picker stays open for several picks; a tap anywhere else (the draft, Send) closes it.
     const outside = (e: PointerEvent) => {
       const target = e.target as Node | null;
