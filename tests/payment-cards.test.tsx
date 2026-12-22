@@ -399,6 +399,25 @@ describe('attempts and reads', () => {
     expect(reads.slice(before)).toEqual([[hashOf(3)]]);
   });
 
+  // The device keeps the newest 300 settled ones: an older one is settled all the same.
+  it.each([[true, 'received', '[data-own-request-paid]', 'Paid at 08:00. You received 400 sats.'], [false, 'sent', '[data-request-paid]', 'Paid at 08:00.']] as const)(
+    'an old request the box says is settled is paid, however many newer ones are kept (own: %s)', async (own, direction, line, words) => {
+      const early = new Date(2026, 11, 22, 8, 0, 0).getTime();
+      const { records } = window_(Array.from({ length: 300 }, (_, i) => ({ hash: hashOf(i) })), (h) => row(h, 'settled', 'received', NOW));
+      await records.refresh();
+      expect(records.settled(hashOf(0))).not.toBeNull();
+      dispose!();
+      const { source, reads } = box([message('old', request(HASH, 'dinner', NOW - 6 * HOUR), own)], new Map([[HASH, row(HASH, 'settled', direction, early)]]));
+      await open(source);
+      await vi.waitFor(() => expect(text(line)).toBe(words));
+      expect($('[data-request-expired]')).toBeNull();
+      // Settled is settled: not asked for again while this chat is open.
+      const asked = reads.mock.calls.length;
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(3 * POLL_MS);
+      expect(reads).toHaveBeenCalledTimes(asked);
+    });
+
   it('the repeated read asks only for what can change by itself', async () => {
     const { reads } = window_([...Array.from({ length: 60 }, (_, i) => ({ hash: hashOf(i) })), { hash: HASH, own: true }], (h) => row(h, 'none', null));
     await vi.advanceTimersByTimeAsync(100);
