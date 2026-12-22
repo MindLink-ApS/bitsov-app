@@ -4155,12 +4155,14 @@ function TrackHead(props: {
   onContact?: () => void;
   verified?: boolean;
   keyChanged?: boolean;
+  /** The title names a step just opened: focus lands on it, so a screen reader says where they are. */
+  step?: boolean;
 }) {
   return (
     <header class="track-head">
       <Show
         when={props.onContact}
-        fallback={<h1>{props.title}</h1>}
+        fallback={<h1 data-meet-title={props.step ? '' : undefined} tabindex={props.step ? -1 : undefined}>{props.title}</h1>}
       >
         <button
           type="button"
@@ -10561,6 +10563,8 @@ const PASTE_PROBLEM: Record<Exclude<AddRequestProblem, 'invite'>, CopyKey> = {
 };
 
 type MeetJob = 'added' | 'add' | 'accept';
+/** The page's one heading while a job is open. */
+const JOB_TITLE: Record<MeetJob, CopyKey> = { added: 'meetGetAddedTitle', add: 'meetAddTitle', accept: 'caAcceptAnInvite' };
 const MEET_JOBS: readonly { job: MeetJob; words: CopyKey }[] = [
   { job: 'added', words: 'meetChooseAdded' }, { job: 'add', words: 'meetChooseAdd' }, { job: 'accept', words: 'meetChooseAccept' },
 ];
@@ -10897,7 +10901,7 @@ function NewTrack(props: {
   const [moved, setMoved] = createSignal<CopyKey | null>(null);
   const shows = (which: MeetJob) => showLegacyIntroductionUi || job() === which;
   let page: HTMLDivElement | undefined;
-  const focusIn = (selector: string) => queueMicrotask(() => { if (active) page?.querySelector<HTMLElement>(selector)?.focus(); });
+  const focusIn = (selector: string) => queueMicrotask(() => { if (active) document.querySelector<HTMLElement>(selector)?.focus(); });
   /** Opens a job and puts the reader at its title; going back lands on the row that was chosen. */
   const go = (to: MeetJob | null, news: CopyKey | null = null) => {
     const from = job();
@@ -10964,7 +10968,7 @@ function NewTrack(props: {
     });
   }));
   const [hours, setHours] = createSignal(72);
-  const [made, setMade] = createSignal<{ link: string; until: number; id?: string; invitee?: string; name: string } | null>(null);
+  const [made, setMade] = createSignal<{ link: string; until: number; id?: string; invitee?: string; name: string; /** The address only works on one shared private network. */ sharedNet: boolean } | null>(null);
   // An invite act the box stated and the owner has not yet approved. Any edit
   // or leaving the panel drops it; only the next press signs it.
   const [ownAsk, setOwnAsk] = createSignal<{ which: 'create' | 'redeem'; ask: InviteOwnAsk } | null>(null);
@@ -11030,7 +11034,7 @@ function NewTrack(props: {
         rememberInvite(props.ownId, done.invitee, inviteeName(), done.expires_at_ms, { made: Date.now(), present: props.connectedNow(done.invitee), known });
         setCancelled(false);
         setInviteCopied(null);
-        setMade({ link: done.invite_link, until: done.expires_at_ms, id: done.invite_id, invitee: done.invitee, name: inviteeName().trim() });
+        setMade({ link: done.invite_link, until: done.expires_at_ms, id: done.invite_id, invitee: done.invitee, name: inviteeName().trim(), sharedNet: addressKind(a.address) === 'private' });
       } else if (done.kind === 'invite_accept') {
         rememberAccepted(props.ownId, done.inviter_pubkey, { known: before?.has(done.inviter_pubkey.toLowerCase()) ?? true });
         setRedeemed({ inviter: done.inviter_pubkey, addr: done.addr, name: nameInvitedContact(done.inviter_pubkey, inviterName()), at: Date.now() });
@@ -11178,6 +11182,7 @@ function NewTrack(props: {
   const acceptState = (r: NonNullable<ReturnType<typeof redeemed>>) => meetState({
     known: props.peersKnown,
     usable: usableAddress(r.addr),
+    sharedNet: addressKind(r.addr) === 'private',
     connected: props.connectedNow(r.inviter),
     // A connection, a message or an admission shows the box reached them, also one that came and
     // went between two reads of the contacts.
@@ -11203,7 +11208,7 @@ function NewTrack(props: {
 
   return (
     <>
-      <TrackHead title={tr('caStartSomething')} onContext={props.onContext} />
+      <TrackHead title={tr(job() === null ? 'caStartSomething' : JOB_TITLE[job()!])} step={job() !== null} onContext={props.onContext} />
       <SpendBar spend={props.spend} error={props.spendError} now={props.now} actions={props.actions} />
       <div class="stream" ref={page} data-meet-page={job() ?? 'choose'} onPaste={(e) => {
         const text = e.clipboardData?.getData('text/plain') ?? '';
@@ -11232,7 +11237,7 @@ function NewTrack(props: {
           when={mineLive()}
           fallback={
             <div class="empty-track" data-new-track>
-              <h2 data-meet-title={job() === 'added' ? '' : undefined} tabindex={-1}>{tr('meetGetAddedTitle')}</h2>
+              <Show when={showLegacyIntroductionUi}><h2>{tr('meetGetAddedTitle')}</h2></Show>
               <p class="hint" data-own-id-send-to>{tr('meetGetAddedHint')}</p>
               <label class="meet-field">
                 <span class="hint">{tr('meetOwnName')}</span>
@@ -11603,11 +11608,11 @@ function NewTrack(props: {
                 const key = v.invitee || invitee();
                 rememberInvite(props.ownId, key, inviteeName(), v.expires_at_ms, { made: Date.now(), present: props.connectedNow(key), known });
                 setInviteCopied(null);
-                setMade({ link: v.invite_link, until: v.expires_at_ms, name: inviteeName().trim() });
+                setMade({ link: v.invite_link, until: v.expires_at_ms, name: inviteeName().trim(), sharedNet: addressKind(addr()) === 'private' });
               });
             }}
           >
-            <h2 data-meet-title={job() === 'add' ? '' : undefined} tabindex={-1}>{tr('meetAddTitle')}</h2>
+            <Show when={showLegacyIntroductionUi}><h2>{tr('meetAddTitle')}</h2></Show>
             <Show when={!stating('create') && !made()} fallback={<Show when={stating('create')}><Answered which="create" line={`${who(inviteeName())} · ${daysLine()}`} /></Show>}>
               {/* Once read, the long text goes away: nobody has to look at an id. */}
               <Show when={asked().ok} fallback={<>
@@ -11658,6 +11663,7 @@ function NewTrack(props: {
                   <Show when={inviteCopied()} fallback={<p class="hint" data-meet-send-only>{tr('meetSendOnly', who(m().name))}</p>}>
                     {(c) => <p class="hint" role="status" data-invite-copied>{c() === 'ok' ? tr('meetInviteCopied', who(m().name)) : tr(c() === 'share' ? 'meetShareFailed' : 'meetInviteCopyFailed')}</p>}
                   </Show>
+                  <Show when={m().sharedNet}><p data-meet-same-net>{tr('meetSameNetwork', who(m().name))}</p></Show>
                   <p class="hint">{tr('meetReadYours', who(m().name))}</p>
                   <Code id={props.ownId} own />
                   <p data-meet-next-news>{tr('meetNextNews', who(m().name))}</p>
@@ -11714,7 +11720,7 @@ function NewTrack(props: {
               });
             }}
           >
-            <h2 data-meet-title={job() === 'accept' ? '' : undefined} tabindex={-1}>{tr('caAcceptAnInvite')}</h2>
+            <Show when={showLegacyIntroductionUi}><h2>{tr('caAcceptAnInvite')}</h2></Show>
             <Show when={!stating('redeem') && !redeemed()} fallback={<Show when={stating('redeem')}><Answered which="redeem" line={tr('caInviteLink')} /></Show>}>
               <p class="hint">{tr('caPasteABitsovInviteLinkSomeoneSentYouYour')}</p>
               <textarea data-invite-token rows={3} placeholder={tr('caInviteLink')} value={token()} onInput={(e) => { if (route(e.currentTarget.value)) return; setStopped(null); setToken(e.currentTarget.value); }} aria-label={tr('caInviteLink')} />

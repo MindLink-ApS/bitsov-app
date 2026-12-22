@@ -4,7 +4,7 @@ import { ACCEPT_WAIT_MS, meetState, type MeetFacts } from '../src/control/meetSt
 
 afterEach(() => setLanguagePref('en'));
 
-const ready: MeetFacts = { known: true, usable: true, connected: true, reached: true, waited: 0, session: true, cost: 3000, funds: 3000, approved: true, keepsDialing: true, remote: false };
+const ready: MeetFacts = { known: true, usable: true, sharedNet: false, connected: true, reached: true, waited: 0, session: true, cost: 3000, funds: 3000, approved: true, keepsDialing: true, remote: false };
 const linked = "You're connected with Anna.";
 
 // Each row changes one fact from "everything works".
@@ -22,6 +22,9 @@ it.each<[string, Partial<MeetFacts>, string, string | undefined, boolean]>([
   ['a minute later', { connected: false, reached: false, waited: ACCEPT_WAIT_MS }, 'Your box has not reached Anna yet.', 'Is their computer on? Your box keeps trying by itself.', false],
   ['a minute later, an older box', { connected: false, reached: false, waited: ACCEPT_WAIT_MS, keepsDialing: false }, 'Your box has not reached Anna yet.', 'Quit BitSov and open it again to try now.', false],
   ['a minute later, over the link', { connected: false, reached: false, waited: ACCEPT_WAIT_MS, keepsDialing: false, remote: true }, 'Your box has not reached Anna yet.', 'Ask them if their box is on.', false],
+  ['a minute later, an address on a shared private network', { connected: false, reached: false, waited: ACCEPT_WAIT_MS, sharedNet: true }, 'Your box has not reached Anna yet.', 'You are probably not on the same private network. Open Tailscale on both computers.', false],
+  ['the same, but not a minute yet', { connected: false, reached: false, waited: ACCEPT_WAIT_MS - 1, sharedNet: true }, 'Anna is saved, but not connected yet.', undefined, false],
+  ['the same, connected', { sharedNet: true }, linked, 'You can write now.', true],
   ['an address no box can dial', { connected: false, usable: false }, 'Anna is saved, but the address in the invite can’t be used.', 'Ask them for a new invite.', false],
 ])('%s', (_name, change, line, next, canWrite) => {
   const state = meetState({ ...ready, ...change }, 'Anna');

@@ -14,6 +14,8 @@ export type MeetFacts = {
   known: boolean;
   /** The invite carries an address a box can dial. */
   usable: boolean;
+  /** That address only works on one shared private network. */
+  sharedNet: boolean;
   connected: boolean;
   /** The box has had contact with them at some point. */
   reached: boolean;
@@ -48,5 +50,7 @@ export function meetState(f: MeetFacts, name: string): { line: string; next?: st
   if (!f.known) return say(tr('inviteSaved', name));
   if (f.reached) return say(tr('inviteSavedAway', name));
   if (f.waited < ACCEPT_WAIT_MS) return say(tr('inviteSavedNotConnected', name));
+  // Two boxes on different private networks is the usual reason then, and waiting does not help it.
+  if (f.sharedNet) return say(tr('contactNotReachedYet', name), tr('meetNotSameNetwork'));
   return say(tr('contactNotReachedYet', name), tr(f.keepsDialing ? 'meetRetries' : f.remote ? 'contactNotReachedAsk' : 'contactNotReachedReopen'));
 }

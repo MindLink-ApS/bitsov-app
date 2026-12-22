@@ -6,6 +6,8 @@ import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { setLanguagePref } from '../src/i18n';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF } from '../src/control/ownerApproval';
 import { addRequest, addRequestToken, inviteText, readAddRequest, readInviteText, rememberOwnName } from '../src/control/addRequest';
+import { HOME_RANGES, PRIVATE_RANGE } from '../src/control/inviteAddress';
+import { edges } from './helpers/ipv4Range';
 import { personCode } from '../src/control/personCode';
 import { petnameOf, resetContactsForTests, setPetname } from '../src/control/petnames';
 import { resetSelfNamesForTests } from '../src/control/selfName';
@@ -97,6 +99,18 @@ describe('one job at a time', () => {
     expect(document.getElementById(nav.getAttribute('aria-labelledby')!)!.textContent).toBe('What would you like to do?');
     expect(nav.querySelectorAll('ul > li > button[type="button"]')).toHaveLength(3);
     expect(rows.every((r) => r.tabIndex === 0)).toBe(true);
+  });
+
+  it('has one heading: the page’s, then the job’s name', async () => {
+    await open(null);
+    const h1 = () => [...mount.querySelectorAll('.track h1')].map((h) => h.textContent);
+    expect(h1()).toEqual(['Start something']);
+    for (const [job, title] of [['added', 'Get added by someone'], ['add', 'Add someone'], ['accept', 'Accept an invitation']] as const) {
+      await pick(job);
+      expect(h1()).toEqual([title]);
+      expect([...mount.querySelectorAll('[data-meet-page] h2')].map((h) => h.textContent)).toEqual([]);
+      press('[data-meet-back]');
+    }
   });
 
   it.each([['added', '[data-own-request-copy]'], ['add', '[data-invite-create]'], ['accept', '[data-invite-redeem]']] as const)('%s shows only itself, moves the reader there, and goes back to its row', async (job, field) => {
@@ -258,6 +272,24 @@ describe('the one who invites', () => {
     expect(readInviteText(copied[0])).toEqual({ invite: LINK, from: { id: SAMPLE_OWN_ID.toLowerCase(), name: 'Anna' } });
     // No share sheet in this web view: no button for one.
     expect($('[data-invite-share]')).toBeNull();
+  });
+
+  it.each([
+    ['the shared private range', `${edges(PRIVATE_RANGE).last}:9736`, 'Bo must be on the same private network as you, such as Tailscale.'],
+    ['a public address', '203.0.113.5:9736', null],
+    ['the same home', `${edges(HOME_RANGES[0]).last}:9736`, null],
+  ])('says who can use the invitation only for %s', async (_which, address, line) => {
+    await open('add', (source) => {
+      const ask = source.inviteOwnAsk;
+      // The box states the address it signs: that one counts, not the field.
+      source.inviteOwnAsk = async (r) => ({ ...await ask(r), address });
+    });
+    type('[data-invitee]', addRequest(BO, 'Bo'));
+    press('[data-invite-create-submit]');
+    await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
+    press('[data-invite-own-approve]');
+    await vi.waitFor(() => expect($('[data-meet-ready]')).not.toBeNull());
+    expect($('[data-meet-same-net]')?.textContent ?? null).toBe(line);
   });
 
   it('a code that differs stops it: nothing is approved and the paste is gone', async () => {
