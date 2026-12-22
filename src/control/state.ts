@@ -676,7 +676,7 @@ export const NOT_ANSWERING_AFTER_MS = 5_000;
 export const STALE_OVERVIEW_NOT_ANSWERING_MS = 180_000;
 
 /** Host errors that mean "could not reach the node right now", not a verdict from it. */
-const TRANSIENT_NODE_ERROR = /connection[ _](refused|lost|closed)|ECONN|network[ _]error|failed to fetch|timed?[ _]out|unreachable|remote unavailable|remote handshake limit or endpoint unavailable|remote_handshake_unavailable/i;
+const TRANSIENT_NODE_ERROR = /connection[ _](refused|lost|closed)|\bECONN|network[ _]error|failed to fetch|timed?[ _]out|unreachable|remote unavailable|remote handshake limit or endpoint unavailable|remote_handshake_unavailable/i;
 
 export function transientNodeError(error: string | null | undefined): boolean {
   return !!error && TRANSIENT_NODE_ERROR.test(error);
@@ -718,6 +718,8 @@ export function nodePill(input: {
   remote?: boolean;
   /** A phone has no local node: until it is paired to a remote one it is simply not connected. */
   phone?: boolean;
+  /** The box this app started has ended by itself: the host saw its process go. */
+  stopped?: boolean;
   retryAfterSecs?: number | null;
   ready: boolean;
   error: string | null;
@@ -733,6 +735,7 @@ export function nodePill(input: {
    */
   statusChecked?: boolean;
 }): Pill {
+  if (input.stopped) return { tone: 'err', text: t('uiNodeStopped'), live: false, stuck: true };
   if (input.phone && !input.remote) return { tone: 'idle', text: t('uiConnectToYourNode'), live: false };
   // One short line: the wait and its seconds are said once, where the retry is (the offline card's note).
   if (input.retryAfterSecs) return { tone: 'warn', text: t('uiNotConnected'), live: false, stuck: true };

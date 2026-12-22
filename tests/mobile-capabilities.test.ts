@@ -15,6 +15,7 @@ const commands = (raw: string): string[] =>
  */
 const desktopOnly: Record<string, string> = {
   'allow-window-hide': 'the Mac hides its window and keeps the box running; a phone has no such window',
+  'allow-app-quit': 'quits BitSov, box first, when the box on this computer did not start or has stopped; a phone runs no box',
 };
 
 /**

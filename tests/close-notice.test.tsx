@@ -44,3 +44,12 @@ it('a window that could not hide says nothing', async () => {
   await expect(setup(false).hide()).rejects.toBe('window_hide is not available here');
   expect(card()).toBeNull();
 });
+
+it('read in the app: later allowing notifications does not say it a second time', async () => {
+  invoke.mockResolvedValue(false);
+  const notice = setup(true);
+  await notice.hide();
+  root.querySelector<HTMLButtonElement>('[data-close-notice-ok]')!.click();
+  await notice.hide();
+  expect(invoke).toHaveBeenLastCalledWith('window_hide', { noticesAllowed: false });
+});

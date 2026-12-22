@@ -6,17 +6,19 @@ import { t as tr } from '../i18n';
 const READ = 'bitsov.closeNotice.read';
 const read = () => { try { return localStorage.getItem(READ) === 'true'; } catch { return false; } };
 
+/** One for the app: a window closed while the box starts is said once the shell that follows is there. */
+const [due, setDue] = createSignal(false);
+
 /**
  * The first time the Mac window hides with the box still running, that is said
  * once: as a notification where the person allowed them, else in the app, on a
  * card that is there when the window opens again. The host answers which it was.
  */
 export function createCloseNotice(noticesAllowed: () => boolean) {
-  const [due, setDue] = createSignal(false);
   return {
     due,
     hide: async () => {
-      const told = await invoke<boolean>('window_hide', { noticesAllowed: noticesAllowed() });
+      const told = await invoke<boolean>('window_hide', { noticesAllowed: noticesAllowed() && !read() });
       setDue(told === false && !read());
     },
     gotIt: () => { try { localStorage.setItem(READ, 'true'); } catch { /* Said again after the next close. */ } setDue(false); },
