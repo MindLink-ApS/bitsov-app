@@ -1276,6 +1276,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
       if (asked.kind === 'invite_accept') return { kind: 'invite_accept', inviter_pubkey: hex('b'), addr: '35.204.77.3:9735' };
       return { kind: 'invite_cancel', invite_id: asked.terms.invite_id };
     },
+    inviteOwnSettle: () => refuse('invite_unknown', tr('inviteUnknownCreate')),
     filePrice: () => ok({ principal_msat: FILE_PRICE_MSAT, max_routing_fee_msat: 5000, total_msat: FILE_PRICE_MSAT + 5000 }),
     fileSend: async (recipient, filename, mime, dataB64, maxMsat, firstContactMsat) => {
       if (allIn(FILE_PRICE_MSAT) > maxMsat) return refuse('price_changed', tr('caPriceAboveConfirmedCeiling'));

@@ -296,10 +296,74 @@ async fn own_client(state: &NodeState) -> Result<(String, DeviceSigningKey, Stri
 async fn invitee_of(state: &NodeState, invite_id: &str) -> Result<String, ActionError> {
     let list: Vec<Value> = get_json(state, "/invites").await.map_err(ActionError::node)?;
     list.iter()
-        .find(|i| i["invite_id"] == invite_id)
+        .find(|i| listed_id(i) == Some(invite_id))
         .and_then(|i| i["invitee_pubkey"].as_str())
         .map(str::to_owned)
         .ok_or_else(|| ActionError::invalid("That invite is no longer listed. Nothing was changed."))
+}
+
+/// An invite's id in the box's list (`id`; `invite_id` in older answers).
+fn listed_id(entry: &Value) -> Option<&str> {
+    entry["id"].as_str().or_else(|| entry["invite_id"].as_str())
+}
+
+/// An act whose answer was lost: the box may have done it. Never "nothing was made" without proof.
+pub(crate) fn unknown(asked: &Asked) -> ActionError {
+    ActionError::new("invite_unknown", match asked {
+        Asked::InviteCreate { .. } => "We do not know whether the invite was made. Check again before you make a new one.",
+        Asked::InviteAccept { .. } => "We do not know whether the invite was accepted. Check again before you accept it anew.",
+        Asked::InviteCancel { .. } => "We do not know whether the invite was cancelled. Check again.",
+    })
+}
+
+/// The answer to a posted approval was lost or unreadable (no answer from the box, an unreadable
+/// one, or a failure it did not say was before the act): the act may have happened.
+fn answer_lost(e: &ActionError) -> bool {
+    matches!(e.code.as_ref(), "node" | "approval_unsaved")
+}
+
+/// Settle an act whose answer was lost by reading what the box lists (read only): its own
+/// invites for a create or a cancel, its contacts for an accept. `known_before`: the inviter was
+/// already a contact before the accept, so the contacts list cannot tell.
+pub(crate) async fn settle(state: &NodeState, asked: &Asked, signed: &Terms, known_before: bool) -> Result<Done, ActionError> {
+    match asked {
+        Asked::InviteCreate { invitee_pubkey, expiry_unix, .. } => {
+            let list: Vec<Value> = get_json(state, "/invites").await.map_err(|_| unknown(asked))?;
+            // This very invite: the invitee and the end that were signed, still open. The box
+            // refuses a second open invite for one person, so no other can match.
+            let made = list.iter().find(|i| i["invitee_pubkey"].as_str().is_some_and(|p| p.eq_ignore_ascii_case(invitee_pubkey))
+                && i["expiry_unix"].as_u64() == Some(*expiry_unix) && i["state"] == "pending");
+            match made {
+                Some(i) => {
+                    let id = listed_id(i).ok_or_else(|| unknown(asked))?.to_owned();
+                    let token = i["invite_token_b64"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| unknown(asked))?;
+                    Ok(Done::InviteCreate { invite_id: id, invite_link: format!("bitsov://invite/{token}"), invitee: invitee_pubkey.clone(), expires_at_ms: expiry_unix * 1000 })
+                }
+                None => Err(not_done(asked, &ActionError::node("Your box lists no such invite."))),
+            }
+        }
+        Asked::InviteCancel { invite_id } => {
+            let list: Vec<Value> = get_json(state, "/invites").await.map_err(|_| unknown(asked))?;
+            match list.iter().find(|i| listed_id(i) == Some(invite_id)) {
+                Some(i) if i["state"] == "pending" => Err(not_done(asked, &ActionError::node("Your box still lists the invite as open."))),
+                _ => Ok(Done::InviteCancel { invite_id: invite_id.clone() }),
+            }
+        }
+        Asked::InviteAccept { .. } => {
+            if known_before { return Err(unknown(asked)); }
+            let peers: Vec<Value> = get_json(state, "/peers").await.map_err(|_| unknown(asked))?;
+            if peers.iter().any(|p| p["node_id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(&signed.peer))) {
+                Ok(Done::InviteAccept { inviter_pubkey: signed.peer.to_ascii_lowercase(), addr: signed.address.clone() })
+            } else {
+                Err(not_done(asked, &ActionError::node("Your box does not list the inviter.")))
+            }
+        }
+    }
+}
+
+async fn listed_peer(state: &NodeState, peer: &str) -> Option<bool> {
+    let peers: Vec<Value> = get_json(state, "/peers").await.ok()?;
+    Some(peers.iter().any(|p| p["node_id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(peer))))
 }
 
 /// The create terms from the form, as the owner-only route takes them.
@@ -383,16 +447,31 @@ where
     if now_client.as_deref() != Some(client) {
         return Err(changed());
     }
-    let answer = owner_approval::post_approve(state, &path, key_id, &signature).await
-        .map_err(|e| not_done(&asked, &e))?;
-    carried_out(&answer["result"], asked, &first.invite)
+    // For an accept, whether the inviter was a contact already: the contacts list settles a lost answer only if not.
+    let known_before = match &asked {
+        Asked::InviteAccept { .. } => listed_peer(state, &first.invite.peer).await.unwrap_or(true),
+        _ => false,
+    };
+    let answer = match owner_approval::post_approve(state, &path, key_id, &signature).await {
+        Ok(answer) => answer,
+        // The box said it refused, or that the act failed after the approval: proof nothing was done.
+        Err(e) if !answer_lost(&e) => return Err(not_done(&asked, &e)),
+        // No readable answer: what happened is read, never assumed.
+        Err(_) => return settle(state, &asked, &first.invite, known_before).await,
+    };
+    match carried_out(&answer["result"], asked.clone(), &first.invite) {
+        // The box answered that it did the act, but what it did cannot be read: read the lists.
+        Err(e) if e.code == "invite_unreadable" => settle(state, &asked, &first.invite, known_before).await,
+        done => done,
+    }
 }
 
 /// What the box reports it did, checked against what was signed.
 fn carried_out(result: &Value, asked: Asked, signed: &Terms) -> Result<Done, ActionError> {
     let kept = asked.clone();
+    // The box answered that it did the act: an unreadable part is not proof it was not done.
     let text = |name: &str| result[name].as_str().map(str::to_owned)
-        .ok_or_else(|| not_done(&kept, &ActionError::node("Your box returned an unreadable invite.")));
+        .ok_or_else(|| ActionError::new("invite_unreadable", "Your box returned an unreadable invite."));
     Ok(match asked {
         Asked::InviteCreate { invitee_pubkey, expiry_unix, .. } => Done::InviteCreate {
             invite_id: text("invite_id")?,

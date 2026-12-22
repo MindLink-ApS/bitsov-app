@@ -103,7 +103,7 @@ import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
-import type { InviteOwnAsk, InviteOwnRequest, PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
+import type { InviteOwnAsk, InviteOwnDone, InviteOwnRequest, PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
 import {
   doorCard,
   gateWords,
@@ -2299,6 +2299,8 @@ export function ControlCenter(props: Props) {
     quote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
     signal: async (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => {
       const r = await act(() => source.callSignal(peer, kind, plaintext, maxMsat, minutes, maxHangupMsat));
+      // Their box has not opened for a call from this one: said with their name, in the call's own words.
+      if (!r.ok && r.error.code === 'call_not_admitted') return { ok: false, error: { ...r.error, message: tr('callNotOpened', peerPlainName(peer)) } };
       if (!r.ok && (needsApproval(r.error) || r.error.code === 'grant_ended' || r.error.code === 'spend_refused' || /token lacks.*spend|403/i.test(r.error.message))) setCallApproval(true);
       void loadBudget();
       void loadWallet();
@@ -2412,6 +2414,7 @@ export function ControlCenter(props: Props) {
     quote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
     signal: async (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => {
       const r = await act(() => source.callSignal(peer, kind, plaintext, maxMsat, minutes, maxHangupMsat));
+      if (!r.ok && r.error.code === 'call_not_admitted') return { ok: false, error: { ...r.error, message: tr('callNotOpened', peerPlainName(peer)) } };
       void loadBudget();
       void loadWallet();
       return r;
@@ -11296,7 +11299,8 @@ function NewTrack(props: {
     const asked = askRevision;
     const ask = await props.source.inviteOwnAsk(request);
     if (!mounted || asked !== askRevision) return null;
-    if (request.kind === 'create' && ask.peer.toLowerCase() !== request.invitee.toLowerCase()) throw { code: 'invalid', message: tr('meetStatedOther') };
+    // Compared as the host reads an id (trimmed, lower case): spaces around a pasted id are not another person.
+    if (request.kind === 'create' && ask.peer.trim().toLowerCase() !== request.invitee.trim().toLowerCase()) throw { code: 'invalid', message: tr('meetStatedOther') };
     return ask;
   };
   const [inviteeName, setInviteeName] = createSignal('');
@@ -11339,7 +11343,20 @@ function NewTrack(props: {
       // The box uses up the stated act when it is approved: whatever happens, the
       // next press asks anew. Nothing is asked or signed again by itself.
       let done;
-      try { done = await props.source.inviteOwnApprove(a.op_id, a.approval_message, a.asked); } finally { setOwnAsk(null); }
+      setLost(null);
+      try { done = await props.source.inviteOwnApprove(a.op_id, a.approval_message, a.asked); }
+      catch (e) {
+        // The answer was lost: the act may have happened. Kept, to be settled by reading the box.
+        if (asActionError(e).code === 'invite_unknown') setLost({ which, ask: a, invited, form, known, knownBefore: before?.has(a.peer.toLowerCase()) ?? true });
+        throw e;
+      } finally { setOwnAsk(null); }
+      applyDone(done, { invited, form, known, before });
+    });
+  };
+  /** What an approved invite act did, kept and shown. */
+  const applyDone = (done: InviteOwnDone, at: { invited: string; form: number; known: boolean; before: ReadonlyMap<string, unknown> | null | undefined }) => {
+    const { invited, form, known, before } = at;
+    {
       if (done.kind === 'invite_create') {
         rememberInvite(props.ownId, done.invitee, invited, done.expires_at_ms, { made: Date.now(), present: props.connectedNow(done.invitee), known });
         setCancelled(false);
@@ -11353,6 +11370,19 @@ function NewTrack(props: {
         setMade(null);
         setCancelled(true);
       }
+    }
+  };
+  /** An approved act whose answer was lost, until reading the box settles it. */
+  const [lost, setLost] = createSignal<{ which: 'create' | 'redeem'; ask: InviteOwnAsk; invited: string; form: number; known: boolean; knownBefore: boolean } | null>(null);
+  /** Read what the box lists now: the act was done (shown as if answered), or it was not (said so). */
+  const checkLost = () => {
+    const l = lost();
+    if (!l) return;
+    void run(l.which, async () => {
+      const signed = { peer: l.ask.peer, address: l.ask.address, expiry_unix: l.ask.expiry_unix, invite: '-' };
+      const done = await props.source.inviteOwnSettle(l.ask.asked, signed, l.knownBefore);
+      setLost(null);
+      applyDone(done, { invited: l.invited, form: l.form, known: l.known, before: null });
     });
   };
   /** Cancelling the invite just made: asked and shown like creating it. */
@@ -11365,6 +11395,17 @@ function NewTrack(props: {
       if (ask) setOwnAsk({ which: 'create', ask });
     });
   };
+  /** A lost answer: what we know, and one way to find out (reading only). */
+  const LostCheck = (p: { which: 'create' | 'redeem' }) => (
+    <Show when={lost()?.which === p.which ? lost() : null}>
+      {(l) => (
+        <div class="approval" data-invite-lost={l().ask.kind}>
+          <p>{tr(l().ask.kind === 'invite_create' ? 'inviteUnknownCreate' : l().ask.kind === 'invite_accept' ? 'inviteUnknownAccept' : 'inviteUnknownCancel')}</p>
+          <button type="button" class="secondary" data-invite-check disabled={busy()} onClick={checkLost}>{tr('inviteCheckAgain')}</button>
+        </div>
+      )}
+    </Show>
+  );
   /** The stated act, in the box's own signed fields. */
   const OwnConfirm = (p: { which: 'create' | 'redeem' }) => (
     <Show when={ownAsk()?.which === p.which ? ownAsk()!.ask : null}>
@@ -11803,6 +11844,7 @@ function NewTrack(props: {
             <Show when={errs.create && errs.create !== MONEY_NOT_READY ? errs.create : null}>
               {(e) => <SoftError message={e()} summary={inviteProblem(e(), 'create')} data="invite-create-error" />}
             </Show>
+            <LostCheck which="create" />
           </form>
 
           <form
@@ -11854,6 +11896,7 @@ function NewTrack(props: {
             <Show when={errs.redeem && errs.redeem !== MONEY_NOT_READY ? errs.redeem : null}>
               {(e) => <SoftError message={e()} summary={inviteProblem(e(), 'redeem')} data="invite-redeem-error" />}
             </Show>
+            <LostCheck which="redeem" />
           </form>
           </Show>
         </div>
