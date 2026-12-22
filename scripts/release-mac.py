@@ -2,9 +2,11 @@
 """Release checks for scripts/package-mac.sh --release (the signet beta DMG).
 
   inputs    refuse to build unless every release input is there and real
-  inspect   read the finished app: the hub and flags are in it, the bundled
-            box is the pinned one for the expected tag
+  inspect   read the finished app: the hub and flags are in it, its version
+            (Info.plist, the DMG name, what the app shows) is this drop's,
+            the bundled box is the pinned one for the expected tag
   manifest  write the public manifest beside the DMG
+  redact    copy the signing log through, without the signing identity
 
 Reads files and the environment only. It never opens or runs the app or the
 box, and it never prints a hub address or key: only the hub id, shortened.
@@ -16,6 +18,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -39,7 +42,10 @@ LN_KEY = re.compile(r"^0[23][0-9a-f]{64}$")
 LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
 # Documentation and benchmarking ranges: never a hub anyone serves.
 NOT_SERVED = [ipaddress.ip_network(n) for n in (
-    "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "2001:db8::/32")]
+    "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15", "192.0.0.0/24",
+    "2001:db8::/32", "3fff::/20", "2001:2::/48")]
+# IPv6 forms that carry an IPv4 address (mapped, NAT64): judged as that address.
+NAT64 = ipaddress.ip_network("64:ff9b::/96")
 # Names that never resolve to a served hub (RFC 2606, RFC 6761).
 NOT_SERVED_NAMES = ("invalid", "test", "example", "localhost")
 EXAMPLE_DOMAINS = ("example.com", "example.net", "example.org")
@@ -55,6 +61,10 @@ def host_problem(host):
         ip = ipaddress.ip_address(host[1:-1] if host.startswith("[") and host.endswith("]") else host)
     except ValueError:
         ip = None
+    if ip is not None and ip.version == 6:
+        inner = ip.ipv4_mapped or ip.sixtofour or (ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF) if ip in NAT64 else None)
+        if inner is not None:
+            return host_problem(str(inner))
     if ip is not None:
         if any(ip in net for net in NOT_SERVED if net.version == ip.version):
             return "a documentation or test address"
@@ -167,6 +177,27 @@ def sha256(path):
     return h.hexdigest()
 
 
+def version_problems(app, version, dmg_name, flags):
+    """The drop's version, everywhere a tester sees it: Info.plist, the DMG name, the app."""
+    problems = []
+    try:
+        with (Path(app) / "Contents/Info.plist").open("rb") as f:
+            info = plistlib.load(f)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        info = None
+        problems.append("the built app has no readable Info.plist")
+    if info is not None:
+        for key in ("CFBundleShortVersionString", "CFBundleVersion"):
+            if info.get(key) != version:
+                problems.append(f"the built app's Info.plist {key} is {info.get(key)!r}, not BITSOV_APP_VERSION {version!r}")
+    if re.fullmatch(rf"BitSov_{re.escape(version)}_(aarch64|x86_64)\.dmg", dmg_name) is None:
+        problems.append(f"the DMG would be named {dmg_name!r}, not for version {version!r}")
+    # What the app shows, as the frontend recorded it: missing, null or empty is not this version.
+    if flags is not None and flags.get("app_version") != version:
+        problems.append(f"the app shows version {flags.get('app_version')!r}, not {version!r}")
+    return problems
+
+
 def cmd_inspect(args):
     env = os.environ
     app = Path(args.app)
@@ -184,8 +215,11 @@ def cmd_inspect(args):
     except (OSError, ValueError):
         flags = None
         problems.append("the frontend build wrote no build-flags.json")
+    problems += version_problems(app, env["BITSOV_APP_VERSION"], args.dmg_name, flags)
     if flags is not None:
         for key, want in expected_flags(env).items():
+            if key == "app_version":
+                continue
             if flags.get(key) != want:
                 problems.append(f"the frontend was built with {key}={flags.get(key)!r}, not {want!r}")
     box = app / "Contents/MacOS/konsensus"
@@ -227,7 +261,8 @@ def cmd_manifest(args):
         ("call_video", flags["call_video"]),
         ("call_seal", flags["call_seal"]),
         ("rail_advanced", flags["rail_advanced"]),
-        ("notarized", "yes" if env.get("BITSOV_MAC_NOTARY_PROFILE") else "no"),
+        # What the stapler check found on the finished DMG and app, not what was asked for.
+        ("notarized", "yes" if args.stapled == "yes" else "no"),
         ("built", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")),
     ]
     text = "".join(f"{k}: {v}\n" for k, v in rows)
@@ -235,6 +270,22 @@ def cmd_manifest(args):
     out.write_text(text)
     print(f"== manifest ({out.name}) ==")
     print(text, end="")
+    return 0
+
+
+IDENTITY_LINE = re.compile(r"^\s*(Authority|TeamIdentifier|origin|Signature|Identifier)=|Developer ID|Apple Development|Apple Distribution|\([A-Z0-9]{10}\)")
+
+
+def cmd_redact(_args):
+    """The signing log, line by line, without the signing identity or team."""
+    identity = os.environ.get("BITSOV_MAC_SIGNING_IDENTITY", "-")
+    for line in sys.stdin:
+        if IDENTITY_LINE.search(line):
+            continue
+        if identity not in ("", "-"):
+            line = line.replace(identity, "[signing identity]")
+        sys.stdout.write(line)
+        sys.stdout.flush()
     return 0
 
 
@@ -250,14 +301,17 @@ def main():
     p.add_argument("--dist", required=True)
     p.add_argument("--tag", required=True)
     p.add_argument("--box-sha256", required=True)
+    p.add_argument("--dmg-name", required=True)
     p = sub.add_parser("manifest")
     p.add_argument("--dmg", required=True)
     p.add_argument("--dist", required=True)
     p.add_argument("--arch", required=True)
     p.add_argument("--tag", required=True)
     p.add_argument("--box-sha256", required=True)
+    p.add_argument("--stapled", choices=("yes", "no"), required=True)
+    sub.add_parser("redact")
     args = parser.parse_args()
-    return {"inputs": cmd_inputs, "inspect": cmd_inspect, "manifest": cmd_manifest}[args.cmd](args)
+    return {"inputs": cmd_inputs, "inspect": cmd_inspect, "manifest": cmd_manifest, "redact": cmd_redact}[args.cmd](args)
 
 
 if __name__ == "__main__":

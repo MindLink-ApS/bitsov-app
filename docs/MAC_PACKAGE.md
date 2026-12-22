@@ -363,8 +363,10 @@ Refused inputs (`scripts/release-mac.py inputs`):
 - a hub address that no tester's Mac can reach: documentation and benchmark
   ranges (the CI placeholders among them), loopback, unspecified, link-local,
   multicast, reserved, and `.invalid`, `.test`, `.example`, `.localhost` and
-  `example.*` names. A private address or `.local` name passes only with
-  `BITSOV_HUB_PRIVATE_OK=1`, for a hub on the testers' own network;
+  `example.*` names. An IPv4 address written as IPv6 (mapped `::ffff:`, NAT64
+  `64:ff9b::`, 6to4 `2002::`) is judged as that IPv4 address. A private
+  address or `.local` name passes only with `BITSOV_HUB_PRIVATE_OK=1`, for a
+  hub on the testers' own network; none of the above ever does;
 - the starter balance, its auto step or the beta spend limits not exactly `1`;
 - a funding ceiling that is not a whole number of sats from 1 to 50000 (the owner's ceiling per box), written as the app reads it: ASCII digits, no leading zero, nothing around them;
 - `BITSOV_EXPECT_NODE_TAG` missing or not the tag `scripts/fetch-node-sidecar.sh` pins;
@@ -376,12 +378,20 @@ After the build and the bundle checks, and before signing or imaging
 four hub values, the frontend's `build-flags.json` (written by
 `vite.config.ts` for a release build only) shows the flags asked for, and the
 bundled box is the pinned build of the expected tag (by its pinned sha256; the
-box is never run). The app version is a build input: the bundle, the DMG name
-and the version the app shows (Copy versions) follow it.
+box is never run). The app version is a build input, and the check reads it
+back: the built app's `Info.plist` (`CFBundleShortVersionString`,
+`CFBundleVersion`), the DMG name and the version the app shows (Copy
+versions) must all be `BITSOV_APP_VERSION`.
+
+A release log never names the signing identity or team: the signing output
+is copied through `release-mac.py redact`, and the closing `codesign -dvv` is
+left out.
 
 Beside the DMG, `BitSov_<version>_<arch>.dmg.manifest.txt` lists the DMG
 sha256, arch, app commit and version, box tag and sha256, network, the hub id
-(first 12 characters), the flags, whether it was notarized, and the date. It
+(first 12 characters), the flags, whether it was notarized (what
+`xcrun stapler validate` finds on both the DMG and the app, not whether a
+notary profile was set), and the date. It
 holds no address, key, path or name. Without `--release` nothing changes: the
 CI nightly's `--beta` build with no hub still builds with the starter balance off.
 
