@@ -1738,8 +1738,12 @@ export function createCallEngine(deps: CallDeps) {
       // limit the node can hold (whole minutes, 1-240) is agreed; any other agrees no renewal.
       const renews = limit !== null && Number.isSafeInteger(limit) && limit >= 1 && limit <= ASSUMED_CALL_LIMIT_MINUTES
         && deps.holdRenew?.() === true;
-      const consent: MinutesConsent | undefined = deps.minutes && block !== null && most !== null
-        ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most, ...(renews ? { renew_minutes: limit } : {}) } : undefined;
+      // No renewal agreed (the beta): the most is the first stretch as the card shows it ("at most this for
+      // N minutes"), not the 4-hour ceiling. Going on past it is a press of its own, with its own figure.
+      const first = !renews ? callHoldBounds(q, limit, false).hold : null;
+      const agreedMost = first !== null && most !== null ? Math.min(first, most) : most;
+      const consent: MinutesConsent | undefined = deps.minutes && block !== null && agreedMost !== null
+        ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: agreedMost, ...(renews ? { renew_minutes: limit } : {}) } : undefined;
       if (deps.authorize && !await deps.authorize(peer)) return;
       if (generation !== mediaGeneration || active() || deps.busy?.()) return;
       quote = q;

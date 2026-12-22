@@ -104,6 +104,18 @@ export function renewalMinutes(hold: CallReservation, renewMinutes: number | nul
 }
 
 /**
+ * The minutes one press to go on adds (beta: no renewal agreed before Ring): the first stretch's
+ * minutes again, never past the 4-hour ceiling. The press is a consent of its own for them, at the
+ * hold's pinned per-minute price plus routing fee: it is not held within the most agreed before Ring.
+ */
+export function pressMinutes(hold: CallReservation, firstMinutes: number | null): number {
+  if (firstMinutes === null || !Number.isSafeInteger(firstMinutes) || firstMinutes <= 0) return 0;
+  const minute = hold.per_block_msat + hold.per_block_fee_msat;
+  if (!Number.isSafeInteger(minute) || minute <= 0) return 0;
+  return Math.max(0, Math.min(firstMinutes, CALL_MAX_MINUTES - hold.max_call_minutes));
+}
+
+/**
  * Display only: the minute paid last is the call's last one. The node's call limit
  * is reached, or the next minute would not fit the hold. Reads only the node's
  * own figures already on the view; it pays nothing and stops nothing.
@@ -564,6 +576,10 @@ export function createCallMinutes(opts: {
   const goOn = async (): Promise<void> => {
     const minutes = view.firstMinutes ?? null;
     if (!deps.goOn || !payable() || !view.confirmed || view.goingOn || minutes === null) return;
+    // Taken before the wait: the status poll may replace the reservation meanwhile.
+    const hold = view.reservation;
+    const heldBefore = hold?.max_call_minutes ?? null;
+    const stretchMsat = hold ? pressMinutes(hold, minutes) * (hold.per_block_msat + hold.per_block_fee_msat) : 0;
     emit({ goingOn: true, goOnAnswer: null });
     let r: Outcome<boolean>;
     try { r = await deps.goOn(peer, callId, minutes); } catch (error) { r = { ok: false, error: asActionError(error) }; }
@@ -574,7 +590,9 @@ export function createCallMinutes(opts: {
       goingOn: false,
       goOnAnswer: renewed ? 'gone_on' : lost ? 'unknown' : 'refused',
       goOnRefusal: r.ok ? null : { code: r.error.code, message: r.error.message },
-      ...(lost && view.heldMinutes == null && view.reservation ? { heldMinutes: view.reservation.max_call_minutes } : {}),
+      ...(lost && view.heldMinutes == null && heldBefore !== null ? { heldMinutes: heldBefore } : {}),
+      // The press was its own consent for this stretch: the most this call may hold grows by exactly it.
+      ...(renewed && view.reservationMaxMsat !== null ? { reservationMaxMsat: view.reservationMaxMsat + stretchMsat } : {}),
     });
     // The renewed hold is read at once: its next minute is due as before.
     if (r.ok && r.value && running && !inFlight && !reading) { clearTimeout(timer); timer = undefined; void tick(); }

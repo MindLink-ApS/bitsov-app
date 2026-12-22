@@ -100,7 +100,7 @@ describe('paying the minutes of one outgoing call', () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_790_000_000_000); });
   afterEach(() => { vi.useRealTimers(); });
 
-  function session(node: ReturnType<typeof fakeNode>, pay?: MinutesDeps['pay'], pays = true, hold?: MinutesDeps['hold']) {
+  function session(node: ReturnType<typeof fakeNode>, pay?: MinutesDeps['pay'], pays = true, hold?: MinutesDeps['hold'], most: number = QUOTE.reservation_max_msat!) {
     const views: MinutesView[] = [];
     const stops: MinutesStop[] = [];
     const deps: MinutesDeps = {
@@ -109,7 +109,7 @@ describe('paying the minutes of one outgoing call', () => {
       pay: vi.fn(pay ?? (async (_peer, _call, seq) => { node.settle(seq); return ok(receipt(seq)); })),
     };
     const minutes = createCallMinutes({
-      peer: A, callId: ID, agreedBlockMsat: BLOCK, reservationMaxMsat: QUOTE.reservation_max_msat!, pays, deps, now: () => Date.now(),
+      peer: A, callId: ID, agreedBlockMsat: BLOCK, reservationMaxMsat: most, pays, deps, now: () => Date.now(),
       onChange: (v) => views.push(v), onStop: (s) => stops.push(s),
     });
     const last = () => views[views.length - 1];
@@ -332,6 +332,43 @@ describe('paying the minutes of one outgoing call', () => {
     await s.minutes.refresh();
     expect(s.last().reservation!.max_call_minutes).toBe(4);
     expect(callEndsAt(s.last())).toBe(node.answeredAt + 2 * 60_000);
+  });
+
+  it('beta: the first card\'s most is the first stretch; a press is its own consent for the next, and minute 21 is paid', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 20 });
+    const status = node.status;
+    node.status = () => { const st = status(); return st.next_block_seq >= node.reservation!.max_call_minutes ? { ...st, next_block_due_ms: null } : st; };
+    // The most agreed before Ring: exactly the 20 minutes held, no room for one more.
+    const s = session(node, undefined, true, undefined, 20 * (BLOCK + FEE));
+    const asked: number[] = [];
+    s.deps.goOn = renewing(node, asked);
+    await s.confirmed();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(18 * 60_000);
+    expect(s.last().reservationMaxMsat).toBe(20 * (BLOCK + FEE));
+    await s.minutes.goOn();
+    expect(asked).toEqual([20]);
+    expect(s.last()).toMatchObject({ goOnAnswer: 'gone_on', reservationMaxMsat: 40 * (BLOCK + FEE) });
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    // Minute 21 and on are paid from the stretch pressed; nothing stopped.
+    expect(s.deps.pay).toHaveBeenCalledTimes(22);
+    expect(s.stops).toEqual([]);
+  });
+
+  it('a lost answer keeps the minutes confirmed before the press, even if the poll replaced the hold meanwhile', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 2 });
+    const s = session(node);
+    s.deps.goOn = vi.fn(async () => {
+      node.reservation!.max_call_minutes += 7;
+      await s.minutes.refresh();
+      return fail('call_go_on_unknown');
+    });
+    await s.confirmed();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(1);
+    await s.minutes.goOn();
+    expect(s.last()).toMatchObject({ goOnAnswer: 'unknown', heldMinutes: 2 });
   });
 
   it('a press at the last second goes on; renewed twice, each press once', async () => {
@@ -1480,7 +1517,8 @@ describe('node-routed calls carry audio only, and a dead media session stops the
     const pay = vi.fn(async (_p: string, _c: string, seq: number) => { node.settle(seq); return ok(receipt(seq)); });
     const grantEnds = Date.now() + 4 * 60_000;
     const e = routedEngine(minutesOf(node, pay), {
-      callLimitMinutes: () => 2, callContinuity: () => continuity,
+      // A renewing box (renewals agreed before Ring), so its 10-minute hold is within the consent.
+      callLimitMinutes: () => 2, callContinuity: () => continuity, holdRenew: () => true,
       grant: () => ({ budget_msat: 5_000_000, remaining_msat: 5_000_000, per_call_max_msat: 5_000_000, expires_at_ms: grantEnds, envelopes: null }),
     });
     await e.engine.place(A, 'audio', QUOTE);
@@ -1652,7 +1690,10 @@ describe('node-routed calls carry audio only, and a dead media session stops the
       });
       await e.engine.place(A, 'audio', QUOTE);
       await vi.waitFor(() => expect(offered.length).toBe(1));
-      expect(offered[0]).toEqual({ kind: 400, minutes: CONSENT });
+      // No renewal agreed: the most is the first stretch as the card shows it (10 minutes, the offer and
+      // the closing hangup), not the 4-hour ceiling. Going on past it is a press of its own.
+      const first = 10 * (BLOCK + FEE) + QUOTE.offer_msat! + QUOTE.offer_max_routing_fee_msat + Math.max(QUOTE.signal_msat + QUOTE.signal_max_routing_fee_msat, 1_000);
+      expect(offered[0]).toEqual({ kind: 400, minutes: { ...CONSENT, max_hold_msat: first } });
       await vi.waitFor(() => expect(e.last().minutes?.renews).toBe(false));
     }
   });

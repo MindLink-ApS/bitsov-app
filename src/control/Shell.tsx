@@ -94,7 +94,7 @@ import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANT
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
 import { AUDIO_PLAYOUT_DELAY_MS, createCallVideo, trackVideoSource, type VideoStatus } from './callVideo';
 import { createNodeRoutedConnection, sealLabelScope, type SealState } from './nodeRoutedConnection';
-import { callEndsAt, ENDS_SOON_MS, lastPaidMinute, renewalMinutes, waitUntilPaid, type MinutesDeps, type MinutesView } from './callMinutes';
+import { callEndsAt, ENDS_SOON_MS, lastPaidMinute, pressMinutes, renewalMinutes, waitUntilPaid, type MinutesDeps, type MinutesView } from './callMinutes';
 import { callEndLine, callTotalMsat } from './callEnd';
 import { callLines, isCallControlMessage } from './callHistory';
 import { hostCallSeal, hostMediaBridge, unavailableMediaBridge } from './mediaBridge';
@@ -5390,7 +5390,7 @@ function goOnRefusalWhy(code: string | null, name: string): string {
     case 'grant_exhausted': case 'grant_per_call': return tr('callGoOnWhyBudget');
     case 'grant_ended': return tr('callGoOnWhyApproval');
     case 'grant_velocity': case 'grant_rate_limited': return tr('callGoOnWhyFast');
-    case 'grant_paused': case 'grant_failures_pending': case 'call_renew_spending_closed': return tr('callGoOnWhyPaused');
+    case 'call_renew_spending_closed': return tr('callGoOnWhyPaused');
     case 'call_total_cap': return tr('callGoOnWhyBoxCap');
     case 'call_liquidity_insufficient': case 'call_liquidity_unavailable': return tr('callGoOnWhyChannel');
     case 'call_renew_unsupported': return tr('callGoOnWhyUnsupported');
@@ -5436,7 +5436,7 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
     // A refusal that passes by itself (the breaker) may be pressed again; any other keeps the agreed end.
     const refusal = m().goOnAnswer === 'refused' ? m().goOnRefusal?.code ?? null : null;
     if (m().goOnAnswer === 'refused' && !(refusal && GO_ON_AGAIN.has(refusal))) return null;
-    const adds = renewalMinutes(h, m().firstMinutes ?? null, m().reservationMaxMsat);
+    const adds = pressMinutes(h, m().firstMinutes ?? null);
     return adds > 0 ? { adds, msat: adds * (h.per_block_msat + h.per_block_fee_msat) } : null;
   };
   const refusedWhy = () => goOnRefusalWhy(m().goOnRefusal?.code ?? null, props.name ?? '');
