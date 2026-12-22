@@ -155,7 +155,7 @@ function AppScreen() {
   const [setupWhole, setSetupWhole] = createSignal(false);
   const [setupRestarting, setSetupRestarting] = createSignal(false);
   const waitingAfterSetup = () => setupRestarting() && !showIdentityGate() && !status().error && !networkRefused();
-  createEffect(() => { if (setupRestarting() && status().ready && !pairing().bootstrap) setSetupRestarting(false); });
+  createEffect(() => { if (setupRestarting() && statusReady() && !pairingBootstrap()) setSetupRestarting(false); });
   // Lifted so IdentityGate can stay mounted when ready is false (restart_node
   // clears ready). Restore retry/error must not be gated on ready: IdentityGate
   // must still show restore errors if ready is false.
