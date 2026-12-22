@@ -2,8 +2,8 @@
  * Build flag `VITE_BETA_SPEND_LIMITS` (off by default).
  *
  * When set to the exact value `"1"`, spend limits this app sets up from now on
- * start at the beta figures: at most 6,000 sats a payment and 25,000 sats a
- * week. It never changes a limit the owner already approved, and it never
+ * start at the beta figures: at most 6,000 sats a payment, 12,500 sats a day
+ * and 25,000 sats a week. It never changes a limit the owner already approved, and it never
  * changes a number the node keeps: a raise still needs the owner's Touch ID.
  * src-tauri reads the same flag at build time (`budget::beta_spend_limits`).
  */
@@ -16,13 +16,15 @@ export function betaSpendLimitsEnabled(env?: BetaSpendLimitsEnv): boolean {
 
 /** The requested beta figures. */
 export const BETA_PER_PAYMENT_MSAT = 6_000_000;
+/** Rolling 24 hours, the same as the box's `[spend] max_daily_sats`. */
+export const BETA_DAY_MSAT = 12_500_000;
 export const BETA_WEEK_MSAT = 25_000_000;
 /**
  * A book this app has never saved starts with this all-in limit for its
- * rolling day (mirrors budget.rs `BETA_BOOK_CEILING_MSAT`); its rolling week
- * is `BETA_WEEK_MSAT`, so the day never binds before the week.
+ * rolling day (mirrors budget.rs `BETA_BOOK_CEILING_MSAT`): the beta day. Its
+ * rolling week is `BETA_WEEK_MSAT`.
  */
-export const BETA_BOOK_CEILING_MSAT = BETA_WEEK_MSAT;
+export const BETA_BOOK_CEILING_MSAT = BETA_DAY_MSAT;
 
 /**
  * What the node signs and lets through today, compiled in here so a test can

@@ -1,5 +1,7 @@
 import { t as tr } from '../i18n';
 import type { CallView } from './call';
+import type { BoxBudgetView } from './types';
+import { sats, satUnit } from './format';
 import { STOP_MESSAGE, type MinutesStopCode } from './callMinutes';
 
 /**
@@ -62,7 +64,8 @@ export function callEndLine(v: CallView, name: string): CallEndLine {
   const limit = stop?.limit?.code;
   if (limit === 'budget_exhausted') return extra(tr('caCallEndedContactLimit'), stop?.raw);
   if (limit === 'ceiling_exhausted') return extra(tr('caCallEndedTotalLimit'), stop?.raw);
-  if (limit === 'week_exhausted') return extra(tr('caCallEndedWeekLimit'), stop?.raw);
+  if (limit === 'week_exhausted' || limit === 'box_week_used') return extra(tr('caCallEndedWeekLimit'), stop?.raw);
+  if (limit === 'box_day_used') return extra(tr('caCallEndedDayLimit'), stop?.raw);
   if (limit === 'grant_exhausted') return extra(tr('caCallEndedGrantLimit'), stop?.raw);
   // The paid minutes were used up (the node's call limit, or the hold's end): said as that, never as a lost connection.
   if (timeUsedUp(v)) return extra(tr('caCallEndTimeUsedUp', String(v.timeUsedUp)), stop?.raw ?? v.error);
@@ -84,4 +87,17 @@ export function callEndLine(v: CallView, name: string): CallEndLine {
     // An end nobody worded: a plain generic line; whatever was said goes under Details.
     default: return v.error === null ? extra(tr('callEnded')) : extra(tr('caCallEndStopped'), v.error);
   }
+}
+
+/**
+ * A call's approval used up. Inside a live weekly budget the box opens the
+ * next one by itself, so the owner is never the answer: the box's day or week
+ * when it has no room left (less than a sat), else Call again with what is
+ * left today. Without one: ask the owner, as before.
+ */
+export function grantUsedHint(box: BoxBudgetView | null | undefined): string {
+  if (!box) return tr('caCallNodeGrantApproval');
+  if (box.week_left_msat < 1_000) return tr('caCallBoxWeekUsed');
+  if (box.day_left_msat < 1_000) return tr('caCallBoxDayUsed');
+  return tr('caCallBoxAgain', `${sats(box.day_left_msat, 'down')} ${satUnit(box.day_left_msat, 'down')}`);
 }
