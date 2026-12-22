@@ -1722,12 +1722,12 @@ describe('acting from the track', () => {
     await openShell();
     $<HTMLButtonElement>('[data-track="new"]')!.click();
     await waitFor(() => expect($('[data-invite-create]')).not.toBeNull());
-    expect(text('[data-invite-create] button')).toBe('Approve first');
+    expect(text('[data-invite-create-submit]')).toBe('Approve first');
     host.spend.v = openView();
-    await waitFor(() => expect(text('[data-invite-create] button')).toBe('Create invite'), { timeout: 5000 });
+    await waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Create invite'), { timeout: 5000 });
     type('[data-invitee]', A);
     type('[data-addr]', '203.0.113.5:9735');
-    $<HTMLButtonElement>('[data-invite-create] button')!.click();
+    $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
     await waitFor(() => expect(text('[data-invite-link]')).toContain('bitsov://invite/tok'));
     expect(host.used('invite_create')[0].args).toEqual({ invitee: A, addr: '203.0.113.5:9735', hours: 72 });
   }, 10_000);

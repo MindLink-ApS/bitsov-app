@@ -54,6 +54,8 @@ export type AddRequestRead = { ok: true; id: string; name: string | null } | { o
 
 export function readAddRequest(pasted: string, ownId: string): AddRequestRead {
   const text = pasted.toLowerCase();
+  // An invitation carries its sender's own request too, so it is looked for first.
+  if (text.includes('bitsov://invite/')) return { ok: false, why: 'invite' };
   const found: { id: string; name: string | null }[] = [];
   if (text.includes(MARK)) {
     for (const [, token] of text.matchAll(/(bitsov-add[0-9a-f.]*)/g)) {
@@ -63,11 +65,43 @@ export function readAddRequest(pasted: string, ownId: string): AddRequestRead {
       found.push({ id: parts[1], name: cleanSelfName(name) });
     }
   } else {
-    if (text.includes('bitsov://invite/')) return { ok: false, why: 'invite' };
     for (const [id] of text.matchAll(/(?<![0-9a-z])[0-9a-f]{64}(?![0-9a-z])/g)) found.push({ id, name: null });
   }
   if (found.length === 0) return { ok: false, why: 'none' };
   if (found.some((f) => f.id !== found[0].id || f.name !== found[0].name)) return { ok: false, why: 'several' };
   if (found[0].id === ownId.trim().toLowerCase()) return { ok: false, why: 'own' };
   return { ok: true, ...found[0] };
+}
+
+/** The finished invitation as one text: the link, and the inviter's own request for the name in it. */
+export function inviteText(link: string, ownId: string, ownName: string | null | undefined): string {
+  const said = cleanSelfName(ownName);
+  return `${said ? tr('meetInviteText', said) : tr('meetInviteTextNoName')}\n\n${link}\n\n${addRequestToken(ownId, said ?? '')}`;
+}
+
+/**
+ * The invite link in a pasted text, else the text as it came. `from` is who the text says
+ * it is from: only a claim, to be used when the box states the same id as the inviter.
+ */
+export function readInviteText(pasted: string): { invite: string; from: { id: string; name: string | null } | null } {
+  const link = /bitsov:\/\/invite\/[A-Za-z0-9_-]+/.exec(pasted);
+  if (!link) return { invite: pasted.trim(), from: null };
+  const rest = readAddRequest(pasted.replace(link[0], ''), '');
+  return { invite: link[0], from: rest.ok && pasted.toLowerCase().includes(MARK) ? { id: rest.id, name: rest.name } : null };
+}
+
+const OWN_NAME_KEY = 'bitsov.meet.name.v1';
+/** The name this person last put on a request or an invitation, on this device. Null when they never chose one. */
+export function readOwnName(box: string): string | null {
+  try {
+    const all = JSON.parse(localStorage.getItem(OWN_NAME_KEY) ?? 'null') as Record<string, unknown> | null;
+    const name = all?.[box.toLowerCase()];
+    return typeof name === 'string' ? name : null;
+  } catch { return null; }
+}
+export function rememberOwnName(box: string, name: string): void {
+  try {
+    const all = JSON.parse(localStorage.getItem(OWN_NAME_KEY) ?? 'null') as Record<string, unknown> | null;
+    localStorage.setItem(OWN_NAME_KEY, JSON.stringify({ ...(all && typeof all === 'object' ? all : {}), [box.toLowerCase()]: name }));
+  } catch { /* private mode: they type it again */ }
 }

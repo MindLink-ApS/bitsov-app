@@ -1106,8 +1106,8 @@ describe('invisible payments in the composer and the context panel', () => {
     await waitFor(() => expect($('[data-new-track]')).not.toBeNull());
     expect($('[data-intro-mine]')).toBeNull();
     expect($('[data-intro-open]')).toBeNull();
-    expect(text('[data-new-track]')).toContain('Share your node id');
-    expect(text('[data-new-track]')).toContain('Browse');
+    expect(text('[data-new-track]')).toContain('Get added by someone');
+    expect(text('.send-next')).toContain('Browse');
     $<HTMLButtonElement>('[data-track="discover"]')!.click();
     await waitFor(() => expect($('[data-panel="discover"]')).not.toBeNull());
     expect(text('[data-panel="discover"]')).toMatch(/profile/i);
@@ -1242,7 +1242,9 @@ describe('invisible payments in the composer and the context panel', () => {
           scenario === 'edited introduction' ? 'bitsov://introduce#another-card' : INTRO,
         );
       } else {
-        expect($<HTMLInputElement>('[data-invitee]')!.value).toBe(scenario === 'reopened untouched Start' ? '' : NEW);
+        // The pasted id was read: the form keeps the person it found.
+        if (scenario === 'reopened untouched Start') expect($<HTMLTextAreaElement>('[data-invitee]')!.value).toBe('');
+        else expect($('[data-invitee-read]')).not.toBeNull();
         expect($<HTMLInputElement>('[data-addr]')!.value).toBe(scenario === 'reopened untouched Start' ? '' : 'my.example.org:9735');
       }
       expect($(`[data-intro-notice="${STRANGER}"]`)).not.toBeNull();
@@ -1352,7 +1354,7 @@ describe('invisible payments in the composer and the context panel', () => {
     // Without a card the node id is still shareable.
     await waitFor(() => expect(text('[data-intro-unavailable]')).toContain('cannot sign an introduction'));
     expect(text('[data-new-track] code.address')).toBe(OWN);
-    expect(text('[data-own-id-send-to]')).toBe('Send this id to the person who invited you.');
+    expect(text('[data-own-id-send-to]')).toBe('Copy your request and send it to the person who will add you.');
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     $<HTMLButtonElement>('[data-own-id-copy]')!.click();
