@@ -243,7 +243,7 @@ describe('Ring again on an ended call', () => {
   const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel);
   const ENDED = (): CallView => ({ ...IDLE, phase: 'ended', state: 'ended', peer: A, callId: ID, media: 'audio', outgoing: true,
     close: { status: 'closed', message: null }, pendingCount: 0, unknownCount: 0 } as CallView);
-  function card(quote: () => Promise<Outcome<CallQuote>>, ringShort?: (q: CallQuote) => string | null) {
+  function card(quote: () => Promise<Outcome<CallQuote>>, ringShort?: (peer: string, q: CallQuote) => string | null) {
     const noop = () => {};
     const callAgain = vi.fn();
     dispose = render(() => (
@@ -261,6 +261,16 @@ describe('Ring again on an ended call', () => {
     $<HTMLButtonElement>('[data-call-again]')!.click();
     await vi.waitFor(() => expect(document.body.textContent).toContain('Your box has set aside as much as it may in 10 minutes. Try again shortly.'));
     expect($('[data-call-again-confirm]')).toBeNull();
+    expect(placed).not.toHaveBeenCalled();
+  });
+
+  it('asks the same Ring check with this call’s peer, so a short contact budget stops Call again too', async () => {
+    const short = vi.fn(() => 'Your box has only 100 sats left for Bo right now.');
+    const placed = card(async () => ok(QUOTE), short);
+    await vi.waitFor(() => expect($('[data-call-again]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-again]')!.click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Your box has only 100 sats left for Bo right now.'));
+    expect(short).toHaveBeenCalledWith(A, QUOTE);
     expect(placed).not.toHaveBeenCalled();
   });
 

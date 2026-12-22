@@ -157,6 +157,13 @@ export function callSealFlag(env: Record<string, string | undefined>): 'sealed' 
   return env.VITE_CALL_SEAL === 'sealed' ? 'sealed' : 'off';
 }
 
+// Beta spend limits (src/control/betaSpendLimits.ts): off unless the exact
+// value "1" is set. Same parent-process rule as the flags above; the host's
+// option_env!("VITE_BETA_SPEND_LIMITS") reads the same variable.
+export function betaSpendLimitsFlag(env: Record<string, string | undefined>): '1' | '0' {
+  return env.VITE_BETA_SPEND_LIMITS === '1' ? '1' : '0';
+}
+
 // The sidebar's "Advanced" fold (helpers, "Ask your box", public pages) is
 // built in unless VITE_RAIL_ADVANCED is "0" or "off"; beta builds set it off.
 // Same parent-process rule as the flags above.
@@ -240,6 +247,13 @@ export function devPort(env: Record<string, string | undefined>): number {
   return port >= 1024 && port <= 65535 ? port : 1420;
 }
 
+// The beta funding cap per box, in sats: a whole positive number, or "" (off,
+// the default). Only a mainnet beta build sets it; no packaging script does yet.
+export function betaFundingCapFlag(env: Record<string, string | undefined>): string {
+  const value = (env.VITE_BETA_FUNDING_CAP_SATS ?? '').trim();
+  return /^[1-9]\d*$/.test(value) ? value : '';
+}
+
 // Tauri desktop dev server. strictPort: a taken port fails instead of moving,
 // so devUrl always matches.
 // The assistant entry is not the window Tauri shows at startup.
@@ -251,10 +265,12 @@ export default defineConfig({
     'import.meta.env.VITE_CALL_VIDEO': JSON.stringify(callVideoFlag(process.env)),
     'import.meta.env.VITE_CALL_SEAL': JSON.stringify(callSealFlag(process.env)),
     'import.meta.env.VITE_RAIL_ADVANCED': JSON.stringify(railAdvancedFlag(process.env)),
+    'import.meta.env.VITE_BETA_SPEND_LIMITS': JSON.stringify(betaSpendLimitsFlag(process.env)),
     'import.meta.env.VITE_TRUST_IN_SETUP': JSON.stringify(trustInSetupFlag(process.env)),
     'import.meta.env.VITE_TOUCH_SEND_FIRST': JSON.stringify(touchSendFirstFlag(process.env)),
     'import.meta.env.VITE_KNOCK_IN_SEND': JSON.stringify(knockInSendFlag(process.env)),
     'import.meta.env.VITE_PASTE_ON_WELCOME': JSON.stringify(pasteOnWelcomeFlag(process.env)),
+    'import.meta.env.VITE_BETA_FUNDING_CAP_SATS': JSON.stringify(betaFundingCapFlag(process.env)),
     __APP_COMMIT__: JSON.stringify(appCommit(process.env)),
     __APP_VERSION__: JSON.stringify(appVersion()),
   },

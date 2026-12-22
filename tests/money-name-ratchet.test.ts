@@ -113,6 +113,17 @@ describe('money sentences name a contact by the plain name', () => {
     expect(room.split('\n').filter((l) => /\bnameOf\b/.test(l) && !NO_MONEY.some((ok) => l.includes(ok)))).toEqual([]);
   });
 
+  it('a helper that builds a money sentence is handed the plain name', () => {
+    // The copy key sits inside the helper, so the line that calls it shows no money word: check the argument.
+    const HELPER = /\bringBudgetText\((?!name:)([^,]+),/;
+    const calls = lines.flatMap((l) => { const m = HELPER.exec(l.text); return m && !/\bfunction\b/.test(l.text) ? [{ l, arg: m[1].trim() }] : []; });
+    expect(calls.length).toBeGreaterThan(1);
+    // Inside RingBudgetNote `props.name` is the plain name its callers must pass.
+    const bad = calls.filter(({ l, arg }) => !PLAIN_NAME.test(arg) && !(l.fn === 'RingBudgetNote' && arg === 'props.name'))
+      .map(({ l, arg }) => `${l.file}:${l.no}: ${arg}`);
+    expect(bad).toEqual([]);
+  });
+
   it('the composer and the conversation use their own name only where no money is said', () => {
     const NO_MONEY = [/tr\('uiMessage', props\.name\)/, /tr\('uiChooseAFileFor', props\.name\)/, /const moneyWho = /, /^\s*name=\{props\.name\}$/, /\btitle=\{props\.name\}/];
     const bad = lines

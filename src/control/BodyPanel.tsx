@@ -1,4 +1,5 @@
 import { t as tr } from '../i18n';
+import { wordsRecorded } from './fundingGate';
 import { createEffect, createSignal, For, type JSX, Match, on, onCleanup, Show, Switch, untrack } from 'solid-js';
 import { ago, amount, clock, sats, satsWhole, satUnit, shortId } from './format';
 import {
@@ -615,7 +616,9 @@ function NucleusOrgan(props: OrganismProps) {
         </Show>
         <span class="organ-note"> · {n().chain_backend ?? tr('caChainSourceUnknown')}</span>
       </p>
-      <p class="organ-line warn-line" data-nucleus-backup>{tr('caRecoveryWordsNotVerifiedInThisApp')}</p>
+      <Show when={wordsRecorded(n().node_id)} fallback={<p class="organ-line warn-line" data-nucleus-backup>{tr('caRecoveryWordsNotVerifiedInThisApp')}</p>}>
+        <p class="organ-line" data-nucleus-backup="saved">{tr('caRecoveryWordsSaved')}</p>
+      </Show>
     </Organ>
   );
 }

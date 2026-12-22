@@ -48,3 +48,19 @@ describe('motion', () => {
     expect(reduced).toContain('.node-target-card:hover');
   });
 });
+
+describe('the thread header refresh under reduced motion', () => {
+  const reduced = reducedBlocks();
+  it('still shows it is alive: a slow opacity pulse that beats the global rule, never a rotation', () => {
+    const rule = /\.head-refresh\.spinning svg\s*\{([^}]*)\}/.exec(reduced);
+    expect(rule, 'a reduced-motion rule for the spinning refresh').not.toBeNull();
+    const anim = /animation:\s*([\w-]+)\s+([\d.]+)s[^;]*infinite[^;]*!important/.exec(rule![1]);
+    expect(anim, rule![1]).not.toBeNull();
+    expect(anim![1]).not.toBe('spin');
+    expect(Number(anim![2])).toBeGreaterThanOrEqual(2);
+    const frames = new RegExp(`@keyframes ${anim![1]}\\s*\\{([\\s\\S]*?)\\}\\s*\\}`).exec(css);
+    expect(frames).not.toBeNull();
+    expect(frames![1]).toMatch(/opacity/);
+    expect(frames![1]).not.toMatch(/transform|rotate/);
+  });
+});

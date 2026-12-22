@@ -18,14 +18,16 @@ import { softenError } from './control/userFacing';
 import { SoftError } from './control/SoftError';
 import { DelayedSpinner } from './control/DelayedSpinner';
 import { isMoneyNotReady } from './control/readiness';
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack, type ParentProps } from 'solid-js';
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Match, Show, Switch, untrack, type ParentProps } from 'solid-js';
 import { qrSvg } from './qr';
 import { Onboarding, type NodeTarget } from './onboarding/Onboarding';
 import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type PairingView } from './onboarding/pairing';
 import { amount as fmtAmount } from './control/format';
 import { ControlCenter } from './control/Shell';
 import { markLocalSetupCompleted } from './control/setupSession';
-import { INITIAL_PILL_STATUS, pillStatusAfter, transientNodeError, type PillStatus } from './control/state';
+import { fundingRefusal, markWordsSaved, type FundingGate } from './control/fundingGate';
+import { CapLines, WordsFirst } from './control/FundingGateNote';
+import { asActionError, INITIAL_PILL_STATUS, pillStatusAfter, transientNodeError, type PillStatus } from './control/state';
 import { hostSource, inHost, sampleRequest, type SampleStart, type Source } from './control/source';
 import { sampleSource } from './control/sample';
 import type { DeviceView, FundingAddress, FundState } from './control/types';
@@ -289,6 +291,9 @@ function AppScreen() {
     if (current.ready && !current.locked && !current.retry_after_secs && !pairing().bootstrap && current.node_id) {
       pendingLocalSetupMark = false;
       markLocalSetupCompleted(current.node_id);
+      // Finishing the Mac setup needs the three retyped words (or the whole phrase,
+      // for a restore): the one record the funding gate reads, kept per box.
+      markWordsSaved(current.node_id);
     }
   };
   // Set while the host finishes a local setup, outside the ceremony: a status
@@ -621,7 +626,7 @@ function AppScreen() {
         pillStatus={pillStatus()}
         ownId={status().node_id}
         firstRun={firstRun}
-        fund={(guarded, blocked) => <Fund source={guarded} moneyBlocked={blocked} ready={live} />}
+        fund={(guarded, blocked, gate) => <Fund source={guarded} moneyBlocked={blocked} ready={live} gate={gate} />}
       />
     </Show>
     </Show>
@@ -739,6 +744,8 @@ function IdentityGate(props: {
     props.setRestoreError(null);
     try {
       const outcome = await props.source.identityRestore(value);
+      // The whole phrase was typed: the words are in hand, as after the setup retype.
+      markWordsSaved(outcome.node_id);
       setRestored(outcome.node_id);
       setShowRestore(false);
       props.setRestoreError(null);
@@ -883,7 +890,13 @@ function IdentityGate(props: {
  * address as text + QR, and poll `/onboarding/state` until the node reports it has
  * seen the funds.
  */
-function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () => boolean }) {
+/**
+ * The deposit panel. `gate`: recovery words and beta cap. Until the words are saved nothing is shown or asked for;
+ * at the cap no new deposit is started and no address is asked for, but one already under way stays in view.
+ */
+export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () => boolean; gate?: () => FundingGate }) {
+  const wordsHeld = () => props.gate?.().words === false;
+  const capHeld = () => props.gate?.().full === true;
   const [fund, setFund] = createSignal<FundState | null | undefined>(undefined);
   const [address, setAddress] = createSignal<FundingAddress | null>(null);
   // Why the payments endpoint gave no address, so the owner is not left waiting.
@@ -894,6 +907,10 @@ function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () =
   const [error, setError] = createSignal<{ message: string; summary?: 'obFundStateFailed' } | null>(null);
   // Kept apart from a status-read failure, which must not replace it.
   const [startError, setStartError] = createSignal<{ message: string; summary: 'obFundStartFailed' } | null>(null);
+  // The funding guard's own refusal (words, cap, balance unread), read fresh at the box: shown as its plain line.
+  const [refused, setRefused] = createSignal<string | null>(null);
+  // A rejection as text: a string as it is, an error object by its message, never "[object Object]".
+  const errorText = (e: unknown) => (typeof e === 'string' ? e : asActionError(e).message);
 
   // On a slow node a read can outlast the 3 s poll. Only the newest read may write,
   // a poll tick is skipped while one is in flight, and nothing writes once the
@@ -930,22 +947,25 @@ function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () =
       setError(null);
       // The onboarding record carries the address once started; fall back to the
       // payments endpoint if the node did not include one.
-      if (state && !state.funding_address && !address() && !props.moneyBlocked?.()) {
+      if (state && !state.funding_address && !address() && !props.moneyBlocked?.() && !wordsHeld() && !capHeld()) {
         try {
           const fallback = await props.source.fundingAddress();
           if (stale(id)) return;
           setAddress(fallback);
           setAddressError(null);
+          setRefused(null);
         } catch (e) {
           if (stale(id)) return;
+          const words = fundingRefusal(e);
+          if (words) { setRefused(words); setAddressError(null); return; }
           // The wallet backend may not expose one (only embedded LDK does); the
           // state address is primary, but say so instead of waiting forever.
-          setAddressError(isMoneyNotReady(e) ? null : String(e));
+          setAddressError(isMoneyNotReady(e) ? null : errorText(e));
         }
       }
     } catch (e) {
       if (stale(id)) return;
-      setError({ message: String(e), summary: 'obFundStateFailed' });
+      setError({ message: errorText(e), summary: 'obFundStateFailed' });
     }
   };
 
@@ -975,9 +995,10 @@ function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () =
 
   const start = async (event: Event) => {
     event.preventDefault();
-    if (props.moneyBlocked?.()) return;
+    if (props.moneyBlocked?.() || wordsHeld() || capHeld()) return;
     // Trying again retires the previous start failure, including a bad amount.
     setStartError(null);
+    setRefused(null);
     const value = Number(amount());
     if (!Number.isInteger(value) || value < 1 || value > 4_294_967_295) {
       setError({ message: t('obWholeSats') });
@@ -999,7 +1020,9 @@ function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () =
       // The read still in flight must not clear this failure.
       latest++;
       if (disposed) return;
-      if (!isMoneyNotReady(e)) setStartError({ message: String(e), summary: 'obFundStartFailed' });
+      const words = fundingRefusal(e);
+      if (words) setRefused(words);
+      else if (!isMoneyNotReady(e)) setStartError({ message: errorText(e), summary: 'obFundStartFailed' });
     } finally {
       if (!disposed) setBusy(false);
     }
@@ -1030,10 +1053,14 @@ function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () =
 
   return (
     <div class="state ready fund">
+      <Show when={!wordsHeld()} fallback={<div class="panel"><WordsFirst nodeId={props.gate?.().nodeId ?? ''} /></div>}>
+      <Show when={props.gate?.()}>{(g) => <CapLines gate={g()} />}</Show>
+      {/* At the cap only new addresses stop: a deposit already under way keeps its address, progress and confirmation. */}
       <Show when={fund() !== undefined} fallback={<Show when={!error()}><DelayedSpinner label={t('waitFundWallet')} /></Show>}>
         <Show
           when={fund()}
           fallback={
+            <Show when={!capHeld()}>
             <form class="panel" onSubmit={start}>
               <h2>{t('obFundNode')}</h2>
               <p class="hint">
@@ -1056,6 +1083,7 @@ function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () =
                 {busy() ? t('obStarting') : t('obGetDepositAddress')}
               </button>
             </form>
+            </Show>
           }
         >
           <Show
@@ -1073,33 +1101,38 @@ function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () =
           >
             <div class="panel">
               <h2>{t('obDepositNode')}</h2>
-              <Show
-                when={depositAddress()}
-                fallback={
-                  <Show
-                    when={addressError()}
-                    fallback={<p class="hint">{t('obWaitingAddress')}</p>}
-                  >
-                    <div data-deposit-error><SoftError message={addressError()!} summary={t('obNoDepositAddress')} /></div>
+              {/* One line for the address: shown, failed, refused, or still coming. At the ceiling the ceiling line
+                  above says it; while the status cannot be read, that failure below says it. */}
+              <Switch>
+                <Match when={depositAddress()}>
+                  <Show when={qr()}>
+                    <svg
+                      class="qr"
+                      viewBox={`0 0 ${qr()!.extent} ${qr()!.extent}`}
+                      shape-rendering="crispEdges"
+                      role="img"
+                      aria-label={t('obDepositQr')}
+                    >
+                      <rect width={qr()!.extent} height={qr()!.extent} fill="#ffffff" />
+                      <path d={qr()!.path} fill="#000000" />
+                    </svg>
                   </Show>
-                }
-              >
-                <Show when={qr()}>
-                  <svg
-                    class="qr"
-                    viewBox={`0 0 ${qr()!.extent} ${qr()!.extent}`}
-                    shape-rendering="crispEdges"
-                    role="img"
-                    aria-label={t('obDepositQr')}
-                  >
-                    <rect width={qr()!.extent} height={qr()!.extent} fill="#ffffff" />
-                    <path d={qr()!.path} fill="#000000" />
-                  </svg>
-                </Show>
-                <code class="address">{depositAddress()}</code>
-                <p class="hint">
-                  {t('obSendOnChain')}<Show when={address()?.network}>{` (${address()!.network})`}</Show>{t('obAddressValid')}</p>
-              </Show>
+                  <code class="address">{depositAddress()}</code>
+                  <Show when={!capHeld()}>
+                    <p class="hint">
+                      {t('obSendOnChain')}<Show when={address()?.network}>{` (${address()!.network})`}</Show>{t('obAddressValid')}</p>
+                  </Show>
+                </Match>
+                <Match when={addressError()}>
+                  <div data-deposit-error><SoftError message={addressError()!} summary={t('obNoDepositAddress')} /></div>
+                </Match>
+                <Match when={refused() && !capHeld()}>
+                  <p class="hint" role="status" data-fund-refused>{refused()}</p>
+                </Match>
+                <Match when={!capHeld() && !error()}>
+                  <p class="hint">{t('obWaitingAddress')}</p>
+                </Match>
+              </Switch>
 
               <div class="progress">
                 <div class="bar">
@@ -1109,15 +1142,23 @@ function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () =
                   <strong>{fmtAmount(received() * 1000, 'down')}</strong>{t('obOfAmountSeen', fmtAmount(required() * 1000, 'up'))}
                 </div>
               </div>
-              <p class="hint">
-                {t('obWaitingDeposit')}</p>
+              {/* Waiting for the deposit is true only with an address to send to, below the ceiling, and while the status reads. */}
+              <Show when={depositAddress() && !capHeld() && !error()}>
+                <p class="hint">
+                  {t('obWaitingDeposit')}</p>
+              </Show>
             </div>
           </Show>
         </Show>
       </Show>
+      </Show>
 
 
-      <Show when={startError()}>
+      {/* A refused or failed start sits under the form; at the ceiling the form and these give way to the ceiling line. */}
+      <Show when={fund() === null && refused() && !capHeld()}>
+        <p class="hint" role="status" data-fund-refused>{refused()}</p>
+      </Show>
+      <Show when={startError() && !capHeld()}>
         <SoftError message={startError()!.message} summary={t('obFundStartFailed')} />
       </Show>
       <Show when={error()}>
