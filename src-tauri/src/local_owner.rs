@@ -1122,10 +1122,16 @@ pub(super) fn prepare_launch_with(
         write.map_err(|_| {
             "Could not durably write the bootstrap config; the node was not started."
         })?;
-    } else if add_spend_section_if_absent(config, network, spend_keys) == SpendSection::Failed {
-        // The file is as it was: the box starts on its built-in limits, which
-        // are lower, and reports them; the cards show what it reports.
-        eprintln!("[local-owner] the beta spend limits were not added to the box config; the box keeps its built-in limits");
+    } else {
+        if add_spend_section_if_absent(config, network, spend_keys) == SpendSection::Failed {
+            // The file is as it was: the box starts on its built-in limits, which
+            // are lower, and reports them; the cards show what it reports.
+            eprintln!("[local-owner] the beta spend limits were not added to the box config; the box keeps its built-in limits");
+        }
+        if add_free_replies_if_absent(config, network, free_replies_for_this_build()) == SpendSection::Failed {
+            // The file is as it was: answers and declines stay paid, as before.
+            eprintln!("[local-owner] free call replies were not added to the box config; replies stay paid");
+        }
     }
     Ok(password)
 }
@@ -1199,6 +1205,94 @@ fn append_spend_section(config: &Path) -> Result<SpendSection, Box<dyn std::erro
     Ok(SpendSection::Added)
 }
 
+/// `[calls] call_reply_free_v1`: the box answers and declines a ringing call
+/// for free when the caller's box takes it too; nothing else changes.
+const FREE_REPLIES_KEY: &str = "call_reply_free_v1";
+
+/// A signet box set up before free call replies: at each start, before the box
+/// runs, add `call_reply_free_v1 = true` to its `[calls]` (or a `[calls]` with
+/// only that key when it has none), only when the app and the file both say
+/// signet, this build has the beta flag and its box takes the key
+/// (`free_replies_for_this_build`), and the file does not name the key at all:
+/// a person's own `false` stays. The line goes right under the one `[calls]`
+/// header; the result must read back as exactly the file before plus this one
+/// key, or nothing is written. Replaced atomically with its mode kept, as for
+/// `[spend]`; any failure leaves the file as it was. Returns the same outcomes.
+pub(super) fn add_free_replies_if_absent(config: &Path, network: &str, takes: bool) -> SpendSection {
+    if !takes || network != "signet" {
+        return SpendSection::NotThisBox;
+    }
+    insert_free_replies(config).unwrap_or(SpendSection::Failed)
+}
+
+fn insert_free_replies(config: &Path) -> Result<SpendSection, Box<dyn std::error::Error>> {
+    use std::io::Write;
+    let meta = std::fs::symlink_metadata(config)?;
+    if !meta.file_type().is_file() {
+        return Err("not a plain file".into());
+    }
+    let before = std::fs::read(config)?;
+    let text = std::str::from_utf8(&before)?;
+    let parsed: toml::Table = toml::from_str(text)?;
+    let on_signet = parsed.get("lightning").and_then(|l| l.get("network")).and_then(|n| n.as_str()) == Some("signet");
+    if !on_signet {
+        return Ok(SpendSection::NotThisBox);
+    }
+    let line = format!("{FREE_REPLIES_KEY} = true\n");
+    let out = match parsed.get("calls") {
+        None => {
+            let mut out = text.to_string();
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("\n[calls]\n");
+            out.push_str(&line);
+            out
+        }
+        Some(toml::Value::Table(calls)) if calls.contains_key(FREE_REPLIES_KEY) => return Ok(SpendSection::Present),
+        Some(toml::Value::Table(_)) => {
+            // Exactly one `[calls]` header line (a comment after it allowed).
+            let lines: Vec<&str> = text.split_inclusive('\n').collect();
+            let at: Vec<usize> =
+                lines.iter().enumerate().filter(|(_, l)| l.split('#').next().unwrap_or("").trim() == "[calls]").map(|(i, _)| i).collect();
+            let [at] = at[..] else { return Err("not one [calls] header".into()) };
+            let mut out = String::with_capacity(text.len() + line.len() + 1);
+            for (i, l) in lines.iter().enumerate() {
+                out.push_str(l);
+                if i == at {
+                    if !l.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    out.push_str(&line);
+                }
+            }
+            out
+        }
+        // `calls = 1`: not a table, not a shape this app writes into.
+        Some(_) => return Ok(SpendSection::NotThisBox),
+    };
+    // The same document with exactly this one key added, or nothing is written.
+    let after: toml::Table = toml::from_str(&out)?;
+    let mut expected = parsed.clone();
+    expected
+        .entry("calls")
+        .or_insert(toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .ok_or("calls is not a table")?
+        .insert(FREE_REPLIES_KEY.into(), toml::Value::Boolean(true));
+    if after != expected {
+        return Err("the file did not read back as before plus the key".into());
+    }
+    let dir = config.parent().ok_or("missing config directory")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(out.as_bytes())?;
+    tmp.as_file().set_permissions(meta.permissions())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(config)?;
+    let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    Ok(SpendSection::Added)
+}
+
 /// #237 has no config-only CLI. Match prepare_start's default_for_tier(Full),
 /// relying on node serde defaults except where the constructor differs. No seed,
 /// marker, database or identity directory is created. Keep in sync with the node
@@ -1248,6 +1342,26 @@ pub(crate) fn spend_keys_for_this_build() -> bool {
     crate::budget::beta_spend_limits() && crate::box_version::box_takes_spend_keys(PINNED_NODE_TAG)
 }
 
+/// Free call replies (`[calls] call_reply_free_v1 = true`) for a signet box
+/// of this build: only with VITE_BETA_SPEND_LIMITS, and only when the bundled
+/// box takes the key (v0.3.0-rc25 and later); an older box refuses it and
+/// would not start. Never on mainnet (`write_bootstrap_config_flags`).
+pub(crate) fn free_replies_for_this_build() -> bool {
+    crate::budget::beta_spend_limits() && crate::box_version::box_takes_free_replies(PINNED_NODE_TAG)
+}
+
+/// The call length a new signet box of a beta build gets: 20 minutes, about
+/// 321 sats with its closing reserve at the template price, inside every beta
+/// bound (6,010 a payment, 12,500 a day, 12,100 in 10 minutes). Without the
+/// beta flag the template's 10 stays (set in #386 to fit the app's budget of
+/// then). Every box version takes the key. An existing box keeps the value in
+/// its file: the app never rewrites a value that is there.
+pub(crate) const BETA_CALL_MINUTES: u16 = 20;
+
+pub(crate) fn call_minutes_for_this_build() -> Option<u16> {
+    crate::budget::beta_spend_limits().then_some(BETA_CALL_MINUTES)
+}
+
 /// Only on signet; None on mainnet. Raised bounds on a box with real money need the
 /// owner's own `allow_on_mainnet`, a deliberate act at the box: this app
 /// never writes that switch, and never raised keys a mainnet box would refuse
@@ -1280,6 +1394,26 @@ pub(super) fn write_bootstrap_config_full(
     network: &str,
     hub: Option<&BuildStarterHub>,
     spend_keys: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let beta = BootstrapBeta { free_replies: free_replies_for_this_build(), call_minutes: call_minutes_for_this_build() };
+    write_bootstrap_config_flags(config, network, hub, spend_keys, beta)
+}
+
+/// What a beta build writes into a new signet box beyond the product template.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct BootstrapBeta {
+    /// `[calls] call_reply_free_v1 = true` (`free_replies_for_this_build`).
+    pub free_replies: bool,
+    /// `[calls] max_call_minutes`, when not the template's 10.
+    pub call_minutes: Option<u16>,
+}
+
+pub(super) fn write_bootstrap_config_flags(
+    config: &Path,
+    network: &str,
+    hub: Option<&BuildStarterHub>,
+    spend_keys: bool,
+    beta: BootstrapBeta,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Write;
     let (esplora, fallback, chain, chain_fallback) = match network {
@@ -1347,6 +1481,16 @@ pub(super) fn write_bootstrap_config_full(
     }
     if let Some(spend) = spend_section(network).filter(|_| spend_keys) {
         value["spend"] = spend;
+    }
+    // Free answers and declines between boxes that both take them, and the
+    // beta call length; signet only.
+    if network == "signet" {
+        if beta.free_replies {
+            value["calls"][FREE_REPLIES_KEY] = serde_json::Value::Bool(true);
+        }
+        if let Some(minutes) = beta.call_minutes {
+            value["calls"]["max_call_minutes"] = minutes.into();
+        }
     }
     let text = toml::to_string_pretty(&value)?;
     let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
@@ -1522,6 +1666,145 @@ mod spend_upgrade_tests {
         let before = bytes(&config);
         prepare_launch_with(&config, "bitcoin", true, load).unwrap();
         assert_eq!(bytes(&config), before);
+    }
+}
+
+#[cfg(test)]
+mod free_replies_tests {
+    use super::*;
+
+    /// A box set up before this update: its file has `[calls]` without the key.
+    fn box_file(network: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("konsensus.toml");
+        write_bootstrap_config_flags(&config, network, None, false, BootstrapBeta::default()).unwrap();
+        (dir, config)
+    }
+    fn read(p: &Path) -> toml::Table {
+        toml::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_new_signet_box_of_a_beta_build_gets_free_replies_and_mainnet_never() {
+        let dir = tempfile::tempdir().unwrap();
+        for (network, free, on) in [("signet", true, true), ("signet", false, false), ("bitcoin", true, false)] {
+            let config = dir.path().join(format!("{network}-{free}.toml"));
+            write_bootstrap_config_flags(&config, network, None, false, BootstrapBeta { free_replies: free, call_minutes: None }).unwrap();
+            let calls = read(&config)["calls"].as_table().unwrap().clone();
+            assert_eq!(calls.get(FREE_REPLIES_KEY).and_then(|v| v.as_bool()), on.then_some(true), "{network} {free}");
+            // The template's call length stays.
+            assert_eq!(calls["max_call_minutes"].as_integer(), Some(10));
+        }
+    }
+
+    #[test]
+    fn a_new_signet_box_of_a_beta_build_calls_for_20_minutes_inside_every_beta_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let beta = BootstrapBeta { free_replies: false, call_minutes: Some(BETA_CALL_MINUTES) };
+        for (network, minutes) in [("signet", 20), ("bitcoin", 10)] {
+            let config = dir.path().join(format!("{network}.toml"));
+            write_bootstrap_config_flags(&config, network, None, false, beta).unwrap();
+            assert_eq!(read(&config)["calls"]["max_call_minutes"].as_integer(), Some(minutes), "{network}");
+        }
+        // The whole hold at the template price (10 sats a minute plus at most
+        // 5 routing) and its closing reserve fits one payment, a day and the brake.
+        let hold_msat = u64::from(BETA_CALL_MINUTES) * (10_000 + 5_000) + 21_000;
+        let b = crate::grant::SpendBounds::BETA;
+        assert!(hold_msat <= b.per_payment_max_msat && hold_msat <= b.daily_max_msat && hold_msat <= b.max_msat_per_10_minutes, "{hold_msat}");
+        // A build without the beta flag keeps the template's 10.
+        assert_eq!(call_minutes_for_this_build(), crate::budget::beta_spend_limits().then_some(20));
+    }
+
+    #[test]
+    fn an_existing_signet_box_gets_the_one_key_under_its_calls_and_nothing_else_changes() {
+        let (dir, config) = box_file("signet");
+        #[cfg(unix)]
+        std::fs::set_permissions(&config, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
+        let before = std::fs::read_to_string(&config).unwrap();
+        let mut expected = read(&config);
+        assert_eq!(add_free_replies_if_absent(&config, "signet", true), SpendSection::Added);
+        let after = std::fs::read_to_string(&config).unwrap();
+        // Only one line more, right under [calls]; every other line as it was.
+        assert_eq!(after.lines().count(), before.lines().count() + 1);
+        let at = after.lines().position(|l| l == "[calls]").unwrap();
+        assert_eq!(after.lines().nth(at + 1), Some("call_reply_free_v1 = true"));
+        assert_eq!(after.replacen("call_reply_free_v1 = true\n", "", 1), before);
+        expected["calls"].as_table_mut().unwrap().insert(FREE_REPLIES_KEY.into(), toml::Value::Boolean(true));
+        assert_eq!(read(&config), expected);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&config).unwrap().permissions()) & 0o777, 0o640);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no temp file left");
+        // A second start: there already, never changed.
+        assert_eq!(add_free_replies_if_absent(&config, "signet", true), SpendSection::Present);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), after);
+    }
+
+    #[test]
+    fn the_key_a_person_wrote_stays_whatever_it_says() {
+        for line in ["call_reply_free_v1 = false", "call_reply_free_v1 = true", "call_reply_free_v1 = \"yes\""] {
+            let (_dir, config) = box_file("signet");
+            let text = std::fs::read_to_string(&config).unwrap().replacen("[calls]\n", &format!("[calls]\n{line}\n"), 1);
+            std::fs::write(&config, &text).unwrap();
+            assert_eq!(add_free_replies_if_absent(&config, "signet", true), SpendSection::Present, "{line}");
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn a_file_without_calls_gets_a_calls_with_only_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("konsensus.toml");
+        let text = "tier = \"full\"\n[lightning]\nnetwork = \"signet\"";
+        std::fs::write(&config, text).unwrap();
+        assert_eq!(add_free_replies_if_absent(&config, "signet", true), SpendSection::Added);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), format!("{text}\n\n[calls]\ncall_reply_free_v1 = true\n"));
+    }
+
+    #[test]
+    fn a_shape_it_cannot_add_to_safely_is_left_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("konsensus.toml");
+        for (text, want) in [
+            // An inline table: no `[calls]` header to write under, so nothing is written.
+            ("calls = { max_call_minutes = 10 }\n[lightning]\nnetwork = \"signet\"\n", SpendSection::Failed),
+            // A header inside a string as well as the real one: two candidates, nothing written.
+            ("note = \"\"\"\n[calls]\n\"\"\"\n[lightning]\nnetwork = \"signet\"\n[calls]\nmax_call_minutes = 10\n", SpendSection::Failed),
+            ("[lightning\nnetwork = \"signet\"\n", SpendSection::Failed),
+        ] {
+            std::fs::write(&config, text).unwrap();
+            assert_eq!(add_free_replies_if_absent(&config, "signet", true), want, "{text}");
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn never_on_mainnet_an_unknown_network_or_a_build_whose_box_refuses_the_key() {
+        let (_dir, config) = box_file("bitcoin");
+        let before = std::fs::read(&config).unwrap();
+        for network in ["bitcoin", "signet"] {
+            assert_eq!(add_free_replies_if_absent(&config, network, true), SpendSection::NotThisBox, "{network}");
+        }
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        let (_dir, config) = box_file("signet");
+        let before = std::fs::read(&config).unwrap();
+        for network in ["regtest", "testnet", ""] {
+            assert_eq!(add_free_replies_if_absent(&config, network, true), SpendSection::NotThisBox, "{network}");
+        }
+        assert_eq!(add_free_replies_if_absent(&config, "signet", false), SpendSection::NotThisBox);
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        // This build adds it only with the beta flag and a bundled box that takes it.
+        assert_eq!(
+            free_replies_for_this_build(),
+            crate::budget::beta_spend_limits() && crate::box_version::box_takes_free_replies(PINNED_NODE_TAG)
+        );
+    }
+
+    #[test]
+    fn the_box_takes_the_key_from_rc25() {
+        use crate::box_version::box_takes_free_replies;
+        for (tag, takes) in [("v0.3.0-rc24", false), ("v0.3.0-rc25", true), ("v0.3.0-rc28", true), ("v0.3.0", true), ("v0.4.0-rc1", true), ("v0.2.9", false), ("", false)] {
+            assert_eq!(box_takes_free_replies(tag), takes, "{tag}");
+        }
     }
 }
 

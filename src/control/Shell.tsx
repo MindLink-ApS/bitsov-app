@@ -5576,6 +5576,8 @@ export function CallPanel(props: {
         <Show when={noPrice() && !props.freeReply && v().phase === 'incoming'}><p class="hint" role="status" data-call-answer-price>{tr('caCallAnswerNoPrice')}</p></Show>
         {/* Decline is free: a free reply that tells them when both nodes take one, else the local ignore whose ring runs out by itself. */}
         <Show when={v().phase === 'incoming' && !v().silenced}>
+          {/* Answering is free only when both boxes take free replies (`freeReply`); otherwise the answer's price is under Details. */}
+          <Show when={props.freeReply}><p class="hint" data-call-answer-free>{tr('caCallAnswerFree')}</p></Show>
           <p class="hint" data-call-decline-note>{tr(props.freeReply ? 'caCallDeclineToldNote' : 'caCallDeclineFreeNote')}</p>
         </Show>
         {/* Spending is agreed when the device is paired. If it is not open now, the ringing card says why in plain words:
@@ -5836,6 +5838,10 @@ export function CallPanel(props: {
             {/* Who this is when they are not a contact: the start of their key, for a deliberate check. */}
             <Show when={!person().known ? v().peer : null}>{(peer) => <p class="hint" data-call-unknown-key>{tr('callUnknownContactKey', shortFingerprint(peer()))}</p>}</Show>
             <Show when={answerCeiling()}>{(m) => <p class="hint" data-call-answer-cost>{tr('caCallAnswerCostNote', fmtAmount(m(), 'up'))}</p>}</Show>
+            {/* A free answer: only the hangup (and a reconnect) can still cost this owner, one signal each. */}
+            <Show when={v().phase === 'incoming' && props.freeReply && shown() ? answerCost(shown()!) : null}>
+              {(m) => <p class="hint" data-call-hangup-cost>{tr('caCallFreeAnswerHangupNote', fmtAmount(m(), 'up'))}</p>}
+            </Show>
             {/* The minutes stay one tap away until the call is answered. */}
             <Show when={props.routed && v().outgoing && v().minutes && preLive() && !holdNeedsConfirm() ? v().minutes : null}>
               {(m) => <CallMinutesLine minutes={m()} ended={false} confirm={props.confirmMinutes} />}
