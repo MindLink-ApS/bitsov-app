@@ -10,6 +10,7 @@ import { amount as fmtAmount, allIn, routingFee } from './format';
 import type { NodeStatus, PairingView } from '../onboarding/pairing';
 import { seedPetnameIfEmpty } from './petnames';
 import type { Source } from './source';
+import { BECH32_CHARSET, bech32Checksum, invoicePaymentHash, requestIn } from './bolt11';
 import type {
   InvoiceStatus,
   VoiceBlob,
@@ -585,9 +586,34 @@ export function sampleInvoiceMsat(bolt11: string): number | null {
 /** The payee the sample host reports for every sample invoice. */
 const SAMPLE_PAYEE = `02${'5a'.repeat(32)}`;
 
-/** A sample invoice: the right prefix and amount, and a body no wallet will accept. */
-const sampleBolt11 = (msat: number) =>
-  msat % 100 === 0 ? `lntbs${msat / 100}n1samplenotpayable0donotpay` : `lntbs${msat * 10}p1samplenotpayable0donotpay`;
+const bech32Words = (n: number, length: number) => Array.from({ length }, (_, i) => Math.floor(n / 32 ** (length - 1 - i)) % 32);
+function bech32Bytes(bytes: Uint8Array): number[] {
+  const out: number[] = [];
+  let acc = 0;
+  let bits = 0;
+  for (const b of bytes) {
+    acc = (acc << 8) | b;
+    for (bits += 8; bits >= 5;) { bits -= 5; out.push((acc >> bits) & 31); }
+    acc &= (1 << bits) - 1;
+  }
+  if (bits) out.push((acc << (5 - bits)) & 31);
+  return out;
+}
+/** A sample request, shaped as an invoice (amount, purpose, expiry, a hash of its own) but signed with zeros: no wallet will accept it. */
+export function sampleBolt11(msat: number, purpose: string | null, hash: string, atMs = Date.now(), expirySecs = 3600): string {
+  const hrp = `lnbcrt${msat % 100 === 0 ? `${msat / 100}n` : `${msat * 10}p`}`;
+  const tag = (type: number, data: number[]) => [type, ...bech32Words(data.length, 2), ...data];
+  const data = [
+    ...bech32Words(Math.floor(atMs / 1000), 7),
+    ...tag(1, bech32Bytes(Uint8Array.from(hash.match(/../g)!, (h) => parseInt(h, 16)))),
+    ...tag(13, bech32Bytes(new TextEncoder().encode(purpose ?? ''))),
+    ...tag(6, bech32Words(expirySecs, 4)),
+    ...Array<number>(104).fill(0),
+  ];
+  return `${hrp}1${[...data, ...bech32Checksum(hrp, data)].map((w) => BECH32_CHARSET[w]).join('')}`;
+}
+/** Any other text a test pays as a sample invoice. */
+const sampleHash = (bolt11: string) => invoicePaymentHash(bolt11) ?? '00'.repeat(32);
 
 /** `?sample&peers=12`: the sample contacts plus generated ones, for layout checks with a long list. */
 export function samplePeers(count: number): Peer[] {
@@ -704,6 +730,8 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
   let autopay: { until: number; ceiling: number } | null = null;
   /** Invoices made in this sample session, and how often their status was read. */
   const issued = new Map<string, number>();
+  /** Requests paid here, by payment hash: the sample box's own record. */
+  const settledHere = new Map<string, { msat: number; at: number }>();
   let autopayExpired = false;
   const wants = { window: false, budget: null as number | null };
   const key = (target: string, room: boolean) => `${room ? 'room' : 'peer'}:${target}`;
@@ -824,6 +852,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
         node_id: SAMPLE_OWN_ID,
         status: 'ok',
         version: 'api v2',
+        network: 'regtest',
         connected_peers: SAMPLE_PEERS.filter((p) => p.connected).length,
         e2ee_sessions: 3,
         pending_deliveries: 0,
@@ -1203,7 +1232,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     roomQuote: (id) => ok(roomQuote(id.toLowerCase())),
     invoiceCreate: (amountMsat, note) => {
       if (amountMsat < 1000) return refuse('invalid', tr('caTheAmountMustBeBetween1SatAnd1'));
-      const bolt11 = sampleBolt11(amountMsat);
+      const bolt11 = sampleBolt11(amountMsat, note.trim() || null, Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join(''));
       issued.set(bolt11, 0);
       return ok({ bolt11, amount_msat: amountMsat, note: note.trim() || null, expires_at_ms: Date.now() + 3600_000 });
     },
@@ -1212,16 +1241,30 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
       if (msat === null) return refuse('invalid', tr('caThisInvoiceNamesNoAmountTheAppPaysOnly'));
       // Sample invoices are not signed: a fixed sample payee stands in for the host's decode.
       const canonical = bolt11.trim().toLowerCase().replace(/^lightning:/, '');
+      const shape = requestIn(canonical);
       return ok({
         amount_msat: msat,
-        network: canonical.startsWith('lnbc') ? 'mainnet' : 'sample',
+        network: shape?.network ?? (canonical.startsWith('lnbc') ? 'mainnet' : 'sample'),
         payee: SAMPLE_PAYEE,
-        expires_at_ms: Date.now() + 3600_000,
+        expires_at_ms: shape?.expiresAtMs ?? Date.now() + 3600_000,
         bolt11: canonical,
-        payment_hash: '00'.repeat(32),
-        description: null,
+        payment_hash: sampleHash(canonical),
+        description: shape?.purpose ?? null,
       });
     },
+    paymentRecords: (list) => ok(list.map((text) => {
+      const key = text.trim().toLowerCase();
+      const payment_hash = sampleHash(key);
+      const sent = settledHere.get(payment_hash);
+      if (sent) return { payment_hash, direction: 'sent' as const, state: 'settled' as const, amount_msat: sent.msat, at_ms: sent.at };
+      const reads = issued.get(key);
+      if (reads === undefined) return { payment_hash, direction: null, state: 'none' as const, amount_msat: null, at_ms: null };
+      // As `invoiceStatus`: the sample payer pays after a few reads.
+      issued.set(key, reads + 1);
+      return reads + 1 >= 3
+        ? { payment_hash, direction: 'received' as const, state: 'settled' as const, amount_msat: sampleInvoiceMsat(key), at_ms: Date.now() }
+        : { payment_hash, direction: 'received' as const, state: 'open' as const, amount_msat: sampleInvoiceMsat(key), at_ms: null };
+    })),
     invoiceStatus: (bolt11) => {
       // A sample invoice made here is paid by the sample payer after a few reads.
       const key = bolt11.trim().toLowerCase();
@@ -1229,7 +1272,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
       const reads = (issued.get(key) ?? 0) + 1;
       issued.set(key, reads);
       const status = reads >= 3 ? 'Settled' : reads === 2 ? 'InFlight' : 'Pending';
-      return ok(invoiceFromNode(200, { payment_hash: '00'.repeat(32), status, amount_msat: sampleInvoiceMsat(key), direction: 'Incoming', liquidity: null }));
+      return ok(invoiceFromNode(200, { payment_hash: sampleHash(key), status, amount_msat: sampleInvoiceMsat(key), direction: 'Incoming', liquidity: null }));
     },
     pay: async (bolt11, amountMsat, maxMsat) => {
       await gate();
@@ -1239,6 +1282,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
       }
       await planSend('app:invoice-payments', false, maxMsat, undefined, true);
       book.ledger.push({ at: Date.now(), target: 'app:invoice-payments', room: false, msat: allIn(amountMsat) });
+      settledHere.set(sampleHash(bolt11), { msat: amountMsat, at: Date.now() });
       return { method: 'invoice', amount_msat: amountMsat, max_routing_fee_msat: routingFee(amountMsat), status: 'settled', paid_at_ms: Date.now() };
     },
     keysend: async (_dest, amountMsat, _memo, maxMsat) => {
