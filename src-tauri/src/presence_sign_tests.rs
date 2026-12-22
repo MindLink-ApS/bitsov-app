@@ -170,3 +170,32 @@ fn the_probe_is_a_message_the_signer_reads() {
     assert_eq!(approval_probe("first_contact", None, "me", None, now), None);
     assert_eq!(approval_probe("spend_grant", Some(1), "me", None, now), None);
 }
+
+/// Only the main window may ask; the assistant window gets no answer.
+#[test]
+fn only_the_main_window_may_ask() {
+    let app = tauri::test::mock_builder()
+        .manage(NodeState::for_api("http://127.0.0.1:1/api/v1"))
+        .invoke_handler(tauri::generate_handler![super::approval_prompts])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let ask = |label: &str| {
+        let window = tauri::WebviewWindowBuilder::new(&app, label, Default::default()).build().unwrap();
+        tauri::test::get_ipc_response(&window, tauri::webview::InvokeRequest {
+            cmd: "approval_prompts".into(),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: (if cfg!(windows) { concat!("http", "://tauri.localhost") } else { "tauri://localhost" }).parse().unwrap(),
+            body: tauri::ipc::InvokeBody::Json(serde_json::json!({ "kind": "weekly_budget" })),
+            headers: Default::default(),
+            invoke_key: tauri::test::INVOKE_KEY.into(),
+        })
+    };
+    for label in ["assistant", "call-seal", "mcp"] {
+        let refused = ask(label).expect_err(label);
+        assert!(format!("{refused:?}").contains("only available to the main window"), "{label}: {refused:?}");
+    }
+    // The main window gets an answer: unpaired, so a sheet will come.
+    let answer = ask("main").expect("main window");
+    assert!(answer.deserialize::<bool>().unwrap());
+}

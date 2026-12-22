@@ -10897,7 +10897,14 @@ async fn device_sign(blob: DeviceSigningKey, message: String, reason: String) ->
 /// nothing. Any doubt answers yes. If anything changes before the press, the
 /// signer decides again and the sheet simply comes.
 #[tauri::command]
-async fn approval_prompts(state: State<'_, NodeState>, kind: String, budget_msat: Option<u64>) -> Result<bool, ActionError> {
+async fn approval_prompts(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    kind: String,
+    budget_msat: Option<u64>,
+) -> Result<bool, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
     let key = owner_approval::registered_key(state.inner()).ok().and_then(|(key, _)| {
         let store = device_store(state.inner()).ok()?;
         Some((presence_scope(&key), device::signs_unlocked(&store)))
