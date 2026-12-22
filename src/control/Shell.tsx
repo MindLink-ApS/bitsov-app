@@ -94,7 +94,7 @@ import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
-import { bookRemaining, gatedPay, liveGrantLeft, messageSendPath, sendsViaBudget } from './sendPath';
+import { bookRemaining, firstContactWanted, gatedPay, liveGrantLeft, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -3438,6 +3438,8 @@ export function ControlCenter(props: Props) {
                       approved: roomCanSpend() && sendGate() === null,
                       // The way Send would pay one message to them, and what is left that way (`messageSendPath`);
                       // a phone that cannot spend is refused whatever the way.
+                      // A first contact is priced by their door quote, as Send decides it (`firstContactWanted`).
+                      firstContact: (peer: string) => firstContactWanted(budget(), peer, false, false, false, true),
                       pay: (peer: string, cost: number | null) => gatedPay(sendGate(peer) === null, messageSendPath({
                         budget: budget(), target: peer, room: false, costMsat: cost, nowMs: Math.max(now(), Date.now()),
                         budgetStale: grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)),
@@ -8012,14 +8014,7 @@ function Composer(props: {
   // has no line for this peer, whatever the thread holds: inbound history
   // does not open their door for us (merge-gate finding 7). Otherwise, when
   // we have never sent to them. (A cost-free stand: `shown` depends on this.)
-  const doorWanted = () => {
-    if (room() || props.admissionResume) return false;
-    if (readmit()) return true;
-    const kind = budgetStand(budget(), target(), false, null).kind;
-    if (kind === 'first') return true;
-    if (kind === 'ok' || kind === 'contact_used' || kind === 'total_used') return false;
-    return props.firstContact;
-  };
+  const doorWanted = () => firstContactWanted(budget(), target(), room(), readmit(), !!props.admissionResume, props.firstContact);
   // Build flag VITE_TOUCH_SEND_FIRST (default off): first-message Touch ID on
   // a node whose confirmed overview names relation_envelope_id_v1, before any
   // grant exists yet.
@@ -8377,13 +8372,18 @@ function Composer(props: {
   /** What one message costs here, whatever the current mode (Send in chat uses it too). */
   const messageShown = (): { msat: number | null; estimate: boolean; basis: string } => {
     const resume = props.admissionResume;
-    if (resume) return { msat: resume.cap_msat, estimate: false, basis: tr('uiOriginalCapIncludingAdmissionAlreadyPaidOnlyThe') };
     const problem = priceProblem();
-    if (problem) return { msat: null, estimate: false, basis: problem };
     const again = readmitPrice();
+    // The figure itself is the one function the page after an accept also uses (`messageCostMsat`).
+    const msat = messageCostMsat({
+      resumeCapMsat: resume ? resume.cap_msat : null, problem: !resume && problem !== null, readmitTotalMsat: again ? again.total_msat : null,
+      doorWanted: doorWanted(), doorQuote: doorWanted() ? doorQuote() : null, plainMsat: props.cost?.msat ?? null,
+    });
+    if (resume) return { msat, estimate: false, basis: tr('uiOriginalCapIncludingAdmissionAlreadyPaidOnlyThe') };
+    if (problem) return { msat, estimate: false, basis: problem };
     if (again) {
       return {
-        msat: again.total_msat,
+        msat,
         estimate: false,
         basis: tr('uiAsksForAdmissionAgainThenForThisMessage', moneyWho(), sats(again.admission_msat, 'up'), satUnit(again.admission_msat, 'up'), fmtAmount(again.message_msat, 'up'), feeCeiling(again.max_routing_fee_msat ?? 0)),
       };
@@ -8391,7 +8391,7 @@ function Composer(props: {
     const q = doorWanted() ? doorQuote() : null;
     if (q) {
       return {
-        msat: q.total_msat,
+        msat,
         estimate: false,
         basis: tr('uiSOwnQuoteToOpenTheirDoorThen', moneyWho(), fmtAmount(q.admission_msat, 'up'), fmtAmount(q.message_msat, 'up'), feeCeiling(q.max_routing_fee_msat ?? 0)),
       };
@@ -8401,7 +8401,7 @@ function Composer(props: {
     const basis = doorWanted()
       ? tr('uiFirstContactAdmissionMustFitThisCeilingOtherwise', c.basis)
       : c.basis;
-    return { msat: c.msat, estimate: c.estimate, basis };
+    return { msat, estimate: c.estimate, basis };
   };
 
   const shown = (): { msat: number | null; estimate: boolean; basis: string } => {
@@ -11362,7 +11362,7 @@ function NewTrack(props: {
   /** An invite was accepted: read the contacts again. */
   onAccepted: () => void;
   /** Most this box can send in one payment now (msat), null when unknown; and whether the owner approved an amount for messages. */
-  payNow: () => { funds: number | null; approved: boolean; pay?: (peer: string, cost: number | null) => { approved: boolean; left: number | null } };
+  payNow: () => { funds: number | null; approved: boolean; firstContact?: (peer: string) => boolean; pay?: (peer: string, cost: number | null) => { approved: boolean; left: number | null } };
   /** Open the conversation with this person. */
   onWrite: (id: string) => void;
   source: Source;
@@ -12232,17 +12232,31 @@ function NewTrack(props: {
   const waiting = () => props.spend?.state === 'pending' || props.spend?.state === 'unavailable';
   const inviterConnected = () => { const r = redeemed(); return !!r && props.peersKnown && props.connectedNow(r.inviter); };
   // Their price, read once the secure session is up (a read: it pays and sends nothing), every 10 s while it is up.
-  const [meetCost, setMeetCost] = createSignal<number | null>(null);
+  // The plain price, and for a first contact their door quote: the figure is Send's (`meetMessageCost`).
+  const [meetPrice, setMeetPrice] = createSignal<number | null>(null);
+  const [meetDoor, setMeetDoor] = createSignal<FirstContactQuote | null>(null);
+  const meetCost = (): number | null => {
+    const r = redeemed();
+    if (!r) return null;
+    return meetMessageCost({ doorWanted: props.payNow().firstContact?.(r.inviter) ?? false, doorQuote: meetDoor(), plainMsat: meetPrice(), nowMs: props.now });
+  };
   const redeemedPeer = createMemo(() => { const r = redeemed(); return r ? props.contacts()?.get(r.inviter.toLowerCase()) : undefined; });
   const sessionUp = createMemo(() => (inviterConnected() && redeemedPeer()?.session === true ? redeemed()!.inviter : null));
   createEffect(on(sessionUp, (id) => {
-    setMeetCost(null);
+    setMeetPrice(null);
+    setMeetDoor(null);
     if (!id) return;
     let live = true;
     // Asked again while the page is open: a stale price is no price (`quoteCost`), and a price can change.
-    const read = () => void props.source.priceQuote(id).then((q) => {
-      if (live) setMeetCost(quoteCost(q));
-    }, () => {});
+    // A first contact's door quote too, while none is held or the one held has run out (their box answers
+    // one such request per 10 s; asking approves and pays nothing).
+    const read = () => {
+      void props.source.priceQuote(id).then((q) => { if (live) setMeetPrice(quoteCost(q)); }, () => {});
+      const held = untrack(meetDoor);
+      if (untrack(() => props.payNow().firstContact?.(id)) && (!held || held.expires_at * 1000 <= Date.now())) {
+        void props.actions.doorQuote(id).then((q) => { if (live) setMeetDoor(q); }, () => { if (live) setMeetDoor(null); });
+      }
+    };
     const timer = setInterval(read, 10_000);
     onCleanup(() => { live = false; clearInterval(timer); });
     read();

@@ -10,6 +10,7 @@
 import { possessive, t as tr } from '../i18n';
 import type { AddressKind } from './inviteAddress';
 import type { ContactReach, TailscaleState } from './source';
+import { costToSend } from './state';
 import type { PriceQuote } from './types';
 
 export type MeetFacts = {
@@ -52,7 +53,8 @@ export type MeetFacts = {
  */
 export function quoteCost(q: PriceQuote): number | null {
   if (q.send_unavailable || q.peer_stale || q.peer_msat === null || q.max_routing_fee_msat === undefined) return null;
-  return q.peer_msat + q.max_routing_fee_msat;
+  // Send's own figure for this price (`costToSend`): the message, at least the smallest payment, and its fee ceiling.
+  return costToSend({ kind: 'peer', id: '' }, q)?.msat ?? null;
 }
 
 /** How long after an accept the app waits before it says the box has not reached them. */

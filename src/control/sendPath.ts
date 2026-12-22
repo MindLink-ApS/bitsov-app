@@ -10,7 +10,7 @@
  */
 
 import { budgetStand, firstContactSend, grantPaymentMax, type BudgetStand } from './state';
-import type { BudgetView } from './types';
+import type { BudgetView, FirstContactQuote } from './types';
 
 /** What the book still allows a target today: the day's total and its own row (null: no row limit). */
 export function bookRemaining(b: BudgetView | null, target: string, room: boolean): { total: number; contact: number | null } | null {
@@ -96,4 +96,45 @@ export function payFacts(path: SendPath): { approved: boolean; left: number | nu
 /** `payFacts`, with this device's own gate: a device that may not spend has nothing approved on any path. */
 export function gatedPay(deviceMaySpend: boolean, path: SendPath): { approved: boolean; left: number | null } {
   return deviceMaySpend ? payFacts(path) : { approved: false, left: null };
+}
+
+/**
+ * Whether a message to this contact is a first contact, priced by their door quote (admission, message
+ * and fee ceiling): while the budget decides, exactly when it has no line for them; else when they were
+ * never written to. A re-admission is one; a resumed admission is not (its cap is already set).
+ */
+export function firstContactWanted(b: BudgetView | null, target: string, room: boolean, readmit: boolean, resume: boolean, neverWritten: boolean): boolean {
+  if (room || resume) return false;
+  if (readmit) return true;
+  const kind = budgetStand(b, target, false, null).kind;
+  if (kind === 'first') return true;
+  if (kind === 'ok' || kind === 'contact_used' || kind === 'total_used') return false;
+  return neverWritten;
+}
+
+/**
+ * What one message costs, msat, as Send stands it against the budget and the grant: a resumed
+ * admission's cap; nothing while the price has a problem; a re-admission's total; a first contact's
+ * door quote total (admission included); else the plain price with its fee ceiling (`costToSend`).
+ */
+export function messageCostMsat(i: {
+  resumeCapMsat: number | null; problem: boolean; readmitTotalMsat: number | null;
+  doorWanted: boolean; doorQuote: FirstContactQuote | null; plainMsat: number | null;
+}): number | null {
+  if (i.resumeCapMsat !== null) return i.resumeCapMsat;
+  if (i.problem) return null;
+  if (i.readmitTotalMsat !== null) return i.readmitTotalMsat;
+  if (i.doorWanted && i.doorQuote) return i.doorQuote.total_msat;
+  return i.plainMsat;
+}
+
+/**
+ * The figure the page after an accept goes by: Send's (`messageCostMsat`), but for a first contact only
+ * once their door quote is read, valid and not past its expiry. Until then it promises nothing.
+ */
+export function meetMessageCost(i: { doorWanted: boolean; doorQuote: FirstContactQuote | null; plainMsat: number | null; nowMs: number }): number | null {
+  const q = i.doorQuote;
+  const fresh = q && Number.isSafeInteger(q.total_msat) && q.total_msat > 0 && q.expires_at * 1000 > i.nowMs ? q : null;
+  if (i.doorWanted && !fresh) return null;
+  return messageCostMsat({ resumeCapMsat: null, problem: false, readmitTotalMsat: null, doorWanted: i.doorWanted, doorQuote: fresh, plainMsat: i.plainMsat });
 }

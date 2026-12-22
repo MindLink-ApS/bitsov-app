@@ -1,0 +1,89 @@
+import { afterEach, expect, it } from 'vitest';
+import { meetState, type MeetFacts } from '../src/control/meetState';
+import { firstContactWanted, gatedPay, meetMessageCost, messageSendPath } from '../src/control/sendPath';
+import { costToSend } from '../src/control/state';
+import { setLanguagePref } from '../src/i18n';
+import type { BudgetView, FirstContactQuote, PriceQuote } from '../src/control/types';
+
+afterEach(() => setLanguagePref('en'));
+
+/*
+ * After an accept, "You can write now" goes by the figure Send stands against the budget: for a first
+ * contact their door quote's total, admission included (`messageCostMsat`). Until that quote is read
+ * it promises nothing.
+ */
+const PEER = 'cd'.repeat(32);
+const NOW = 50_000_000;
+const PRICE: PriceQuote = { kind: 0, own_msat: 1_000, peer_msat: 2_000, peer_age_secs: 3, peer_stale: false, max_routing_fee_msat: 1_000 };
+const PLAIN = costToSend({ kind: 'peer', id: PEER }, PRICE)!.msat; // 3,000: the message and its fee ceiling
+const door = (admission: number, expiresAt = NOW / 1000 + 60): FirstContactQuote =>
+  ({ recipient: PEER, admission_msat: admission, message_msat: 2_000, max_routing_fee_msat: 1_000, total_msat: admission + 3_000, expires_at: expiresAt });
+
+// Autopay open, no line for them in the book (a first contact), a grant with `left` remaining.
+const view = (left: number): BudgetView => ({
+  paused: false, waiting_for_owner: false,
+  autopay: { state: 'open', open_until_ms: NOW + 600_000, ceiling_msat: 40_000, basis: null },
+  preset: 'everyday', ceiling_msat: 40_000, spent_msat: 0, unsettled_msat: 0, accounted_msat: 0, rows: [],
+  presets: [{ id: 'everyday', contact_msat: 20_000, room_msat: 20_000, ceiling_msat: 40_000 }], window_ms: 86_400_000, max_daily_msat: 100_000,
+  node_grant: { expires_at_ms: NOW + 86_400_000, budget_msat: 50_000, remaining_msat: left, per_call_max_msat: 6_000, message_per_payment_max_msat: 6_000 },
+} as unknown as BudgetView);
+
+function page(b: BudgetView, quote: FirstContactQuote | null): { next?: string; canWrite: boolean; cost: number | null } {
+  const doorWanted = firstContactWanted(b, PEER, false, false, false, true);
+  const cost = meetMessageCost({ doorWanted, doorQuote: quote, plainMsat: PLAIN, nowMs: NOW });
+  const facts: MeetFacts = {
+    known: true, usable: true, net: 'public', onThisMac: true, tailscale: null, reach: null, connected: true, reached: true, waited: 0, answering: 0,
+    session: true, cost, funds: 100_000, keepsDialing: true, remote: false,
+    ...gatedPay(true, messageSendPath({
+      budget: b, target: PEER, room: false, costMsat: cost, nowMs: NOW, budgetStale: false, spendPending: false,
+      noEnvelopeFor: null, readmit: false, message: true, windowOpen: false, touchable: false,
+    })),
+  };
+  return { ...meetState(facts, 'Anna'), cost };
+}
+
+const WRITE = 'You can write now.';
+const WAIT = 'Their price for a message has not arrived yet.';
+const USED = 'What you approved for messages is used up. Approve more first.';
+
+it('a first contact is priced by the door quote', () => {
+  expect(firstContactWanted(view(50_000), PEER, false, false, false, true)).toBe(true);
+});
+
+it('admission free: the door total is the message and its fee, and it can be written', () => {
+  const s = page(view(50_000), door(0));
+  expect(s.cost).toBe(PLAIN);
+  expect(s.next).toBe(WRITE);
+});
+
+it('admission priced, with less left than the door total but more than the bare message: not promised', () => {
+  // 3,000 for the message, 5,000 with the admission; 4,000 is left.
+  const s = page(view(4_000), door(2_000));
+  expect(s.cost).toBe(5_000);
+  expect(s.canWrite).toBe(false);
+  expect(s.next).toBe(USED);
+  // With enough left for the whole total, it can.
+  expect(page(view(5_000), door(2_000)).next).toBe(WRITE);
+});
+
+it('quote missing, or past its expiry: nothing is promised', () => {
+  const missing = page(view(50_000), null);
+  expect(missing.cost).toBe(null);
+  expect(missing.next).toBe(WAIT);
+  expect(missing.canWrite).toBe(false);
+  expect(page(view(50_000), door(0, NOW / 1000)).next).toBe(WAIT);
+});
+
+it('quote late: the page waits, then goes by it when it comes', () => {
+  expect(page(view(4_000), null).next).toBe(WAIT);
+  expect(page(view(4_000), door(2_000)).next).toBe(USED);
+  expect(page(view(4_000), door(0)).next).toBe(WRITE);
+});
+
+it('a contact the book already has a line for is priced as Send prices them: the plain price', () => {
+  const b = view(50_000);
+  (b as { rows: unknown[] }).rows = [{ target: PEER, room: false, limit_msat: 20_000, spent_msat: 0, accounted_msat: 0 }];
+  expect(firstContactWanted(b, PEER, false, false, false, true)).toBe(false);
+  expect(page(b, null).cost).toBe(PLAIN);
+  expect(page(b, null).next).toBe(WRITE);
+});
