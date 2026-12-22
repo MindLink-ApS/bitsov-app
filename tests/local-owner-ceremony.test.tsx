@@ -252,6 +252,10 @@ it('a finalize that fails still ends on "not confirmed" with the check button', 
   await click('Confirm with Touch ID');
   expect(document.querySelector('[data-owner-finishing]')).toBeNull();
   expect(document.body.textContent).toContain(enCopy.obLocalSetupUncertain);
+  // The sentence names the button that stands under it, in its own words, in both languages.
+  expect([...document.querySelectorAll('button')].map(b => b.textContent)).toContain(enCopy.obCheckNodeContinue);
+  expect(enCopy.obLocalSetupUncertain).toContain(`“${enCopy.obCheckNodeContinue}”`);
+  expect(daCopy.obLocalSetupUncertain).toContain(`»${daCopy.obCheckNodeContinue}«`);
   expect(daCopy.obLocalSetupFinishing).toBe('Din boks bliver sat op. Det kan tage op til tre minutter. Hold BitSov åben.');
 });
 
