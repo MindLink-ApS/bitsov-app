@@ -45,6 +45,7 @@ import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
 import { knockInSendEnabled } from './knockInSend';
 import { isTestNetworkNode } from './testNetwork';
+import { setMoneyNetwork, TestMoneyMark } from './testMoney';
 import { pausedUntilText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
@@ -581,6 +582,9 @@ export function ControlCenter(props: Props) {
   // The onboarding flags run only on a node whose own overview reports a test
   // network (src/control/testNetwork.ts); the build label alone is not enough.
   const onTestNetworkNode = () => isTestNetworkNode(starterReadFor(ownId(), overview()).network);
+  // Test money or real money: only the box's own reported network, read for this box.
+  createEffect(() => setMoneyNetwork(ownId(), starterReadFor(ownId(), overview()).network));
+  onCleanup(() => setMoneyNetwork(null, null));
   const knockFold = () => knockInSendEnabled() && onTestNetworkNode();
   const reconnect = () => {
     if (touchSendFirstEnabled()) dropOverviewCapabilities();
@@ -6365,6 +6369,7 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
                     </Show>
                   </Show>
                 </Show>
+                <TestMoneyMark />
                 <span class="hint">{clock(r().paid_at_ms)}</span>
               </span>
             </div>
@@ -6647,6 +6652,7 @@ function AmountField(props: { data: 'pay' | 'request'; label: string; value: str
         />
         <span class="amount-unit">{unitName()}</span>
       </label>
+      <TestMoneyMark />
       <Show when={props.cleared}><p class="hint" role="status" data-amount-cleared>{tr('amountDraftCleared')}</p></Show>
       <Show when={invalid()}>
         <p class="hint" data-amount-invalid>{problem()}</p>
@@ -9545,6 +9551,7 @@ function Composer(props: {
                         <span id={`${reviewId}-payee`}><PayeeLine payee={payee()} peer={target()} name={moneyWho()} /></span>
                         <CopyButton text={payee()} label={tr('payCopyId')} />
                       </div>
+                      <TestMoneyMark />
                       <dl id={`${reviewId}-sums`}>
                         <div><dt>{tr('uiAmount')}</dt><dd data-review-amount>{fmtAmount(rv().msat, 'up')}</dd></div>
                         <div><dt>{tr('uiNetworkFee')}</dt><dd data-review-fee>{tr('uiUpTo178')} {fmtAmount(routingFee(rv().msat), 'up')}</dd></div>
@@ -11630,6 +11637,7 @@ function WalletPanel(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
                   {sats(w().balance_msat, 'down', true)}
                   <span class="unit">{satUnit(w().balance_msat, 'down')}</span>
                 </span>
+                <TestMoneyMark />
                 <p class="hint">{tr('caNodeReportedTotalOneFigureNotASpendableBalance')}</p>
               </div>
               <dl class="facts">

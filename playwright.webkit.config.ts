@@ -32,6 +32,7 @@ export default defineConfig({
     'safe-areas*.spec.ts',
     'setup-words.spec.ts',
     'tablet-layout.spec.ts',
+    'test-money.spec.ts',
     'thread-read.spec.ts',
     'unknown-payment-card.spec.ts',
   ],

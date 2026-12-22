@@ -4,6 +4,7 @@ import { copyPlainText } from '../assistant/copy';
 import './requestCards.css';
 import { cleanPurpose, requestIn } from './bolt11';
 import { AmountWithExact } from './ExactAmount';
+import { TestMoneyMark } from './testMoney';
 import { amount, clock, day, sats, satUnit } from './format';
 import { peerPlainName } from './state';
 import { type PaymentRecords, payerState } from './paymentRecords';
@@ -57,6 +58,7 @@ export function RequestCard(props: {
     <div class="request-card" data-request-card data-request-msat={props.inv.amount_msat} data-request-status={state()}>
       <span class="kind">{tr('chatPaymentRequestFrom')} {props.name}</span>
       <span class="sats big">{sats(props.inv.amount_msat, 'up', true)} <span class="unit">{satUnit(props.inv.amount_msat, 'up')}</span></span>
+      <TestMoneyMark />
       <Show when={purpose()} fallback={<span class="hint">{tr('chatNoPurposeGiven')}</span>}>
         <span class="purpose" data-request-purpose>{tr('chatFor')} {purpose()}</span>
       </Show>
@@ -104,6 +106,7 @@ export function OwnRequestCard(props: { msat: number; purpose: string | null; ex
     <div class="request-card own" data-own-request data-request-msat={props.msat} data-own-request-status={paid() ? 'paid' : checking() ? 'checking' : expired() ? 'expired' : 'open'}>
       <span class="kind">{props.to ? tr('chatYourRequestTo', peerPlainName(props.to)) : tr('chatYourRequest')}</span>
       <span class="sats big"><AmountWithExact msat={props.msat} round="down" nowrap /></span>
+      <TestMoneyMark />
       <Show when={props.purpose}><span class="purpose" data-request-purpose>{tr('chatFor')} {props.purpose}</span></Show>
       <Switch>
         <Match when={paid()}>

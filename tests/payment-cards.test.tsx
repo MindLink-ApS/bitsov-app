@@ -73,7 +73,7 @@ describe('the request the owner made', () => {
     const { source, reads } = box(sent, book);
     await open(source);
     await vi.waitFor(() => expect($('[data-own-request-open]')).not.toBeNull());
-    expect(text('[data-own-request]')).toBe('Your payment request to Robin400 satsFor: dinnerExpires at 15:00.');
+    expect(text('[data-own-request]')).toBe('Your payment request to Robin400 satsTest moneyFor: dinnerExpires at 15:00.');
     expect(mount.textContent).not.toContain('lnbcrt');
     // Only the box's record moves it.
     book.set(HASH, row(HASH, 'settled', 'received', PAID_AT));
