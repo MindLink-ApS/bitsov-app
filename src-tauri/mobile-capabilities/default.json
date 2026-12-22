@@ -85,6 +85,8 @@
     "allow-owner-approvals-pending",
     "allow-owner-approval-approve",
     "allow-weekly-budget-self-approve",
+    "allow-first-contact-self-approve",
+    "allow-first-contact-self-withdraw",
     "allow-weekly-budget-open",
     "allow-owner-device-keys",
     "allow-add-device",

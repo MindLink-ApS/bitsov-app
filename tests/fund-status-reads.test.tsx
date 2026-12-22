@@ -350,7 +350,7 @@ it.each([
   expect(panel()!.querySelector('.funded .hint')?.textContent).toContain(observed);
 });
 
-const START_FAILED = 'Could not get a deposit address. Check that your node is running, then try again.';
+const START_FAILED = 'Could not get a deposit address. Check that your box is running, then try again.';
 
 /** The app's own status poll (every 1.5 s), recorded so a test can run it without also firing the 3 s deposit poll. */
 function watchStatusPoll() {

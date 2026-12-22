@@ -225,9 +225,8 @@ export function peerNotReadyMessage(error: unknown, name: string): string | null
   } else if (typeof error === 'string' && error.startsWith('peer_not_ready:')) {
     reason = error.slice('peer_not_ready:'.length);
   }
-  return reason === 'chain_unavailable' || reason === 'not_synced'
-    ? t('extraSNodeIsnTReadyToReceiveYet', possessive(name))
-    : null;
+  return reason === 'chain_unavailable' ? t('extraTheirBoxCannotReachBitcoin', possessive(name))
+    : reason === 'not_synced' ? t('extraTheirBoxIsCatchingUp', possessive(name)) : null;
 }
 
 /**
@@ -372,7 +371,8 @@ export type BudgetStand =
   | { kind: 'paused' }
   | { kind: 'waiting' }
   | { kind: 'off' }
-  | { kind: 'grant_limited' }
+  /** `perPaymentMsat`: the per-payment cap this send is under (a first contact's, or the message cap). */
+  | { kind: 'grant_limited'; perPaymentMsat: number }
   | { kind: 'first'; suggest: number; ceiling: number; again?: boolean }
   | { kind: 'contact_used'; limit: number; spent: number; raiseTo: number | null }
   | { kind: 'total_used'; ceiling: number; spent: number; raiseTo: number | null }
@@ -488,7 +488,7 @@ export function budgetStand(view: BudgetView | null, target: string, room: boole
   // owner's one-time OK for this total; a room or a file never does.
   const perPayment = grant ? grantPaymentMax(grant, firstContactSend(view, target, room, readmit, message)) : 0;
   if (grant && (grant.remaining_msat === 0 || perPayment === 0 || cost > grant.remaining_msat || cost > perPayment)) {
-    return { kind: 'grant_limited' };
+    return { kind: 'grant_limited', perPaymentMsat: perPayment };
   }
   const ceiling = Math.min(view.autopay.ceiling_msat ?? 0, view.ceiling_msat);
   const preset = view.presets.find((p) => p.id === view.preset) ?? view.presets[0];
