@@ -18,7 +18,7 @@ import { softenError } from './control/userFacing';
 import { SoftError } from './control/SoftError';
 import { DelayedSpinner } from './control/DelayedSpinner';
 import { isMoneyNotReady } from './control/readiness';
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack, type ParentProps } from 'solid-js';
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Match, Show, Switch, untrack, type ParentProps } from 'solid-js';
 import { qrSvg } from './qr';
 import { Onboarding, type NodeTarget } from './onboarding/Onboarding';
 import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type PairingView } from './onboarding/pairing';
@@ -1101,33 +1101,38 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
           >
             <div class="panel">
               <h2>{t('obDepositNode')}</h2>
-              <Show
-                when={depositAddress()}
-                fallback={
-                  <Show
-                    when={addressError()}
-                    fallback={<Show when={!capHeld()}><p class="hint">{t('obWaitingAddress')}</p></Show>}
-                  >
-                    <div data-deposit-error><SoftError message={addressError()!} summary={t('obNoDepositAddress')} /></div>
+              {/* One line for the address: shown, failed, refused, or still coming. At the ceiling the ceiling line
+                  above says it; while the status cannot be read, that failure below says it. */}
+              <Switch>
+                <Match when={depositAddress()}>
+                  <Show when={qr()}>
+                    <svg
+                      class="qr"
+                      viewBox={`0 0 ${qr()!.extent} ${qr()!.extent}`}
+                      shape-rendering="crispEdges"
+                      role="img"
+                      aria-label={t('obDepositQr')}
+                    >
+                      <rect width={qr()!.extent} height={qr()!.extent} fill="#ffffff" />
+                      <path d={qr()!.path} fill="#000000" />
+                    </svg>
                   </Show>
-                }
-              >
-                <Show when={qr()}>
-                  <svg
-                    class="qr"
-                    viewBox={`0 0 ${qr()!.extent} ${qr()!.extent}`}
-                    shape-rendering="crispEdges"
-                    role="img"
-                    aria-label={t('obDepositQr')}
-                  >
-                    <rect width={qr()!.extent} height={qr()!.extent} fill="#ffffff" />
-                    <path d={qr()!.path} fill="#000000" />
-                  </svg>
-                </Show>
-                <code class="address">{depositAddress()}</code>
-                <p class="hint">
-                  {t('obSendOnChain')}<Show when={address()?.network}>{` (${address()!.network})`}</Show>{t('obAddressValid')}</p>
-              </Show>
+                  <code class="address">{depositAddress()}</code>
+                  <Show when={!capHeld()}>
+                    <p class="hint">
+                      {t('obSendOnChain')}<Show when={address()?.network}>{` (${address()!.network})`}</Show>{t('obAddressValid')}</p>
+                  </Show>
+                </Match>
+                <Match when={addressError()}>
+                  <div data-deposit-error><SoftError message={addressError()!} summary={t('obNoDepositAddress')} /></div>
+                </Match>
+                <Match when={refused() && !capHeld()}>
+                  <p class="hint" role="status" data-fund-refused>{refused()}</p>
+                </Match>
+                <Match when={!capHeld() && !error()}>
+                  <p class="hint">{t('obWaitingAddress')}</p>
+                </Match>
+              </Switch>
 
               <div class="progress">
                 <div class="bar">
@@ -1137,8 +1142,11 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                   <strong>{fmtAmount(received() * 1000, 'down')}</strong>{t('obOfAmountSeen', fmtAmount(required() * 1000, 'up'))}
                 </div>
               </div>
-              <p class="hint">
-                {t('obWaitingDeposit')}</p>
+              {/* Waiting for the deposit is true only with an address to send to, below the ceiling, and while the status reads. */}
+              <Show when={depositAddress() && !capHeld() && !error()}>
+                <p class="hint">
+                  {t('obWaitingDeposit')}</p>
+              </Show>
             </div>
           </Show>
         </Show>
@@ -1146,10 +1154,11 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       </Show>
 
 
-      <Show when={refused()}>
+      {/* A refused or failed start sits under the form; at the ceiling the form and these give way to the ceiling line. */}
+      <Show when={fund() === null && refused() && !capHeld()}>
         <p class="hint" role="status" data-fund-refused>{refused()}</p>
       </Show>
-      <Show when={startError()}>
+      <Show when={startError() && !capHeld()}>
         <SoftError message={startError()!.message} summary={t('obFundStartFailed')} />
       </Show>
       <Show when={error()}>
