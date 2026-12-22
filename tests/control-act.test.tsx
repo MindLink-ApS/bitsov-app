@@ -1238,7 +1238,7 @@ describe('acting from the track', () => {
     expect(document.querySelectorAll('[data-artifact="failed"]')).toHaveLength(1);
   });
 
-  it.each(['en', 'da'] as const)('%s: during the hold, Enter or the form’s own submit in Pay says why, pays nothing and makes no second card', async (locale) => {
+  it.each(['en', 'da'] as const)('%s: during the hold, Enter in Pay’s field does nothing and the form’s own submit says why; nothing paid, no second card', async (locale) => {
     setLanguagePref(locale);
     const host = stubHost({ payment_pay: () => { throw { code: 'node', message: 'x' }; } });
     host.spend.v = openView();
@@ -1249,7 +1249,14 @@ describe('acting from the track', () => {
     type('[data-pay-invoice]', 'lntb10n1second');
     await waitFor(() => expect(text('[data-send-disabled-reason]')).toBe(HOLD[locale]));
     const field = $<HTMLInputElement>('[data-pay-invoice]')!;
+    // Enter in a field of the form is never a press of Send: the browser's submit from it does nothing.
     field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    $<HTMLFormElement>('form[data-composer]')!.requestSubmit();
+    await waitFor(() => true);
+    expect($('[data-pay-review]')).toBeNull();
+    expect(text('[data-send-disabled-reason]')).toBe(HOLD[locale]);
+    field.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+    // The form's own submit otherwise: the hold says why.
     $<HTMLFormElement>('form[data-composer]')!.requestSubmit();
     await waitFor(() => expect(text('[data-composer-note]')).toBe(HOLD[locale]));
     expect($('[data-pay-review]')).toBeNull();
