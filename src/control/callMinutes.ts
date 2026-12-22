@@ -143,7 +143,7 @@ export function paidTimeUsedUp(m: MinutesView, now: number): number | null {
 // `call_uplink_silent`: this device hands the host no call audio right now. Audio again, and the minute is paid.
 const PASSING_REFUSAL = new Set(['not_ready', 'peer_not_ready', 'grant_rate_limited', 'grant_velocity', 'call_liquidity_unavailable', 'call_uplink_silent']);
 /** A limit the owner set: it stays reached until the owner raises it, so trying again cannot help. */
-const LIMIT_REFUSAL = new Set(['budget_exhausted', 'ceiling_exhausted']);
+const LIMIT_REFUSAL = new Set(['budget_exhausted', 'ceiling_exhausted', 'week_exhausted']);
 
 /**
  * Why paying stopped. `unpaid`: the paid time ran out and the node ended the
@@ -456,6 +456,8 @@ export function createCallMinutes(opts: {
       stopWith(lapsed() ? 'unpaid' : 'node_ended');
       return;
     }
+    // The node's time limit for this call: refused before this minute was paid, and no later minute can be.
+    if (code === 'call_duration_cap') { stopWith('node_ended', r.error.message); return; }
     if (LIMIT_REFUSAL.has(code)) { stopWith('budget_limit', null, r.error); return; }
     if (PASSING_REFUSAL.has(code)) {
       if (++passingAttempts < PASSING_MAX_ATTEMPTS && !lapsed()) { schedule(RETRY_MS, () => void tick()); return; }

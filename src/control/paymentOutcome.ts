@@ -13,10 +13,12 @@ const PROVEN_UNPAID = new Set([
   'call_id_used', 'call_busy', 'call_signal_in_flight', 'call_signal_invalid', 'call_not_live',
   'grant_ended', 'grant_per_call', 'grant_exhausted', 'grant_recipient', 'grant_unpriced', 'grant_paused', 'grant_failures_pending', 'grant_rate_limited',
   'grant_velocity', 'grant_ledger', 'grant_refused', 'grant_first_contact', 'grant_readmission', 'grant_no_envelope', 'grant_unknown', 'grant_messaging',
-  'spend_locked', 'spend_expired', 'budget_needed', 'budget_paused', 'budget_exhausted', 'ceiling_exhausted', 'budget_ledger_full', 'first_contact',
+  'spend_locked', 'spend_expired', 'budget_needed', 'budget_paused', 'budget_exhausted', 'ceiling_exhausted', 'week_exhausted', 'budget_ledger_full', 'first_contact',
   'call_needs_node_upgrade', 'call_admission_open', 'call_identity_changed',
   // The host refused a call minute before its payment request left: this device sends no call audio.
   'call_uplink_silent',
+  // The node's call time limit, or its limit on the hang-up: refused before this minute or offer was paid.
+  'call_duration_cap', 'call_closing_above_limit',
   // Refused by the host before any reservation or request for this call.
   'call_unsupported', 'call_needs_contact',
   // A new call's offer the host gave up before anything was reserved, journaled or sent.
