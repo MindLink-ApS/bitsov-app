@@ -39,6 +39,27 @@ private let tkAuthenticationFailed = -5
 private let tkAuthenticationNeeded = -9
 
 /// 1 when this Mac has a Secure Enclave CryptoKit can use, else 0.
+/// The app's language for the sheets this bridge words itself: 0 not said yet, 1 English,
+/// 2 Danish. The host sets it whenever the app's page says its language (`app_language`).
+private let sheetLanguageLock = NSLock()
+private var sheetLanguage: Int32 = 0
+
+@_cdecl("bitsov_sheet_language_set")
+public func bitsov_sheet_language_set(_ lang: Int32) {
+    sheetLanguageLock.lock()
+    sheetLanguage = (lang == 1 || lang == 2) ? lang : 0
+    sheetLanguageLock.unlock()
+}
+
+/// The app's language when the host has said it; before that, the one this device speaks.
+func sheetSpeaksDanish(preferred: [String] = Locale.preferredLanguages) -> Bool {
+    sheetLanguageLock.lock()
+    let lang = sheetLanguage
+    sheetLanguageLock.unlock()
+    if lang != 0 { return lang == 2 }
+    return (preferred.first ?? "").lowercased().hasPrefix("da")
+}
+
 @_cdecl("bitsov_dk_available")
 public func bitsov_dk_available() -> Int32 {
     return autoreleasepool { SecureEnclave.isAvailable ? 1 : 0 }
@@ -524,11 +545,11 @@ public func bitsov_home_store(_ service: UnsafePointer<CChar>?, _ bytes: UnsafeP
     }
 }
 
-/// The Touch ID reason for opening the box at start ("BitSov is trying to unlock your box").
-/// It is read before the app's page has said a language, so it is in the language this Mac
-/// speaks. The host's `system_words` has the same two lines (`Sheet::UnlockBox`).
+/// The Touch ID reason for opening the box ("BitSov is trying to unlock your box"), at start
+/// and while the app runs, in the app's language once the host has set it. The host's
+/// `system_words` has the same two lines (`Sheet::UnlockBox`).
 func unlockBoxReason() -> String {
-    (Locale.preferredLanguages.first ?? "").lowercased().hasPrefix("da") ? "låse din boks op" : "unlock your box"
+    sheetSpeaksDanish() ? "låse din boks op" : "unlock your box"
 }
 
 @_cdecl("bitsov_home_read")

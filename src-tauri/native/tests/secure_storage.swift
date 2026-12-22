@@ -97,4 +97,18 @@ do {
     checks += 3
 }
 
+// The sheets that open the box: the device's language until the host says the app's,
+// then the app's, whatever the device speaks.
+precondition(sheetSpeaksDanish(preferred: ["da-DK", "en"]))
+precondition(!sheetSpeaksDanish(preferred: ["en-DK", "da"]))
+bitsov_sheet_language_set(1)
+precondition(!sheetSpeaksDanish(preferred: ["da-DK"]))
+precondition(unlockBoxReason() == "unlock your box")
+bitsov_sheet_language_set(2)
+precondition(sheetSpeaksDanish(preferred: ["en-US"]))
+precondition(unlockBoxReason() == "låse din boks op")
+bitsov_sheet_language_set(7)
+precondition(!sheetSpeaksDanish(preferred: ["en-US"]))
+checks += 7
+
 print("Completed \(checks) secure storage checks")

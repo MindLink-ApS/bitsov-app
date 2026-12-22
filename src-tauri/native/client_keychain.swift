@@ -30,11 +30,10 @@ public func bitsov_client_data_protection_available() -> Int32 {
     #endif
 }
 
-/// The Touch ID reason when the app reads its own pairing as it starts ("BitSov is trying
-/// to open BitSov on this device"). The page has said no language yet, so it is in the
-/// language this device speaks.
+/// The Touch ID reason when the app reads its own pairing ("BitSov is trying to open BitSov
+/// on this device"), in the app's language once the host has set it (`sheetSpeaksDanish`).
 func openAppReason() -> String {
-    (Locale.preferredLanguages.first ?? "").lowercased().hasPrefix("da") ? "åbne BitSov på denne enhed" : "open BitSov on this device"
+    sheetSpeaksDanish() ? "åbne BitSov på denne enhed" : "open BitSov on this device"
 }
 
 @_cdecl("bitsov_auth_context_create")

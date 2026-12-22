@@ -53,6 +53,10 @@ pub(crate) fn tell(tag: &str) -> Result<Lang, String> {
     // Tests never set it: they would change the words other tests read.
     #[cfg(not(test))]
     TOLD.store(if lang == Lang::Da { 2 } else { 1 }, Ordering::Relaxed);
+    // The Swift bridge words the sheets that open the box itself, at start and while the
+    // app runs: from now on in this language too, not the device's.
+    #[cfg(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))))]
+    bitsov_ffi::home_keychain::set_sheet_language(lang == Lang::Da);
     Ok(lang)
 }
 
@@ -457,7 +461,17 @@ mod tests {
             }
         }
         let device = std::fs::read_to_string(native.join("device_key.swift")).unwrap();
-        assert!(device.contains(&format!("? \"{}\" : \"{}\"", Sheet::UnlockBox.text(Lang::Da), Sheet::UnlockBox.text(Lang::En))));
+        assert!(device.contains(&format!("sheetSpeaksDanish() ? \"{}\" : \"{}\"", Sheet::UnlockBox.text(Lang::Da), Sheet::UnlockBox.text(Lang::En))));
+        // Those words follow the app's language once it is said, not only the device's:
+        // no reason in the bridge reads the device's languages directly.
+        for file in ["device_key.swift", "client_keychain.swift"] {
+            let source = std::fs::read_to_string(native.join(file)).unwrap();
+            let reads = source.matches("Locale.preferredLanguages").count();
+            assert_eq!(reads, usize::from(file == "device_key.swift"), "{file}");
+        }
+        assert!(device.contains("if lang != 0 { return lang == 2 }"));
+        let this = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/system_words.rs")).unwrap();
+        assert!(this.contains("bitsov_ffi::home_keychain::set_sheet_language(lang == Lang::Da);"));
     }
 
     #[test]
