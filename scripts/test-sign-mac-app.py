@@ -38,7 +38,8 @@ if name == "hdiutil":
     elif args[0] == "create":
         source = pathlib.Path(args[args.index("-srcfolder") + 1])
         apps = [p for p in source.iterdir() if p.suffix == ".app"]
-        assert len(apps) == 1 and len(list(source.iterdir())) == 2, "image needs one app and the link"
+        assert len(apps) == 1, "image needs one app"
+        assert sorted(p.name for p in source.iterdir()) == [".DS_Store", ".background", "Applications", apps[0].name], "the app, the link and the layout only"
         assert os.readlink(source / "Applications") == "/Applications"
         assert (apps[0] / "Contents/_CodeSignature/CodeResources").is_file(), "image made before signing"
         pathlib.Path(args[-1]).write_text("signed image")
@@ -93,7 +94,7 @@ class SignBuiltAppTests(unittest.TestCase):
             root = Path(tmp)
             (root / "scripts").mkdir()
             (root / "src-tauri").mkdir()
-            for name in ("sign-mac-app.sh", "mac-keychain-entitlements.py"):
+            for name in ("sign-mac-app.sh", "mac-keychain-entitlements.py", "mac_dmg_layout.py"):
                 shutil.copy2(ROOT / "scripts" / name, root / "scripts" / name)
             shutil.copy2(ROOT / "src-tauri/Entitlements.plist", root / "src-tauri/Entitlements.plist")
             (root / "p.provisionprofile").write_bytes(plistlib.dumps({
