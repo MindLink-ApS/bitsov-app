@@ -14,8 +14,14 @@ pub const PUBLIC_KEY_LEN: usize = 65;
 /// Who must approve each signature made with the key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
-    /// Touch ID (current enrollment) for every signature. Production policy.
+    /// Touch ID (current enrollment) for every signature. Production policy on
+    /// the iPhone, and on a Mac without protected Keychain storage.
     Biometry,
+    /// Signs inside this Mac's enclave while the Mac is unlocked, with no
+    /// prompt of its own; the key never leaves the enclave or this Mac. The app
+    /// asks Touch ID itself at pairing, for new devices and clients, and over
+    /// the weekly ceiling. macOS only.
+    UnlockedMac,
     /// No user presence: signs silently. For automated tests only.
     NoPromptForTests,
 }
@@ -25,6 +31,7 @@ impl Policy {
     fn code(self) -> i32 {
         match self {
             Policy::Biometry => 1,
+            Policy::UnlockedMac => 2,
             Policy::NoPromptForTests => 0,
         }
     }
@@ -86,6 +93,8 @@ mod ffi {
     unsafe extern "C" {
         pub fn bitsov_dk_available() -> i32;
         pub fn bitsov_dk_biometry() -> i32;
+        #[cfg(target_os = "macos")]
+        pub fn bitsov_dk_session_unlocked() -> i32;
         pub fn bitsov_dk_public(blob: *const u8, blob_len: usize, out_pub: *mut u8) -> i32;
         pub fn bitsov_dk_create(
             policy: i32,
@@ -119,6 +128,17 @@ mod ffi {
     }
 }
 
+/// Whether this Mac's login session is on the console with its screen not
+/// locked. Session state only: no key, Keychain item or prompt. Anything else
+/// (another platform, an unreadable session) answers no.
+pub fn session_unlocked() -> bool {
+    #[cfg(target_os = "macos")]
+    // SAFETY: no arguments; reads the current session's dictionary.
+    { unsafe { ffi::bitsov_dk_session_unlocked() == 1 } }
+    #[cfg(not(target_os = "macos"))]
+    { false }
+}
+
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn enclave_available() -> bool {
     // SAFETY: no arguments; the Swift function only reads enclave availability.
@@ -134,9 +154,12 @@ pub fn available() -> bool {
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn create(policy: Policy) -> Result<(Vec<u8>, [u8; PUBLIC_KEY_LEN]), DeviceKeyError> {
-    // Ordinary Apple builds never accept a non-biometric signing key.
+    // Ordinary Apple builds never accept the prompt-free test key, and only a
+    // Mac takes the unlocked-Mac key.
     #[cfg(not(all(target_os = "macos", feature = "native-test-keys", debug_assertions)))]
-    if policy != Policy::Biometry { return Err(DeviceKeyError::Unavailable); }
+    if policy == Policy::NoPromptForTests { return Err(DeviceKeyError::Unavailable); }
+    #[cfg(not(target_os = "macos"))]
+    if policy == Policy::UnlockedMac { return Err(DeviceKeyError::Unavailable); }
     let mut blob = vec![0u8; BLOB_CAP];
     let mut blob_len = 0;
     let mut public = [0u8; PUBLIC_KEY_LEN];

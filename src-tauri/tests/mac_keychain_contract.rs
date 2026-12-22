@@ -121,11 +121,29 @@ fn setup_signing_contract(swift: &str) {
     assert!(ordinary.contains("signMessage(blob, blobLen, msg, msgLen, reason, outSig, sigCap, outSigLen)"));
     assert!(!ordinary.contains("setupApproval"));
     let create = swift_fn(swift, "createKey");
-    assert!(create.contains("case 1: flags = [.privateKeyUsage, .biometryCurrentSet]"));
-    assert!(create.contains("nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, &cfError"));
+    assert!(create.contains("guard let flags = deviceKeyAccessFlags(policy) else { return errBadArgument }"));
+    assert!(create.contains("nil, deviceKeyAccessibility, flags, &cfError"));
     assert!(create.contains("SecureEnclave.P256.Signing.PrivateKey(accessControl: access)"));
     assert!(!create.contains(".biometryAny"));
     assert!(!create.contains(".userPresence"));
+    // Every key: enclave only, this device only, unlocked only. Policy 1 asks
+    // Touch ID per use; policy 2 (Touch ID once at pairing) exists on a Mac
+    // only; the prompt-free test policy 0 only in the hardware-test build.
+    assert!(swift.contains("\nlet deviceKeyAccessibility = kSecAttrAccessibleWhenUnlockedThisDeviceOnly\n"));
+    let flags = swift_fn(swift, "deviceKeyAccessFlags");
+    assert!(flags.contains("case 1: return [.privateKeyUsage, .biometryCurrentSet]\n"));
+    assert!(flags.contains("\n    #if os(macOS)\n"));
+    assert!(flags.contains("case 2: return [.privateKeyUsage]\n    #endif\n"));
+    assert!(flags.contains("#if BITSOV_TEST_DEVICE_KEYS && os(macOS)\n    case 0: return [.privateKeyUsage]\n    #endif\n"));
+    assert!(flags.contains("default: return nil"));
+    assert_eq!(flags.matches("case ").count(), 3);
+    assert!(!flags.contains(".biometryAny"));
+    assert!(!flags.contains(".userPresence"));
+    // The app's own Touch ID sheet: biometrics only, no password fallback.
+    let gate = swift_fn(swift, "requireBiometry");
+    assert!(gate.contains("let policy = LAPolicy.deviceOwnerAuthenticationWithBiometrics\n"));
+    assert!(gate.contains("guard !context.interactionNotAllowed else { return errCancelled }"));
+    assert!(gate.contains("context.evaluatePolicy(policy, localizedReason: reason, reply: reply)"));
 }
 
 #[test]
@@ -146,8 +164,12 @@ fn setup_signing_pins_detect_security_mutations_in_the_relevant_slice() {
         ("bitsov_dk_sign_setup", "if finish == 0 && status == okStatus", "if status == okStatus"),
         ("bitsov_dk_sign_setup", "fields[0] == domain", "true"),
         ("signMessage", "authenticationContext: context", "authenticationContext: LAContext()"),
-        ("createKey", ".biometryCurrentSet", ".biometryAny"),
-        ("createKey", "kSecAttrAccessibleWhenUnlockedThisDeviceOnly", "kSecAttrAccessibleAfterFirstUnlock"),
+        ("deviceKeyAccessFlags", ".biometryCurrentSet", ".biometryAny"),
+        ("deviceKeyAccessFlags", "    #if os(macOS)\n", ""),
+        ("deviceKeyAccessFlags", "#if BITSOV_TEST_DEVICE_KEYS && os(macOS)\n", ""),
+        ("deviceKeyAccessFlags", "default: return nil", "default: return [.privateKeyUsage]"),
+        ("createKey", "deviceKeyAccessibility, flags", "kSecAttrAccessibleAfterFirstUnlock, flags"),
+        ("requireBiometry", "deviceOwnerAuthenticationWithBiometrics\n", "deviceOwnerAuthentication\n"),
     ] {
         let slice = swift_fn(&swift, function);
         assert!(slice.contains(from));
@@ -155,4 +177,23 @@ fn setup_signing_pins_detect_security_mutations_in_the_relevant_slice() {
         assert!(std::panic::catch_unwind(|| setup_signing_contract(&mutated)).is_err(),
             "undetected {function} mutation: {from}");
     }
+    let weaker = swift.replacen("= kSecAttrAccessibleWhenUnlockedThisDeviceOnly\n", "= kSecAttrAccessibleAfterFirstUnlock\n", 1);
+    assert_ne!(weaker, swift);
+    assert!(std::panic::catch_unwind(|| setup_signing_contract(&weaker)).is_err(), "undetected accessibility mutation");
+}
+
+#[test]
+fn a_mac_asks_touch_id_before_the_protected_read_and_the_signature() {
+    // Touch ID once at pairing: the stored-key signer asks for the sheet
+    // itself, on the operation's context, before reading or signing.
+    let app = read("src/app.rs");
+    let start = app.find("fn sign_stored_with(").expect("sign_stored_with");
+    let body = &app[start..start + app[start..].find("\n}\n").expect("end")];
+    let gate = body.find("if cfg!(target_os = \"macos\") && needs_biometry(presence, setup) {\n        context.require_biometry().map_err(device_error)?;\n    }")
+        .expect("Touch ID gate");
+    assert!(gate < body.find("stored_signing_operation(").expect("signing"));
+    assert!(app.contains("let presence = presence::reserve(&presence_scope(&blob), &message, now_unix());"));
+    assert!(app.contains("{ sign_stored_with(&blob, message.as_bytes(), &reason, None, presence) }"));
+    let setup = read("src/remote_owner.rs");
+    assert!(setup.contains("sign_stored_with(&blob, message.as_bytes(), &reason, Some(finish), presence::Presence::Biometric)"));
 }

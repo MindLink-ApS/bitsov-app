@@ -757,6 +757,7 @@ pub(super) async fn join_on_platform(state: &NodeState, input: JoinInput, platfo
                 ..Default::default()
             };
             let _guard = state.device_lifecycle.lock().unwrap();
+            device::mark_policy(&store, policy_signs_unlocked(policy))?;
             device::save_blob(&store, &blob)?;
             device::save_record(&store, &record)?;
             (device_signing_key(&store, &record, blob)?, record)

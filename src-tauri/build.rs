@@ -131,6 +131,7 @@ fn main() {
             "weekly_budget_self_approve",
             "first_contact_self_approve",
             "first_contact_self_withdraw",
+            "approval_prompts",
             "weekly_budget_open",
             "owner_device_keys",
             "add_device",

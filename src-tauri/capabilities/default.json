@@ -75,6 +75,7 @@
     "allow-weekly-budget-self-approve",
     "allow-first-contact-self-approve",
     "allow-first-contact-self-withdraw",
+    "allow-approval-prompts",
     "allow-weekly-budget-open",
     "allow-owner-device-keys",
     "allow-add-device",

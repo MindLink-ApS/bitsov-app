@@ -97,4 +97,69 @@ do {
     checks += 3
 }
 
+// Device key policy. Touch ID once at pairing: the production Mac key (policy
+// 2) signs only inside the enclave, only on this Mac and only while it is
+// unlocked, with no prompt of its own. Policy 1 keeps Touch ID per signature.
+do {
+    precondition(deviceKeyAccessFlags(2) == [.privateKeyUsage], "unlocked Mac key flags")
+    precondition(deviceKeyAccessFlags(1) == [.privateKeyUsage, .biometryCurrentSet], "biometric key flags")
+    precondition(deviceKeyAccessibility == kSecAttrAccessibleWhenUnlockedThisDeviceOnly, "key accessibility")
+    // Policy 0 is accepted only by the debug hardware-test build.
+    precondition(deviceKeyAccessFlags(0) == nil, "prompt-free test policy in a production build")
+    for policy: Int32 in [-1, 3, 99] { precondition(deviceKeyAccessFlags(policy) == nil, "\(policy)") }
+    checks += 8
+}
+
+// The Touch ID gate for pairing, new clients and anything over the ceiling:
+// biometrics only (no password fallback), on the operation's own context,
+// with its reason, and a refusal never reads as approval.
+do {
+    let context = LAContext()
+    context.localizedReason = "approve over the weekly limit"
+    var asked: [(LAPolicy, String)] = []
+    func gate(can: Bool, canError: NSError? = nil, reply: (Bool, Error?)) -> Int32 {
+        requireBiometry(context, canEvaluate: { policy, error in
+            precondition(policy == .deviceOwnerAuthenticationWithBiometrics)
+            error = canError
+            return can
+        }, evaluate: { policy, reason, done in
+            asked.append((policy, reason))
+            done(reply.0, reply.1)
+        })
+    }
+    precondition(gate(can: true, reply: (true, nil)) == okStatus)
+    precondition(asked.count == 1 && asked[0].0 == .deviceOwnerAuthenticationWithBiometrics
+                 && asked[0].1 == "approve over the weekly limit")
+    precondition(gate(can: true, reply: (false, LAError(.userCancel))) == errCancelled)
+    precondition(gate(can: true, reply: (false, LAError(.authenticationFailed))) == errCancelled)
+    precondition(gate(can: true, reply: (false, LAError(.biometryLockout))) == errBiometryUnavailable)
+    precondition(gate(can: true, reply: (false, nil)) == errCancelled)
+    asked = []
+    precondition(gate(can: false, canError: NSError(domain: LAErrorDomain, code: LAError.biometryNotEnrolled.rawValue),
+                      reply: (true, nil)) == errBiometryUnavailable)
+    precondition(asked.isEmpty, "no sheet when Touch ID cannot be used")
+    let silent = LAContext()
+    silent.localizedReason = "x"
+    silent.interactionNotAllowed = true
+    precondition(requireBiometry(silent, canEvaluate: { _, _ in true },
+                                 evaluate: { _, _, _ in preconditionFailure("silent context prompted") }) == errCancelled)
+    let empty = LAContext()
+    precondition(requireBiometry(empty, canEvaluate: { _, _ in true },
+                                 evaluate: { _, _, _ in preconditionFailure("prompt without a reason") }) == errBadArgument)
+    checks += 9
+}
+
+do {
+    // The lock probe reads session state only: locked, off the console or
+    // unreadable counts as locked.
+    let on = kCGSessionOnConsoleKey
+    precondition(sessionUnlocked(nil) == 0)
+    precondition(sessionUnlocked([:]) == 0)
+    precondition(sessionUnlocked([on: false]) == 0)
+    precondition(sessionUnlocked([on: true, "CGSSessionScreenIsLocked": true]) == 0)
+    precondition(sessionUnlocked([on: true, "CGSSessionScreenIsLocked": false]) == 1)
+    precondition(sessionUnlocked([on: true]) == 1)
+    checks += 6
+}
+
 print("Completed \(checks) secure storage checks")

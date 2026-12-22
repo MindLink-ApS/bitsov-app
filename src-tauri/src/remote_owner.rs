@@ -270,8 +270,9 @@ async fn run_pending(state: &NodeState, setup: &mut Setup, input: Input) -> Resu
                 }
                 Some(key) => key,
                 None => {
-                    let (blob, public) = tokio::task::spawn_blocking(|| {
-                        device_key::create(device_key::Policy::Biometry)
+                    let policy = production_device_policy();
+                    let (blob, public) = tokio::task::spawn_blocking(move || {
+                        device_key::create(policy)
                     })
                     .await
                     .map_err(|_| "Creating the Secure Enclave key stopped.")?
@@ -281,6 +282,7 @@ async fn run_pending(state: &NodeState, setup: &mut Setup, input: Input) -> Resu
                         ..Default::default()
                     };
                     let _guard = state.device_lifecycle.lock().unwrap();
+                    device::mark_policy(&ctx.store, policy_signs_unlocked(policy)).map_err(|e| e.message)?;
                     device::save_blob(&ctx.store, &blob).map_err(|e| e.message)?;
                     device::save_record(&ctx.store, &record).map_err(|e| e.message)?;
                     (device_signing_key(&ctx.store, &record, blob).map_err(|e| e.message)?, record)
@@ -861,7 +863,7 @@ async fn setup_signature(
 ) -> Result<String, ActionError> {
     tokio::task::spawn_blocking(move || {
         #[cfg(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))))]
-        { sign_stored_with(&blob, message.as_bytes(), &reason, Some(finish)) }
+        { sign_stored_with(&blob, message.as_bytes(), &reason, Some(finish), presence::Presence::Biometric) }
         #[cfg(not(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile"))))))]
         { device_key::sign_setup(&blob, message.as_bytes(), &reason, finish).map_err(device_error) }
     })
