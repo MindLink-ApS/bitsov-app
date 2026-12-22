@@ -1239,8 +1239,9 @@ pub(crate) const PINNED_NODE_TAG: &str = match option_env!("BITSOV_PINNED_NODE_T
 
 /// The beta spend bounds a new box of this build is given (`[spend]`, box
 /// v0.3.0-rc28 and later): 6,000 sats a payment plus a 10-sat routing
-/// allowance, 25,000 sats a day and in any 7 days, two such payments per 10
-/// minutes. Only with VITE_BETA_SPEND_LIMITS, and only when the bundled box
+/// allowance, 12,500 sats in any 24 hours, 25,000 in any 7 days, two such
+/// payments per 10 minutes. The box loads it: 6,010 ≤ 12,500 ≤ 25,000, each
+/// within its hard maximum, and a breaker (12,100) at least the per-payment. Only with VITE_BETA_SPEND_LIMITS, and only when the bundled box
 /// takes the keys: an older box refuses any unknown key and would not start.
 /// Never on a mainnet box (`spend_section`).
 pub(crate) fn spend_keys_for_this_build() -> bool {
@@ -1253,7 +1254,7 @@ pub(crate) fn spend_keys_for_this_build() -> bool {
 /// without it. A mainnet box keeps the node's defaults.
 pub(super) fn spend_section(network: &str) -> Option<serde_json::Value> {
     (network == "signet").then(|| serde_json::json!({
-        "max_per_payment_sats": 6_010, "max_daily_sats": 25_000,
+        "max_per_payment_sats": 6_010, "max_daily_sats": 12_500,
         "max_weekly_sats": 25_000, "breaker_sats_per_10_minutes": 12_100
     }))
 }
@@ -1376,7 +1377,7 @@ pub fn may_create_password(dir: &Path) -> Result<bool, String> {
 mod spend_upgrade_tests {
     use super::*;
 
-    const BETA: &str = "\n[spend]\nmax_per_payment_sats = 6010\nmax_daily_sats = 25000\nmax_weekly_sats = 25000\nbreaker_sats_per_10_minutes = 12100\n";
+    const BETA: &str = "\n[spend]\nmax_per_payment_sats = 6010\nmax_daily_sats = 12500\nmax_weekly_sats = 25000\nbreaker_sats_per_10_minutes = 12100\n";
 
     /// A box set up before this update: its file has no [spend].
     fn box_file(network: &str) -> (tempfile::TempDir, std::path::PathBuf) {

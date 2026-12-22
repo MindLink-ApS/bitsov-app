@@ -172,11 +172,11 @@ pub(crate) const NODE_WEEKLY_MAX_DAILY_MSAT: u64 = 2_500_000;
 pub(crate) const NODE_WEEKLY_MAX_DAYS: u32 = 7;
 
 /// With VITE_BETA_SPEND_LIMITS: the owner's beta figures (6,000 sats a
-/// payment, 25,000 in a week, with no lower daily figure). The card asks for
-/// these as far as the box allows (`asked`), never more.
+/// payment, 12,500 a day, 25,000 in a week). The card asks for these as far
+/// as the box allows (`asked`), never more.
 pub(crate) const BETA_FIGURES: Terms = Terms {
     weekly_msat: crate::budget::BETA_WEEK_MSAT,
-    daily_msat: crate::budget::BETA_WEEK_MSAT,
+    daily_msat: crate::budget::BETA_DAY_MSAT,
     per_call_max_msat: crate::budget::BETA_PER_PAYMENT_MSAT,
     days: NODE_WEEKLY_MAX_DAYS,
 };
