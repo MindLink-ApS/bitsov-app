@@ -102,6 +102,7 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['BitSov is not waiting for a node choice.', 'BitSov venter ikke på, at du vælger en boks.'],
   ['BitSov is set to use your node at home. Forget that link first.', 'BitSov er sat til at bruge din boks derhjemme. Glem det link først.'],
   ['A phone connects to your node; it cannot run one.', 'En telefon forbinder til din boks; den kan ikke selv køre en.'],
+  ['A phone app is closed from the phone.', 'En telefon-app lukkes fra telefonen.'],
   ['First-contact approval requires independent owner authority at the node. This app cannot issue it with its paired spend grant.', 'Godkendelse af en første kontakt kræver ejerens egen godkendelse på boksen. Appen kan ikke give den med sit parrede forbrugsbudget.'],
   ['A phone cannot create or hold a node seed.', 'En telefon kan ikke oprette eller opbevare en boks’ gendannelsesfrase.'],
   ['This node cannot quote a first contact before paying.', 'Denne boks kan ikke oplyse prisen på en første kontakt før betaling.'],
