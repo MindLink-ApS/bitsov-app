@@ -382,6 +382,92 @@ describe('accepting and making invites', () => {
     expect($('[data-redeemed-next]')).toBeNull();
   }, 15_000);
 
+  describe('an invite act before the contacts were ever read', () => {
+    /** The first contacts reads answer only when the test lets them. */
+    function holdList(later: () => unknown[]) {
+      const waiting: ((v: unknown) => void)[] = [];
+      const state = { hold: true };
+      const host = stubHost({ peers_list: () => (state.hold ? new Promise((done) => waiting.push(done)) : later()), spend_status: () => openView() });
+      return { host, state, answer: (list: unknown[]) => waiting.splice(0).forEach((done) => done(list)) };
+    }
+    async function openHeld() {
+      mount = document.createElement('div');
+      document.body.appendChild(mount);
+      dispose = render(() => <App />, mount);
+      const confirm = (b: Element) => /I understand/.test(b.textContent ?? '');
+      await waitFor(() => expect([...mount.querySelectorAll('button')].some(confirm)).toBe(true));
+      [...mount.querySelectorAll<HTMLButtonElement>('button')].find(confirm)!.click();
+      await waitFor(() => expect($('[data-track="new"]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-track="new"]')!.click();
+      await waitFor(() => expect($('[data-invite-redeem]')).not.toBeNull());
+      await waitFor(() => expect(text('[data-invite-accept-submit]')).toBe('Accept invite'), { timeout: 5000 });
+    }
+
+    it.each([
+      ['the list asked for before the act arrives first', true],
+      ['only the list asked for after the act arrives', false],
+    ])('someone new is "not reached yet" once the list is there: %s', async (_order, oldFirst) => {
+      const { state, answer } = holdList(() => [robin, inviter(false)]);
+      setPetname(C, 'Anna');
+      await openHeld();
+      await accept();
+      expect(text('[data-redeemed-line]')).toBe('Anna is saved.');
+      if (oldFirst) {
+        // It speaks of before the act, and decides nothing.
+        answer([robin]);
+        await vi.advanceTimersByTimeAsync(50);
+        expect(text('[data-redeemed-line]')).not.toContain('not connected right now');
+      }
+      state.hold = false;
+      answer([robin, inviter(false)]);
+      await vi.advanceTimersByTimeAsync(76_000);
+      await waitFor(() => expect(text('[data-redeemed-line]')).toBe('Your box has not reached Anna yet.'));
+      expect(text('[data-redeemed-next]')).toBe('Quit BitSov and open it again to try now.');
+    }, 20_000);
+
+    it('someone the box has a session with was reached before: never "not reached yet"', async () => {
+      const { state, answer } = holdList(() => [robin, inviter(false, { session: true })]);
+      setPetname(C, 'Anna');
+      await openHeld();
+      await accept();
+      state.hold = false;
+      answer([robin, inviter(false, { session: true })]);
+      await vi.advanceTimersByTimeAsync(76_000);
+      expect(text('[data-redeemed-line]')).toBe('Anna is saved, but not connected right now.');
+      expect(notReachedSinceInvite(OWN, C)).toBe(false);
+    }, 20_000);
+
+    it.each([
+      ['not listed', false, true],
+      ['listed, so already a contact', true, false],
+    ])('an invitation made then: the person is %s', async (_who, listed, notReached) => {
+      const now = () => [robin, ...(listed ? [{ ...inviter(false), node_id: B }] : [])];
+      const { state, answer } = holdList(now);
+      await openHeld();
+      type('[data-invitee]', B);
+      type('[data-addr]', INVITER_ADDR);
+      $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+      await waitFor(() => expect($('[data-invite-link]')).not.toBeNull());
+      expect(notReachedSinceInvite(OWN, B)).toBe(false);
+      state.hold = false;
+      answer(now());
+      await vi.advanceTimersByTimeAsync(16_000);
+      await waitFor(() => expect(notReachedSinceInvite(OWN, B)).toBe(notReached));
+    }, 20_000);
+
+    it('a message from them meanwhile settles it: they were reached', async () => {
+      const { host, state, answer } = holdList(() => [robin, inviter(false)]);
+      setPetname(C, 'Anna');
+      await openHeld();
+      await accept();
+      host.emitLive({ type: 'message', message: { id: 'c1', kind: 0, sender: C, recipient: OWN, timestamp: Date.now(), plaintext: 'hi', payment_amount_msat: null } } as LiveEvent);
+      state.hold = false;
+      answer([robin, inviter(false)]);
+      await vi.advanceTimersByTimeAsync(76_000);
+      expect(text('[data-redeemed-line]')).toBe('Anna is saved, but not connected right now.');
+    }, 20_000);
+  });
+
   it('makes no claim about the connection while the box cannot be read', async () => {
     const state = { fail: false };
     const host = stubHost({ peers_list: () => { if (state.fail) throw 'peers failed'; return [robin]; } });
