@@ -14659,7 +14659,7 @@ mod close_keeps_box_tests {
         assert!(close_hides_window(MAIN_WINDOW_LABEL, true, false));
         assert!(!close_hides_window(MAIN_WINDOW_LABEL, true, true), "a quit closes it for real");
         assert!(!close_hides_window(MAIN_WINDOW_LABEL, false, false), "Windows and Linux close it");
-        assert!(!close_hides_window(ASSISTANT_WINDOW_LABEL, true, false), "only the main window");
+        assert!(!close_hides_window("assistant", true, false), "only the main window");
     }
 
     #[test]
