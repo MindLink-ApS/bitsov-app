@@ -404,7 +404,7 @@ export function refusalWords(error: ActionError): (() => string) | null {
   if (['grant_per_call', 'grant_exhausted'].includes(error.code)) return () => tr('caMinutesGrantRefused', '').trim();
   // The node's 10-minute spending window (`velocity_limit`): refused under the grant before anything was reserved or paid.
   if (error.code === 'grant_velocity') return () => tr('caCallVelocity');
-  return null;
+  return error.code === 'call_closing_above_limit' ? () => tr('caCallClosingAboveLimit') : null;
 }
 
 /**
@@ -1796,7 +1796,9 @@ export function createCallEngine(deps: CallDeps) {
           const unpaid = (deps.provenUnpaid ?? provenUnpaid)(r.error.code);
           endSaying(() => tr(unpaid ? 'caCallNoRouteNothingPaid' : 'caCallNoRoute', name), r.error.message);
         }
-        else endRawly('caCallEndPlaceFailed', r.error.message);
+        else if (r.error.code === 'call_closing_above_limit') endSaying(() => tr('caCallClosingAboveLimit'), r.error.message);
+        // "Nothing was paid" only when the host proved it; the host's or node's own text under Details.
+        else endRawly((deps.provenUnpaid ?? provenUnpaid)(r.error.code) ? 'caCallEndPlaceFailedNothingPaid' : 'caCallEndPlaceFailed', r.error.message);
         return;
       }
       // The node reserved this call's minutes when the offer went out: the host checks that hold
