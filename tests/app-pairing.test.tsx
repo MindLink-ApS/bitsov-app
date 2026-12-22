@@ -204,7 +204,7 @@ describe('app shell pairing wiring', () => {
     dispose = render(() => <App />, mount);
     await vi.waitFor(() => expect(mount!.querySelector('[data-use-local]')).not.toBeNull());
     mount.querySelector<HTMLButtonElement>('[data-use-local]')!.click();
-    await vi.waitFor(() => expect(mount!.textContent).toContain(fails ? 'cannot forget remote descriptor' : 'Restart BitSov to use this Mac'));
+    await vi.waitFor(() => expect(mount!.textContent).toContain(fails ? 'cannot forget remote descriptor' : 'Quit BitSov (Cmd-Q) and open it again to use this Mac'));
     expect(calls.filter(c => c === 'remote_access_forget')).toHaveLength(1);
     expect(mount.querySelector('[data-gate="g6-remote-trust"]')).not.toBeNull();
     expect(mount.querySelector('[data-gate="g6-local-trust"]')).toBeNull();

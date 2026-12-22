@@ -704,6 +704,25 @@ impl CallConsents {
         }
     }
 
+    /// Every open call ends: no further minute for any of them. A refusal
+    /// stays the answer, and each call stays pinned until its node shows it
+    /// closed. For the window closing while the app stays: no renderer is
+    /// left to carry a call, so none may pay another minute.
+    ///
+    /// Answers the calls of `node_id` that were still open, for the host's own
+    /// End (`do_op_end_call`), which tells the peer.
+    fn end_all(&mut self, node_id: Option<&str>) -> Vec<String> {
+        let mut open = Vec::new();
+        for c in self.entries.iter_mut().filter(|c| c.phase.open()) {
+            if node_id == Some(c.node_id.as_str()) && !open.contains(&c.call_id) {
+                open.push(c.call_id.clone());
+            }
+            c.phase = ConsentPhase::Ended;
+            c.confirmed_msat = None;
+        }
+        open
+    }
+
     /// Record the node's own view of the call (`GET /calls?peer=`). Closed
     /// when the node lists it with its hold closed, or with no hold and the
     /// call ended; or no longer lists it, which counts only once nothing of
@@ -3950,6 +3969,40 @@ async fn open_app_settings(window: WebviewWindow<impl tauri::Runtime>) -> Result
     crate::phone_recovery::open(false).await
 }
 
+/// The Mac's own Microphone or Camera pane in System Settings, for a call whose
+/// microphone (or camera) was refused. The page names only which pane; the
+/// address is fixed here, never taken from the page.
+fn privacy_pane_url(pane: &str) -> Option<&'static str> {
+    match pane {
+        "microphone" => Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"),
+        "camera" => Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"),
+        _ => None,
+    }
+}
+
+/// Open the Microphone or Camera pane of System Settings (Mac only), scoped to the main webview.
+#[tauri::command]
+async fn open_privacy_settings(window: WebviewWindow<impl tauri::Runtime>, pane: String) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    let url = privacy_pane_url(&pane).ok_or_else(|| "Could not open System Settings.".to_string())?;
+    #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+    {
+        let opened = tauri::async_runtime::spawn_blocking(move || std::process::Command::new("/usr/bin/open").arg(url).status())
+            .await
+            .map_err(|_| "Could not open System Settings.".to_string())?;
+        match opened {
+            Ok(status) if status.success() => Ok(()),
+            _ => Err("Could not open System Settings.".into()),
+        }
+    }
+    #[cfg(not(all(target_os = "macos", not(feature = "mobile"))))]
+    {
+        let _ = url;
+        Err("Could not open System Settings.".into())
+    }
+}
+
 #[tauri::command]
 async fn open_tailscale(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
     reject_sealed_window(&window)?;
@@ -4260,7 +4313,7 @@ async fn remote_access_forget_at(state: &NodeState, app_data_dir: &Path) -> Resu
         state.remote_mode.store(state.remote_only, Ordering::SeqCst);
         state.remote_retry.clear_connection_error();
         #[cfg(all(desktop, not(feature = "mobile")))]
-        set_error(state, "Restart BitSov to continue after forgetting your box.");
+        set_error(state, "Quit BitSov and open it again to continue after forgetting your box.");
     }
     Ok(())
 }
@@ -4296,7 +4349,7 @@ async fn pairing_retry_as(state: &NodeState, app_data_dir: &Path, interaction: I
             && (state.local_startup.load(Ordering::SeqCst)
                 || state.config.lock().unwrap().is_some() || state.external_node.lock().unwrap().is_some())
         {
-            return Err("Restart BitSov to connect to the saved remote node.".into());
+            return Err("Quit BitSov and open it again to connect to the saved remote node.".into());
         }
         connect_remote_with(state, app_data_dir, false, interaction).await?;
         return Ok(state.pairing_snapshot());
@@ -14006,6 +14059,407 @@ pub(super) fn entry() {
     run();
 }
 
+/// Whether the box outlives its last window. Only the Mac keeps an app
+/// without windows alive in the Dock, so only there may closing the window
+/// leave the box running. Windows and Linux quit with their last window.
+const BOX_OUTLIVES_LAST_WINDOW: bool = cfg!(all(target_os = "macos", not(feature = "mobile")));
+
+/// What asked the event loop to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExitSignal {
+    /// `ExitRequested` with no code: the last window closed, nobody asked to quit.
+    LastWindowClosed,
+    /// `ExitRequested` with a code: the app itself asked to quit.
+    ExitWithCode,
+    /// `Exit`: the loop is ending (Cmd-Q and the menu's Quit end here on the Mac).
+    LoopEnding,
+}
+
+impl ExitSignal {
+    fn of(event: &RunEvent) -> Option<Self> {
+        match event {
+            RunEvent::ExitRequested { code: None, .. } => Some(Self::LastWindowClosed),
+            RunEvent::ExitRequested { code: Some(_), .. } => Some(Self::ExitWithCode),
+            RunEvent::Exit => Some(Self::LoopEnding),
+            _ => None,
+        }
+    }
+}
+
+/// How the app answers an [`ExitSignal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExitAnswer {
+    /// Keep the process, and the box under it, running without a window.
+    KeepBoxRunning,
+    /// A real quit: stop the box before the process ends.
+    StopBox,
+}
+
+/// Only a closed last window on a platform whose app outlives it keeps the box.
+/// Every quit stops it, and so does anything after a quit has begun: a window
+/// torn down by a quit must not hold the app open with its box already gone.
+fn exit_answer(signal: ExitSignal, box_outlives_last_window: bool, quit_begun: bool) -> ExitAnswer {
+    match signal {
+        ExitSignal::LastWindowClosed if box_outlives_last_window && !quit_begun => ExitAnswer::KeepBoxRunning,
+        _ => ExitAnswer::StopBox,
+    }
+}
+
+/// On the Mac the main window may hide instead of closing: the page that rings,
+/// shows the call banner and records a missed call lives in it. The page
+/// decides when (`quitGuard.ts`: at once with no call, after End during one)
+/// and asks through `window_hide`. Never once a quit has begun, and never for
+/// any other window.
+fn close_hides_window(label: &str, box_outlives_last_window: bool, quit_begun: bool) -> bool {
+    label == MAIN_WINDOW_LABEL && box_outlives_last_window && !quit_begun
+}
+
+/// What the run loop did about a window closing or the loop ending.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Lifecycle {
+    /// The last window was destroyed but the exit was prevented; the box keeps
+    /// running. `end_calls`: this node's outgoing calls that were open, for the
+    /// host's own End (`end_calls_at_host`), which tells the peer.
+    KeptRunning { end_calls: Vec<String> },
+    /// A real quit: the box was stopped.
+    Stopped,
+}
+
+/// The run loop's part in keeping the box reachable and never orphaned.
+fn on_lifecycle_event<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    event: &RunEvent,
+    box_outlives_last_window: bool,
+    activity: &control::call_activity::CallActivity,
+) -> Option<Lifecycle> {
+    let state = app.state::<NodeState>();
+    let quit_begun = state.quitting.load(Ordering::SeqCst);
+    match exit_answer(ExitSignal::of(event)?, box_outlives_last_window, quit_begun) {
+        ExitAnswer::KeepBoxRunning => {
+            if let RunEvent::ExitRequested { api, .. } = event {
+                api.prevent_exit();
+            }
+            let end_calls = keep_box_without_window(&state);
+            Some(Lifecycle::KeptRunning { end_calls })
+        }
+        ExitAnswer::StopBox => {
+            stop_box_for_quit(&state, activity);
+            Some(Lifecycle::Stopped)
+        }
+    }
+}
+
+/// The last window is gone anyway (the main window is normally only hidden,
+/// see `close_hides_window`) but the app stays. The box keeps running under
+/// this process, and every task that watches `quitting` keeps going. A call
+/// lived in the window (its sound, its microphone, the renderer that pays each
+/// minute), so every open call ends here at once: no further minute is issued
+/// (one already under way settles first, as with End) and the media socket
+/// closes. Answers this node's outgoing calls that were open, which the host
+/// then ends itself as End does (`end_calls_at_host`), so their peers are told.
+/// An incoming call has no host-owned hangup: its media closes and the caller's
+/// node ends it when its paid time runs out. The call's hold on the system
+/// activity is released, but the activity itself is not shut down, so a call
+/// made after the window comes back still gets it.
+fn keep_box_without_window(state: &NodeState) -> Vec<String> {
+    let node_id = state.node_id.lock().unwrap().clone();
+    let end_calls = state.call_consents.lock().unwrap().end_all(node_id.as_deref());
+    stop_media_session(state);
+    end_calls
+}
+
+/// The host's own End for calls whose window is gone: the same hangup as
+/// `op_end_call`, one call after another, on the async runtime.
+fn end_calls_at_host<R: tauri::Runtime>(app: &AppHandle<R>, call_ids: Vec<String>) {
+    if call_ids.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<NodeState>();
+        for call_id in call_ids {
+            let _ = do_op_end_call(&state, &call_id).await;
+        }
+    });
+}
+
+/// A real quit: no orphan node with the person's keys. Refuse any later spawn,
+/// stop the registered node (including one a restore is still stopping), and
+/// end the call activity for good. A repeat is a no-op (`stop_for_quit`).
+fn stop_box_for_quit(state: &NodeState, activity: &control::call_activity::CallActivity) {
+    #[cfg(target_os = "ios")]
+    bitsov_ffi::call_audio::terminate();
+    activity.shutdown();
+    if let Some(proxy) = state.remote_proxy.lock().unwrap().take() {
+        proxy.stop();
+    }
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    state.stop_for_quit(NODE_SHUTDOWN_BUDGET);
+    #[cfg(any(mobile, feature = "mobile"))]
+    state.quitting.store(true, Ordering::SeqCst);
+}
+
+/// The Mac: hide the main window and keep the box running. The page asks for
+/// this when its window is closed (`quitGuard.ts`): at once with no call, after
+/// End during one. Shows the menu-bar item and, once, the notice. Refused for
+/// any other window, on Windows and Linux, and once a quit has begun.
+/// `notices_allowed`: the person said yes to notifications in the app and has
+/// not turned them off. Answers whether the notice was given, now or before;
+/// if not, the page says it itself (`CloseNotice.tsx`).
+#[tauri::command]
+fn window_hide(window: WebviewWindow, notices_allowed: bool) -> Result<bool, String> {
+    reject_sealed_window(&window)?;
+    let app = window.app_handle().clone();
+    let quit_begun = app.state::<NodeState>().quitting.load(Ordering::SeqCst);
+    if !close_hides_window(window.label(), BOX_OUTLIVES_LAST_WINDOW, quit_begun) {
+        return Err("window_hide is not available here".into());
+    }
+    window.hide().map_err(|error| error.to_string())?;
+    #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+    {
+        show_box_tray(&app);
+        Ok(tell_once_box_keeps_running(&app, notices_allowed))
+    }
+    #[cfg(not(all(target_os = "macos", not(feature = "mobile"))))]
+    {
+        let _ = (app, notices_allowed);
+        Ok(true)
+    }
+}
+
+/// Dock click: show the main window (normally hidden, see `close_hides_window`),
+/// or build it again from the app's own window config if it was destroyed.
+/// Never after a quit has begun.
+#[cfg(all(target_os = "macos", not(feature = "mobile")))]
+fn reopen_main_window(app: &AppHandle) {
+    if app.state::<NodeState>().quitting.load(Ordering::SeqCst) {
+        return;
+    }
+    let window = match app.get_webview_window(MAIN_WINDOW_LABEL) {
+        Some(window) => window,
+        None => {
+            let Some(config) = app.config().app.windows.iter().find(|w| w.label == MAIN_WINDOW_LABEL) else {
+                return;
+            };
+            match tauri::WebviewWindowBuilder::from_config(app, config).and_then(|builder| builder.build()) {
+                Ok(window) => window,
+                Err(error) => {
+                    eprintln!("[window] could not open the main window again: {error}");
+                    return;
+                }
+            }
+        }
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    // The window is back: the menu-bar item is only for while it is hidden.
+    let _ = app.remove_tray_by_id(BOX_TRAY_ID);
+}
+
+/// What a menu-bar item asks for.
+#[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayAction {
+    Open,
+    /// "Ring ikke i en time", or "Lad det ringe igen" while calls do not ring: the page decides.
+    Ring,
+    Quit,
+}
+
+#[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
+const TRAY_OPEN: &str = "box-open";
+#[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
+const TRAY_QUIT: &str = "box-quit";
+#[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
+const TRAY_RING: &str = "box-ring";
+/// The page's "Ring ikke" (`doNotRing.ts`) asks for `hour` or `off` through this event.
+#[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
+const DO_NOT_RING_EVENT: &str = "do-not-ring";
+/// Whether calls ring on this Mac now, as the page last said (`tray_ring_state`). Words only:
+/// the menu item never touches a call.
+static TRAY_RING_QUIET: AtomicBool = AtomicBool::new(false);
+
+#[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
+fn tray_action(id: &str) -> Option<TrayAction> {
+    match id {
+        TRAY_OPEN => Some(TrayAction::Open),
+        TRAY_RING => Some(TrayAction::Ring),
+        TRAY_QUIT => Some(TrayAction::Quit),
+        _ => None,
+    }
+}
+
+/// The menu-bar item's two lines: open and quit.
+#[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
+fn tray_labels(danish: bool) -> (&'static str, &'static str) {
+    if danish { ("Åbn BitSov", "Afslut BitSov") } else { ("Open BitSov", "Quit BitSov") }
+}
+
+/// The menu-bar item's middle line, and what its press asks the page for.
+#[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
+fn tray_ring(danish: bool, quiet: bool) -> (&'static str, &'static str) {
+    match (quiet, danish) {
+        (false, true) => ("Ring ikke i en time", "hour"),
+        (false, false) => ("Do not ring for an hour", "hour"),
+        (true, true) => ("Lad det ringe igen", "off"),
+        (true, false) => ("Let calls ring again", "off"),
+    }
+}
+
+/// The page says whether calls ring here now, so the menu-bar item says the right thing.
+/// An item already shown is built again with the new words. Nothing else changes.
+#[tauri::command]
+fn tray_ring_state(window: WebviewWindow, on: bool) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err("tray_ring_state is for the main window".into());
+    }
+    let was = TRAY_RING_QUIET.swap(on, Ordering::SeqCst);
+    #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+    {
+        let app = window.app_handle().clone();
+        if was != on && app.tray_by_id(BOX_TRAY_ID).is_some() {
+            let _ = app.remove_tray_by_id(BOX_TRAY_ID);
+            show_box_tray(&app);
+        }
+    }
+    #[cfg(not(all(target_os = "macos", not(feature = "mobile"))))]
+    let _ = was;
+    Ok(())
+}
+
+/// The menu bar's Quit: the same teardown as Cmd-Q, which stops the box
+/// before the loop ends (`stop_for_quit`). The `ExitRequested` and `Exit` that
+/// follow find it done. Answers what the teardown decided.
+#[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
+fn quit_from_tray<R: tauri::Runtime>(app: &AppHandle<R>, activity: &control::call_activity::CallActivity) -> ExitAnswer {
+    let state = app.state::<NodeState>();
+    let answer = exit_answer(ExitSignal::ExitWithCode, BOX_OUTLIVES_LAST_WINDOW, state.quitting.load(Ordering::SeqCst));
+    if answer == ExitAnswer::StopBox {
+        stop_box_for_quit(&state, activity);
+    }
+    answer
+}
+
+#[cfg(all(target_os = "macos", not(feature = "mobile")))]
+const BOX_TRAY_ID: &str = "box";
+
+/// While the box runs with its window hidden, a small menu-bar item opens the
+/// window again or quits. Built once per hide, with the app's own icon.
+#[cfg(all(target_os = "macos", not(feature = "mobile")))]
+fn show_box_tray(app: &AppHandle) {
+    if app.tray_by_id(BOX_TRAY_ID).is_some() {
+        return;
+    }
+    let danish = system_prefers_danish();
+    let (open, quit) = tray_labels(danish);
+    let (ring, _) = tray_ring(danish, TRAY_RING_QUIET.load(Ordering::SeqCst));
+    let built = (|| -> tauri::Result<()> {
+        let open = MenuItem::with_id(app, TRAY_OPEN, open, true, None::<&str>)?;
+        let ring = MenuItem::with_id(app, TRAY_RING, ring, true, None::<&str>)?;
+        let quit = MenuItem::with_id(app, TRAY_QUIT, quit, true, None::<&str>)?;
+        let menu = Menu::with_items(app, &[&open, &ring, &quit])?;
+        let mut tray = tauri::tray::TrayIconBuilder::with_id(BOX_TRAY_ID)
+            .menu(&menu)
+            .tooltip("BitSov")
+            .show_menu_on_left_click(true)
+            .on_menu_event(|app, event| match tray_action(event.id().as_ref()) {
+                Some(TrayAction::Open) => reopen_main_window(app),
+                // The page owns the choice; it answers with `tray_ring_state`, which rewrites this line.
+                Some(TrayAction::Ring) => {
+                    let (_, ask) = tray_ring(system_prefers_danish(), TRAY_RING_QUIET.load(Ordering::SeqCst));
+                    let _ = app.emit_to(MAIN_WINDOW_LABEL, DO_NOT_RING_EVENT, ask);
+                }
+                Some(TrayAction::Quit) => {
+                    quit_from_tray(app, control::call_activity::CallActivity::system());
+                    app.exit(0);
+                }
+                None => {}
+            });
+        if let Some(icon) = app.default_window_icon() {
+            tray = tray.icon(icon.clone());
+        }
+        tray.build(app)?;
+        Ok(())
+    })();
+    if let Err(error) = built {
+        eprintln!("[tray] could not show the menu-bar item: {error}");
+    }
+}
+
+#[cfg(any(test, all(target_os = "macos", not(feature = "mobile"))))]
+/// Gives the notice at most once, ever, and answers whether the person has been
+/// told. The marker is written only after `show` succeeded, so a notice that was
+/// not allowed or not shown is never counted as given. A marker that cannot be
+/// written is remembered for this run (`told`), so the notice does not repeat
+/// at every close.
+fn give_close_notice(told: &Mutex<bool>, data_dir: &Path, allowed: bool, show: impl FnOnce() -> bool) -> bool {
+    let mut told = told.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let marker = data_dir.join(CLOSE_NOTICE_MARKER);
+    if *told || marker.exists() {
+        return true;
+    }
+    if !allowed || !show() {
+        return false;
+    }
+    *told = true;
+    if let Err(error) = std::fs::write(&marker, b"") {
+        eprintln!("[window] could not mark the close notice as given: {error}");
+    }
+    true
+}
+
+#[cfg(any(test, all(target_os = "macos", not(feature = "mobile"))))]
+const CLOSE_NOTICE_MARKER: &str = "close-keeps-running-notice";
+
+#[cfg(any(test, all(target_os = "macos", not(feature = "mobile"))))]
+/// The notice, in Danish when the first preferred language is Danish.
+fn close_notice_body(danish: bool) -> &'static str {
+    if danish {
+        "BitSov kører videre, så du kan få beskeder og opkald. Vælg Afslut BitSov i menuen for at stoppe den."
+    } else {
+        "BitSov keeps running so you can get messages and calls. Choose Quit BitSov in the menu to stop it."
+    }
+}
+
+#[cfg(any(test, all(target_os = "macos", not(feature = "mobile"))))]
+/// Whether the first entry of `defaults read -g AppleLanguages` is Danish.
+fn first_language_is_danish(defaults_output: &str) -> bool {
+    defaults_output
+        .split(|c: char| matches!(c, '(' | ')' | ',' | '"') || c.is_whitespace())
+        .find(|word| !word.is_empty())
+        .is_some_and(|word| word.to_ascii_lowercase().starts_with("da"))
+}
+
+/// Whether the Mac's first preferred language is Danish. Read once.
+#[cfg(all(target_os = "macos", not(feature = "mobile")))]
+fn system_prefers_danish() -> bool {
+    static DANISH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DANISH.get_or_init(|| {
+        std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "-g", "AppleLanguages"])
+            .output()
+            .is_ok_and(|out| first_language_is_danish(&String::from_utf8_lossy(&out.stdout)))
+    })
+}
+
+/// The first time the window closes with the box still running, say so once
+/// through the notification path the app already uses. No permission is asked
+/// for here. On the Mac the plugin always reports the permission as granted, so
+/// the person's own answer in the app (`notices_allowed`) is what decides.
+/// Answers whether the person has been told.
+#[cfg(all(target_os = "macos", not(feature = "mobile")))]
+fn tell_once_box_keeps_running(app: &AppHandle, notices_allowed: bool) -> bool {
+    use tauri_plugin_notification::{NotificationExt, PermissionState};
+    static TOLD: Mutex<bool> = Mutex::new(false);
+    let Ok(dir) = app.path().app_data_dir() else { return false };
+    let allowed = notices_allowed && matches!(app.notification().permission_state(), Ok(PermissionState::Granted));
+    give_close_notice(&TOLD, &dir, allowed, || {
+        app.notification().builder().title("BitSov").body(close_notice_body(system_prefers_danish())).show().is_ok()
+    })
+}
+
 fn run() {
     // Assistant mock path: sealed window only. Never construct NodeState (that
     // builds a reqwest client), never register wallet commands, never spawn the
@@ -14059,7 +14513,11 @@ fn run() {
         if let RunEvent::Opened { urls } = &event {
             crate::pairing_link_ios::receive(urls.iter().map(|url| url.as_str()));
         }
-        // Stop the supervised node on exit — no orphan node with the user's keys.
+        #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+        if let RunEvent::Reopen { .. } = &event {
+            reopen_main_window(app);
+        }
+        // Stop the supervised node on quit — no orphan node with the user's keys.
         //
         // BOTH events are required (app #16). `ExitRequested` fires when the last
         // window closes, which on macOS does NOT quit the app; Cmd-Q goes through
@@ -14068,20 +14526,22 @@ fn run() {
         // the user's keys loaded, still holding 3141/9735/9736. Reproduced before the
         // fix — the node's ppid went from the GUI's pid to 1 on quit.
         //
+        // On the Mac, closing the main window is not a quit: the page decides
+        // (`quitGuard.ts`) and hides the window through `window_hide`, so the page
+        // that rings, shows the call banner and records a missed call keeps running,
+        // and so does the box under this process. Should the last window be destroyed
+        // anyway, the exit is prevented and the box still runs. It is never an orphan:
+        // Cmd-Q, the menu's Quit and an exit with a code still stop it here
+        // (`on_lifecycle_event`).
+        //
         // A repeated shutdown event is a no-op, and a restore in flight can neither
         // hide its old node from this nor start a new one after it (`stop_for_quit`).
-        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-            #[cfg(target_os = "ios")]
-            bitsov_ffi::call_audio::terminate();
-            control::call_activity::CallActivity::system().shutdown();
-            let state = app.state::<NodeState>();
-            if let Some(proxy) = state.remote_proxy.lock().unwrap().take() {
-                proxy.stop();
-            }
-            #[cfg(all(desktop, not(feature = "mobile")))]
-            state.stop_for_quit(NODE_SHUTDOWN_BUDGET);
-            #[cfg(any(mobile, feature = "mobile"))]
-            state.quitting.store(true, Ordering::SeqCst);
+        let lifecycle = on_lifecycle_event(app, &event, BOX_OUTLIVES_LAST_WINDOW, control::call_activity::CallActivity::system());
+        if let Some(Lifecycle::KeptRunning { end_calls }) = lifecycle {
+            end_calls_at_host(app, end_calls);
+            // No page is left to say whether notifications are allowed, so none is sent here.
+            #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+            show_box_tray(app);
         }
     });
 }
@@ -14099,7 +14559,7 @@ fn guard_ios_startup<R: tauri::Runtime>(
         let startup = webview.state::<Mutex<crate::ios_install::Startup>>();
         let ready = startup.lock().unwrap().ready();
         if !ready && !matches!(invoke.message.command(), "node_status" | "pairing_status" | "secure_setup_retry") {
-            invoke.resolver.reject("Unlock this device and return to BitSov to finish secure setup. If it still fails, restart BitSov.");
+            invoke.resolver.reject("Unlock this device and return to BitSov to finish secure setup. If it still fails, quit BitSov and open it again.");
             return true;
         }
         handler(invoke)
@@ -14135,7 +14595,7 @@ fn resume_ios_startup(app: &AppHandle) -> bool {
     match result {
         Ok(true) => start_after_ios_setup(app),
         Ok(false) => {},
-        Err(_) => set_error(&app.state::<NodeState>(), "Secure setup could not finish. Unlock this device and restart BitSov."),
+        Err(_) => set_error(&app.state::<NodeState>(), "Secure setup could not finish. Unlock this device, then quit BitSov and open it again."),
     }
     false
 }
@@ -14153,7 +14613,7 @@ fn start_after_ios_setup(app: &AppHandle) {
 #[cfg(target_os = "ios")]
 fn retry_ios_startup(app: &AppHandle) -> Result<(), String> {
     // The same sentence the foreground resume reports; the phone shows its own held-setup screen.
-    const FAILED: &str = "Secure setup could not finish. Unlock this device and restart BitSov.";
+    const FAILED: &str = "Secure setup could not finish. Unlock this device, then quit BitSov and open it again.";
     let startup = app.state::<Mutex<crate::ios_install::Startup>>();
     let mut startup = startup.lock().unwrap();
     let result = app.path().app_data_dir().map_err(|error| error.to_string()).and_then(|dir| {
@@ -14228,6 +14688,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             pairing_link_take,
             open_app_settings,
             open_tailscale,
+            open_privacy_settings,
             secure_setup_retry,
             remote_access_forget,
             node_overview,
@@ -14344,7 +14805,9 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             ai_cancel,
             ai_local_status,
             ai_local_select,
-            ai_local_clear
+            ai_local_clear,
+            window_hide,
+            tray_ring_state
             ];
             #[cfg(feature = "call-seal")]
             let handler = with_call_seal_commands(handler);
@@ -15037,6 +15500,182 @@ mod mcp_command_tests {
 }
 
 #[cfg(test)]
+mod close_keeps_box_tests {
+    use super::*;
+
+    struct NoActivity;
+    impl control::call_activity::ActivityDriver for NoActivity {
+        fn begin(&self) {}
+        fn end(&self) {}
+    }
+
+    #[test]
+    fn closing_the_last_mac_window_keeps_the_box_running() {
+        assert_eq!(exit_answer(ExitSignal::LastWindowClosed, true, false), ExitAnswer::KeepBoxRunning);
+    }
+
+    #[test]
+    fn every_quit_stops_the_box() {
+        for outlives in [true, false] {
+            for quit_begun in [true, false] {
+                for signal in [ExitSignal::ExitWithCode, ExitSignal::LoopEnding] {
+                    assert_eq!(exit_answer(signal, outlives, quit_begun), ExitAnswer::StopBox, "{signal:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn closing_the_main_mac_window_hides_it_until_a_quit_begins() {
+        assert!(close_hides_window(MAIN_WINDOW_LABEL, true, false));
+        assert!(!close_hides_window(MAIN_WINDOW_LABEL, true, true), "a quit closes it for real");
+        assert!(!close_hides_window(MAIN_WINDOW_LABEL, false, false), "Windows and Linux close it");
+        assert!(!close_hides_window("assistant", true, false), "only the main window");
+    }
+
+    #[test]
+    fn the_menu_bar_item_opens_or_quits_in_both_languages() {
+        assert_eq!(tray_action(TRAY_OPEN), Some(TrayAction::Open));
+        assert_eq!(tray_action(TRAY_QUIT), Some(TrayAction::Quit));
+        assert_eq!(tray_action("something-else"), None);
+        assert_eq!(tray_labels(true), ("Åbn BitSov", "Afslut BitSov"));
+        assert_eq!(tray_labels(false), ("Open BitSov", "Quit BitSov"));
+        assert_eq!(tray_action(TRAY_RING), Some(TrayAction::Ring));
+    }
+
+    #[test]
+    fn the_menu_bar_ring_line_says_what_its_press_does() {
+        assert_eq!(tray_ring(true, false), ("Ring ikke i en time", "hour"));
+        assert_eq!(tray_ring(false, false), ("Do not ring for an hour", "hour"));
+        assert_eq!(tray_ring(true, true), ("Lad det ringe igen", "off"));
+        assert_eq!(tray_ring(false, true), ("Let calls ring again", "off"));
+        let source = include_str!("app.rs");
+        let start = source.find("\nfn tray_ring_state(").expect("tray_ring_state");
+        let command = &source[start..start + source[start..].find("\n}\n").expect("its end")];
+        assert!(command.contains("reject_sealed_window"), "{command}");
+        assert!(command.contains("MAIN_WINDOW_LABEL"), "{command}");
+        // Words only: it never reaches a call, a payment or the box.
+        for word in ["call_", "spend", "pay", "node_"] {
+            assert!(!command.contains(word), "{word} in {command}");
+        }
+    }
+
+    #[test]
+    fn windows_and_linux_still_quit_with_their_last_window() {
+        assert_eq!(exit_answer(ExitSignal::LastWindowClosed, false, false), ExitAnswer::StopBox);
+    }
+
+    #[test]
+    fn a_window_torn_down_by_a_quit_does_not_hold_the_app_open() {
+        assert_eq!(exit_answer(ExitSignal::LastWindowClosed, true, true), ExitAnswer::StopBox);
+    }
+
+    #[test]
+    fn only_the_mac_desktop_app_outlives_its_last_window() {
+        assert_eq!(BOX_OUTLIVES_LAST_WINDOW, cfg!(target_os = "macos") && !cfg!(feature = "mobile"));
+    }
+
+    #[test]
+    fn a_closed_window_ends_the_call_media_but_not_the_box_or_later_calls() {
+        let state = NodeState::default();
+        let activity = control::call_activity::CallActivity::new(Box::new(NoActivity));
+        install_media_session(&state, "call-1", false, None, Arc::new(activity.hold("call-1")));
+        assert!(activity.is_active());
+
+        keep_box_without_window(&state);
+
+        assert!(state.media.lock().unwrap().is_none(), "the window that carried the call is gone");
+        assert_eq!(activity.holds("call-1"), 0, "the call's hold is released");
+        assert!(!state.quitting.load(Ordering::SeqCst), "the box keeps running");
+        let later = activity.hold("call-2");
+        assert!(activity.is_active(), "a call after the window returns still gets the activity");
+        later.release();
+    }
+
+    #[test]
+    fn a_closed_window_pays_no_further_minute_of_any_call() {
+        const MINUTES: control::MinutesConsent = control::MinutesConsent {
+            block_msat: 10_000, block_max_routing_fee_msat: 5_000, max_hold_msat: 240 * 15_000, renew_minutes: None,
+        };
+        let state = NodeState::default();
+        *state.node_id.lock().unwrap() = Some("node-1".into());
+        {
+            let mut consents = state.call_consents.lock().unwrap();
+            for (call, peer) in [("call-1", "peer-a"), ("call-2", "peer-b"), ("call-3", "peer-c")] {
+                consents.register("node-1".into(), peer, call, MINUTES, 0).expect("consent");
+            }
+            consents.admit("node-1", "peer-a", "call-1");
+            consents.refuse("node-1", "peer-c", "call-3", "test_refused", "Refused for this test.");
+            consents.register("node-2".into(), "peer-d", "call-4", MINUTES, 0).expect("another identity's call");
+        }
+
+        let to_end = keep_box_without_window(&state);
+
+        assert_eq!(to_end, vec!["call-1".to_string(), "call-2".to_string()],
+            "the open calls of this node go to the host's own End, which tells their peers; a refused call is already hung up");
+
+        let consents = state.call_consents.lock().unwrap();
+        let phase = |peer: &str, call: &str| consents.find("node-1", peer, call).expect("kept").phase.clone();
+        assert_eq!(phase("peer-a", "call-1"), ConsentPhase::Ended, "an admitted call pays no further minute");
+        assert_eq!(phase("peer-b", "call-2"), ConsentPhase::Ended, "an offer under way pays no minute");
+        assert!(matches!(phase("peer-c", "call-3"), ConsentPhase::Refused { .. }), "a refusal stays the answer");
+        assert_eq!(consents.pinned_count("node-1"), 3, "each call stays kept until its node shows it closed");
+        assert_eq!(consents.find("node-2", "peer-d", "call-4").expect("kept").phase, ConsentPhase::Ended, "no minute for any identity");
+    }
+
+    #[test]
+    fn a_real_quit_ends_the_activity_and_refuses_a_new_box() {
+        let state = NodeState::default();
+        let activity = control::call_activity::CallActivity::new(Box::new(NoActivity));
+        let _call = activity.hold("call-1");
+
+        stop_box_for_quit(&state, &activity);
+
+        assert!(state.quitting.load(Ordering::SeqCst), "no box may start after quit");
+        assert!(!activity.is_active());
+        let _late = activity.hold("call-2");
+        assert!(!activity.is_active(), "quit ends the activity for good");
+    }
+
+    #[test]
+    fn the_close_notice_counts_as_given_only_once_it_was_shown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join(CLOSE_NOTICE_MARKER);
+        let told = Mutex::new(false);
+        assert!(!give_close_notice(&told, dir.path(), false, || panic!("not allowed: never shown")));
+        assert!(!marker.exists(), "not allowed: not claimed");
+        assert!(!give_close_notice(&told, dir.path(), true, || false));
+        assert!(!marker.exists(), "not shown: not claimed");
+        assert!(give_close_notice(&told, dir.path(), true, || {
+            assert!(!marker.exists(), "claimed only after it was shown");
+            true
+        }));
+        assert!(marker.exists());
+        // The next start reads the marker, whatever is allowed by then.
+        assert!(give_close_notice(&Mutex::new(false), dir.path(), false, || panic!("shown twice")));
+    }
+
+    #[test]
+    fn a_close_notice_that_cannot_be_marked_is_not_repeated_in_this_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing");
+        let told = Mutex::new(false);
+        assert!(give_close_notice(&told, &missing, true, || true));
+        assert!(give_close_notice(&told, &missing, true, || panic!("shown twice")));
+    }
+
+    #[test]
+    fn the_close_notice_follows_the_first_preferred_language() {
+        assert!(first_language_is_danish("(\n    \"da-DK\",\n    \"en-US\"\n)\n"));
+        assert!(first_language_is_danish("(\n    da\n)\n"));
+        assert!(!first_language_is_danish("(\n    \"en-DK\",\n    \"da-DK\"\n)\n"));
+        assert!(!first_language_is_danish(""));
+        assert!(close_notice_body(true).starts_with("BitSov kører videre"));
+        assert!(close_notice_body(false).starts_with("BitSov keeps running"));
+    }
+}
+
+#[cfg(test)]
 mod media_send_session_tests {
     use super::*;
 
@@ -15510,7 +16149,7 @@ mod remote_onboarding_tests {
         assert!(state.external_node.lock().unwrap().is_none());
         let result = tokio::time::timeout(Duration::from_secs(5), pairing_retry_at(&state, dir.path())).await;
         assert!(result.is_ok(), "Reconnect must refuse promptly during local startup");
-        assert!(result.unwrap().unwrap_err().contains("Restart BitSov"));
+        assert!(result.unwrap().unwrap_err().contains("Quit BitSov and open it again"));
         assert!(!state.remote_mode.load(Ordering::SeqCst));
         assert!(state.pairing.lock().unwrap().is_none());
         assert!(tokio::time::timeout(Duration::from_millis(50), listener.accept()).await.is_err());
@@ -15541,7 +16180,7 @@ mod remote_onboarding_tests {
         }).await.expect("Forget must cancel startup");
         connected.unwrap();
         forgotten.unwrap();
-        assert!(state.status_snapshot().error.as_deref().unwrap_or_default().contains("Restart BitSov"));
+        assert!(state.status_snapshot().error.as_deref().unwrap_or_default().contains("Quit BitSov and open it again"));
         assert!(!state.status_snapshot().ready);
         assert!(state.pairing.lock().unwrap().is_none());
         assert!(!state.remote_mode.load(Ordering::SeqCst));
@@ -15563,7 +16202,7 @@ mod remote_onboarding_tests {
             *state.external_node.lock().unwrap() = external.then(|| dir.path().to_path_buf());
             *state.ready.lock().unwrap() = true;
             let error = pairing_retry_at(&state, dir.path()).await.unwrap_err();
-            assert_eq!(error, "Restart BitSov to connect to the saved remote node.");
+            assert_eq!(error, "Quit BitSov and open it again to connect to the saved remote node.");
             assert!(!state.remote_mode.load(Ordering::SeqCst));
             assert!(state.status_snapshot().ready);
             assert!(state.pairing.lock().unwrap().is_none());
@@ -36533,6 +37172,133 @@ mod stop_adapter_tests {
         let _ = stop_supervised_node(&foreign, Duration::from_secs(10)); // cleanup
     }
 
+    struct NoActivity;
+    impl control::call_activity::ActivityDriver for NoActivity {
+        fn begin(&self) {}
+        fn end(&self) {}
+    }
+
+    /// Runs the real lifecycle handler on the mock runtime with a real node child
+    /// registered in the test. The main window is closed at Ready with no page
+    /// guarding it; `on_pass` runs on each later pass of the loop, which ends
+    /// once the last window is gone and the exit is not prevented.
+    fn run_lifecycle(
+        box_outlives_last_window: bool,
+        mut on_pass: impl FnMut(&AppHandle<tauri::test::MockRuntime>, &control::call_activity::CallActivity, u32) + 'static,
+    ) -> Vec<Lifecycle> {
+        let app = tauri::test::mock_builder().manage(NodeState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let main = tauri::WebviewWindowBuilder::new(&app, MAIN_WINDOW_LABEL, Default::default()).build().unwrap();
+        let activity = control::call_activity::CallActivity::new(Box::new(NoActivity));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let mut pass = 0;
+        app.run_return(move |handle, event| {
+            if let Some(lifecycle) = on_lifecycle_event(handle, &event, box_outlives_last_window, &activity) {
+                log.lock().unwrap().push(lifecycle);
+            }
+            match event {
+                RunEvent::Ready => main.close().unwrap(),
+                RunEvent::MainEventsCleared => {
+                    pass += 1;
+                    on_pass(handle, &activity, pass);
+                }
+                _ => {}
+            }
+        });
+        let seen = seen.lock().unwrap().clone();
+        seen
+    }
+
+    fn spawn_node(state: &NodeState) -> (u32, tempfile::TempDir) {
+        let (mut cmd, dir) = fixture(HONOURS_TERM);
+        let pid = state.spawn_child(&mut cmd).expect("spawn through NodeState").id();
+        await_file(&dir.path().join("ready"), "test node never signalled readiness");
+        (pid, dir)
+    }
+
+    /// The host never hides the window by itself: a close no page guards goes
+    /// through, and on the Mac the app and its box still stay. Cmd-Q (`Exit`)
+    /// stops the box through its own path.
+    #[test]
+    fn on_the_mac_a_window_closed_unguarded_keeps_the_box_and_quit_still_stops_it() {
+        let node = Arc::new(Mutex::new(None));
+        let checks = Arc::new(Mutex::new(Vec::new()));
+        let (node_in, checks_in) = (node.clone(), checks.clone());
+        let seen = run_lifecycle(true, move |handle, activity, pass| {
+            let state = handle.state::<NodeState>();
+            let mut checks = checks_in.lock().unwrap();
+            match pass {
+                // The close went through (the host held nothing; `KeptRunning` below
+                // shows the last window went) and the app stayed.
+                1 => {
+                    let (pid, dir) = spawn_node(&state);
+                    *node_in.lock().unwrap() = Some((pid, dir));
+                }
+                2 => {
+                    let pid = node_in.lock().unwrap().as_ref().unwrap().0;
+                    checks.push(("the box runs with no window", alive(pid)));
+                    checks.push(("nothing has quit", !state.quitting.load(Ordering::SeqCst)));
+                    // Cmd-Q and the menu's Quit end the loop with `Exit`.
+                    let quit = on_lifecycle_event(handle, &RunEvent::Exit, true, activity);
+                    checks.push(("Quit stops the box", quit == Some(Lifecycle::Stopped)));
+                    checks.push(("the node is gone when Quit returns", !alive(pid)));
+                    // Let the mock loop end: a window closed after the quit lets the exit through.
+                    let last = tauri::WebviewWindowBuilder::new(handle, "last", Default::default()).build().unwrap();
+                    last.close().unwrap();
+                }
+                _ => {}
+            }
+        });
+        for (what, ok) in checks.lock().unwrap().iter() {
+            assert!(ok, "{what}");
+        }
+        assert_eq!(checks.lock().unwrap().len(), 4);
+        assert_eq!(seen, vec![
+            Lifecycle::KeptRunning { end_calls: Vec::new() },
+            Lifecycle::Stopped,
+            Lifecycle::Stopped,
+        ], "kept running once; the window closed after the quit, and the loop's own Exit, stop (a no-op by then)");
+        drop(node);
+    }
+
+    #[test]
+    fn the_menu_bar_quit_stops_the_node_like_cmd_q() {
+        let app = tauri::test::mock_builder().manage(NodeState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let (pid, _dir) = spawn_node(&app.state::<NodeState>());
+        let activity = control::call_activity::CallActivity::new(Box::new(NoActivity));
+        let handle = app.handle();
+        assert_eq!(quit_from_tray(handle, &activity), ExitAnswer::StopBox);
+        assert!(!alive(pid), "the node is gone before the loop is asked to end");
+        assert!(app.state::<NodeState>().quitting.load(Ordering::SeqCst), "no box may start after quit");
+        assert_eq!(quit_from_tray(handle, &activity), ExitAnswer::StopBox, "a second Quit is a no-op");
+        assert_eq!(tray_action(TRAY_QUIT), Some(TrayAction::Quit));
+    }
+
+    #[test]
+    fn on_windows_and_linux_closing_the_last_window_still_stops_the_node() {
+        let checks = Arc::new(Mutex::new(Vec::new()));
+        let app = tauri::test::mock_builder().manage(NodeState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let (pid, _dir) = spawn_node(&app.state::<NodeState>());
+        let main = tauri::WebviewWindowBuilder::new(&app, MAIN_WINDOW_LABEL, Default::default()).build().unwrap();
+        let activity = control::call_activity::CallActivity::new(Box::new(NoActivity));
+        let (checks_in, seen) = (checks.clone(), Arc::new(Mutex::new(Vec::new())));
+        let log = seen.clone();
+        app.run_return(move |handle, event| {
+            let lifecycle = on_lifecycle_event(handle, &event, false, &activity);
+            if let Some(lifecycle) = lifecycle { log.lock().unwrap().push(lifecycle); }
+            match event {
+                RunEvent::Ready => main.close().unwrap(),
+                RunEvent::ExitRequested { .. } => checks_in.lock().unwrap().push(!alive(pid)),
+                _ => {}
+            }
+        });
+        assert_eq!(*checks.lock().unwrap(), vec![true], "the last window closing stopped the node");
+        assert_eq!(*seen.lock().unwrap(), vec![Lifecycle::Stopped, Lifecycle::Stopped]);
+    }
+
     #[test]
     fn the_name_field_starts_with_a_first_name_or_nothing() {
         for (full, want) in [("Anna Berg", Some("Anna")), ("  Åse-Marie  N ", Some("Åse-Marie")), ("王小明", Some("王小明")),
@@ -36750,6 +37516,15 @@ mod assistant_acl_tests {
             .collect()
     }
 
+    #[test]
+    fn privacy_settings_open_only_their_two_fixed_panes() {
+        assert_eq!(super::privacy_pane_url("microphone"), Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"));
+        assert_eq!(super::privacy_pane_url("camera"), Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"));
+        for other in ["", "Microphone", "x-apple.systempreferences:com.apple.preference.security", "https://settings.example", "location"] {
+            assert_eq!(super::privacy_pane_url(other), None, "{other}");
+        }
+    }
+
     fn handler_commands(source: &str) -> Vec<String> {
         let marker = "generate_handler![";
         let start = source.find(marker).expect("generate_handler");
@@ -36921,6 +37696,7 @@ mod assistant_acl_tests {
                 "pairing_link_take",
                 "open_app_settings",
                 "open_tailscale",
+                "open_privacy_settings",
                 "secure_setup_retry",
                 "remote_access_forget",
                 // Control center reads (main window only, ACL + reject_sealed_window).
@@ -37044,6 +37820,10 @@ mod assistant_acl_tests {
                 "ai_local_status",
                 "ai_local_select",
                 "ai_local_clear",
+                // The Mac: the page hides the window and the box runs on.
+                "window_hide",
+                // The Mac menu-bar item's "Ring ikke" words.
+                "tray_ring_state",
             ]
         );
         assert!(handler_commands(&source)

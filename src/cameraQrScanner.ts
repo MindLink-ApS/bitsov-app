@@ -5,6 +5,7 @@
  * anywhere, and every camera track stops on success, Cancel, error or timeout.
  * Android keeps its native scanner (pairingScanner.ts).
  */
+import { canCapture, onCaptureRelease, openCapture } from './capture';
 import { appPlatform, isMobilePlatform } from './platform';
 import { onEscape } from './control/escapeStack';
 
@@ -19,7 +20,7 @@ const FRAME_MS = 150;
 /** A desktop webview with a camera API (not Android, which has its own scanner). */
 export function cameraQrScannerAvailable(
   userAgent = typeof navigator === 'undefined' ? '' : navigator.userAgent,
-  media: unknown = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices,
+  media: unknown = canCapture() ? { getUserMedia: openCapture } : undefined,
 ): boolean {
   if (isMobilePlatform(appPlatform(userAgent)) || /\bAndroid\b|\biPhone\b|\biPad\b/i.test(userAgent)) return false;
   return typeof (media as MediaDevices | undefined)?.getUserMedia === 'function';
@@ -67,6 +68,7 @@ export function scanQrWithCamera(deps: ScanDeps): Promise<string> {
     const finish = (text: string | null) => {
       if (done) return;
       done = true;
+      offRelease();
       clearTimeout(timer);
       clearInterval(tick);
       if (stream) stopAll(stream);
@@ -76,6 +78,8 @@ export function scanQrWithCamera(deps: ScanDeps): Promise<string> {
       if (text) resolve(text);
       else reject(new Error(SCAN_FAILED));
     };
+    // The window hides or the page goes while it scans: the camera and its view go too.
+    const offRelease = onCaptureRelease(() => finish(null));
     timer = setTimeout(() => finish(null), deps.timeoutMs ?? SCAN_TIMEOUT_MS);
     // The camera is registered for cleanup the moment it opens, whatever the
     // decoder does; one that opens after the scan ended is stopped at once.
@@ -118,7 +122,7 @@ export function scanPairingLinkWithCamera(): Promise<string> {
   let video: HTMLVideoElement | null = null;
   let canvas: HTMLCanvasElement | null = null;
   return scanQrWithCamera({
-    getUserMedia: (c) => navigator.mediaDevices.getUserMedia(c),
+    getUserMedia: openCapture,
     loadDecoder: async () => (await import('jsqr')).default as unknown as QrDecode,
     grab: () => {
       if (!video || video.readyState < 2 || !video.videoWidth) return null;

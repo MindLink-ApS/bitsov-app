@@ -1,3 +1,4 @@
+import { canCapture, openCapture } from '../capture';
 import { t as tr } from '../i18n';
 /**
  * Voice notes: a short Opus clip recorded in the webview and sent as an
@@ -202,9 +203,8 @@ export type RecorderDeps = {
 };
 
 const browserDeps = (): RecorderDeps | null => {
-  const md = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
-  if (!md?.getUserMedia || typeof MediaRecorder === 'undefined') return null;
-  return { getUserMedia: (c) => md.getUserMedia(c), MediaRecorder, now: () => Date.now() };
+  if (!canCapture() || typeof MediaRecorder === 'undefined') return null;
+  return { getUserMedia: openCapture, MediaRecorder, now: () => Date.now() };
 };
 
 /**

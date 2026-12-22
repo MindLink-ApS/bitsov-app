@@ -238,8 +238,8 @@ it.each([
 });
 
 it.each([
-  ['en', 'Could not read the deposit status from your node. BitSov will not check again by itself. Check that your node is running, then close and reopen BitSov.'],
-  ['da', 'Kunne ikke hente status for indbetalingen fra din node. BitSov tjekker ikke igen af sig selv. Tjek at din node kører, og luk og åbn så BitSov igen.'],
+  ['en', 'Could not read the deposit status from your node. BitSov will not check again by itself. Check that your node is running, then quit BitSov and open it again.'],
+  ['da', 'Kunne ikke hente status for indbetalingen fra din node. BitSov tjekker ikke igen af sig selv. Tjek at din node kører, afslut så BitSov, og åbn den igen.'],
 ] as const)('once the deposit is funded the poll stops, so a status-read failure gives a manual step, not a retry promise (%s)', async (lang, expected) => {
   setLanguagePref(lang);
   const raw = 'Error: GET /onboarding/state returned 500: {"error":"internal"}';
