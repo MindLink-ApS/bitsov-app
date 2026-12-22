@@ -24,7 +24,8 @@ import { PairWords } from '../onboarding/PairWords';
 import { CALL_STATE_WORD, OnCallPill } from './OnCallPill';
 import { callPersonName, CallSheetHead } from './CallSheetHead';
 import { CallRingingCost, callEndButtonKey } from './callWait';
-import { createCallQuitGuard } from './quitGuard';
+import { createCallQuitGuard, unsentQuit } from './quitGuard';
+import { createTypedText, type TypedText } from './typedText';
 import { QuitConfirm } from './QuitConfirm';
 import { AmountWithExact } from './ExactAmount';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -263,6 +264,8 @@ type Props = {
   /** The pill's own ready/error, debounced in App so one missed status read does not flip it. */
   pillStatus?: PillStatus;
   ownId: string | null;
+  /** Typed and unsent text, held by App so it outlives this shell; a shell alone holds its own. */
+  typed?: TypedText;
   /** First-run content shown in the centre until `active`. */
   firstRun: JSX.Element;
   /** Receive / fund UI for the Wallet panel. */
@@ -317,6 +320,13 @@ type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
  * What the conversation can do. Messages pay inside the owner's budget; every
  * other spending call is refused by the host outside the ten-minute window.
  */
+/** One box's drafts, by chat. */
+export type ChatDrafts = {
+  text: (t: TrackRef) => string;
+  setText: (t: TrackRef, text: string) => void;
+  byAi: (t: TrackRef) => boolean;
+  setByAi: (t: TrackRef, byAi: boolean) => void;
+};
 export type Actions = {
   remote?: () => boolean;
   localApproval?: () => boolean;
@@ -390,6 +400,8 @@ export type Actions = {
   discardUnsent: (t: TrackRef, id: string) => void;
   /** The one app-level send queue (it outlives any composer). */
   queue: SendQueue;
+  /** This box's draft for a chat, kept above the composer (`typedText.ts`). */
+  drafts?: ChatDrafts;
   /** A message that did not go and paid nothing, kept whole on its track. */
   keepUnsent: (t: TrackRef, text: string, reason: string) => void;
   /** Typed while the contact is offline: kept on its card to send when they are back. False when 20 already wait. */
@@ -928,6 +940,12 @@ export function ControlCenter(props: Props) {
   };
 
   const ownId = () => props.ownId ?? overview()?.node_id ?? '';
+  // Typed and unsent text belongs to the box it was typed on. A box that is briefly nameless is still the
+  // same one (another box builds this shell again), and an answer that lands after this shell is gone
+  // still names the box its press was made on.
+  const typed = props.typed ?? createTypedText();
+  const typedBox = createMemo((last: string) => ownId().toLowerCase() || last, '');
+  createEffect(on(typedBox, (box) => { if (box) typed.nameBox(box); }));
   // The hold belongs to one box and one device status: another box (one key can be
   // registered with several) or a new status asks again.
   const deviceStatusKey = createMemo(() => `${ownId().toLowerCase()}|${device()?.state ?? ''}|${device()?.fingerprint ?? ''}`);
@@ -1613,12 +1631,14 @@ export function ControlCenter(props: Props) {
 
   const addArtifact = (t: TrackRef, artifact: NewArtifact) => {
     const key = trackKey(t);
+    if (artifact.type === 'unsent') return typed.addCard(typedBox(), key, { text: artifact.text, why: artifact.why, reason: artifact.reason, at: artifact.at ?? Date.now() });
     const full = { id: `local-${artifactSeq++}`, at: artifact.at ?? Date.now(), ...artifact } as Artifact;
     setArtifacts(key, (old) => [...(old ?? []), full]);
     return full.id;
   };
   const dropArtifact = (t: TrackRef, id: string) => {
     sendingSince.delete(id);
+    typed.dropCard(id);
     setArtifacts(trackKey(t), (old) => (old ?? []).filter((x) => x.id !== id));
   };
   /**
@@ -2695,7 +2715,7 @@ export function ControlCenter(props: Props) {
       });
     },
     restoreUnsent: (t, id) => {
-      const a = (artifacts[trackKey(t)] ?? []).find((x) => x.id === id);
+      const a: Artifact | undefined = typed.cards(typedBox(), trackKey(t)).find((x) => x.id === id) ?? (artifacts[trackKey(t)] ?? []).find((x) => x.id === id);
       // An Unsent card, or a failed one whose payment the host has since proven unpaid. Never an open or paid one.
       const text = a?.type === 'unsent' ? a.text : a && restorableFailed(a) ? a.text : undefined;
       if (text === undefined) return;
@@ -2703,6 +2723,12 @@ export function ControlCenter(props: Props) {
     },
     discardUnsent: (t, id) => dropArtifact(t, id),
     queue,
+    drafts: {
+      text: (t) => typed.draft(typedBox(), trackKey(t)),
+      setText: (t, text) => typed.setDraft(typedBox(), trackKey(t), text),
+      byAi: (t) => typed.byAi(typedBox(), trackKey(t)),
+      setByAi: (t, byAi) => typed.setByAi(typedBox(), trackKey(t), byAi),
+    },
     send: async (t, text, maxMsat, firstContactMsat, pendingBubble) => {
       if (t.kind !== 'peer' && t.kind !== 'room') return { ok: false, error: { code: 'invalid', message: tr('caNothingToSendTo') } };
       // Optimistic: the message shows at once as "Sending · up to N"; the
@@ -2957,12 +2983,14 @@ export function ControlCenter(props: Props) {
   const setQuietRing = (id: string) => setQuietRings(prev => new Set(prev).add(id));
   // Closing the window during a live call asks first (desktop only). Confirming closes
   // exactly as an unguarded close does: the call drops here, nothing is paid to end it.
+  // A message that is not sent is asked about in the same question, also when quitting.
   const quitGuard = createCallQuitGuard(
     () => {
       const v = callView();
       return (v.phase === 'live' || v.phase === 'reconnecting') && v.peer ? callNameOf(v.peer) : null;
     },
     () => (isTauri() && !isMobilePlatform() ? getCurrentWindow() : null),
+    unsentQuit(typed),
   );
   /** Resolve only an unambiguous mapping reported by the node. */
   const channelName = (pubkey: string) => {
@@ -3334,7 +3362,7 @@ export function ControlCenter(props: Props) {
                     doorstep={t().kind === 'peer' ? doorstep[(t() as { id: string }).id] : undefined}
                     members={t().kind === 'room' ? members[(t() as { id: string }).id] ?? null : null}
                     messages={threads.t[trackKey(t())] ?? []}
-                    artifacts={[...(artifacts[trackKey(t())] ?? []), ...missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t()))]}
+                    artifacts={[...(artifacts[trackKey(t())] ?? []), ...typed.cards(typedBox(), trackKey(t())), ...missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t()))]}
                     paidWaiting={paidWaitingOf(artifacts, hostPending())}
                     noChannel={wallet()?.channels.length === 0}
                     spendableSats={spendNow(wallet(), moneyBlocked() || !!errors.wallet)}
@@ -3622,8 +3650,8 @@ export function ControlCenter(props: Props) {
         callGate={callGate()}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
       />
-      <Show when={quitGuard.asking()}>
-        {(name) => <QuitConfirm name={name()} onStay={() => quitGuard.stay()} onClose={() => quitGuard.quit()} />}
+      <Show when={quitGuard.question()}>
+        {(q) => <QuitConfirm name={q().name} unsent={q().unsent} onStay={() => quitGuard.stay()} onClose={() => quitGuard.quit()} />}
       </Show>
       <Show when={!routedCalls}>
       <MeetingPanel
@@ -4498,6 +4526,10 @@ function Conversation(props: {
                     contact is the node's to say, on the door card, never guessed here. */}
                 <Show when={props.track.kind === 'peer' && knownContact()}>
                   <p class="hint">{tr('chatEachMessage', moneyWho())}</p>
+                </Show>
+                {/* Said once, before the first message: a box on this computer sleeps when it does, and so does theirs. */}
+                <Show when={props.track.kind === 'peer' && !props.actions.remote?.()}>
+                  <p class="hint" data-both-awake>{tr('bothMacsAwake')}</p>
                 </Show>
               </div>
             </Show>
@@ -7090,8 +7122,21 @@ function Composer(props: {
   const sendReasonId = createUniqueId();
   // B2: the owner's pick of starting preset, and of a first contact's budget.
   const [presetPick, setPresetPick] = createSignal<PresetId | null>(readSpendPreset(props.ownId));
-  const [drafted, setDrafted] = createSignal(false);
-  const [draft, setDraft] = createSignal('');
+  // The words in the field live per box and chat above this composer, so switching chat, the settings or a
+  // stopped box never empties it. They leave at the press, not at the answer.
+  const drafts: ChatDrafts = props.actions.drafts ?? (() => {
+    const own = createTypedText();
+    return {
+      text: (t) => own.draft('', trackKey(t)), setText: (t, text) => own.setDraft('', trackKey(t), text),
+      byAi: (t) => own.byAi('', trackKey(t)), setByAi: (t, byAi) => own.setByAi('', trackKey(t), byAi),
+    };
+  })();
+  const draft = () => drafts.text(props.track);
+  const setDraft = (text: string) => drafts.setText(untrack(() => props.track), text);
+  // Whether the assistant filled in the message (kept with its words) or the pay or request fields (they go with the chat).
+  const [fieldsByAi, setFieldsByAi] = createSignal(false);
+  const drafted = () => (mode() === 'message' ? drafts.byAi(props.track) : fieldsByAi());
+  const setDrafted = (byAi: boolean) => (untrack(mode) === 'message' ? drafts.setByAi(untrack(() => props.track), byAi) : setFieldsByAi(byAi));
   const [paidLine, setPaidLine] = createSignal<string | null>(null);
   const [raisedFrom, setRaisedFrom] = createSignal<number | null>(null);
   createEffect(on(draft, (text) => { if (text.trim()) setPaidLine(null); }));
@@ -7352,7 +7397,11 @@ function Composer(props: {
     setDeviceWait(null);
     if (pending && !pending.recipient) void props.actions.ownerCancel(pending.approval.id);
     const message = pending?.message ?? device?.message ?? asking;
-    if (leaving && message) props.actions.keepUnsent(message.track, message.text, tr('uiYouLeftBeforeTheOwnerApprovedThisFirst'));
+    if (leaving && message) {
+      // The words move to the card; the same words must not also wait in the field.
+      if (untrack(() => drafts.text(message.track)) === message.text) drafts.setText(message.track, '');
+      props.actions.keepUnsent(message.track, message.text, tr('uiYouLeftBeforeTheOwnerApprovedThisFirst'));
+    }
   };
   /** Approved on the other device: wait for the node's grant for this recipient, then send at once. */
   const deviceApproved = (w: NonNullable<ReturnType<typeof deviceWait>>, view: ApprovalView) => {
@@ -7455,7 +7504,7 @@ function Composer(props: {
 
   const room = () => props.track.kind === 'room';
   const modes = (): Mode[] => (room() ? ['message'] : ['message', 'pay', 'request', 'file']);
-  // A new track starts in message mode with a clean composer.
+  // A new track starts in message mode with a clean composer; only the words typed there are kept.
   createEffect(
     on(
       () => trackKey(props.track),
@@ -7468,7 +7517,6 @@ function Composer(props: {
         setNote(null);
         // The paid-waiting words answered a Send in the chat that was left.
         setWaitShown(false);
-        setDraft('');
         setPaidLine(null);
         setRaisedFrom(null);
         // A quote already read for the chat just opened is its own: keep it, or its
@@ -7484,7 +7532,7 @@ function Composer(props: {
         setPubkey('');
         setAmount('');
         setMemo('');
-        setDrafted(false);
+        setFieldsByAi(false);
       },
       { defer: true },
     ),
@@ -7499,9 +7547,10 @@ function Composer(props: {
         const p = props.prefill;
         // AI drafts are for one peer; an Unsent card can be in a room too.
         if (!p || p.key !== trackKey(props.track) || (room() && !p.unsentId)) return;
-        if (p.unsentId && (draft().trim() || mode() !== 'message')) {
-          // Never over a newer message: the Unsent card stays until the box is free.
-          setNote(tr('uiSendOrClearTheMessageInTheBox'));
+        const inTheField = drafts.text(props.track);
+        if (p.unsentId ? inTheField.trim() || mode() !== 'message' : p.mode === 'message' && inTheField.trim() && inTheField !== p.text) {
+          // Never over a message already there: the Unsent card, or the assistant's draft, stays where it is until the field is free.
+          setNote(tr(p.unsentId ? 'uiSendOrClearTheMessageInTheBox' : 'uiSendOrClearFirst'));
           props.onPrefillUsed?.();
           return;
         }

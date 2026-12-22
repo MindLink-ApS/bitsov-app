@@ -3677,19 +3677,123 @@ async fn local_owner_reconcile(
     Err("A phone cannot run the local owner ceremony.".into())
 }
 
-/// The owner's press on a page that says the box did not start or has stopped: quit as
-/// Cmd-Q does, box first (the exit handler), so opening the app again starts it afresh.
+/// Whether quitting would lose text that was typed and not sent. The text itself
+/// never comes here: it lives in the page's memory only.
+#[cfg(all(desktop, not(feature = "mobile")))]
+#[derive(Default)]
+struct QuitHold {
+    unsent: AtomicBool,
+    /// Counts what the page has said (`quit_hold`), so a page that no longer answers never keeps the app open.
+    heard: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(all(desktop, not(feature = "mobile")))]
+impl QuitHold {
+    fn say(&self, unsent: bool) {
+        self.unsent.store(unsent, Ordering::SeqCst);
+        self.heard.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Ask the page first (`ask` answers whether the question could be sent): what it had
+    /// said by then, for `unanswered`. `None`: nothing to ask, or nobody to ask; quit now.
+    fn ask_first(&self, ask: impl FnOnce() -> bool) -> Option<u64> {
+        let heard = self.heard.load(Ordering::SeqCst);
+        (self.unsent.load(Ordering::SeqCst) && ask()).then_some(heard)
+    }
+
+    fn unanswered(&self, heard: u64) -> bool {
+        self.heard.load(Ordering::SeqCst) == heard
+    }
+}
+
+/// The page is asked with this event, and answers with `quit_hold` that it heard it.
+#[cfg(all(desktop, not(feature = "mobile")))]
+const QUIT_ASKED_EVENT: &str = "quit-asked";
+#[cfg(all(desktop, not(feature = "mobile")))]
+const QUIT_ANSWER_WAIT: Duration = Duration::from_secs(3);
+
+/// Quit, box first (the exit handler). While something typed is not sent, the page asks the
+/// person once first; a page that does not answer within `QUIT_ANSWER_WAIT` is not waited for.
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn request_quit<R: tauri::Runtime>(app: &AppHandle<R>) {
+    let heard = app.try_state::<QuitHold>().and_then(|hold| {
+        hold.ask_first(|| {
+            let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else { return false };
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+            app.emit_to(MAIN_WINDOW_LABEL, QUIT_ASKED_EVENT, ()).is_ok()
+        })
+    });
+    let Some(heard) = heard else { return app.exit(0) };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(QUIT_ANSWER_WAIT);
+        if app.state::<QuitHold>().unanswered(heard) {
+            app.exit(0);
+        }
+    });
+}
+
+/// The page says whether something typed is not sent; also its answer that it heard `quit-asked`.
 #[tauri::command]
 #[cfg(all(desktop, not(feature = "mobile")))]
-fn app_quit(window: WebviewWindow<impl tauri::Runtime>, app: AppHandle<impl tauri::Runtime>) -> Result<(), String> {
+fn quit_hold(window: WebviewWindow<impl tauri::Runtime>, hold: State<'_, QuitHold>, unsent: bool) -> Result<(), String> {
     reject_sealed_window(&window)?;
-    app.exit(0);
+    hold.say(unsent);
     Ok(())
 }
 #[tauri::command]
 #[cfg(any(mobile, feature = "mobile"))]
-fn app_quit(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
+fn quit_hold(window: WebviewWindow<impl tauri::Runtime>, unsent: bool) -> Result<(), String> {
     reject_sealed_window(&window)?;
+    let _ = unsent;
+    Err("A phone app is closed from the phone.".into())
+}
+
+/// The menu's Quit and Cmd-Q on the Mac. The system's own item ends the app before any page
+/// could be asked, so the app's item takes its place at the end of the app menu.
+#[cfg(all(target_os = "macos", not(feature = "mobile")))]
+fn install_quit_item(app: &tauri::App) -> tauri::Result<()> {
+    let Some(menu) = app.menu() else { return Ok(()) };
+    let first = menu.items()?.into_iter().next();
+    let Some(app_menu) = first.as_ref().and_then(|item| item.as_submenu()) else { return Ok(()) };
+    let entries = app_menu.items()?;
+    if !entries.last().is_some_and(|item| item.as_predefined_menuitem().is_some()) {
+        return Ok(());
+    }
+    let quit = MenuItem::with_id(app, QUIT_ITEM, "Quit BitSov", true, Some("CmdOrCtrl+Q"))?;
+    app_menu.append(&quit)?;
+    app_menu.remove_at(entries.len() - 1)?;
+    app.on_menu_event(|app, event| {
+        if event.id() == QUIT_ITEM {
+            request_quit(app);
+        }
+    });
+    Ok(())
+}
+#[cfg(all(target_os = "macos", not(feature = "mobile")))]
+const QUIT_ITEM: &str = "app-quit";
+
+/// The owner's press on a page that says the box did not start or has stopped: quit as
+/// Cmd-Q does, box first (the exit handler), so opening the app again starts it afresh.
+/// `anyway`: the owner answered the question about an unsent message.
+#[tauri::command]
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn app_quit(window: WebviewWindow<impl tauri::Runtime>, app: AppHandle<impl tauri::Runtime>, anyway: bool) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    if anyway {
+        app.exit(0);
+    } else {
+        request_quit(&app);
+    }
+    Ok(())
+}
+#[tauri::command]
+#[cfg(any(mobile, feature = "mobile"))]
+fn app_quit(window: WebviewWindow<impl tauri::Runtime>, anyway: bool) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    let _ = anyway;
     Err("A phone app is closed from the phone.".into())
 }
 
@@ -13638,6 +13742,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             local_owner_finalize,
             local_owner_reconcile,
             app_quit,
+            quit_hold,
             node_setup_local,
             node_repair_initialized,
             node_repair_price_floor,
@@ -13787,6 +13892,10 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             if assistant_dev_enabled() || assistant_node_enabled() {
                 install_assistant_menu(app)?;
             }
+            #[cfg(all(desktop, not(feature = "mobile")))]
+            app.manage(QuitHold::default());
+            #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+            install_quit_item(app)?;
             // Install before bootstrap_node reads any pairing secrets.
             #[cfg(all(target_os = "macos", not(feature = "mobile")))]
             bitsov_app::at_rest::install_macos();
@@ -35424,6 +35533,7 @@ mod assistant_acl_tests {
                 "local_owner_finalize",
                 "local_owner_reconcile",
                 "app_quit",
+                "quit_hold",
                 "node_setup_local",
                 "node_repair_initialized",
                 "node_repair_price_floor",

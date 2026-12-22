@@ -16,6 +16,7 @@
     "allow-local-owner-finalize",
     "allow-local-owner-reconcile",
     "allow-app-quit",
+    "allow-quit-hold",
     "allow-node-setup-local",
     "allow-node-repair-initialized",
     "allow-node-repair-price-floor",

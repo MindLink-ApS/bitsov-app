@@ -29,6 +29,8 @@ import { ControlCenter } from './control/Shell';
 import { markLocalSetupCompleted } from './control/setupSession';
 import { fundingRefusal, markWordsSaved, type FundingGate } from './control/fundingGate';
 import { CapLines, WordsFirst } from './control/FundingGateNote';
+import { createTypedText } from './control/typedText';
+import { UnsentQuitQuestion } from './control/UnsentQuitQuestion';
 import { asActionError, INITIAL_PILL_STATUS, pillStatusAfter, transientNodeError, type PillStatus } from './control/state';
 import { hostSource, inHost, sampleRequest, type SampleStart, type Source } from './control/source';
 import { sampleSource } from './control/sample';
@@ -97,6 +99,10 @@ function AppScreen() {
   const rooms = new URLSearchParams(window.location.search).get('rooms') === '1';
   const [source, setSource] = createSignal<Source>(sample ? sampleSource({ organism, noPeers, peerCount, rooms }) : hostSource);
   const [status, setStatus] = createSignal<NodeStatus>({ ready: false, node_id: null, error: null });
+  // Drafts and unsent messages, in memory only, above the shell: a start page or a locked box in between loses none.
+  const typed = createTypedText();
+  // The host asks this page before it quits only while something typed is not sent (Cmd-Q, the menu, Quit BitSov).
+  if (inHost() && !isMobilePlatform()) createEffect(on(createMemo(typed.any), (unsent) => { void hostSource.quitHold(unsent).catch(() => {}); }, { defer: true }));
   const [pairing, setPairing] = createSignal<PairingView>(INITIAL_PAIRING);
   // Every poll sets a new status and a new pairing object, changed or not. An effect reads only
   // facts from here, each of which moves when it changes: one that read the whole object ran
@@ -155,7 +161,7 @@ function AppScreen() {
   const [setupWhole, setSetupWhole] = createSignal(false);
   const [setupRestarting, setSetupRestarting] = createSignal(false);
   const waitingAfterSetup = () => setupRestarting() && !showIdentityGate() && !status().error && !networkRefused();
-  createEffect(() => { if (setupRestarting() && status().ready && !pairing().bootstrap) setSetupRestarting(false); });
+  createEffect(() => { if (setupRestarting() && statusReady() && !pairingBootstrap()) setSetupRestarting(false); });
   // Lifted so IdentityGate can stay mounted when ready is false (restart_node
   // clears ready). Restore retry/error must not be gated on ready: IdentityGate
   // must still show restore errors if ready is false.
@@ -642,7 +648,7 @@ function AppScreen() {
       }} onDone={() => { setRememberOffer(false); setRememberSaved(false); }} />
     </Show>
     <Show when={phoneFlow()}><div class="phone-flow-host" hidden={!!status().locked}>{phoneOnboarding()}</div></Show>
-    <Show when={!status().locked} fallback={<LockedNode
+    <Show when={!status().locked} fallback={<><UnsentQuitQuestion typed={typed} /><LockedNode
       mobile={onPhone}
       platform={platform}
       typedUnlockSupported={status().typed_unlock_supported}
@@ -655,13 +661,13 @@ function AppScreen() {
       onUnlockWithPassword={status().typed_unlock_supported ? async (password) => {
         try { await source().nodeUnlockPassword(password); } finally { await poll(); }
       } : undefined}
-    />}>
+    /></>}>
     <Show when={phoneTrustFlow()}><PhoneTrust onContinue={acceptTrust} /></Show>
     <Show when={!phoneFlow() && !phoneTrustFlow() && (!onPhone || phoneSetup() !== null)}>
     <Show
       when={trustAck()}
       fallback={
-        <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} />
+        <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} typed={typed} firstRun={firstRun} />
       }
     >
       <ControlCenter
@@ -688,6 +694,7 @@ function AppScreen() {
         error={status().error}
         pillStatus={pillStatus()}
         ownId={status().node_id}
+        typed={typed}
         firstRun={firstRun}
         fund={(guarded, blocked, gate) => <Fund source={guarded} moneyBlocked={blocked} ready={live} gate={gate} />}
       />
