@@ -10467,8 +10467,6 @@ function NewTrack(props: {
   const [token, setToken] = createSignal('');
   const [inviteeName, setInviteeName] = createSignal('');
   const [redeemed, setRedeemed] = createSignal<{ inviter: string; addr: string; name: string; at: number } | null>(null);
-  /** The box was connected to the inviter at some point since the accept. */
-  const [reached, setReached] = createSignal(false);
   const [errs, setErrs] = createStore<{ create?: string; redeem?: string }>({});
   const [busy, setBusy] = createSignal(false);
 
@@ -10491,7 +10489,6 @@ function NewTrack(props: {
     open() ? what : props.spend?.state === 'pending' ? tr('uiWaitingForApproval') : tr('caApproveFirst');
   const waiting = () => props.spend?.state === 'pending' || props.spend?.state === 'unavailable';
   const inviterConnected = () => { const r = redeemed(); return !!r && props.peersKnown && props.connectedNow(r.inviter); };
-  createEffect(() => { if (inviterConnected()) setReached(true); });
   /**
    * What is true after an accept. The box answers when the invite is stored, which is
    * before any connection, so "connected" is said only when it lists them as connected.
@@ -10500,7 +10497,9 @@ function NewTrack(props: {
     if (inviterConnected()) return { line: tr('inviteConnectedWith', r.name) };
     if (!usableAddress(r.addr)) return { line: tr('inviteAcceptedBadAddress', r.name), next: tr('inviteAskForNewOne') };
     if (!props.peersKnown) return { line: tr('inviteSaved', r.name) };
-    if (reached()) return { line: tr('inviteSavedAway', r.name) };
+    // A connection, a message or an admission shows the box reached them, also one that came and
+    // went between two reads of the contacts. Only a connection now is "connected".
+    if (!notReachedSinceInvite(props.ownId, r.inviter)) return { line: tr('inviteSavedAway', r.name) };
     if (props.now - r.at < ACCEPT_WAIT_MS) return { line: tr('inviteSavedNotConnected', r.name) };
     return { line: tr('contactNotReachedYet', r.name), next: tr(props.remote ? 'contactNotReachedAsk' : 'contactNotReachedReopen') };
   };
@@ -10897,8 +10896,6 @@ function NewTrack(props: {
                 const v = await props.source.inviteRedeem(token());
                 const known = before?.has(v.inviter_pubkey.toLowerCase()) ?? true;
                 rememberAccepted(props.ownId, v.inviter_pubkey, { known });
-                // Someone the box already had may have been reached before, unless an earlier invite says not.
-                setReached(known && !notReachedSinceInvite(props.ownId, v.inviter_pubkey));
                 // An invite carries no name: the owner's own name for them, else a short form of the key.
                 setRedeemed({ inviter: v.inviter_pubkey, addr: v.addr, name: nameInvitedContact(v.inviter_pubkey), at: Date.now() });
                 props.onAccepted();

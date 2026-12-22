@@ -363,6 +363,25 @@ describe('accepting and making invites', () => {
     expect(text('[data-redeemed-line]')).toBe(words);
   }, 15_000);
 
+  it.each([
+    ['a message', { type: 'message', message: { id: 'c1', kind: 0, sender: C, recipient: OWN, timestamp: 1, plaintext: 'hi', payment_amount_msat: null } }],
+    ['a call signal', { type: 'message', message: { id: 'c2', kind: 400, sender: C, recipient: OWN, timestamp: 1, plaintext: '{}', payment_amount_msat: null } }],
+    ['an admission at the door', { type: 'membrane', event: { seq: 1, at: Date.now(), direction: 'inbound', verdict: 'admitted', code: 'admitted', kind: 0, counterparty: C, first_contact: true, required_msat: 1000, paid_msat: 1000, cap_msat: null } }],
+  ])('%s from the inviter between two contact reads counts as reached, but not as connected', async (_sign, event) => {
+    // They connect and leave again between two reads: the list never shows them connected.
+    const host = stubHost({ peers_list: () => [robin] });
+    setPetname(C, 'Anna');
+    await openNewTrack(host);
+    await accept();
+    expect(text('[data-redeemed-line]')).toBe('Anna is saved, but not connected yet.');
+    host.emitLive(event as unknown as LiveEvent);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(text('[data-redeemed-line]')).toBe('Anna is saved, but not connected right now.');
+    await vi.advanceTimersByTimeAsync(76_000);
+    expect(text('[data-redeemed-line]')).toBe('Anna is saved, but not connected right now.');
+    expect($('[data-redeemed-next]')).toBeNull();
+  }, 15_000);
+
   it('makes no claim about the connection while the box cannot be read', async () => {
     const state = { fail: false };
     const host = stubHost({ peers_list: () => { if (state.fail) throw 'peers failed'; return [robin]; } });
@@ -523,8 +542,10 @@ describe('accepting and making invites', () => {
     // Invited again before they ever came: still never reached.
     rememberInvite(OWN, D_KEY, 'Dana', 2, { made: 2, present: false, known: true });
     expect(notReachedSinceInvite(OWN, D_KEY)).toBe(true);
-    takeJoined(OWN, D_KEY, { connected: true });
+    // A sign that is no join yet (an admission from before the invite) still shows they were reached.
+    markReached(OWN, D_KEY);
     expect(notReachedSinceInvite(OWN, D_KEY)).toBe(false);
+    expect(takeJoined(OWN, D_KEY, { at: 2 })?.name).toBe('Dana');
   });
 
   it('says nothing for a sender nobody invited', async () => {
