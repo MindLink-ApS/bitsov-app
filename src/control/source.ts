@@ -9,6 +9,7 @@ import type { ApprovalRequest, ApprovalView, DeviceKeysView } from './ownerAppro
 // is a host command.
 
 import { isMobilePlatform } from '../platform';
+import { language } from '../i18n';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { NodeStatus, PairingView } from '../onboarding/pairing';
@@ -458,7 +459,8 @@ export const hostSource: Source = {
   inviteOwnAsk: (request) => invoke<InviteOwnAsk>('invite_own_ask', request.kind === 'create'
     ? { kind: 'create', invitee: request.invitee, addr: request.addr, hours: request.hours }
     : request.kind === 'accept' ? { kind: 'accept', invite: request.invite } : { kind: 'cancel', invite_id: request.invite_id }),
-  inviteOwnApprove: (opId, approvalMessage, asked) => invoke<InviteOwnDone>('invite_own_approve', { op_id: opId, approval_message: approvalMessage, asked }),
+  // The page picks only the sheet's fixed wording; its code and date come from the box's signed lines.
+  inviteOwnApprove: (opId, approvalMessage, asked) => invoke<InviteOwnDone>('invite_own_approve', { op_id: opId, approval_message: approvalMessage, asked, lang: language() }),
   filePrice: () => invoke<PaymentQuote>('file_price'),
   fileSend: (recipient, filename, mimeType, dataB64, maxMsat, firstContactMsat) =>
     invoke<FileReceipt>('file_send', { recipient, filename, mime_type: mimeType, data_b64: dataB64, max_msat: maxMsat, first_contact_msat: firstContactMsat ?? null }),
