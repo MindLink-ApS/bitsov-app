@@ -10,6 +10,7 @@
  * payment stops the call ends it with a plain reason; afterwards the card says
  * what was paid and what was released.
  */
+import { callHoldMsat } from '../src/control/ringBudget';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import { sourceRelativePath } from './fixtures/sourceRelativePath';
@@ -25,7 +26,7 @@ import {
 import { createNodeRoutedConnection, LINK_GRACE_MS, nodeRoutedSdp, type MediaSessionEvent } from '../src/control/nodeRoutedConnection';
 import type { CallAudio } from '../src/control/callAudio';
 import type { MediaBridge, MediaLink } from '../src/control/mediaBridge';
-import { amount } from '../src/control/format';
+import { amount, clock, day } from '../src/control/format';
 import { callEndLine } from '../src/control/callEnd';
 import { provenUnpaid } from '../src/control/paymentOutcome';
 import type { ActionError, CallQuote, CallReceipt, CallReservation, CallStatus, MinutesConsent, NodeGrantSummary, SpendView } from '../src/control/types';
@@ -3179,11 +3180,13 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect($('[data-call-contact-approve]')?.textContent).toBe('The budget for Robin on your box cannot hold this call. Ring first asks one approval for exactly this call.');
     expect($('[data-call-approval]')).toBeNull();
     expect(document.body.textContent).not.toMatch(/own computer|egen computer/);
-    // Ring stays: its press asks the approval, with the call's true most (the ring with its one recovery, then ten minutes).
+    // Ring stays: its press asks the approval, with the call's one true most: the offer with its
+    // routing (15), ten minutes at price and routing (150) and one closing hangup (6) = 171 sats.
     const offers = host.used('call_signal').length;
     $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
     await vi.waitFor(() => expect($('[data-call-approval-most]')).not.toBeNull());
-    const most = 2 * QUOTE.call_total_msat! + 10 * (BLOCK + FEE);
+    const most = 171_000;
+    expect(most).toBe(callHoldMsat(QUOTE, 10));
     expect($('[data-call-approval-most]')!.getAttribute('data-call-approval-most')).toBe(String(most));
     expect($('[data-call-approval-most]')!.textContent).toBe(`The call to Robin costs at most ${amount(most, 'up')}. Approve it once here, then press Ring.`);
     expect(host.used('call_signal')).toHaveLength(offers);
@@ -3200,6 +3203,44 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await vi.waitFor(() => expect($('[data-call-approval]')).toBeNull());
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
     expect(host.used('call_signal')).toHaveLength(offers);
+  }, 15_000);
+
+  it('an approval that leaves the contact budget as it was: back at Ring it says when the call can go, never the same approval again', async () => {
+    const ends = Date.now() + 86_400_000;
+    const host = stubHost({ minutes: 10, confirmFailsOnce: true, budget: () => ({
+      paused: false, waiting_for_owner: false, ceiling_msat: 500_000, max_daily_msat: 100_000_000, spent_msat: 0, unsettled_msat: 0,
+      preset: 'careful', presets: [{ id: 'careful', contact_msat: 50_000, room_msat: 100_000, ceiling_msat: 500_000 }],
+      rows: [], autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, window_ms: 600_000,
+      node_grant: { expires_at_ms: ends, budget_msat: 5_000_000, remaining_msat: 5_000_000, per_call_max_msat: 5_000_000,
+        recipient_left_msat_by_recipient: { [A]: 50_000 } },
+    }) });
+    await openShell();
+    // The first call teaches the app the box's 10-minute limit.
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-hold]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-dismiss]')?.disabled).toBe(false), { timeout: 4_000 });
+    $<HTMLButtonElement>('[data-call-dismiss]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-approve]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-approve]')!.click();
+    await vi.waitFor(() => expect(host.used('spend_request')).toHaveLength(1));
+    // The approval opens, but over the same approval: the contact's budget is what it was.
+    host.setSpending({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600_000,
+      pending: null, granted_op: 'ab12', armed_by_request: 'ab12', window_ms: 600_000 });
+    host.emitLive({ type: 'link', state: 'open' });
+    await vi.waitFor(() => expect($('[data-call-approval]')).toBeNull());
+    await vi.waitFor(() => expect($('[data-call-wait="contact"]')).not.toBeNull());
+    expect($('[data-call-wait="contact"]')!.textContent).toBe(`You can call Robin again ${day(ends)} ${clock(ends)}, when your approval ends. Nothing has been paid.`);
+    expect($('[data-call-contact-approve]')).toBeNull();
+    expect($('[data-call-confirm="audio"]')).toBeNull();
+    expect(host.used('spend_request')).toHaveLength(1);
+    expect(host.used('call_block')).toHaveLength(0);
   }, 15_000);
 
   it.each(['en', 'da'] as const)('the phone icon of a contact who is offline says why when pressed, and pays nothing (%s)', async (lang) => {

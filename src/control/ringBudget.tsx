@@ -179,35 +179,44 @@ export type ReportedBounds = { max_msat_per_10_minutes: number; reported: boolea
 
 /**
  * Before Ring: does this call, at the box's own call limit, fit what the box
- * takes now? The call's most is the ring (offer and hangup, with the one
- * recovery: `ringMsat`) plus every minute at its price and routing allowance;
- * the box sets the minutes' hold aside at once, in its 10-minute window and in
- * what is left of the approval. The 10-minute bound is the live grant's own
- * breaker, else the bound the box reports, else unknown (never blocks).
+ * takes now? The call's most is `callHoldBounds(...).most`, the same figure
+ * the contact check uses and the host asks the approval for: the offer with
+ * its routing allowance, every minute at its price and routing allowance, and
+ * one closing hangup, which the node keeps inside the minutes' hold. The box
+ * sets the hold aside at once, in its 10-minute window and in what is left of
+ * the approval. The 10-minute bound is the live grant's own breaker, else the
+ * bound the box reports, else unknown (never blocks).
  * Not fitting says when it will: the 10-minute window frees within ten
- * minutes; an approval that has too little left, when it ends. The node
- * holds a call for its whole limit, never fewer minutes, so a call that does
- * not fit at that limit waits. Null while the limit or the price is unknown.
+ * minutes; an approval that has too little left, when it ends; a contact whose
+ * budget one approval already tried to lift on this same approval
+ * (`contactUntilMs`), when that approval ends, so Ring never asks the same
+ * approval twice. The node holds a call for its whole limit, never fewer
+ * minutes, so a call that does not fit at that limit waits. Null while the
+ * limit or the price is unknown.
  */
 export function callFit(
-  q: CallQuote | null, boxMinutes: number | null, ringMsat: number | null,
+  q: CallQuote | null, boxMinutes: number | null,
   grant: NodeGrantSummary | null, bounds: ReportedBounds, now: number, direct: boolean | null,
-): { minutes: number; mostMsat: number; untilMs: number | null; why: 'ten_minutes' | 'approval' | null } | null {
+  contactUntilMs: number | null = null,
+): { minutes: number; mostMsat: number; untilMs: number | null; why: 'ten_minutes' | 'approval' | 'contact' | null } | null {
   const minutes = knownCallLimit(boxMinutes);
-  const hold = callHoldBounds(q, minutes, direct).checked;
-  if (!q || minutes === null || hold === null || ringMsat === null || q.block_msat == null) return null;
-  const mostMsat = ringMsat + minutes * (q.block_msat + (q.block_max_routing_fee_msat ?? 0));
+  const bound = callHoldBounds(q, minutes, direct);
+  const hold = bound.checked;
+  const mostMsat = bound.most;
+  if (!q || minutes === null || hold === null || mostMsat === null) return null;
   const live = grant && grant.expires_at_ms > now ? grant : null;
   const tenMinutes = live?.breakers?.limits.max_msat_per_10_minutes ?? (bounds?.reported ? bounds.max_msat_per_10_minutes : null);
   const setAside = live?.breakers?.reserved_msat_last_10_minutes ?? 0;
-  if (live && Math.max(q.call_total_msat ?? 0, hold) > live.remaining_msat) return { minutes, mostMsat, untilMs: live.expires_at_ms, why: 'approval' };
+  if (live && hold > live.remaining_msat) return { minutes, mostMsat, untilMs: live.expires_at_ms, why: 'approval' };
+  if (live && contactUntilMs !== null) return { minutes, mostMsat, untilMs: contactUntilMs, why: 'contact' };
   // More than the whole window: waiting never helps, and the engine says so after Ring.
   if (tenMinutes !== null && hold <= tenMinutes && hold > tenMinutes - setAside) return { minutes, mostMsat, untilMs: now + TEN_MINUTES_MS, why: 'ten_minutes' };
   return { minutes, mostMsat, untilMs: null, why: null };
 }
 
 /** A call that does not fit yet, in words: why, and when it will. Nothing is paid. */
-export function callWaitText(f: { untilMs: number | null; why: 'ten_minutes' | 'approval' | null }): string {
+export function callWaitText(f: { untilMs: number | null; why: 'ten_minutes' | 'approval' | 'contact' | null }, name = ''): string {
   if (f.untilMs === null) return '';
+  if (f.why === 'contact') return tr('callWaitContact', name, `${day(f.untilMs)} ${clock(f.untilMs)}`);
   return f.why === 'approval' ? tr('callWaitApproval', `${day(f.untilMs)} ${clock(f.untilMs)}`) : tr('callWaitTenMinutes', clock(f.untilMs));
 }

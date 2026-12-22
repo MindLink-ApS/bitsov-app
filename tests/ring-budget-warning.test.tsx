@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { render } from 'solid-js/web';
 import { setLanguagePref } from '../src/i18n';
 import { callRefusal } from '../src/control/call';
-import { amount, clock } from '../src/control/format';
+import { amount, clock, day } from '../src/control/format';
 import { callFit, callHoldMsat, callWaitText, knownCallLimit, ringBudgetShort, RingBudgetNote, TEN_MINUTES_MS } from '../src/control/ringBudget';
 import { t } from '../src/i18n';
 import type { ActionError, CallQuote, NodeGrantSummary } from '../src/control/types';
@@ -160,8 +160,6 @@ describe('sizing a call before Ring from what the box takes now', () => {
   // A box that caps calls at 60 minutes: 60 × 15 + 15 + 6 = 921 sats held at once with the offer.
   const BOX = 60;
   const HOLD60 = 921_000;
-  // The ring as the card counts it: offer and hangup, with the one recovery (2 × 21 sats).
-  const RING = 2 * QUOTE.call_total_msat!;
   const breakers = (limit: number, setAside: number) => ({
     limits: { max_payments_per_minute: 10, max_payments_per_hour: 60, max_consecutive_failures: 5, max_msat_per_10_minutes: limit },
     payments_last_minute: 0, payments_last_hour: 0, reserved_msat_last_10_minutes: setAside, consecutive_failures: 0, unresolved_payments: 0, paused: false,
@@ -171,50 +169,69 @@ describe('sizing a call before Ring from what the box takes now', () => {
   });
   const BETA = { per_payment_max_msat: 6_010_000, daily_max_msat: 25_000_000, weekly_max_msat: 25_000_000, max_msat_per_10_minutes: 12_100_000, reported: true };
 
-  it('the hold of a 60-minute call is 921 sats; the card says at most 942 (the ring with its one recovery)', () => {
+  it('one true most: the card, the contact check and the request all say 921 sats for 60 minutes and 321 for 20', () => {
+    // 60 × 15 (price and routing) + 15 (the offer with its routing) + 6 (one closing hangup, kept inside the hold).
     expect(callHoldMsat(QUOTE, BOX)).toBe(HOLD60);
-    expect(callFit(QUOTE, BOX, RING, window(12_100_000, 0), BETA, NOW, false)).toEqual({ minutes: 60, mostMsat: 942_000, untilMs: null, why: null });
+    expect(callFit(QUOTE, BOX, window(12_100_000, 0), BETA, NOW, false)).toEqual({ minutes: 60, mostMsat: 921_000, untilMs: null, why: null });
+    expect(callHoldMsat(QUOTE, 20)).toBe(321_000);
+    expect(callFit(QUOTE, 20, window(12_100_000, 0), BETA, NOW, false)?.mostMsat).toBe(321_000);
+    // The contact check sizes the same figure: 320 sats left for this contact is one short.
+    const capped = (left: number): NodeGrantSummary => ({ ...window(12_100_000, 0), recipient_left_msat_by_recipient: { [A]: left } });
+    expect(ringBudgetShort(capped(320_000), A, QUOTE, 20, NOW, false)).toEqual({ leftMsat: 320_000, holdMsat: 321_000 });
+    expect(ringBudgetShort(capped(321_000), A, QUOTE, 20, NOW, false)).toBeNull();
+    expect(ringBudgetShort(capped(920_000), A, QUOTE, 60, NOW, false)).toEqual({ leftMsat: 920_000, holdMsat: 921_000 });
   });
 
   it('beta bounds: a second call within ten minutes fits next to the first one\'s hold', () => {
     // First call: nothing set aside yet. Second call: the first call's 921 sats are still counted in the window.
-    expect(callFit(QUOTE, BOX, RING, window(12_100_000, 0), BETA, NOW, false)?.untilMs).toBeNull();
-    expect(callFit(QUOTE, BOX, RING, window(12_100_000, HOLD60), BETA, NOW + 60_000, false)?.untilMs).toBeNull();
+    expect(callFit(QUOTE, BOX, window(12_100_000, 0), BETA, NOW, false)?.untilMs).toBeNull();
+    expect(callFit(QUOTE, BOX, window(12_100_000, HOLD60), BETA, NOW + 60_000, false)?.untilMs).toBeNull();
     // Even a third and a fourth: 4 × 921 = 3,684 of 12,100.
-    expect(callFit(QUOTE, BOX, RING, window(12_100_000, 3 * HOLD60), BETA, NOW + 120_000, false)?.untilMs).toBeNull();
+    expect(callFit(QUOTE, BOX, window(12_100_000, 3 * HOLD60), BETA, NOW + 120_000, false)?.untilMs).toBeNull();
     // Thirteen holds fill it: 13 × 921 = 11,973; a fourteenth (12,894) waits.
-    expect(callFit(QUOTE, BOX, RING, window(12_100_000, 13 * HOLD60), BETA, NOW, false)).toMatchObject({ untilMs: NOW + TEN_MINUTES_MS, why: 'ten_minutes' });
+    expect(callFit(QUOTE, BOX, window(12_100_000, 13 * HOLD60), BETA, NOW, false)).toMatchObject({ untilMs: NOW + TEN_MINUTES_MS, why: 'ten_minutes' });
   });
 
   it('today\'s defaults (1,000 sats per 10 minutes): the first call fits, the second says when it will', () => {
-    expect(callFit(QUOTE, BOX, RING, window(1_000_000, 0), null, NOW, false)?.untilMs).toBeNull();
-    const second = callFit(QUOTE, BOX, RING, window(1_000_000, HOLD60), null, NOW, false)!;
-    expect(second).toEqual({ minutes: 60, mostMsat: 942_000, untilMs: NOW + TEN_MINUTES_MS, why: 'ten_minutes' });
+    expect(callFit(QUOTE, BOX, window(1_000_000, 0), null, NOW, false)?.untilMs).toBeNull();
+    const second = callFit(QUOTE, BOX, window(1_000_000, HOLD60), null, NOW, false)!;
+    expect(second).toEqual({ minutes: 60, mostMsat: 921_000, untilMs: NOW + TEN_MINUTES_MS, why: 'ten_minutes' });
     expect(callWaitText(second)).toBe(`Your box has set aside as much as it may for 10 minutes. There is room for this call again by ${clock(NOW + TEN_MINUTES_MS)}. Nothing has been paid.`);
     setLanguagePref('da');
     expect(callWaitText(second)).toBe(`Din boks har sat så meget til side, som den må på 10 minutter. Der er plads til opkaldet igen senest kl. ${clock(NOW + TEN_MINUTES_MS)}. Der er ikke betalt noget.`);
   });
 
   it('without a grant, the bound the box reports counts; an unreported default never blocks', () => {
-    expect(callFit(QUOTE, BOX, RING, null, BETA, NOW, false)?.untilMs).toBeNull();
-    expect(callFit(QUOTE, BOX, RING, null, { max_msat_per_10_minutes: 1_000_000, reported: false }, NOW, false)?.untilMs).toBeNull();
+    expect(callFit(QUOTE, BOX, null, BETA, NOW, false)?.untilMs).toBeNull();
+    expect(callFit(QUOTE, BOX, null, { max_msat_per_10_minutes: 1_000_000, reported: false }, NOW, false)?.untilMs).toBeNull();
   });
 
   it('an approval with too little left says when it ends; a hold above the whole window is left to the engine', () => {
-    expect(callFit(QUOTE, BOX, RING, window(12_100_000, 0, 900_000), BETA, NOW, false)).toMatchObject({ untilMs: NOW + 7 * 86_400_000, why: 'approval' });
+    expect(callFit(QUOTE, BOX, window(12_100_000, 0, 900_000), BETA, NOW, false)).toMatchObject({ untilMs: NOW + 7 * 86_400_000, why: 'approval' });
     // 240 minutes hold 3,621 sats: above a 1,000-sat window whatever waits.
-    expect(callFit(QUOTE, 240, RING, window(1_000_000, 0), null, NOW, false)?.untilMs).toBeNull();
+    expect(callFit(QUOTE, 240, window(1_000_000, 0), null, NOW, false)?.untilMs).toBeNull();
   });
 
   it('unknown limit or price: no sizing', () => {
-    expect(callFit(QUOTE, null, RING, window(1_000_000, 0), null, NOW, false)).toBeNull();
-    expect(callFit({ ...QUOTE, block_msat: null }, BOX, RING, window(1_000_000, 0), null, NOW, false)).toBeNull();
+    expect(callFit(QUOTE, null, window(1_000_000, 0), null, NOW, false)).toBeNull();
+    expect(callFit({ ...QUOTE, block_msat: null }, BOX, window(1_000_000, 0), null, NOW, false)).toBeNull();
   });
 
   it('the one cost line: price a minute, then the true most for the box\'s minutes', () => {
-    const f = callFit(QUOTE, 20, RING, window(12_100_000, 0), BETA, NOW, false)!;
-    expect(f.mostMsat).toBe(342_000);
+    const f = callFit(QUOTE, 20, window(12_100_000, 0), BETA, NOW, false)!;
+    expect(f.mostMsat).toBe(321_000);
     setLanguagePref('da');
-    expect(t('callCostOne', amount(BLOCK, 'up'), amount(f.mostMsat, 'up'), String(f.minutes))).toBe(`${amount(BLOCK, 'up')} i minuttet. Højst ${amount(342_000, 'up')} for 20 minutter.`);
+    expect(t('callCostOne', amount(BLOCK, 'up'), amount(f.mostMsat, 'up'), String(f.minutes))).toBe(`${amount(BLOCK, 'up')} i minuttet. Højst ${amount(321_000, 'up')} for 20 minutter.`);
+  });
+
+  it('a contact budget one approval already tried to lift on this approval: Ring says when it ends, never the approval again', () => {
+    const ends = NOW + 7 * 86_400_000;
+    const f = callFit(QUOTE, 20, window(12_100_000, 0), BETA, NOW, false, ends)!;
+    expect(f).toMatchObject({ untilMs: ends, why: 'contact' });
+    expect(callWaitText(f, 'Robin')).toBe(`You can call Robin again ${day(ends)} ${clock(ends)}, when your approval ends. Nothing has been paid.`);
+    setLanguagePref('da');
+    expect(callWaitText(f, 'Robin')).toBe(`Du kan ringe til Robin igen ${day(ends)} ${clock(ends)}, når din godkendelse udløber. Der er ikke betalt noget.`);
+    // Not tried yet: the ordinary sizing.
+    expect(callFit(QUOTE, 20, window(12_100_000, 0), BETA, NOW, false)?.untilMs).toBeNull();
   });
 });

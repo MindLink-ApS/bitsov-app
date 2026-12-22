@@ -489,6 +489,8 @@ export type Actions = {
   callContinuity?: () => boolean;
   /** Read-only: the spend bounds the box reports (`spend_bounds_v1`), for sizing a call before Ring. */
   spendBounds?: () => ReportedBounds;
+  /** When a contact's budget can hold a call again, after its one approval did not lift it (`contactUntil`); null otherwise. */
+  contactUntil?: (peer: string, q: CallQuote) => number | null;
   /** A Ring confirm to open again for this contact after an approval; taken once by its call button. */
   ringAgainFor?: () => string | null;
   ringAgainTaken?: () => void;
@@ -2127,9 +2129,8 @@ export function ControlCenter(props: Props) {
     const grant = shownCallGrant();
     const limit = callLimitMinutes();
     const now = Date.now();
-    const ring = callCost(q);
-    const fit = nodeRoutedAudio() ? callFit(q, limit, ring === null ? null : 2 * ring, grant, budget()?.spend_bounds, now, callDirect(peer, q)) : null;
-    if (fit && fit.untilMs !== null) return callWaitText(fit);
+    const fit = nodeRoutedAudio() ? callFit(q, limit, grant, budget()?.spend_bounds, now, callDirect(peer, q), contactUntil(peer, q)) : null;
+    if (fit && fit.untilMs !== null) return callWaitText(fit, peerPlainName(peer));
     return ringVelocityShort(grant, q, limit, now) ? tr('caCallVelocityBeforeRing') : null;
   };
   /**
@@ -2139,12 +2140,25 @@ export function ControlCenter(props: Props) {
    */
   const contactShortFor = (peer: string, q: CallQuote) =>
     nodeRoutedAudio() && ringBudgetShort(shownCallGrant(), peer, q, callLimitMinutes(), Date.now(), callDirect(peer, q)) !== null;
+  /**
+   * The one approval for a contact's budget was already asked on this same approval (the
+   * grant ending at the same time) and the budget still cannot hold the call: when that
+   * approval ends, a new one starts with room for it. Ring then says that instead of asking
+   * the same approval again, so a press never loops. Null otherwise.
+   */
+  const [contactLiftTried, setContactLiftTried] = createSignal<ReadonlyMap<string, number>>(new Map());
+  const contactUntil = (peer: string, q: CallQuote): number | null => {
+    const grant = shownCallGrant();
+    const tried = contactLiftTried().get(peer.toLowerCase());
+    // While the request is still with the box, Ring shows it waiting (the approval card), not a time.
+    if (spend()?.pending) return null;
+    return grant && tried === grant.expires_at_ms && contactShortFor(peer, q) ? grant.expires_at_ms : null;
+  };
   /** The one place a call is placed by Ring. */
   const ringCall = (peer: string, media: CallMedia, q: CallQuote) => {
     if (moneyBlocked() || ringRefusal(peer, q) !== null) return;
     if (contactShortFor(peer, q)) {
-      const ring = callCost(q);
-      const fit = callFit(q, callLimitMinutes(), ring === null ? null : 2 * ring, shownCallGrant(), budget()?.spend_bounds, Date.now(), callDirect(peer, q));
+      const fit = callFit(q, callLimitMinutes(), shownCallGrant(), budget()?.spend_bounds, Date.now(), callDirect(peer, q));
       openCallApproval();
       setCallApprovalPeer(peer);
       setCallApprovalMost(fit?.mostMsat ?? null);
@@ -2261,7 +2275,12 @@ export function ControlCenter(props: Props) {
     if (callApprovalBlocked()) return skipped;
     setCallApproving(true);
     try {
+      const peer = callBudgetMsat() === undefined ? callApprovalPeer() : null;
+      const before = shownCallGrant()?.expires_at_ms ?? null;
       const result = await actions.approve(callBudgetMsat() ?? callApprovalPeer());
+      // Asked once for this contact on this approval: if the same approval is still the one
+      // in force once the request is over, Ring says when it ends instead of asking again.
+      if (peer && before !== null && result.ok) setContactLiftTried(m => new Map(m).set(peer.toLowerCase(), before));
       if (result.ok && spendLine(spend(), now()).open && !spend()?.pending) closeCallApprovalToRing();
       return result;
     } finally { setCallApproving(false); }
@@ -2517,6 +2536,7 @@ export function ControlCenter(props: Props) {
     callContinuity: () => callContinuity(overview()?.capabilities),
     callGrant: shownCallGrant,
     spendBounds: () => budget()?.spend_bounds ?? null,
+    contactUntil: (peer, q) => contactUntil(peer, q),
     ringAgainFor: () => ringAgain(),
     ringAgainTaken: () => setRingAgain(null),
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
@@ -5009,7 +5029,10 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const routeDirect = () => { const q = quote(); return q ? props.actions.callDirect?.(props.peer, q) ?? null : null; };
   const contactShort = () => priceReady() && nodeRoutedAudio() && ringBudgetShort(props.actions.callGrant?.() ?? null, props.peer, quote(), props.actions.callLimitMinutes?.() ?? null, Date.now(), routeDirect()) !== null;
   // The call at the box's own limit, sized against what the box takes now; one that does not fit says when it will.
-  const fit = () => (priceReady() && nodeRoutedAudio() ? callFit(quote(), props.actions.callLimitMinutes?.() ?? null, cost(), props.actions.callGrant?.() ?? null, props.actions.spendBounds?.() ?? null, Date.now(), routeDirect()) : null);
+  const fit = () => {
+    const q = quote();
+    return priceReady() && nodeRoutedAudio() && q ? callFit(q, props.actions.callLimitMinutes?.() ?? null, props.actions.callGrant?.() ?? null, props.actions.spendBounds?.() ?? null, Date.now(), routeDirect(), props.actions.contactUntil?.(props.peer, q) ?? null) : null;
+  };
   const waits = () => { const f = fit(); return f && f.untilMs !== null ? f : null; };
   // Offline: the phone icon still answers a press, with why and what to do, instead of doing nothing.
   const offlineOnly = () => props.offline === true && phoneGate() === null && !props.blocked && !props.actions.callActive();
@@ -5149,10 +5172,10 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             <Show when={priceReady() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
               <MinutesConsent quote={q()} ringMsat={cost()} limitMinutes={props.actions.callLimitMinutes?.() ?? null}
                 oneLine={betaSpendLimitsEnabled() ? fit() : null} />
-              <Show when={contactShort()}><p class="hint" role="note" data-call-contact-approve>{tr('callContactApproveFirst', props.name)}</p></Show>
+              <Show when={contactShort() && !waits()}><p class="hint" role="note" data-call-contact-approve>{tr('callContactApproveFirst', props.name)}</p></Show>
             </>}</Show>
             <Show when={waits()} fallback={<Show when={velocity()}><p class="hint" role="status" data-call-velocity>{tr('caCallVelocityBeforeRing')}</p></Show>}>
-              {(w) => <p class="hint" role="status" data-call-wait={w().why ?? ''}>{callWaitText(w())}</p>}
+              {(w) => <p class="hint" role="status" data-call-wait={w().why ?? ''}>{callWaitText(w(), props.name)}</p>}
             </Show>
             <Show when={priceReady() && !waits() && micLineFirst()}><p class="hint" data-call-mic-first>{tr('callMicFirst')}</p></Show>
             {/* The route finder's address is technical: only under Details. */}
@@ -5256,7 +5279,7 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
     </>
   );
   // No renewal agreed (the beta): the call lasts the box's own limit, so its true most is that one
-  // line (price, routing, the ring with its one recovery, and the closing); the rest under Details.
+  // line (`callFit`: price and routing for every minute, the offer and one closing); the rest under Details.
   const one = () => props.oneLine ?? null;
   return (
     <Show when={!one()} fallback={<>
@@ -5264,7 +5287,7 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
       <Show when={isMobilePlatform()}><p class="hint" data-call-leave-note="before">{tr('callLeaveEndsHold')}</p></Show>
       <details class="quiet-detail" data-call-cost-detail>
         <summary>{tr('uiDetails')}</summary>
-        <p class="hint" data-call-cost-parts>{tr('callCostParts', fmtAmount(props.quote.block_max_routing_fee_msat ?? 0, 'up'), fmtAmount(props.ringMsat ?? 0, 'up'), String(one()!.minutes))}</p>
+        <p class="hint" data-call-cost-parts>{tr('callCostParts', fmtAmount(props.quote.block_max_routing_fee_msat ?? 0, 'up'), fmtAmount(one()!.mostMsat - one()!.minutes * ((props.quote.block_msat ?? 0) + (props.quote.block_max_routing_fee_msat ?? 0)), 'up'), String(one()!.minutes))}</p>
         {rules()}
       </details>
     </>}>

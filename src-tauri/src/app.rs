@@ -7731,13 +7731,16 @@ async fn do_spend_request(state: &NodeState, budget_msat: Option<u64>, call_peer
     let quote = read_call_quote_with_blocks(state, peer).await.map_err(ActionError::node)?;
     if approval_fence(state) != fence { return Err(fence_broken()); }
     // Sized to what a call takes on this box (its call limit's minutes), not to
-    // a message, and not to the most minutes any node allows.
+    // a message, and not to the most minutes any node allows: the call's one
+    // true most, the figure the card shows and the contact check uses.
     let hold = call_request_hold(state, &quote);
-    let minimum = hold.zip(quote.call_total_msat)
-        .and_then(|(hold, signals)| hold.checked_add(signals))
-        .filter(|total| *total <= control::MAX_SAFE_MSAT)
+    let minimum = hold.and(call_most_msat(state, &quote))
         .ok_or_else(|| ActionError::new("call_price_unknown", "The call price is unavailable. Read it again before requesting a call budget."))?;
-    Ok(spend_advance_with_hold(state, Some(Want::Window), None, Some(minimum), hold).await?.view)
+    // A contact whose budget on the live approval cannot hold the call: only a
+    // new approval lifts it (the node starts every new window with only the
+    // contact budgets the request names, and this one names none), so the
+    // request is sent even when the approval's total still has room.
+    Ok(spend_advance_with_hold(state, Some(Want::Window), None, Some(minimum), hold, Some((peer, minimum))).await?.view)
 }
 
 /// Separate the current view from the window this invocation actually armed.
@@ -7756,12 +7759,13 @@ async fn spend_advance_for(state: &NodeState, want: Option<Want>) -> Result<Spen
 }
 
 async fn spend_advance_with_proposal(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>) -> Result<SpendAdvance, ActionError> {
-    spend_advance_with_hold(state, want, budget_msat, minimum, None).await
+    spend_advance_with_hold(state, want, budget_msat, minimum, None, None).await
 }
 
 /// `spend_advance_with_proposal` for a call: `hold` is its one reservation
-/// payment, which a window inside a weekly budget must be able to pay.
-async fn spend_advance_with_hold(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>) -> Result<SpendAdvance, ActionError> {
+/// payment, which a window inside a weekly budget must be able to pay;
+/// `contact` the callee and what the call needs from their budget.
+async fn spend_advance_with_hold(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>, contact: Option<(&str, u64)>) -> Result<SpendAdvance, ActionError> {
     // The shell polls spend before budget at startup. Read current authority
     // before a saved request changes the pristine approval generations. The
     // request may already have been granted, with a much longer grant expiry.
@@ -7771,7 +7775,7 @@ async fn spend_advance_with_hold(state: &NodeState, want: Option<Want>, budget_m
         do_budget_status(state).await?;
     }
     restore_spend_pending(state);
-    let out = spend_advance_for_inner(state, want, budget_msat, minimum, hold).await;
+    let out = spend_advance_for_inner(state, want, budget_msat, minimum, hold, contact).await;
     save_spend_pending(state);
     out
 }
@@ -7814,7 +7818,7 @@ fn restore_spend_pending(state: &NodeState) {
     }
 }
 
-async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>) -> Result<SpendAdvance, ActionError> {
+async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>, contact: Option<(&str, u64)>) -> Result<SpendAdvance, ActionError> {
     if want.is_some() && budget_paused(state)? {
         return Err(ActionError::new("budget_paused", "Payments are paused. Resume them first."));
     }
@@ -7864,8 +7868,13 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
         (Mode::Paired { .. }, Some(_)) if budget_msat.is_some() => Mode::Paired { spend: false },
         (Mode::Paired { spend: true }, Some(_)) => match grant_for_open(state).await {
             // A call request opens over the held grant only when what is left
-            // covers the call minimum; a smaller one is never reused.
-            Ok(Some(g)) if minimum.is_some_and(|need| g.remaining_msat < need) => Mode::Paired { spend: false },
+            // covers the call minimum, for the whole grant and for the callee's
+            // budget on it; a smaller one is never reused. Opening over it would
+            // change nothing and Ring would meet the same step again; a new
+            // approval is a new window, which carries no contact budget the
+            // request does not name (node: `GrantBudget::from_terms`).
+            Ok(Some(g)) if minimum.is_some_and(|need| g.remaining_msat < need)
+                || contact.is_some_and(|(peer, need)| g.recipient_left(peer).is_some_and(|left| left < need)) => Mode::Paired { spend: false },
             Ok(g) => {
                 held = g;
                 Mode::Paired { spend: true }
@@ -12423,6 +12432,26 @@ fn call_request_hold(state: &NodeState, quote: &control::CallQuote) -> Option<u6
     let minute = quote.block_msat?.checked_add(quote.block_max_routing_fee_msat)?;
     let closing = quote.signal_msat.saturating_add(quote.signal_max_routing_fee_msat).max(1_000);
     Some(minute.checked_mul(minutes)?.checked_add(closing)?.min(ceiling))
+}
+
+/// A call's one true most on this box, the figure the card shows (`callFit`,
+/// `callHoldMsat` in the renderer), the contact check sizes and the call's
+/// approval asks for: the offer with its routing allowance, the minutes the
+/// box holds (its call limit's minutes at the price and routing allowance,
+/// never above the quote's ceiling; the ceiling while the limit is unknown)
+/// and one closing hangup (at least the node's minimum). The node keeps that
+/// hangup inside the minutes' hold, so it is counted once. None while a price
+/// is unknown or the sum is not an exact amount.
+fn call_most_msat(state: &NodeState, quote: &control::CallQuote) -> Option<u64> {
+    let ceiling = quote.reservation_max_msat?;
+    let offer = quote.offer_msat?.checked_add(quote.offer_max_routing_fee_msat)?;
+    let minute = quote.block_msat?.checked_add(quote.block_max_routing_fee_msat)?;
+    let minutes = match own_call_limit(state) {
+        Some(limit) => minute.checked_mul(limit)?.min(ceiling),
+        None => ceiling,
+    };
+    let closing = quote.signal_msat.saturating_add(quote.signal_max_routing_fee_msat).max(1_000);
+    offer.checked_add(minutes)?.checked_add(closing).filter(|total| *total <= control::MAX_SAFE_MSAT)
 }
 
 /// A node-routed call lives only as long as the box approval. Refuse, before
@@ -30623,7 +30652,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         // The hold reaches the proposal straight from a call's quote too.
         let approved = Arc::new(AtomicBool::new(true));
         let (node, _dir, _g1) = weekly_node(approved, true);
-        let view = spend_advance_with_hold(&node.state, Some(Want::Window), None, Some(1_000_000), Some(800_000)).await.unwrap().view;
+        let view = spend_advance_with_hold(&node.state, Some(Want::Window), None, Some(1_000_000), Some(800_000), None).await.unwrap().view;
         assert_eq!(view.pending.as_ref().map(|p| p.op_id.as_str()), Some("c501"), "{:?}", node.targets());
         assert_eq!(node.state.wants.lock().unwrap().hold, Some(800_000));
     }
@@ -32517,6 +32546,50 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         *node.state.call_limit_reported.lock().unwrap() = Some(("another-node".into(), 10));
         assert_eq!(call_request_hold(&node.state, &quote), Some(240 * 15_000), "only this box's limit counts");
         assert_eq!(call_request_hold(&node.state, &control::CallQuote { reservation_max_msat: None, ..quote }), None);
+    }
+
+    /// A call's one true most: the offer with its routing allowance (15 sats),
+    /// the box's minutes at price and routing (15 sats each) and ONE closing
+    /// hangup (6 sats), which the node keeps inside the hold. 321 sats for a
+    /// 20-minute box, 921 for 60; the ceiling's 3,621 while the limit is unknown.
+    #[tokio::test]
+    async fn a_calls_true_most_counts_the_closing_hangup_once() {
+        let (node, _dir, _) = g1_node_with(&["read", "receive"], None);
+        *node.state.node_id.lock().unwrap() = Some("own-node".into());
+        let quote = control::CallQuote {
+            offer_msat: Some(10_000), offer_max_routing_fee_msat: 5_000, signal_msat: 1_000, signal_max_routing_fee_msat: 5_000,
+            call_total_msat: Some(21_000), block_msat: Some(10_000), block_max_routing_fee_msat: 5_000,
+            reservation_max_msat: Some(240 * 15_000), minutes_payable: true,
+        };
+        assert_eq!(call_most_msat(&node.state, &quote), Some(3_621_000), "limit unknown: the ceiling");
+        for (minutes, most) in [(20, 321_000), (60, 921_000), (10, 171_000)] {
+            *node.state.call_limit_reported.lock().unwrap() = Some(("own-node".into(), minutes));
+            assert_eq!(call_most_msat(&node.state, &quote), Some(most), "{minutes} minutes");
+            // The hold already holds the hangup: hold + offer is the most, never hold + offer + hangup.
+            let hold = call_request_hold(&node.state, &quote).unwrap();
+            assert_eq!(hold + 15_000, most);
+            assert!(hold + quote.call_total_msat.unwrap() > most, "the old sum counted the hangup twice");
+        }
+        // A closing below the node's minimum counts as the minimum.
+        let cheap = control::CallQuote { signal_msat: 0, signal_max_routing_fee_msat: 0, ..quote.clone() };
+        assert_eq!(call_most_msat(&node.state, &cheap), Some(10 * 15_000 + 15_000 + 1_000));
+        assert_eq!(call_most_msat(&node.state, &control::CallQuote { offer_msat: None, ..quote.clone() }), None);
+        assert_eq!(call_most_msat(&node.state, &control::CallQuote { block_msat: None, ..quote }), None);
+    }
+
+    /// The request a 20- and a 60-minute box sends for a call: exactly the most.
+    #[tokio::test]
+    async fn a_call_request_asks_for_the_true_most_on_20_and_60_minute_boxes() {
+        for (minutes, most) in [(20u16, 321_000u64), (60, 921_000)] {
+            let (node, _dir, _g1) = call_budget_node(Some(10_000));
+            with_book(&node.state, true, |b| { b.ceiling_msat = 1_000; Ok(()) }).unwrap();
+            *node.state.node_id.lock().unwrap() = Some("own-node".into());
+            *node.state.call_limit_reported.lock().unwrap() = Some(("own-node".into(), minutes));
+            do_spend_request(&node.state, None, Some(A)).await.unwrap();
+            assert_eq!(node.posts(), vec![("/pair/elevation-request".into(), serde_json::json!({
+                "scopes": ["spend"], "budget": {"budget_msat": most, "ttl_secs": 86_400},
+            }))], "{minutes} minutes");
+        }
     }
 
     const INV_OP: &str = "12345678-1234-1234-1234-12345678abcd";
@@ -34593,6 +34666,34 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(node.posts().is_empty());
     }
 
+    /// A grant whose total covers the call but whose budget for the callee does
+    /// not: the request is sent, never opened over the same grant (that would
+    /// change nothing and Ring would ask the same approval again). Only a new
+    /// window lifts the contact's budget; the request names none.
+    #[tokio::test]
+    async fn call_request_asks_again_when_the_contacts_budget_cannot_hold_the_call() {
+        let (node, _dir, g1) = call_budget_node_as(Some(10_000), &["read", "receive", "spend"]);
+        let mut capped = g1_grant(3600, 25_000_000, 25_000_000);
+        capped["per_recipient_msat"] = serde_json::json!({A: 100_000});
+        capped["used_by_recipient"] = serde_json::json!({A: 40_000});
+        *g1.grant.lock().unwrap() = capped.clone();
+        let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Pending, "no window opened over the contact's short budget");
+        assert_eq!(node.posts(), vec![("/pair/elevation-request".into(), serde_json::json!({
+            "scopes": ["spend"], "budget": {"budget_msat": 3_621_000, "ttl_secs": 86_400},
+        }))]);
+        assert_eq!(*g1.grant.lock().unwrap(), capped);
+
+        // The contact's budget holds the call: the grant opens at once, asking nothing.
+        let (node, _dir, g1) = call_budget_node_as(Some(10_000), &["read", "receive", "spend"]);
+        let mut roomy = g1_grant(3600, 25_000_000, 25_000_000);
+        roomy["per_recipient_msat"] = serde_json::json!({A: 3_621_000});
+        *g1.grant.lock().unwrap() = roomy;
+        let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
+        assert_eq!(view.state, act::SpendState::Open);
+        assert!(node.posts().is_empty());
+    }
+
     #[tokio::test]
     async fn call_budget_proposal_keeps_the_owners_smaller_grant_and_expiry() {
         let (node, _dir, g1) = call_budget_node(Some(10_000));
@@ -36210,6 +36311,7 @@ mod assistant_acl_tests {
                 "first_contact_self_withdraw",
                 "invite_own_ask",
                 "invite_own_approve",
+                "invite_own_settle",
                 "weekly_budget_open",
                 "owner_device_keys",
                 "add_device",
