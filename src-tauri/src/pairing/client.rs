@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{ClientKey, PairError};
+use crate::box_http::{BoxHttp, BoxRequest, SendError, NOT_PROVEN};
 
 /// Prefix of a node-issued token challenge. The client refuses to sign
 /// anything else on the token path.
@@ -94,7 +95,7 @@ fn sleep_until_next_second(now: Duration) -> Duration {
 /// Loopback client for the pairing routes.
 #[derive(Clone)]
 pub struct PairingClient {
-    http: reqwest::Client,
+    http: BoxHttp,
     base: String,
     challenge_dir: Option<PathBuf>,
     code_wait: Duration,
@@ -123,9 +124,9 @@ pub(crate) struct TokenReply {
 
 impl PairingClient {
     /// `base` is the loopback API root, e.g. the app's `API_BASE`.
-    pub fn new(http: reqwest::Client, base: impl Into<String>) -> Self {
+    pub fn new(http: impl Into<BoxHttp>, base: impl Into<String>) -> Self {
         Self {
-            http,
+            http: http.into(),
             base: base.into(),
             challenge_dir: None,
             code_wait: Duration::from_secs(2),
@@ -152,11 +153,12 @@ impl PairingClient {
     async fn send(
         &self,
         step: &'static str,
-        request: reqwest::RequestBuilder,
+        request: BoxRequest,
     ) -> Result<(u16, String), PairError> {
-        let response = request.send().await.map_err(|e| PairError::Transport {
-            step,
-            detail: e.to_string(),
+        // Every step here says who this app is or takes a token: look who listens each time.
+        let response = request.afresh().send().await.map_err(|e| match e {
+            SendError::NotProven => PairError::Local(NOT_PROVEN.into()),
+            SendError::Http(e) => PairError::Transport { step, detail: e.to_string() },
         })?;
         let status = response.status().as_u16();
         let body = response.text().await.map_err(|e| PairError::Transport {

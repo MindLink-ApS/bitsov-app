@@ -486,16 +486,17 @@ async fn request(
         .http
         .request(method, format!("{}{path}", state.api_base))
         .bearer_auth(token)
-        .timeout(Duration::from_secs(30));
+        .timeout(Duration::from_secs(30))
+        .afresh();
     if let Some(body) = body {
         request = request
-            .header("Content-Type", "application/json")
+            .header(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"))
             .body(body.to_owned());
     }
     // Never automatically retry a mutating request, including on authentication failure.
-    let mut response = request.send().await.map_err(|_| {
-        "The node response was lost. Setup outcome is unknown; check the node before retrying."
-            .to_string()
+    let mut response = request.send().await.map_err(|error| match error {
+        SendError::NotProven => NOT_OWN_BOX.to_string(),
+        SendError::Http(_) => "The node response was lost. Setup outcome is unknown; check the node before retrying.".to_string(),
     })?;
     let status = response.status();
     let mut bytes = Zeroizing::new(Vec::new());

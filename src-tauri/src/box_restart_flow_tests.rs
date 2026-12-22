@@ -571,7 +571,7 @@ async fn a_process_not_proven_to_be_ours_is_never_touched() {
         let old = Leftover::new("polite").await;
         if damaged {
             std::fs::create_dir_all(old.b.dir.join(PAIRING_STORE_DIR)).unwrap();
-            std::fs::write(old.b.dir.join(PAIRING_STORE_DIR).join("box-starts.json"), "{").unwrap();
+            std::fs::write(old.b.dir.join(PAIRING_STORE_DIR).join("box-start-1-1.json"), "{").unwrap();
         }
         old.launch().await;
         assert!(!old.has("asked") && old.has("old-runs"));
@@ -646,4 +646,146 @@ async fn a_leftover_that_answers_is_not_trusted_and_is_still_found() {
     leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _, _| {});
     assert!(leftover_box::clear(&state, &old.config()).await);
     assert!(old.has("asked") && !old.has("old-runs"));
+}
+
+// ---- nothing of ours goes to whoever took the box's place -------------------
+
+/// This box's app with a paired session and spending open, and an API that answers in the
+/// box's place without being its process. From here on the proof is the real one.
+async fn paired_with_somebody_else_at_the_address() -> Boxed {
+    let b = boxed("up", happy()).await;
+    b.up().await;
+    let state = b.state();
+    spend_advance(&state, true).await.unwrap();
+    pairing_ctx(&state, &b.dir).unwrap();
+    *state.token.lock().unwrap() = Some("tok.ours".into());
+    *state.auth.lock().unwrap() = AuthMode::Paired(PairedSession {
+        client_id: "client".into(), scopes: vec!["read".into(), "spend".into()], token: "tok.ours".into(), expires_at: now_unix() + 3_600,
+    });
+    state.test_unproven_answer_ok.store(false, Ordering::SeqCst);
+    b.seen.lock().unwrap().clear();
+    drop(state);
+    b
+}
+
+/// Every sender this app has to its box, one by one.
+async fn try_every_sender(b: &Boxed) {
+    let state = b.state();
+    assert!(call_api(&state, reqwest::Method::GET, "/peers", None).await.is_err());
+    assert!(read_file_blob(&state, FILE_ID).await.is_err());
+    assert!(mint_token(&state).await.is_err());
+    assert!(refresh_paired(&state).await.is_err());
+    assert!(own_media_token(&state).await.is_none());
+    let ctx = state.pairing.lock().unwrap().clone().unwrap();
+    assert!(pairing::extra_token("client", &ctx.client, &ctx.key, true).await.is_err());
+    assert!(pairing::bootstrap_state(&ctx.client).await.is_err());
+    assert!(do_message_send(&state, A, false, "gm", 7000, None).await.is_err());
+    assert_eq!(state.http.socket(|| control::ws_url(&state.api_base, "tok.ours")), Ok(None));
+    assert_eq!(state.http.socket(|| control::media::media_url(&state.api_base, CALL_ID, A)), Ok(None));
+    if let NodeAuth::Paired { token, .. } = node_auth(&state) {
+        use bitsov_app::jarvis::broker::{LocalNodeRead, NodeRead, StderrAudit};
+        let read = LocalNodeRead::new(&state.api_base, token, Arc::new(StderrAudit)).unwrap();
+        assert!(tokio::task::spawn_blocking(move || read.read(bitsov_app::jarvis::broker::ReadRoute::PaymentsBalance).is_err()).await.unwrap());
+    }
+    assert!(authenticate(&state, &b.dir).await.is_err());
+    assert!(health_ok(&state).await || !b.dir.join("up").exists());
+}
+
+fn only_open_questions(b: &Boxed) {
+    let asked: Vec<_> = b.seen.lock().unwrap().iter().map(|(m, t, bearer, body)| (format!("{m} {t}"), bearer.clone(), body.clone())).collect();
+    assert!(asked.iter().all(|(what, bearer, body)| what == "GET /api/v1/health" && bearer.is_none() && body.is_empty()), "{asked:?}");
+}
+
+#[tokio::test]
+async fn no_sender_reaches_another_process_while_our_box_lives_beside_it() {
+    let b = paired_with_somebody_else_at_the_address().await;
+    try_every_sender(&b).await;
+    only_open_questions(&b);
+}
+
+/// The reported case: the box has ended, somebody else has its port, and this app wants to
+/// reconnect, refresh or read.
+#[tokio::test]
+async fn no_sender_reaches_whoever_has_the_port_after_our_box_has_ended() {
+    let b = paired_with_somebody_else_at_the_address().await;
+    std::fs::write(b.dir.join("plan"), "up\nport\n").unwrap();
+    b.die();
+    b.until("ended", |s| s.sidecar_terminated.load(Ordering::SeqCst)).await;
+    assert!(matches!(*b.state().auth.lock().unwrap(), AuthMode::Unauthenticated), "the session ends with its box");
+    // Somebody answers there now, also with what a pairing asks for.
+    std::fs::write(b.dir.join("up"), "").unwrap();
+    // As if a request had been under way with the old session.
+    *b.state().token.lock().unwrap() = Some("tok.ours".into());
+    *b.state().auth.lock().unwrap() = AuthMode::Paired(PairedSession {
+        client_id: "client".into(), scopes: vec!["read".into(), "spend".into()], token: "tok.ours".into(), expires_at: 0,
+    });
+    try_every_sender(&b).await;
+    let _ = pairing_retry_at(&b.state(), &b.dir).await;
+    only_open_questions(&b);
+}
+
+/// A stop of ours keeps the session for the box that is started next.
+#[tokio::test]
+async fn a_stop_of_ours_keeps_the_session() {
+    let b = paired_with_somebody_else_at_the_address().await;
+    assert!(b.state().stop_for_restart(Duration::from_secs(2)));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(matches!(*b.state().auth.lock().unwrap(), AuthMode::Paired(_)));
+    try_every_sender(&b).await;
+    only_open_questions(&b);
+}
+
+/// The box goes in the last moment, after the payment was written down: nothing is sent, and
+/// the payment is known to be unpaid, not unknown.
+#[tokio::test]
+async fn a_payment_whose_box_goes_right_before_the_send_is_known_to_be_unpaid() {
+    let b = boxed("up", happy()).await;
+    b.up().await;
+    let state = b.state();
+    spend_advance(&state, true).await.unwrap();
+    let (arrived, release) = pause_points::arm(&state.api_base, "after_decision");
+    let send = do_message_send(&state, A, false, "gm", 7000, None);
+    let gone = async {
+        arrived.notified().await;
+        state.test_unproven_answer_ok.store(false, Ordering::SeqCst);
+        release.notify_one();
+    };
+    let (sent, ()) = tokio::join!(send, gone);
+    assert_eq!(sent.unwrap_err().code, "not_dispatched");
+    assert_eq!(b.posts("/messages/compose"), 0);
+    assert!(spend_journal(&state).unwrap().pending().unwrap().is_none(), "nothing to settle");
+}
+
+/// The real proof with a real listening child: it stands while that process lives, and not a
+/// moment longer, also when somebody else has the port at once.
+#[test]
+fn the_proof_is_that_very_child_and_ends_with_it() {
+    const LISTENS: &str = "import socket, sys, time\ns = socket.socket()\ns.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\ns.bind(('127.0.0.1', int(sys.argv[1])))\ns.listen()\nopen(sys.argv[3], 'w').close()\ntime.sleep(60)\n";
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("konsensus.toml");
+    let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let state = NodeState::for_api(format!("http://127.0.0.1:{port}/api/v1"));
+    state.test_unproven_answer_ok.store(false, Ordering::SeqCst);
+    let proof = state.http.proof();
+    assert!(!proof.stands(false), "no child, no proof");
+    *state.config.lock().unwrap() = Some(config.clone());
+    let started = dir.path().join("listens");
+    let child = state.spawn_child(std::process::Command::new("python3").args(["-u", "-c", LISTENS, &port.to_string()]).arg(&config).arg(&started)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !started.exists() { assert!(Instant::now() < deadline, "the child listens"); std::thread::sleep(Duration::from_millis(20)); }
+    assert!(proof.stands(false));
+    assert!(proof.stands(true));
+    state.box_stop_expected.store(true, Ordering::SeqCst);
+    assert!(!proof.stands(false), "being stopped by us");
+    state.box_stop_expected.store(false, Ordering::SeqCst);
+    assert!(proof.stands(false));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(!proof.stands(false), "void with the process, whatever was proven before");
+    let other = TcpListener::bind(("127.0.0.1", port));
+    assert!(!proof.stands(false) && !proof.stands(true));
+    drop(other);
+    // A box elsewhere is as before.
+    state.remote_mode.store(true, Ordering::SeqCst);
+    assert!(proof.stands(false) && proof.stands(true));
 }

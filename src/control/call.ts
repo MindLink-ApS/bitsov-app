@@ -1947,7 +1947,8 @@ export function createCallEngine(deps: CallDeps) {
      */
     boxStopped: () => {
       for (const call of waiting.values()) call.boxStopped();
-      if (!active()) return;
+      // Also a call still waiting for its approval: a late yes opens nothing.
+      if (!active()) { teardown(); return; }
       if (view.phase === 'calling') cancelled = view.callId;
       end(null, tr('caCallEndBoxStopped'), { errorKey: 'caCallEndBoxStopped', endAtHost: false, record: false, missed: false });
     },

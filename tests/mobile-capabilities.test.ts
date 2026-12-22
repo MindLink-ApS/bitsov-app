@@ -15,6 +15,7 @@ const commands = (raw: string): string[] =>
  */
 const desktopOnly: Record<string, string> = {
   'allow-box-start-again': 'starts the stopped box on this computer again; a phone runs no box',
+  'allow-invite-address-mine': 'reads the network address of the computer the box runs on; a phone runs no box',
   'allow-app-quit': 'quits BitSov, box first, when the box on this computer did not start or has stopped; a phone runs no box',
 };
 

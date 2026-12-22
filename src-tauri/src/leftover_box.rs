@@ -33,30 +33,38 @@ impl Start {
 }
 
 /// In the app's own folder, which the box and its freshness checks leave alone.
-fn file(config: &Path) -> Option<PathBuf> { Some(config.parent()?.join(PAIRING_STORE_DIR).join("box-starts.json")) }
+fn folder(config: &Path) -> Option<PathBuf> { Some(config.parent()?.join(PAIRING_STORE_DIR)) }
+const NOTE: &str = "box-start-";
 
-fn read(config: &Path) -> Vec<Start> {
-    file(config).and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+/// Every note that can be read, with its file.
+fn read(config: &Path) -> Vec<(PathBuf, Start)> {
+    let Some(entries) = folder(config).and_then(|dir| std::fs::read_dir(dir).ok()) else { return Vec::new() };
+    entries.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(NOTE))
+        .filter_map(|entry| Some((entry.path(), serde_json::from_slice(&std::fs::read(entry.path()).ok()?).ok()?)))
+        .collect()
 }
 
-/// Write down the box just started. Starts of boxes still running stay: another copy of the app
-/// that is refused by the data lock must not hide the one that holds it. Best effort: without
+/// Write down the box just started, in a file of its own: two apps starting at the same moment
+/// cannot take each other's note away. Notes of boxes that have ended go; one of a box still
+/// running stays, also another app's: it is the one that holds the data. Best effort: without
 /// the note a leftover is simply never touched.
 pub(super) fn note(config: &Path, pid: u32) {
     let Some((data, node, app)) = config.parent().and_then(|dir| Some((dir.canonicalize().ok()?, running(pid)?, running(std::process::id())?))) else { return };
-    let mut starts = read(config);
-    starts.retain(|s| s.node.runs() && s.node.pid != pid);
-    starts.push(Start { data, node: node.into(), app: app.into() });
-    if let Err(error) = write(config, &starts) { eprintln!("[node] could not write down this start: {error}"); }
+    for (path, start) in read(config) {
+        if !start.node.runs() { let _ = std::fs::remove_file(path); }
+    }
+    // The kind only: an error with a path in it does not belong in the log.
+    if let Err(error) = write(config, &Start { data, node: node.into(), app: app.into() }) {
+        eprintln!("[node] could not write down this start: {:?}", error.kind());
+    }
 }
 
-fn write(config: &Path, starts: &[Start]) -> std::io::Result<()> {
-    let path = file(config).ok_or(std::io::ErrorKind::NotFound)?;
-    let dir = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
-    std::fs::create_dir_all(dir)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    std::io::Write::write_all(&mut temp, &serde_json::to_vec(starts)?)?;
-    temp.persist(&path)?;
+fn write(config: &Path, start: &Start) -> std::io::Result<()> {
+    let dir = folder(config).ok_or(std::io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(&dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+    std::io::Write::write_all(&mut temp, &serde_json::to_vec(start)?)?;
+    temp.persist(dir.join(format!("{NOTE}{}-{}.json", start.node.pid, start.node.started)))?;
     Ok(())
 }
 
@@ -64,7 +72,7 @@ fn write(config: &Path, starts: &[Start]) -> std::io::Result<()> {
 /// ours was asked to end and did not.
 pub(super) async fn clear(state: &NodeState, config: &Path) -> bool {
     let Some(data) = config.parent().and_then(|dir| dir.canonicalize().ok()) else { return true };
-    let left: Vec<Seen> = read(config).into_iter()
+    let left: Vec<Seen> = read(config).into_iter().map(|(_, start)| start)
         .filter(|s| s.data == data && s.node.pid != std::process::id() && s.app_gone() && s.node.runs())
         .map(|s| s.node).collect();
     if left.is_empty() { return true; }
@@ -85,12 +93,42 @@ pub(super) mod test {
     /// As if an earlier app had started `pid` on this config's data and then crashed.
     pub(in super::super) fn note_from_a_crashed_app(config: &Path, pid: u32, change: impl Fn(&mut u64, &mut PathBuf, &mut PathBuf)) {
         note(config, pid);
-        let mut starts = read(config);
-        let start = starts.iter_mut().find(|s| s.node.pid == pid).expect("noted");
+        let (path, mut start) = read(config).into_iter().find(|(_, s)| s.node.pid == pid).expect("noted");
         start.app.started = 1;
         change(&mut start.node.started, &mut start.node.program, &mut start.data);
-        write(config, &starts).unwrap();
+        std::fs::remove_file(path).unwrap();
+        write(config, &start).unwrap();
     }
 
-    pub(in super::super) fn noted(config: &Path) -> Vec<u32> { read(config).iter().map(|s| s.node.pid).collect() }
+    pub(in super::super) fn noted(config: &Path) -> Vec<u32> { read(config).iter().map(|(_, s)| s.node.pid).collect() }
+
+    /// Two apps start a box on the same data at the same moment: each reads before the other
+    /// has written, and both notes are there afterwards.
+    #[test]
+    fn two_starts_at_the_same_moment_keep_both_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("konsensus.toml");
+        let mut boxes: Vec<_> = (0..2).map(|_| std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap()).collect();
+        for _ in 0..20 {
+            let ready = std::sync::Barrier::new(boxes.len());
+            std::thread::scope(|scope| for child in &boxes {
+                let (ready, config, pid) = (&ready, &config, child.id());
+                scope.spawn(move || { ready.wait(); note(config, pid); });
+            });
+            let mut both = noted(&config);
+            both.sort_unstable();
+            let mut pids: Vec<_> = boxes.iter().map(|c| c.id()).collect();
+            pids.sort_unstable();
+            assert_eq!(both, pids);
+            for (path, _) in read(&config) { std::fs::remove_file(path).unwrap(); }
+        }
+        // One that has ended is forgotten at the next start; nothing else is.
+        note(&config, boxes[0].id());
+        boxes[0].kill().unwrap();
+        boxes[0].wait().unwrap();
+        note(&config, boxes[1].id());
+        assert_eq!(noted(&config), [boxes[1].id()]);
+        boxes[1].kill().unwrap();
+        boxes[1].wait().unwrap();
+    }
 }

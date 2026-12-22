@@ -11,6 +11,7 @@ pub mod format;
 pub mod budget;
 pub mod grant;
 pub mod introduction;
+pub mod invite_address;
 pub mod front_door;
 pub mod porch;
 pub mod sponsor;
@@ -30,6 +31,7 @@ pub mod at_rest;
 mod private_fs;
 #[cfg(any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")), all(test, unix)))]
 mod apple_key_material;
+pub mod box_http;
 pub mod pairing;
 mod trust;
 #[cfg(all(test, unix))]

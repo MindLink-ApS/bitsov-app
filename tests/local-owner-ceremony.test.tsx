@@ -242,7 +242,7 @@ it('a finalize that fails still ends on "not confirmed" with the check button', 
   await click('Confirm with Touch ID');
   expect(document.querySelector('[data-owner-finishing]')).toBeNull();
   expect(document.body.textContent).toContain(enCopy.obLocalSetupUncertain);
-  expect(daCopy.obLocalSetupFinishing).toBe('Din boks bliver sat op. Det kan tage op til to minutter. Hold BitSov åben.');
+  expect(daCopy.obLocalSetupFinishing).toBe('Din boks bliver sat op. Det kan tage op til tre minutter. Hold BitSov åben.');
 });
 
 it('a long wait for the box: a spinner, words that change at 20 s and 70 s, and no counter', async () => {
@@ -294,7 +294,7 @@ it('"not confirmed" never tells anybody to make a new phrase; only the expired s
   expect(enCopy.obLocalSetupUncertain).toBe('Setup is not confirmed yet. Press “Check your box and continue”. Cancel only if that keeps failing.');
   expect(daCopy.obLocalSetupUncertain).toBe('Opsætningen er ikke bekræftet endnu. Tryk på »Tjek din boks, og fortsæt«. Annuller først, hvis det bliver ved.');
   expect(daCopy.obLocalSetupLonger).toBe('Det tager lidt længere end normalt. Det er ikke gået galt; BitSov venter stadig.');
-  expect(daCopy.obLocalSetupNoChain).toBe('Din boks er sat op, men får ikke fat i Bitcoin-nettet endnu. Tjek, at din Mac er på nettet. Du behøver ikke gøre noget; den prøver igen af sig selv.');
+  expect(daCopy.obLocalSetupNoChain).toBe('Din boks er sat op, men får ikke fat i Bitcoin-nettet endnu. Tjek, at computeren er på nettet. Du behøver ikke gøre noget; den prøver igen af sig selv.');
 });
 const alerts = () => [...document.querySelectorAll('[role=alert]')].map(e => e.textContent);
 it('numbers the words, and asks for them by the same numbers', async () => {

@@ -102,7 +102,7 @@ describe('while the app is open', () => {
   });
 
   it('a taken port is named once, and another BitSov only when it answers at the box\'s address', () => {
-    expect(appDa.boxEndOtherBox.startsWith('En anden BitSov kører allerede på denne Mac.')).toBe(true);
+    expect(appDa.boxEndOtherBox.startsWith('En anden BitSov kører allerede på denne computer.')).toBe(true);
     expect(appDa.boxEndPort).not.toContain('BitSov');
     setLanguagePref('en');
     expect(boxEndLine('port')).not.toContain('BitSov');
@@ -111,7 +111,7 @@ describe('while the app is open', () => {
   it('a box that came from another Mac is never offered a second start, and somebody to call is named', () => {
     setLanguagePref('da');
     for (const end of ['moved', 'key_missing'] as const) expect(boxEndLine(end)).toMatch(/to steder\. Ring til den, der inviterede dig\.$/);
-    expect(boxEndLine('busy')).toContain('Genstart din Mac');
+    expect(boxEndLine('busy')).toContain('Genstart computeren');
   });
 
   it('a crash is a box that is starting, then one that is started again, and a stopped one only when it stays so', () => {
@@ -137,7 +137,39 @@ describe('while the app is open', () => {
   });
 });
 
+describe('a box that has ended', () => {
+  it('is not asked for its overview, also not by "Try again"', async () => {
+    const base = sampleSource();
+    const nodeOverview = vi.fn(base.nodeOverview);
+    dispose = render(() => <ControlCenter source={{ ...base, nodeOverview }} active ready={false} live={false} boxStopped boxEnd="tries" onStartBox={async () => {}}
+      error={null} ownId={SAMPLE_OWN_ID} firstRun={null} fund={() => null} />, mount);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(nodeOverview).not.toHaveBeenCalled();
+  });
+});
+
 describe('a call when the box ends', () => {
+  it('one still waiting for its approval opens nothing when a late yes comes', async () => {
+    let yes!: (v: boolean) => void;
+    const signal = vi.fn();
+    const getUserMedia = vi.fn();
+    const views: CallView[] = [];
+    const quote: CallQuote = { offer_msat: 10_000, offer_max_routing_fee_msat: 5_000, signal_msat: 1_000, signal_max_routing_fee_msat: 5_000, call_total_msat: 21_000,
+      block_msat: 10_000, block_max_routing_fee_msat: 5_000, reservation_max_msat: 3_600_000, minutes_payable: true };
+    const engine = createCallEngine({ nameOf: () => 'Maya', quote: async () => ({ ok: true, value: quote }), signal, getUserMedia, peerConnection: vi.fn(),
+      authorize: () => new Promise<boolean>((resolve) => { yes = resolve; }), onView: (v: CallView) => { views.push(v); }, onStreams: () => {}, now: () => Date.now(),
+    } as unknown as CallDeps);
+    const placed = engine.place('a'.repeat(64), 'audio', quote);
+    await vi.advanceTimersByTimeAsync(5);
+    engine.boxStopped();
+    yes(true);
+    await placed;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(signal).not.toHaveBeenCalled();
+    expect(views.some((v) => v.phase === 'calling')).toBe(false);
+  });
+
   it('ends at once, says why, and neither pays nor asks for anything', async () => {
     let view: CallView = IDLE;
     const A = 'a'.repeat(64);
