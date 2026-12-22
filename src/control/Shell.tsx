@@ -60,6 +60,7 @@ import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
 import { pollingSource } from './polling';
 import { deliveryPoller } from './deliveryPoll';
+import { deliveryRecall } from './deliveryRecall';
 import { readSpendPreset, saveSpendPreset } from './prefs';
 import { WelcomeHome } from './WelcomeHome';
 import { pasteOnWelcomeEnabled } from './pasteOnWelcome';
@@ -1484,6 +1485,7 @@ export function ControlCenter(props: Props) {
       }
       // After the thread, so a restored send whose message is already here is not shown twice.
       loadOps(t);
+      if (t.kind !== 'peer') deliveryRecheck.stop();
       setEnergyAt(Date.now());
     });
   };
@@ -1504,7 +1506,25 @@ export function ControlCenter(props: Props) {
       if (next !== deliveries) setDeliveries(event.message_id, next[event.message_id]);
     },
   });
+  // After a restart, or once a send's own watch has ended, the open chat asks the box again
+  // about its newest own messages without a final mark (read only; see deliveryRecall).
+  const deliveryRecheck = deliveryRecall({
+    ops: (peer) => source.opList(peer),
+    read: (operationId, messageId) => source.messageDelivery(operationId, messageId),
+    active: live,
+    own: (peer) => {
+      const me = ownId().toLowerCase();
+      return (threads.t[trackKey({ kind: 'peer', id: peer })] ?? []).filter((m) => m.sender.toLowerCase() === me).map((m) => m.id).reverse();
+    },
+    final: (id) => ['accepted', 'delivered', 'rejected'].includes(deliveries[id]?.status ?? ''),
+    // As the watch above: the box's read answers "rejected" only for paid, then refused for good.
+    apply: event => {
+      const next = applyDelivery(deliveries, event, event.status === 'rejected');
+      if (next !== deliveries) setDeliveries(event.message_id, next[event.message_id]);
+    },
+  });
   const stop = () => {
+    deliveryRecheck.stop();
     deliveryChecks.stop();
     generation += 1;
     polling.stop();
@@ -1836,7 +1856,8 @@ export function ControlCenter(props: Props) {
     if (t.kind !== 'peer') return;
     // All peers: the host's pending fence is global, so any open op may later name another send's refusal.
     // A failed read establishes nothing: the cards stay as they are.
-    void source.opList().then((list) => foldOps(t, list), () => {});
+    // The same read also names the box's operation of each own message: their marks are asked again.
+    void source.opList().then((list) => { foldOps(t, list); deliveryRecheck.open(t.id, list); }, () => deliveryRecheck.open(t.id));
   };
 
   // The send queue: app-level, so navigation (another chat, Discover,
