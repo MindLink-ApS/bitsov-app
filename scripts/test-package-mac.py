@@ -157,6 +157,14 @@ elif name == "hdiutil":
             sys.exit(1)
         mount = pathlib.Path(args[args.index("-mountpoint") + 1])
         shutil.copytree(args[-1] + ".tree", mount, symlinks=True, dirs_exist_ok=True)
+        stop = {"term-while-attached": "SIGTERM", "int-while-attached": "SIGINT", "hup-while-attached": "SIGHUP"}.get(scenario)
+        if stop:
+            # Cancelled while the image is mounted: the check itself gets the signal.
+            import signal
+            os.kill(os.getppid(), getattr(signal, stop))
+    elif args[0] == "detach" and scenario == "detach-stuck":
+        print("hdiutil: couldn't eject - Resource busy", file=sys.stderr)
+        sys.exit(16)
     elif args[0] == "detach":
         for child in pathlib.Path(args[1]).iterdir():
             if child.is_dir() and not child.is_symlink():
@@ -275,7 +283,7 @@ class PackagingTests(unittest.TestCase):
         cls.fixture.close()
 
     def run_package(self, scenario, dmg=True, signing_env=None, call_seal=False, call_seal_env=None, beta=False, network_env=None, starter_env=None,
-                    release=False, release_env=None, dirty=False, keep=None):
+                    release=False, release_env=None, dirty=False, keep=None, prepare=None):
         with tempfile.TemporaryDirectory(prefix="package mac test ") as tmp:
             root = Path(tmp)
             (root / "scripts").mkdir()
@@ -309,6 +317,8 @@ class PackagingTests(unittest.TestCase):
             (root / own).write_text("stale image")
             # An earlier good DMG under another name: never touched by this build.
             (root / EARLIER).write_text("earlier good image")
+            if prepare is not None:
+                prepare(root)
             if scenario == "logging-fail":
                 (root / "src-tauri/target/package-mac.log").mkdir()
             fakebin = root / "fakebin"
@@ -366,6 +376,7 @@ class PackagingTests(unittest.TestCase):
             self.assertTrue(all(e[0] in ("uname", "npm", "hdiutil", "plutil", "file", "otool", "codesign", "spctl", "ditto", "xcrun", "security", "cargo")
                                 for e in events), events)
             image = (root / own).read_text() if (root / own).exists() else None
+            self.mount_folders = [str(p) for p in (root / "src-tauri/target").rglob("image-check-*")]
             # Every DMG and manifest anywhere under the output folder, staging included.
             self.outputs = {str(p.relative_to(root)): p.read_text() for p in (root / "src-tauri/target").rglob("*")
                             if p.is_file() and (p.name.endswith(".dmg") or p.name.endswith(".manifest.txt"))}
@@ -477,6 +488,26 @@ class PackagingTests(unittest.TestCase):
         result, events, image = self.run_package("success")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.outputs, {str(EARLIER): "earlier good image", str(DMG): "verified image"})
+
+    def test_a_linked_output_folder_is_refused_and_nothing_outside_is_touched(self):
+        for part in ("src-tauri/target", "src-tauri/target/release", "src-tauri/target/release/bundle",
+                     "src-tauri/target/release/bundle/dmg"):
+            with self.subTest(part=part), tempfile.TemporaryDirectory() as outside:
+                moved = Path(outside) / "real"
+
+                def link_it(root, part=part, moved=moved):
+                    shutil.move(str(root / part), str(moved))
+                    (root / part).symlink_to(moved, target_is_directory=True)
+
+                result, events, image = self.run_package("success", prepare=link_it)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("is a link. Make it a real folder, then build again. Nothing was built.", result.stdout)
+                self.assertEqual([e[0] for e in events if e[0] not in ("uname",)], [], "nothing built or cleaned")
+                kept = {str(p.relative_to(moved)): p.read_text() for p in moved.rglob("*") if p.is_file()}
+                inner = Path(part).relative_to("src-tauri/target")
+                rel = lambda f: str(Path(f).relative_to("src-tauri/target").relative_to(inner))
+                self.assertEqual(kept.get(rel(EARLIER)), "earlier good image")
+                self.assertEqual(kept.get(rel(DMG)), "stale image")
 
     def test_app_only_never_uses_hdiutil(self):
         result, events, image = self.run_package("success", dmg=False)
@@ -630,6 +661,31 @@ class ReleaseTests(unittest.TestCase):
                 self.assertNotIn("ZYXWV98765", result.stdout)
                 self.assertNotIn("ABCDE12345", result.stdout)
                 self.assert_nothing_left(result, scenario)
+
+    def test_a_cancel_while_the_image_is_attached_detaches_it(self):
+        for scenario, code in (("term-while-attached", 143), ("int-while-attached", 130), ("hup-while-attached", 129)):
+            with self.subTest(scenario=scenario):
+                result, events, kept = self.release(scenario)
+                self.assertIn("IMAGE CHECK: cancelled", result.stdout)
+                ops = [e[1][0] for e in events if e[0] == "hdiutil" and e[1][0] in ("attach", "detach")]
+                self.assertEqual(ops, ["attach", "detach"], ops)
+                self.assertNotIn("PASS (the app", result.stdout)
+                self.assert_nothing_left(result, scenario)
+                self.assertEqual(self.mount_folders, [], "the mount folder stays")
+
+    def test_a_detach_that_fails_says_the_volume_is_still_mounted(self):
+        result, events, kept = self.release("detach-stuck")
+        self.assertIn("IMAGE CHECK: the image is still mounted; eject the BitSov volume before the next build", result.stdout)
+        ops = [e[1] for e in events if e[0] == "hdiutil" and e[1][0] == "detach"]
+        self.assertEqual([op[:2] for op in ops], [["detach", ops[0][1]], ["detach", "-force"]])
+        self.assert_nothing_left(result, "detach-stuck")
+
+    def test_a_release_log_names_no_local_folder(self):
+        result, events, kept = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn(str(Path.home()), result.stdout)
+        self.assertNotIn(tempfile.gettempdir(), result.stdout)
+        self.assertIn("DMG: BitSov_0.4.2_aarch64.dmg", result.stdout)
 
     def test_a_signal_before_the_last_step_leaves_no_dmg(self):
         result, events, kept = self.release("term-before-manifest")
@@ -1005,6 +1061,21 @@ class LayoutTests(unittest.TestCase):
             self.assertIn("the layout names an item not in the image: Other.app", found)
             (root / ".DS_Store").write_bytes(b"\0" * 64)
             self.assertTrue(any("not a .DS_Store" in p or "unreadable" in p for p in self.m.problems(root, "BitSov Beta.app")))
+
+    def test_check_never_reads_through_a_link_in_the_image(self):
+        # Each link points at a copy outside that would itself pass.
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            good = self.image(Path(outside))
+            root = self.image(Path(tmp))
+            shutil.rmtree(root / ".background")
+            (root / ".background").symlink_to(good / ".background", target_is_directory=True)
+            self.assertIn(".background is a link", self.m.problems(root, "BitSov Beta.app"))
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            good = self.image(Path(outside))
+            root = self.image(Path(tmp))
+            (root / ".DS_Store").unlink()
+            (root / ".DS_Store").symlink_to(good / ".DS_Store")
+            self.assertEqual(self.m.problems(root, "BitSov Beta.app"), [".DS_Store is not a plain file"])
 
     def fseventsd(self, root):
         """What macOS leaves after one writable mount: a private folder of event logs."""

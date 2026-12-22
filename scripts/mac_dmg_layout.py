@@ -332,13 +332,18 @@ def problems(folder, app_name):
     app = folder / app_name
     if app_name in names and (app.is_symlink() or not app.is_dir()):
         out.append("%s is not the app folder" % app_name)
-    if ".background" in names:
+    # Never read through a link: .background and .DS_Store are checked as what they are.
+    if ".background" in names and (folder / ".background").is_symlink():
+        out.append(".background is a link")
+    elif ".background" in names:
         inside = sorted(p.name for p in (folder / ".background").iterdir()) if (folder / ".background").is_dir() else None
-        if inside != ["background.png"] or (folder / BACKGROUND).is_symlink():
+        if inside != ["background.png"] or (folder / BACKGROUND).is_symlink() or not (folder / BACKGROUND).is_file():
             out.append(".background holds more or less than the picture")
         elif png_size((folder / BACKGROUND).read_bytes()) != (WIDTH, HEIGHT):
             out.append("the background picture is not a %dx%d PNG" % (WIDTH, HEIGHT))
-    if ".DS_Store" in names:
+    if ".DS_Store" in names and ((folder / ".DS_Store").is_symlink() or not (folder / ".DS_Store").is_file()):
+        out.append(".DS_Store is not a plain file")
+    elif ".DS_Store" in names:
         try:
             layout = read_ds_store((folder / ".DS_Store").read_bytes())
         except ValueError as e:

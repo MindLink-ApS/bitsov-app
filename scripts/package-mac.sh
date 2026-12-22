@@ -179,6 +179,22 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# The start of the build cleans the bundle folder and the dmg folder in it, and
+# stages under the target folder: never through a link to somewhere else.
+LINK_AT="$TARGET_DIR"
+LINK_REST="${DMG_DIR#"$TARGET_DIR"/}"
+while :; do
+  if [ -L "$LINK_AT" ]; then
+    echo "Refused: the build output folder target${LINK_AT#"$TARGET_DIR"} is a link. Make it a real folder, then build again. Nothing was built." >&2
+    exit 2
+  fi
+  if [ -z "$LINK_REST" ]; then break; fi
+  LINK_AT="$LINK_AT/${LINK_REST%%/*}"
+  case "$LINK_REST" in
+    */*) LINK_REST="${LINK_REST#*/}" ;;
+    *) LINK_REST="" ;;
+  esac
+done
 # The image is made under the volume name BitSov: one already mounted under
 # that name would leave the check reading the wrong volume.
 if [ "$WANT_DMG" = 1 ] && hdiutil info 2>/dev/null | awk -F'\t' '$NF == "/Volumes/BitSov" { found = 1 } END { exit !found }'; then
@@ -380,7 +396,7 @@ if [ "$WANT_DMG" = 1 ]; then
   MOVED_DMG="$DMG_PATH"
   mv -f "$STAGED_DMG" "$MOVED_DMG"
   FINISHED=1
-  echo "DMG: $DMG_PATH"
+  echo "DMG: $(basename "$DMG_PATH")"
 fi
 
 echo

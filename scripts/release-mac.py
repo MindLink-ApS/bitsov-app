@@ -379,36 +379,69 @@ SIGNER_NAME = re.compile(
 TEAM = re.compile(r"\(([A-Z0-9]{10})\)\s*$")
 
 
+class Cancelled(Exception):
+    """Ctrl-C, a stopped job or a closed terminal: an ordinary exit through cleanup."""
+
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def _cancel(signum, _frame):
+    raise Cancelled(signum)
+
+
 def cmd_image(args):
     """The finished image's top level is what testers should see, and nothing more."""
+    import signal
+    import tempfile
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import mac_dmg_layout
-    import tempfile
+    stops = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    for signum in stops:
+        signal.signal(signum, _cancel)
     Path(args.work_dir).mkdir(parents=True, exist_ok=True)
     mount = tempfile.mkdtemp(prefix="image-check-", dir=args.work_dir)
     found = None
+    cancelled = None
+    attach = None
+    still_mounted = False
     try:
-        attached = subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, args.dmg],
-                                  stdout=subprocess.DEVNULL)
+        # Started with signals held, so a stop always finds the attach to wait for and undo.
+        signal.pthread_sigmask(signal.SIG_BLOCK, stops)
         try:
-            if attached.returncode == 0:
-                found = mac_dmg_layout.problems(mount, args.app_name)
+            attach = subprocess.Popen(["hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint",
+                                       mount, args.dmg], stdout=subprocess.DEVNULL)
         finally:
-            # Detach whatever attach left there, also after a failed attach; force if it is busy.
-            if os.path.ismount(mount) or attached.returncode == 0:
-                if subprocess.run(["hdiutil", "detach", mount], stdout=subprocess.DEVNULL).returncode != 0:
-                    subprocess.run(["hdiutil", "detach", "-force", mount], stdout=subprocess.DEVNULL)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, stops)
+        if attach.wait() == 0:
+            found = mac_dmg_layout.problems(mount, args.app_name)
+    except Cancelled as stop:
+        cancelled = stop.signum
     finally:
-        try:
-            os.rmdir(mount)
-        except OSError:
-            pass
-    if found is None:
-        print("IMAGE CHECK: the image could not be opened")
+        # From here on a second signal waits: the attach, if started, is finished and undone first.
+        signal.pthread_sigmask(signal.SIG_BLOCK, stops)
+        if attach is not None and attach.poll() is None:
+            attach.wait()
+        if os.path.ismount(mount) or (attach is not None and attach.returncode == 0):
+            if subprocess.run(["hdiutil", "detach", mount], stdout=subprocess.DEVNULL).returncode != 0:
+                if subprocess.run(["hdiutil", "detach", "-force", mount], stdout=subprocess.DEVNULL).returncode != 0:
+                    still_mounted = True
+        still_mounted = still_mounted or os.path.ismount(mount)
+        if not still_mounted:
+            try:
+                os.rmdir(mount)
+            except OSError:
+                pass
+    if still_mounted:
+        print("IMAGE CHECK: the image is still mounted; eject the BitSov volume before the next build")
         print("IMAGE CHECK: FAIL")
         return 1
-    if os.path.ismount(mount):
-        print("IMAGE CHECK: the image is still mounted")
+    if cancelled is not None:
+        print("IMAGE CHECK: cancelled")
+        return 128 + cancelled
+    if found is None:
+        print("IMAGE CHECK: the image could not be opened")
         print("IMAGE CHECK: FAIL")
         return 1
     for line in found:

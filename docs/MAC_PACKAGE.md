@@ -410,20 +410,34 @@ the names macOS gives them (`fseventsd-uuid` and 16-digit hex ids); a link, a
 subfolder, an executable or another name in it fails. `.Trashes`,
 `.Spotlight-V100` and any other name were not seen on such a volume and fail.
 Anything more or other fails the release before the manifest is written.
-An attach that fails is a failed check, and the check never leaves the image
-mounted.
+An attach that fails is a failed check. The check reads `.background` and
+`.DS_Store` only as what they are: a link there fails, and nothing is read
+through it. Ctrl-C, a stop or a closed terminal (INT, TERM, HUP) during the
+check, the attach itself included, waits for the attach, detaches and then
+ends the run. If even a forced detach fails, the check says that the volume
+is still mounted and fails.
 
-The DMG is built, signed and checked in a private staging folder under the
-target folder. Only after every check do the manifest and the DMG move to
-their final names, as the last step. A failure or a signal at any point before
-that leaves neither behind; an earlier DMG under another name in the output
-folder is never touched (one under this build's own name, and every other
-stale file in that folder, is removed at the start). The local Intel build
-lists only its own DMG in `SHA256SUMS`. A volume named `BitSov` that is already mounted is
-refused before anything is built, and the picture and layout are never
-written through a link. The
-Mac Package job runs these checks on real `hdiutil` images; Linux runs them on
-a copied folder.
+The Mac Package job runs these checks on real `hdiutil` images; the layout
+tests in `scripts/test-package-mac.py` mount real images there and run
+`release-mac.py image` on them. Linux runs them on a copied folder.
+
+### The DMG, with or without `--release`
+
+These apply to every `--dmg` build, not only a release:
+
+- The DMG is built, signed and checked in a private staging folder under the
+  target folder. Only after every check do the manifest (release only) and
+  the DMG move to their final names, as the last step. A failure or a signal
+  at any point before that leaves neither behind.
+- At the start, the dmg folder keeps earlier DMGs under another name (and
+  their manifests); this build's own name and every other stale file there
+  are removed. The local Intel build lists only its own DMG in `SHA256SUMS`.
+- A volume named `BitSov` that is already mounted is refused before anything
+  is built.
+- If the target folder, or any folder between it and the dmg folder, is a
+  link, the build is refused before anything is built or cleaned.
+- The picture and layout are never written through a link.
+- The log names the DMG by its file name only.
 
 A release log never names the signing identity or team: the signing output
 is copied through `release-mac.py redact`, and the closing `codesign -dvv` is
