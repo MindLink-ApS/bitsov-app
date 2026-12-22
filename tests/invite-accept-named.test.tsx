@@ -588,6 +588,63 @@ describe('accepting and making invites', () => {
       expect(host.used('message_send')).toHaveLength(1);
     }, 20_000);
 
+    /** Anna's send is refused while she is listed as connected, and no later list ever says more about her. */
+    async function refusedWhileListed(overrides: Record<string, Reply> = {}) {
+      const state = { hold: false };
+      const priced = { kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false };
+      const host = await openInviter({}, false, {
+        peers_list: () => (state.hold ? new Promise(() => {}) : [robin, inviter(true)]),
+        price_quote: () => priced,
+        message_send: () => { throw offline; },
+        spend_status: () => openView(),
+        ...overrides,
+      });
+      type('[data-message-draft]', 'hello');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false), { timeout: 8000 });
+      $<HTMLButtonElement>('[data-send]')!.click();
+      // The list is read again after the refusal and still has her: she is connected now.
+      await waitFor(() => expect(text('[data-failed-reason]')).toContain('They are connected now.'), { timeout: 5000 });
+      state.hold = true;
+      return { host, priced };
+    }
+    const openChat = async (id: string) => {
+      $<HTMLButtonElement>(`[data-track="peer:${id}"]`)!.click();
+      await waitFor(() => expect($(`[data-track="peer:${id}"]`)?.getAttribute('aria-current')).toBe('true'));
+    };
+
+    it('a price refusal that comes after its chat was left says nothing new about anyone', async () => {
+      let refuse: () => void = () => {};
+      const slow = { on: false };
+      await refusedWhileListed({
+        price_quote: () => (slow.on ? new Promise((_done, fail) => { refuse = () => fail('/pricing failed (400): Recipient is offline.'); })
+          : { kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
+      });
+      slow.on = true;
+      await openChat(A);
+      const late = refuse;
+      await openChat(C);
+      late();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(text('[data-failed-reason]')).toContain('They are connected now.');
+    }, 20_000);
+
+    it('a refusal from one person does not make another look away', async () => {
+      const quotes = { refuse: false };
+      const { priced } = await refusedWhileListed({
+        price_quote: (args) => {
+          if (quotes.refuse && args?.peer === A) throw '/pricing failed (400): Recipient is offline.';
+          return { kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false };
+        },
+      });
+      expect(priced).toBeTruthy();
+      quotes.refuse = true;
+      await openChat(A);
+      // Robin was just refused, and no list has been read since: not "connected now".
+      await waitFor(() => expect(mount.textContent).toContain('Robin is offline. Try again when they are online.'));
+      await openChat(C);
+      expect(text('[data-failed-reason]')).toContain('They are connected now.');
+    }, 20_000);
+
     it('a refused quote does not start a round of reads', async () => {
       const refused = () => { throw '/pricing failed (400): Recipient is offline. Message will be queued'; };
       const host = await openInviter({}, false, { price_quote: refused, call_quote: refused, first_contact_quote: refused });
