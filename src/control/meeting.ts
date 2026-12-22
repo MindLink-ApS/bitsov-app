@@ -18,6 +18,7 @@ import {
   CALL_ANSWER, CALL_HANGUP, CALL_ICE, CALL_OFFER, CONNECT_TIMEOUT_MS, DISCONNECT_GRACE_MS, GATHER_MS, RING_MS,
   callCost, gathered, newCallId, parseSignal, signalCost,
   type CallDeps, type CallMedia, type Signal,
+  SIGNAL_TIMEOUT_MS,
 } from './call';
 import type { CallQuote, Message } from './types';
 import { asActionError } from './state';
@@ -177,6 +178,12 @@ type Leg = {
   paidMsat: number;
   tally: Tally;
   error: string | null;
+  /** Our offer or answer is out and the box has not said how it went, however long ago that was. */
+  unsettled?: boolean;
+  /** This side left them while that was open: if it turns out paid, they are told with one hangup. */
+  tellWhenPaid?: boolean;
+  /** Leave has this leg in its own round of hangups, or the one hangup is already on its way. */
+  told?: boolean;
   timer?: ReturnType<typeof setTimeout>;
   drop?: ReturnType<typeof setTimeout>;
 };
@@ -375,38 +382,102 @@ export function createMeetingEngine(deps: MeetingDeps) {
     if (legs.includes(l)) publish();
   };
 
-  const pay = async (l: Leg, kind: number, body: Omit<Signal, 'v' | 'call_id'>, maxMsat: number, owedMsat?: number, maxHangupMsat?: number) => {
+  /**
+   * One paid signal. The wait for the box is bounded, as in a call; null means it ended first. The
+   * outcome is then not known, which is what the tally says, but the signal is still followed: when
+   * the box answers after all, that one count moves once to where the answer puts it, and `landed`
+   * hears of it (an offer or an answer that went out can still ring, or connect, at their end).
+   */
+  const pay = async (l: Leg, kind: number, body: Omit<Signal, 'v' | 'call_id'>, maxMsat: number, owedMsat?: number, maxHangupMsat?: number,
+    landed?: (r: SignalOutcome) => void): Promise<SignalOutcome | null> => {
     // The tally only (display): pending from before the signal until it
     // settles, then paid (receipt, or the cap when paid without one), unknown
     // (anything not proven unpaid), or nothing. A leg of a meeting that is no
     // longer shown is updated but not published.
     const t = l.tally;
+    const leads = kind === CALL_OFFER || kind === CALL_ANSWER;
     if (owedMsat === undefined) t.pendingCount += 1;
     t.pendingMsat += maxMsat - (owedMsat ?? 0);
+    if (leads) l.unsettled = true;
     if (legs.includes(l)) publish();
+    /** Where one settled signal goes: paid (how much), unknown, or nothing. */
+    const place = (outcome: SignalOutcome | null, code: string): { paid: number; unknown: boolean } => {
+      if (outcome?.ok) return { paid: outcome.value.total_msat, unknown: false };
+      if (code === 'payment_settled_undelivered' || code === 'failed_paid') return { paid: maxMsat, unknown: false };
+      return { paid: 0, unknown: outcome === null ? !deps.provenUnpaid?.(code)
+        : deps.provenUnpaid ? !deps.provenUnpaid(code) : code === 'spend_unknown' || code === 'payment_unknown' || code === 'undelivered_pending' };
+    };
+    const count = (to: { paid: number; unknown: boolean }) => {
+      t.paidMsat += to.paid;
+      if (to.unknown) { t.unknownCount += 1; t.unknownMsat += maxMsat; }
+      if (legs.includes(l)) publish();
+    };
     const tally = (outcome: SignalOutcome | null, code: string) => {
       t.pendingCount -= 1;
       t.pendingMsat -= maxMsat;
-      if (outcome?.ok) t.paidMsat += outcome.value.total_msat;
-      else if (code === 'payment_settled_undelivered' || code === 'failed_paid') t.paidMsat += maxMsat;
-      else if (outcome === null ? !deps.provenUnpaid?.(code)
-        : deps.provenUnpaid ? !deps.provenUnpaid(code) : code === 'spend_unknown' || code === 'payment_unknown' || code === 'undelivered_pending') {
-        t.unknownCount += 1;
-        t.unknownMsat += maxMsat;
-      }
-      if (legs.includes(l)) publish();
+      count(place(outcome, code));
     };
-    let r: SignalOutcome;
+    const settled = (r: SignalOutcome) => {
+      if (leads) l.unsettled = false;
+      if (r.ok) l.paidMsat += r.value.total_msat;
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), SIGNAL_TIMEOUT_MS); });
+    let signal: Promise<SignalOutcome>;
+    let r: SignalOutcome | null;
     try {
-      r = await deps.signal(l.peer, kind, JSON.stringify({ v: 1, call_id: l.callId!, ...body }), maxMsat, undefined, maxHangupMsat);
+      signal = Promise.resolve(deps.signal(l.peer, kind, JSON.stringify({ v: 1, call_id: l.callId!, ...body }), maxMsat, undefined, maxHangupMsat));
+      r = await Promise.race([signal, waited]);
     } catch (error) {
       // A rejection after dispatch may still have paid: counted, then rethrown unchanged.
+      if (leads) l.unsettled = false;
       tally(null, asActionError(error).code);
       throw error;
+    } finally { clearTimeout(timer); }
+    if (r === null) {
+      t.pendingCount -= 1;
+      t.pendingMsat -= maxMsat;
+      count({ paid: 0, unknown: true });
+      void signal.catch((error): SignalOutcome => ({ ok: false, error: asActionError(error) })).then((late) => {
+        settled(late);
+        const to = place(late, late.ok ? '' : late.error.code);
+        if (!to.unknown) {
+          t.unknownCount -= 1;
+          t.unknownMsat -= maxMsat;
+          count(to);
+        }
+        landed?.(late);
+      });
+      return null;
     }
-    if (r.ok) l.paidMsat += r.value.total_msat;
+    settled(r);
     tally(r, r.ok ? '' : r.error.code);
     return r;
+  };
+
+  /**
+   * An offer or answer turned out paid after this side had left: it rings, or waits, at their end for
+   * nobody. One hangup tells them, at most the price shown, as Leave sends to those it knew had been reached.
+   */
+  const tell = (l: Leg) => {
+    if (!l.tellWhenPaid || l.told || l.paidMsat <= 0 || !l.quote || !l.callId) return;
+    l.told = true;
+    const cap = signalCost(l.quote);
+    owe(l, cap);
+    if (legs.includes(l)) publish();
+    void serial(() => pay(l, CALL_HANGUP, { reason: 'hangup' }, cap, cap)).catch(() => { /* Counted by its own tally. */ });
+  };
+
+  /** The box has not said how our offer or answer went: the person may still come in, but not for longer than a ring. */
+  const waitForLate = (l: Leg, e: number, state: 'placing' | 'connecting') => {
+    if (e !== epoch || l.state !== state) return;
+    clearTimeout(l.timer);
+    l.timer = setTimeout(() => {
+      if (l.state !== state) return;
+      l.tellWhenPaid = l.unsettled;
+      closeLeg(l, 'nolink', tr('caTheNodeDidNotAnswerInTimeThePayment'));
+      settle();
+    }, RING_MS);
   };
 
   /** Ring a later participant: one offer at their call price, with the roster. */
@@ -437,7 +508,7 @@ export function createMeetingEngine(deps: MeetingDeps) {
     let conn: RTCPeerConnection;
     try {
       const stream = await capture();
-      if (e !== epoch) return;
+      if (e !== epoch || l.state !== 'placing') return;
       conn = connect(l, stream);
       await conn.setLocalDescription(await conn.createOffer());
       await gathered(conn, GATHER_MS);
@@ -449,26 +520,32 @@ export function createMeetingEngine(deps: MeetingDeps) {
     }
     if (e !== epoch || l.state !== 'placing') return;
     l.callId = (deps.newCallId ?? newCallId)();
-    const r = await pay(l, CALL_OFFER, { media: view.media, sdp: conn.localDescription!.sdp, meeting: { id: view.id!, roster: view.roster } },
-      bound.offer_msat! + bound.offer_max_routing_fee_msat, undefined, signalCost(bound));
-    // Left while the offer was in flight: the mic is already off; nothing more is sent.
-    if (e !== epoch || l.state !== 'placing') {
-      publish();
-      return;
-    }
-    if (!r.ok) {
-      closeLeg(l, 'nolink', r.error.message);
-      settle();
-      return;
-    }
-    l.state = 'ringing';
-    publish();
-    l.timer = setTimeout(() => {
-      if (l.state === 'ringing') {
-        closeLeg(l, 'ended', tr('caNoAnswer'));
-        settle();
+    const landed = (r: SignalOutcome) => {
+      // Left while the offer was in flight: the mic is already off. If it was paid, it rings there: they are told.
+      if (e !== epoch || l.state !== 'placing') {
+        tell(l);
+        publish();
+        return;
       }
-    }, RING_MS);
+      clearTimeout(l.timer);
+      if (!r.ok) {
+        closeLeg(l, 'nolink', r.error.message);
+        settle();
+        return;
+      }
+      l.state = 'ringing';
+      publish();
+      l.timer = setTimeout(() => {
+        if (l.state === 'ringing') {
+          closeLeg(l, 'ended', tr('caNoAnswer'));
+          settle();
+        }
+      }, RING_MS);
+    };
+    const r = await pay(l, CALL_OFFER, { media: view.media, sdp: conn.localDescription!.sdp, meeting: { id: view.id!, roster: view.roster } },
+      bound.offer_msat! + bound.offer_max_routing_fee_msat, undefined, signalCost(bound), landed);
+    if (r === null) waitForLate(l, e, 'placing');
+    else landed(r);
   });
 
   /** Answer an earlier participant's leg: one answer at the realtime price. */
@@ -494,7 +571,7 @@ export function createMeetingEngine(deps: MeetingDeps) {
     let conn: RTCPeerConnection;
     try {
       const stream = await capture();
-      if (e !== epoch) return;
+      if (e !== epoch || l.state !== 'connecting') return;
       conn = connect(l, stream);
       await conn.setRemoteDescription({ type: 'offer', sdp: l.offerSdp! });
       await conn.setLocalDescription(await conn.createAnswer());
@@ -506,21 +583,26 @@ export function createMeetingEngine(deps: MeetingDeps) {
       return;
     }
     if (e !== epoch || l.state !== 'connecting') return;
-    const r = await pay(l, CALL_ANSWER, { sdp: conn.localDescription!.sdp }, signalCost(bound));
-    if (e !== epoch) {
+    const landed = (r: SignalOutcome) => {
+      if (e !== epoch || terminal(l)) {
+        tell(l);
+        publish();
+        return;
+      }
+      if (!r.ok) {
+        closeLeg(l, 'nolink', r.error.message);
+        settle();
+        return;
+      }
+      if (l.state === 'connecting') awaitConnect(l, conn);
       publish();
-      return;
-    }
-    if (!r.ok) {
-      closeLeg(l, 'nolink', r.error.message);
-      settle();
-      return;
-    }
-    if (l.state === 'connecting') awaitConnect(l, conn);
-    publish();
+    };
+    const r = await pay(l, CALL_ANSWER, { sdp: conn.localDescription!.sdp }, signalCost(bound), undefined, undefined, landed);
+    if (r === null) waitForLate(l, e, 'connecting');
+    else landed(r);
   });
 
-  return {
+  const api = {
     view: () => view,
     active,
 
@@ -621,7 +703,8 @@ export function createMeetingEngine(deps: MeetingDeps) {
     /**
      * Leave: media stops at once; then one paid hangup per leg the other side
      * knows about (a paid offer or answer of ours). A leg still being placed
-     * is cancelled and pays nothing more. The others stay connected.
+     * is cancelled: nothing more is sent, unless its offer turns out to have
+     * gone out, which is then followed by its hangup. The others stay connected.
      */
     leave: async () => {
       if (view.phase !== 'active') return;
@@ -633,12 +716,17 @@ export function createMeetingEngine(deps: MeetingDeps) {
       owed.forEach((msat, l) => owe(l, msat));
       // As in decline: what never started is released in the outer finally.
       const unstarted = new Map(owed);
+      // The box has not said yet whether these went out: whoever turns out reached is told then.
+      for (const l of legs) if (!terminal(l) && l.unsettled) l.tellWhenPaid = true;
+      known.forEach((l) => { l.told = true; });
       finish();
       try {
         for (const l of known) {
           await serial(async () => {
             unstarted.delete(l);
             let sent = false;
+            // Not known to be paid at its turn: `tell` does it if the box says so later.
+            l.told = l.paidMsat > 0;
             try {
               if (l.paidMsat > 0 && l.quote && l.callId) {
                 sent = true;
@@ -655,9 +743,31 @@ export function createMeetingEngine(deps: MeetingDeps) {
       publish();
     },
 
-    /** End without paying anything (the window is closing). Their legs time out. */
+    /**
+     * The owner closed the window (the Mac hides it while the box runs on): the same as Leave, whose
+     * capture is off before this returns; the hangups follow by themselves, each bounded in time. An
+     * invite that only rings is left as Ignore leaves it: nothing is paid.
+     */
+    endForClose: () => {
+      if (view.phase === 'active') void api.leave().catch(() => { /* What was sent stands in the tally. */ });
+      else api.endLocal();
+    },
+
+    /** End without paying anything (the box stopped, the page is locked or gone). Their legs time out. */
     endLocal: () => {
       if (active()) finish();
+    },
+
+    /**
+     * The box stopped, or another one was chosen: every leg still being set up
+     * ends here. Nothing more is sent or paid, and with no leg that runs the
+     * meeting is over and its microphone and camera are off. An invite that
+     * still rings keeps ringing; legs that run go on.
+     */
+    cancelSetup: () => {
+      if (view.phase !== 'active') return;
+      for (const l of legs) if (!terminal(l) && l.state !== 'live' && l.state !== 'reconnecting') closeLeg(l, 'nolink', tr('caSetupStopped'));
+      settle();
     },
 
     /** Closing the ended card waits until nothing is still settling: the tally is never dropped unseen. */
@@ -756,7 +866,8 @@ export function createMeetingEngine(deps: MeetingDeps) {
       switch (m.kind) {
         case CALL_ANSWER: {
           const conn = l.pc;
-          if (!l.outgoing || l.state !== 'ringing' || !conn) return;
+          // It can come before the box has said that our offer went out.
+          if (!l.outgoing || (l.state !== 'ringing' && l.state !== 'placing') || !conn) return;
           clearTimeout(l.timer);
           l.state = 'connecting';
           publish();
@@ -780,4 +891,5 @@ export function createMeetingEngine(deps: MeetingDeps) {
       }
     },
   };
+  return api;
 }
