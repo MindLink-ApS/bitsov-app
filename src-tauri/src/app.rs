@@ -5270,12 +5270,26 @@ async fn get_json_on<T: serde::de::DeserializeOwned>(state: &NodeState, bound: O
     decode(route, status, &body)
 }
 
+/// The starter hub's node id as this build configures it (the one a box it sets up lists);
+/// None without a hub in this build.
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn starter_hub_node_id() -> Option<&'static str> {
+    local_owner::build_starter_hub().map(|hub| hub.node_id)
+}
+
+#[cfg(not(all(desktop, not(feature = "mobile"))))]
+fn starter_hub_node_id() -> Option<&'static str> {
+    option_env!("BITSOV_STARTER_HUB_NODE_ID").filter(|id| !id.is_empty())
+}
+
 async fn read_node_overview(state: &NodeState) -> Result<control::NodeOverview, String> {
     let status: control::NodeStatusResponse = get_json(state, "/status").await?;
     // An invalid report is unknown, never permission to use a different chain.
     let network_reported = status.network.is_some();
     let mut overview = control::NodeOverview::from_status(status, now_ms());
     remember_reported_call_limit(state, &overview);
+    // The hub this build writes into a box it sets up: known by id, never by its label.
+    overview.starter_hub_node_id = starter_hub_node_id();
     // Local seed labels need verified provenance, not a loopback URL alone.
     overview.custody_mode =
         control::custody_mode(overview.custody_mode, verified_local_node(state));

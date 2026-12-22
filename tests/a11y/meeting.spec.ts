@@ -94,10 +94,10 @@ test('two people meet, one job on the screen at a time, with the code in view at
   const presses = { bo: 0, anna: 0 };
   const tap = async (who: 'bo' | 'anna', selector: string) => { presses[who]++; await (who === 'bo' ? bo : anna).locator(selector).first().click(); };
 
-  await inView(bo, '[data-welcome-meet="paste"]', '[data-welcome-meet="added"]', '[data-weekly-ask]');
+  await inView(bo, '[data-welcome-meet="paste"]', '[data-welcome-meet="added"]');
+  // Nobody to write to yet: no amount is asked for.
+  await expect(bo.locator('[data-weekly-ask]:visible')).toHaveCount(0);
   await shot(bo, 'foerste-skaerm');
-  // The amount for the week can wait: "Ikke nu" is not part of the meeting, and nothing is lost by it.
-  await bo.locator('[data-weekly-home] summary').click(); await bo.locator('[data-weekly-later]').click();
 
   await tap('bo', '[data-welcome-meet="added"]');
   await expect(bo.locator('[data-own-name-line]')).toContainText('Bo');
@@ -132,7 +132,7 @@ test('two people meet, one job on the screen at a time, with the code in view at
   await expect(bo.locator('[data-redeemed]')).toBeVisible();
   await shot(bo, 'bo-gemt');
   for (const p of [bo, anna]) await p.evaluate(() => { (window as unknown as { __linked: boolean }).__linked = true; });
-  // What is missing stands with its button, also after "Ikke nu".
+  // What is missing stands with its button, the first time it is asked for.
   await expect(bo.locator('[data-redeemed-approve] [data-weekly-ask]')).toBeVisible({ timeout: 40_000 });
   await expect(bo.locator('[data-weekly-ask]:visible')).toHaveCount(1);
   await inView(bo, '[data-redeemed-next]', '[data-redeemed-approve] [data-weekly-ask]');

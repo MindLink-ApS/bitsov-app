@@ -674,6 +674,10 @@ pub struct NodeOverview {
     /// refused before its review. Absent when the box does not say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lightning_node_pubkey: Option<String>,
+    /// The starter hub's node id as this build configures it (`BITSOV_STARTER_HUB_NODE_ID`,
+    /// the box's `starter.hub_node_id`). The app knows the hub in the list by this id only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starter_hub_node_id: Option<&'static str>,
     /// The running box's own release (`node_release`); absent when the box
     /// does not say it or says something outside the shape.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -814,6 +818,7 @@ impl NodeOverview {
             max_call_minutes: status.max_call_minutes.filter(|m| (1..=CALL_MAX_BLOCKS).contains(&u64::from(*m))),
             lightning_node_pubkey: status.lightning_node_pubkey.as_deref().and_then(ln_key),
             node_version: node_release(status.node_version.as_deref()),
+            starter_hub_node_id: None,
             read_at,
         }
     }

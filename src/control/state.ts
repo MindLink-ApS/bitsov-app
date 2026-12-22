@@ -14,6 +14,7 @@ import { PAY_REFUSAL_REASONS } from './payOnce';
 
 import { ago, estimatedSats, exactAmount, sats, satUnit, shortId } from './format';
 import { contactRevision, petnameOf, petnameShownOf } from './petnames';
+import { isStarterHub } from './starterHub';
 import type {
   ActionError,
   AdmissionPrice,
@@ -55,6 +56,8 @@ export const peerKnownName = (peer: Peer | undefined, id: string): string | null
   contactRevision();
   const own = petnameShownOf(id);
   if (own) return own;
+  // The starter hub, known by its configured id: named in the owner's language, never by its label.
+  if (isStarterHub(id)) return t('contactStarterHub');
   const self = shownSelfName(id, peer ? peer.label : undefined);
   return self ? t('contactSelfNamed', self) : null;
 };

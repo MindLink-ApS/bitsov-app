@@ -97,12 +97,18 @@ export function rememberInvite(
   write(s);
 }
 
-/** True while this box waits for this key to show up. */
+/** Someone this device invited may still answer: they have not shown up, and the invitation has not run out. */
+export function anyInviteWaiting(box: string, now: number): boolean {
+  revision();
+  return (read()[norm(box)] ?? []).some((r) => r.until > now);
+}
+
 /** The name typed on an invite this device sent, while the person has not shown up. */
 export function sentInviteName(box: string, key: string): string | null {
   return read()[norm(box)]?.find((r) => r.key === norm(key))?.name ?? null;
 }
 
+/** True while this box waits for this key to show up. */
 export function invitePending(box: string, key: string): boolean {
   return (read()[norm(box)] ?? []).some((r) => r.key === norm(key));
 }
