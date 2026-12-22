@@ -1,0 +1,9 @@
+/* A returning owner's start page: one calm block in the middle, nothing of the setup. */
+.first-run:has(> .box-starting) { justify-content: center; }
+.box-starting { display: flex; flex-direction: column; align-items: center; gap: var(--s-3); max-width: 460px; text-align: center; }
+.box-starting h1 { font-family: var(--font-display); font-weight: 400; font-size: var(--t-display); letter-spacing: -0.015em; line-height: 1.08; }
+.box-starting h1:focus { outline: none; }
+.box-starting > p { margin: 0; color: var(--muted); font-size: var(--t-lg); line-height: 1.5; text-wrap: balance; }
+.box-starting .quiet-detail { font-size: var(--t-sm); overflow-wrap: anywhere; }
+/* The one button a stopped box needs, beside its line. */
+.money-notice > [data-app-quit] { margin-left: var(--s-2); }
