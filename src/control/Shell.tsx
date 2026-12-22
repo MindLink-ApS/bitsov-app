@@ -103,7 +103,7 @@ import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
-import type { InviteOwnAsk, PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
+import type { InviteOwnAsk, InviteOwnRequest, PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
 import {
   doorCard,
   gateWords,
@@ -11248,8 +11248,23 @@ function NewTrack(props: {
   const [ownAsk, setOwnAsk] = createSignal<{ which: 'create' | 'redeem'; ask: InviteOwnAsk } | null>(null);
   const [cancelled, setCancelled] = createSignal(false);
   const [token, setToken] = createSignal('');
-  // An edit withdraws a stated act that was not yet approved.
-  createEffect(on([invitee, addr, hours, token], () => setOwnAsk(null), { defer: true }));
+  // An edit withdraws a stated act that was not yet approved, and makes any answer still on its
+  // way old: it speaks of what stood here before.
+  let askRevision = 0;
+  let mounted = true;
+  onCleanup(() => { mounted = false; });
+  createEffect(on([invitee, addr, hours, token], () => { askRevision++; setOwnAsk(null); }, { defer: true }));
+  /**
+   * Asks the box to state an act, and gives its answer only while the form is unchanged and only
+   * about the person asked for: an approval never shows another person than the one it signs.
+   */
+  const askOwn = async (request: InviteOwnRequest): Promise<InviteOwnAsk | null> => {
+    const asked = askRevision;
+    const ask = await props.source.inviteOwnAsk(request);
+    if (!mounted || asked !== askRevision) return null;
+    if (request.kind === 'create' && ask.peer.toLowerCase() !== request.invitee.toLowerCase()) throw { code: 'invalid', message: tr('meetStatedOther') };
+    return ask;
+  };
   const [inviteeName, setInviteeName] = createSignal('');
   const [redeemed, setRedeemed] = createSignal<{ inviter: string; addr: string; name: string; at: number } | null>(null);
   const [errs, setErrs] = createStore<{ create?: string; redeem?: string }>({});
@@ -11282,6 +11297,8 @@ function NewTrack(props: {
     const pending = ownAsk();
     if (!pending || pending.which !== which) return;
     const a = pending.ask;
+    // As they stood at the press: what is typed or pasted while Touch ID is up is about someone else.
+    const [invited, form] = [inviteeName(), askRevision];
     void run(which, async () => {
       const known = a.kind === 'invite_create' ? props.contacts()?.has(a.peer.toLowerCase()) ?? true : true;
       const before = props.contacts();
@@ -11290,14 +11307,14 @@ function NewTrack(props: {
       let done;
       try { done = await props.source.inviteOwnApprove(a.op_id, a.approval_message, a.asked); } finally { setOwnAsk(null); }
       if (done.kind === 'invite_create') {
-        rememberInvite(props.ownId, done.invitee, inviteeName(), done.expires_at_ms, { made: Date.now(), present: props.connectedNow(done.invitee), known });
+        rememberInvite(props.ownId, done.invitee, invited, done.expires_at_ms, { made: Date.now(), present: props.connectedNow(done.invitee), known });
         setCancelled(false);
         setMade({ link: done.invite_link, until: done.expires_at_ms, id: done.invite_id, invitee: done.invitee });
       } else if (done.kind === 'invite_accept') {
         rememberAccepted(props.ownId, done.inviter_pubkey, { known: before?.has(done.inviter_pubkey.toLowerCase()) ?? true });
         setRedeemed({ inviter: done.inviter_pubkey, addr: done.addr, name: nameInvitedContact(done.inviter_pubkey), at: Date.now() });
         props.onAccepted();
-        setToken('');
+        if (form === askRevision) setToken('');
       } else {
         setMade(null);
         setCancelled(true);
@@ -11310,7 +11327,8 @@ function NewTrack(props: {
     if (!m?.id) return;
     const id = m.id;
     void run('create', async () => {
-      setOwnAsk({ which: 'create', ask: await props.source.inviteOwnAsk({ kind: 'cancel', invite_id: id }) });
+      const ask = await askOwn({ kind: 'cancel', invite_id: id });
+      if (ask) setOwnAsk({ which: 'create', ask });
     });
   };
   /** The stated act, in the box's own signed fields. */
@@ -11696,16 +11714,18 @@ function NewTrack(props: {
               if (addrRefused()) return;
               if (props.ownInvites) {
                 void run('create', async () => {
-                  setOwnAsk({ which: 'create', ask: await props.source.inviteOwnAsk({ kind: 'create', invitee: invitee(), addr: addr().trim(), hours: hours() }) });
+                  const ask = await askOwn({ kind: 'create', invitee: invitee(), addr: addr().trim(), hours: hours() });
+                  if (ask) setOwnAsk({ which: 'create', ask });
                 });
                 return;
               }
               void run('create', async () => {
-                const known = props.contacts()?.has(invitee().trim().toLowerCase()) ?? true;
-                const v = await props.source.inviteCreate(invitee(), addr().trim(), hours());
+                const [id, name, address] = [invitee().trim().toLowerCase(), inviteeName(), addr().trim()];
+                const known = props.contacts()?.has(id) ?? true;
+                const v = await props.source.inviteCreate(invitee(), address, hours());
                 // Kept on this device so the owner is told when this person first reaches the box.
-                const key = v.invitee || invitee();
-                rememberInvite(props.ownId, key, inviteeName(), v.expires_at_ms, { made: Date.now(), present: props.connectedNow(key), known });
+                const key = v.invitee || id;
+                rememberInvite(props.ownId, key, name, v.expires_at_ms, { made: Date.now(), present: props.connectedNow(key), known });
                 setMade({ link: v.invite_link, until: v.expires_at_ms });
               });
             }}
@@ -11758,20 +11778,22 @@ function NewTrack(props: {
               e.preventDefault();
               if (props.ownInvites) {
                 void run('redeem', async () => {
-                  setOwnAsk({ which: 'redeem', ask: await props.source.inviteOwnAsk({ kind: 'accept', invite: token() }) });
+                  const ask = await askOwn({ kind: 'accept', invite: token() });
+                  if (ask) setOwnAsk({ which: 'redeem', ask });
                 });
                 return;
               }
               void run('redeem', async () => {
                 // Read before the accept: the box adds the inviter to its contacts with it.
                 const before = props.contacts();
+                const form = askRevision;
                 const v = await props.source.inviteRedeem(token());
                 const known = before?.has(v.inviter_pubkey.toLowerCase()) ?? true;
                 rememberAccepted(props.ownId, v.inviter_pubkey, { known });
                 // An invite carries no name: the owner's own name for them, else a short form of the key.
                 setRedeemed({ inviter: v.inviter_pubkey, addr: v.addr, name: nameInvitedContact(v.inviter_pubkey), at: Date.now() });
                 props.onAccepted();
-                setToken('');
+                if (form === askRevision) setToken('');
               });
             }}
           >
