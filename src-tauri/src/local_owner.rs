@@ -953,11 +953,13 @@ pub(crate) async fn restart_and_verify_with(
             return Err(error);
         }
     }
+    let start = state.box_start();
     reauthenticate(state).await?;
     if bootstrap(state).await.is_ok_and(|b| b.state == "bootstrap") {
         return Err("The node did not commit an identity. Cancel and start a new ceremony.".into());
     }
     if fetch_node_id(state).await? != expected {
+        refuse_box(state);
         return Err(
             "The running identity does not match the ceremony. Owner setup is not confirmed."
                 .into(),
@@ -970,7 +972,7 @@ pub(crate) async fn restart_and_verify_with(
         } else {
             NO_TOUCH_ID_NOTE
         };
-        mark_live(state, expected).await?;
+        mark_live(state, expected, start).await?;
         *state.owner.warning.lock().unwrap() = Some(note.into());
         return Ok(());
     }
@@ -984,7 +986,7 @@ pub(crate) async fn restart_and_verify_with(
     // go live; only remote unlock of a home node stays unavailable.
     let warning = if substitute_dependencies { None } else { home_unlock::migrate_local_password(state, expected).await.err() };
     *state.owner.warning.lock().unwrap() = warning;
-    mark_live(state, expected).await
+    mark_live(state, expected, start).await
 }
 /// After a setup step returned (its locks are free): a committed box that did not answer in
 /// time becomes the ordinary launch's box, as if BitSov were opened again. The page shows the
@@ -1010,7 +1012,7 @@ pub fn hand_over(app: &AppHandle<impl tauri::Runtime>, state: &NodeState) -> boo
     }
     true
 }
-async fn mark_live(state: &NodeState, expected: &str) -> Result<(), String> {
+async fn mark_live(state: &NodeState, expected: &str, start: u64) -> Result<(), String> {
     let check = if state.signet_only {
         let generation = *state.remote_connect_generation.borrow();
         let epoch = *state.network_auth_epoch.lock().unwrap();
@@ -1027,14 +1029,19 @@ async fn mark_live(state: &NodeState, expected: &str) -> Result<(), String> {
         }
         accept_signet_candidate_report(state, authority.as_mut().unwrap(), report)?;
     }
-    let mut view = state.pairing_view.lock().unwrap();
-    view.bootstrap = None;
-    if let AuthMode::Paired(session) = &*state.auth.lock().unwrap() {
-        view.scopes = session.scopes.clone();
+    {
+        let mut view = state.pairing_view.lock().unwrap();
+        view.bootstrap = None;
+        if let AuthMode::Paired(session) = &*state.auth.lock().unwrap() {
+            view.scopes = session.scopes.clone();
+        }
     }
-    *state.node_id.lock().unwrap() = Some(expected.into());
-    *state.ready.lock().unwrap() = true;
-    *state.error.lock().unwrap() = None;
+    let signed_in = state.signed_in_to(expected, start, || {
+        *state.node_id.lock().unwrap() = Some(expected.into());
+        *state.ready.lock().unwrap() = true;
+        *state.error.lock().unwrap() = None;
+    });
+    if !signed_in { return Err("The connection changed during owner setup.".into()); }
     *state.owner.pending.lock().unwrap() = None;
     Ok(())
 }
@@ -1691,7 +1698,7 @@ mod lifecycle_tests {
             token: "test".into(),
             expires_at: i64::MAX,
         });
-        mark_live(&state, "expected").await.unwrap();
+        mark_live(&state, "expected", state.box_start()).await.unwrap();
         assert!(state.pairing_view.lock().unwrap().bootstrap.is_none());
         assert_eq!(
             state.pairing_view.lock().unwrap().scopes,

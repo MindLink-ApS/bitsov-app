@@ -98,7 +98,7 @@ pub(super) struct Keeper {
     due: tokio::sync::Notify,
     /// A repair, a restore or the owner setup is starting the box itself.
     changing: std::sync::atomic::AtomicU32,
-    #[cfg(test)]
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
     pub(super) pretend_sleep: AtomicBool,
 }
 
@@ -182,7 +182,7 @@ impl Keeper {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
     pub(super) fn undecided(&self) -> Option<End> { self.book.lock().unwrap().undecided }
 
     pub(super) fn restarting(&self) -> bool { matches!(self.book.lock().unwrap().phase, Phase::Restarting { .. }) }
@@ -394,7 +394,7 @@ async fn wait(state: &NodeState, child: &Arc<SharedChild>, after: Duration) -> b
         let (clock, awake, step) = (SystemTime::now(), Awake::now(), left.min(Duration::from_secs(1)));
         tokio::time::sleep(step).await;
         let woke = slept(clock.elapsed().unwrap_or_default(), awake.elapsed());
-        #[cfg(test)]
+        #[cfg(all(test, desktop, not(feature = "mobile")))]
         let woke = state.box_keeper.pretend_sleep.swap(false, Ordering::SeqCst) || woke;
         left = if woke { after } else { left - step };
     }
@@ -411,7 +411,6 @@ async fn start(app: &AppHandle<impl tauri::Runtime>, child: &Arc<SharedChild>) {
     if !leftover_box::clear(&state, &config).await { return keeper.failed(child, End::Busy); }
     // Whoever answers at this box's address now is not this box, nor one this app may end.
     if health_ok(&state).await { return keeper.failed(child, End::OtherBox); }
-    let known = state.node_id.lock().unwrap().clone();
     let spawned = {
         // A payment or a hang-up still being settled with the box that is gone ends first.
         let _money = state.money.lock().await;
@@ -436,15 +435,8 @@ async fn start(app: &AppHandle<impl tauri::Runtime>, child: &Arc<SharedChild>) {
     if wait_while_starting(&state).await.is_err() { return; }
     // Somebody else's box answers: signing in to it is theirs.
     if !keeper.restarts(child) { return; }
+    // Signs in only to the box that stopped (`same_box`).
     finish_auth(&state, config.parent().unwrap_or(&config)).await;
-    if !keeper.restarts(child) { return; }
-    let now = state.node_id.lock().unwrap().clone();
-    if known.is_some() && now != known {
-        drop_grant(&state);
-        *state.ready.lock().unwrap() = false;
-        *state.token.lock().unwrap() = None;
-        set_error(&state, "The box that came back is not the one that stopped. Nothing is sent through it.");
-    }
     keeper.came_back(child);
 }
 

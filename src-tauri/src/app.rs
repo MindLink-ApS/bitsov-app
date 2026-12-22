@@ -430,6 +430,8 @@ struct NodeState {
     /// Starts this app's own box again after a crash.
     #[cfg(all(desktop, not(feature = "mobile")))]
     box_keeper: box_restart::Keeper,
+    /// Which box this app run has signed in to on this computer (`same_box`).
+    known_box: Mutex<KnownBox>,
     /// A fresh profile: startup created nothing and waits for the owner to
     /// choose this Mac (`node_setup_local`) or a node at home.
     #[cfg(all(desktop, not(feature = "mobile")))]
@@ -1097,7 +1099,7 @@ impl NodeState {
             external: external_node.clone(),
             stopping: box_stop_expected.clone(),
             proven: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(all(test, desktop, not(feature = "mobile")))]
             unproven_ok: test_unproven_answer_ok.clone(),
         });
         // A phone has no box of its own: the pinned transport proves the one it talks to.
@@ -1144,6 +1146,7 @@ impl NodeState {
             box_stop_expected,
             #[cfg(all(desktop, not(feature = "mobile")))]
             box_keeper: Default::default(),
+            known_box: Default::default(),
             #[cfg(all(desktop, not(feature = "mobile")))]
             local_setup_needed: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
@@ -1819,14 +1822,14 @@ struct OwnBox {
     stopping: Arc<AtomicBool>,
     /// The child last seen to be the one that listens.
     proven: Mutex<Option<Arc<SharedChild>>>,
-    #[cfg(test)]
+    #[cfg(all(test, desktop, not(feature = "mobile")))]
     unproven_ok: Arc<AtomicBool>,
 }
 
 #[cfg(all(desktop, not(feature = "mobile")))]
 impl BoxProof for OwnBox {
     fn stands(&self, afresh: bool) -> bool {
-        #[cfg(test)]
+        #[cfg(all(test, desktop, not(feature = "mobile")))]
         if self.unproven_ok.load(Ordering::SeqCst) { return true; }
         if self.elsewhere.load(Ordering::SeqCst) || self.external.lock().unwrap().is_some() { return true; }
         let Some(child) = self.child.lock().unwrap().clone() else { return false };
@@ -1837,6 +1840,92 @@ impl BoxProof for OwnBox {
         *self.proven.lock().unwrap() = proven.then_some(child);
         proven
     }
+}
+
+/// The box on this computer that this app run has signed in to.
+#[derive(Default)]
+struct KnownBox {
+    node_id: Option<String>,
+    /// Counts the processes started for it.
+    start: u64,
+    /// The start that has shown it is that box.
+    shown: Option<u64>,
+}
+
+impl NodeState {
+    fn box_start(&self) -> u64 { self.known_box.lock().unwrap().start }
+
+    /// A restore: from now on this identity, and no other, is the box here.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    fn expect_box(&self, node_id: &str) {
+        let mut known = self.known_box.lock().unwrap();
+        known.node_id = Some(node_id.into());
+        known.shown = None;
+    }
+
+    /// Signed in to `node_id` in the process of `start`: says so (`publish`) in one step with the look
+    /// that it still is. False, with nothing said or remembered, if that is not the box this app
+    /// knows or another process has been started since.
+    fn signed_in_to(&self, node_id: &str, start: u64, publish: impl FnOnce()) -> bool {
+        let mut known = self.known_box.lock().unwrap();
+        if !self.remote_mode.load(Ordering::SeqCst) {
+            if known.start != start || known.node_id.as_ref().is_some_and(|id| id != node_id) { return false; }
+            known.node_id = Some(node_id.into());
+            known.shown = Some(start);
+        }
+        publish();
+        true
+    }
+
+    /// A box this app knows on this computer, and it is not `node_id`.
+    fn knows_another(&self, node_id: &str) -> bool {
+        !self.remote_mode.load(Ordering::SeqCst)
+            && self.known_box.lock().unwrap().node_id.as_ref().is_some_and(|id| id != node_id)
+    }
+}
+
+const WRONG_BOX: &str = "The box that came back is not the one that stopped. Nothing is sent through it.";
+
+/// Whether whoever gave `token` is the box this app run knows on this computer. Asked with the
+/// token still in hand, before it, a session or "ready" is given to anything else here: approvals
+/// that still stand are for that box only, and a data folder that was changed can keep the pairing
+/// and have another identity. A process is asked once; one the developer runs, every time. The first
+/// box of a run is nobody's to compare with. A box elsewhere is pinned by its own link.
+async fn same_box(state: &NodeState, token: &str) -> Result<(), String> {
+    if state.remote_mode.load(Ordering::SeqCst) { return Ok(()); }
+    let (expected, start) = {
+        let known = state.known_box.lock().unwrap();
+        let Some(expected) = known.node_id.clone() else { return Ok(()) };
+        if known.shown == Some(known.start) && state.external_node.lock().unwrap().is_none() { return Ok(()); }
+        (expected, known.start)
+    };
+    let response = state.http.get(format!("{}/identity", state.api_base)).bearer_auth(token)
+        .timeout(Duration::from_secs(5)).send().await.map_err(|e| format!("/identity request failed: {e}"))?;
+    let status = response.status();
+    let body = response.text().await.map_err(|e| format!("/identity response read failed: {e}"))?;
+    // No identity at all is not that box either: its data is gone.
+    let live = if status == reqwest::StatusCode::NOT_FOUND { None } else if !status.is_success() {
+        return Err(api_error("/identity", status, &body));
+    } else {
+        let id = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v["node_id"].as_str().map(str::to_owned));
+        Some(id.ok_or("identity returned no node_id")?)
+    };
+    if live.as_deref() != Some(expected.as_str()) { return Err(WRONG_BOX.into()); }
+    let mut known = state.known_box.lock().unwrap();
+    if known.start == start { known.shown = Some(start); }
+    Ok(())
+}
+
+/// Another box answers as this app's own: it is given nothing, and no approval stands.
+fn wrong_box(state: &NodeState) {
+    refuse_box(state);
+    set_error(state, WRONG_BOX);
+}
+
+fn refuse_box(state: &NodeState) {
+    drop_grant(state);
+    *state.ready.lock().unwrap() = false;
+    *state.token.lock().unwrap() = None;
 }
 
 /// The answer at the box's address is this app's own running child: the one process that
@@ -2123,7 +2212,11 @@ async fn adopt_matching_identity(
     if !health_ok(state).await {
         return Ok(false);
     }
-    reauthenticate(state).await?;
+    let start = state.box_start();
+    match reauthenticate(state).await {
+        Err(error) if error == WRONG_BOX => return Ok(false),
+        other => other?,
+    }
     let live = fetch_node_id(state).await?;
     if live != expected_node_id {
         *state.token.lock().unwrap() = None;
@@ -2132,7 +2225,6 @@ async fn adopt_matching_identity(
     let network_epoch = require_signet_report(state, false).await?;
     let authority = state.network_auth_epoch.lock().unwrap();
     if *authority != network_epoch { return Err("The connection changed during its network check.".into()); }
-    *state.node_id.lock().unwrap() = Some(live);
     // The restored node is live. Reflect the refreshed token's scopes in the
     // view and leave bootstrap, otherwise the renderer can never finish setup.
     {
@@ -2142,8 +2234,12 @@ async fn adopt_matching_identity(
             view.scopes = session.scopes.clone();
         }
     }
-    *state.error.lock().unwrap() = None;
-    *state.ready.lock().unwrap() = true;
+    let signed_in = state.signed_in_to(&live, start, || {
+        *state.node_id.lock().unwrap() = Some(live.clone());
+        *state.error.lock().unwrap() = None;
+        *state.ready.lock().unwrap() = true;
+    });
+    if !signed_in { return Err("The connection changed during its network check.".into()); }
     Ok(true)
 }
 
@@ -2161,6 +2257,9 @@ async fn restart_node(
     let state = app.state::<NodeState>();
     refuse_external(&state)?;
     let _changing = box_restart::changing(&state);
+    // From here only the restored identity is this app's box, and what the last one was allowed is over.
+    state.expect_box(expected_node_id);
+    drop_grant(&state);
     *state.ready.lock().unwrap() = false;
     *state.node_id.lock().unwrap() = None;
     *state.all_in_caps_node.lock().unwrap() = None;
@@ -2721,6 +2820,7 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
     if let Err(error) = prepare_operation_history(data_dir).await {
         return set_error(state, error.message);
     }
+    let start = state.box_start();
     if authenticate(state, data_dir).await.is_err() {
         return;
     }
@@ -2767,6 +2867,7 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
                 Ok(epoch) => epoch,
                 Err(_) => return,
             };
+            if state.knows_another(&node_id) { return wrong_box(state); }
             {
             let authority = state.network_auth_epoch.lock().unwrap();
             if *authority != network_epoch { return; }
@@ -2779,9 +2880,12 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
             *state.home_unlock_state.lock().unwrap() = "ready";
             *state.home_attempts_left.lock().unwrap() = None;
             state.home_locked.store(false, Ordering::SeqCst);
-            *state.node_id.lock().unwrap() = Some(node_id.clone());
-            *state.error.lock().unwrap() = None;
-            *state.ready.lock().unwrap() = true;
+            let signed_in = state.signed_in_to(&node_id, start, || {
+                *state.node_id.lock().unwrap() = Some(node_id.clone());
+                *state.error.lock().unwrap() = None;
+                *state.ready.lock().unwrap() = true;
+            });
+            if !signed_in { return; }
             }
             #[cfg(all(desktop, not(feature = "mobile")))]
             if state.owner.active.load(Ordering::SeqCst) {
@@ -3079,6 +3183,7 @@ fn check_first_run_session(state: &NodeState, session: &PairedSession) -> Result
 /// is 404 — mint via `/auth/local`. Records the outcome in the pairing view.
 async fn authenticate(state: &NodeState, data_dir: &Path) -> Result<(), String> {
     let network_epoch = *state.network_auth_epoch.lock().unwrap();
+    let start = state.box_start();
     let established_remote = state.remote_mode.load(Ordering::SeqCst)
         && matches!(*state.auth.lock().unwrap(), AuthMode::Paired(_));
     // Keep a warm session usable while reauthenticating. A transport failure is
@@ -3104,6 +3209,23 @@ async fn authenticate(state: &NodeState, data_dir: &Path) -> Result<(), String> 
         }
         Err(e) => Err(e),
     };
+    // Whose session this is, before anything here is given it.
+    let outcome = match outcome {
+        Ok(established) => {
+            let token = match &established {
+                Established::Paired { session, .. } => &session.token,
+                Established::LocalFallback { token } => token,
+            };
+            match same_box(state, token).await {
+                Ok(()) => Ok(established),
+                Err(error) => {
+                    if error == WRONG_BOX { wrong_box(state); }
+                    Err(PairError::Local(error))
+                }
+            }
+        }
+        refused => refused,
+    };
     let mut view = PairingView::from_outcome(&outcome);
     match outcome {
         Ok(Established::Paired { session, .. }) => {
@@ -3114,6 +3236,8 @@ async fn authenticate(state: &NodeState, data_dir: &Path) -> Result<(), String> 
             }
             let mut authority = state.network_auth_epoch.lock().unwrap();
             if *authority != network_epoch { return Err("The connection changed during authentication.".into()); }
+            let known = state.known_box.lock().unwrap();
+            if known.start != start { return Err("The connection changed during authentication.".into()); }
             // A new credential is checked again before ordinary requests.
             new_credential_epoch(state, &mut authority);
             *state.network_verified.lock().unwrap() = None;
@@ -3125,6 +3249,8 @@ async fn authenticate(state: &NodeState, data_dir: &Path) -> Result<(), String> 
         Ok(Established::LocalFallback { token }) => {
             let mut authority = state.network_auth_epoch.lock().unwrap();
             if *authority != network_epoch { return Err("The connection changed during authentication.".into()); }
+            let known = state.known_box.lock().unwrap();
+            if known.start != start { return Err("The connection changed during authentication.".into()); }
             new_credential_epoch(state, &mut authority);
             *state.network_verified.lock().unwrap() = None;
             *state.token.lock().unwrap() = Some(token);
@@ -3185,11 +3311,13 @@ async fn refresh_paired(state: &NodeState) -> Result<(), String> {
     };
     let mut session = session;
     let remote = state.remote_mode.load(Ordering::SeqCst);
+    let start = state.box_start();
     let result = if remote {
         pairing::refresh_remote(&mut session, &ctx.client, &ctx.key).await
     } else {
         pairing::refresh(&mut session, &ctx.client, &ctx.key).await
     };
+    if result.is_ok() { same_box(state, &session.token).await.inspect_err(|e| if e == WRONG_BOX { wrong_box(state) })?; }
     let network_report = if state.signet_only && result.is_ok() {
         {
             let current = state.remote_connect_generation.borrow();
@@ -3228,8 +3356,11 @@ async fn refresh_paired(state: &NodeState) -> Result<(), String> {
     }
     check_first_run_session(state, &session)?;
     accept_signet_candidate_report(state, &mut authority, network_report)?;
+    let known = state.known_box.lock().unwrap();
+    if known.start != start { return Err("The connection changed during authentication.".into()); }
     *state.token.lock().unwrap() = Some(session.token.clone());
     *state.auth.lock().unwrap() = AuthMode::Paired(session);
+    drop(known);
     let node = state.node_id.lock().unwrap().clone();
     if let Some(node) = node { home_unlock::remember_binding(state, &node)?; }
     Ok(())
@@ -3297,6 +3428,7 @@ async fn reauthenticate(state: &NodeState) -> Result<(), String> {
 async fn mint_token(state: &NodeState) -> Result<(), String> {
     let network_epoch = *state.network_auth_epoch.lock().unwrap();
     let generation = state.signet_only.then(|| *state.remote_connect_generation.borrow());
+    let start = state.box_start();
     let token = state
         .http
         .post(format!("{}/auth/local", state.api_base))
@@ -3311,6 +3443,7 @@ async fn mint_token(state: &NodeState) -> Result<(), String> {
         .and_then(|t| t.as_str())
         .map(str::to_owned)
         .ok_or_else(|| "auth/local returned no token".to_string())?;
+    same_box(state, &token).await.inspect_err(|e| if e == WRONG_BOX { wrong_box(state) })?;
     let network_report = if state.signet_only {
         require_signet_candidate_report(state, &token).await
     } else { Ok(()) };
@@ -3321,6 +3454,8 @@ async fn mint_token(state: &NodeState) -> Result<(), String> {
     let mut authority = state.network_auth_epoch.lock().unwrap();
     if *authority != network_epoch { return Err("The connection changed during authentication.".into()); }
     accept_signet_candidate_report(state, &mut authority, network_report)?;
+    let known = state.known_box.lock().unwrap();
+    if known.start != start { return Err("The connection changed during authentication.".into()); }
     *state.token.lock().unwrap() = Some(token);
     Ok(())
 }
@@ -13686,6 +13821,15 @@ impl NodeState {
         let child =
             Arc::new(SharedChild::spawn(cmd).map_err(|e| format!("node start failed: {e}"))?);
         self.box_keeper.started();
+        {
+            // A new process has shown nothing yet: what the last one was given is not for it.
+            let mut known = self.known_box.lock().unwrap();
+            known.start += 1;
+            if known.node_id.is_some() {
+                *self.token.lock().unwrap() = None;
+                *self.ready.lock().unwrap() = false;
+            }
+        }
         self.box_stop_expected.store(false, Ordering::SeqCst);
         self.sidecar_terminated.store(false, Ordering::SeqCst);
         self.initialization_refused.store(false, Ordering::SeqCst);

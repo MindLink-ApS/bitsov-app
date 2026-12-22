@@ -68,7 +68,20 @@ fn before_start(plan: &str, routes: Routes) -> Boxed {
         "/health" if up.lock().unwrap().join("up").exists() => (200, "{}".into()),
         "/health" | "/pair/request" => (404, "{}".into()),
         "/auth/local" => (200, r#"{"token":"tok.2"}"#.into()),
-        "/identity" => (200, serde_json::json!({"node_id": OWN}).to_string()),
+        // `identity` names another one (`none`: no identity at all). With `gate` there, the answer
+        // waits for `go` once the question has come (`asked-who`).
+        "/identity" => {
+            let dir = up.lock().unwrap().clone();
+            if dir.join("gate").exists() {
+                std::fs::write(dir.join("asked-who"), "").unwrap();
+                let since = Instant::now();
+                while !dir.join("go").exists() && since.elapsed() < Duration::from_secs(20) { std::thread::sleep(Duration::from_millis(5)); }
+            }
+            match std::fs::read_to_string(dir.join("identity")).unwrap_or_else(|_| OWN.into()).as_str() {
+                "none" => (404, "{}".into()),
+                id => (200, serde_json::json!({"node_id": id}).to_string()),
+            }
+        }
         _ => routes(m, p, b),
     }));
     let dir = _dir.path().to_path_buf();
@@ -529,12 +542,12 @@ async fn a_box_that_is_not_this_apps_child_is_asked_only_whether_it_is_up() {
 /// hand; `stubborn` does not end. `old-runs` is there exactly while it runs.
 const LEFTOVER: &str = r#"#!/bin/bash
 cd "$(dirname "$0")" || exit 9
-touch old-runs
 case "$1" in
   polite) trap 'touch asked; rm -f old-runs; exit 0' TERM ;;
   paying) trap 'touch asked; sleep 0.15; touch settled; rm -f old-runs; exit 0' TERM ;;
   stubborn) trap 'touch asked' TERM ;;
 esac
+touch old-runs
 while [ ! -f old-end ]; do sleep 0.02; done
 rm -f old-runs
 "#;
@@ -711,6 +724,80 @@ async fn a_leftover_that_answers_is_not_trusted_and_is_still_found() {
     assert!(old.has("asked") && !old.has("old-runs"));
 }
 
+// ---- the box that comes back is the one that was here ----------------------
+
+/// A data folder that was changed can keep the pairing and have another identity. On every way
+/// back in, approvals that still stand pay nothing through such a box: a payment made at the very
+/// moment it is asked who it is finds no session, and afterwards nothing stands.
+#[tokio::test]
+async fn a_box_with_another_identity_is_given_nothing_and_no_standing_approval_pays_through_it() {
+    for way in ["restart", "repair", "attached"] {
+        for identity in [C, "none"] {
+            let what = format!("{way}, {identity}");
+            let b = boxed("up up", happy()).await;
+            b.up().await;
+            let state = b.state();
+            finish_auth(&state, &b.dir).await;
+            assert!(state.status_snapshot().ready, "{what}");
+            spend_advance(&state, true).await.unwrap();
+            do_message_send(&state, A, false, "gm", 7000, None).await.unwrap_or_else(|e| panic!("{what}: {}", e.message));
+            let paid = b.posts("/messages/compose");
+            assert_eq!(paid, 1, "{what}: the approval stands");
+
+            std::fs::write(b.dir.join("identity"), identity).unwrap();
+            std::fs::write(b.dir.join("gate"), "").unwrap();
+            let config = b.dir.join("konsensus.toml");
+            let wrong = |s: &NodeState| s.status_snapshot().error.as_deref() == Some(WRONG_BOX);
+            let back = async {
+                match way {
+                    "restart" => b.die(),
+                    "repair" => {
+                        state.stop_for_restart(Duration::from_millis(200));
+                        std::fs::remove_file(b.dir.join("up")).unwrap();
+                        let _ = start_after_repair(b.app.handle(), &state, &config).await;
+                    }
+                    _ => {
+                        *state.external_node.lock().unwrap() = Some(b.dir.clone());
+                        state.pairing_view.lock().unwrap().state = "failed";
+                        let _ = pairing_retry_at(&state, &b.dir).await;
+                    }
+                }
+                b.until(&what, wrong).await;
+            };
+            let pays = async {
+                b.until(&what, |_| b.dir.join("asked-who").exists()).await;
+                assert_eq!((state.token.lock().unwrap().clone(), state.status_snapshot().ready), (None, false), "{what}: nothing before the answer");
+                let sent = do_message_send(&state, A, false, "now", 7000, None).await;
+                std::fs::write(b.dir.join("go"), "").unwrap();
+                sent
+            };
+            let ((), sent) = tokio::join!(back, pays);
+            assert!(sent.is_err(), "{what}");
+            assert!(do_message_send(&state, A, false, "after", 7000, None).await.is_err(), "{what}");
+            assert_eq!(b.posts("/messages/compose"), paid, "{what}");
+            assert_eq!((state.token.lock().unwrap().clone(), state.status_snapshot().ready), (None, false), "{what}");
+            assert!(state.node_grant.lock().unwrap().is_none() && state.autopay.lock().unwrap().ceiling(now_ms()).is_none(), "{what}: no approval stands");
+        }
+    }
+}
+
+/// A restore names the identity it wrote. Whoever still answers with the last one is given
+/// nothing; the restored box is, with no approval left from before.
+#[tokio::test]
+async fn after_a_restore_only_the_restored_identity_is_let_in() {
+    let b = boxed("up", happy()).await;
+    b.up().await;
+    let state = b.state();
+    finish_auth(&state, &b.dir).await;
+    state.expect_box(C);
+    assert_eq!(adopt_matching_identity(&state, C).await, Ok(false));
+    assert_eq!((state.token.lock().unwrap().clone(), state.status_snapshot().ready), (None, false));
+    std::fs::write(b.dir.join("identity"), C).unwrap();
+    assert_eq!(adopt_matching_identity(&state, C).await, Ok(true));
+    let now = state.status_snapshot();
+    assert_eq!((now.ready, now.node_id.as_deref(), now.error), (true, Some(C), None));
+}
+
 // ---- nothing of ours goes to whoever took the box's place -------------------
 
 /// This box's app with a paired session and spending open, and an API that answers in the
@@ -819,10 +906,24 @@ async fn a_payment_whose_box_goes_right_before_the_send_is_known_to_be_unpaid() 
     assert!(spend_journal(&state).unwrap().pending().unwrap().is_none(), "nothing to settle");
 }
 
+/// The proof sees who listens and runs through `lsof` and `ps`, which some sandboxes keep from a
+/// test. There it cannot be tried at all; on GitHub it must be.
+fn cannot_see_who_listens() -> bool {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let us = std::process::id();
+    let listens = ipv4_api_listen_owners(listener.local_addr().unwrap().port()).iter().any(|o| o.pid == us);
+    let runs = std::process::Command::new("ps").args(["-p", &us.to_string(), "-o", "args="]).output().is_ok_and(|out| !out.stdout.is_empty());
+    if listens && runs { return false; }
+    assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "lsof sees us: {listens}, ps: {runs}");
+    eprintln!("SKIPPED: this sandbox hides who listens and what runs (lsof: {listens}, ps: {runs})");
+    true
+}
+
 /// The real proof with a real listening child: it stands while that process lives, and not a
 /// moment longer, also when somebody else has the port at once.
 #[test]
 fn the_proof_is_that_very_child_and_ends_with_it() {
+    if cannot_see_who_listens() { return; }
     const LISTENS: &str = "import socket, sys, time\ns = socket.socket()\ns.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\ns.bind(('127.0.0.1', int(sys.argv[1])))\ns.listen()\nopen(sys.argv[3], 'w').close()\ntime.sleep(60)\n";
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("konsensus.toml");

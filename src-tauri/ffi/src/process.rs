@@ -83,7 +83,10 @@ mod tests {
     /// Run by the test below, from a copy of this program.
     #[test]
     #[ignore = "waits to be asked to end"]
-    fn waits() { std::thread::sleep(std::time::Duration::from_secs(60)); }
+    fn waits() {
+        if let Some(runs) = std::env::var_os("BITSOV_TEST_RUNS") { std::fs::write(runs, "").unwrap(); }
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
 
     /// The app was put in the Trash, or a new version in its place, while its box ran on.
     #[test]
@@ -94,7 +97,20 @@ mod tests {
             let program = dir.join("box");
             std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
             let mut child = std::process::Command::new(&program).args(["--exact", "process::tests::waits", "--ignored"])
-                .stdout(std::process::Stdio::null()).spawn().unwrap();
+                .env("BITSOV_TEST_RUNS", dir.join("runs")).stdout(std::process::Stdio::null()).spawn().unwrap();
+            // It runs its own code first: while it is still being loaded, its file is read by name.
+            let since = std::time::Instant::now();
+            while !dir.join("runs").exists() && child.try_wait().unwrap().is_none() && since.elapsed().as_secs() < 30 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if !dir.join("runs").exists() {
+                assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "the copy did not run");
+                eprintln!("SKIPPED: this sandbox does not run a copied program");
+                let _ = child.kill();
+                let _ = child.wait();
+                std::fs::remove_dir_all(&dir).unwrap();
+                return;
+            }
             let known = running(child.id()).unwrap();
             if deleted { std::fs::remove_file(&program).unwrap() } else {
                 std::fs::rename(&program, dir.join("old-box")).unwrap();
