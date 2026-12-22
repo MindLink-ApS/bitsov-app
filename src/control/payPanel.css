@@ -17,6 +17,7 @@ form.composer[data-composer][data-pay-step] > .composer-panel {
 /* Places a screen reader is taken to, not controls: no ring. */
 .pay-body :is(.panel-head strong, .pay-review):focus { outline: none; }
 .composer-bar.pay-foot { flex: none; width: 100%; padding: var(--s-2) var(--s-3); border-top: 1px solid var(--line); flex-wrap: wrap; justify-content: space-between; gap: var(--s-1) var(--s-3); }
+.composer-panel > [data-pay-precheck] { flex: none; margin: 0; padding: var(--s-2) var(--s-3) 0; }
 .pay-foot > .cost { flex: 1 1 8.5rem; min-width: 0; }
 .pay-foot > .cost .label { white-space: normal; }
 .composer .pay-foot > button { flex: 0 1 auto; max-width: 100%; white-space: normal; }

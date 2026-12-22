@@ -925,17 +925,18 @@ describe('the call engine with paid minutes', () => {
         if (/confirmWithinAgreed\s*:/.test(line) && !/^\s*(\*|\/\/)/.test(line)) armed.push(`${sourceRelativePath(sourceRoot, file)}: ${line.trim()}`);
       }
     }
-    expect(marked).toEqual([
-      // The Ring button's action, named for what it is.
-      'control/Shell.tsx: placeCallByRing: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true); },',
-      // Ring on an ended call.
-      'control/Shell.tsx: callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote, true); }}',
-    ]);
+    // One place marks a call as placed by Ring, after the Ring check (`ringCall`).
+    expect(marked).toEqual(['control/Shell.tsx: void calls.place(peer, media, q, true);']);
     // The session is armed in one place, and only from that mark.
     expect(armed).toEqual(['control/call.ts: confirmWithinAgreed: pays && byRing,']);
     // placeCallByRing, the action that carries the mark, is called only by the Ring buttons' own place().
     const shell = readFileSync(join(__dirname, '..', 'src', 'control', 'Shell.tsx'), 'utf8');
     expect(shell.match(/placeCallByRing\(/g)).toHaveLength(1);
+    // ringCall's callers: the Ring button's action and Ring on an ended call.
+    expect(shell.split('\n').filter((l) => /[^.\w]ringCall\(/.test(l)).map((l) => l.trim())).toEqual([
+      'placeCallByRing: (peer, media, quote) => ringCall(peer, media, quote),',
+      'callAgain={(peer, media, quote) => { if (callGate() === null) ringCall(peer, media, quote); }}',
+    ]);
     expect(shell).not.toMatch(/\bplaceCall\b/);
     expect(shell).toContain('const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCallByRing(props.peer, media, q); };');
     // Ring on an ended call: its one caller is the priced call-again button.
@@ -944,8 +945,9 @@ describe('the call engine with paid minutes', () => {
     expect(again[0]).toContain('data-call-again-confirm');
     // And that place() runs only from the header confirm's Ring button.
     expect(shell.match(/[^.\w]place\(m\)/g)).toHaveLength(1);
-    // Ring also waits while the node's 10-minute spending window cannot take the call (a stricter check, never a looser one).
-    expect(shell).toContain('data-call-confirm={media()} disabled={off() || !priceReady() || velocity()} onClick={() => { if (off() || !priceReady() || velocity()) return; const m = media(); setArmed(null); place(m); }}');
+    // Ring also waits while the node's 10-minute spending window cannot take the call (a stricter check, never a looser one),
+    // and in a beta build while this contact's budget cannot hold the call.
+    expect(shell).toContain('data-call-confirm={media()} disabled={off() || !priceReady() || velocity() || contactShort()} onClick={() => { if (off() || !priceReady() || velocity() || contactShort()) return; const m = media(); setArmed(null); place(m); }}');
   });
 
   it('one action: the host’s hold confirmation can never raise a Touch ID or approval prompt (it would appear while it rings)', async () => {

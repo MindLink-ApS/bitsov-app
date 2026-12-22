@@ -56,7 +56,7 @@ async function openPay(page: Page) {
   await page.locator('[data-composer-plus]').click();
   await page.locator('[data-composer-mode="pay"]').click();
   await page.getByRole('tab', { name: 'Direkte', exact: true }).click();
-  await page.locator('[data-pay-amount]').fill('500');
+  await page.locator('[data-pay-amount]').fill('400');
   await page.locator('[data-pay-pubkey]').fill(NODE);
   await page.locator('[data-pay-note]').fill('Tak for kaffen');
 }
@@ -151,9 +151,9 @@ for (const screen of SCREENS) {
       expect(await paid()).toEqual([]);
       await expect(page.locator('[data-pay-review]')).toBeVisible();
       await page.locator(CONFIRM).dblclick();
-      await expect.poll(paid).toEqual([500000]);
+      await expect.poll(paid).toEqual([400000]);
       await page.waitForTimeout(300);
-      expect(await paid()).toEqual([500000]);
+      expect(await paid()).toEqual([400000]);
       // What came of it can be seen: the receipt is in the chat, and on a phone the panel steps aside for it.
       if (screen.phone) await expect(page.locator(BAR)).toBeVisible();
       await page.waitForTimeout(300);
@@ -171,7 +171,7 @@ for (const screen of SCREENS) {
         await page.evaluate((c) => { (window as unknown as { __refuse: string }).__refuse = c; }, code);
         await page.locator(CONFIRM).click();
         const paying = page.locator('[data-composer-paying]');
-        await expect(paying).toHaveText('Betaler op til 505 sats…');
+        await expect(paying).toHaveText('Betaler op til 405 sats…');
         await page.waitForTimeout(300);
         expect(await readable(page, '[data-composer-paying]'), 'the line about the running payment').toBe(true);
         expect(await page.locator(PAY).isDisabled()).toBe(true);
@@ -204,6 +204,20 @@ for (const screen of SCREENS) {
       expect(await reachable(page, PAY), 'Pay').toBe(true);
     });
 
+    test('a known limit: why Pay is off stands over the button, and nothing asks for what is filled in', async ({ page }) => {
+      await openChat(page, screen);
+      await openPay(page);
+      await page.locator('[data-pay-amount]').fill('5000');
+      const why = page.locator('[data-pay-precheck]');
+      await expect(why).toBeVisible();
+      expect(await page.locator(PAY).isDisabled()).toBe(true);
+      expect(await readable(page, '[data-pay-precheck]'), 'the reason').toBe(true);
+      const [line, button] = [(await why.boundingBox())!, (await page.locator(PAY).boundingBox())!];
+      expect(line.y + line.height).toBeLessThanOrEqual(button.y);
+      await expect(page.locator('[data-send-disabled-reason]')).toHaveCount(0);
+      expect(await page.locator(PAY).getAttribute('aria-describedby')).toBe(await why.getAttribute('id'));
+    });
+
     test('focus follows the panel, the review and the way back', async ({ page }) => {
       await openChat(page, screen);
       const inside = (sel: string) => page.evaluate((s) => !!document.activeElement?.closest(s), sel);
@@ -213,7 +227,7 @@ for (const screen of SCREENS) {
       // A phone never opens its keyboard unasked.
       if (screen.phone) expect(await inside('input, textarea')).toBe(false);
       await page.getByRole('tab', { name: 'Direkte', exact: true }).click();
-      await page.locator('[data-pay-amount]').fill('500');
+      await page.locator('[data-pay-amount]').fill('400');
       await page.locator('[data-pay-pubkey]').fill(NODE);
       await page.locator(PAY).click();
       await expect.poll(() => inside('[data-pay-review]')).toBe(true);
@@ -246,35 +260,47 @@ test.describe('the recipient', () => {
 });
 
 test.describe('movement', () => {
-  /** The composer's height on every frame while `act` changes it, with the time of the last change. */
-  const watch = async (page: Page, act: string) => page.evaluate((sel) => new Promise<{ heights: number[]; ms: number }>((done) => {
+  /**
+   * Presses `act` and walks the movement it starts through its own time, so the heights do not
+   * depend on how many frames this machine draws while it runs.
+   */
+  const walk = (page: Page, act: string) => page.evaluate(async (sel) => {
     const el = document.querySelector('.composer')!;
-    const heights = [el.getBoundingClientRect().height];
+    const height = () => el.getBoundingClientRect().height;
+    const before = height();
     document.querySelector<HTMLElement>(sel)!.click();
-    const start = performance.now();
-    let ms = 0;
-    const frame = () => {
-      const now = performance.now() - start, h = el.getBoundingClientRect().height;
-      if (Math.abs(h - heights[heights.length - 1]) > 0.5) { heights.push(h); ms = now; }
-      if (now < 600) requestAnimationFrame(frame); else done({ heights, ms });
-    };
-    frame();
-  }), act);
+    // The reduced-motion rule leaves 0.01 ms transitions: no movement a person could see.
+    const moves = el.getAnimations().filter((a) => Number(a.effect!.getComputedTiming().duration) > 1);
+    if (moves.length !== 1) return { moves: moves.length, ms: 0, before, heights: [], after: height(), done: !el.hasAttribute('data-moving') };
+    const [move] = moves;
+    move.pause();
+    const ms = Number(move.effect!.getComputedTiming().duration);
+    const heights = [0, 0.25, 0.5, 0.75, 0.999].map((part) => { move.currentTime = ms * part; return height(); });
+    move.play();
+    await move.finished;
+    await new Promise((r) => setTimeout(r));
+    return { moves: 1, ms, before, heights, after: height(), done: !el.hasAttribute('data-moving') };
+  }, act);
   for (const screen of SCREENS.slice(0, 2)) for (const motion of ['no-preference', 'reduce'] as const) {
     test.describe(`${screen.name}, ${motion}`, () => {
       test.use({ ...(screen.phone ? { userAgent: HANDSET } : { isMobile: false, hasTouch: false }), contextOptions: { reducedMotion: motion } });
       test('opens and closes in one short movement, or none', async ({ page }) => {
         await openChat(page, screen);
         for (const act of ['[data-composer-mode="pay"]', '[data-composer-panel="pay"] [data-composer-close]']) {
-          const { heights, ms } = await watch(page, act);
-          const up = heights[heights.length - 1] > heights[0];
-          expect(Math.abs(heights[heights.length - 1] - heights[0])).toBeGreaterThan(80);
-          if (motion === 'reduce') expect(heights.length, act).toBe(2);
-          else {
-            expect(heights.length, act).toBeGreaterThan(3);
-            expect(ms, act).toBeLessThan(320);
-            // One way only: it never overshoots or turns back.
-            expect(heights.every((h, i) => i === 0 || (up ? h >= heights[i - 1] - 0.5 : h <= heights[i - 1] + 0.5)), `${act} ${heights.map(Math.round)}`).toBe(true);
+          const { moves, ms, before, heights, after, done } = await walk(page, act);
+          expect(Math.abs(after - before), act).toBeGreaterThan(80);
+          expect(done, `${act}: it has come to rest`).toBe(true);
+          expect(moves, act).toBe(motion === 'reduce' ? 0 : 1);
+          if (motion !== 'reduce') {
+            expect(ms, act).toBeGreaterThanOrEqual(150);
+            expect(ms, act).toBeLessThanOrEqual(200);
+            // From where it stood to where it ends, one way all the time.
+            const path = [before, ...heights, after], up = after > before;
+            expect(Math.abs(heights[0] - before), `${act}: starts where it stood`).toBeLessThan(2);
+            expect(Math.abs(heights[4] - after), `${act}: ends without a jump`).toBeLessThan(4);
+            expect(path.every((h, i) => i === 0 || (up ? h >= path[i - 1] - 0.5 : h <= path[i - 1] + 0.5)), `${act} ${path.map(Math.round)}`).toBe(true);
+            expect(Math.abs(heights[1] - before), `${act}: it moves on the way`).toBeGreaterThan(8);
+            expect(Math.abs(after - heights[1]), `${act}: and is not there at once`).toBeGreaterThan(8);
           }
           await page.waitForTimeout(100);
         }

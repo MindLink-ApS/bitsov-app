@@ -52,7 +52,7 @@ const PAY = '[data-composer-panel="pay"] [data-send]';
 const NOTE = '[data-composer-note]';
 const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 
-async function confirm(phone: boolean, answer: (dest: unknown, msat: number) => Promise<PaymentReceipt>) {
+async function openReview(phone: boolean, answer: (dest: unknown, msat: number) => Promise<PaymentReceipt>) {
   vi.useFakeTimers();
   setLanguagePref('da');
   if (phone) {
@@ -71,11 +71,15 @@ async function confirm(phone: boolean, answer: (dest: unknown, msat: number) => 
   $('[data-composer-mode="pay"]')!.click();
   [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((b) => b.textContent === 'Direkte')!.click();
   fill('[data-pay-pubkey]', '02' + '11'.repeat(32));
-  fill('[data-pay-amount]', '500');
+  fill('[data-pay-amount]', '400');
   await vi.waitFor(() => expect($<HTMLButtonElement>(PAY)!.disabled).toBe(false));
   const before = cards();
   $(PAY)!.click();
   await tick();
+  return { source, pay, before };
+}
+async function confirm(phone: boolean, answer: (dest: unknown, msat: number) => Promise<PaymentReceipt>) {
+  const { pay, before } = await openReview(phone, answer);
   $('[data-pay-confirm]')!.click();
   await tick();
   expect(pay).toHaveBeenCalledTimes(1);
@@ -96,7 +100,7 @@ for (const phone of [true, false]) {
         expect(document.querySelectorAll(NOTE)).toHaveLength(1);
         expect(text(NOTE).startsWith(NOTHING) || text(NOTE).endsWith(NOTHING)).toBe(true);
         expect(text(NOTE)).toContain(why!);
-        expect($<HTMLInputElement>('[data-pay-amount]')!.value, 'what was typed is kept').toBe('500');
+        expect($<HTMLInputElement>('[data-pay-amount]')!.value, 'what was typed is kept').toBe('400');
       } else {
         expect(cards(), 'a card in the chat').toBe(before + 1);
         expect(mode(), 'a phone shows the chat').toBe(phone ? 'message' : 'pay');
@@ -113,7 +117,7 @@ for (const phone of [true, false]) {
           if (phone) $('[data-composer-mode="pay"]')!.click();
           await tick(50);
           fill('[data-pay-pubkey]', '02' + '11'.repeat(32));
-          fill('[data-pay-amount]', '500');
+          fill('[data-pay-amount]', '400');
           await tick(50);
           expect($<HTMLButtonElement>(PAY)!.disabled).toBe(true);
           expect(text('[data-send-disabled-reason]')).toContain('kendes ikke endnu');
@@ -125,19 +129,42 @@ for (const phone of [true, false]) {
       expect(pay).toHaveBeenCalledTimes(1);
     });
 
+    it('a limit reached while the review is open turns Confirm off and says why over it', async () => {
+      const { source, pay } = await openReview(phone, receipt('settled'));
+      const now = $<HTMLButtonElement>('[data-pay-confirm]')!;
+      expect(now.disabled).toBe(false);
+      expect($('[data-pay-precheck]')).toBeNull();
+      const budget = source.budgetStatus;
+      source.budgetStatus = async () => ({ ...await budget(), ceiling_msat: 100_000 });
+      await vi.waitFor(() => expect($('[data-pay-precheck]')).not.toBeNull(), { timeout: 20_000 });
+      const off = $<HTMLButtonElement>('[data-pay-confirm]')!, why = $('[data-pay-precheck]')!;
+      expect(off.disabled).toBe(true);
+      expect(off.getAttribute('aria-describedby')).toContain(why.id);
+      expect(why.compareDocumentPosition(off) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      off.click();
+      await tick(50);
+      expect(pay).not.toHaveBeenCalled();
+      // Back: the same reason over Pay, and nothing asks for what is filled in.
+      $('[data-pay-back]')!.click();
+      await tick();
+      expect($<HTMLButtonElement>(PAY)!.disabled).toBe(true);
+      expect($('[data-pay-precheck]')).not.toBeNull();
+      expect($('[data-send-disabled-reason]')).toBeNull();
+    });
+
     it('says at once what is on its way, and after 10 s not to pay again, until the result', async () => {
       let answer!: (r: PaymentReceipt) => void;
       const { pay } = await confirm(phone, () => new Promise((r) => { answer = r; }));
       const line = () => text('[data-composer-paying]');
-      expect(line()).toBe('Betaler op til 505 sats…');
+      expect(line()).toBe('Betaler op til 405 sats…');
       await tick(STILL_SENDING_MS - 200);
-      expect(line()).toBe('Betaler op til 505 sats…');
+      expect(line()).toBe('Betaler op til 405 sats…');
       await tick(400);
       expect(line()).toBe('Betaler stadig. Betal ikke igen.');
       await tick(60_000);
       expect(line()).toBe('Betaler stadig. Betal ikke igen.');
       expect($<HTMLButtonElement>(PAY)!.disabled).toBe(true);
-      answer({ method: 'keysend', amount_msat: 500_000, status: 'settled', paid_at_ms: Date.now() });
+      answer({ method: 'keysend', amount_msat: 400_000, status: 'settled', paid_at_ms: Date.now() });
       await tick(50);
       expect($('[data-composer-paying]')).toBeNull();
       expect($('[data-pay-settled]')).not.toBeNull();

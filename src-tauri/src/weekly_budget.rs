@@ -155,14 +155,41 @@ pub(crate) fn self_prompt(view: &View) -> String {
     format!("{} · On this Mac, the box’s only owner device", lines(view.terms()).join(" · "))
 }
 
-/// What this app asks for (ownerApproval.ts `WEEKLY_BUDGET_TERMS`), the
-/// numbers its card states. A self approval signs nothing else.
-pub(crate) const ASKED: Terms = Terms {
+/// What this app asks for (ownerApproval.ts `WEEKLY_BUDGET_TERMS_STANDARD`),
+/// the numbers its card states. A self approval signs nothing else.
+pub(crate) const STANDARD: Terms = Terms {
     weekly_msat: 17_500_000,
     daily_msat: 2_500_000,
     per_call_max_msat: 700_000,
     days: 7,
 };
+
+/// What the node signs in a weekly budget today, compiled in so a test holds
+/// every card to it: a daily cap of at most 2,500 sats, a per-payment cap of
+/// at most the daily cap, at most seven days, and a week of at most the daily
+/// cap times the days. Anything above is refused, not shrunk.
+pub(crate) const NODE_WEEKLY_MAX_DAILY_MSAT: u64 = 2_500_000;
+pub(crate) const NODE_WEEKLY_MAX_DAYS: u32 = 7;
+
+/// With VITE_BETA_SPEND_LIMITS (ownerApproval.ts `WEEKLY_BUDGET_TERMS_BETA`).
+/// The requested beta figures (`budget::BETA_PER_PAYMENT_MSAT`,
+/// `budget::BETA_WEEK_MSAT`) are above what the node signs, so the card asks
+/// for the node's own ceiling, and its lines state that number: what is
+/// signed is what is shown.
+pub(crate) const BETA: Terms = Terms {
+    weekly_msat: NODE_WEEKLY_MAX_DAILY_MSAT * NODE_WEEKLY_MAX_DAYS as u64,
+    daily_msat: NODE_WEEKLY_MAX_DAILY_MSAT,
+    per_call_max_msat: NODE_WEEKLY_MAX_DAILY_MSAT,
+    days: NODE_WEEKLY_MAX_DAYS,
+};
+
+pub(crate) const fn asked(beta: bool) -> Terms {
+    if beta { BETA } else { STANDARD }
+}
+
+/// What this build's card asks for. A budget already approved keeps its own
+/// numbers: a new card is a new Touch ID approval.
+pub(crate) const ASKED: Terms = asked(crate::budget::beta_spend_limits());
 
 /// Every check before a self-approval prompt: the node's view is this
 /// pairing's own self-approval request, pending, for exactly the terms this
