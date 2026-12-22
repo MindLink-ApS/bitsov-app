@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   browserEncode, fitPicture, isPicture, jpegInfo, megabytes, pngInfo, PHOTO_DATA_URL_MAX_BYTES, PHOTO_EDGES, PHOTO_MAX_EDGE, PHOTO_MAX_PIXELS,
-  PHOTO_QUALITIES, PHOTO_TARGET_BYTES, stripJpeg, stripPng, type Encode,
+  PHOTO_QUALITIES, PHOTO_TARGET_BYTES, placeLine, stripJpeg, stripPng, type Encode, type FitResult, type PlaceLine,
 } from '../src/control/photoFit';
 import { FILE_MAX_BYTES } from '../src/control/voice';
 
@@ -89,7 +89,7 @@ describe('a picture that fits goes as it is, without its place data', () => {
     expect(ascii(out).endsWith('IEND.B`.')).toBe(true);
   });
 
-  it('a GIF or WebP that fits goes untouched, and nothing is said about what it carries', async () => {
+  it('a GIF or WebP that fits goes untouched, and is not said to be clean', async () => {
     const gif = new File(['GIF89a'], 'wave.gif', { type: 'image/gif' });
     const r = await fitPicture(gif, { encode: () => { throw new Error('no encode'); } });
     expect(r).toEqual({ kind: 'as_is', file: gif, clean: false });
@@ -175,7 +175,7 @@ describe('HEIC', () => {
   it('a HEIC this window cannot read: one that fits goes as before; one over the limit is refused', async () => {
     const cannot: Encode = async () => { throw new Error('undecodable'); };
     const small = new File([new Uint8Array(64)], 'IMG_0005.heic', { type: 'image/heic' });
-    expect(await fitPicture(small, { encode: cannot })).toEqual({ kind: 'as_is', file: small, clean: false, heic: true });
+    expect(await fitPicture(small, { encode: cannot })).toEqual({ kind: 'as_is', file: small, clean: false });
     expect(await fitPicture(big(new Uint8Array(64), 'IMG_0006.heic', 'image/heic', 3_000_000), { encode: cannot })).toEqual({ kind: 'refused', why: 'undecodable' });
   });
 
@@ -227,6 +227,69 @@ describe('the image element fallback (the app shows images from data: only, neve
   it('the source says no blob: anywhere it gives an image', () => {
     const src = readFileSync(resolve(__dirname, '../src/control/photoFit.ts'), 'utf8');
     expect(src).not.toMatch(/createObjectURL/);
+  });
+});
+
+/** The fixture with fill bytes (extra 0xFF) before every marker after the start, the picture data's too. */
+function withFill(b: Uint8Array): Uint8Array {
+  const out: number[] = [0xff, 0xd8];
+  let i = 2;
+  while (i < b.length) {
+    const marker = b[i + 1];
+    out.push(0xff, 0xff, 0xff);
+    if (marker === 0xda) { out.push(...b.subarray(i)); break; }
+    const len = (b[i + 2] << 8) | b[i + 3];
+    out.push(...b.subarray(i, i + 2 + len));
+    i += 2 + len;
+  }
+  return Uint8Array.from(out);
+}
+
+describe('fill bytes between JPEG blocks', () => {
+  it('are read and stripped by the same walk: the EXIF with GPS goes, the picture data stays', async () => {
+    const filled = withFill(JPEG);
+    expect(filled.length).toBeGreaterThan(JPEG.length);
+    expect(hasGpsTag(filled)).toBe(true);
+    expect(jpegInfo(filled)).toEqual(jpegInfo(JPEG));
+    const out = stripJpeg(filled)!;
+    expect(out).not.toBeNull();
+    expect(hasGpsTag(out)).toBe(false);
+    expect(jpegInfo(out)!.orientation).toBe(6);
+    expect(Array.from(scan(out)!)).toEqual(Array.from(scan(JPEG)!));
+    const r = await fitPicture(new File([new Uint8Array(filled)], 'filled.jpg', { type: 'image/jpeg' }));
+    expect(r.kind === 'as_is' && r.clean).toBe(true);
+    if (r.kind === 'as_is') expect(hasGpsTag(await bytes(r.file))).toBe(false);
+  });
+});
+
+describe('every kind of picture, what comes out, and the one line about place data', () => {
+  const drawn = () => fakeEncoder(() => 400_000).encode;
+  const cannot: Encode = async () => { throw new Error('undecodable'); };
+  const slow: Encode = async () => { throw new Error('timeout'); };
+  const brokenJpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x40, 0x45, 0x78]);
+  const brokenPng = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  type Row = [string, () => File, Encode, FitResult['kind'], PlaceLine | null];
+  const rows: Row[] = [
+    ['JPEG with GPS that fits', () => new File([new Uint8Array(JPEG)], 'a.jpg', { type: 'image/jpeg' }), cannot, 'as_is', 'photoNoPlace'],
+    ['JPEG with fill bytes that fits', () => new File([new Uint8Array(withFill(JPEG))], 'b.jpg', { type: 'image/jpeg' }), cannot, 'as_is', 'photoNoPlace'],
+    ['JPEG that cannot be walked, fits', () => new File([new Uint8Array(brokenJpeg)], 'c.jpg', { type: 'image/jpeg' }), cannot, 'as_is', 'photoPlaceMayBeIn'],
+    ['JPEG over the limit', () => big(JPEG, 'd.jpg', 'image/jpeg', 3_000_000), drawn(), 'smaller', 'photoNoPlace'],
+    ['PNG with a text chunk that fits', () => new File([new Uint8Array(PNG)], 'e.png', { type: 'image/png' }), cannot, 'as_is', 'photoNoPlace'],
+    ['PNG that cannot be walked, fits', () => new File([new Uint8Array(brokenPng)], 'f.png', { type: 'image/png' }), cannot, 'as_is', 'photoPlaceMayBeIn'],
+    ['GIF that fits', () => new File(['GIF89a'], 'g.gif', { type: 'image/gif' }), cannot, 'as_is', 'photoPlaceMayBeIn'],
+    ['WebP that fits', () => new File(['RIFF....WEBP'], 'h.webp', { type: 'image/webp' }), cannot, 'as_is', 'photoPlaceMayBeIn'],
+    ['WebP over the limit', () => big(new Uint8Array(16), 'i.webp', 'image/webp', 3_000_000), drawn(), 'smaller', 'photoNoPlace'],
+    ['HEIC this window reads', () => new File([new Uint8Array(64)], 'j.heic', { type: 'image/heic' }), drawn(), 'smaller', 'photoNoPlace'],
+    ['HEIC this window cannot read, fits', () => new File([new Uint8Array(64)], 'k.heic', { type: 'image/heic' }), cannot, 'as_is', 'photoPlaceMayBeIn'],
+    ['HEIC that fails otherwise, fits', () => new File([new Uint8Array(64)], 'l.heic', { type: 'image/heic' }), slow, 'refused', null],
+    ['HEIC this window cannot read, over the limit', () => big(new Uint8Array(64), 'm.heic', 'image/heic', 3_000_000), cannot, 'refused', null],
+  ];
+  it.each(rows)('%s → %s, line %s', async (_name, make, encode, kind, line) => {
+    const r = await fitPicture(make(), { encode });
+    expect(r.kind).toBe(kind);
+    expect(r.kind === 'as_is' || r.kind === 'smaller' ? placeLine(r) : null).toBe(line);
+    // Said clean only when what goes has no GPS tag left.
+    if ((r.kind === 'as_is' || r.kind === 'smaller') && r.clean) expect(hasGpsTag(await bytes(r.file))).toBe(false);
   });
 });
 

@@ -42,9 +42,10 @@ export type Encode = (source: Blob, opts: { maxEdge: number; quality: number; ma
 export type FitResult =
   /** Not a picture: the old rules hold. */
   | { kind: 'not_picture' }
-  /** Fits as it is; `clean` when its place data was taken out (or it had none). `heic`: a HEIC
-   * this window cannot read, sent as the original, so its place data may be in it. */
-  | { kind: 'as_is'; file: File; clean: boolean; heic?: true }
+  /** Fits as it is; `clean` only when its place data was proven taken out (a JPEG or PNG walked
+   * and stripped). Anything else (GIF, WebP, a HEIC this window cannot read, bytes that cannot
+   * be walked) goes as the original, and its line says place data may be in it (`placeLine`). */
+  | { kind: 'as_is'; file: File; clean: boolean }
   /** Drawn again to fit (or HEIC turned into JPEG); never any place data. */
   | { kind: 'smaller'; file: File; clean: true }
   /** `failed`: it could be read but not made ready (too slow, or the canvas gave nothing). */
@@ -58,25 +59,47 @@ export function isPicture(file: Pick<File, 'name' | 'type'>): boolean {
 }
 const isHeic = (f: Pick<File, 'name' | 'type'>) => /^image\/hei[cf]/i.test(f.type) || HEIC.test(f.name);
 
-/** A JPEG's size and turn read from its own bytes; null when it is not a JPEG. */
-export function jpegInfo(b: Uint8Array): { width: number; height: number; orientation: number } | null {
+/** One JPEG block: its marker, where its 0xFF is, and where it ends (exclusive). */
+type JpegBlock = { marker: number; at: number; end: number };
+
+/**
+ * The one walk over a JPEG's blocks, for reading and for stripping alike. Fill bytes (any run of
+ * 0xFF before a marker) are skipped. `scan` is where the picture data starts (its FF DA), or -1
+ * when the bytes end or break first (`blocks` then holds what came before). Null: not a JPEG.
+ */
+function walkJpeg(b: Uint8Array): { blocks: JpegBlock[]; scan: number } | null {
   if (b[0] !== 0xff || b[1] !== 0xd8) return null;
-  let orientation = 1;
+  const blocks: JpegBlock[] = [];
   let i = 2;
-  while (i + 4 <= b.length) {
-    if (b[i] !== 0xff) return null;
-    const marker = b[i + 1];
-    if (marker === 0xff) { i += 1; continue; }
-    if (marker === 0xd9 || marker === 0xda) break;
-    const len = (b[i + 2] << 8) | b[i + 3];
-    if (len < 2 || i + 2 + len > b.length) return null;
-    if (marker === 0xe1) orientation = exifOrientation(b.subarray(i + 4, i + 2 + len)) ?? orientation;
-    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      const height = (b[i + 5] << 8) | b[i + 6];
-      const width = (b[i + 7] << 8) | b[i + 8];
-      return { width, height, orientation };
+  while (i < b.length) {
+    if (b[i] !== 0xff) return { blocks, scan: -1 };
+    let m = i + 1;
+    while (m < b.length && b[m] === 0xff) m++;
+    if (m >= b.length) break;
+    const marker = b[m];
+    if (marker === 0xda) return { blocks, scan: m - 1 };
+    if (marker === 0xd9 || marker === 0x00) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { blocks.push({ marker, at: m - 1, end: m + 1 }); i = m + 1; continue; }
+    if (m + 2 >= b.length) break;
+    const len = (b[m + 1] << 8) | b[m + 2];
+    const end = m + 1 + len;
+    if (len < 2 || end > b.length) break;
+    blocks.push({ marker, at: m - 1, end });
+    i = end;
+  }
+  return { blocks, scan: -1 };
+}
+
+/** A JPEG's size and turn read from its own bytes (the start is enough); null when it is not a JPEG. */
+export function jpegInfo(b: Uint8Array): { width: number; height: number; orientation: number } | null {
+  const walk = walkJpeg(b);
+  if (!walk) return null;
+  let orientation = 1;
+  for (const { marker, at, end } of walk.blocks) {
+    if (marker === 0xe1) orientation = exifOrientation(b.subarray(at + 4, end)) ?? orientation;
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc && end - at >= 9) {
+      return { width: (b[at + 7] << 8) | b[at + 8], height: (b[at + 5] << 8) | b[at + 6], orientation };
     }
-    i += 2 + len;
   }
   return null;
 }
@@ -118,22 +141,17 @@ function orientationOnly(orientation: number): Uint8Array {
  */
 export function stripJpeg(b: Uint8Array): Uint8Array | null {
   const info = jpegInfo(b);
-  if (!info) return null;
+  const walk = walkJpeg(b);
+  if (!info || !walk || walk.scan < 0) return null;
   const parts: Uint8Array[] = [b.subarray(0, 2)];
-  // The turn goes right after JFIF's own block when there is one, else first.
+  // The turn goes right after JFIF's own block when it comes first, else first.
   let turn = info.orientation !== 1 ? orientationOnly(info.orientation) : null;
-  if (turn && b[3] !== 0xe0) { parts.push(turn); turn = null; }
-  let i = 2;
-  while (i + 4 <= b.length) {
-    const marker = b[i + 1];
-    if (marker === 0xda) { parts.push(b.subarray(i)); break; }
-    const len = (b[i + 2] << 8) | b[i + 3];
-    if (b[i] !== 0xff || len < 2 || i + 2 + len > b.length) return null;
-    const drop = marker === 0xe1 || marker === 0xed || marker === 0xfe;
-    if (!drop) parts.push(b.subarray(i, i + 2 + len));
+  if (turn && walk.blocks[0]?.marker !== 0xe0) { parts.push(turn); turn = null; }
+  for (const { marker, at, end } of walk.blocks) {
+    if (marker !== 0xe1 && marker !== 0xed && marker !== 0xfe) parts.push(b.subarray(at, end));
     if (turn && marker === 0xe0) { parts.push(turn); turn = null; }
-    i += 2 + len;
   }
+  parts.push(b.subarray(walk.scan));
   return concat(parts);
 }
 
@@ -208,7 +226,8 @@ export async function fitPicture(file: File, opts: { encode?: Encode; limit?: nu
     if (jpeg) return { kind: 'as_is', file: fileOf(jpeg, file.name, 'image/jpeg'), clean: true };
     const png = stripPng(b);
     if (png) return { kind: 'as_is', file: fileOf(png, file.name, 'image/png'), clean: true };
-    // GIF, WebP and the rest go as they are; nothing is said about what they carry.
+    // GIF, WebP, and JPEG or PNG bytes that cannot be walked go as they are: their line says
+    // place data may be in them.
     return { kind: 'as_is', file, clean: false };
   }
   const head = await bytesOf(file.slice(0, 256 * 1024));
@@ -222,7 +241,7 @@ export async function fitPicture(file: File, opts: { encode?: Encode; limit?: nu
       catch (e) {
         const why = e instanceof Error ? e.message : '';
         // Only "this window cannot read it" lets a fitting HEIC go as the original (said so).
-        if (why === 'undecodable') return heic && file.size <= limit ? { kind: 'as_is', file, clean: false, heic: true } : { kind: 'refused', why: 'undecodable' };
+        if (why === 'undecodable') return heic && file.size <= limit ? { kind: 'as_is', file, clean: false } : { kind: 'refused', why: 'undecodable' };
         return { kind: 'refused', why: why === 'too_many_pixels' ? 'too_many_pixels' : 'failed' };
       }
       if (out.size <= target) return { kind: 'smaller', file: fileOf(out, jpegName(file.name), 'image/jpeg'), clean: true };
@@ -230,6 +249,13 @@ export async function fitPicture(file: File, opts: { encode?: Encode; limit?: nu
   }
   return { kind: 'refused', why: 'too_large' };
 }
+
+export type PlaceLine = 'photoNoPlace' | 'photoPlaceMayBeIn';
+/**
+ * The one rule for what a picture that goes says about place data: "without location data" only
+ * when it was stripped or drawn again; every other picture says it may be in it.
+ */
+export const placeLine = (fit: { clean: boolean }): PlaceLine => (fit.clean ? 'photoNoPlace' : 'photoPlaceMayBeIn');
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {

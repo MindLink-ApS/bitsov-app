@@ -21,7 +21,10 @@ import { OwnerApprovalSheets } from './OwnerApprovalSheet';
 import { FirstSpendSheet, type FirstSpendChoice } from './FirstSpendSheet';
 import { createAmountDraft } from './amountDraft';
 import { t as tr, possessive, type CopyKey, language, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
-import { dataUrlOf, fitPicture, isPicture, megabytes } from './photoFit';
+import { dataUrlOf, fitPicture, isPicture, megabytes, placeLine, type PlaceLine } from './photoFit';
+
+/** A picture made ready here: whether it was made smaller, its one line about place data, its preview, and where it was chosen. */
+type ChosenPhoto = { smaller: boolean; placeLine: PlaceLine; preview: string | null; place: string };
 import { CallRepairs } from './CallRepairs';
 import { checkFacts, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
 import { hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
@@ -7450,7 +7453,8 @@ function Composer(props: {
   // A request refused for an unsaved recovery phrase: the same line, note and button as Receive.
   const [wordsHeld, setWordsHeld] = createSignal(false);
   const [weeklyHere, setWeeklyHere] = createSignal(false);
-  const noteCalm = () => noteSaid() === tr('weeklyApprovedPressSend');
+  // Calm, not an error: Send is the one thing left, or a chosen picture is being made ready.
+  const noteCalm = () => noteSaid() === tr('weeklyApprovedPressSend') || noteSaid() === tr('photoPreparing');
   // The weekly budget asked for here is approved and open: its card goes, and the one thing left
   // to press is Send (the words stayed in the field). Said once, in the field's own note.
   createEffect(on(() => weeklyHere() && props.actions.weeklyNeeded?.() === false, (done) => {
@@ -7482,13 +7486,16 @@ function Composer(props: {
   // The invoice just created here, offered to send in chat as an ordinary message.
   const [created, setCreated] = createSignal<InvoiceView | null>(null);
   // file
-  const [file, setFile] = createSignal<File | null>(null);
-  /** The picture made ready from the chosen one: only while it is the file that goes. */
-  const [photo, setPhoto] = createSignal<{ file: File; smaller: boolean; clean: boolean; heicAsIs: boolean; preview: string | null; place: string } | null>(null);
+  // The file that goes and, when it is a picture made ready here, what was found about it: one
+  // value with one setter, so the picture's facts never outlive (or outlast) its file.
+  const [chosen, setChosen] = createSignal<{ file: File; photo: ChosenPhoto | null } | null>(null);
+  const file = () => chosen()?.file ?? null;
+  const photo = () => chosen()?.photo ?? null;
+  const setFile = (f: File | null, p: ChosenPhoto | null = null) => setChosen(f ? { file: f, photo: p } : null);
   /** The box and contact a picture is prepared for: its result lands only there. */
   const photoPlace = () => `${props.ownId}\n${trackKey(props.track)}`;
   /** A file goes only where it was prepared; a file that is not a prepared picture has no place. */
-  const photoHere = (f: File | null) => { const p = untrack(photo); return !p || p.file !== f || p.place === untrack(photoPlace); };
+  const photoHere = (f: File | null) => { const c = untrack(chosen); return !c?.photo || c.file !== f || c.photo.place === untrack(photoPlace); };
   let photoPending = false;
   let fileInput: HTMLInputElement | undefined;
   let draftInput: HTMLTextAreaElement | undefined;
@@ -7608,7 +7615,7 @@ function Composer(props: {
   // the place it was chosen for, so its late result is dropped and nothing of it stays here.
   createEffect(on(photoPlace, () => {
     attachmentEdit++;
-    if (untrack(photo)) { setPhoto(null); setFile(null); if (fileInput) fileInput.value = ''; }
+    if (untrack(photo)) { setFile(null); if (fileInput) fileInput.value = ''; }
     if (photoPending) { photoPending = false; setNote(null); }
   }, { defer: true }));
   // Leaving the window stops an active recording (clip stays as an unsent
@@ -9627,7 +9634,7 @@ function Composer(props: {
           const frozenCap = shown().msat!;
           // Once more where it goes: a picture prepared for another box or contact never goes here.
           if (!photoHere(frozenFile)) {
-            setPhoto(null); setFile(null); if (fileInput) fileInput.value = '';
+            setFile(null); if (fileInput) fileInput.value = '';
             setNote(tr('photoChooseAgain'));
             break;
           }
@@ -10017,7 +10024,6 @@ function Composer(props: {
           attachmentEdit++;
           composerRevision++; withdrawSelf();
           const picked = e.currentTarget.files?.[0] ?? null;
-          setPhoto(null);
           // A picture is made to fit and cleared of place data first (photoFit); the bytes that
           // come out are the ones priced, approved and sent. Another choice starts over.
           if (picked && isPicture(picked)) {
@@ -10049,8 +10055,7 @@ function Composer(props: {
               photoPending = false;
               composerRevision++; withdrawSelf();
               setNote(null);
-              setPhoto(fit.kind === 'not_picture' ? null : { file: ready, smaller: fit.kind === 'smaller', clean: fit.clean, heicAsIs: fit.kind === 'as_is' && fit.heic === true, preview, place });
-              setFile(ready);
+              setFile(ready, fit.kind === 'not_picture' ? null : { smaller: fit.kind === 'smaller', placeLine: placeLine(fit), preview, place });
             }, () => {
               if (!current()) return;
               photoPending = false;
@@ -10094,14 +10099,14 @@ function Composer(props: {
                 <Show when={file()} fallback={<span class="hint">{recording() ? tr('uiRecordingUpTo', duration(recording()?.rec.limitMs ?? VOICE_MAX_MS)) : tr('uiChooseAFileFor', props.name)}</span>}>
                   {(f) => (
                     <Show when={voicePreview()} fallback={
-                      <Show when={photo()?.file === f() ? photo() : null} fallback={<span class="file-name">{f().name}</span>}>
+                      <Show when={photo()} fallback={<span class="file-name">{f().name}</span>}>
                         {(p) => (
                           <span class="photo-chip" data-photo-chip>
                             <Show when={p().preview}>{(src) => <img class="photo-preview" src={src()} alt={tr('photoPreview')} data-photo-preview />}</Show>
                             <span class="file-name">{f().name}</span>
                             <Show when={p().smaller}><span class="hint" data-photo-smaller>{tr('photoMadeSmaller', megabytes(f().size, language()))}</span></Show>
-                            <Show when={p().clean}><span class="hint" data-photo-no-place>{tr('photoNoPlace')}</span></Show>
-                            <Show when={p().heicAsIs}><span class="hint" data-photo-place-may-be-in>{tr('photoPlaceMayBeIn')}</span></Show>
+                            {/* Every picture that goes says one of these (photoFit `placeLine`). */}
+                            <span class="hint" data-photo-place={p().placeLine}>{tr(p().placeLine)}</span>
                           </span>
                         )}
                       </Show>

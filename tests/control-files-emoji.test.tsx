@@ -316,7 +316,7 @@ describe('received files and emoji in the thread', () => {
       expect($<HTMLImageElement>('[data-photo-preview]')!.getAttribute('src')).toMatch(/^data:image\/jpeg;base64,/);
       expect(text('[data-photo-chip] .file-name')).toBe('IMG_0007.jpg');
       expect(text('[data-photo-smaller]')).toBe('The picture was made smaller so it can be sent (0.8 MB).');
-      expect(text('[data-photo-no-place]')).toBe('Sent without location data.');
+      expect(text('[data-photo-place="photoNoPlace"]')).toBe('Sent without location data.');
       expect($('[data-composer-note]')).toBeNull();
       expect(encode).toHaveBeenCalledTimes(1);
       await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
@@ -341,7 +341,7 @@ describe('received files and emoji in the thread', () => {
         choose(new File([new Uint8Array(GPS_JPEG)], 'IMG_0008.jpg', { type: 'image/jpeg' }));
         await vi.waitFor(() => expect($('[data-photo-chip]')).not.toBeNull());
         expect($('[data-photo-smaller]')).toBeNull();
-        expect(text('[data-photo-no-place]')).toBe('Sendes uden stedoplysninger.');
+        expect(text('[data-photo-place="photoNoPlace"]')).toBe('Sendes uden stedoplysninger.');
         await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
         $<HTMLButtonElement>('[data-send]')!.click();
         await vi.waitFor(() => expect(host.used('file_send')).toHaveLength(1));
@@ -380,8 +380,8 @@ describe('received files and emoji in the thread', () => {
       $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
       choose(new File([new Uint8Array(64)], 'IMG_0010.heic', { type: 'image/heic' }));
       await vi.waitFor(() => expect($('[data-photo-chip]')).not.toBeNull());
-      expect(text('[data-photo-place-may-be-in]')).toBe('Sent as it is: location data may be in it.');
-      expect($('[data-photo-no-place]')).toBeNull();
+      expect(text('[data-photo-place="photoPlaceMayBeIn"]')).toBe('Sent as it is: location data may be in it.');
+      expect($('[data-photo-place="photoNoPlace"]')).toBeNull();
       expect(text('[data-photo-chip] .file-name')).toBe('IMG_0010.heic');
       usePictureEncoder(async () => { throw new Error('not_encoded'); });
       choose(new File([new Uint8Array(64)], 'IMG_0011.heic', { type: 'image/heic' }));

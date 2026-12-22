@@ -126,6 +126,53 @@ describe('a picture lands only where it was chosen', () => {
     expect(s.mount.textContent).toContain('IMG_0100.jpg');
   });
 
+  it('"Making the picture ready" is a calm line while it works, not an error', async () => {
+    slowEncode();
+    const s = await shell();
+    await s.open(s.people[0]);
+    await s.choose();
+    const note = s.$('[data-composer-note]')!;
+    expect(note.hasAttribute('data-note-calm')).toBe(true);
+    expect(note.classList.contains('err-note')).toBe(false);
+  });
+
+  it('the picture and its file are one: removed, the picture is gone too, and a later voice note survives a box change', async () => {
+    class Recorder {
+      static isTypeSupported = (t: string) => t.startsWith('audio/webm');
+      state = 'inactive'; mimeType = 'audio/webm';
+      ondataavailable: ((e: { data: Blob }) => void) | null = null; onstop: (() => void) | null = null;
+      start() { this.state = 'recording'; }
+      stop() { this.state = 'inactive'; this.ondataavailable?.({ data: new Blob(['hi']) }); this.onstop?.(); }
+    }
+    vi.stubGlobal('MediaRecorder', Recorder);
+    localStorage.setItem('bitsov.mic.offered', '1');
+    const track = { kind: 'audio', enabled: true, readyState: 'live', stop() { this.readyState = 'ended'; }, addEventListener() {}, removeEventListener() {} };
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track], getVideoTracks: () => [] }) } });
+    const objectUrl = URL.createObjectURL;
+    URL.createObjectURL = () => 'blob:voice'; const revoke = URL.revokeObjectURL; URL.revokeObjectURL = () => {};
+    try {
+      const done = slowEncode();
+      const s = await shell();
+      await s.open(s.people[0]);
+      await s.choose();
+      done();
+      await vi.waitFor(() => expect(s.$('[data-photo-chip]')).not.toBeNull());
+      [...s.mount.querySelectorAll<HTMLButtonElement>('[data-file-chip] button')].find((b) => b.textContent === 'Remove')!.click();
+      await tick();
+      expect(s.$('[data-photo-chip]')).toBeNull();
+      if (!s.$('[data-voice-record]')) { s.$('[data-composer-mode="file"]')!.click(); await tick(); }
+      s.$('[data-voice-record="start"]')!.click();
+      await vi.waitFor(() => expect(s.$('[data-voice-record="stop"]')).not.toBeNull());
+      s.$('[data-voice-record="stop"]')!.click();
+      await vi.waitFor(() => expect(s.$('[data-voice-preview]')).not.toBeNull());
+      s.setOwn('9'.repeat(64)); await tick();
+      expect(s.$('[data-voice-preview]')).not.toBeNull();
+    } finally {
+      URL.createObjectURL = objectUrl; URL.revokeObjectURL = revoke;
+      delete (navigator as { mediaDevices?: unknown }).mediaDevices;
+    }
+  });
+
   it('a prepared picture goes away when the box changes, and the send checks its place once more', async () => {
     const done = slowEncode();
     const s = await shell();
