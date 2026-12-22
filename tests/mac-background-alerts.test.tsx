@@ -282,7 +282,7 @@ it('a Dock bounce works without notification permission, and its failure is not 
 it('the call banner waits a short while for the figure the card shows, then says it', async () => {
   vi.useFakeTimers();
   try {
-    mac(); let figure: string | null = null;
+    mac(); let figure: string | undefined;
     const n = createMessageNotifications();
     n.call('c1', 'Robin', () => true, vi.fn(), () => figure);
     await vi.advanceTimersByTimeAsync(400);
@@ -294,19 +294,30 @@ it('the call banner waits a short while for the figure the card shows, then says
     n.dispose();
   } finally { vi.useRealTimers(); }
 });
+it('a call the card knows has no figure sends its banner at once, without one', async () => {
+  vi.useFakeTimers();
+  try {
+    mac();
+    const n = createMessageNotifications();
+    n.call('c1', 'Robin', () => true, vi.fn(), () => null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(native.sendNotification.mock.calls.map(([o]) => o.body)).toEqual(['Robin is calling\nDeclining is free.']);
+    n.dispose();
+  } finally { vi.useRealTimers(); }
+});
 it('with no figure within the wait, the banner goes without it; a call that ends meanwhile gets none', async () => {
   vi.useFakeTimers();
   try {
     mac(); let ringing = true;
     const n = createMessageNotifications();
-    n.call('c1', 'Robin', () => true, vi.fn(), () => null);
+    n.call('c1', 'Robin', () => true, vi.fn(), () => undefined);
     await vi.advanceTimersByTimeAsync(CALL_PRICE_WAIT_MS - 200);
     expect(native.sendNotification).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(400);
     expect(native.sendNotification.mock.calls.map(([o]) => o.body)).toEqual(['Robin is calling\nDeclining is free.']);
-    n.call('c2', 'Robin', () => ringing, vi.fn(), () => null);
+    n.call('c2', 'Robin', () => ringing, vi.fn(), () => undefined);
     // A second ring of the same call does not wait twice or send twice.
-    n.call('c2', 'Robin', () => ringing, vi.fn(), () => null);
+    n.call('c2', 'Robin', () => ringing, vi.fn(), () => undefined);
     await vi.advanceTimersByTimeAsync(500);
     ringing = false;
     await vi.advanceTimersByTimeAsync(CALL_PRICE_WAIT_MS);
@@ -377,4 +388,34 @@ it('once the person sends, new messages go back to following the bottom', async 
   await vi.waitFor(() => expect(sent).toHaveBeenCalled());
   live({ id: 'u-5', sender: robin, timestamp: Date.now() + 5 }); await flush(); await new Promise(r => setTimeout(r, 0)); await flush();
   expect(scrolls[scrolls.length - 1]).toBe(9999);
+});
+
+// The card knows a call has no figure to say: the banner then goes at once, without one.
+const ring = (live: (m: Partial<typeof message>) => void) => live({ id: 'offer', kind: 400, sender: 'a'.repeat(64), plaintext: JSON.stringify({ v: 1, call_id: 'b'.repeat(32), media: 'audio', sdp: 'private-sdp' }) });
+it('through the real shell, a free reply rings with a banner at once and no figure, as its card shows none', async () => {
+  const { FREE_REPLY_CAPABILITY } = await import('../src/control/callCapabilities');
+  const { live, root } = await shell(source => {
+    const overview = source.nodeOverview.bind(source);
+    source.nodeOverview = async () => { const o = await overview(); return { ...o, capabilities: [...(o.capabilities ?? []), FREE_REPLY_CAPABILITY] }; };
+    const peers = source.peers.bind(source);
+    source.peers = async () => (await peers()).map(p => p.node_id === 'a'.repeat(64) ? { ...p, connected: true, free_replies: true } : p);
+    const quote = source.callQuote.bind(source);
+    source.callQuote = async (...args: Parameters<typeof source.callQuote>) => { await new Promise(r => setTimeout(r, 1500)); return quote(...args); };
+  });
+  await flush(); await new Promise(r => setTimeout(r, 50));
+  const rang = Date.now(); ring(live);
+  await vi.waitFor(() => expect(native.sendNotification).toHaveBeenCalled(), { timeout: 3000 });
+  expect(Date.now() - rang).toBeLessThan(1000);
+  expect(native.sendNotification.mock.calls[0][0].body).toBe('Robin is calling\nDeclining is free.');
+  expect(root.querySelector('[data-call-answer-cost]')).toBeNull();
+});
+it('through the real shell, a price that cannot be read stops the wait: the banner goes without a figure', async () => {
+  const { live, root } = await shell(source => {
+    source.callQuote = async () => { await new Promise(r => setTimeout(r, 200)); throw new Error('unreachable'); };
+  });
+  const rang = Date.now(); ring(live);
+  await vi.waitFor(() => expect(native.sendNotification).toHaveBeenCalled(), { timeout: 3000 });
+  expect(Date.now() - rang).toBeLessThan(1000);
+  expect(native.sendNotification.mock.calls[0][0].body).toBe('Robin is calling\nDeclining is free.');
+  expect(root.querySelector('[data-call-answer-cost]')).toBeNull();
 });

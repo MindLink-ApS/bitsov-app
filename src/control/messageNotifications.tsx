@@ -191,10 +191,10 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
       if (bouncing.size > 0) { try { bounceOnce(); } catch { /* as above */ } }
     }, DOCK_BOUNCE_EVERY_MS);
   };
-  /** Until the card shows its figure, at most `CALL_PRICE_WAIT_MS`, or the call ends. */
-  const priceSettled = async (ceiling: () => string | null, current: () => boolean) => {
+  /** While the card is still reading its price (`undefined`): at most `CALL_PRICE_WAIT_MS`, or until the call ends. */
+  const priceSettled = async (ceiling: () => string | null | undefined, current: () => boolean) => {
     const until = Date.now() + CALL_PRICE_WAIT_MS;
-    while (!disposed && current() && ceiling() === null && Date.now() < until) {
+    while (!disposed && current() && ceiling() === undefined && Date.now() < until) {
       await new Promise((resolve) => setTimeout(resolve, CALL_PRICE_POLL_MS));
     }
   };
@@ -260,10 +260,11 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
     },
     /**
      * A ringing call. Mac: one banner with the system sound, saying the most answering costs when
-     * `ceiling` gives the figure the call card shows at the moment the banner is sent, and that
-     * declining is free; and a Dock bounce while the window is not in front.
+     * `ceiling` gives the figure the call card shows, and that declining is free; and a Dock bounce
+     * while the window is not in front. `ceiling` is `undefined` while the card reads its price (the
+     * banner waits a little), `null` once the card is known to show no figure (it goes at once).
      */
-    call(id: string, callerName: string, current: () => boolean = () => true, open?: () => void, ceiling?: () => string | null) {
+    call(id: string, callerName: string, current: () => boolean = () => true, open?: () => void, ceiling?: () => string | null | undefined) {
       if (!calls) return;
       const body = () => {
         const most = ceiling?.() ?? null;

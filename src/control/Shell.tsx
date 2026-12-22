@@ -1988,10 +1988,15 @@ export function ControlCenter(props: Props) {
   const waitingPanels = new Map<string, HTMLElement>();
   const isIncoming = (peer: string, id: string) => [callView(), ...waitingCalls()].some(v => v.peer === peer && v.callId === id && v.phase === 'incoming' && !v.silenced);
   /** The most answering costs, as each ringing call's card shows it (none on a free reply or before its price is read). */
-  const shownCeilings = new Map<string, number>();
-  const shownCeiling = (callId: string, msat: number | null) => { if (msat === null) shownCeilings.delete(callId); else shownCeilings.set(callId, msat); };
+  const shownCeilings = new Map<string, number | null>();
+  /** `undefined`: the card is still reading it; `null`: the card shows no figure (free reply, or no price could be read). */
+  const shownCeiling = (callId: string, msat: number | null | undefined) => { if (msat === undefined) shownCeilings.delete(callId); else shownCeilings.set(callId, msat); };
   /** For a call's banner: the card's figure at the moment the banner is sent, or nothing. */
-  const shownCeilingOf = (callId: string) => () => { const msat = shownCeilings.get(callId); return msat === undefined ? null : fmtAmount(msat, 'up'); };
+  const shownCeilingOf = (callId: string) => (): string | null | undefined => {
+    if (!shownCeilings.has(callId)) return undefined;
+    const msat = shownCeilings.get(callId);
+    return msat == null ? null : fmtAmount(msat, 'up');
+  };
   const revealIncoming = (id: string, peer: string) => {
     setWalletTab(null); setContextOpen(false); setPhoneTab('chats');
     setTrack({ kind: 'peer', id: peer });
@@ -5059,7 +5064,7 @@ export function openPeerKeepingDraft(current: TrackRef | null, peer: string, ope
 export function CallPanel(props: {
   waiting?: boolean;
   /** Reports the most answering costs as this card shows it, so a banner can say the same figure. */
-  shownCeiling?: (callId: string, msat: number | null) => void;
+  shownCeiling?: (callId: string, msat: number | null | undefined) => void;
   answerBlocked?: boolean;
   /** A phone that cannot spend: Answer waits with these words, and Decline only stops the ring here. */
   answerGate?: string | null;
@@ -5173,7 +5178,15 @@ export function CallPanel(props: {
   const v = () => props.view;
   /** The most answering costs, as the ringing card says it; null when it says no figure. */
   const answerCeiling = () => v().phase === 'incoming' && !props.freeReply && shown() ? answerCost(shown()!) : null;
-  createEffect(() => { const id = v().callId; const most = answerCeiling(); if (id) props.shownCeiling?.(id, most); });
+  /** As above for a banner: the figure, `null` once the card is known to show none, `undefined` while it reads. */
+  const bannerCeiling = (): number | null | undefined => {
+    if (v().phase !== 'incoming') return undefined;
+    if (props.freeReply) return null;
+    const most = answerCeiling();
+    if (most !== null) return most;
+    return noPrice() ? null : undefined;
+  };
+  createEffect(() => { const id = v().callId; const most = bannerCeiling(); if (id) props.shownCeiling?.(id, most); });
   /** The owner's own name for them, or Unknown contact: never a remote claim or an id on the card. */
   const person = () => callPersonName(v().peer);
   const who = () => person().name;
