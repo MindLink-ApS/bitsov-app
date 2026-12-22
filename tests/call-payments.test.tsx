@@ -3744,6 +3744,84 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_block')).toHaveLength(0);
   });
 
+  it.each([
+    ...(['pairing', 'authorize', 'microphone', 'offer'] as const).flatMap((wait) => (['audio', 'video'] as const).map((media) => [wait, media] as const)),
+  ])('Cancel while it waits for the %s (%s) ends the attempt wholly: Ring again at once rings, and nothing of the first comes late', async (wait, media) => {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    const late: (() => void)[] = [];
+    let holding = false;
+    const hold = <T,>(value: () => T): T | Promise<T> => holding ? new Promise<T>((resolve) => { late.push(() => resolve(value())); }) : value();
+    // One pairing read is held; for 'authorize' it answers, late, that this device may not spend.
+    const notSpending = { ...paired, scopes: ['read', 'receive'] };
+    const offers: unknown[] = [];
+    const host = stubHost({ minutes: 60,
+      pairing: () => (wait === 'pairing' ? hold(() => paired) : wait === 'authorize' ? (holding ? hold(() => notSpending) : paired) : paired),
+      offer: (args) => { offers.push(args); return wait === 'offer' ? hold(() => ({ operation_id: 'op-400', message_id: 'sig', kind: 400, amount_msat: 10_000, total_msat: 15_000, max_routing_fee_msat: 5000, delivered: true, accepted: true, sent_at_ms: Date.now() })) : { operation_id: 'op-400', message_id: 'sig', kind: 400, amount_msat: 10_000, total_msat: 15_000, max_routing_fee_msat: 5000, delivered: true, accepted: true, sent_at_ms: Date.now() }; },
+    });
+    const stopped = vi.fn();
+    const stream = () => {
+      const tracks = [{ kind: 'audio', enabled: true, stop: stopped }, ...(media === 'video' ? [{ kind: 'video', enabled: true, stop: stopped }] : [])];
+      return Object.assign(new MediaStream(), { getTracks: () => tracks, getAudioTracks: () => tracks.slice(0, 1), getVideoTracks: () => tracks.slice(1), addTrack: () => {}, removeTrack: () => {} });
+    };
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => (wait === 'microphone' ? hold(stream) : stream()) } });
+    await openShell();
+    const ring = async () => {
+      $<HTMLButtonElement>(`[data-call="${media}"]`)!.click();
+      await vi.waitFor(() => expect($<HTMLButtonElement>(`[data-call-confirm="${media}"]`)?.disabled).toBe(false));
+      $<HTMLButtonElement>(`[data-call-confirm="${media}"]`)!.click();
+    };
+    // The app's own reads at start are answered; from this Ring press the one wait is held.
+    holding = true;
+    await ring();
+    await vi.waitFor(() => expect(late).toHaveLength(1));
+    // Cancel where the person is: the placing line's Cancel before the call card, else the card's own end.
+    if ($('[data-call-placing-cancel]')) $<HTMLButtonElement>('[data-call-placing-cancel]')!.click();
+    else $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    // Ring again at once: it goes, nothing waits on the first attempt.
+    holding = false;
+    await vi.waitFor(() => expect($<HTMLButtonElement>(`[data-call="${media}"]`)?.disabled).toBe(false));
+    const sentBefore = offers.length;
+    await ring();
+    await vi.waitFor(() => expect(offers.length).toBe(sentBefore + 1));
+    await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
+    // The first attempt's late answer changes nothing: no sheet, no second ring, its media stopped.
+    const stopsBefore = stopped.mock.calls.length;
+    for (const go of late.splice(0)) go();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect($('[data-call-approval]')).toBeNull();
+    expect(offers.length).toBe(sentBefore + 1);
+    expect($('[data-call-panel="ringing"]')).not.toBeNull();
+    if (wait === 'microphone') expect(stopped.mock.calls.length).toBeGreaterThan(stopsBefore);
+    expect(host.used('call_block')).toHaveLength(0);
+  }, 20_000);
+
+  it('leaving the contact while its Ring waits for the box ends that attempt the same way: back again, Ring rings at once', async () => {
+    const other = 'b'.repeat(64);
+    let release: (() => void) | null = null;
+    let holding = false;
+    const notSpending = { ...paired, scopes: ['read', 'receive'] };
+    const host = stubHost({ minutes: 60, peers: [A, other],
+      pairing: () => (holding ? new Promise((resolve) => { release = () => resolve(notSpending); }) : paired) });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    holding = true;
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect(release).not.toBeNull());
+    holding = false;
+    $<HTMLButtonElement>(`[data-track="peer:${other}"]`)!.click();
+    release!();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect($('[data-call-approval]')).toBeNull();
+    $<HTMLButtonElement>(`[data-track="peer:${A}"]`)!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect(host.used('call_signal').some((c) => (c.args as { kind: number }).kind === 400)).toBe(true));
+    expect($('[data-call-approval]')).toBeNull();
+  }, 20_000);
+
   it('a switched-off call button says its one true reason to a screen reader, never a price', async () => {
     stubHost({ replies: {
       peers_list: () => [{ node_id: A, addr: null, label: 'Robin', connected: false, fingerprint: null, meetings: true }],

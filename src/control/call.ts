@@ -465,7 +465,11 @@ export type CallDeps = {
   /** Report local teardown by exact admission. Host keeps cleanup pending. No send. */
   closeAdmission?: (operationId: string, peer: string, callId: string) => Promise<void>;
   /** Check current spend permission and show the shell’s approval path before capture. */
-  authorize?: (reservationPeer?: string) => Promise<boolean>;
+  /**
+   * `cancelled`: true once the press this asks for was cancelled (Cancel, another contact, the window
+   * closed, the box gone). Read after every wait of its own: a cancelled ask opens no approval sheet.
+   */
+  authorize?: (reservationPeer?: string, cancelled?: () => boolean) => Promise<boolean>;
   quote: (peer: string) => Promise<Outcome<CallQuote>>;
   /** Latest grant read by the shell; the host rechecks it before paying. */
   grant?: () => NodeGrantSummary | null;
@@ -1879,7 +1883,7 @@ export function createCallEngine(deps: CallDeps) {
       const consent: MinutesConsent | undefined = deps.minutes && block !== null && agreedMost !== null
         ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: agreedMost, ...(renews ? { renew_minutes: limit } : {}) } : undefined;
       const pending = beginSetup(peer);
-      if (deps.authorize && !await deps.authorize(peer)) return;
+      if (deps.authorize && !await deps.authorize(peer, () => pending.cancelled)) return;
       if (pending.cancelled || generation !== mediaGeneration || active() || deps.busy?.()) return;
       quote = q;
       const callId = (deps.newCallId ?? newCallId)();
@@ -1980,8 +1984,12 @@ export function createCallEngine(deps: CallDeps) {
 
     /** M6 A2: the owner confirms the node's hold for this outgoing call (as the card shows it). */
     confirmMinutes: async () => { if (view.outgoing && active()) await minutes?.confirm(); },
-    /** Ring was pressed but the call is not up yet (its approval is being read): nothing is sent after this. */
-    cancelPlacing: () => { if (!active()) mediaGeneration++; },
+    /**
+     * Ring was pressed but the call is not up yet: the attempt ends wholly, the same way every other
+     * way out of a setup does (`cancelSetup`): the next press is free at once, no sheet, no microphone,
+     * nothing sent or paid later.
+     */
+    cancelPlacing: () => api.cancelSetup(),
     /** The owner's press to go on for the agreed time again, near its end (beta: no renewal is agreed before Ring). */
     goOnMinutes: async () => { if (view.outgoing && active()) await minutes?.goOn(); },
 

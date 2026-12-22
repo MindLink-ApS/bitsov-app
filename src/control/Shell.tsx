@@ -2346,11 +2346,12 @@ export function ControlCenter(props: Props) {
   // A replacement can finish while the original spend window remains open.
   createEffect(on(() => [spendLine(spend(), now()).open, spend()?.pending?.op_id] as const, ([open, pending], previous) => {
     if (open && !pending && previous && (!previous[0] || !!previous[1])) closeCallApprovalToRing();
-  }, { defer: true }));
+  }));
   // The weekly budget approved on this Mac from the call's card: straight back to Ring.
+  // Not deferred: it compares with the value before, which a deferred effect is not told at first.
   createEffect(on(weeklyNeeded, (need, was) => {
     if (was && !need && callApproval() && callApprovalPeer()) closeCallApprovalToRing();
-  }, { defer: true }));
+  }));
   const showCallBudgetRequest = (amountMsat: number | null) => {
     callApprovalFrom = null;
     clearCallApprovalPeer();
@@ -2423,7 +2424,7 @@ export function ControlCenter(props: Props) {
     // A locked or backgrounded phone silences the microphone while the call would go on being paid.
     stopWhenSilenced: isMobilePlatform(),
     closeAdmission: (operationId, peer, callId) => source.closeCallAdmission(operationId, peer, callId),
-    authorize: async (peer) => {
+    authorize: async (peer, cancelled) => {
       // Placing a call (the only ask with a peer) from a phone that cannot spend never gets the
       // approval sheet: it cannot approve it here. Answer and reconnects ask as before.
       if (peer !== undefined && callGate() !== null) return false;
@@ -2431,6 +2432,12 @@ export function ControlCenter(props: Props) {
       const revision = callApprovalRevision;
       setCallBudgetSats(null);
       const pairing = await act(() => source.pairingStatus());
+      // Cancelled while the box answered: nothing is asked or shown for that ring. When it gave way to a
+      // call ringing here, the answer still shows the ordinary approval (for no contact), so that call can be taken.
+      if (cancelled?.()) {
+        if (!canStillAnswer()) return false;
+        peer = undefined;
+      }
       if (!pairing.ok) {
         if (revision === callApprovalRevision) {
           setCallApprovalPeer(routedCalls ? peer : undefined);
@@ -5277,6 +5284,11 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   createEffect(() => { const phase = props.actions.callView?.().phase; if (placing() && phase && !['idle', 'ended'].includes(phase)) setPlacing(false); });
   createEffect(on([() => props.peer, () => props.offline], () => setOfflineSaid(false), { defer: true }));
   const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) return props.actions.placeCallByRing(props.peer, media, q); };
+  // Leaving this contact while its Ring still waits (before the call's own card) ends that attempt,
+  // by the same one way as Cancel: nothing of it comes late on another contact's page.
+  const leavePlacing = () => { if (placingShown()) { props.actions.cancelPlacing?.(); setPlacing(false); } };
+  createEffect(on(() => props.peer, leavePlacing, { defer: true }));
+  onCleanup(leavePlacing);
   /** Ring pressed: in view at once, until the call's card (or an approval, or a refusal) takes over. */
   const placeInView = (media: CallMedia) => {
     setPlacing(true);
