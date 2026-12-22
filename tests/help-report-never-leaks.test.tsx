@@ -57,7 +57,7 @@ describe('the text for whoever helps', () => {
     const good = helpReport({ box: 'koerer', ownBox: true, bundled: 'v0.3.0-rc25', overview: overview({ version: 'api v2', network: 'signet', connected_peers: 3 }),
       released: true, version: '0.1.4', commit: '0123456789ab', lang: 'da', now: new Date('2026-12-22T10:00:00Z') });
     expect(good).toContain('app_version: 0.1.4\napp_build: 0123456789ab\napp_sprog: da\nbox_version: v0.3.0-rc25 medfoelgende\nbox_net: signet\nbox_tilstand: koerer\nkontakter_forbundet: 3');
-    expect(good).toContain('kontakter_forbundet: 3\ntid: ');
+    expect(good).toContain('kontakter_forbundet: 3\nstartpenge: ukendt\ntid: ');
     expect(good.endsWith('tid: 2026-12-22T10:00:00.000Z')).toBe(true);
   });
 

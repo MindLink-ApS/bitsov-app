@@ -39,6 +39,8 @@ export type MeetFacts = {
   /** This Mac's own box, which keeps dialing by itself; else reopening the app or asking them is what helps. */
   keepsDialing: boolean;
   remote: boolean;
+  /** The automatic starter request runs for this box: its waiting line (`starterWaitLine`), else null. */
+  starter?: { line: string; state?: string } | null;
 };
 
 /** How long after an accept the app waits before it says the box has not reached them. */
@@ -50,7 +52,11 @@ export function meetState(f: MeetFacts, name: string): { line: string; next?: st
     const line = tr('inviteConnectedWith', name);
     if (!f.session) return say(line, tr('meetWaitSession'));
     if (f.cost === null) return say(line, tr('meetWaitPrice'));
-    if (f.cost > 0 && (f.funds === null || f.funds < f.cost)) return say(line, tr('meetNoFunds'));
+    if (f.cost > 0 && (f.funds === null || f.funds < f.cost)) {
+      // Money that is on its way is said as that, with why it has not come yet.
+      if (f.starter) return { ...say(line, f.starter.line), ...(f.starter.state ? { also: [f.starter.state] } : {}) };
+      return say(line, tr('meetNoFunds'));
+    }
     // The page puts the approval right under this line, whatever was pressed on the home screen.
     if (f.cost > 0 && !f.approved) return { ...say(line, tr('meetNoBudget')), needsBudget: true };
     return { line, next: tr('meetCanWrite'), canWrite: true };

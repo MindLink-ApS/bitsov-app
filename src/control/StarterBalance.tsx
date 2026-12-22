@@ -4,6 +4,7 @@ import { t, type CopyKey } from '../i18n';
 import { amount } from './format';
 import { localSetupCompletedFor } from './setupSession';
 import { starterNotReady, type StarterApi, type StarterNotReady, type StarterStatus } from './starter';
+import { noteStarterWait, STARTER_LATE_MS, STARTER_WAIT_SENTENCE, starterAutoRunsFor, starterReasonWord, starterWait, type StarterWaitWord } from './starterWait';
 
 const inFlight = new Set<string>();
 const requestKey = (nodeId: string) => `bitsov.starter-request.${nodeId}`;
@@ -30,7 +31,13 @@ const REFUSED_WORDS: Partial<Record<string, CopyKey>> = {
 const refusedWords = (reason: string | null | undefined) => {
   // Only the table's own entries: a reason like "__proto__" or "constructor" is unknown.
   const key = reason && Object.prototype.hasOwnProperty.call(REFUSED_WORDS, reason) ? REFUSED_WORDS[reason] : undefined;
-  return key ? `${t('starterRefused')}. ${t(key)}` : t('starterRefused');
+  const why = key ?? reasonSentence(reason);
+  return why ? `${t('starterRefused')}. ${t(why)}` : t('starterRefused');
+};
+/** The reasons that pass by themselves, in the same words as the waiting line. */
+const reasonSentence = (reason: string | null | undefined): CopyKey | undefined => {
+  const word = starterReasonWord(reason);
+  return word ? STARTER_WAIT_SENTENCE[word] : undefined;
 };
 const confirmed = (s: StarterStatus) => s.state === 'ready' && s.verified === true;
 const terminal = (s: StarterStatus) => confirmed(s) || (s.state === 'refused' && !scheduled(s) && !adopting(s));
@@ -105,72 +112,173 @@ export function StarterBalance(props: StarterBalanceProps & Navigation) {
     auto={props.auto} open={props.open} onOpen={props.onOpen} onHidden={props.onHidden} />}</Show>;
 }
 
-/** Fire-once starter balance request behind VITE_STARTER_AUTO; renders nothing visible. */
-export function StarterAutoRequest(props: StarterBalanceProps & { setupDone?: boolean }) {
+/** The automatic first request (behind VITE_STARTER_AUTO); renders nothing visible. */
+export function StarterAutoRequest(props: StarterBalanceProps & { setupDone?: boolean; hasChannel?: boolean | null }) {
   const active = () => {
     if (!(props.auto ?? (import.meta.env.VITE_STARTER_AUTO === '1'))) return false;
     const nodeId = eligibleNodeId(props);
     if (!nodeId) return false;
-    return (props.setupDone ?? localSetupCompletedFor(nodeId)) ? nodeId : false;
+    // A box whose automatic request has begun keeps it after a restart: the setup flag lives in memory only.
+    return (props.setupDone ?? localSetupCompletedFor(nodeId)) || autoBegun(nodeId) ? nodeId : false;
   };
-  return <Show when={active()} keyed>{nodeId => <StarterAutoStep nodeId={nodeId} api={props.api} />}</Show>;
+  return <Show when={active()} keyed>{nodeId => <StarterAutoStep nodeId={nodeId} api={props.api} hasChannel={() => props.hasChannel === true} />}</Show>;
 }
 
 const AUTO_POLL_MS = 5000;
-const AUTO_MAX_WAIT_MS = 10 * 60 * 1000;
+/** After the first ten minutes the box is read less often: nothing it says changes that fast. */
+const AUTO_SLOW_POLL_MS = 30_000;
+const AUTO_FAST_MS = 10 * 60 * 1000;
+/** Between the app's own asks, when the reason passes by itself: 1, 2, 5, then every 10 minutes. */
+export const AUTO_RETRY_MS: readonly number[] = [60_000, 120_000, 300_000, 600_000];
+/** The box's request saw no answer from the hub: the same id is asked again, which re-arms its sending. */
+const SILENT = new Set(['delivery_retry_exhausted', 'hub_silent_24h']);
 
-function StarterAutoStep(props: { nodeId: string; api: StarterApi }) {
+/** The first automatic ask's time (ms), or a mark from an older app that sent once. */
+const autoBegun = (nodeId: string) => { try { return localStorage.getItem(autoMarkerKey(nodeId)) != null; } catch { return false; } };
+
+type AutoNext =
+  | { act: 'wait'; word: StarterWaitWord }
+  | { act: 'ask'; word: StarterWaitWord; id: 'saved' | 'same' | 'new'; notBefore?: number }
+  | { act: 'stop'; word: StarterWaitWord | null };
+
+/**
+ * What the automatic request does on what the box says. The box decides each request: a request it
+ * stored is asked again with its own id (it answers the same), and only a refusal that ended the
+ * request gets a new id (node starter_newcomer.rs). A refusal the box retries itself is left to it.
+ */
+export function autoNext(s: StarterStatus): AutoNext {
+  if (confirmed(s)) return { act: 'stop', word: 'klar' };
+  switch (s.state) {
+    case 'not_requested': return s.hub_configured === true ? { act: 'ask', word: 'venter', id: 'saved' } : { act: 'wait', word: 'venter' };
+    case 'opening': case 'ready': return { act: 'wait', word: 'aabner' };
+    case 'requested':
+      if (s.detail && SILENT.has(s.detail)) return { act: 'ask', word: 'intet_svar', id: 'same' };
+      return { act: 'wait', word: s.detail === 'hub_unreachable' ? 'intet_svar' : 'venter' };
+    case 'refused': {
+      const word = starterReasonWord(s.reason);
+      if (adopting(s)) return { act: 'wait', word: 'venter' };
+      if (scheduled(s)) return { act: 'wait', word: word ?? 'venter' };
+      // Served or on another network: asking again changes nothing.
+      if (!word && s.detail !== 'auto_retry_exhausted') return { act: 'stop', word: null };
+      const notBefore = typeof s.retry_after_unix === 'number' && Number.isFinite(s.retry_after_unix) ? s.retry_after_unix * 1000 : undefined;
+      return { act: 'ask', word: word ?? 'intet_svar', id: 'new', ...(notBefore ? { notBefore } : {}) };
+    }
+    default: return { act: 'wait', word: 'venter' };
+  }
+}
+
+function StarterAutoStep(props: { nodeId: string; api: StarterApi; hasChannel: () => boolean }) {
   const key = requestKey(props.nodeId);
   const marker = autoMarkerKey(props.nodeId);
   const declined = declinedKey(props.nodeId);
   let alive = true;
   let stopped = false;
-  let reading = false;
+  let working = false;
   let timer: number | undefined;
-  const stop = () => {
+  // When the next read and the next ask may happen (ms); asks back off until the box makes progress.
+  let readAt = 0;
+  let askAt = 0;
+  let asks = 0;
+  const mountedAt = Date.now();
+  const get = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
+  // An older app marked its one ask with "1": not a time, so the half hour starts when this one first asks.
+  const since = () => { const v = Number(get(marker)); return Number.isSafeInteger(v) && v > 1e12 ? v : null; };
+  const publish = (word: StarterWaitWord | null) => {
+    if (!alive) return;
+    if (word === null) { if (starterWait()?.nodeId === props.nodeId) noteStarterWait(null); return; }
+    const begun = since();
+    noteStarterWait({ nodeId: props.nodeId, word, late: word !== 'klar' && begun !== null && Date.now() - begun >= STARTER_LATE_MS });
+  };
+  const stop = (word: StarterWaitWord | null) => {
     stopped = true;
     if (timer !== undefined) { window.clearInterval(timer); timer = undefined; }
+    publish(word);
   };
-  const decidedByStorage = () => {
+  const backOff = (notBefore?: number) => {
+    askAt = Math.max(Date.now() + AUTO_RETRY_MS[Math.min(asks, AUTO_RETRY_MS.length - 1)], notBefore ?? 0);
+    asks += 1;
+  };
+  /** The first ask's time is kept, so a restart neither resets the half hour nor stops the asking. */
+  const begin = () => {
     try {
-      return localStorage.getItem(key) != null
-        || localStorage.getItem(marker) != null
-        || localStorage.getItem(declined) != null;
-    } catch { return true; }
+      if (since() === null) localStorage.setItem(marker, String(Date.now()));
+      return true;
+    } catch { return false; }
   };
-  onCleanup(() => { alive = false; stop(); });
-  onMount(() => {
-    const startedAt = Date.now();
-    const expired = () => Date.now() - startedAt >= AUTO_MAX_WAIT_MS;
-    const poll = async () => {
+  const ask = async (next: Extract<AutoNext, { act: 'ask' }>, s: StarterStatus) => {
+    if (inFlight.has(key)) return;
+    if (!begin()) return;
+    const saved = get(key);
+    let nextId: () => string;
+    if (next.id === 'same' && s.request_id) {
+      nextId = () => s.request_id!;
+    } else if (next.id === 'new') {
+      // The ended request's id would only be answered with its refusal again. A saved id the box has
+      // not shown yet (a send that got no answer) is the one to ask with.
+      if (saved && saved === s.request_id) { try { localStorage.removeItem(key); } catch { return; } }
+      nextId = () => get(key) ?? crypto.randomUUID();
+    } else {
+      nextId = () => saved ?? crypto.randomUUID();
+    }
+    const result = await writeAheadRequest(key, props.api, nextId);
+    if (!alive || stopped) return;
+    if (result.ok) {
+      reconcileStoredRequest(key, result.status);
+      backOff(next.notBefore);
+      publish(autoNext(result.status).word ?? next.word);
+      return;
+    }
+    if (result.notReady && result.notReady !== 'money_not_ready') { stop(null); return; }
+    backOff(next.notBefore);
+    publish(result.notReady === 'money_not_ready' ? 'boks_ikke_klar' : result.kind === 'request' ? 'intet_svar' : next.word);
+  };
+  const poll = async () => {
+    if (!alive || stopped || working) return;
+    if (get(declined) != null) { stop(null); return; }
+    if (props.hasChannel()) { stop(null); return; }
+    const now = Date.now();
+    if (now < readAt) return;
+    readAt = now + (now - mountedAt < AUTO_FAST_MS ? AUTO_POLL_MS : AUTO_SLOW_POLL_MS) - 50;
+    if (inFlight.has(key)) return;
+    working = true;
+    try {
+      let s: StarterStatus;
+      try { s = await props.api.current(); }
+      catch { if (since() !== null) publish('intet_svar'); return; }
       if (!alive || stopped) return;
-      if (expired()) { stop(); return; }
-      if (reading) return;
-      if (inFlight.has(key) || decidedByStorage()) { stop(); return; }
-      reading = true;
-      let status: StarterStatus;
-      try { status = await props.api.current(); }
-      catch {
-        if (!alive || stopped || expired() || inFlight.has(key) || decidedByStorage()) stop();
-        return;
-      } finally { reading = false; }
-      if (!alive || stopped || expired()) { stop(); return; }
-      if (status.state !== 'not_requested') { stop(); return; }
-      if (status.hub_configured !== true) {
-        if (inFlight.has(key) || decidedByStorage()) stop();
+      // No hub to ask: nothing is on its way.
+      if (s.state === 'not_requested' && s.hub_configured !== true) { publish(null); return; }
+      const next = autoNext(s);
+      if (next.act === 'stop') { stop(next.word); return; }
+      if (next.act === 'wait') {
+        // The box is working on it: the next ask, if one is needed, starts from the first wait again.
+        if (next.word === 'aabner') { asks = 0; askAt = 0; }
+        publish(next.word);
         return;
       }
-      stop();
-      if (inFlight.has(key)) return;
-      try {
-        if (localStorage.getItem(key) != null || localStorage.getItem(marker) != null || localStorage.getItem(declined) != null) return;
-        localStorage.setItem(marker, '1');
-      } catch { return; }
-      const result = await writeAheadRequest(key, props.api, () => crypto.randomUUID());
-      if (result.ok) reconcileStoredRequest(key, result.status);
-    };
+      if (get(declined) != null) { stop(null); return; }
+      if (Date.now() < Math.max(askAt, next.notBefore ?? 0)) { publish(next.word); return; }
+      await ask(next, s);
+    } finally { working = false; }
+  };
+  const now = () => { readAt = 0; void poll(); };
+  onCleanup(() => {
+    alive = false;
+    stopped = true;
+    if (timer !== undefined) window.clearInterval(timer);
+    window.removeEventListener('focus', now);
+    window.removeEventListener('online', now);
+    document.removeEventListener('visibilitychange', now);
+    if (starterWait()?.nodeId === props.nodeId) noteStarterWait(null);
+  });
+  onMount(() => {
     void poll();
-    if (alive && !stopped) timer = window.setInterval(() => { void poll(); }, AUTO_POLL_MS);
+    if (!alive || stopped) return;
+    timer = window.setInterval(() => { void poll(); }, AUTO_POLL_MS);
+    // After a sleep the timers may lag: waking, coming online or being shown reads at once.
+    window.addEventListener('focus', now);
+    window.addEventListener('online', now);
+    document.addEventListener('visibilitychange', now);
   });
   return null;
 }
@@ -271,12 +379,19 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
   const words = createMemo(() => {
     const s = status();
     if (!s) return '';
+    // Said only while the app's own automatic request runs for this box: then it does ask again.
+    const again = (text: string) => (starterAutoRunsFor(props.nodeId) ? `${text.replace(/[^.!?]$/, '$&.')} ${t('starterTriesAgain')}` : text);
     if (adopting(s)) return t('starterWaiting');
-    if (scheduled(s)) return t('starterRetrying', Math.max(0, Math.ceil((s.retry_after_unix! * 1000 - now()) / 60000)));
-    if (s.detail === 'auto_retry_exhausted') return t('starterFailed');
+    if (scheduled(s)) {
+      const retry = t('starterRetrying', Math.max(0, Math.ceil((s.retry_after_unix! * 1000 - now()) / 60000)));
+      const why = reasonSentence(s.reason);
+      return why ? `${t(why)} ${retry}` : retry;
+    }
+    if (s.detail === 'auto_retry_exhausted') return again(t('starterFailed'));
     if (confirmed(s)) return t('starterReady');
     if (s.state === 'opening' || s.state === 'ready') return t('starterOpening');
-    if (s.state === 'refused') return refusedWords(s.reason);
+    if (s.state === 'refused') return reasonSentence(s.reason) ? again(refusedWords(s.reason)) : refusedWords(s.reason);
+    if (s.state === 'requested' && s.detail && SILENT.has(s.detail)) return again(t('starterNoAnswer'));
     if (s.state === 'requested') return t(s.detail ? 'starterWaiting' : 'starterRequested');
     return '';
   });

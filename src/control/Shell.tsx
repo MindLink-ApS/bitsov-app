@@ -83,6 +83,7 @@ import { onEscape } from './escapeStack';
 import { custodyBadge, CustodyBadgeView } from './custody';
 import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
+import { starterWaitLine } from './starterWait';
 import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
@@ -3799,6 +3800,7 @@ export function ControlCenter(props: Props) {
           nodeId={ownId()}
           network={starterReadFor(ownId(), overview()).network}
           capabilities={starterReadFor(ownId(), overview()).capabilities}
+          hasChannel={walletKnown() && !errors.wallet && wallet() ? wallet()!.channels.length > 0 : null}
           api={{ current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) }}
         />
       </Show>
@@ -10105,6 +10107,9 @@ function Composer(props: {
       <Show when={mode() === 'request' && lowered()}>
         {(sats) => <p class="hint" role="status" data-fund-cap-lowered>{tr('fundCapLowered', capNumber(sats()))}</p>}
       </Show>
+      <Show when={props.noChannel ? starterWaitLine(props.ownId) : null}>
+        {(w) => <p class="hint" role="status" data-starter-wait>{w().state ? `${w().line} ${w().state}` : w().line}</p>}
+      </Show>
       <Show when={waitShown() && props.paidWaiting}>
         {(w) => (
           <PaidWaitingNote
@@ -11965,6 +11970,7 @@ function NewTrack(props: {
     ...props.payNow(),
     keepsDialing: props.ownInvites === true,
     remote: props.remote,
+    starter: starterWaitLine(props.ownId),
   }, r.name);
   /** The old way sends the bare link; the words name buttons this box's app does not show. */
   const inviteMessage = (link: string) => (old() ? link : inviteText(link, props.ownId, ownName()));

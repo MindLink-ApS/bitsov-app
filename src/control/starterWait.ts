@@ -1,0 +1,64 @@
+import { createSignal } from 'solid-js';
+import { t, type CopyKey } from '../i18n';
+
+/**
+ * Where the automatic starter request stands, as one fixed word. Help copies the word as it is
+ * (`startpenge`), so it is never the box's or the hub's own text.
+ */
+export type StarterWaitWord = 'venter' | 'aabner' | 'klar' | 'not_invited' | 'hub_busy' | 'hub_capacity'
+  | 'ln_peer_not_connected' | 'hub_insufficient_funds' | 'daily_cap_reached' | 'intet_svar' | 'boks_ikke_klar';
+export const STARTER_WAIT_WORDS: readonly StarterWaitWord[] = ['venter', 'aabner', 'klar', 'not_invited', 'hub_busy',
+  'hub_capacity', 'ln_peer_not_connected', 'hub_insufficient_funds', 'daily_cap_reached', 'intet_svar', 'boks_ikke_klar'];
+
+/** After this long without money from the first automatic request, the app says so plainly. */
+export const STARTER_LATE_MS = 30 * 60 * 1000;
+
+export type StarterWait = { nodeId: string; word: StarterWaitWord; late: boolean };
+
+const [wait, setWait] = createSignal<StarterWait | null>(null);
+/** The automatic starter request's own state; null while none runs. */
+export const starterWait = wait;
+export const noteStarterWait = (next: StarterWait | null) => setWait(next);
+
+/** The hub's refusal codes the app words, each with the fixed word it stands for. */
+export const STARTER_REASON_WORD: Readonly<Record<string, StarterWaitWord>> = {
+  not_invited: 'not_invited',
+  hub_busy: 'hub_busy',
+  rate_limited: 'hub_busy',
+  hub_capacity: 'hub_capacity',
+  ln_peer_not_connected: 'ln_peer_not_connected',
+  hub_insufficient_funds: 'hub_insufficient_funds',
+  daily_cap_reached: 'daily_cap_reached',
+};
+export const starterReasonWord = (reason: string | null | undefined): StarterWaitWord | null =>
+  (reason && Object.prototype.hasOwnProperty.call(STARTER_REASON_WORD, reason) ? STARTER_REASON_WORD[reason] : null);
+
+/** One true sentence for why the money has not come; what happens next is said beside it. */
+export const STARTER_WAIT_SENTENCE: Partial<Record<StarterWaitWord, CopyKey>> = {
+  not_invited: 'starterNotInvited',
+  hub_busy: 'starterHubBusy',
+  hub_capacity: 'starterHubCapacity',
+  ln_peer_not_connected: 'starterNotReached',
+  hub_insufficient_funds: 'starterRefusedNoFunds',
+  daily_cap_reached: 'starterRefusedDailyCap',
+  intet_svar: 'starterNoAnswer',
+};
+
+/** The automatic request runs for this box: the app itself asks again. */
+export const starterAutoRunsFor = (nodeId: string | null | undefined) => {
+  const w = wait();
+  return !!w && !!nodeId && w.nodeId.toLowerCase() === nodeId.toLowerCase() && w.word !== 'klar';
+};
+
+/**
+ * The line where a person waits for the first money (the meeting page and the chat): on its way,
+ * with why it has not come yet and that the app asks again; after half an hour, that it has not
+ * come and whom to ask. Null when no automatic request runs for this box or it was served.
+ */
+export function starterWaitLine(nodeId: string | null | undefined): { line: string; state?: string } | null {
+  const w = wait();
+  if (!w || !starterAutoRunsFor(nodeId)) return null;
+  if (w.late) return { line: t('starterLate') };
+  const key = STARTER_WAIT_SENTENCE[w.word];
+  return key ? { line: t('starterOnTheWay'), state: `${t(key)} ${t('starterTriesAgain')}` } : { line: t('starterOnTheWay') };
+}

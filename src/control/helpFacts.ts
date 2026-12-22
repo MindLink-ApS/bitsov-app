@@ -3,6 +3,7 @@ import { language, t, type CopyKey } from '../i18n';
 import type { BoxState } from './boxPage';
 import { APP_COMMIT, APP_VERSION } from './BuildVersions';
 import type { NodeOverview } from './types';
+import { STARTER_WAIT_WORDS, starterWait, type StarterWait } from './starterWait';
 
 /**
  * What the Help page may say about this app and its box. The box's state is not a copy kept
@@ -55,6 +56,8 @@ export const HELP_REPORT_SHAPES: [string, RegExp][] = [
   ['box_net', /^(signet|testnet|mainnet|regtest|ukendt)$/],
   ['box_tilstand', /^(koerer|starter|traege|stoppet|svarer_ikke|laast|skal_saettes_op|net_afvist|holdt|reparation|link_ulaeseligt|ukendt)$/],
   ['kontakter_forbundet', /^(\d{1,3}|ukendt)$/],
+  // The automatic starter request's fixed word (starterWait.ts), and whether half an hour has passed.
+  ['startpenge', new RegExp(`^((${STARTER_WAIT_WORDS.join('|')})( efter_30_min)?|ukendt)$`)],
   ['tid', /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/],
 ];
 
@@ -65,6 +68,8 @@ export type HelpReportInput = {
   /** The box version this build bundles (`BOX_BUNDLED`). */
   bundled?: string;
   released?: boolean; version?: string; commit?: string; lang?: string; now?: Date;
+  /** The automatic starter request's own state (`starterWait`); absent or null is unknown. */
+  starter?: StarterWait | null;
 };
 
 /**
@@ -94,6 +99,7 @@ export function helpReport(input: HelpReportInput): string {
     box_net: o?.network && NETS.includes(o.network) ? o.network : UNKNOWN,
     box_tilstand: input.box,
     kontakter_forbundet: peers,
+    startpenge: input.starter ? `${input.starter.word}${input.starter.late ? ' efter_30_min' : ''}` : UNKNOWN,
     tid: (input.now ?? new Date()).toISOString(),
   };
   const lines = HELP_REPORT_SHAPES.map(([key, shape]) => {
@@ -103,4 +109,4 @@ export function helpReport(input: HelpReportInput): string {
   return ['BitSov hjaelp-oplysninger', ...lines].join('\n');
 }
 
-export const currentHelpReport = () => helpReport({ box: helpBox(), overview: overview(), ownBox: helpOwnBox() });
+export const currentHelpReport = () => helpReport({ box: helpBox(), overview: overview(), ownBox: helpOwnBox(), starter: starterWait() });
