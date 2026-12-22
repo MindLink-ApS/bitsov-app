@@ -23,7 +23,7 @@ it.each<[string, Partial<MeetFacts>, string, string | undefined, boolean]>([
   ['a minute later, an older box', { connected: false, reached: false, waited: ACCEPT_WAIT_MS, keepsDialing: false }, 'Your box has not reached Anna yet.', 'Quit BitSov and open it again to try now.', false],
   ['a minute later, over the link', { connected: false, reached: false, waited: ACCEPT_WAIT_MS, keepsDialing: false, remote: true }, 'Your box has not reached Anna yet.', 'Ask them if their box is on.', false],
   ['a minute later, an address on a shared private network', { connected: false, reached: false, waited: ACCEPT_WAIT_MS, net: 'private' }, 'Your box has not reached Anna yet.', 'You must be on the same Tailscale network. Have you accepted the invitation to it?', false],
-  ['a minute later, an address that only works in their home', { connected: false, reached: false, waited: ACCEPT_WAIT_MS, net: 'home' }, 'Your box has not reached Anna yet.', 'This invitation only works on the same wifi. Otherwise you both need Tailscale, and Anna must send a new one.', false],
+  ['a minute later, an address that only works in their home', { connected: false, reached: false, waited: ACCEPT_WAIT_MS, net: 'home' }, 'Your box has not reached Anna yet.', 'This invitation only works on the same wifi. Otherwise Anna must send a new one.', false],
   ['the same, but not a minute yet', { connected: false, reached: false, waited: ACCEPT_WAIT_MS - 1, net: 'private' }, 'Anna is saved, but not connected yet.', undefined, false],
   ['the same, connected', { net: 'private' }, linked, 'You can write now.', true],
   ['an address no box can dial', { connected: false, usable: false }, 'Anna is saved, but the address in the invite can’t be used.', 'Ask them for a new invite.', false],
@@ -105,4 +105,9 @@ describe('whether their computer answers on that network', () => {
       expect(meetState({ ...late, reach: 'silent', ...change }, 'Anna').line).not.toContain('cannot reach');
     }
   });
+});
+
+it('a home-only invitation says the same in Danish, and names no single way to go on', () => {
+  setLanguagePref('da');
+  expect(meetState({ ...ready, connected: false, reached: false, waited: ACCEPT_WAIT_MS, net: 'home' }, 'Anna').next).toBe('Invitationen virker kun på samme wifi. Ellers skal Anna sende en ny.');
 });
