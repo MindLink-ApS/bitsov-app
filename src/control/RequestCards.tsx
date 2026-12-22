@@ -5,6 +5,7 @@ import { qrSvg } from '../qr';
 import './requestCards.css';
 import { cleanPurpose, requestIn } from './bolt11';
 import { AmountWithExact } from './ExactAmount';
+import { TestMoneyMark } from './testMoney';
 import { amount, clock, day, sats, satUnit } from './format';
 import { peerPlainName } from './state';
 import { heldText, heldWhen, type PaymentRecords, payerState } from './paymentRecords';
@@ -15,6 +16,8 @@ export function paidWhen(at: number | null, now: number): string {
   if (at === null) return tr('chatPaidPlain');
   return day(at) === day(now) ? tr('chatPaidAt', clock(at)) : tr('chatPaidOn', day(at), clock(at));
 }
+/** Said before a request is sent and on it while it can be paid: nothing takes it back before the time the request itself carries. */
+export const requestFinal = (at: number, now: number) => (day(at) === day(now) ? tr('chatRequestFinalToday', clock(at)) : tr('chatRequestFinalOn', day(at), clock(at)));
 const expiresWhen = (at: number, now: number) => (day(at) === day(now) ? tr('chatExpiresToday', clock(at)) : tr('chatExpiresOn', day(at), clock(at)));
 
 /**
@@ -64,6 +67,7 @@ export function RequestCard(props: {
     <div class="request-card" data-request-card data-request-msat={props.inv.amount_msat} data-request-status={state()}>
       <span class="kind">{tr('chatPaymentRequestFrom')} {props.name}</span>
       <span class="sats big">{sats(props.inv.amount_msat, 'up', true)} <span class="unit">{satUnit(props.inv.amount_msat, 'up')}</span></span>
+      <TestMoneyMark />
       <Show when={purpose()} fallback={<span class="hint">{tr('chatNoPurposeGiven')}</span>}>
         <span class="purpose" data-request-purpose>{tr('chatFor')} {purpose()}</span>
       </Show>
@@ -124,6 +128,7 @@ export function OwnRequestCard(props: { msat: number; purpose: string | null; ex
     <div class="request-card own" data-own-request data-request-msat={props.msat} data-own-request-status={paid() ? 'paid' : checking() ? 'checking' : expired() ? 'expired' : 'open'}>
       <span class="kind">{props.to ? tr('chatYourRequestTo', peerPlainName(props.to)) : tr('chatYourRequest')}</span>
       <span class="sats big"><AmountWithExact msat={props.msat} round="down" nowrap /></span>
+      <TestMoneyMark />
       <Show when={props.purpose}><span class="purpose" data-request-purpose>{tr('chatFor')} {props.purpose}</span></Show>
       <Switch>
         <Match when={paid()}>
@@ -131,7 +136,7 @@ export function OwnRequestCard(props: { msat: number; purpose: string | null; ex
         </Match>
         <Match when={checking()}><span class="hint" role="status">{tr('chatRequestChecking')}</span></Match>
         <Match when={expired()}><span class="hint" data-request-expired>{tr('chatRequestExpired')}</span></Match>
-        <Match when={true}><span class="hint" data-own-request-open>{expiresWhen(props.expiresAtMs, props.now)}</span></Match>
+        <Match when={true}><span class="hint" data-own-request-open>{requestFinal(props.expiresAtMs, props.now)}</span></Match>
       </Switch>
       <Show when={!paid() && !expired()}>{props.children}</Show>
     </div>

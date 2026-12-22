@@ -47,6 +47,7 @@ import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
 import { knockInSendEnabled } from './knockInSend';
 import { isTestNetworkNode } from './testNetwork';
+import { setMoneyNetwork, TestMoneyMark } from './testMoney';
 import { macAwakeText, pauseHoursText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
@@ -63,7 +64,7 @@ import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
 import { QuitButton } from './QuitButton';
 import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
-import { batch, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
+import { batch, createComputed, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { HEAD_SPIN_TIMEOUT_MS, headChip, headStatus, headStatusShown, headStatusWord, type HeadStatus } from './threadHead';
 import { createStore, produce, reconcile } from 'solid-js/store';
@@ -82,6 +83,7 @@ import { PorchPanel } from './Porch';
 import { ContactPanel } from './ContactPanel';
 import { onEscape } from './escapeStack';
 import { custodyBadge, CustodyBadgeView } from './custody';
+import './payPanel.css';
 import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
@@ -105,9 +107,9 @@ import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileN
 import { bigEmojiCount, insertEmoji, loadRecent, nextRecent, pickerMove, saveRecent } from './emoji';
 import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
-import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeKnown, readChatInvoice, requestIn, shortPayee } from './bolt11';
+import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeKnown, plainName, readChatInvoice, requestIn, shortPayee } from './bolt11';
 import { provenKeyOf, setProvenKeys } from './provenKeys';
-import { CopyInvoice, OwnRequestCard, OwnText, RequestCard } from './RequestCards';
+import { CopyInvoice, OwnRequestCard, OwnText, RequestCard, requestFinal } from './RequestCards';
 import { boxNowMs, boxOffsetOf, type ChatRequest, createPaymentRecords, endAttempt, heldPayment, heldText, heldWhen, markTriedUnknown, noteAttemptFrom, startAttempt, type PaymentRecords } from './paymentRecords';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import { personCode } from './personCode';
@@ -487,6 +489,8 @@ export type Actions = {
   /** This app runs its box on this Mac (payOnce.ts): only what that box can do is offered. */
   oneMac?: () => boolean;
   keysend: (t: TrackRef, pubkey: string, msat: number, memo: string, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
+  /** A payment refused with no card, and its chat no longer on screen to say so: a card there after all. */
+  paymentRefusedElsewhere: (t: TrackRef, error: ActionError) => void;
   file: (t: TrackRef, file: File, maxMsat: number, firstContactMsat?: number) => Promise<Outcome<unknown>>;
   /** Read-only: a playable URL for a voice note in the thread. Never pays. */
   voiceUrl: (messageId: string) => Promise<string>;
@@ -612,6 +616,9 @@ export function ControlCenter(props: Props) {
   // The onboarding flags run only on a node whose own overview reports a test
   // network (src/control/testNetwork.ts); the build label alone is not enough.
   const onTestNetworkNode = () => isTestNetworkNode(starterReadFor(ownId(), overview()).network);
+  // Test money or real money: only the box's own reported network, read for this box.
+  createEffect(() => setMoneyNetwork(ownId(), starterReadFor(ownId(), overview()).network));
+  onCleanup(() => setMoneyNetwork(null, null));
   const knockFold = () => knockInSendEnabled() && onTestNetworkNode();
   const reconnect = () => {
     if (touchSendFirstEnabled()) dropOverviewCapabilities();
@@ -2125,7 +2132,7 @@ export function ControlCenter(props: Props) {
     if (!outcome.ok) foldMembrane((log) => membraneRefused(log, outcome.error, trackKey(t), Date.now()));
     // A message whose outcome is not proven unpaid always keeps a card with its words (`text`), whatever its code.
     const keeps = text !== undefined;
-    if (!outcome.ok && (keeps || isChainUnavailable(outcome.error) || (outcome.error.code !== 'not_ready' && !needsApproval(outcome.error) && !isBudgetStop(outcome.error) && outboundKind(outcome.error) !== 'price' && outcome.error.code !== 'readmission_capped' && outcome.error.code !== 'readmission_quoted'))) {
+    if (!outcome.ok && (keeps || (payment ? paymentRefusalHasCard(outcome.error) : refusalHasCard(outcome.error)))) {
       addArtifact(t, { type: 'failed', action: failureHeading(outcome.error.code, action, unsure), error: outcome.error, ...(text !== undefined ? { text } : {}), ...(payment ? { payment } : {}) });
     }
     return outcome;
@@ -3041,6 +3048,7 @@ export function ControlCenter(props: Props) {
       holdIfOpen(r);
       return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, true);
     },
+    paymentRefusedElsewhere: (t, error) => addArtifact(t, { type: 'failed', action: failureHeading(error.code, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent')), error: { ...error, message: paymentRefusalLine(error) }, payment: true }),
     file: async (t, file, maxMsat, firstContactMsat) => {
       if (t.kind !== 'peer') return { ok: false, error: { code: 'invalid', message: tr('caFilesGoToOnePeerAtATime') } };
       const data = await readBase64(file).catch(() => null);
@@ -4288,6 +4296,7 @@ function Rail(props: {
               <button type="button" role="menuitem" class="avatar-menu-item wallet" data-open-wallet onClick={() => choose(props.onWallet)}>
                 <span class="name">{tr('uiWallet')}</span>
                 <Show when={props.spendableSats !== null}>
+                  <TestMoneyMark />
                   <span class="meta sats" data-avatar-balance>{fmtAmount(props.spendableSats! * 1000, 'down', true)}</span>
                 </Show>
               </button>
@@ -4821,9 +4830,11 @@ function PayeeLine(props: { payee: string; peer: string; name: string; direct?: 
     const k = payeeKnown(props.payee, provenKeyOf(props.peer), props.name);
     return props.direct && k.kind !== 'theirs' ? { ...k, kind: 'direct' as const } : k;
   };
+  // Named only as Touch ID will name them: the owner's own plain name for the contact (payWho).
+  const said = () => plainName(petnameOf(props.peer));
   return (
     <span class="payee" classList={{ unverified: v().kind === 'not_theirs' }} data-payee={v().kind} title={props.payee}>
-      {v().kind === 'theirs' ? tr('payeeTheirs', possessive(v().name))
+      {v().kind === 'theirs' ? (said() ? tr('payeeTheirs', possessive(said()!)) : tr('payeeTheirsKey', shortPayee(props.payee)))
         : v().kind === 'not_theirs' ? tr('payeeNotTheirs', possessive(v().name))
         : v().kind === 'direct' ? tr('payeeDirect', shortPayee(props.payee))
         : tr('payeeNoName', shortPayee(props.payee))}
@@ -4839,7 +4850,7 @@ function PayeeLine(props: { payee: string; peer: string; name: string; direct?: 
 function payWho(t: TrackRef, payee: string | null): PayWho {
   const lang = language() === 'da' ? 'da' : 'en';
   if (t.kind !== 'peer' || !payee) return { lang };
-  const name = petnameOf(t.id);
+  const name = plainName(petnameOf(t.id));
   return name && payeeKnown(payee, provenKeyOf(t.id), name).kind === 'theirs' ? { lang, contact: t.id, name } : { lang };
 }
 
@@ -5191,7 +5202,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             <p class="call-confirm-text">
               <strong>{callWord(media())} {props.name}?</strong>
               {/* A node-routed call with a minute price says it all in its one cost line below. */}
-              <Show when={priceReady() && cost() !== null && !(nodeRoutedAudio() && quote()?.block_msat != null && quote()?.reservation_max_msat != null)}>{' '}<span class="hint">{tr('uiUpTo105')} {fmtAmount(cost()!, 'up')}{tr('uiNothingIsPaidUntilYouPressRing')}</span></Show>
+              <Show when={priceReady() && cost() !== null && !(nodeRoutedAudio() && quote()?.block_msat != null && quote()?.reservation_max_msat != null)}>{' '}<TestMoneyMark /> <span class="hint">{tr('uiUpTo105')} {fmtAmount(cost()!, 'up')}{tr('uiNothingIsPaidUntilYouPressRing')}</span></Show>
             </p>
             <Show when={!priceReady() || fetching()}><p class="hint" role="status" data-call-fetching={fetching() ? '' : undefined}>{why() ?? tr('callFetchingPrice')}</p></Show>
             <Show when={nodeRoutedAudio()}>
@@ -5288,7 +5299,8 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
       </Show>
     </>
   );
-  return (
+  return (<>
+    <TestMoneyMark />
     <Show when={whole()} fallback={rules()}>
       {(w) => (
         <>
@@ -5311,7 +5323,7 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
         </>
       )}
     </Show>
-  );
+  </>);
 }
 
 /**
@@ -5728,6 +5740,8 @@ export function CallPanel(props: {
         <Show when={v().media === 'audio'}>
           <MediaView stream={props.streams.remote} video={false} muted={false} kind="remote" />
         </Show>
+        {/* One mark for what this call cost or costs, wherever its lines stand on the card. */}
+        <Show when={v().paidMsat > 0 || v().pendingMsat > 0 || v().unknownMsat > 0 || minutesShown()}><TestMoneyMark /></Show>
         {/* The host reports each signal's ceiling, not settled fees: after the call, "up to" is the honest total. */}
         <Show when={v().phase === 'ended'} fallback={
           <Show when={v().paidMsat > 0 && !minutesShown() && !preLive()}>
@@ -6065,6 +6079,7 @@ function MeetingPanel(props: {
           <Show when={!props.nodeMeets}><p class="hint" data-meeting-node-update>{tr('caYourNodeNeedsAnUpdateBeforeItCanHold590')}</p></Show>
           <Show when={props.blocked}><p class="hint" data-meeting-blocked>{tr('caPaymentsAreNotReadyYetSoNobodyCanBe')}</p></Show>
           <p class="hint" data-meeting-note>{tr('caYouRingEachPersonYouPickTheirCallPrice')}</p>
+          <TestMoneyMark />
           <div class="call-actions">
             <button type="button" class="primary soft money" data-meeting-invite disabled={planCost() === null} onClick={() => props.invite(props.plan!, 'audio', shown(props.plan!))}
               aria-label={tr('caInviteExtra500', planCost() !== null ? tr('uiUpTo', fmtAmount(planCost()!, 'up')) : '')}>
@@ -6081,6 +6096,7 @@ function MeetingPanel(props: {
       <Show when={v().phase !== 'idle' && !planning()}>
         <aside class="call-panel meeting-panel" data-meeting-panel={v().phase} role="dialog" aria-label={tr('caMeetingPhase', tr(({ idle: 'caMeetingIdle', invited: 'caMeetingInvited', active: 'caMeetingActive', ended: 'caMeetingEndedPhase' } as const)[v().phase]))}>
           <header>
+            <TestMoneyMark />
             <strong data-meeting-title>{v().phase === 'invited' ? tr('caMeetingInvite') : v().phase === 'ended' ? tr('caMeetingEnded') : tr('caMeetingPeople', v().roster.length)}</strong>
             <span class="who">{v().phase === 'invited' ? tr('caInvitesYouWith', host(), others() || tr('caNobodyElse')) : ''}</span>
           </header>
@@ -6351,7 +6367,6 @@ function VoiceNote(props: { id: string; name: string; load: (messageId: string) 
  * "not sent" only when the code proves nothing was dispatched. A room's partial
  * send keeps its own heading; it names what happened to each part.
  */
-/** A payment refused after a recent key change, with the end of the pause when the box gives it; never a guessed time. */
 /**
  * The box refused because an earlier payment has no final result: the app's
  * words, with that payment's amount when it was made here, and when the box can
@@ -6366,11 +6381,26 @@ export function heldRefusalText(box: string, except: string | null | undefined, 
   return heldText(held?.msat ?? null, heldWhen(said.opens_at_ms ?? held?.fromBoxMs, held?.expiresAtMs, offset));
 }
 
+/** A payment refused after a recent key change, with the end of the pause when the box gives it; never a guessed time. */
 export async function keyChangedText(read: () => Promise<DeviceKeysView>, boxNowMs = Date.now(), onThisMac = false): Promise<string> {
   const until = await read().then((k) => k?.self_approval_cooldown_until, () => null);
   return typeof until === 'number' && Number.isFinite(until) && until > 0
     ? tr('payKeyChanged', pauseHoursText(until * 1000, boxNowMs), macAwakeText(onThisMac))
     : tr('payKeyChangedNoDate', macAwakeText(onThisMac));
+}
+
+/** Refusals the chat keeps no card for: an approval, a budget rule, a moved price or a box not ready is said where the owner acts. */
+const refusalHasCard = (e: ActionError) =>
+  isChainUnavailable(e) || (e.code !== 'not_ready' && !needsApproval(e) && !isBudgetStop(e) && outboundKind(e) !== 'price' && e.code !== 'readmission_capped' && e.code !== 'readmission_quoted');
+/** A direct payment: anything not proven unpaid always has its card, with "Don't pay again" and the check. So no card means proven unpaid. */
+export const paymentRefusalHasCard = (e: ActionError) => !provenUnpaid(e.code) || refusalHasCard(e);
+
+/** A proven-unpaid refusal with no card, as one plain line: first that nothing was paid, then why. */
+export function paymentRefusalLine(e: ActionError): string {
+  if (outboundKind(e) === 'price') return tr('payNothingPriceMoved');
+  if (e.code === 'not_ready') return tr('payNothingBoxStarting');
+  if (needsApproval(e)) return tr('payNothingApproveAgain');
+  return /nothing was paid|intet (blev|er) betalt/i.test(e.message) ? e.message : `${tr('payNothingPaid')} ${e.message}`;
 }
 
 export function failureHeading(code: ActionError['code'], notSent: string, unsure: string): string {
@@ -6656,6 +6686,7 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
                     </Show>
                   </Show>
                 </Show>
+                <TestMoneyMark />
                 <span class="hint">{clock(r().paid_at_ms)}</span>
               </span>
             </div>
@@ -6938,6 +6969,7 @@ function AmountField(props: { data: 'pay' | 'request'; label: string; value: str
         />
         <span class="amount-unit">{unitName()}</span>
       </label>
+      <TestMoneyMark />
       <Show when={props.cleared}><p class="hint" role="status" data-amount-cleared>{tr('amountDraftCleared')}</p></Show>
       <Show when={invalid()}>
         <p class="hint" data-amount-invalid>{problem()}</p>
@@ -7386,7 +7418,7 @@ function Composer(props: {
   // Any edit, mode, track or denomination change drops it; nothing is paid
   // until its own button is pressed.
   const [review, setReview] = createSignal<PayReview | null>(null);
-  const [paying, setPaying] = createSignal(false);
+  const [paying, setPaying] = createSignal<{ msat: number; track: string } | null>(null);
   // The invoice a request card handed over: its review opens once its amount is read.
   let reviewWhenRead: string | null = null;
   // The invoice just created here, offered to send in chat as an ordinary message.
@@ -7553,7 +7585,8 @@ function Composer(props: {
     }
     if (fileInput) fileInput.value = '';
     setFile(clip);
-    setMode('file');
+    // Never over an open payment: the clip waits, and shows when the pay panel closes.
+    if (untrack(mode) !== 'pay') setMode('file');
   };
   const startVoice = async () => {
     if (untrack(recording) || untrack(starting)) return;
@@ -7603,7 +7636,7 @@ function Composer(props: {
   const [breakerFromSend, setBreakerFromSend] = createSignal<BreakerReason | null>(null);
   const breaker = (): BreakerReason | null => breakerFromSend() ?? (props.budget?.node_grant?.breakers?.paused ? 'grant_paused' : null);
   const noteBreaker = (r: Outcome<unknown>) => setBreakerFromSend(r.ok ? null : breakerReason(r.error.code));
-  usePairingActivity(() => busy() || paying() || review() !== null || contactWaiting());
+  usePairingActivity(() => busy() || paying() !== null || review() !== null || contactWaiting());
   /** A first-contact message whose approval request is still being made (no wait object yet). */
   let requesting: { track: TrackRef; text: string } | null = null;
   /** Bumped when the owner leaves: every approval continuation checks it after each await and stops. */
@@ -7868,7 +7901,9 @@ function Composer(props: {
   /** An invoice's description, said as its payee's own words: "<name> writes: …". */
   const payeeWrites = (payee: string, words: string) => {
     const v = payeeKnown(payee, props.track.kind === 'peer' ? provenKeyOf(target()) : null, moneyWho());
-    return tr('payPayeeWrites', v.kind === 'theirs' ? v.name : tr('payThePayee'), words.trim());
+    // The same name the payee line and Touch ID say, or none.
+    const said = v.kind === 'theirs' ? plainName(petnameOf(target())) : null;
+    return tr('payPayeeWrites', said ?? tr('payThePayee'), words.trim());
   };
   /** One contact, and this Mac approves with Touch ID. */
   const touchable = () => spends() && !room() && props.actions.device()?.state === 'registered' && props.actions.deviceApprovalRefused?.() !== true;
@@ -8454,6 +8489,7 @@ function Composer(props: {
     if (!isMobilePlatform()) queueMicrotask(() => draftInput?.focus());
   };
   const closePanel = () => {
+    if (mode() === 'pay') { closePay(); return; }
     attachmentEdit++;
     composerRevision++; withdrawSelf();
     if (mode() === 'file') {
@@ -8463,6 +8499,90 @@ function Composer(props: {
     setMode('message');
     setNote(null);
   };
+
+  // ---- the pay panel's place on the screen ------------------------------------
+  // While it is open the message box is out of sight with its words kept (payPanel.css).
+  // Display and focus only: nothing here reads a price, checks a limit or pays.
+  let composerForm: HTMLFormElement | undefined;
+  let payTitle: HTMLElement | undefined;
+  let reviewBox: HTMLElement | undefined;
+  const reviewId = createUniqueId();
+  const payOpen = () => mode() === 'pay';
+  /** Back to what the panel stood in front of: a voice note finished meanwhile, else the message box. */
+  const closePay = () => {
+    composerRevision++; withdrawSelf();
+    const clip = voiceFile() !== null;
+    setMode(clip ? 'file' : 'message');
+    setNote(null);
+    // On a phone the + button, not the draft: focus there would open the keyboard unasked.
+    queueMicrotask(() => (clip ? composerForm?.querySelector<HTMLElement>('[data-composer-panel="file"] [data-composer-close]')
+      : isMobilePlatform() ? plusBtn : draftInput)?.focus({ preventScroll: true }));
+  };
+  createEffect(on(payOpen, (open) => {
+    if (!open) return;
+    // Its Stop button goes with the message box, so a recording never runs on unseen.
+    onLeave();
+    queueMicrotask(() => (isMobilePlatform() ? payTitle
+      : composerForm?.querySelector<HTMLElement>('[data-pay-invoice], [data-pay-amount]') ?? payTitle)?.focus({ preventScroll: true }));
+  }, { defer: true }));
+  // The review opens where Pay was pressed, so the second press of a double click or double
+  // tap would land on Confirm: a press that begins this soon after it opened does not count.
+  const REVIEW_SETTLE_MS = 500;
+  let reviewShownAt = 0;
+  let pressedEarly = false;
+  createEffect(on(() => review() !== null, (open) => {
+    if (open) {
+      reviewShownAt = performance.now();
+      // The review itself, never its button: a screen reader reads who and how much first.
+      queueMicrotask(() => {
+        // From its first line, wherever the fields were scrolled to.
+        const body = reviewBox?.closest('[data-pay-body]');
+        if (body) body.scrollTop = 0;
+        reviewBox?.focus({ preventScroll: true });
+      });
+      return;
+    }
+    refocusPay();
+  }, { defer: true }));
+  /** Focus back in the panel, only when the control that had it is gone. */
+  const refocusPay = () => queueMicrotask(() => {
+    if (!alive || !payOpen() || (document.activeElement && document.activeElement !== document.body)) return;
+    const again = composerForm?.querySelector<HTMLButtonElement>('[data-composer-panel="pay"] [data-send]');
+    (again && !again.disabled ? again : payTitle)?.focus({ preventScroll: true });
+  });
+  // A payment on its way says so at once, and after STILL_SENDING_MS not to pay again. Never a result.
+  const [stillPaying, setStillPaying] = createSignal(false);
+  createEffect(on(paying, (now) => {
+    setStillPaying(false);
+    if (!now) return;
+    const timer = setTimeout(() => setStillPaying(true), STILL_SENDING_MS);
+    onCleanup(() => clearTimeout(timer));
+  }, { defer: true }));
+  const payingHere = () => { const p = paying(); return p && p.track === trackKey(props.track) ? p : null; };
+  // Opening, reviewing and closing are one short movement of the panel's top edge.
+  const payShape = () => (payOpen() ? (review() ? 'review' : 'edit') : 'closed');
+  const PAY_MOVE_MS = 160;
+  let shapeBefore = { height: 0, track: '' };
+  let moving: Animation | undefined;
+  createComputed(on(payShape, () => { shapeBefore = { height: composerForm?.offsetHeight ?? 0, track: shapeBefore.track }; }, { defer: true }));
+  createEffect(on(payShape, () => {
+    const el = composerForm;
+    const track = trackKey(props.track);
+    const sameChat = shapeBefore.track === '' || shapeBefore.track === track;
+    shapeBefore.track = track;
+    moving?.cancel();
+    moving = undefined;
+    if (!el?.animate || !sameChat || (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false)) return;
+    const [from, to] = [shapeBefore.height, el.offsetHeight];
+    if (!from || Math.abs(from - to) < 2) return;
+    const limit = to > from ? 'maxHeight' : 'minHeight';
+    el.dataset.moving = '';
+    const run = el.animate([{ [limit]: `${from}px` }, { [limit]: `${to}px` }], { duration: PAY_MOVE_MS, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
+    moving = run;
+    const settled = () => { if (moving === run || moving === undefined) delete el.dataset.moving; };
+    run.onfinish = settled;
+    run.oncancel = settled;
+  }, { defer: true }));
   createEffect(on(mode, () => setMenuOpen(false), { defer: true }));
   createEffect(() => {
     if (!menuOpen()) return;
@@ -9492,21 +9612,33 @@ function Composer(props: {
     setReview(null);
     setNote(null);
     setBusy(true);
-    setPaying(true);
     const t = props.track;
+    setPaying({ msat: allIn(rv.msat), track: trackKey(t) });
     const submittedRevision = composerRevision;
     const r = await (rv.kind === 'invoice'
       ? props.actions.pay(t, rv.bolt11, rv.msat, undefined, rv.payee)
       : props.actions.keysend(t, rv.pubkey, rv.msat, rv.memo)
-    ).finally(() => setPaying(false));
+    ).finally(() => setPaying(null));
     if (composerRevision === submittedRevision) {
       if (r.ok) {
         setBolt11('');
         setAmount('');
         setMemo('');
-      } else if (isBudgetStop(r.error)) setNote(r.error.message);
+      }
     }
     setBusy(false);
+    // Every result is said, whatever was edited meanwhile: by its card in the chat, or by one
+    // line here when it has none (always a payment proven unpaid).
+    const here = alive && trackKey(props.track) === trackKey(t);
+    if (r.ok || paymentRefusalHasCard(r.error)) {
+      // On a phone the panel covers the chat: step aside, so that card is seen.
+      // What was typed for a payment that did not go through stays for a return.
+      if (here && payOpen() && composerForm?.closest('[data-phone-shell="true"]')) closePay();
+      else if (here) refocusPay();
+    } else if (here) {
+      setNote(paymentRefusalLine(r.error));
+      refocusPay();
+    } else props.actions.paymentRefusedElsewhere(t, r.error);
   };
   /**
    * Send in chat: the created invoice as an ordinary message, through the
@@ -9551,7 +9683,7 @@ function Composer(props: {
     // The largest whole-sat amount whose fee still fits the bound: what the payer can be asked for.
     let lo = 0, hi = Math.floor(b.per_payment_max_msat / 1000);
     while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (allIn(mid * 1000) <= b.per_payment_max_msat) lo = mid; else hi = mid - 1; }
-    return tr('requestAboveBound', fmtAmount(lo * 1000, 'down'), possessive(moneyWho()));
+    return { msat: lo * 1000 };
   };
   const payPrecheck = () => {
     if (mode() !== 'pay') return null;
@@ -9576,7 +9708,8 @@ function Composer(props: {
     });
   };
   // Not ready and an unknown result already have their own words.
-  const payPrecheckLine = () => { const p = payPrecheck(); return p && p.code !== 'not_ready' ? p : null; };
+  // While one is on its way, what it holds back is not a reason against it.
+  const payPrecheckLine = () => { const p = paying() ? null : payPrecheck(); return p && p.code !== 'not_ready' ? p : null; };
 
   // A closed spending window, money going offline or an open payment result withdraws the review.
   createEffect(() => { if (props.moneyBlocked || props.budgetStale || windowClosed() || queue.blocked()) setReview(null); });
@@ -9623,6 +9756,8 @@ function Composer(props: {
       if (!props.spend || props.spend.state === 'unavailable') return tr('uiSpendingUnavailable');
     }
     if (mode() === 'message' && !draft().trim()) return tr('uiTypeAMessageFirst');
+    // A known limit is said over the button (payPrecheckLine): everything is filled in.
+    if (mode() === 'pay' && payPrecheckLine()) return null;
     return tr('firstSpendCompleteForm');
   };
 
@@ -9825,8 +9960,10 @@ function Composer(props: {
 
   return (
     <form
+      ref={(el) => { composerForm = el; }}
       class="composer"
       data-composer
+      data-pay-step={payOpen() ? payShape() : undefined}
       data-swipe-approval={!!consent() || !!contactWaiting()}
       data-mode={mode()}
       onInput={() => { cancelOwner(); composerRevision++; withdrawSelf(); setPaidLine(null); setWaitShown(false); }}
@@ -9908,34 +10045,77 @@ function Composer(props: {
         </Match>
         <Match when={mode() === 'pay'}>
           <div class="fields pay-flow composer-panel" data-composer-panel="pay">
-            <div class="panel-head">
-              <strong>{tr('uiPay')} {moneyWho()}</strong>
-              <button type="button" class="link" data-composer-close aria-label={tr('uiDone')} onClick={closePanel}>{tr('uiDone')}</button>
-            </div>
-            <div class="modes soft small" role="tablist" aria-label={tr('uiHowToPay')}>
-              <button type="button" role="tab" aria-selected={payKind() === 'invoice'} onClick={() => { if (payKind() === 'invoice') return; composerRevision++; withdrawSelf(); setPayKind('invoice'); }}>{tr('uiInvoice')}</button>
-              <button type="button" role="tab" aria-selected={payKind() === 'keysend'} onClick={() => { if (payKind() === 'keysend') return; composerRevision++; withdrawSelf(); setPayKind('keysend'); }}>{tr('uiDirect')}</button>
-            </div>
-            <Show
-              when={payKind() === 'invoice'}
-              fallback={
-                <>
-                  <AmountField data="pay" label={tr('uiAmountToPay283')} value={amount()} onInput={setAmount} cleared={amountCleared()} />
-                  <input data-pay-pubkey placeholder={tr('uiTheirLightningNodeID')} value={pubkey()} onInput={(e) => setPubkey(e.currentTarget.value)} aria-label={tr('uiLightningNodePubkey')} />
-                  <input data-pay-note placeholder={tr('uiNoteOptional')} value={memo()} onInput={(e) => setMemo(e.currentTarget.value)} aria-label={tr('uiNote')} />
-                </>
-              }
-            >
-              <div class="amount-field shown" data-pay-invoice-amount={invoiceMsat() ?? ''}>
-                <span class="amount-value">{invoiceMsat() === null ? '0' : sats(invoiceMsat()!, 'up')}</span>
-                <span class="amount-unit">{invoiceMsat() === null ? unitName() : satUnit(invoiceMsat()!, 'up')}</span>
+            {/* Everything to read or fill in scrolls here; the buttons under it never move out of sight. */}
+            <div class="pay-body" data-pay-body>
+              <div class="panel-head">
+                <strong ref={(el) => { payTitle = el; }} tabindex="-1">{tr('uiPay')} {moneyWho()}</strong>
+                <button type="button" class="link" data-composer-close aria-label={tr('uiDone')} onClick={closePanel}>{tr('uiDone')}</button>
               </div>
-              <textarea data-pay-invoice rows={2} placeholder={tr('uiPasteAnInvoiceFrom', moneyWho())} value={bolt11()} onInput={(e) => setBolt11(e.currentTarget.value)} aria-label={tr('uiLightningInvoice')} />
-            </Show>
+              {/* Out of sight during the review, which Back leaves. */}
+              <div class="fields pay-edit">
+                <div class="modes soft small" role="tablist" aria-label={tr('uiHowToPay')}>
+                  <button type="button" role="tab" aria-selected={payKind() === 'invoice'} onClick={() => { if (payKind() === 'invoice') return; composerRevision++; withdrawSelf(); setPayKind('invoice'); }}>{tr('uiInvoice')}</button>
+                  <button type="button" role="tab" aria-selected={payKind() === 'keysend'} onClick={() => { if (payKind() === 'keysend') return; composerRevision++; withdrawSelf(); setPayKind('keysend'); }}>{tr('uiDirect')}</button>
+                </div>
+                <Show
+                  when={payKind() === 'invoice'}
+                  fallback={
+                    <>
+                      <AmountField data="pay" label={tr('uiAmountToPay283')} value={amount()} onInput={setAmount} cleared={amountCleared()} />
+                      <input data-pay-pubkey placeholder={tr('uiTheirLightningNodeID')} value={pubkey()} onInput={(e) => setPubkey(e.currentTarget.value)} aria-label={tr('uiLightningNodePubkey')} />
+                      <input data-pay-note placeholder={tr('uiNoteOptional')} value={memo()} onInput={(e) => setMemo(e.currentTarget.value)} aria-label={tr('uiNote')} />
+                    </>
+                  }
+                >
+                  <div class="amount-field shown" data-pay-invoice-amount={invoiceMsat() ?? ''}>
+                    <span class="amount-value">{invoiceMsat() === null ? '0' : sats(invoiceMsat()!, 'up')}</span>
+                    <span class="amount-unit">{invoiceMsat() === null ? unitName() : satUnit(invoiceMsat()!, 'up')}</span>
+                  </div>
+                  <TestMoneyMark />
+                  <textarea data-pay-invoice rows={2} placeholder={tr('uiPasteAnInvoiceFrom', moneyWho())} value={bolt11()} onInput={(e) => setBolt11(e.currentTarget.value)} aria-label={tr('uiLightningInvoice')} />
+                </Show>
+              </div>
+              <Show when={review()}>
+                {(rv) => {
+                  // Whoever sent or pasted the invoice need not be who it pays, and a typed pubkey is not bound to this chat's contact either.
+                  const payee = () => { const r = rv(); return r.kind === 'invoice' ? r.payee : r.pubkey.toLowerCase(); };
+                  return (
+                    <div class="pay-review" ref={(el) => { reviewBox = el; }} tabindex="-1" role="group" aria-labelledby={`${reviewId}-title`} aria-describedby={`${reviewId}-payee ${reviewId}-sums`}
+                      data-pay-review data-review-msat={rv().msat} data-review-max-msat={allIn(rv().msat)}>
+                      <p class="pay-review-title" id={`${reviewId}-title`}>{rv().kind === 'invoice' ? tr('uiPayThisLightningInvoice') : tr('uiPayALightningNodeDirectly')}</p>
+                      <div class="pay-review-payee">
+                        <span id={`${reviewId}-payee`}><PayeeLine payee={payee()} peer={target()} name={moneyWho()} direct={rv().kind !== 'invoice'} /></span>
+                        <CopyButton text={payee()} label={tr('payCopyId')} />
+                      </div>
+                      {/* The payee's own words, said as theirs: never part of what Touch ID confirms. */}
+                      <Show when={rv().kind === 'invoice' && (rv() as { description?: string | null }).description?.trim()}>
+                        {(d) => <p class="hint" data-review-description>{payeeWrites(payee(), d() as string)}</p>}
+                      </Show>
+                      <TestMoneyMark />
+                      <dl id={`${reviewId}-sums`}>
+                        <div><dt>{tr('uiAmount')}</dt><dd data-review-amount>{fmtAmount(rv().msat, 'up')}</dd></div>
+                        <div><dt>{tr('uiNetworkFee')}</dt><dd data-review-fee>{tr('uiUpTo178')} {fmtAmount(routingFee(rv().msat), 'up')}</dd></div>
+                        <div><dt>{tr('uiTotalAtMost')}</dt><dd data-review-total>{shownTotal(allIn(rv().msat), [rv().msat, routingFee(rv().msat)])}</dd></div>
+                        <Show when={rv().kind === 'keysend' && (rv() as { memo: string }).memo.trim()}>
+                          <div><dt>{tr('uiNote')}</dt><dd>{(rv() as { memo: string }).memo.trim()}</dd></div>
+                        </Show>
+                      </dl>
+                      <span class="basis">{tr('uiYouPayTheRealFeeNeverAboveThis')}</span>
+                      {/* Said once, quietly: a payment cannot be pulled back. */}
+                      <p class="hint" data-review-no-take-back>{tr('payNoTakeBack')}</p>
+                    </div>
+                  );
+                }}
+              </Show>
+            </div>
+            {/* This box cannot pay this from here: one plain line, and Pay stays off. */}
+            <Show when={payWay() === 'cannot'}><p class="err-note" role="status" data-pay-cannot>{cannotLine()}</p></Show>
+            {/* A limit the app already knows: why the button under it is off. */}
+            <Show when={payPrecheckLine()}>{(p) => <p id={`${reviewId}-limit`} class="err-note" role="status" data-pay-precheck={p().code}>{p().line}</p>}</Show>
             <Show
               when={review()}
               fallback={
-                <div class="composer-bar">
+                <div class="composer-bar pay-foot">
                   <div class="cost" data-cost>
                     <span class="label">{tr('uiCostToSend')}</span>
                     <Show when={shown().msat !== null} fallback={<span class="sats">…</span>}>
@@ -9946,67 +10126,35 @@ function Composer(props: {
                     </Show>
                     <span class="basis" title={shown().basis}>{shown().basis}</span>
                   </div>
-                  <button type="submit" class="primary soft money" disabled={disabled()} data-send>
+                  <button type="submit" class="primary soft money" disabled={disabled()} aria-describedby={payPrecheckLine() ? `${reviewId}-limit` : undefined} data-send>
                     {label()}
                   </button>
                 </div>
               }
             >
-              {(rv) => (
-                <div class="pay-review" data-pay-review data-review-msat={rv().msat} data-review-max-msat={allIn(rv().msat)}>
-                  <Show
-                    when={rv().kind === 'invoice'}
-                    fallback={
-                      <>
-                        {/* A typed pubkey is not bound to this chat's contact either. */}
-                        <p class="pay-review-title">{tr('uiPayALightningNodeDirectly')}</p>
-                        <PayeeLine payee={(rv() as { pubkey: string }).pubkey.toLowerCase()} peer={target()} name={moneyWho()} direct />
-                      </>
-                    }
-                  >
-                    {/* Whoever sent or pasted the invoice need not be who it pays. */}
-                    <p class="pay-review-title">{tr('uiPayThisLightningInvoice')}</p>
-                    <PayeeLine payee={(rv() as { payee: string }).payee} peer={target()} name={moneyWho()} />
-                    {/* The payee's own words, said as theirs: never part of what Touch ID confirms. */}
-                    <Show when={(rv() as { description?: string | null }).description?.trim()}>
-                      {(d) => <p class="hint" data-review-description>{payeeWrites((rv() as { payee: string }).payee, d())}</p>}
-                    </Show>
-                  </Show>
-                  <dl>
-                    <dt>{tr('uiAmount')}</dt>
-                    <dd data-review-amount>{fmtAmount(rv().msat, 'up')}</dd>
-                    <dt>{tr('uiNetworkFee')}</dt>
-                    <dd data-review-fee>{tr('uiUpTo178')} {fmtAmount(routingFee(rv().msat), 'up')}</dd>
-                    <dt>{tr('uiTotalAtMost')}</dt>
-                    <dd data-review-total>{shownTotal(allIn(rv().msat), [rv().msat, routingFee(rv().msat)])}</dd>
-                    <Show when={rv().kind === 'keysend' && (rv() as { memo: string }).memo.trim()}>
-                      <dt>{tr('uiNote')}</dt>
-                      <dd>{(rv() as { memo: string }).memo.trim()}</dd>
-                    </Show>
-                  </dl>
-                  {/* Said once, quietly: a payment cannot be pulled back. */}
-                  <p class="hint" data-review-no-take-back>{tr('payNoTakeBack')}</p>
-                  <div class="composer-bar">
-                    <button type="button" class="link" data-pay-back disabled={busy()} onClick={() => setReview(null)}>{tr('uiBack')}</button>
-                    <span class="basis">{tr('uiYouPayTheRealFeeNeverAboveThis')}</span>
-                    <Show
-                      when={!notTheirs() || anyway()}
-                      fallback={
-                        <button type="button" class="soft" data-pay-anyway disabled={busy() || props.moneyBlocked} onClick={() => setAnyway(true)}>
-                          {tr('payAnyway')}
-                        </button>
-                      }
-                    >
-                      <button type="button" class="primary soft money" data-pay-confirm disabled={busy() || props.moneyBlocked || payPrecheck() !== null} onClick={() => void confirmPay()}>
-                        {tr('uiConfirmAndPay')}
-                      </button>
-                    </Show>
-                  </div>
-                </div>
-              )}
+              <div class="composer-bar pay-foot">
+                <button type="button" class="link" data-pay-back disabled={busy()} onClick={() => setReview(null)}>{tr('uiBack')}</button>
+                <Show
+                  when={!notTheirs() || anyway()}
+                  fallback={
+                    <button type="button" class="soft" data-pay-anyway disabled={busy() || props.moneyBlocked} onClick={() => setAnyway(true)}>
+                      {tr('payAnyway')}
+                    </button>
+                  }
+                >
+                  <button type="button" class="primary soft money" data-pay-confirm disabled={busy() || props.moneyBlocked || payPrecheck() !== null} aria-describedby={`${reviewId}-payee ${reviewId}-sums${payPrecheckLine() ? ` ${reviewId}-limit` : ''}`}
+                    onPointerDown={() => { pressedEarly = performance.now() - reviewShownAt < REVIEW_SETTLE_MS; }}
+                    onClick={(e) => {
+                      const early = pressedEarly && e.detail > 0;
+                      pressedEarly = false;
+                      if (early || e.detail > 1) return;
+                      void confirmPay();
+                    }}>
+                    {tr('uiConfirmAndPay')}
+                  </button>
+                </Show>
+              </div>
             </Show>
-            <Show when={payWay() === 'cannot'}><p class="err-note" role="status" data-pay-cannot>{cannotLine()}</p></Show>
-            <Show when={payPrecheckLine()}>{(p) => <p class="err-note" role="status" data-pay-precheck={p().code}>{p().line}</p>}</Show>
           </div>
         </Match>
         <Match when={mode() === 'request'}>
@@ -10016,7 +10164,7 @@ function Composer(props: {
               <button type="button" class="link" data-composer-close aria-label={tr('uiDone')} onClick={closePanel}>{tr('uiDone')}</button>
             </div>
             <AmountField data="request" label={tr('uiAmountToRequest')} value={amount()} onInput={setAmount} cleared={amountCleared()} />
-            <Show when={requestAboveBound()}>{(l) => <p class="hint" role="status" data-request-bound>{l()}</p>}</Show>
+            <Show when={requestAboveBound()}>{(l) => <p class="hint" role="status" data-request-bound>{tr('requestAboveBound', fmtAmount(l().msat, 'down'), possessive(moneyWho()))} <TestMoneyMark /></p>}</Show>
             <input data-request-note placeholder={tr('uiWhatForEGDinner')} value={memo()} onInput={(e) => setMemo(e.currentTarget.value)} aria-label={tr('uiWhatItIsFor')} />
             <div class="composer-bar">
               <div class="cost" data-cost>
@@ -10030,7 +10178,8 @@ function Composer(props: {
               {(inv) => (
                 <div class="composer-bar" data-request-created>
                   <span class="basis">
-                    {tr('uiInvoiceFor')} <AmountWithExact msat={inv().amount_msat} round="down" /> {tr('uiIsReadySendItTo')} {moneyWho()} {tr('uiAsAChatMessageItPaysLikeAny')}
+                    {tr('uiInvoiceFor')} <AmountWithExact msat={inv().amount_msat} round="down" /> {tr('uiIsReadySendItTo')} {moneyWho()} {tr('uiAsAChatMessageItPaysLikeAny')}{' '}
+                    <span data-request-final>{requestFinal(inv().expires_at_ms, props.now)}</span>
                   </span>
                   <button type="button" class="primary soft money" data-send-in-chat disabled={props.moneyBlocked || busy() || contactWaiting()} onClick={() => void sendInChat()}>
                     {tr('uiSendInChat')}{chatPrice()}
@@ -10222,6 +10371,9 @@ function Composer(props: {
       <Show when={blocked()}>
         <p class="err-note" data-room-blocked>{blocked()}</p>
       </Show>
+      <Show when={payingHere()}>
+        {(p) => <p class="hint" data-composer-paying role="status">{stillPaying() ? tr('payStillPaying') : <>{tr('payPayingUpTo', fmtAmount(p().msat, 'up'))}{' '}<TestMoneyMark /></>}</p>}
+      </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
         {/* Red only for what went wrong; the weekly budget just approved is good news, said in the calm text colour. */}
         <p classList={{ 'err-note': !noteCalm(), 'calm-note': noteCalm() }} data-composer-note data-note-calm={noteCalm() ? '' : undefined} role="status">{plainLine(note()!)}</p>
@@ -10251,7 +10403,7 @@ function Composer(props: {
       {/* A reply the box wants paid as a first contact, on the plain path: said as a first-time cost. */}
       <Show when={readmit() && !viaBudget() && props.actions.firstContactSelfOffered?.() === true && props.actions.firstContactSelfLikely?.() === true ? (readmitPrice() ?? doorQuote()) : null}>
         {(q) => <p class="hint door-quote" data-reply-first={q().total_msat}>
-          {tr('replyFirstTimeCost', fmtAmount(q().total_msat, 'up'), fmtAmount(q().admission_msat, 'up'), fmtAmount(q().message_msat, 'up'))}
+          {tr('replyFirstTimeCost', fmtAmount(q().total_msat, 'up'), fmtAmount(q().admission_msat, 'up'), fmtAmount(q().message_msat, 'up'))} <TestMoneyMark />
         </p>}
       </Show>
       <Show when={weeklyHere() && props.actions.weeklyNeeded?.() ? weeklyCard(props.actions) : null}>
@@ -10672,7 +10824,7 @@ export function TouchApproval(props: { peer: string; name: string; priceMsat: nu
           {/* The petname is local; Touch ID names the same key, never a name. */}
           <strong>
             {tr('uiApprove')} {props.name} {tr('extraNode')} <code data-touch-peer>{shortId(props.peer)}</code>{tr('extraWith')} {mobile ? tr('biometrics') : tr('uiTouchID')}.
-          </strong> {tr('uiUpTo105')} <span data-touch-budget>{fmtAmount(ENVELOPE_BUDGET_MSAT, 'up')}</span> {tr('extraInTotalFor24HoursAtMost')}{' '}
+          </strong> <TestMoneyMark /> {tr('uiUpTo105')} <span data-touch-budget>{fmtAmount(ENVELOPE_BUDGET_MSAT, 'up')}</span> {tr('extraInTotalFor24HoursAtMost')}{' '}
           <span data-touch-per-act>{fmtAmount(perAct(), 'up')}</span> {tr('extraPerMessage')}
         </span>
       </p>
@@ -10871,7 +11023,7 @@ function BudgetBar(props: {
                   </p>}>
                     {/* This device approves it on Send: a reply that costs their entry fee once, said as such. */}
                     <p class="door-quote" data-door-quote={q().total_msat} data-readmit data-reply-first>
-                      {tr('replyFirstTimeCost', fmtAmount(q().total_msat, 'up'), fmtAmount(q().admission_msat, 'up'), fmtAmount(q().message_msat, 'up'))}
+                      {tr('replyFirstTimeCost', fmtAmount(q().total_msat, 'up'), fmtAmount(q().admission_msat, 'up'), fmtAmount(q().message_msat, 'up'))} <TestMoneyMark />
                     </p>
                   </Show>
                 )}
@@ -10889,7 +11041,7 @@ function BudgetBar(props: {
               </Show>
               <Show when={st().again}>
                 <p>
-                  <strong>{tr('uiAdmit')} {who()} {tr('uiAgain')}</strong> {tr('uiAskedOnceAfterItYourNodePaysA')} {who()} {tr('uiFromTheirBudgetWithoutAskingUpTo')}
+                  <strong>{tr('uiAdmit')} {who()} {tr('uiAgain')}</strong> {tr('uiAskedOnceAfterItYourNodePaysA')} {who()} {tr('uiFromTheirBudgetWithoutAskingUpTo')} <TestMoneyMark />
                 </p>
               </Show>
               {/* No picker (owner decision): the first Send gives this budget; Change opens the Budget tab. */}
@@ -10913,6 +11065,7 @@ function BudgetBar(props: {
         <Match when={props.stand.kind === 'contact_used' && (props.stand as Extract<BudgetStandT, { kind: 'contact_used' }>)}>
           {(st) => (
             <div class="approval budget-used" data-budget-used="contact">
+              <TestMoneyMark />
               <p>
                 <strong>{tr('uiBudgetFor')} {who()} {tr('uiUsedUp')}</strong> {fmtAmount(st().spent, 'up')} {tr('uiOf')} {fmtAmount(st().limit, 'down')} {tr('uiInTheLast24HoursAndThisMessage')} {props.priceMsat === null ? '…' : fmtAmount(props.priceMsat, 'up')}.
                 <Show when={budgetNote(props.budget.rows.find(r => r.target === props.target && r.room === props.room))}>{note => <> {note()}.</>}</Show>
@@ -10941,6 +11094,7 @@ function BudgetBar(props: {
         <Match when={props.stand.kind === 'total_used' && (props.stand as Extract<BudgetStandT, { kind: 'total_used' }>)}>
           {(st) => (
             <div class="approval budget-used" data-budget-used="total">
+              <TestMoneyMark />
               <p>
                 <strong>{tr('uiYourAppAllInLimitIsUsedUp')}</strong> {fmtAmount(st().spent, 'up')} {tr('uiOf')} {fmtAmount(st().ceiling, 'down')} {tr('uiInTheLast24HoursRaisingItIs')} {budgetNote(props.budget)}
               </p>
@@ -11060,6 +11214,7 @@ function BudgetPanel(props: {
                 </p>
               )}
             </Show>
+            <TestMoneyMark />
             <div class="tally" data-tally>
               <span class="label">{tr('caKnownPaidInTheLast24Hours')}</span>
               <span class="sats big" data-tally-total>
@@ -11186,6 +11341,9 @@ const PASTE_PROBLEM: Record<Exclude<AddRequestProblem, 'invite'>, CopyKey> = {
 type MeetJob = 'added' | 'paste' | 'add' | 'accept';
 /** The page's one heading while a job is open. */
 const JOB_TITLE: Record<MeetJob, CopyKey> = { added: 'meetInviteFriend', paste: 'meetHaveCode', add: 'meetAddTitle', accept: 'caAcceptAnInvite' };
+/** How often a contact's computer is tried while the boxes have not met, and the gap that starts the count over. */
+const REACH_LOOK_MS = 20_000;
+const REACH_GAP_MS = 90_000;
 /** The two ways in, by the same words as on the first screen and in the messages friends send. */
 const MEET_JOBS: readonly { job: 'added' | 'paste'; words: CopyKey }[] = [
   { job: 'added', words: 'meetInviteFriend' }, { job: 'paste', words: 'meetHaveCode' },
@@ -11912,15 +12070,22 @@ function NewTrack(props: {
   });
   // After a minute without them, on such a network: whether their computer answers at all. Tried again now and
   // then while it stands, so the words follow what is true.
-  const [reach, setReach] = createSignal<ContactReach | null>(null);
+  // With when it began and was last seen: the same answer again goes on, anything else starts over, and so does
+  // a gap between two looks (the Mac slept).
+  const [reached, setReached] = createSignal<{ is: ContactReach; since: number; seen: number } | null>(null);
+  const reach = () => reached()?.is ?? null;
+  const saw = (is: ContactReach | null) => setReached((last) => {
+    const now = Date.now();
+    return is === null ? null : { is, since: last?.is === is && now - last.seen < REACH_GAP_MS ? last.since : now, seen: now };
+  });
   const reachWaits = createMemo(() => (acceptWaits() && tailscale.state() === 'on' && props.now - redeemed()!.at >= ACCEPT_WAIT_MS ? redeemed()!.inviter : null));
   createEffect(on(reachWaits, (peer) => {
-    setReach(null);
+    setReached(null);
     if (!peer) return;
     let current = true;
-    const look = () => void props.source.contactReach(peer).then((r) => { if (current) setReach(r); }, () => {});
+    const look = () => void props.source.contactReach(peer).then((r) => { if (current) saw(r); }, () => {});
     look();
-    const timer = setInterval(look, 20_000);
+    const timer = setInterval(look, REACH_LOOK_MS);
     onCleanup(() => { current = false; clearInterval(timer); });
   }));
   const tailscaleHelps = () => tailscale.state() === 'missing' || tailscale.state() === 'off';
@@ -12117,6 +12282,7 @@ function NewTrack(props: {
     net: addressKind(r.addr),
     tailscale: tailscale.state(),
     reach: reach(),
+    answering: reached() ? reached()!.seen - reached()!.since : 0,
     onThisMac: !props.remote && isMacOS(),
     connected: props.connectedNow(r.inviter),
     // A connection, a message or an admission shows the box reached them, also one that came and
@@ -12231,6 +12397,7 @@ function NewTrack(props: {
                   when={mine()?.starter}
                   fallback={
                     <>
+                      <TestMoneyMark />
                       <button type="button" class="quiet" data-starter-include disabled={props.moneyBlocked} onClick={() => void includeStarter()}>
                         {open() ? tr('caIncludeStarterBitcoin', fmtAmount(sponsor()!.gift_msat, 'up')) : tr('caIncludeStarterBitcoinApproveFirst')}
                       </button>
@@ -12243,7 +12410,7 @@ function NewTrack(props: {
                   {(st) => (
                     <>
                       <p data-starter-offered>
-                        {tr('caStarterBitcoinUpTo')}{' '}<strong>{fmtAmount(st().gift_msat, 'up')}</strong>{tr('caAfterYouApproveTheirRequestItIsTheirsOnce')}</p>
+                        {tr('caStarterBitcoinUpTo')}{' '}<strong>{fmtAmount(st().gift_msat, 'up')}</strong>{tr('caAfterYouApproveTheirRequestItIsTheirsOnce')}{' '}<TestMoneyMark /></p>
                       <code class="address" data-intro-link>{mine()!.offer_link ?? mine()!.link}</code>
                     </>
                   )}
@@ -12284,6 +12451,7 @@ function NewTrack(props: {
                 when={m().starter}
                 fallback={
                   <Show when={sponsor()?.enabled}>
+                    <TestMoneyMark />
                     <button type="button" class="quiet" data-starter-include disabled={props.moneyBlocked} onClick={() => void includeStarter()}>
                       {open() ? tr('caIncludeStarterBitcoin', fmtAmount(sponsor()!.gift_msat, 'up')) : tr('caIncludeStarterBitcoinApproveFirst')}
                     </button>
@@ -12295,7 +12463,7 @@ function NewTrack(props: {
               >
                 {(st) => (
                   <p data-starter-offered>
-                    {tr('caStarterBitcoinUpTo')}{' '}<strong>{fmtAmount(st().gift_msat, 'up')}</strong>{tr('caAfterYouApproveTheirRequestItIsTheirsOnce')}</p>
+                    {tr('caStarterBitcoinUpTo')}{' '}<strong>{fmtAmount(st().gift_msat, 'up')}</strong>{tr('caAfterYouApproveTheirRequestItIsTheirsOnce')}{' '}<TestMoneyMark /></p>
                 )}
               </Show>
               <Show when={kitErr() && kitErr() !== MONEY_NOT_READY}>
@@ -12344,6 +12512,7 @@ function NewTrack(props: {
                 {(c) => (
                   <div class="artifact" data-starter-candidate={c().newcomer}>
                     <span class="kind">{tr('caStarterBitcoin')}{' '}{shortId(c().newcomer)}</span>
+                    <TestMoneyMark />
                     <p>
                       {tr('caLightningGift')}{' '}<strong>{fmtAmount(c().gift_msat, 'up')}</strong>{tr('caNetworkFeeAtMost')}{' '}{fmtAmount(c().fee_max_msat, 'up')}.
                     </p>
@@ -12398,7 +12567,8 @@ function NewTrack(props: {
                       ? tr('caSentItIsTheirsNow', fmtAmount(g().paid_msat, 'up'))
                       : g().state === 'paying' || g().state === 'unknown'
                         ? tr('caPaymentPendingDoNotSendAgainYourNodeKeeps')
-                        : tr('caGiftThisKitIsClosed', g().state)}
+                        : tr('caGiftThisKitIsClosed', g().state)}{' '}
+                    <TestMoneyMark />
                   </p>
                 )}
               </Show>
@@ -12445,6 +12615,7 @@ function NewTrack(props: {
                   <Show when={c().starter}>
                     {(st) => (
                       <div class="door-starter" data-door-starter>
+                        <TestMoneyMark />
                         <p>
                           {tr('caStarterBitcoinAvailableAfterTheyApprove')}{' '}<strong>{fmtAmount(st().gift_msat, 'down')}</strong>.
                         </p>
@@ -12708,6 +12879,13 @@ function NewTrack(props: {
                   <Show when={acceptState(r()).next}>{(next) => <div data-redeemed-next>{next()}</div>}</Show>
                   <For each={acceptState(r()).also ?? []}>{(also) => <div data-redeemed-also>{also}</div>}</For>
                   <Show when={acceptState(r()).needsTailscale}><Tailscale /></Show>
+                  {/* Asking is the message with the own id, and the answer goes in on the same page. */}
+                  <Show when={acceptState(r()).needsNewInvite && !old()}>
+                    <div class="row" data-redeemed-anew>
+                      <button type="button" class="soft" data-redeemed-ask onClick={() => go('added')}>{tr('meetAskNewButton')}</button>
+                      <button type="button" class="soft" data-redeemed-paste onClick={() => go('paste')}>{tr('meetPasteNewInvite')}</button>
+                    </div>
+                  </Show>
                   {/* Always here while it is what is missing, also after "Not now" on the first screen. */}
                   <Show when={acceptState(r()).needsBudget}><div data-redeemed-approve>{props.budgetCard?.()}</div></Show>
                   <Show when={acceptState(r()).canWrite}>
@@ -12903,6 +13081,7 @@ function WalletPanel(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
                   {sats(w().balance_msat, 'down', true)}
                   <span class="unit">{satUnit(w().balance_msat, 'down')}</span>
                 </span>
+                <TestMoneyMark />
                 <p class="hint">{tr('caNodeReportedTotalOneFigureNotASpendableBalance')}</p>
               </div>
               <dl class="facts">

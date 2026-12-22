@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ControlCenter } from '../src/control/Shell';
 import { createRoot, createSignal } from 'solid-js';
 import { createPaymentRecords, endAttempt, payerState, POLL_MS, resetPaymentRecords, startAttempt } from '../src/control/paymentRecords';
+import { requestFinal } from '../src/control/RequestCards';
 import { UNPAID_CODES } from '../src/control/paymentOutcome';
 import { sampleBolt11, sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import type { Source } from '../src/control/source';
@@ -73,7 +74,7 @@ describe('the request the owner made', () => {
     const { source, reads } = box(sent, book);
     await open(source);
     await vi.waitFor(() => expect($('[data-own-request-open]')).not.toBeNull());
-    expect(text('[data-own-request]')).toBe('Your payment request to Robin400 satsFor: dinnerExpires at 15:00.');
+    expect(text('[data-own-request]')).toBe('Your payment request to Robin400 satsTest moneyFor: dinnerThe request cannot be withdrawn. It expires at 15:00.');
     expect(mount.textContent).not.toContain('lnbcrt');
     // Only the box's record moves it.
     book.set(HASH, row(HASH, 'settled', 'received', PAID_AT));
@@ -88,6 +89,19 @@ describe('the request the owner made', () => {
     const later = box(sent, new Map(), { paymentRecords: async () => { throw new Error('down'); } });
     await open(later.source);
     await vi.waitFor(() => expect(text('[data-own-request-paid]')).toBe('Paid at 14:02. You received 400 sats.'));
+  });
+
+  it.each([
+    ['da', 'Anmodningen kan ikke trækkes tilbage. Den udløber kl. 15:00.', /^Anmodningen kan ikke trækkes tilbage\. Den udløber .+ kl\. 00:30\.$/],
+    ['en', 'The request cannot be withdrawn. It expires at 15:00.', /^The request cannot be withdrawn\. It expires .+ at 00:30\.$/],
+  ] as const)('says that it cannot be withdrawn, and when it ends by the request itself (%s)', async (lang, today, other) => {
+    setLanguagePref(lang);
+    const { source } = box([message('m1', request(), true)], new Map([[HASH, row(HASH, 'open', 'received')]]));
+    await open(source);
+    await vi.waitFor(() => expect(text('[data-own-request-open]')).toBe(today));
+    expect(mount.querySelectorAll('[data-own-request] button')).toHaveLength(0);
+    // Past midnight the day is said too.
+    expect(requestFinal(new Date(2026, 11, 23, 0, 30).getTime(), NOW)).toMatch(other);
   });
 
   it('was paid while the app was closed: the first read says so, even after it expired', async () => {

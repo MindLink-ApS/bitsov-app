@@ -8,7 +8,7 @@ import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { resetActivityLog } from '../src/control/wallet';
 import { setDenom } from '../src/control/prefs';
 import { PAY_INVOICE_CAPABILITY } from '../src/control/payOnce';
-import { payeeKnown } from '../src/control/bolt11';
+import { payeeKnown, plainName } from '../src/control/bolt11';
 
 // Paying a friend: the review and Touch ID name them only when the invoice pays
 // the Lightning key the box proved for them. A bill that is not theirs needs one
@@ -151,6 +151,27 @@ describe('paying a friend from the chat', () => {
   });
 
   it.each([
+    ['no name given', null],
+    ['a name Touch ID would not say', 'Robin 2'],
+  ] as const)('the box proved the key, %s: the review says the key, as Touch ID will, and the host is told no name', async (_, petname) => {
+    resetContactsForTests();
+    if (petname) setPetname(A, petname);
+    const host = await review(stubHost({ localOwner: true, caps: CAPS }, { peers_list: peers(PAYEE) }));
+    expect(text('[data-payee="theirs"]')).toBe('Pays 025a5a5a…5a5a, the key your box proved for this contact.');
+    expect(text('[data-pay-review]')).not.toContain(petname ?? 'New contact');
+    click('[data-pay-confirm]');
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+    expect(host.used('payment_pay_once')[0].args).toEqual({ bolt11: INVOICE, amount_msat: 2000, max_msat: 7000, lang: 'en' });
+  });
+
+  it.each([
+    ['Robin', 'Robin'], [' Anna-Marie O’Neil ', null], ['Anna-Marie O\'Neil', 'Anna-Marie O\'Neil'], ['Jo  Ann', null], ['R2', null], ['Ⅻ', null],
+    ['a'.repeat(32), 'a'.repeat(32)], ['a'.repeat(33), null], ['', null], ['...', null], ['Zoë', 'Zoë'],
+  ] as const)('plainName(%j) is the host’s own rule', (name, plain) => {
+    expect(plainName(name)).toBe(plain);
+  });
+
+  it.each([
     ['en', 'This bill is not from Robin’s box.', 'Pay anyway'],
     ['da', 'Regningen er ikke fra Robins boks.', 'Betal alligevel'],
   ] as const)('%s: another key than the one the box proved for the friend: one more press, “Pay anyway”', async (lang, line, anyway) => {
@@ -211,9 +232,9 @@ describe('paying a friend from the chat', () => {
   });
 
   it.each([
-    ['en', 'Your box can pay at most 6 000 sats at once. Robin’s box probably has the same limit, but the app does not know it.'],
-    ['da', 'Din boks kan højst betale 6 000 sats på én gang. Robins boks har nok samme grænse, men appen kender den ikke.'],
-  ] as const)('%s: asking a friend for more than the bound says so at once', async (lang, line) => {
+    ['en', 'Your box can pay at most 6 000 sats at once. Robin’s box probably has the same limit, but the app does not know it. Test money'],
+    ['da', 'Din boks kan højst betale 6 000 sats på én gang. Robins boks har nok samme grænse, men appen kender den ikke. Testpenge'],
+  ] as const)('%s: asking a friend for more than the bound says so at once, with the test-money mark', async (lang, line) => {
     setLanguagePref(lang);
     stubHost({ localOwner: true, caps: CAPS }, { budget_status: () => BOUND(6_010_000) });
     await openComposer('request');

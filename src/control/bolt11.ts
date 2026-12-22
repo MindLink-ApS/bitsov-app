@@ -263,6 +263,22 @@ const LN_KEY = /^0[23][0-9a-f]{64}$/i;
  * contact merely claims (`ln_pubkey`) is never enough. `not_theirs`: the box
  * proved another key for them. `unknown`: the box proved none.
  */
+/**
+ * The host's own rule for a name it will say in the Touch ID text
+ * (`pay_once::plain_name`): letters only, with single spaces and - ' . between
+ * them, 1 to 32 characters, no digit of any script. The review names a contact
+ * only by such a name, so it and Touch ID always say the same.
+ */
+export function plainName(name: string | null | undefined): string | null {
+  const n = (name ?? '').trim();
+  const chars = [...n];
+  const ok = chars.length >= 1 && chars.length <= 32
+    && chars.every((c) => (/\p{Alphabetic}/u.test(c) && !/\p{N}/u.test(c)) || " -'.".includes(c))
+    && chars.some((c) => /\p{Alphabetic}/u.test(c))
+    && !n.includes('  ');
+  return ok ? n : null;
+}
+
 export type PayeeKnown = { kind: 'theirs' | 'not_theirs' | 'unknown'; name: string };
 export function payeeKnown(payee: string, proven: string | null | undefined, name: string): PayeeKnown {
   if (typeof proven !== 'string' || !LN_KEY.test(proven)) return { kind: 'unknown', name };

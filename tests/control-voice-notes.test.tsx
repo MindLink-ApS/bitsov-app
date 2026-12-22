@@ -422,6 +422,22 @@ describe('voice notes in the composer and thread', () => {
     expect(host.used('file_send')).toHaveLength(0);
   });
 
+  it('Pay while recording stops the microphone and keeps the clip behind the payment', async () => {
+    const host = stubHost();
+    await openShell();
+    $<HTMLButtonElement>('[data-voice-record="start"]')!.click();
+    await vi.waitFor(() => expect($('[data-voice-record="stop"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-composer-plus]')!.click();
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    await vi.waitFor(() => expect(FakeRecorder.made[0].state).toBe('inactive'));
+    await new Promise((r) => setTimeout(r, 20));
+    // The clip never pushes the open payment aside; it is there when the panel closes.
+    expect($('[data-composer]')!.getAttribute('data-mode')).toBe('pay');
+    $<HTMLButtonElement>('[data-composer-panel="pay"] [data-composer-close]')!.click();
+    await vi.waitFor(() => expect($('[data-voice-preview]')).not.toBeNull());
+    expect(host.used('file_send')).toHaveLength(0);
+  });
+
   it('Attach while recording, with a chooser that does not blur the window, finishes the clip first', async () => {
     const host = stubHost();
     // The chooser is intercepted: it opens, but the window never blurs (some platforms keep focus).
