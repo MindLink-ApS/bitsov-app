@@ -86,7 +86,13 @@ export function meetState(f: MeetFacts, name: string): { line: string; next?: st
     if (f.reach === 'answers') return say(tr('contactNotReachedYet', name), tr('meetTryingAgain'));
     // A sign-in that ran out keeps the address, so "on" here does not rule it out.
     const theirs = f.tailscale === 'on' ? tr(f.reach === 'silent' ? 'meetTailscaleSilent' : 'meetTailscaleTheirs', name) : tr('meetCheckTailscale');
-    return { ...say(f.reach === 'silent' ? tr('meetMacSilent', possessive(name)) : tr('contactNotReachedYet', name), tr('meetTailscaleSame')), also: [theirs, ...local] };
+    // Nothing comes back from their Mac: most often it sleeps or BitSov is closed there, so that is asked
+    // first; the network after it. This Mac's own box keeps dialing, so then it says that it tries again.
+    if (f.reach === 'silent') {
+      const awake = tr(f.keepsDialing ? 'meetMacAwakeRetries' : 'meetMacAwake', possessive(name));
+      return { ...say(tr('meetMacSilent', possessive(name)), awake), also: [tr('meetTailscaleSame'), theirs, ...local] };
+    }
+    return { ...say(tr('contactNotReachedYet', name), tr('meetTailscaleSame')), also: [theirs, ...local] };
   }
   // Trying again never helps across two homes: the address exists only inside theirs.
   if (f.net === 'home') return { ...say(tr('contactNotReachedYet', name), tr('meetHomeOnly', name)), ...also };

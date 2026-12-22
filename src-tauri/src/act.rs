@@ -1712,7 +1712,12 @@ pub struct InviteView {
 /// The token from a `bitsov://invite/<token>` link or a bare token.
 pub fn invite_token(input: &str) -> Result<String, ActionError> {
     let raw = input.trim();
-    let token = raw.strip_prefix("bitsov://invite/").unwrap_or(raw);
+    // The scheme in any case ("Bitsov://", a keyboard's capital); the token stays exactly as it came.
+    const LINK: &str = "bitsov://invite/";
+    let token = match raw.get(..LINK.len()) {
+        Some(head) if head.eq_ignore_ascii_case(LINK) => &raw[LINK.len()..],
+        _ => raw,
+    };
     if token.is_empty()
         || token.len() > 4096
         || !token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -2628,6 +2633,18 @@ mod tests {
         assert_eq!(invite_token("bitsov://invite/eyJ2Ijoy_-x").unwrap(), "eyJ2Ijoy_-x");
         assert!(invite_token("bitsov://invite/a b").is_err());
         assert!(invite_token("").is_err());
+    }
+
+    #[test]
+    fn an_invite_link_with_a_capital_scheme_is_whole() {
+        // A keyboard's capital, or all caps: the scheme in any case; the token exactly as it came.
+        for link in ["Bitsov://invite/eyJ2Ijoy_-X", "BITSOV://INVITE/eyJ2Ijoy_-X", "bitSov://Invite/eyJ2Ijoy_-X", "  Bitsov://invite/eyJ2Ijoy_-X\n"] {
+            assert_eq!(invite_token(link).unwrap(), "eyJ2Ijoy_-X", "{link}");
+        }
+        // Anything else is still refused: another scheme, a broken one, or none with the separators.
+        for bad in ["bitsov:/invite/eyJ2", "https://invite/eyJ2", "Bitsov://invite/", "Bitsov://invite/a b", "bitsøv://invite/eyJ2"] {
+            assert!(invite_token(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

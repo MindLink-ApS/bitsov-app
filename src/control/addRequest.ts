@@ -84,10 +84,11 @@ export function inviteText(link: string, ownId: string, ownName: string | null |
  * it is from: only a claim, to be used when the box states the same id as the inviter.
  */
 export function readInviteText(pasted: string): { invite: string; from: { id: string; name: string | null } | null } {
-  const link = /bitsov:\/\/invite\/[A-Za-z0-9_-]+/.exec(pasted);
+  // The scheme in any case ("Bitsov://", a keyboard's capital); the token exactly as it came.
+  const link = /bitsov:\/\/invite\/([A-Za-z0-9_-]+)/i.exec(pasted);
   if (!link) return { invite: pasted.trim(), from: null };
   const rest = readAddRequest(pasted.replace(link[0], ''), '');
-  return { invite: link[0], from: rest.ok && pasted.toLowerCase().includes(MARK) ? { id: rest.id, name: rest.name } : null };
+  return { invite: `bitsov://invite/${link[1]}`, from: rest.ok && pasted.toLowerCase().includes(MARK) ? { id: rest.id, name: rest.name } : null };
 }
 
 const OWN_NAME_KEY = 'bitsov.meet.name.v1';
