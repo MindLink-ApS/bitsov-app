@@ -83,7 +83,7 @@ describe('Help, the copied text and the page say the same about the box', () => 
     mount = document.createElement('div'); document.body.appendChild(mount);
     dispose = render(() => <App />, mount);
     // An overview from when the box answered: a count of contacts is never carried past it.
-    noteHelpOverview({ connected_peers: 3 } as NodeOverview);
+    noteHelpOverview({ node_id: OWN, connected_peers: 3 } as NodeOverview);
     await vi.advanceTimersByTimeAsync(10);
     for (let i = 1; i < c.reads.length; i++) await vi.advanceTimersByTimeAsync(1600);
     if (c.wait) await vi.advanceTimersByTimeAsync(c.wait);
