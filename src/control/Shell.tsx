@@ -57,7 +57,7 @@ import { ChainNotice } from './ChainNotice';
 import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
-import { batch, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
+import { batch, createComputed, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
 import { createStore, produce, reconcile } from 'solid-js/store';
 import { qrSvg } from '../qr';
 import type { Proposal } from './ai';
@@ -73,6 +73,7 @@ import { PorchPanel } from './Porch';
 import { ContactPanel } from './ContactPanel';
 import { onEscape } from './escapeStack';
 import { custodyBadge, CustodyBadgeView } from './custody';
+import './payPanel.css';
 import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
@@ -6958,7 +6959,8 @@ function Composer(props: {
     }
     if (fileInput) fileInput.value = '';
     setFile(clip);
-    setMode('file');
+    // Never over an open payment: the clip waits, and shows when the pay panel closes.
+    if (untrack(mode) !== 'pay') setMode('file');
   };
   const startVoice = async () => {
     if (untrack(recording) || untrack(starting)) return;
@@ -7783,6 +7785,7 @@ function Composer(props: {
     if (!isMobilePlatform()) queueMicrotask(() => draftInput?.focus());
   };
   const closePanel = () => {
+    if (mode() === 'pay') { closePay(); return; }
     attachmentEdit++;
     composerRevision++;
     if (mode() === 'file') {
@@ -7792,6 +7795,80 @@ function Composer(props: {
     setMode('message');
     setNote(null);
   };
+
+  // ---- the pay panel's place on the screen ------------------------------------
+  // While it is open the message box is out of sight with its words kept (payPanel.css).
+  // Display and focus only: nothing here reads a price, checks a limit or pays.
+  let composerForm: HTMLFormElement | undefined;
+  let payTitle: HTMLElement | undefined;
+  let reviewBox: HTMLElement | undefined;
+  const reviewId = createUniqueId();
+  const payOpen = () => mode() === 'pay';
+  /** Back to what the panel stood in front of: a voice note finished meanwhile, else the message box. */
+  const closePay = () => {
+    composerRevision++;
+    const clip = voiceFile() !== null;
+    setMode(clip ? 'file' : 'message');
+    setNote(null);
+    // On a phone the + button, not the draft: focus there would open the keyboard unasked.
+    queueMicrotask(() => (clip ? composerForm?.querySelector<HTMLElement>('[data-composer-panel="file"] [data-composer-close]')
+      : isMobilePlatform() ? plusBtn : draftInput)?.focus({ preventScroll: true }));
+  };
+  createEffect(on(payOpen, (open) => {
+    if (!open) return;
+    // Its Stop button goes with the message box, so a recording never runs on unseen.
+    onLeave();
+    queueMicrotask(() => (isMobilePlatform() ? payTitle
+      : composerForm?.querySelector<HTMLElement>('[data-pay-invoice], [data-pay-amount]') ?? payTitle)?.focus({ preventScroll: true }));
+  }, { defer: true }));
+  // The review opens where Pay was pressed, so the second press of a double click or double
+  // tap would land on Confirm: a press that begins this soon after it opened does not count.
+  const REVIEW_SETTLE_MS = 500;
+  let reviewShownAt = 0;
+  let pressedEarly = false;
+  createEffect(on(() => review() !== null, (open) => {
+    if (open) {
+      reviewShownAt = performance.now();
+      // The review itself, never its button: a screen reader reads who and how much first.
+      queueMicrotask(() => {
+        // From its first line, wherever the fields were scrolled to.
+        const body = reviewBox?.closest('[data-pay-body]');
+        if (body) body.scrollTop = 0;
+        reviewBox?.focus({ preventScroll: true });
+      });
+      return;
+    }
+    queueMicrotask(() => {
+      // Only when the control that had focus went with the review.
+      if (!payOpen() || (document.activeElement && document.activeElement !== document.body)) return;
+      const again = composerForm?.querySelector<HTMLButtonElement>('[data-composer-panel="pay"] [data-send]');
+      (again && !again.disabled ? again : payTitle)?.focus({ preventScroll: true });
+    });
+  }, { defer: true }));
+  // Opening, reviewing and closing are one short movement of the panel's top edge.
+  const payShape = () => (payOpen() ? (review() ? 'review' : 'edit') : 'closed');
+  const PAY_MOVE_MS = 160;
+  let shapeBefore = { height: 0, track: '' };
+  let moving: Animation | undefined;
+  createComputed(on(payShape, () => { shapeBefore = { height: composerForm?.offsetHeight ?? 0, track: shapeBefore.track }; }, { defer: true }));
+  createEffect(on(payShape, () => {
+    const el = composerForm;
+    const track = trackKey(props.track);
+    const sameChat = shapeBefore.track === '' || shapeBefore.track === track;
+    shapeBefore.track = track;
+    moving?.cancel();
+    moving = undefined;
+    if (!el?.animate || !sameChat || (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false)) return;
+    const [from, to] = [shapeBefore.height, el.offsetHeight];
+    if (!from || Math.abs(from - to) < 2) return;
+    const limit = to > from ? 'maxHeight' : 'minHeight';
+    el.dataset.moving = '';
+    const run = el.animate([{ [limit]: `${from}px` }, { [limit]: `${to}px` }], { duration: PAY_MOVE_MS, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
+    moving = run;
+    const settled = () => { if (moving === run || moving === undefined) delete el.dataset.moving; };
+    run.onfinish = settled;
+    run.oncancel = settled;
+  }, { defer: true }));
   createEffect(on(mode, () => setMenuOpen(false), { defer: true }));
   createEffect(() => {
     if (!menuOpen()) return;
@@ -8697,6 +8774,9 @@ function Composer(props: {
         setAmount('');
         setMemo('');
       } else if (isBudgetStop(r.error)) setNote(r.error.message);
+      // On a phone the panel covers the chat: step aside, so the result's card there is seen.
+      // What was typed for a payment that did not go through stays for a return.
+      if (alive && payOpen() && composerForm?.closest('[data-phone-shell="true"]') && (r.ok || !isBudgetStop(r.error))) closePay();
     }
     setBusy(false);
   };
@@ -8775,8 +8855,10 @@ function Composer(props: {
 
   return (
     <form
+      ref={(el) => { composerForm = el; }}
       class="composer"
       data-composer
+      data-pay-step={payOpen() ? payShape() : undefined}
       data-swipe-approval={!!consent() || !!contactWaiting()}
       data-mode={mode()}
       onInput={() => { cancelOwner(); composerRevision++; setPaidLine(null); setWaitShown(false); }}
@@ -8858,34 +8940,65 @@ function Composer(props: {
         </Match>
         <Match when={mode() === 'pay'}>
           <div class="fields pay-flow composer-panel" data-composer-panel="pay">
-            <div class="panel-head">
-              <strong>{tr('uiPay')} {moneyWho()}</strong>
-              <button type="button" class="link" data-composer-close aria-label={tr('uiDone')} onClick={closePanel}>{tr('uiDone')}</button>
-            </div>
-            <div class="modes soft small" role="tablist" aria-label={tr('uiHowToPay')}>
-              <button type="button" role="tab" aria-selected={payKind() === 'invoice'} onClick={() => { if (payKind() === 'invoice') return; composerRevision++; setPayKind('invoice'); }}>{tr('uiInvoice')}</button>
-              <button type="button" role="tab" aria-selected={payKind() === 'keysend'} onClick={() => { if (payKind() === 'keysend') return; composerRevision++; setPayKind('keysend'); }}>{tr('uiDirect')}</button>
-            </div>
-            <Show
-              when={payKind() === 'invoice'}
-              fallback={
-                <>
-                  <AmountField data="pay" label={tr('uiAmountToPay283')} value={amount()} onInput={setAmount} cleared={amountCleared()} />
-                  <input data-pay-pubkey placeholder={tr('uiTheirLightningNodeID')} value={pubkey()} onInput={(e) => setPubkey(e.currentTarget.value)} aria-label={tr('uiLightningNodePubkey')} />
-                  <input data-pay-note placeholder={tr('uiNoteOptional')} value={memo()} onInput={(e) => setMemo(e.currentTarget.value)} aria-label={tr('uiNote')} />
-                </>
-              }
-            >
-              <div class="amount-field shown" data-pay-invoice-amount={invoiceMsat() ?? ''}>
-                <span class="amount-value">{invoiceMsat() === null ? '0' : sats(invoiceMsat()!, 'up')}</span>
-                <span class="amount-unit">{invoiceMsat() === null ? unitName() : satUnit(invoiceMsat()!, 'up')}</span>
+            {/* Everything to read or fill in scrolls here; the buttons under it never move out of sight. */}
+            <div class="pay-body" data-pay-body>
+              <div class="panel-head">
+                <strong ref={(el) => { payTitle = el; }} tabindex="-1">{tr('uiPay')} {moneyWho()}</strong>
+                <button type="button" class="link" data-composer-close aria-label={tr('uiDone')} onClick={closePanel}>{tr('uiDone')}</button>
               </div>
-              <textarea data-pay-invoice rows={2} placeholder={tr('uiPasteAnInvoiceFrom', moneyWho())} value={bolt11()} onInput={(e) => setBolt11(e.currentTarget.value)} aria-label={tr('uiLightningInvoice')} />
-            </Show>
+              {/* Out of sight during the review, which Back leaves. */}
+              <div class="fields pay-edit">
+                <div class="modes soft small" role="tablist" aria-label={tr('uiHowToPay')}>
+                  <button type="button" role="tab" aria-selected={payKind() === 'invoice'} onClick={() => { if (payKind() === 'invoice') return; composerRevision++; setPayKind('invoice'); }}>{tr('uiInvoice')}</button>
+                  <button type="button" role="tab" aria-selected={payKind() === 'keysend'} onClick={() => { if (payKind() === 'keysend') return; composerRevision++; setPayKind('keysend'); }}>{tr('uiDirect')}</button>
+                </div>
+                <Show
+                  when={payKind() === 'invoice'}
+                  fallback={
+                    <>
+                      <AmountField data="pay" label={tr('uiAmountToPay283')} value={amount()} onInput={setAmount} cleared={amountCleared()} />
+                      <input data-pay-pubkey placeholder={tr('uiTheirLightningNodeID')} value={pubkey()} onInput={(e) => setPubkey(e.currentTarget.value)} aria-label={tr('uiLightningNodePubkey')} />
+                      <input data-pay-note placeholder={tr('uiNoteOptional')} value={memo()} onInput={(e) => setMemo(e.currentTarget.value)} aria-label={tr('uiNote')} />
+                    </>
+                  }
+                >
+                  <div class="amount-field shown" data-pay-invoice-amount={invoiceMsat() ?? ''}>
+                    <span class="amount-value">{invoiceMsat() === null ? '0' : sats(invoiceMsat()!, 'up')}</span>
+                    <span class="amount-unit">{invoiceMsat() === null ? unitName() : satUnit(invoiceMsat()!, 'up')}</span>
+                  </div>
+                  <textarea data-pay-invoice rows={2} placeholder={tr('uiPasteAnInvoiceFrom', moneyWho())} value={bolt11()} onInput={(e) => setBolt11(e.currentTarget.value)} aria-label={tr('uiLightningInvoice')} />
+                </Show>
+              </div>
+              <Show when={review()}>
+                {(rv) => {
+                  // Whoever sent or pasted the invoice need not be who it pays, and a typed pubkey is not bound to this chat's contact either.
+                  const payee = () => { const r = rv(); return r.kind === 'invoice' ? r.payee : r.pubkey.toLowerCase(); };
+                  return (
+                    <div class="pay-review" ref={(el) => { reviewBox = el; }} tabindex="-1" role="group" aria-labelledby={`${reviewId}-title`} aria-describedby={`${reviewId}-payee ${reviewId}-sums`}
+                      data-pay-review data-review-msat={rv().msat} data-review-max-msat={allIn(rv().msat)}>
+                      <p class="pay-review-title" id={`${reviewId}-title`}>{rv().kind === 'invoice' ? tr('uiPayThisLightningInvoice') : tr('uiPayALightningNodeDirectly')}</p>
+                      <div class="pay-review-payee">
+                        <span id={`${reviewId}-payee`}><PayeeLine payee={payee()} peer={target()} name={moneyWho()} /></span>
+                        <CopyButton text={payee()} label={tr('payCopyId')} />
+                      </div>
+                      <dl id={`${reviewId}-sums`}>
+                        <div><dt>{tr('uiAmount')}</dt><dd data-review-amount>{fmtAmount(rv().msat, 'up')}</dd></div>
+                        <div><dt>{tr('uiNetworkFee')}</dt><dd data-review-fee>{tr('uiUpTo178')} {fmtAmount(routingFee(rv().msat), 'up')}</dd></div>
+                        <div><dt>{tr('uiTotalAtMost')}</dt><dd data-review-total>{shownTotal(allIn(rv().msat), [rv().msat, routingFee(rv().msat)])}</dd></div>
+                        <Show when={rv().kind === 'keysend' && (rv() as { memo: string }).memo.trim()}>
+                          <div><dt>{tr('uiNote')}</dt><dd>{(rv() as { memo: string }).memo.trim()}</dd></div>
+                        </Show>
+                      </dl>
+                      <span class="basis">{tr('uiYouPayTheRealFeeNeverAboveThis')}</span>
+                    </div>
+                  );
+                }}
+              </Show>
+            </div>
             <Show
               when={review()}
               fallback={
-                <div class="composer-bar">
+                <div class="composer-bar pay-foot">
                   <div class="cost" data-cost>
                     <span class="label">{tr('uiCostToSend')}</span>
                     <Show when={shown().msat !== null} fallback={<span class="sats">…</span>}>
@@ -8902,43 +9015,19 @@ function Composer(props: {
                 </div>
               }
             >
-              {(rv) => (
-                <div class="pay-review" data-pay-review data-review-msat={rv().msat} data-review-max-msat={allIn(rv().msat)}>
-                  <Show
-                    when={rv().kind === 'invoice'}
-                    fallback={
-                      <>
-                        {/* A typed pubkey is not bound to this chat's contact either. */}
-                        <p class="pay-review-title">{tr('uiPayALightningNodeDirectly')}</p>
-                        <PayeeLine payee={(rv() as { pubkey: string }).pubkey.toLowerCase()} peer={target()} name={moneyWho()} />
-                      </>
-                    }
-                  >
-                    {/* Whoever sent or pasted the invoice need not be who it pays. */}
-                    <p class="pay-review-title">{tr('uiPayThisLightningInvoice')}</p>
-                    <PayeeLine payee={(rv() as { payee: string }).payee} peer={target()} name={moneyWho()} />
-                  </Show>
-                  <dl>
-                    <dt>{tr('uiAmount')}</dt>
-                    <dd data-review-amount>{fmtAmount(rv().msat, 'up')}</dd>
-                    <dt>{tr('uiNetworkFee')}</dt>
-                    <dd data-review-fee>{tr('uiUpTo178')} {fmtAmount(routingFee(rv().msat), 'up')}</dd>
-                    <dt>{tr('uiTotalAtMost')}</dt>
-                    <dd data-review-total>{shownTotal(allIn(rv().msat), [rv().msat, routingFee(rv().msat)])}</dd>
-                    <Show when={rv().kind === 'keysend' && (rv() as { memo: string }).memo.trim()}>
-                      <dt>{tr('uiNote')}</dt>
-                      <dd>{(rv() as { memo: string }).memo.trim()}</dd>
-                    </Show>
-                  </dl>
-                  <div class="composer-bar">
-                    <button type="button" class="link" data-pay-back disabled={busy()} onClick={() => setReview(null)}>{tr('uiBack')}</button>
-                    <span class="basis">{tr('uiYouPayTheRealFeeNeverAboveThis')}</span>
-                    <button type="button" class="primary soft money" data-pay-confirm disabled={busy() || props.moneyBlocked} onClick={() => void confirmPay()}>
-                      {tr('uiConfirmAndPay')}
-                    </button>
-                  </div>
-                </div>
-              )}
+              <div class="composer-bar pay-foot">
+                <button type="button" class="link" data-pay-back disabled={busy()} onClick={() => setReview(null)}>{tr('uiBack')}</button>
+                <button type="button" class="primary soft money" data-pay-confirm disabled={busy() || props.moneyBlocked} aria-describedby={`${reviewId}-payee ${reviewId}-sums`}
+                  onPointerDown={() => { pressedEarly = performance.now() - reviewShownAt < REVIEW_SETTLE_MS; }}
+                  onClick={(e) => {
+                    const early = pressedEarly && e.detail > 0;
+                    pressedEarly = false;
+                    if (early || e.detail > 1) return;
+                    void confirmPay();
+                  }}>
+                  {tr('uiConfirmAndPay')}
+                </button>
+              </div>
             </Show>
           </div>
         </Match>

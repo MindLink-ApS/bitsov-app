@@ -1,0 +1,59 @@
+/* The pay panel in a chat. While it is open the message box steps aside, what is paid scrolls if
+   it must, and the button that pays stays under it, always in sight. Kept apart from styles.css:
+   the rules here hold only while a payment is being filled in or reviewed (data-pay-step). */
+
+.composer[data-pay-step] > [data-composer-bar] { display: none; }
+
+/* Never more than half the window, so the conversation keeps its part. */
+form.composer[data-composer][data-pay-step] {
+  flex: 0 1 auto; min-height: 0; overflow-y: auto;
+  max-height: calc(var(--visible-height, 100dvh) * .5);
+}
+form.composer[data-composer][data-pay-step] > .composer-panel {
+  flex: 0 1 auto; min-height: 13rem; max-height: none; overflow: hidden; gap: 0; padding: 0;
+}
+.pay-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-2) var(--s-3); }
+.pay-body > * { flex: none; }
+/* Places a screen reader is taken to, not controls: no ring. */
+.pay-body :is(.panel-head strong, .pay-review):focus { outline: none; }
+.composer-bar.pay-foot { flex: none; width: 100%; padding: var(--s-2) var(--s-3); border-top: 1px solid var(--line); flex-wrap: wrap; justify-content: space-between; gap: var(--s-1) var(--s-3); }
+.pay-foot > .cost { flex: 1 1 8.5rem; min-width: 0; }
+.pay-foot > .cost .label { white-space: normal; }
+.composer .pay-foot > button { flex: 0 1 auto; max-width: 100%; white-space: normal; }
+.pay-foot > .primary { margin-left: auto; }
+
+/* The review stands alone: the fields wait behind Back, and nothing sits under its buttons. */
+form.composer[data-composer][data-pay-step='review'] > .composer-panel { min-height: 0; }
+.composer[data-pay-step='review'] .pay-edit { display: none; }
+.composer[data-pay-step='review'] > :not(.composer-panel, [data-composer-note]) { display: none; }
+.pay-review-payee { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); }
+.pay-review-payee > span { flex: 1 1 14rem; min-width: 0; }
+.pay-review-payee .payee { margin: 0; overflow-wrap: anywhere; }
+.pay-review-payee .wallet-copy { flex: none; }
+/* An amount keeps to one line; beside its word if there is room, else under it. */
+.composer .pay-review dl { display: flex; flex-direction: column; }
+.pay-review dl > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--s-4); }
+.pay-review dl dd { max-width: 100%; margin-left: auto; overflow-wrap: break-word; }
+.pay-review > .basis { flex: none; }
+
+/* A pasted id longer than its field ends in a sign that there is more. */
+[data-pay-pubkey] { text-overflow: ellipsis; }
+
+/* On a phone the panel takes the whole chat above the tabs, not a sliver under a sliver of it.
+   During a call it stays at half, so the call card keeps its room. */
+.cc[data-phone-shell='true']:not([data-swipe-call='true']) form.composer[data-composer][data-pay-step] { flex: 1 1 100%; max-height: none; }
+.cc[data-phone-shell='true']:not([data-swipe-call='true']) form.composer[data-composer][data-pay-step] > .composer-panel { flex-grow: 1; }
+.cc[data-phone-shell='true']:not([data-swipe-call='true']) .track:has(> form.composer[data-pay-step]) > .stream-frame { min-height: 0; overflow: clip; }
+
+@media (max-width: 480px) {
+  .cc[data-phone-shell='true'] form.composer[data-composer][data-pay-step='review'] { padding-block: var(--s-2); }
+  /* Back is the way out here: the panel's own title line gives its room to who is paid. */
+  .composer[data-pay-step='review'] .pay-body > .panel-head { display: none; }
+  .composer[data-pay-step='review'] .pay-body { gap: 0; padding-block: var(--s-2); }
+  .composer[data-pay-step='review'] .pay-review { padding: var(--s-2) var(--s-3); gap: var(--s-1); }
+}
+
+/* While its top edge moves (Shell.tsx), the buttons stay where they are and no scroll bar shows. */
+form.composer[data-composer][data-moving] { overflow: hidden; justify-content: flex-end; }
+form.composer[data-composer][data-moving] > .composer-panel { flex-grow: 1; min-height: 0; }
+form.composer[data-moving] .pay-body { overflow: hidden; }
