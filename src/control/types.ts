@@ -774,6 +774,15 @@ export type InvoiceAmount = {
 };
 /** `invoice_status`: an invoice we issued, as the node reports it. Read only. */
 export type InvoiceStatus = { state: 'paid' | 'waiting' | 'failed' | 'unknown'; amount_msat: number | null };
+/** `payment_records`: what the box's own payment record says about one invoice (`act::PaymentRecord`). */
+export type PaymentRecord = {
+  payment_hash: string;
+  direction: 'sent' | 'received' | null;
+  state: 'settled' | 'open' | 'failed' | 'none' | 'unread' | 'hidden';
+  amount_msat: number | null;
+  /** `settled` and `failed`: the box's own time, Unix ms; null when it named none. */
+  at_ms: number | null;
+};
 export type PaymentReceipt = {
   /** Proven routing fee for a settled payment; absent when unknown or unsupported. */
   fee_paid_msat?: number;

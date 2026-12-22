@@ -46,6 +46,7 @@ import type {
   InvoiceAmount,
   InvoiceStatus,
   InvoiceView,
+  PaymentRecord,
   InviteView,
   InviteOwnAsk,
   InviteOwnAsked,
@@ -101,6 +102,8 @@ export interface Source {
   nodeUnlockRemember(remember: boolean): Promise<void>;
   /** Fresh Mac only: the owner's explicit choice to create a node (recovery phrase and wallet) here. */
   nodeSetupLocal(confirmed: boolean): Promise<void>;
+  /** Quit BitSov as Cmd-Q does, box first (a computer only). */
+  appQuit(): Promise<void>;
   nodeRepairInitialized(confirmed: boolean): Promise<void>;
   nodeRepairPriceFloor(confirmed: boolean): Promise<void>;
   pairingStatus(): Promise<PairingView>;
@@ -275,6 +278,8 @@ export interface Source {
   invoiceAmount(bolt11: string): Promise<InvoiceAmount>;
   /** Read only: whether an invoice we issued was paid to this node. */
   invoiceStatus(bolt11: string): Promise<InvoiceStatus>;
+  /** Read only: the box's own payment record for each of these invoices, in order. */
+  paymentRecords(bolt11: string[]): Promise<PaymentRecord[]>;
   pay(bolt11: string, amountMsat: number, maxMsat: number): Promise<PaymentReceipt>;
   keysend(destPubkey: string, amountMsat: number, memo: string | null, maxMsat: number): Promise<PaymentReceipt>;
   inviteCreate(invitee: string, addr: string, hours: number): Promise<InviteView>;
@@ -357,6 +362,7 @@ export const hostSource: Source = {
   },
   remoteAccessReplace: (link) => invoke<RemoteImportView>('remote_access_connect', { link }),
   nodeSetupLocal: (confirmed) => invoke<void>('node_setup_local', { confirmed }),
+  appQuit: () => invoke<void>('app_quit'),
   nodeRepairInitialized: (confirmed) => invoke<void>('node_repair_initialized', { confirmed }),
   nodeRepairPriceFloor: (confirmed) => invoke<void>('node_repair_price_floor', { confirmed }),
   identityRestore: (mnemonic) => invoke<RestoreOutcome>('identity_restore', { mnemonic }),
@@ -463,6 +469,7 @@ export const hostSource: Source = {
   invoiceCreate: (amountMsat, note) => invoke<InvoiceView>('invoice_create', { amount_msat: amountMsat, note, expiry_secs: null }),
   invoiceAmount: (bolt11) => invoke<InvoiceAmount>('invoice_amount', { bolt11 }),
   invoiceStatus: (bolt11) => invoke<InvoiceStatus>('invoice_status', { bolt11 }),
+  paymentRecords: (bolt11) => invoke<PaymentRecord[]>('payment_records', { bolt11 }),
   pay: (bolt11, amountMsat, maxMsat) => invoke<PaymentReceipt>('payment_pay', { bolt11, amount_msat: amountMsat, max_msat: maxMsat }),
   keysend: (destPubkey, amountMsat, memo, maxMsat) =>
     invoke<PaymentReceipt>('payment_keysend', { dest_pubkey: destPubkey, amount_msat: amountMsat, memo, max_msat: maxMsat }),
