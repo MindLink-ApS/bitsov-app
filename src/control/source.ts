@@ -220,6 +220,14 @@ export interface Source {
   pairedDevices(): Promise<PairedDevice[]>;
   /** Read only: this pairing's live weekly budget total in msat, or null without one. */
   weeklyFigure(): Promise<number | null>;
+  /**
+   * Node #818, called only from the composer's Send: approve this pairing's own
+   * first_contact request (the box's only owner device), for exactly this
+   * contact, cap and contact budget; resolves with the node's armed one-use grant.
+   */
+  firstContactSelfApprove(opId: string, approvalMessage: string, recipient: string, maxMsat: number, budgetMsat?: number): Promise<OwnerContactApproval>;
+  /** The owner left the chat or changed the draft while that approval was being made: the host posts nothing after this. */
+  firstContactSelfWithdraw(): Promise<void>;
   /** One contact's envelope, signed with Touch ID; null takes the host default. */
   /** The host names the contact in the Touch ID dialog from the node's own peer list. */
   relationApprove(peer: string, budgetMsat: number | null, perActMaxMsat: number | null): Promise<SpendView>;
@@ -412,6 +420,9 @@ export const hostSource: Source = {
   weeklyOpen: () => invoke<SpendView>('weekly_budget_open'),
   pairedDevices: () => invoke<PairedDevice[]>('paired_devices'),
   weeklyFigure: () => invoke<number | null>('weekly_budget_figure'),
+  firstContactSelfApprove: (opId, approvalMessage, recipient, maxMsat, budgetMsat) =>
+    invoke<OwnerContactApproval>('first_contact_self_approve', { opId, approvalMessage, recipient, maxMsat, budgetMsat: budgetMsat ?? null }),
+  firstContactSelfWithdraw: () => invoke<void>('first_contact_self_withdraw'),
   deviceKeyCancel: () => invoke<DeviceView>('device_key_cancel'),
   relationApprove: (peer, budgetMsat, perActMaxMsat) =>
     invoke<SpendView>('relation_approve', { peer, budget_msat: budgetMsat, per_act_max_msat: perActMaxMsat }),

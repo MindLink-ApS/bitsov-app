@@ -19,6 +19,10 @@ import { t } from '../i18n';
  *   weeklyOpen()                    → weekly_budget_open       withdraws the console request and asks again inside the budget
  *   pairedDevices()                 → paired_devices           GET  /pair, read only: name, day added, this device (no id, scope or spend)
  *   weeklyFigure()                  → weekly_budget_figure     GET  /pair/grant, read only: this pairing's live weekly total, or null
+ *   firstContactSelfApprove(opId, message, recipient, maxMsat, budgetMsat)
+ *                                   → first_contact_self_approve  this pairing's own first_contact, on Send, on a box whose only
+ *                                     owner device it is (node #818, OWNER_DEVICE_FIRST_CONTACT_SELF): the same checks and key as
+ *                                     the weekly one, for exactly the pressed contact and cap; then arms the node's one-use grant
  *
  * approvalApprove: the host MUST
  *   1. read the op again over this device's session and refuse (code
@@ -51,6 +55,8 @@ export const OWNER_DEVICE_BREAKER_RESET = 'owner_device_approval_breaker_reset_v
 /** Sub-flags (node #696): a weekly messaging budget an owner device approves once, and its self approval on a box with one owner device. */
 export const OWNER_DEVICE_WEEKLY_BUDGET = 'owner_device_approval_weekly_budget_v1';
 export const OWNER_DEVICE_WEEKLY_BUDGET_SELF = 'owner_device_approval_weekly_budget_self_v1';
+/** Sub-flag (node #818): the box's only owner device approves its own first contact, the way it approves its weekly budget. */
+export const OWNER_DEVICE_FIRST_CONTACT_SELF = 'owner_device_approval_first_contact_self_v1';
 /** Node names each contact's relation envelope id on relation-intent approval and grant reads. */
 export const RELATION_ENVELOPE_ID_CAPABILITY = 'relation_envelope_id_v1';
 /** Node requests expire 300 s after creation; there is no decline or cancel endpoint. */
@@ -143,7 +149,7 @@ export type ApprovalView = {
   owner_action: string | null;
   /** breaker_reset only: the node's snapshot of the grant to reset (top level; absent otherwise). */
   breaker_reset?: BreakerSnapshot;
-  /** weekly_budget only: the requesting device is the box's only owner device and approves it itself (signed as a last line). */
+  /** weekly_budget and (node #818) first_contact: the requesting device is the box's only owner device and approves it itself (signed as a last line). */
   self_approval?: boolean;
 };
 

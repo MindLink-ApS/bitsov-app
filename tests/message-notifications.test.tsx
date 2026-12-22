@@ -29,7 +29,7 @@ it.each(['en', 'da'] as const)('notifies once in %s with name only and the syste
 });
 it('notifies an incoming call once, independently of messages', async () => {
   const n = createMessageNotifications(); n.call('call-1', 'Robin'); n.call('call-1', 'Robin'); await flush();
-  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: 'Robin is calling', sound: 'NSUserNotificationDefaultSoundName' }); n.dispose();
+  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: 'Robin is calling\nDeclining is free.', sound: 'NSUserNotificationDefaultSoundName' }); n.dispose();
 });
 it('suppresses outgoing, unpaid and call-signal messages, focused arrivals, muted arrivals and replays', async () => {
   const n = createMessageNotifications();
@@ -85,9 +85,9 @@ it('wires live paid messages and validated incoming calls through the real shell
   live({ type: 'message', message: incoming, room_id: null }); await flush();
   expect(native.sendNotification).toHaveBeenCalledTimes(1);
   live({ type: 'message', message: { ...incoming, id: 'offer', kind: 400, plaintext: JSON.stringify({ v: 1, call_id: 'a'.repeat(32), media: 'audio', sdp: 'private-sdp' }) }, room_id: null });
-  await flush();
-  expect(native.sendNotification).toHaveBeenCalledTimes(2);
-  expect(native.sendNotification.mock.calls[1][0].body).toMatch(/is calling$/);
+  // The call banner waits a moment for the figure its card shows.
+  await vi.waitFor(() => expect(native.sendNotification).toHaveBeenCalledTimes(2), { timeout: 3000 });
+  expect(native.sendNotification.mock.calls[1][0].body).toMatch(/^.+ is calling\n/);
   expect(JSON.stringify(native.sendNotification.mock.calls)).not.toMatch(/SECRET|private-sdp/);
 });
 
@@ -134,7 +134,7 @@ it('attributes a meeting to its actual inviting peer even when an ignored signal
   live({ type: 'message', room_id: null, message: { ...message, id: 'meeting-offer', sender, recipient: SAMPLE_OWN_ID, kind: 400,
     plaintext: JSON.stringify({ v: 1, call_id: 'a'.repeat(32), media: 'audio', sdp: 'private-sdp', meeting: { id: 'b'.repeat(32), roster: ['a'.repeat(64), sender, SAMPLE_OWN_ID] } }) } });
   await flush();
-  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: 'Actual caller is calling', sound: 'NSUserNotificationDefaultSoundName' });
+  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: 'Actual caller is calling\nDeclining is free.', sound: 'NSUserNotificationDefaultSoundName' });
 });
 
 it.each(['denied', 'error'] as const)('recovers a %s permission request through Settings without asking the OS twice', async outcome => {
@@ -154,7 +154,8 @@ it.each(['en', 'da'] as const)('opens the incoming card from a background call b
   const n = createMessageNotifications();
   n.call('incoming', 'Robin', () => true, open); await flush();
   const payload = native.sendNotification.mock.calls[0][0];
-  expect(payload.body).toBe(lang === 'da' ? 'Robin ringer' : 'Robin is calling');
+  expect(payload.body).toBe(lang === 'da' ? 'Robin ringer\nAfvis er gratis.' : 'Robin is calling\nDeclining is free.');
+  expect(payload.sound).toBe('NSUserNotificationDefaultSoundName');
   expect(payload.actionTypeId).toBe('bitsov-incoming-call');
   const action = native.onAction.mock.calls[0][0];
   action({ actionId: 'tap', notification: { id: payload.id } }); await flush();
@@ -173,7 +174,7 @@ it('never opens a stale call banner and does not alert a focused call', async ()
   expect(open).not.toHaveBeenCalled(); expect(native.show).not.toHaveBeenCalled(); n.dispose();
 });
 
-it('offers notification permission with a call, never on first launch or without a tap', async () => {
+it('a Mac offers notification permission at first run and with a call, never without a tap', async () => {
   localStorage.clear();
   native.isFocused.mockResolvedValue(true);
   const { ControlCenter } = await import('../src/control/Shell');
@@ -186,7 +187,7 @@ it('offers notification permission with a call, never on first launch or without
   mount = document.createElement('div'); document.body.append(mount);
   dispose = render(() => <ControlCenter source={source} remote active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={null} />, mount);
   await vi.waitFor(() => expect(live).toBeTypeOf('function'));
-  expect(mount.querySelector('[data-notification-enable]')).toBeNull();
+  await vi.waitFor(() => expect(mount.querySelector('[data-notification-enable]')).not.toBeNull());
   expect(native.requestPermission).not.toHaveBeenCalled();
   live({ type: 'message', room_id: null, message: { ...message, id: 'offer', sender: 'a'.repeat(64), recipient: SAMPLE_OWN_ID, kind: 400,
     plaintext: JSON.stringify({ v: 1, call_id: 'a'.repeat(32), media: 'audio', sdp: 'offer' }) } });
@@ -263,13 +264,17 @@ it.each(['ring out', 'decline'] as const)('a Mac through the real shell: a call 
     plaintext: JSON.stringify({ v: 1, call_id: 'b'.repeat(32), media: 'audio', sdp: 'private-sdp' }) } });
   await flush();
   const bodies = () => native.sendNotification.mock.calls.map(([o]) => o.body as string);
+  // The call banner waits a moment for the figure its card shows.
+  if (end === 'ring out') await vi.advanceTimersByTimeAsync(2_000);
+  else await vi.waitFor(() => expect(bodies()).toHaveLength(1), { timeout: 3000 });
   expect(bodies()).toHaveLength(1);
-  const caller = bodies()[0].replace(/ is calling$/, '');
-  expect(caller).not.toBe(bodies()[0]);
+  const ring = bodies()[0];
+  const caller = ring.split('\n')[0].replace(/ is calling$/, '');
+  expect(caller).not.toBe(ring.split('\n')[0]);
   if (end === 'ring out') {
     await vi.advanceTimersByTimeAsync(RING_MS + 1);
     vi.useRealTimers();
-    await vi.waitFor(() => expect(bodies()).toEqual([`${caller} is calling`, `You missed a call from ${caller}`]));
+    await vi.waitFor(() => expect(bodies()).toEqual([ring, `You missed a call from ${caller}`]));
     expect(JSON.stringify(native.sendNotification.mock.calls)).not.toContain('private-sdp');
     return;
   }
@@ -278,7 +283,7 @@ it.each(['ring out', 'decline'] as const)('a Mac through the real shell: a call 
   mount.querySelector<HTMLButtonElement>(button)!.click();
   await vi.waitFor(() => expect(mount.querySelector('[data-call-panel="incoming"]')).toBeNull());
   await flush();
-  expect(bodies()).toEqual([`${caller} is calling`]);
+  expect(bodies()).toEqual([ring]);
 });
 
 it.each(['en', 'da'] as const)('on a phone (%s), a message notification is generic: no name, text or amount', async lang => {
@@ -555,7 +560,7 @@ it('a muted person: no notification for their messages, their call still rings, 
     expect(native.sendNotification).toHaveBeenCalledTimes(1);
     n.call('call-m', 'Robin');
     await flush();
-    expect(native.sendNotification).toHaveBeenLastCalledWith(expect.objectContaining({ body: 'Robin is calling' }));
+    expect(native.sendNotification).toHaveBeenLastCalledWith(expect.objectContaining({ body: 'Robin is calling\nDeclining is free.' }));
     n.dispose();
     setPersonMuted('peer', false);
     const again = createMessageNotifications();

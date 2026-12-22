@@ -415,6 +415,14 @@ pub(crate) fn checked_approval(view: &Value, client: &str, displayed: &str) -> R
             max_total_msat,
             budget_msat,
         } => {
+            // A request marked for self approval is signed only by its own
+            // device, on its own Send press (`first_contact_self`).
+            if view["self_approval"] == Value::Bool(true) {
+                return Err(ActionError::new(
+                    "approval_changed",
+                    "This request is for the requesting device itself. Nothing was signed.",
+                ));
+            }
             let mut lines = vec![
                 "Let this app message someone new".into(),
                 format!("To: {}", short_key(&recipient)),
@@ -509,7 +517,7 @@ fn approval_date(seconds: i64) -> Result<String, ActionError> {
         .ok_or_else(|| ActionError::new("node", "Your node returned an invalid grant expiry."))
 }
 
-fn short_key(key: &str) -> String {
+pub(crate) fn short_key(key: &str) -> String {
     let key: String = key
         .chars()
         .filter(char::is_ascii_hexdigit)
@@ -523,7 +531,7 @@ fn short_key(key: &str) -> String {
 }
 // Display only; the node-owned approval_message is checked and signed verbatim.
 // Match ownerApproval.ts in every language: grouped whole sats or integer msat.
-fn sats(msat: u64) -> String {
+pub(crate) fn sats(msat: u64) -> String {
     bitsov_app::format::grouped_amount(msat)
 }
 fn span(secs: i64) -> String {

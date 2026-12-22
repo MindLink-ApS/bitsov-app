@@ -120,6 +120,8 @@ mod add_device;
 mod owner_approval;
 #[path = "weekly_budget.rs"]
 mod weekly_budget;
+#[path = "first_contact_self.rs"]
+mod first_contact_self;
 #[path = "owner_contact.rs"]
 mod owner_contact;
 
@@ -447,6 +449,10 @@ struct NodeState {
     /// still going to rewrite. Held across awaits, hence async.
     money: tokio::sync::Mutex<()>,
     owner_contact: Mutex<Option<owner_contact::Pending>>,
+    /// Bumped when the main window withdraws a first-contact Send press (the
+    /// owner left the chat or changed the draft during the prompt): a self
+    /// approval still being made posts nothing after it (`first_contact_self`).
+    first_contact_self_press: std::sync::atomic::AtomicU64,
     /// The pending owner request for `front_door` (publish the front-door
     /// card only), so repeated Publish presses reuse one request. Memory only.
     front_door_ask: Mutex<Option<act::Elevation>>,
@@ -1054,6 +1060,7 @@ impl NodeState {
             autopay: Mutex::new(budget::Autopay::default()),
             wants: Mutex::new(Wants::default()),
             owner_contact: Mutex::new(None),
+            first_contact_self_press: std::sync::atomic::AtomicU64::new(0),
             front_door_ask: Mutex::new(None),
             device_policy: Mutex::new(device_key::Policy::Biometry),
             #[cfg(all(desktop, not(feature = "mobile")))]
@@ -5589,7 +5596,18 @@ async fn do_first_contact_status_for(state: &NodeState, id: &str, recipient: Opt
         check_auth(state, auth)?;
     }
     if approval_fence(state) != fence { return Err(fence_broken()); }
-    if view.ready { *state.owner_contact.lock().unwrap() = Some(pending); }
+    if view.ready {
+        let mut slot = state.owner_contact.lock().unwrap();
+        // A re-read of the same authority this device armed for a message keeps that mark.
+        // The same operation (grant operation, contact, total). Its contact
+        // budget figure may move once the node writes the approved budget.
+        let same = |p: &owner_contact::Pending| p.view.request.grant_op_id == pending.view.request.grant_op_id && p.view.request.recipient == pending.view.request.recipient
+            && p.view.request.max_total_msat == pending.view.request.max_total_msat;
+        let self_armed = slot.as_ref().is_some_and(|p| p.self_armed && same(p));
+        let mut pending = pending;
+        pending.self_armed = self_armed;
+        *slot = Some(pending);
+    }
     Ok(view)
 }
 
@@ -10451,6 +10469,7 @@ async fn do_file_send(
     ceiling(act::payment_quote(principal)?.total_msat, max_msat)?;
     let node_ok = plan.confirm.or(first_contact_msat);
     if let Some(contact_budget) = node_ok {
+        first_contact_self::refuse_file(state, &recipient)?;
         confirm_first_contact(state, &recipient, max_msat, contact_budget, caps.readmission_possible).await?;
     }
     let charge = Charge {
@@ -11360,6 +11379,37 @@ async fn weekly_budget_self_approve(
     reject_sealed_window(&window)?;
     drop(window);
     weekly_budget::self_approve(state.inner(), &op_id, &approval_message).await
+}
+
+/// The owner pressed Send on a first message to a new contact, on a box whose
+/// only owner device this is: approve this device's own `first_contact`
+/// request, then arm its single-use authority for the send that follows. Only
+/// the main window's Send makes a press; no other path calls this.
+#[tauri::command]
+async fn first_contact_self_approve(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    op_id: String,
+    approval_message: String,
+    recipient: String,
+    max_msat: u64,
+    budget_msat: Option<u64>,
+) -> Result<owner_contact::View, ActionError> {
+    reject_sealed_window(&window)?;
+    let press = first_contact_self::SendPress::from_caller(state.inner(), window.label());
+    drop(window);
+    let asked = first_contact_self::Asked { recipient, max_total_msat: max_msat, budget_msat };
+    first_contact_self::self_approve(state.inner(), press.as_ref(), &op_id, &approval_message, asked).await
+}
+
+/// The main window withdraws its first-contact Send press: the owner left the
+/// chat or changed the draft while the approval was being made. Grants nothing.
+#[tauri::command]
+async fn first_contact_self_withdraw(window: WebviewWindow<impl tauri::Runtime>, state: State<'_, NodeState>) -> Result<(), ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    first_contact_self::withdraw(state.inner());
+    Ok(())
 }
 
 /// After a weekly budget was approved: ask again inside it, so the node opens
@@ -13552,6 +13602,8 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             owner_approvals_pending,
             owner_approval_approve,
             weekly_budget_self_approve,
+            first_contact_self_approve,
+            first_contact_self_withdraw,
             weekly_budget_open,
             weekly_budget_figure,
             owner_device_keys,
@@ -31601,6 +31653,418 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             .all(|(m, p, token, _)| m == "GET" && p.starts_with("/api/v1/pair/first-contact-grant/") && token.as_deref() == Some("tok.spend")));
     }
 
+    // ---- first contact, approved by the box's only owner device on Send ----
+
+    const FC_OP: &str = "12345678-1234-1234-1234-1234567890fc";
+    const FC_KEY: &str = "abababababababababababababababab";
+
+    /// A first-contact request as the composer's Send makes it.
+    fn fc_request() -> serde_json::Value {
+        serde_json::json!({"kind": "first_contact", "terms": {"recipient": C, "max_total_msat": 10000, "budget_msat": 50_000}})
+    }
+
+    fn fc_asked() -> first_contact_self::Asked {
+        first_contact_self::Asked { recipient: C.into(), max_total_msat: 10000, budget_msat: Some(50_000) }
+    }
+
+    /// A node with the first-contact grant, owner approvals and, when
+    /// `offered`, `owner_device_approval_first_contact_self_v1`. Its owner
+    /// devices are `owners`; it marks a first contact for self approval only
+    /// when it offers that and this pairing holds the only one (node #818).
+    /// The returned flag turns true once an approval was posted.
+    fn fc_self_node(offered: bool, owners: &[&str]) -> (Fake, tempfile::TempDir, Arc<AtomicBool>) {
+        fc_self_node_capped(offered, owners, None)
+    }
+
+    fn fc_self_node_capped(offered: bool, owners: &[&str], message_cap: Option<u64>) -> (Fake, tempfile::TempDir, Arc<AtomicBool>) {
+        let (node, dir, approved, _) = fc_self_node_g1(offered, owners, message_cap, Some(50_000));
+        (node, dir, approved)
+    }
+
+    /// [`fc_self_node`] whose grant reports `message_cap` as the node's
+    /// per-message payment cap (the 6-sat messaging cap on a real node) and
+    /// `recipient_budget` as its budget for the contact (none yet for someone
+    /// new), with the grant's handle.
+    fn fc_self_node_g1(offered: bool, owners: &[&str], message_cap: Option<u64>, recipient_budget: Option<u64>) -> (Fake, tempfile::TempDir, Arc<AtomicBool>, G1) {
+        let approved = Arc::new(AtomicBool::new(false));
+        let single = owners == [FC_KEY];
+        let keys = serde_json::json!({"device_approvals": "enabled", "owner_device_count": owners.len(), "owner_device_root": true,
+            "owner_key_cooldown_until": null,
+            "device_keys": owners.iter().map(|k| serde_json::json!({"key_id": k, "fingerprint": "AB", "name": null, "registered_at": 1})).collect::<Vec<_>>()});
+        let view = Arc::new(Mutex::new(serde_json::Value::Null));
+        let (posted, current) = (approved.clone(), view.clone());
+        let route: Routes = Arc::new(move |m, p, b| {
+            let now = now_unix() as i64;
+            let reply = |v: &serde_json::Value| (200, v.to_string());
+            match m {
+                "GET" if p == "/status" => {
+                    let mut caps = vec!["paid_send_caps_v1", "room_terminal_outcomes_v1", "spend_budget_grant_v1", "first_contact_grant_v1", "owner_device_approval_v1"];
+                    if offered { caps.push(first_contact_self::SELF_CAPABILITY); }
+                    reply(&serde_json::json!({"lightning_backend": "mock", "api_capabilities": caps}))
+                }
+                "GET" if p == "/pair/device-keys" => reply(&keys),
+                "POST" if p == "/pair/approval-request" => {
+                    let asked: serde_json::Value = serde_json::from_str(b).unwrap();
+                    let mut v = serde_json::json!({"op_id": FC_OP, "node": "fp", "client_id": "c1", "client_pubkey": "ef".repeat(32),
+                        "epoch": 1, "grant_op": "ab12", "request": asked, "nonce": "22".repeat(16), "expires_at": now + 300,
+                        "approval_message": "", "status": "pending", "owner_action": "Approve these exact terms on a different enrolled owner device"});
+                    if offered && single { v["self_approval"] = true.into(); }
+                    v["approval_message"] = serde_json::from_value::<first_contact_self::View>(v.clone()).unwrap().expected_message().into();
+                    *current.lock().unwrap() = v.clone();
+                    reply(&v)
+                }
+                "GET" if p == format!("/pair/approval/{FC_OP}") => reply(&current.lock().unwrap()),
+                "POST" if p == format!("/pair/approval/{FC_OP}/approve") => {
+                    posted.store(true, Ordering::SeqCst);
+                    current.lock().unwrap()["status"] = "consumed".into();
+                    reply(&current.lock().unwrap())
+                }
+                "GET" if p == format!("/pair/first-contact-grant/ab12?recipient={C}") => {
+                    let mut v = serde_json::json!({"grant_op_id": "ab12", "recipient": C, "state": "pending", "approval_window_secs": 120, "approval": null});
+                    if posted.load(Ordering::SeqCst) {
+                        let cap = current.lock().unwrap()["request"]["terms"]["max_total_msat"].as_u64().unwrap_or(10000);
+                        v["state"] = "approved".into();
+                        v["approval"] = serde_json::json!({"recipient": C, "max_total_msat": cap, "expires_at": now + 120,
+                            "granted_by": format!("device:{FC_KEY}")});
+                    }
+                    reply(&v)
+                }
+                _ => (0, String::new()),
+            }
+        });
+        let (node, dir, g1) = g1_node_with(&["read", "receive"], Some(route));
+        *g1.first_contact.lock().unwrap() = Some((200, serde_json::json!({})));
+        if let Some(budget) = recipient_budget { g1.grant.lock().unwrap()["per_recipient_msat"] = serde_json::json!({C: budget}); }
+        if let Some(cap) = message_cap { g1.grant.lock().unwrap()["message_per_payment_max_msat"] = cap.into(); }
+        (node, dir, approved, g1)
+    }
+
+    fn fc_never_signs(_: String, _: String) -> std::future::Ready<Result<String, ActionError>> {
+        panic!("a first contact was signed without a Send press, its capability or as the only owner device");
+    }
+
+    fn fc_approve_posts(node: &Fake) -> usize {
+        node.targets().iter().filter(|t| t.starts_with("POST /pair/approval/")).count()
+    }
+
+    /// Capability and the only owner device: Send asks, this device signs the
+    /// node's exact bytes for exactly this contact and cap, and the message
+    /// goes once. Without that signature nothing is sent.
+    #[tokio::test]
+    async fn first_contact_self_approves_on_send_then_sends_once() {
+        let (node, _dir, approved) = fc_self_node(true, &[FC_KEY]);
+        g1_approved(&node, 500_000).await;
+        // A send with no approval behind it (Retry, a held message) self-approves nothing.
+        assert_eq!(do_message_send_with(&node.state, C, false, "hello", 10000, None, Some(50_000)).await.unwrap_err().code, "owner_only");
+        assert_eq!(fc_approve_posts(&node), 0);
+        let view = owner_approval::create(&node.state, fc_request()).await.unwrap();
+        assert_eq!(view["self_approval"], true);
+        let shown = view["approval_message"].as_str().unwrap().to_owned();
+        assert!(shown.contains("\nkind:first_contact\n") && shown.ends_with("\nself_approval:true"));
+        let signed = Arc::new(Mutex::new(None));
+        let record = signed.clone();
+        let press = first_contact_self::SendPress::for_test(&node.state);
+        let armed = first_contact_self::self_approve_with(&node.state, Some(&press), "c1", FC_KEY, FC_OP, &shown, fc_asked(), |message, reason| {
+            *record.lock().unwrap() = Some((message, reason));
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap();
+        assert!(armed.ready);
+        assert_eq!((armed.request.recipient.as_str(), armed.request.max_total_msat, armed.request.contact_budget_msat), (C, 10000, 50_000));
+        assert!(approved.load(Ordering::SeqCst));
+        let (message, reason) = signed.lock().unwrap().clone().unwrap();
+        assert_eq!(message.as_bytes(), shown.as_bytes());
+        assert_eq!(reason, format!("Let this app message someone new · To: cccccc…cccccc · First message: up to 10 sats · Contact budget: up to 50 sats · On this Mac, the box’s only owner device"));
+        let posts = node.posts();
+        let approve = posts.iter().find(|(p, _)| p == &format!("/pair/approval/{FC_OP}/approve")).unwrap();
+        assert_eq!(approve.1, serde_json::json!({"approver_key_id": FC_KEY, "signature": "3045"}));
+        do_message_send_with(&node.state, C, false, "hello", 10000, None, Some(50_000)).await.unwrap();
+        assert_eq!(compose_bodies(&node).len(), 1);
+        // One use: the next message to them is not carried by the same approval.
+        assert!(do_message_send_with(&node.state, C, false, "again", 10000, None, Some(50_000)).await.is_err());
+        assert_eq!(compose_bodies(&node).len(), 1);
+        assert_eq!(fc_approve_posts(&node), 1);
+    }
+
+    /// The signature covers only what Send asked for, within the node's first-contact cap.
+    #[tokio::test]
+    async fn first_contact_self_signs_nothing_but_the_pressed_terms() {
+        let (node, _dir, approved) = fc_self_node(true, &[FC_KEY]);
+        g1_approved(&node, 500_000).await;
+        let view = owner_approval::create(&node.state, fc_request()).await.unwrap();
+        let shown = view["approval_message"].as_str().unwrap().to_owned();
+        let press = first_contact_self::SendPress::for_test(&node.state);
+        for asked in [
+            first_contact_self::Asked { max_total_msat: 12000, ..fc_asked() },
+            first_contact_self::Asked { budget_msat: Some(60_000), ..fc_asked() },
+            first_contact_self::Asked { recipient: A.into(), ..fc_asked() },
+        ] {
+            let e = first_contact_self::self_approve_with(&node.state, Some(&press), "c1", FC_KEY, FC_OP, &shown, asked, fc_never_signs).await.unwrap_err();
+            assert_eq!(e.code, "approval_changed");
+        }
+        // Above the node's 100-sat first-contact cap: refused by the app's own check first.
+        let over = first_contact_self::Asked { max_total_msat: 100_001, budget_msat: Some(200_000), ..fc_asked() };
+        assert!(first_contact_self::self_approve_with(&node.state, Some(&press), "c1", FC_KEY, FC_OP, &shown, over, fc_never_signs).await.is_err());
+        let e = first_contact_self::self_approve_with(&node.state, Some(&press), "c1", FC_KEY, FC_OP, "other text", fc_asked(), fc_never_signs).await.unwrap_err();
+        assert_eq!(e.code, "approval_changed");
+        assert!(!approved.load(Ordering::SeqCst));
+        assert_eq!(fc_approve_posts(&node), 0);
+        // Another owner device is never offered this self-marked request.
+        assert_eq!(owner_approval::checked_approval(&view, "other-pairing", &shown).unwrap_err().code, "approval_changed");
+    }
+
+    /// An rc25–rc27 node, without the capability: today's path, nothing signed here.
+    #[tokio::test]
+    async fn first_contact_self_capability_absent_keeps_the_old_path() {
+        let (node, _dir, approved) = fc_self_node(false, &[FC_KEY]);
+        g1_approved(&node, 500_000).await;
+        let view = owner_approval::create(&node.state, fc_request()).await.unwrap();
+        assert!(view.get("self_approval").is_none());
+        let shown = view["approval_message"].as_str().unwrap().to_owned();
+        let press = first_contact_self::SendPress::for_test(&node.state);
+        let e = first_contact_self::self_approve_with(&node.state, Some(&press), "c1", FC_KEY, FC_OP, &shown, fc_asked(), fc_never_signs).await.unwrap_err();
+        assert_eq!(e.code, "approval_forbidden");
+        assert!(!approved.load(Ordering::SeqCst));
+        assert_eq!(fc_approve_posts(&node), 0);
+        assert!(!node.targets().contains(&"GET /pair/device-keys".to_string()), "nothing more is read");
+        // The send still waits for an approval elsewhere, as before.
+        assert!(!do_first_contact_status_for(&node.state, "", Some(C), Some(10000)).await.is_ok_and(|v| v.ready));
+        assert_eq!(do_message_send_with(&node.state, C, false, "hello", 10000, None, Some(50_000)).await.unwrap_err().code, "owner_only");
+        assert!(compose_bodies(&node).is_empty());
+    }
+
+    /// Two owner devices: the other one approves, as before; nothing is signed here.
+    #[tokio::test]
+    async fn first_contact_self_two_owner_devices_keep_the_old_path() {
+        let other = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+        let (node, _dir, approved) = fc_self_node(true, &[FC_KEY, other]);
+        g1_approved(&node, 500_000).await;
+        let view = owner_approval::create(&node.state, fc_request()).await.unwrap();
+        assert!(view.get("self_approval").is_none());
+        let shown = view["approval_message"].as_str().unwrap().to_owned();
+        let press = first_contact_self::SendPress::for_test(&node.state);
+        let e = first_contact_self::self_approve_with(&node.state, Some(&press), "c1", FC_KEY, FC_OP, &shown, fc_asked(), fc_never_signs).await.unwrap_err();
+        assert_eq!(e.code, "approval_forbidden");
+        // Another device is the only one: the same.
+        let (node2, _dir2, _) = fc_self_node(true, &[other]);
+        g1_approved(&node2, 500_000).await;
+        let e = first_contact_self::self_approve_with(&node2.state, Some(&press), "c1", FC_KEY, FC_OP, &shown, fc_asked(), fc_never_signs).await.unwrap_err();
+        assert_eq!(e.code, "approval_forbidden");
+        assert!(!approved.load(Ordering::SeqCst));
+        assert_eq!(fc_approve_posts(&node) + fc_approve_posts(&node2), 0);
+        assert_eq!(do_message_send_with(&node.state, C, false, "hello", 10000, None, Some(50_000)).await.unwrap_err().code, "owner_only");
+        assert!(compose_bodies(&node).is_empty());
+    }
+
+    /// A real first message through a hub costs about 12 sats all in
+    /// (admission + message + routing). Under the node's 6-sat messaging cap,
+    /// a first contact is capped as the node caps it: its approved total, at
+    /// most 100 sats (as `do_first_contact_request`). 12 and 100 sats are
+    /// approved and armed; 101 is refused before anything is signed; an
+    /// ordinary message to a known contact keeps the 6-sat cap.
+    #[tokio::test]
+    async fn first_contact_self_uses_the_first_contact_cap_not_the_message_cap() {
+        // Someone new: the grant has no budget for them yet (the approval's
+        // contact budget becomes it). A budget the grant already holds for
+        // them still binds, as at the node.
+        for (cap, recipient_budget, approves) in [(12_000u64, None, true), (100_000, None, true), (100_001, None, false), (100_000, Some(50_000), false)] {
+            let (node, _dir, approved, _) = fc_self_node_g1(true, &[FC_KEY], Some(6_000), recipient_budget);
+            g1_approved(&node, 500_000).await;
+            let budget = cap.max(50_000) + 50_000;
+            let asked = first_contact_self::Asked { recipient: C.into(), max_total_msat: cap, budget_msat: Some(budget) };
+            let request = serde_json::json!({"kind": "first_contact", "terms": {"recipient": C, "max_total_msat": cap, "budget_msat": budget}});
+            let view = owner_approval::create(&node.state, request).await.unwrap();
+            let shown = view["approval_message"].as_str().unwrap().to_owned();
+            let press = first_contact_self::SendPress::for_test(&node.state);
+            let result = first_contact_self::self_approve_with(&node.state, Some(&press), "c1", FC_KEY, FC_OP, &shown, asked, |_, _| {
+                std::future::ready(Ok("3045".to_string()))
+            }).await;
+            if approves {
+                let armed = result.unwrap_or_else(|e| panic!("{cap} msat: {} {}", e.code, e.message));
+                assert!(armed.ready, "{cap}");
+                assert_eq!(armed.request.max_total_msat, cap);
+                assert!(approved.load(Ordering::SeqCst), "{cap}");
+            } else {
+                assert!(result.is_err(), "{cap} msat within {recipient_budget:?} is refused");
+                assert_eq!(fc_approve_posts(&node), 0, "{cap}");
+            }
+        }
+        // An ordinary message still has the node's 6-sat cap.
+        let (node, _dir, _) = fc_self_node_capped(true, &[FC_KEY], Some(6_000));
+        g1_approved(&node, 500_000).await;
+        let grant = read_grant(&node.state).await.unwrap().unwrap();
+        grant.check(6_000, Some(A), now_ms()).unwrap();
+        assert_eq!(grant.check(6_001, Some(A), now_ms()).unwrap_err().code, "grant_per_call");
+    }
+
+    /// The mark that a first-contact authority is this device's own, for a
+    /// message, belongs to the operation (contact, grant operation, total),
+    /// not to the contact budget figure a re-read reports: after the approval
+    /// the node writes the contact's budget, so the next read shows another
+    /// figure. A first file is still refused until the message spends it.
+    #[tokio::test]
+    async fn first_contact_self_mark_survives_a_new_budget_figure() {
+        let (node, _dir, _, g1) = fc_self_node_g1(true, &[FC_KEY], None, None);
+        g1_approved(&node, 500_000).await;
+        let view = owner_approval::create(&node.state, fc_request()).await.unwrap();
+        let shown = view["approval_message"].as_str().unwrap().to_owned();
+        let press = first_contact_self::SendPress::for_test(&node.state);
+        let armed = first_contact_self::self_approve_with(&node.state, Some(&press), "c1", FC_KEY, FC_OP, &shown, fc_asked(), |_, _| {
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap();
+        assert!(armed.ready);
+        assert_eq!(first_contact_self::refuse_file(&node.state, C).unwrap_err().code, "owner_only");
+        // The approval set the contact's budget at the node: the re-read reports it.
+        g1.grant.lock().unwrap()["per_recipient_msat"] = serde_json::json!({C: 50_000});
+        let again = do_first_contact_status_for(&node.state, "", Some(C), Some(10000)).await.unwrap();
+        assert!(again.ready);
+        assert_ne!(again.request.contact_budget_msat, armed.request.contact_budget_msat, "the figure moved");
+        assert_eq!(first_contact_self::refuse_file(&node.state, C).unwrap_err().code, "owner_only", "still this device's own");
+        // Spent by the message: the mark goes with it.
+        do_message_send_with(&node.state, C, false, "hello", 10000, None, Some(50_000)).await.unwrap();
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
+    }
+
+    /// The owner left the chat or changed the draft during the prompt: the
+    /// press is withdrawn, and the signature made under it is never posted, so
+    /// nothing is armed and the node's one-use grant is not spent.
+    #[tokio::test]
+    async fn first_contact_self_withdrawn_press_posts_nothing() {
+        let (node, _dir, approved) = fc_self_node(true, &[FC_KEY]);
+        g1_approved(&node, 500_000).await;
+        let view = owner_approval::create(&node.state, fc_request()).await.unwrap();
+        let shown = view["approval_message"].as_str().unwrap().to_owned();
+        let press = first_contact_self::SendPress::for_test(&node.state);
+        let state = &node.state;
+        let e = first_contact_self::self_approve_with(state, Some(&press), "c1", FC_KEY, FC_OP, &shown, fc_asked(), |_, _| {
+            // Edited during Touch ID.
+            first_contact_self::withdraw(state);
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap_err();
+        assert_eq!(e.code, "approval_withdrawn");
+        assert!(!approved.load(Ordering::SeqCst));
+        assert_eq!(fc_approve_posts(&node), 0);
+        assert!(node.state.owner_contact.lock().unwrap().is_none(), "nothing armed");
+        // A withdrawn press stays withdrawn: it can never be used again.
+        let e = first_contact_self::self_approve_with(state, Some(&press), "c1", FC_KEY, FC_OP, &shown, fc_asked(), fc_never_signs).await.unwrap_err();
+        assert_eq!(e.code, "approval_withdrawn");
+        assert_eq!(do_message_send_with(&node.state, C, false, "hello", 10000, None, Some(50_000)).await.unwrap_err().code, "owner_only");
+        assert!(compose_bodies(&node).is_empty());
+    }
+
+    /// Armed by this device for a message: a first file to that contact never
+    /// spends it (refused before anything is paid), a re-read keeps the mark,
+    /// and the next message Send with the same limits uses it with no second
+    /// approval. Nothing sends by itself.
+    #[tokio::test]
+    async fn first_contact_self_armed_is_for_the_message_not_a_file() {
+        let (node, _dir, _approved) = fc_self_node(true, &[FC_KEY]);
+        g1_approved(&node, 500_000).await;
+        let view = owner_approval::create(&node.state, fc_request()).await.unwrap();
+        let shown = view["approval_message"].as_str().unwrap().to_owned();
+        let press = first_contact_self::SendPress::for_test(&node.state);
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok(), "nothing armed yet");
+        let armed = first_contact_self::self_approve_with(&node.state, Some(&press), "c1", FC_KEY, FC_OP, &shown, fc_asked(), |_, _| {
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap();
+        assert!(armed.ready);
+        // The renderer's status read (console watch) re-reads it: still marked.
+        assert!(do_first_contact_status_for(&node.state, "", Some(C), Some(10000)).await.unwrap().ready);
+        assert_eq!(first_contact_self::refuse_file(&node.state, C).unwrap_err().code, "owner_only");
+        assert!(first_contact_self::refuse_file(&node.state, A).is_ok(), "another contact is not affected");
+        assert!(compose_bodies(&node).is_empty(), "nothing sent by itself");
+        // The press was withdrawn after the post: the next Send uses this authority, once.
+        first_contact_self::withdraw(&node.state);
+        do_message_send_with(&node.state, C, false, "second words", 10000, None, Some(50_000)).await.unwrap();
+        assert_eq!(compose_bodies(&node).len(), 1);
+        assert_eq!(fc_approve_posts(&node), 1, "no second approval");
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok(), "spent by the message");
+        assert!(do_message_send_with(&node.state, C, false, "again", 10000, None, Some(50_000)).await.is_err());
+    }
+
+    /// A Mac that runs its own box talks to it locally (paired, not remote).
+    /// It can hold the box's enrolled owner key, so the node may mark its first
+    /// contact for self approval; but the box takes an owner approval only over
+    /// the remote (Noise) link, so this app does not try one locally. Send here
+    /// reads no key, signs and posts nothing, and sends nothing. (Letting the
+    /// box take this approval locally is a node change, not made here.)
+    #[tokio::test]
+    async fn first_contact_self_never_runs_on_a_local_owner_mac() {
+        let (node, _dir, approved) = fc_self_node(true, &[FC_KEY]);
+        g1_approved(&node, 500_000).await;
+        assert!(!node.state.remote_mode.load(Ordering::SeqCst));
+        assert!(matches!(*node.state.auth.lock().unwrap(), AuthMode::Paired(_)));
+        // Enrolling another device from here is remote-only too.
+        for input in [add_device::JoinInput::StartSecond {}, add_device::JoinInput::Status] {
+            assert!(add_device::join(&node.state, input).await.is_err());
+        }
+        assert!(!node.targets().iter().any(|t| t.contains("/pair/device-key")), "nothing enrolled or read");
+        // The node marks it (this pairing holds the only owner key): one press, refused before any key, signature or post.
+        let view = owner_approval::create(&node.state, fc_request()).await.unwrap();
+        assert_eq!(view["self_approval"], true);
+        let shown = view["approval_message"].as_str().unwrap().to_owned();
+        let before = node.targets().len();
+        let press = first_contact_self::SendPress::for_test(&node.state);
+        let production = first_contact_self::self_approve;
+        let e = production(&node.state, Some(&press), FC_OP, &shown, fc_asked()).await.unwrap_err();
+        assert_eq!(e.code, "approval_forbidden");
+        assert_eq!(node.targets().len(), before, "nothing read or posted");
+        assert!(!approved.load(Ordering::SeqCst));
+        assert_eq!(fc_approve_posts(&node), 0);
+        assert_eq!(do_message_send_with(&node.state, C, false, "hello", 10000, None, Some(50_000)).await.unwrap_err().code, "owner_only");
+        assert!(compose_bodies(&node).is_empty());
+    }
+
+    /// Without a Send press nothing is read, signed or posted, even with the
+    /// capability and the only owner device; a window other than the main one
+    /// never makes a press.
+    #[test]
+    fn first_contact_self_refuses_a_caller_without_a_send_press() {
+        let (node, _dir, approved) = fc_self_node(true, &[FC_KEY]);
+        tauri::async_runtime::block_on(async {
+            g1_approved(&node, 500_000).await;
+            let view = owner_approval::create(&node.state, fc_request()).await.unwrap();
+            assert_eq!(view["self_approval"], true);
+            node.seen.lock().unwrap().clear();
+            let shown = view["approval_message"].as_str().unwrap().to_owned();
+            let e = first_contact_self::self_approve_with(&node.state, None, "c1", FC_KEY, FC_OP, &shown, fc_asked(), fc_never_signs).await.unwrap_err();
+            assert_eq!(e.code, "approval_forbidden");
+            let production = first_contact_self::self_approve;
+            let e = production(&node.state, None, FC_OP, &shown, fc_asked()).await.unwrap_err();
+            assert_eq!(e.code, "approval_forbidden");
+            assert!(node.targets().is_empty(), "nothing was read: {:?}", node.targets());
+        });
+        let press_from = first_contact_self::SendPress::from_caller;
+        assert!(press_from(&node.state, "main").is_some());
+        for label in ["assistant", "call-seal", "mcp", ""] {
+            assert!(press_from(&node.state, label).is_none(), "{label}");
+        }
+        // Through the command, from a window that is not the main one.
+        let seen = node.seen.clone();
+        let app = tauri::test::mock_builder().manage(node.state)
+            .invoke_handler(tauri::generate_handler![super::first_contact_self_approve])
+            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "assistant", Default::default()).build().unwrap();
+        let reply = tauri::test::get_ipc_response(&window, tauri::webview::InvokeRequest {
+            cmd: "first_contact_self_approve".into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1),
+            url: (if cfg!(windows) { concat!("http", "://tauri.localhost") } else { "tauri://localhost" }).parse().unwrap(),
+            body: tauri::ipc::InvokeBody::Json(serde_json::json!({
+                "opId": FC_OP, "approvalMessage": "m", "recipient": C, "maxMsat": 10000, "budgetMsat": 50_000,
+            })),
+            headers: Default::default(), invoke_key: tauri::test::INVOKE_KEY.into(),
+        });
+        assert!(reply.is_err());
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(!approved.load(Ordering::SeqCst));
+        // Sending, Retry delivery, files, the assistant and MCP never make a
+        // press: the one place that does is the command.
+        let app_rs = include_str!("app.rs");
+        assert_eq!(app_rs.matches(&["SendPress::", "from_caller("].concat()).count(), 1);
+        assert_eq!(app_rs.matches(&["first_contact_self::", "self_approve("].concat()).count(), 1);
+        for (name, source) in [("mcp/server.rs", include_str!("mcp/server.rs")), ("jarvis/broker/route.rs", include_str!("jarvis/broker/route.rs"))] {
+            assert!(!source.contains("first_contact_self"), "{name}");
+        }
+    }
+
     #[tokio::test]
     async fn first_contact_status_replacement_cannot_satisfy_an_older_send_check() {
         let entered = Arc::new(AtomicBool::new(false));
@@ -34750,6 +35214,8 @@ mod assistant_acl_tests {
                 "owner_approvals_pending",
                 "owner_approval_approve",
                 "weekly_budget_self_approve",
+                "first_contact_self_approve",
+                "first_contact_self_withdraw",
                 "weekly_budget_open",
                 "weekly_budget_figure",
                 "owner_device_keys",
@@ -35122,7 +35588,10 @@ mod assistant_acl_tests {
         let notification = main_caps.iter().find(|cap| cap["identifier"] == "approval-notification").expect("notification capability");
         assert_eq!(string_list(notification, "platforms"), vec!["macOS".to_string()]);
         let notification_perms = permission_identifiers(notification);
-        assert_eq!(notification_perms.len(), 10, "only local delivery, action/listener and window restoration grants");
+        assert_eq!(notification_perms.len(), 12, "only local delivery, action/listener, window restoration, Dock badge and Dock bounce grants");
+        for dock in ["core:window:allow-set-badge-count", "core:window:allow-request-user-attention"] {
+            assert!(notification_perms.iter().any(|id| id == dock), "the macOS capability grants {dock}");
+        }
         assert!(notification_perms.iter().all(|id| id.starts_with("notification:allow-") || id.starts_with("core:window:allow-")));
         // Windows and Linux get plain message delivery only: no action types, listeners
         // or window restoration, and never the macOS approval capability.
