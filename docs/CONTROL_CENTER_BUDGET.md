@@ -146,11 +146,13 @@ weekly), keeps this version's defaults: 2 500 / 2 500 / 17 500 / 1 000 sats.
   window over exactly that grant, if nothing was locked, cancelled or paused
   since; Review and Confirm follow as for any payment. It adds one approval,
   on the other device, per such payment.
-- A new box made by this app gets the beta `[spend]` section (6 010 / 25 000 /
-  25 000 / 12 100 sats, plus `allow_on_mainnet` on mainnet) only under the flag
-  and only when the bundled box version takes it (v0.3.0-rc28 or later;
-  earlier boxes refuse unknown keys). The pin in `scripts/fetch-node-sidecar.sh`
-  decides; a box made earlier keeps its config.
+- A new test-network box made by this app gets the beta `[spend]` section
+  (6 010 / 25 000 / 25 000 / 12 100 sats) only under the flag and only when the
+  bundled box version takes it (v0.3.0-rc28 or later; earlier boxes refuse
+  unknown keys). The pin in `scripts/fetch-node-sidecar.sh` decides; a box made
+  earlier keeps its config. A mainnet box never gets `[spend]` from the app,
+  and the app never writes `allow_on_mainnet`: raised bounds on real money need
+  the owner's own act at the box.
 
 ## One message, in order
 

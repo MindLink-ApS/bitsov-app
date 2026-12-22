@@ -1117,20 +1117,20 @@ pub(crate) const PINNED_NODE_TAG: &str = match option_env!("BITSOV_PINNED_NODE_T
 /// allowance, 25,000 sats a day and in any 7 days, two such payments per 10
 /// minutes. Only with VITE_BETA_SPEND_LIMITS, and only when the bundled box
 /// takes the keys: an older box refuses any unknown key and would not start.
+/// Never on a mainnet box (`spend_section`).
 pub(crate) fn spend_keys_for_this_build() -> bool {
     crate::budget::beta_spend_limits() && crate::box_version::box_takes_spend_keys(PINNED_NODE_TAG)
 }
 
-pub(super) fn spend_section(network: &str) -> serde_json::Value {
-    let mut spend = serde_json::json!({
+/// Only on signet; None on mainnet. Raised bounds on a box with real money need the
+/// owner's own `allow_on_mainnet`, a deliberate act at the box: this app
+/// never writes that switch, and never raised keys a mainnet box would refuse
+/// without it. A mainnet box keeps the node's defaults.
+pub(super) fn spend_section(network: &str) -> Option<serde_json::Value> {
+    (network == "signet").then(|| serde_json::json!({
         "max_per_payment_sats": 6_010, "max_daily_sats": 25_000,
         "max_weekly_sats": 25_000, "breaker_sats_per_10_minutes": 12_100
-    });
-    // The owner set these limits for the mainnet beta: a mainnet box needs them named for it.
-    if network == "bitcoin" {
-        spend["allow_on_mainnet"] = true.into();
-    }
-    spend
+    }))
 }
 
 pub(super) fn write_bootstrap_config_for_network(config: &Path, network: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -1219,8 +1219,8 @@ pub(super) fn write_bootstrap_config_full(
             "providers": [{"node_id": hub.ln_pubkey, "address": hub.ln_addr, "trust_no_reserve": true}]
         });
     }
-    if spend_keys {
-        value["spend"] = spend_section(network);
+    if let Some(spend) = spend_section(network).filter(|_| spend_keys) {
+        value["spend"] = spend;
     }
     let text = toml::to_string_pretty(&value)?;
     let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;

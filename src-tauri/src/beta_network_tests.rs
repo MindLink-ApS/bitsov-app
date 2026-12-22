@@ -949,13 +949,22 @@ fn spend_keys_follow_the_pinned_box_version() {
         let (with, without) = (dir.path().join(format!("{network}-with.toml")), dir.path().join(format!("{network}-without.toml")));
         local_owner::write_bootstrap_config_full(&with, network, None, true).unwrap();
         local_owner::write_bootstrap_config_full(&without, network, None, false).unwrap();
+        assert!(read(&without).get("spend").is_none(), "{network}");
+        let text = std::fs::read_to_string(&with).unwrap();
+        // Never the mainnet switch: real money needs the owner's own act at the box.
+        assert!(!text.contains("allow_on_mainnet"), "{network}");
+        if network == "bitcoin" {
+            // Raised keys on a mainnet box need that switch, so a mainnet box gets no
+            // [spend] at all and keeps the node's defaults.
+            assert!(read(&with).get("spend").is_none(), "a mainnet box never gets raised bounds from this app");
+            continue;
+        }
         let spend = read(&with)["spend"].clone();
         assert_eq!(spend["max_per_payment_sats"].as_integer(), Some(6_010));
         assert_eq!(spend["max_daily_sats"].as_integer(), Some(25_000));
         assert_eq!(spend["max_weekly_sats"].as_integer(), Some(25_000));
         assert_eq!(spend["breaker_sats_per_10_minutes"].as_integer(), Some(12_100));
-        assert_eq!(spend.get("allow_on_mainnet").and_then(toml::Value::as_bool), (network == "bitcoin").then_some(true));
-        assert!(read(&without).get("spend").is_none(), "{network}");
+        assert_eq!(spend.as_table().unwrap().len(), 4, "{network}");
     }
     // The box's reported bounds for exactly these keys are its hard maximums.
     assert_eq!(grant::SpendBounds::HARD_MAX.per_payment_max_msat, 6_010_000);
