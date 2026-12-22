@@ -3927,7 +3927,7 @@ async fn remote_access_connect_at<R: tauri::Runtime>(
     *state.all_in_caps_node.lock().unwrap() = None;
     *state.readmission_ask.lock().unwrap() = None;
     *state.owner_contact.lock().unwrap() = None;
-    *state.first_contact_armed.lock().unwrap() = None;
+    first_contact_self::set_mark(state, None);
     *state.front_door_ask.lock().unwrap() = None;
     // Config fallbacks describe the old node; the remint cooldown also gates
     // paired auth. Neither its policy/network nor its cooldown transfers.
@@ -5586,8 +5586,9 @@ async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64
     *pending = None;
     drop(pending);
     // A message used this device's own approval (a file is refused before it gets here): the mark goes with it.
-    let mut armed = state.first_contact_armed.lock().unwrap();
-    if armed.as_ref().is_some_and(|a| a.recipient.eq_ignore_ascii_case(recipient)) { *armed = None; }
+    if first_contact_self::mark(state).is_some_and(|a| a.recipient.eq_ignore_ascii_case(recipient)) {
+        first_contact_self::set_mark(state, None);
+    }
     Ok(true)
     }.await;
     // Discard this attempt's device guard on every return; a newer handoff keeps its own id.
@@ -12104,13 +12105,15 @@ async fn invite_own_ask(
 async fn invite_own_settle(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    op_id: String,
     asked: own_invite::Asked,
     signed: own_invite::Terms,
     known_before: bool,
 ) -> Result<own_invite::Done, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    own_invite::settle(state.inner(), &asked, &signed, known_before).await
+    owner_approval::operation_path(&op_id)?;
+    own_invite::settle(state.inner(), &op_id, &asked, &signed, known_before).await
 }
 
 /// Node #821, second press: sign the box's exact bytes for what was shown
@@ -32354,6 +32357,31 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
     }
 
+    /// The box's one-use first-contact authority outlives the app (120 seconds): a restart in
+    /// between keeps it "message only", so a file to that contact is still refused; to anyone
+    /// else, or once it has run out, nothing is refused and the kept mark goes.
+    #[tokio::test]
+    async fn own_box_first_contact_mark_outlives_a_restart() {
+        let (node, _dir, _) = g1_node_with(&["read", "receive"], None);
+        let app = tempfile::tempdir().unwrap();
+        *node.state.app_dir.lock().unwrap() = Some(app.path().to_path_buf());
+        let armed = |ms: u64| owner_contact::Armed { grant_op_id: "g".into(), recipient: C.into(), max_total_msat: 10_000, expires_at_ms: ms };
+        first_contact_self::set_mark(&node.state, Some(armed(now_ms() + 120_000)));
+        // The restart: nothing is left in memory.
+        *node.state.first_contact_armed.lock().unwrap() = None;
+        assert_eq!(first_contact_self::refuse_file(&node.state, &C.to_ascii_uppercase()).unwrap_err().code, "owner_only");
+        assert!(first_contact_self::refuse_file(&node.state, D).is_ok(), "another contact");
+        // A message used it: gone from disk too.
+        first_contact_self::set_mark(&node.state, None);
+        *node.state.first_contact_armed.lock().unwrap() = None;
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
+        // Run out while the app was closed: refuses nothing, and the kept mark is removed.
+        first_contact_self::set_mark(&node.state, Some(armed(now_ms().saturating_sub(1))));
+        *node.state.first_contact_armed.lock().unwrap() = None;
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
+        assert_eq!(std::fs::read_dir(app.path()).unwrap().count(), 0, "nothing kept");
+    }
+
     /// The owner left the chat or changed the draft during the prompt: the
     /// press is withdrawn, and the signature made under it is never posted, so
     /// nothing is armed and the node's one-use grant is not spent.
@@ -32503,8 +32531,9 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     }
 
     /// A box that does the create but whose answer to the approval is lost (`made`), or that
-    /// fails before the act and loses that answer too; `list_fails`: its list cannot be read.
-    fn inv_lost_node(made: bool, list_fails: bool) -> (Fake, tempfile::TempDir) {
+    /// fails before the act and loses that answer too; `list_fails`: its list cannot be read;
+    /// `used`: it used up the approval (it may still be doing the act).
+    fn inv_lost_node(made: bool, list_fails: bool, used: bool) -> (Fake, tempfile::TempDir) {
         let current = Arc::new(Mutex::new(serde_json::Value::Null));
         let listed = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
         let (view, list) = (current.clone(), listed.clone());
@@ -32527,6 +32556,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 }
                 "GET" if p == format!("/pair/approval/{INV_OP}") => (200, view.lock().unwrap().to_string()),
                 "POST" if p == format!("/pair/approval/{INV_OP}/approve") => {
+                    if used { view.lock().unwrap()["status"] = "consumed".into(); }
                     let v = view.lock().unwrap().clone();
                     if made {
                         list.lock().unwrap().push(serde_json::json!({"id": "inv-7", "invitee_pubkey": v["invite"]["peer"], "expiry_unix": v["invite"]["expiry_unix"],
@@ -32543,12 +32573,14 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     }
 
     /// The box may have made the invite though its answer was lost: never "no invite was
-    /// made" without proof. Its own list settles it: made, with the link to send; not listed,
-    /// not made; the list unreadable, not known.
+    /// made" without proof. Its own list settles it: made, with the link to send. Not listed
+    /// is "not made" only while the approval was never used: a used one means the box may
+    /// still be making it, so not known. The list unreadable: not known.
     #[tokio::test]
     async fn own_box_invite_whose_answer_was_lost_is_read_back() {
-        for (made, list_fails, want) in [(true, false, "made"), (false, false, "invite_not_done"), (true, true, "invite_unknown")] {
-            let (node, _dir) = inv_lost_node(made, list_fails);
+        for (made, list_fails, used, want) in [(true, false, true, "made"), (false, false, false, "invite_not_done"),
+            (false, false, true, "invite_unknown"), (true, true, true, "invite_unknown")] {
+            let (node, _dir) = inv_lost_node(made, list_fails, used);
             let asked = own_invite::create_terms(C, INV_ADDR, 72).unwrap();
             let own_invite::Asked::InviteCreate { expiry_unix, .. } = asked.clone() else { unreachable!() };
             let shown = own_invite::ask_with(&node.state, "c1", asked.clone()).await.unwrap();
@@ -32557,23 +32589,75 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             }).await;
             match want {
                 "made" => assert_eq!(result.unwrap(), own_invite::Done::InviteCreate { invite_id: "inv-7".into(), invite_link: "bitsov://invite/tok7".into(), invitee: C.into(), expires_at_ms: expiry_unix * 1000 }),
-                code => assert_eq!(result.unwrap_err().code, code, "made={made} list_fails={list_fails}"),
+                code => assert_eq!(result.unwrap_err().code, code, "made={made} list_fails={list_fails} used={used}"),
             }
             // Settled by reading only: one approval was posted, never a second.
             assert_eq!(inv_signed(&node), 1);
         }
     }
 
-    /// The box's invite list names an invite `id`: a cancel finds it there.
+    /// A cancel whose answer was lost, read from the box's list (which names an invite `id`):
+    /// cancelled only when it says revoked; used just before when it says accepted or opening
+    /// (the person is a contact now); still open is "not cancelled" only while the approval was
+    /// never used; not listed is not known.
     #[tokio::test]
-    async fn own_box_cancel_finds_the_invite_by_the_list_id() {
-        let route: Routes = Arc::new(|m, p, _| match m {
-            "GET" if p == "/invites" => (200, serde_json::json!([{"id": "inv-1", "invitee_pubkey": C, "state": "pending"}]).to_string()),
-            _ => (0, String::new()),
-        });
-        let (node, _dir, _) = g1_node_with(&["read", "receive"], Some(route));
-        assert_eq!(own_invite::settle(&node.state, &own_invite::Asked::InviteCancel { invite_id: "inv-1".into() },
-            &own_invite::Terms { peer: C.into(), address: INV_ADDR.into(), expiry_unix: 1, invite: "inv-1".into() }, false).await.unwrap_err().code, "invite_not_done", "still open");
+    async fn own_box_cancel_whose_answer_was_lost_is_read_back() {
+        let cases: [(Option<&str>, &str, &str); 9] = [
+            (Some("revoked"), "consumed", "cancelled"),
+            (Some("accepted"), "consumed", "used"),
+            (Some("opening"), "consumed", "used"),
+            (Some("pending"), "pending", "invite_not_done"),
+            (Some("pending"), "expired", "invite_not_done"),
+            (Some("pending"), "consumed", "invite_unknown"),
+            (Some("pending"), "unreadable", "invite_unknown"),
+            (Some("expired"), "pending", "invite_unknown"),
+            (None, "pending", "invite_unknown"),
+        ];
+        for (listed, approval, want) in cases {
+            let route: Routes = Arc::new(move |m, p, _| match m {
+                "GET" if p == "/invites" => (200, serde_json::json!(listed.map(|state| vec![serde_json::json!(
+                    {"id": "inv-1", "invitee_pubkey": C.to_ascii_uppercase(), "state": state})]).unwrap_or_default()).to_string()),
+                "GET" if p == format!("/pair/approval/{INV_OP}") => match approval {
+                    "unreadable" => (404, r#"{"error":"not found"}"#.into()),
+                    status => (200, serde_json::json!({"op_id": INV_OP, "status": status}).to_string()),
+                },
+                _ => (0, String::new()),
+            });
+            let (node, _dir, _) = g1_node_with(&["read", "receive"], Some(route));
+            let result = own_invite::settle(&node.state, INV_OP, &own_invite::Asked::InviteCancel { invite_id: "inv-1".into() },
+                &own_invite::Terms { peer: C.into(), address: INV_ADDR.into(), expiry_unix: 1, invite: "inv-1".into() }, false).await;
+            let case = format!("{listed:?} {approval}");
+            match want {
+                "cancelled" => assert_eq!(result.unwrap(), own_invite::Done::InviteCancel { invite_id: "inv-1".into() }, "{case}"),
+                "used" => assert_eq!(result.unwrap(), own_invite::Done::InviteUsed { invite_id: "inv-1".into(), invitee: C.into() }, "{case}"),
+                code => assert_eq!(result.unwrap_err().code, code, "{case}"),
+            }
+            assert!(!node.targets().iter().any(|t| t.starts_with("POST")), "{case}: settled by reading only");
+        }
+    }
+
+    /// An accept whose answer was lost: an inviter the contacts list does not show is "not
+    /// accepted" only while the approval was never used.
+    #[tokio::test]
+    async fn own_box_accept_whose_answer_was_lost_needs_the_unused_approval_to_say_not_done() {
+        for (listed, approval, want) in [(true, "consumed", "accepted"), (false, "pending", "invite_not_done"),
+            (false, "consumed", "invite_unknown"), (false, "unreadable", "invite_unknown")] {
+            let route: Routes = Arc::new(move |m, p, _| match m {
+                "GET" if p == "/peers" => (200, serde_json::json!(if listed { vec![serde_json::json!({"node_id": D})] } else { vec![] }).to_string()),
+                "GET" if p == format!("/pair/approval/{INV_OP}") => match approval {
+                    "unreadable" => (503, String::new()),
+                    status => (200, serde_json::json!({"op_id": INV_OP, "status": status}).to_string()),
+                },
+                _ => (0, String::new()),
+            });
+            let (node, _dir, _) = g1_node_with(&["read", "receive"], Some(route));
+            let result = own_invite::settle(&node.state, INV_OP, &own_invite::Asked::InviteAccept { token: "tok".into() },
+                &own_invite::Terms { peer: D.into(), address: INV_ADDR.into(), expiry_unix: 1, invite: "h".into() }, false).await;
+            match want {
+                "accepted" => assert_eq!(result.unwrap(), own_invite::Done::InviteAccept { inviter_pubkey: D.into(), addr: INV_ADDR.into() }),
+                code => assert_eq!(result.unwrap_err().code, code, "{listed} {approval}"),
+            }
+        }
     }
 
     fn inv_signed(node: &Fake) -> usize {

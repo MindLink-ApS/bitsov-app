@@ -364,6 +364,13 @@ export type BudgetStand =
   /** `perPaymentMsat`: the per-payment cap this send is under (a first contact's, or the message cap). */
   | { kind: 'grant_limited'; perPaymentMsat: number }
   | { kind: 'first'; suggest: number; ceiling: number; again?: boolean }
+  /**
+   * A first Send whose budget cannot hold this very message: the most it may get
+   * (`mostMsat`, the app all-in limit, or the budget a contact admitted again keeps)
+   * is below what it costs (`needMsat`). The host would refuse it before anything is
+   * signed, so it is not offered. `raiseTo`: the all-in limit that would hold it.
+   */
+  | { kind: 'first_short'; needMsat: number; mostMsat: number; raiseTo: number | null; again?: boolean }
   | { kind: 'contact_used'; limit: number; spent: number; raiseTo: number | null }
   | { kind: 'total_used'; ceiling: number; spent: number; raiseTo: number | null }
   | { kind: 'ok'; limit: number; spent: number; ceiling: number; totalSpent: number };
@@ -482,11 +489,22 @@ export function budgetStand(view: BudgetView | null, target: string, room: boole
   }
   const ceiling = Math.min(view.autopay.ceiling_msat ?? 0, view.ceiling_msat);
   const preset = view.presets.find((p) => p.id === view.preset) ?? view.presets[0];
+  // The first budget (`firstBudgetDefault`) never goes past `most`: one below this message's cost
+  // could never pay it, so it is said before Send, never refused after it.
+  const short = (most: number, again: boolean): BudgetStand | null => {
+    if (cost <= most) return null;
+    const want = Math.min(Math.max(ceiling * 2, cost), view.max_daily_msat);
+    // A contact admitted again keeps their own budget: a wider all-in limit does not change it.
+    return { kind: 'first_short', needMsat: cost, mostMsat: most, raiseTo: !again && want >= cost && want > ceiling ? want : null, ...(again ? { again } : {}) };
+  };
   if (!row || row.limit_msat === null) {
     const suggest = Math.min(Math.max(room ? preset?.room_msat ?? 0 : preset?.contact_msat ?? 0, cost), ceiling);
-    return { kind: 'first', suggest, ceiling };
+    return short(Math.min(ceiling, grant?.budget_msat ?? Infinity), false) ?? { kind: 'first', suggest, ceiling };
   }
-  if (readmit && !room) return { kind: 'first', suggest: Math.min(row.limit_msat, ceiling), ceiling, again: true };
+  if (readmit && !room) {
+    const keeps = Math.min(row.limit_msat, ceiling);
+    return short(keeps, true) ?? { kind: 'first', suggest: keeps, ceiling, again: true };
+  }
   const rowAccounted = row.accounted_msat ?? row.spent_msat + (row.unsettled_msat ?? 0);
   const totalAccounted = view.accounted_msat ?? view.spent_msat + view.unsettled_msat;
   if (rowAccounted + cost > row.limit_msat) {

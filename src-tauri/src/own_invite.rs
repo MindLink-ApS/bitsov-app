@@ -117,6 +117,9 @@ pub(crate) enum Done {
     InviteCreate { invite_id: String, invite_link: String, invitee: String, expires_at_ms: u64 },
     InviteAccept { inviter_pubkey: String, addr: String },
     InviteCancel { invite_id: String },
+    /// A cancel whose answer was lost, where the box shows the invite was used just before:
+    /// the person is a contact now, and the invite was not cancelled.
+    InviteUsed { invite_id: String, invitee: String },
 }
 
 /// The box uses up the signed operation before it carries out the act: when
@@ -322,10 +325,25 @@ fn answer_lost(e: &ActionError) -> bool {
     matches!(e.code.as_ref(), "node" | "approval_unsaved")
 }
 
+/// The box never used this approval: it still waits for it, or it ran out unused. Only this
+/// proves an act was not done. A used approval, or one that cannot be read (the box restarted,
+/// say), proves nothing: the box uses the approval up before it carries out the act, which may
+/// still be under way.
+async fn approval_unused(state: &NodeState, op_id: &str) -> bool {
+    owner_approval::status(state, op_id).await
+        .is_ok_and(|v| v["op_id"].as_str() == Some(op_id) && matches!(v["status"].as_str(), Some("pending" | "expired")))
+}
+
+/// What the box does not show as done: "not done" only when the approval proves it, else not known.
+async fn not_shown(state: &NodeState, op_id: &str, asked: &Asked, cause: &str) -> ActionError {
+    if approval_unused(state, op_id).await { not_done(asked, &ActionError::node(cause)) } else { unknown(asked) }
+}
+
 /// Settle an act whose answer was lost by reading what the box lists (read only): its own
-/// invites for a create or a cancel, its contacts for an accept. `known_before`: the inviter was
-/// already a contact before the accept, so the contacts list cannot tell.
-pub(crate) async fn settle(state: &NodeState, asked: &Asked, signed: &Terms, known_before: bool) -> Result<Done, ActionError> {
+/// invites for a create or a cancel, its contacts for an accept. What a list shows done is done;
+/// what it does not show is "not done" only if the approval was never used (`not_shown`).
+/// `known_before`: the inviter was already a contact before the accept, so the contacts list cannot tell.
+pub(crate) async fn settle(state: &NodeState, op_id: &str, asked: &Asked, signed: &Terms, known_before: bool) -> Result<Done, ActionError> {
     match asked {
         Asked::InviteCreate { invitee_pubkey, expiry_unix, .. } => {
             let list: Vec<Value> = get_json(state, "/invites").await.map_err(|_| unknown(asked))?;
@@ -339,14 +357,22 @@ pub(crate) async fn settle(state: &NodeState, asked: &Asked, signed: &Terms, kno
                     let token = i["invite_token_b64"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| unknown(asked))?;
                     Ok(Done::InviteCreate { invite_id: id, invite_link: format!("bitsov://invite/{token}"), invitee: invitee_pubkey.clone(), expires_at_ms: expiry_unix * 1000 })
                 }
-                None => Err(not_done(asked, &ActionError::node("Your box lists no such invite."))),
+                None => Err(not_shown(state, op_id, asked, "Your box lists no such invite.").await),
             }
         }
         Asked::InviteCancel { invite_id } => {
             let list: Vec<Value> = get_json(state, "/invites").await.map_err(|_| unknown(asked))?;
-            match list.iter().find(|i| listed_id(i) == Some(invite_id)) {
-                Some(i) if i["state"] == "pending" => Err(not_done(asked, &ActionError::node("Your box still lists the invite as open."))),
-                _ => Ok(Done::InviteCancel { invite_id: invite_id.clone() }),
+            let listed = list.iter().find(|i| listed_id(i) == Some(invite_id.as_str()));
+            match listed.and_then(|i| i["state"].as_str()) {
+                Some("revoked") => Ok(Done::InviteCancel { invite_id: invite_id.clone() }),
+                // Used just before the cancel: the person is a contact now, and nothing was cancelled.
+                Some("accepted" | "opening") => Ok(Done::InviteUsed {
+                    invite_id: invite_id.clone(),
+                    invitee: listed.and_then(|i| i["invitee_pubkey"].as_str()).unwrap_or(&signed.peer).to_ascii_lowercase(),
+                }),
+                Some("pending") => Err(not_shown(state, op_id, asked, "Your box still lists the invite as open.").await),
+                // Not listed, or any other state: not known.
+                _ => Err(unknown(asked)),
             }
         }
         Asked::InviteAccept { .. } => {
@@ -355,7 +381,7 @@ pub(crate) async fn settle(state: &NodeState, asked: &Asked, signed: &Terms, kno
             if peers.iter().any(|p| p["node_id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(&signed.peer))) {
                 Ok(Done::InviteAccept { inviter_pubkey: signed.peer.to_ascii_lowercase(), addr: signed.address.clone() })
             } else {
-                Err(not_done(asked, &ActionError::node("Your box does not list the inviter.")))
+                Err(not_shown(state, op_id, asked, "Your box does not list the inviter.").await)
             }
         }
     }
@@ -457,11 +483,11 @@ where
         // The box said it refused, or that the act failed after the approval: proof nothing was done.
         Err(e) if !answer_lost(&e) => return Err(not_done(&asked, &e)),
         // No readable answer: what happened is read, never assumed.
-        Err(_) => return settle(state, &asked, &first.invite, known_before).await,
+        Err(_) => return settle(state, op_id, &asked, &first.invite, known_before).await,
     };
     match carried_out(&answer["result"], asked.clone(), &first.invite) {
         // The box answered that it did the act, but what it did cannot be read: read the lists.
-        Err(e) if e.code == "invite_unreadable" => settle(state, &asked, &first.invite, known_before).await,
+        Err(e) if e.code == "invite_unreadable" => settle(state, op_id, &asked, &first.invite, known_before).await,
         done => done,
     }
 }

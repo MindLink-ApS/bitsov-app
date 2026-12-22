@@ -1020,6 +1020,25 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(host.used('message_send')[0].args).toMatchObject({ recipient: NEW, max_msat: 17500 });
   });
 
+  it('a first message that costs more than the app may pay a day: both numbers by the field, no Send, and the wider limit offered', async () => {
+    const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 10_000, spent_msat: 0 }], { ceiling_msat: 10_000, autopay: { state: 'open', open_until_ms: Date.now() + DAY - 60_000, ceiling_msat: 10_000, basis: 'node_grant' } }), {
+      first_contact_quote: () => ({ recipient: NEW, admission_msat: 2000, message_msat: 2000,
+        max_routing_fee_msat: 13500, total_msat: 17500, expires_at: Math.floor(Date.now() / 1000) + 60 }),
+    });
+    await openShell();
+    $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
+    type('[data-composer] textarea', 'hello including fees');
+    await waitFor(() => expect($('[data-first-short]')).not.toBeNull());
+    expect($('[data-first-short]')!.getAttribute('data-first-short')).toBe('17500');
+    expect(text('[data-budget-used="first"] p')).toBe('This first message may cost up to about 18 sats, but your app pays at most 10 sats a day in all. Nothing is sent.');
+    expect($('[data-first-default]')).toBeNull();
+    expect($<HTMLButtonElement>('[data-composer] button[type="submit"]')!.disabled).toBe(true);
+    expect(text('[data-budget-used="first"] [data-budget-raise-total]')).toContain('20 sats');
+    await submit();
+    expect(host.used('message_send')).toHaveLength(0);
+    expect(host.used('first_contact_request')).toHaveLength(0);
+  });
+
   it('pays someone new on the first Send at the default budget, with no picker', async () => {
     const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]));
     await openShell();
@@ -2924,7 +2943,9 @@ describe('budget rules', () => {
     // Both are clamped by the app all-in limit…
     const tight = open([], { ceiling_msat: 80_000 });
     expect(at(tight, 2000)).toBe(80_000);
-    expect(at(open([]), 700_000)).toBe(500_000);
+    // A first message that costs more than the all-in limit: no budget could pay it, so it is
+    // said before Send (both numbers), with the wider limit that would hold it.
+    expect(budgetStand(open([]), NEW, false, 700_000)).toEqual({ kind: 'first_short', needMsat: 700_000, mostMsat: 500_000, raiseTo: 1_000_000 });
     // …and by the node grant's total.
     const grant = (budget: number) => ({ budget_msat: budget, remaining_msat: budget, per_call_max_msat: budget, message_per_payment_max_msat: budget, expires_at_ms: T + DAY, envelopes: null });
     expect(at(open([], { node_grant: grant(70_000) }), 2000)).toBe(70_000);
@@ -2936,6 +2957,15 @@ describe('budget rules', () => {
     // Admitting a known contact again keeps the budget they already have.
     const known = open([{ target: ROBIN, room: false, limit_msat: 5000, spent_msat: 0 }]);
     expect(firstBudgetDefault(budgetStand(known, ROBIN, false, 1000, true) as First, known, 1000)).toBe(5000);
+    // …unless that budget cannot pay this message: said before Send; a wider all-in limit would not help.
+    expect(budgetStand(known, ROBIN, false, 6000, true)).toEqual({ kind: 'first_short', needMsat: 6000, mostMsat: 5000, raiseTo: null, again: true });
+    // The default never lands below the cost of the message it is for.
+    for (const [v, cost] of [[open([]), 2000], [wide, 700_000], [tight, 80_000], [{ ...wide, node_grant: grant(90_000) }, 90_000]] as const) {
+      const st = budgetStand(v, NEW, false, cost);
+      expect(st.kind).toBe('first');
+      expect(firstBudgetDefault(st as First, v, cost)).toBeGreaterThanOrEqual(cost);
+    }
+    expect(budgetStand(tight, NEW, false, 80_001).kind).toBe('first_short');
   });
 
 });

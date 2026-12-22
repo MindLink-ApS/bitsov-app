@@ -7770,7 +7770,7 @@ function Composer(props: {
     if (room() || props.admissionResume) return false;
     if (readmit()) return true;
     const kind = budgetStand(budget(), target(), false, null).kind;
-    if (kind === 'first') return true;
+    if (kind === 'first' || kind === 'first_short') return true;
     if (kind === 'ok' || kind === 'contact_used' || kind === 'total_used') return false;
     return props.firstContact;
   };
@@ -8222,6 +8222,7 @@ function Composer(props: {
         case 'first': return tr('uiSendFirst', mode() === 'file' ? tr('fileNoun') : tr('messageNoun'), price);
         case 'contact_used':
         case 'total_used': return tr('uiBudgetUsedUp');
+        case 'first_short': return tr('firstShortButton');
         case 'grant_limited': return tr('uiNodeGrantLimit');
         default: return tr('uiSend230', price);
       }
@@ -8527,7 +8528,7 @@ function Composer(props: {
     if (budgetLive(c, b, now)) {
       // Allowed, but this message is over a limit the budget sets: it is not sent.
       const k = untrack(stand).kind;
-      if (k === 'contact_used' || k === 'total_used' || k === 'grant_limited') { dropConsent(BUDGET_SHORT()); return; }
+      if (k === 'contact_used' || k === 'total_used' || k === 'first_short' || k === 'grant_limited') { dropConsent(BUDGET_SHORT()); return; }
       if (!c.keySeen) setConsent({ ...c, keySeen: true });
       return;
     }
@@ -9371,7 +9372,7 @@ function Composer(props: {
     // A payment result is not known yet: a file never goes until it is checked.
     ((mode() === 'file' || mode() === 'pay') && queue.blocked() !== null) ||
     (needsTouch() ? false : viaBudget()
-      ? ['waiting', 'contact_used', 'total_used', 'grant_limited', 'unknown'].includes(stand().kind) || ((stand().kind === 'first' || stand().kind === 'ok' || stand().kind === 'off') && !ready())
+      ? ['waiting', 'contact_used', 'total_used', 'first_short', 'grant_limited', 'unknown'].includes(stand().kind) || ((stand().kind === 'first' || stand().kind === 'ok' || stand().kind === 'off') && !ready())
       : spends() && !line().open
       ? props.spend?.state === 'pending' || props.spend?.state === 'unavailable' || props.spend === null
       : !ready());
@@ -9396,6 +9397,7 @@ function Composer(props: {
         case 'waiting': return tr('uiWaitingForApproval');
         case 'contact_used':
         case 'total_used': return tr('uiBudgetUsedUp');
+        case 'first_short': return tr('firstShortButton');
         case 'grant_limited': return tr('uiNodeGrantLimit');
         case 'unknown': return tr('firstSpendChecking');
       }
@@ -10699,6 +10701,25 @@ function BudgetBar(props: {
             </div>
           )}
         </Match>
+        <Match when={props.stand.kind === 'first_short' && (props.stand as Extract<BudgetStandT, { kind: 'first_short' }>)}>
+          {(st) => (
+            <div class="approval budget-used" data-budget-used="first" data-first-short={st().needMsat}>
+              {/* The two numbers by the field, before Send: this message's cost and the most its budget may be. */}
+              <p>{st().again ? tr('firstShortContactLine', fmtAmount(st().needMsat, 'up'), fmtAmount(st().mostMsat, 'down'), who()) : tr('firstShortLine', fmtAmount(st().needMsat, 'up'), fmtAmount(st().mostMsat, 'down'))}</p>
+              <Show when={st().raiseTo} fallback={
+                <Show when={props.actions.openBudget}>
+                  <button type="button" class="link" data-first-short-budget onClick={() => props.actions.openBudget?.()}>{tr('firstBudgetChange')}</button>
+                </Show>
+              }>
+                {(to) => (
+                  <button type="button" class="primary small money" data-budget-raise-total disabled={props.actions.moneyBlocked()} onClick={() => void props.actions.approveBudget(to(), props.budget.preset)}>
+                    {tr('uiApprove')} {fmtAmount(to(), 'up')} {tr('uiInTotalForUpTo24Hours')}
+                  </button>
+                )}
+              </Show>
+            </div>
+          )}
+        </Match>
         <Match when={props.stand.kind === 'total_used' && (props.stand as Extract<BudgetStandT, { kind: 'total_used' }>)}>
           {(st) => (
             <div class="approval budget-used" data-budget-used="total">
@@ -11300,6 +11321,8 @@ function NewTrack(props: {
   // or leaving the panel drops it; only the next press signs it.
   const [ownAsk, setOwnAsk] = createSignal<{ which: 'create' | 'redeem'; ask: InviteOwnAsk } | null>(null);
   const [cancelled, setCancelled] = createSignal(false);
+  /** The name of whoever used the invite just before it was cancelled. */
+  const [usedBy, setUsedBy] = createSignal<string | null>(null);
   const [token, setToken] = createSignal('');
   // An edit withdraws a stated act that was not yet approved, and makes any answer still on its
   // way old: it speaks of what stood here before.
@@ -11378,6 +11401,7 @@ function NewTrack(props: {
         rememberInvite(props.ownId, done.invitee, invited, done.expires_at_ms, { made: Date.now(), present: props.connectedNow(done.invitee), known });
         if (known === undefined) decideKnownLater(props.ownId, done.invitee, 'sent', props.askNow());
         setCancelled(false);
+        setUsedBy(null);
         setMade({ link: done.invite_link, until: done.expires_at_ms, id: done.invite_id, invitee: done.invitee });
       } else if (done.kind === 'invite_accept') {
         const had = before?.has(done.inviter_pubkey.toLowerCase());
@@ -11386,6 +11410,14 @@ function NewTrack(props: {
         setRedeemed({ inviter: done.inviter_pubkey, addr: done.addr, name: nameInvitedContact(done.inviter_pubkey), at: Date.now() });
         props.onAccepted();
         if (form === askRevision) setToken('');
+      } else if (done.kind === 'invite_used') {
+        // Used just before the cancel: nothing was cancelled, and they are a contact now.
+        // Named as when anyone joins through an invite: the name typed for it, kept with the invite.
+        const sent = takeJoined(props.ownId, done.invitee);
+        markReached(props.ownId, done.invitee);
+        setMade(null);
+        setCancelled(false);
+        setUsedBy(nameInvitedContact(done.invitee, sent?.name ?? invited));
       } else {
         setMade(null);
         setCancelled(true);
@@ -11402,7 +11434,7 @@ function NewTrack(props: {
       const signed = { peer: l.ask.peer, address: l.ask.address, expiry_unix: l.ask.expiry_unix, invite: '-' };
       // The box may count an accept only by a newly listed inviter: unread contacts cannot show that.
       const knownBefore = l.before?.has(l.ask.peer.toLowerCase()) ?? true;
-      const done = await props.source.inviteOwnSettle(l.ask.asked, signed, knownBefore);
+      const done = await props.source.inviteOwnSettle(l.ask.op_id, l.ask.asked, signed, knownBefore);
       setLost(null);
       applyDone(done, { invited: l.invited, form: l.form, known: l.known, before: l.before });
     });
@@ -11870,6 +11902,9 @@ function NewTrack(props: {
             </Show>
             <Show when={cancelled()}>
               <p class="hint" role="status" data-invite-cancelled>{tr('inviteOwnCancelled')}</p>
+            </Show>
+            <Show when={usedBy()}>
+              {(name) => <p class="hint" role="status" data-invite-used>{tr('inviteOwnUsedBeforeCancel', name())}</p>}
             </Show>
             <Show when={errs.create && errs.create !== MONEY_NOT_READY ? errs.create : null}>
               {(e) => <SoftError message={e()} summary={inviteProblem(e(), 'create')} data="invite-create-error" />}
