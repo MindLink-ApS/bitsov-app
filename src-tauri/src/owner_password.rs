@@ -5,6 +5,9 @@ use base64::Engine;
 use std::path::Path;
 use zeroize::Zeroizing;
 
+/// This box has an identity, and the Keychain holds nothing to unlock it with.
+pub const MISSING: &str = "This installation's seed password is missing from Keychain. Restore Keychain access; the app will not replace it or overwrite your identity.";
+
 pub fn load(data_dir: &Path, allow_create: bool) -> Result<Zeroizing<Vec<u8>>, String> {
     if let Some(node) = bound_node(data_dir)? {
         return super::home_keychain::password(&node, None)
@@ -81,7 +84,7 @@ fn load_from(
 ) -> Result<Zeroizing<Vec<u8>>, String> {
     match read()? {
         Some(password) => Ok(password),
-        None if !allow_create => Err("This installation's seed password is missing from Keychain. Restore Keychain access; the app will not replace it or overwrite your identity.".into()),
+        None if !allow_create => Err(MISSING.into()),
         None => {
             let mut random = Zeroizing::new([0u8; 32]);
             getrandom::fill(&mut *random).map_err(|_| "Could not generate the seed password")?;

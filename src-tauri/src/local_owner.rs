@@ -396,6 +396,9 @@ pub struct OwnerState {
     pub test_older_first_run: AtomicBool,
     /// This launch's node runs the setup without enrolling this Mac.
     pub no_touch_id: AtomicBool,
+    /// A setup committed its identity, but its box did not answer within the setup's wait
+    /// (still starting, or ended). Its next start belongs to the ordinary launch (`hand_over`).
+    pub(crate) hand_over: AtomicBool,
     #[cfg(test)]
     pub test_touch_id: Mutex<Option<bool>>,
 }
@@ -471,6 +474,9 @@ async fn request(
     body: Option<&str>,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
     guard(state)?;
+    // Words, a backup check and a device key go to this app's own running box only, checked
+    // at each request: a box that ended may have left its port to another.
+    require_own_answer(state)?;
     state.require_network_authority(&method, path)?;
     ensure_fresh_token(state).await;
     let token = state
@@ -483,13 +489,13 @@ async fn request(
         .timeout(Duration::from_secs(30));
     if let Some(body) = body {
         request = request
-            .header("Content-Type", "application/json")
+            .header(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"))
             .body(body.to_owned());
     }
     // Never automatically retry a mutating request, including on authentication failure.
-    let mut response = request.send().await.map_err(|_| {
-        "The node response was lost. Setup outcome is unknown; check the node before retrying."
-            .to_string()
+    let mut response = request.send().await.map_err(|error| match error {
+        SendError::NotProven => NOT_OWN_BOX.to_string(),
+        SendError::Http(_) => "The node response was lost. Setup outcome is unknown; check the node before retrying.".to_string(),
     })?;
     let status = response.status();
     let mut bytes = Zeroizing::new(Vec::new());
@@ -922,6 +928,7 @@ pub(crate) async fn restart_and_verify_with(
     expected: &str,
     approvals: Approvals,
 ) -> Result<(), String> {
+    let _changing = box_restart::changing(state);
     // Own only our child; do not use restore's legacy listener-adoption/kill path.
     *state.ready.lock().unwrap() = false;
     *state.token.lock().unwrap() = None;
@@ -937,18 +944,26 @@ pub(crate) async fn restart_and_verify_with(
             .clone()
             .ok_or("The sidecar config is unavailable.")?;
         state.stop_for_restart(NODE_SHUTDOWN_BUDGET);
+        // The identity is committed when the config names its encrypted file: what is on disk,
+        // not what the node said. Only then does this box exist whatever happens next, and only
+        // the identity of this ceremony is it, also for the ordinary start it may go over to.
+        let committed = !awaiting_identity(&config).unwrap_or(true);
+        if committed { state.expect_box(expected); }
         spawn_node(app, &config)?;
-        wait_for_health(state).await?;
+        if let Err(error) = wait_for_setup_box(state, committed).await {
+            state.owner.hand_over.store(committed, Ordering::SeqCst);
+            return Err(error);
+        }
     }
-    reauthenticate(state).await?;
+    let start = state.box_start();
+    const OTHER: &str = "The running identity does not match the ceremony. Owner setup is not confirmed.";
+    reauthenticate(state).await.map_err(|e| if e == WRONG_BOX { OTHER.to_string() } else { e })?;
     if bootstrap(state).await.is_ok_and(|b| b.state == "bootstrap") {
         return Err("The node did not commit an identity. Cancel and start a new ceremony.".into());
     }
     if fetch_node_id(state).await? != expected {
-        return Err(
-            "The running identity does not match the ceremony. Owner setup is not confirmed."
-                .into(),
-        );
+        refuse_box(state);
+        return Err(OTHER.into());
     }
     if approvals != Approvals::TouchId {
         // No device was enrolled: say so in plain words and go live.
@@ -957,7 +972,7 @@ pub(crate) async fn restart_and_verify_with(
         } else {
             NO_TOUCH_ID_NOTE
         };
-        mark_live(state, expected).await?;
+        mark_live(state, expected, start).await?;
         *state.owner.warning.lock().unwrap() = Some(note.into());
         return Ok(());
     }
@@ -971,9 +986,33 @@ pub(crate) async fn restart_and_verify_with(
     // go live; only remote unlock of a home node stays unavailable.
     let warning = if substitute_dependencies { None } else { home_unlock::migrate_local_password(state, expected).await.err() };
     *state.owner.warning.lock().unwrap() = warning;
-    mark_live(state, expected).await
+    mark_live(state, expected, start).await
 }
-async fn mark_live(state: &NodeState, expected: &str) -> Result<(), String> {
+/// After a setup step returned (its locks are free): a committed box that did not answer in
+/// time becomes the ordinary launch's box, as if BitSov were opened again. The page shows the
+/// box starting (`returning`), and the box's end, if it ended, with its reason. Nothing new is
+/// made: the receipt on disk (`local-owner-attempt.json`) stays for `reconcile`.
+pub fn hand_over(app: &AppHandle<impl tauri::Runtime>, state: &NodeState) -> bool {
+    if !state.owner.hand_over.swap(false, Ordering::SeqCst) { return false; }
+    *state.owner.pending.lock().unwrap() = None;
+    *state.returning.lock().unwrap() = Some(true);
+    if state.child_running() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<NodeState>();
+            let Some(config) = state.config.lock().unwrap().clone() else { return };
+            // If it ends meanwhile, its end is the keeper's now (`box_restart::ended`).
+            if wait_while_starting(&state).await.is_ok() {
+                finish_auth(&state, config.parent().unwrap_or(&config)).await;
+            }
+        });
+    } else {
+        // The setup's own locks are free only now: started again, or said why not.
+        box_restart::decide(state);
+    }
+    true
+}
+async fn mark_live(state: &NodeState, expected: &str, start: u64) -> Result<(), String> {
     let check = if state.signet_only {
         let generation = *state.remote_connect_generation.borrow();
         let epoch = *state.network_auth_epoch.lock().unwrap();
@@ -990,14 +1029,19 @@ async fn mark_live(state: &NodeState, expected: &str) -> Result<(), String> {
         }
         accept_signet_candidate_report(state, authority.as_mut().unwrap(), report)?;
     }
-    let mut view = state.pairing_view.lock().unwrap();
-    view.bootstrap = None;
-    if let AuthMode::Paired(session) = &*state.auth.lock().unwrap() {
-        view.scopes = session.scopes.clone();
+    {
+        let mut view = state.pairing_view.lock().unwrap();
+        view.bootstrap = None;
+        if let AuthMode::Paired(session) = &*state.auth.lock().unwrap() {
+            view.scopes = session.scopes.clone();
+        }
     }
-    *state.node_id.lock().unwrap() = Some(expected.into());
-    *state.ready.lock().unwrap() = true;
-    *state.error.lock().unwrap() = None;
+    let signed_in = state.signed_in_to(expected, start, || {
+        *state.node_id.lock().unwrap() = Some(expected.into());
+        *state.ready.lock().unwrap() = true;
+        *state.error.lock().unwrap() = None;
+    });
+    if !signed_in { return Err("The connection changed during owner setup.".into()); }
     *state.owner.pending.lock().unwrap() = None;
     Ok(())
 }
@@ -1031,6 +1075,10 @@ pub async fn verify_device(state: &NodeState) -> Result<(), String> {
 /// starts exactly as before.
 pub fn launch_without_touch_id(owner: bool, config: &Path, touch_id: bool) -> Result<bool, String> {
     Ok(owner && !touch_id && awaiting_identity(config)?)
+}
+/// A step of the owner setup is under way, or its words are waiting to be confirmed.
+pub fn busy(state: &NodeState) -> bool {
+    state.owner.operation.try_lock().is_err() || state.owner.pending.lock().unwrap().is_some()
 }
 /// No identity was committed yet: no config, or a config whose recovery file
 /// does not exist. A committed owner identity names its encrypted file.
@@ -1684,7 +1732,7 @@ mod lifecycle_tests {
             token: "test".into(),
             expires_at: i64::MAX,
         });
-        mark_live(&state, "expected").await.unwrap();
+        mark_live(&state, "expected", state.box_start()).await.unwrap();
         assert!(state.pairing_view.lock().unwrap().bootstrap.is_none());
         assert_eq!(
             state.pairing_view.lock().unwrap().scopes,

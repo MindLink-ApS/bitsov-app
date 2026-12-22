@@ -6,6 +6,7 @@ import { betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimi
 import { t, possessive } from '../i18n';
 import { isChainUnavailable, MONEY_NOT_READY } from './readiness';
 import { clock, day, feeCeiling } from './format';
+import { PAY_REFUSAL_REASONS } from './payOnce';
 // Control-center state as pure functions over plain data, so the rules are
 // testable without a window: which track a live message belongs to, how history
 // and live traffic merge, what a send would cost and on what basis, and how
@@ -259,6 +260,12 @@ export function asActionError(e: unknown): ActionError {
     if (typeof operation_id === 'string' && operation_id) out.operation_id = operation_id;
     // Owner approval refusals: only the node's known reasons, and an amount that is one.
     if (isChainUnavailable(e) || (typeof reason === 'string' && APPROVAL_OFF_REASONS.has(reason))) out.reason = reason;
+    // A one-approval refusal: the box's own reason, and for an earlier open payment
+    // from when it can end as unknown (the box's clock); the operation is kept above.
+    if (code === 'pay_refused' && typeof reason === 'string' && PAY_REFUSALS.has(reason)) {
+      out.reason = reason;
+      if (reason === 'payment_unresolved' && msat(opens_at_ms) && opens_at_ms > 0) out.opens_at_ms = opens_at_ms;
+    }
     if (msat(remaining_msat)) out.remaining_msat = remaining_msat;
     if (msat(required_msat)) out.required_msat = required_msat;
     // The rolling week: when it has room again, in the person's words, when the host knows.
@@ -292,6 +299,7 @@ export function asActionError(e: unknown): ActionError {
 }
 
 const msat = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0;
+const PAY_REFUSALS: ReadonlySet<string> = new Set(PAY_REFUSAL_REASONS);
 const APPROVAL_OFF_REASONS = new Set(['seed_not_encrypted', 'seed_password_not_typed', 'owner_key_unavailable']);
 
 /**
@@ -365,6 +373,13 @@ export type BudgetStand =
   /** `perPaymentMsat`: the per-payment cap this send is under (a first contact's, or the message cap). */
   | { kind: 'grant_limited'; perPaymentMsat: number }
   | { kind: 'first'; suggest: number; ceiling: number; again?: boolean }
+  /**
+   * A first Send whose budget cannot hold this very message: the most it may get
+   * (`mostMsat`, the app all-in limit, or the budget a contact admitted again keeps)
+   * is below what it costs (`needMsat`). The host would refuse it before anything is
+   * signed, so it is not offered. `raiseTo`: the all-in limit that would hold it.
+   */
+  | { kind: 'first_short'; needMsat: number; mostMsat: number; raiseTo: number | null; again?: boolean }
   | { kind: 'contact_used'; limit: number; spent: number; raiseTo: number | null }
   | { kind: 'total_used'; ceiling: number; spent: number; raiseTo: number | null }
   | { kind: 'ok'; limit: number; spent: number; ceiling: number; totalSpent: number };
@@ -483,11 +498,22 @@ export function budgetStand(view: BudgetView | null, target: string, room: boole
   }
   const ceiling = Math.min(view.autopay.ceiling_msat ?? 0, view.ceiling_msat);
   const preset = view.presets.find((p) => p.id === view.preset) ?? view.presets[0];
+  // The first budget (`firstBudgetDefault`) never goes past `most`: one below this message's cost
+  // could never pay it, so it is said before Send, never refused after it.
+  const short = (most: number, again: boolean): BudgetStand | null => {
+    if (cost <= most) return null;
+    const want = Math.min(Math.max(ceiling * 2, cost), view.max_daily_msat);
+    // A contact admitted again keeps their own budget: a wider all-in limit does not change it.
+    return { kind: 'first_short', needMsat: cost, mostMsat: most, raiseTo: !again && want >= cost && want > ceiling ? want : null, ...(again ? { again } : {}) };
+  };
   if (!row || row.limit_msat === null) {
     const suggest = Math.min(Math.max(room ? preset?.room_msat ?? 0 : preset?.contact_msat ?? 0, cost), ceiling);
-    return { kind: 'first', suggest, ceiling };
+    return short(Math.min(ceiling, grant?.budget_msat ?? Infinity), false) ?? { kind: 'first', suggest, ceiling };
   }
-  if (readmit && !room) return { kind: 'first', suggest: Math.min(row.limit_msat, ceiling), ceiling, again: true };
+  if (readmit && !room) {
+    const keeps = Math.min(row.limit_msat, ceiling);
+    return short(keeps, true) ?? { kind: 'first', suggest: keeps, ceiling, again: true };
+  }
   const rowAccounted = row.accounted_msat ?? row.spent_msat + (row.unsettled_msat ?? 0);
   const totalAccounted = view.accounted_msat ?? view.spent_msat + view.unsettled_msat;
   if (rowAccounted + cost > row.limit_msat) {
@@ -516,6 +542,21 @@ export const firstContactDefaultMsat = (env?: BetaSpendLimitsEnv): number =>
  * again keeps the budget they already have. The host clamps it to its own
  * all-in limit again, and every per-payment cap still applies.
  */
+/**
+ * Whether this stand keeps Send off. With Touch ID ahead (`touch`) only a first message its
+ * budget cannot hold stays off: approving the contact never makes the day's limit hold it.
+ * Every reader of a stand that stops Send asks here, never a list of its own.
+ */
+export function sendStopsAt(stand: BudgetStand, touch: boolean): boolean {
+  if (stand.kind === 'first_short') return true;
+  return !touch && ['waiting', 'contact_used', 'total_used', 'grant_limited', 'unknown'].includes(stand.kind);
+}
+
+/** A room member the budget would refuse before paying is skipped, never charged: why, or null to pay. */
+export function roomSkipFor(stand: BudgetStand): 'first' | 'first_short' | 'contact_used' | null {
+  return stand.kind === 'first' || stand.kind === 'first_short' || stand.kind === 'contact_used' ? stand.kind : null;
+}
+
 export function firstBudgetDefault(st: Extract<BudgetStand, { kind: 'first' }>, view: Pick<BudgetView, 'node_grant'> | null, costMsat: number | null): number {
   if (st.again) return st.suggest;
   return Math.min(Math.max(firstContactDefaultMsat(), costMsat ?? 0), st.ceiling, view?.node_grant?.budget_msat ?? Infinity);
@@ -711,6 +752,8 @@ export function nodePill(input: {
   phone?: boolean;
   /** The box this app started has ended by itself: the host saw its process go. */
   stopped?: boolean;
+  /** ...and the app is starting it again by itself. */
+  restarting?: boolean;
   retryAfterSecs?: number | null;
   ready: boolean;
   error: string | null;
@@ -726,6 +769,7 @@ export function nodePill(input: {
    */
   statusChecked?: boolean;
 }): Pill {
+  if (input.restarting) return { tone: 'idle', text: t('uiStartingNode'), live: false };
   if (input.stopped) return { tone: 'err', text: t('uiNodeStopped'), live: false, stuck: true };
   if (input.phone && !input.remote) return { tone: 'idle', text: t('uiConnectToYourNode'), live: false };
   // One short line: the wait and its seconds are said once, where the retry is (the offline card's note).

@@ -1464,6 +1464,10 @@ pub struct PaymentReceipt {
     /// request id, so two identical payments never share one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_id: Option<String>,
+    /// Not final yet: the earliest the box can end it as unknown, its own
+    /// clock, Unix ms (`unknown_from` in the box's result).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_from_ms: Option<u64>,
 }
 
 impl PaymentReceipt {
@@ -1494,6 +1498,7 @@ impl PayReply {
             status: if self.preimage.is_empty() { "pending" } else { "settled" }.into(),
             paid_at_ms: now_ms,
             pending_id: None,
+            unknown_from_ms: None,
         }
     }
 }
@@ -1512,6 +1517,7 @@ impl KeysendReply {
             },
             paid_at_ms: now_ms,
             pending_id: None,
+            unknown_from_ms: None,
         }
     }
 }
@@ -1602,6 +1608,10 @@ pub struct PaymentRecord {
     /// `settled` and `failed`: the box's own time for it, Unix ms. Null when only
     /// the single-payment route answered, which names no time.
     pub at_ms: Option<u64>,
+    /// The box's clock when it answered this read (its server's `Date`), Unix
+    /// ms: a request expires by it, not by this computer's. Absent when not given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub box_now_ms: Option<u64>,
 }
 
 /// `GET /payments?limit=100`, newest first: the node's maximum. A record missing
@@ -1612,7 +1622,7 @@ pub const PAYMENT_RECORDS_MAX: usize = 50;
 
 impl PaymentRecord {
     pub fn without(payment_hash: &str, state: &'static str) -> Self {
-        Self { payment_hash: payment_hash.to_string(), direction: None, state, amount_msat: None, at_ms: None }
+        Self { payment_hash: payment_hash.to_string(), direction: None, state, amount_msat: None, at_ms: None, box_now_ms: None }
     }
 }
 
@@ -1650,6 +1660,7 @@ impl PaymentRow {
             state,
             amount_msat: self.amount_msat,
             at_ms: matches!(state, "settled" | "failed").then(|| self.timestamp.filter(|t| *t > 0).and_then(|t| t.checked_mul(1000))).flatten(),
+            box_now_ms: None,
         }
     }
 }
@@ -2466,7 +2477,7 @@ mod tests {
     }
 
     fn peer(id: &str, connected: bool) -> control::Peer {
-        control::Peer { ln_pubkey: None, node_id: id.into(), addr: None, label: None, connected, fingerprint: None, capabilities: None, meetings: false, rooms: false, session: false, porch: false, free_replies: false }
+        control::Peer { ln_pubkey: None, proven_ln_pubkey: None, node_id: id.into(), addr: None, label: None, connected, fingerprint: None, capabilities: None, meetings: false, rooms: false, session: false, porch: false, free_replies: false }
     }
 
     #[test]

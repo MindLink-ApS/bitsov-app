@@ -69,7 +69,7 @@ describe('weekly budget contract (renderer side)', () => {
     expect(weeklyOffer(SELF, keys(2), true, now)).toEqual({ self: false, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
     expect(weeklyOffer(SELF, keys(1), false, now)).toEqual({ self: false, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
     // A key-change pause, until a future time only.
-    expect(weeklyOffer(SELF, keys(1, now / 1000 + 3600), true, now)).toEqual({ self: true, pausedUntilMs: now + 3_600_000, asked: WEEKLY_BUDGET_TERMS });
+    expect(weeklyOffer(SELF, keys(1, now / 1000 + 3600), true, now)).toEqual({ self: true, pausedUntilMs: now + 3_600_000, asked: WEEKLY_BUDGET_TERMS, boxNowMs: now });
     expect(weeklyOffer(SELF, keys(1, now / 1000 - 1), true, now)?.pausedUntilMs).toBeNull();
   });
 
@@ -101,7 +101,7 @@ describe('the weekly budget card', () => {
   });
 
   const open = { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 86_400_000, pending: null, window_ms: 600_000 } as SpendView;
-  function show(self: boolean, actions: Partial<WeeklyActions>, pausedUntilMs: number | null = null) {
+  function show(self: boolean, actions: Partial<WeeklyActions>, pausedUntilMs: number | null = null, onThisMac = false) {
     const calls: string[] = [];
     const all: WeeklyActions = {
       weeklyAsk: async () => { calls.push('ask'); return { ok: true, value: weeklyView(self) }; },
@@ -112,7 +112,7 @@ describe('the weekly budget card', () => {
     };
     mount = document.createElement('div');
     document.body.appendChild(mount);
-    dispose = render(() => <WeeklyBudgetCard offer={{ self, pausedUntilMs }} actions={all} now={Date.now()}
+    dispose = render(() => <WeeklyBudgetCard offer={{ self, pausedUntilMs, onThisMac }} actions={all} now={Date.now()}
       other={<p data-old-card>konsensus grant --op ab12</p>} />, mount);
     return calls;
   }
@@ -297,9 +297,17 @@ describe('the weekly budget card', () => {
     setLanguagePref(lang);
     const until = Date.now() + 3 * 86_400_000;
     const calls = show(true, {}, until);
-    const line = $('[data-weekly-paused]')!.textContent!;
-    // Counted in the box's running time: hours, never a date that a sleeping Mac would make false.
-    expect(line).toContain(lang === 'da' ? 'fordi en enhed blev tilføjet eller fjernet: 72 timer tilbage, mens boksen kører.' : 'because a device was added or removed: 72 hours left while the box is running.');
+    const line = $('[data-weekly-paused]')!.textContent!.trim();
+    // Counted only while the box runs and the Mac is awake: hours, never a date.
+    expect(line).toBe(lang === 'da'
+      ? 'Godkendelser fra dine enheder er sat på pause, fordi en enhed blev tilføjet eller fjernet. Din boks skal køre i omkring 72 timer endnu, før de virker igen.'
+      : 'Approvals from your devices are paused because a device was added or removed. Your box must run for about another 72 hours before they work again.');
+    dispose!(); dispose = undefined; mount.remove();
+    // Only when the box runs on this Mac: it must stay awake too.
+    show(true, {}, until, true);
+    expect($('[data-weekly-paused]')!.textContent!.trim()).toBe(lang === 'da'
+      ? 'Godkendelser fra dine enheder er sat på pause, fordi en enhed blev tilføjet eller fjernet. Din boks skal køre i omkring 72 timer endnu, før de virker igen. Mac’en skal være tændt og vågen imens.'
+      : 'Approvals from your devices are paused because a device was added or removed. Your box must run for about another 72 hours before they work again. Your Mac must be on and awake meanwhile.');
     expect($('[data-weekly-ask]')).toBeNull();
     expect(calls).toEqual([]);
     // The box's own console stays the last resort, under Other ways.
@@ -315,9 +323,9 @@ describe('the weekly budget card', () => {
     const none = async () => ({ ok: false as const, error: { code: 'node', message: 'unused' } as ActionError });
     dispose = render(() => <WeeklyBudgetCard offer={{ self: true, pausedUntilMs: until }} now={clock()}
       actions={{ weeklyAsk: none, weeklySelfApprove: none, weeklyOpen: none, approvalStatus: none } as WeeklyActions} />, mount);
-    expect($('[data-weekly-paused]')!.textContent).toContain('3 hours left');
+    expect($('[data-weekly-paused]')!.textContent).toContain('about another 3 hours before');
     setClock(start + 2 * 3_600_000 + 1);
-    expect($('[data-weekly-paused]')!.textContent).toContain('1 hour left');
+    expect($('[data-weekly-paused]')!.textContent).toContain('about another 1 hour before');
   });
 });
 
@@ -629,11 +637,20 @@ describe('weekly budget in the app', () => {
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
   });
 
+  it('the card counts the pause from the box’s now, not the page’s clock', () => {
+    const boxNow = Date.now() + 5 * 3_600_000;
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <WeeklyBudgetCard offer={{ self: true, pausedUntilMs: boxNow + 10 * 3_600_000, boxNowMs: boxNow }}
+      actions={{} as WeeklyActions} now={Date.now()} other={<p />} />, mount);
+    expect($('[data-weekly-paused]')!.textContent).toContain('for about another 10 hours before they work again');
+  });
+
   it('during a key-change pause the card says until when, in one line, and asks nothing', async () => {
     const host = stubHost(SELF, 1, { registered: true, pendingAtStart: true, cooldownUntil: Math.floor(Date.now() / 1000) + 3 * 86_400 });
     await openApp();
     await waitFor(() => expect($('[data-weekly-paused]')).not.toBeNull());
-    expect($('[data-weekly-paused]')!.textContent).toMatch(/because a device was added or removed: \d+ hours? left while the box is running\./);
+    expect($('[data-weekly-paused]')!.textContent).toMatch(/paused because a device was added or removed\. Your box must run for about another 72 hours before they work again\./);
     expect($('[data-weekly-ask]')).toBeNull();
     expect(host.used('owner_approval_request')).toHaveLength(0);
   });

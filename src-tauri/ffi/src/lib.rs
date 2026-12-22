@@ -39,6 +39,10 @@ pub mod owner_password;
 #[cfg(any(target_os = "ios", all(target_os = "macos", not(feature = "mobile"))))]
 pub mod pairing_sealer;
 
+/// Which process a pid is, and asking exactly that one to end.
+#[cfg(unix)]
+pub mod process;
+
 #[cfg(unix)]
 pub fn effective_uid() -> u32 {
     // SAFETY: getuid takes no arguments and has no failure case.

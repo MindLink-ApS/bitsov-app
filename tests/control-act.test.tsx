@@ -1431,9 +1431,10 @@ describe('acting from the track', () => {
       available: true, state: 'off', fingerprint: null, owner_action: null, expires_at_ms: null,
       off_reason: reason, off_message: reason ? 'Encrypt your recovery phrase … run `konsensus seed encrypt --config <path>`' : null,
     });
-    const box = (startedHere: boolean | undefined, reason: string | null, remote = false, cancel?: (host: ReturnType<typeof stubHost>) => Reply) => {
+    const box = (startedHere: boolean | undefined, reason: string | null, remote = false, cancel?: (host: ReturnType<typeof stubHost>) => Reply, status: Record<string, unknown> = {}) => {
       const host: ReturnType<typeof stubHost> = stubHost({
-        node_status: () => ({ ready: true, node_id: OWN, error: null, ...(startedHere === undefined ? {} : { box_started_here: startedHere }) }),
+        node_status: () => ({ ready: true, node_id: OWN, error: null, ...(startedHere === undefined ? {} : { box_started_here: startedHere }), ...status }),
+        box_start_again: () => null,
         pairing_status: () => ({ ...paired, remote }),
         device_key_status: off(reason),
         spend_cancel: (args) => (cancel ? cancel(host)(args) : (host.spend.v = view('locked'))),
@@ -1470,6 +1471,29 @@ describe('acting from the track', () => {
       // One withdrawal per request, however many bars show it.
       await vi.advanceTimersByTimeAsync(10_000);
       expect(host.used('spend_cancel')).toHaveLength(1);
+    });
+
+    // The app's own box could not start beside the one that runs (#1002's host fact): where its press
+    // can help, the card says that reason and offers the press; "restart your Mac" only where nothing else is true.
+    it.each([
+      ['en', 'other_box', 'Another BitSov is already running on this computer. Quit it, then start the box again.', true],
+      ['da', 'port', 'Et andet program på denne computer bruger boksens port. Afslut det, og start så boksen igen.', true],
+      ['da', 'busy', 'Afslut BitSov (Cmd-Q), genstart din Mac, og åbn BitSov igen. Så starter BitSov selv boksen.', false],
+      ['en', null, 'Quit BitSov (Cmd-Q), restart your Mac, and open BitSov again. BitSov then starts the box itself.', false],
+    ] as const)('%s, not started here, box_end %s: the step that is true', async (lang, end, step, press) => {
+      const host = box(false, 'seed_password_not_typed', false, undefined, { box_end: end });
+      await openShell();
+      setLanguagePref(lang);
+      await ring();
+      const card = $('[data-own-mac-off="not_started_here"]')!;
+      await waitFor(() => expect(card.textContent).toContain(step));
+      expect(Boolean(card.querySelector('[data-box-start-again]'))).toBe(press);
+      if (press) {
+        expect(card.textContent).not.toMatch(/restart your Mac|genstart din Mac/);
+        card.querySelector<HTMLButtonElement>('[data-box-start-again]')!.click();
+        await waitFor(() => expect(host.used('box_start_again')).toHaveLength(1));
+      }
+      expect(mount.textContent).not.toMatch(SENDS_AWAY);
     });
 
     it('a box at home keeps its words: the owner is somebody else there', async () => {

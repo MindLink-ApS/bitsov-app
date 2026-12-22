@@ -173,6 +173,24 @@ async fn connect_retires_live_proxy_and_its_unauthenticated_sockets() {
     tokio::time::timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
 }
 
+/// Another box: the invite acts signed or stated on the box before are gone with it (as the
+/// message-only mark is), so a later Check cannot settle an old act against the new box.
+#[tokio::test]
+async fn connect_to_another_box_forgets_the_invite_acts_of_the_one_before() {
+    let app = app();
+    let state = app.state::<NodeState>();
+    let dir = tempfile::tempdir().unwrap();
+    *state.node_id.lock().unwrap() = Some("old-node".into());
+    super::own_invite::keep_one_for_test(&state);
+    assert_eq!(super::own_invite::kept_for_test(&state), (1, 1));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let next = ticket(listener.local_addr().unwrap().to_string(), false);
+    let server = tokio::spawn(noise_responder(listener));
+    remote_access_connect_at(app.handle(), &state, dir.path(), &next).await.unwrap();
+    assert_eq!(super::own_invite::kept_for_test(&state), (0, 0));
+    tokio::time::timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+}
+
 #[test]
 fn connection_errors_are_structured_and_never_echo_peer_secrets() {
     use remote_access::{ConnectionError, RemoteError};

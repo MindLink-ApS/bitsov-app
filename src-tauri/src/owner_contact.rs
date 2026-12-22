@@ -42,7 +42,7 @@ pub struct Pending {
 /// message's Send press (`first_contact_self`). Kept apart from the pending
 /// record, which a new request or a re-read may replace: only a message spends
 /// it, never a file, until it is used or expires.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Armed {
     pub grant_op_id: String,
     pub recipient: String,

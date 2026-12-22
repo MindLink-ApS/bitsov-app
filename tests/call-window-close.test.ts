@@ -312,12 +312,17 @@ describe('what else cancels a setup that waits for approval', () => {
     e.calls.endLocal();
   });
 
-  it('Ring to someone else: only the last one rings; a second tap on the same one changes nothing', async () => {
+  it('one Ring set-up at a time: a second tap, to the same one or someone else, starts nothing; after its Cancel the next one rings', async () => {
     const approval = later<boolean>();
     const e = engine({ authorize: approval.ask });
     const first = e.calls.place(A, 'audio', QUOTE);
     await e.calls.place(A, 'audio', QUOTE);
+    await e.calls.place(C, 'audio', QUOTE);
     expect(approval.asks).toHaveLength(1);
+    expect(e.calls.ringSetup()?.peer).toBe(A);
+    // Cancel ends that very set-up; its late approval sends nothing.
+    e.calls.cancelPlacing(e.calls.ringSetup()!.id);
+    expect(e.calls.ringSetup()).toBeNull();
     const second = e.calls.place(C, 'audio', QUOTE);
     expect(approval.asks).toHaveLength(2);
     approval.asks[0].resolve(true);
@@ -327,6 +332,95 @@ describe('what else cancels a setup that waits for approval', () => {
     await second;
     expect(e.signals).toEqual([400]);
     expect(e.calls.view().peer).toBe(C);
+    e.calls.endLocal();
+  });
+});
+
+describe('the one Ring set-up the engine owns', () => {
+  const ended = () => ok({ op_id: 'end', kind: 'call_hangup', peer: A, call_id: ID, state: 'settled', cap_msat: 6_000, paid_msat: 6_000, message_id: 'h' } as never);
+
+  it('the previous call settling late while the next Ring waits for its approval changes nothing of that Ring', async () => {
+    const approval = later<boolean>();
+    const closing = later<ReturnType<typeof ended>>();
+    const setups: unknown[] = [];
+    let ids = 0;
+    const views: unknown[] = [];
+    let first = true;
+    const e = engine({
+      authorize: (...args: unknown[]) => (first ? Promise.resolve(true) : approval.ask()) as Promise<boolean>,
+      endCall: () => closing.ask(),
+      onSetup: (s) => setups.push(s),
+      onView: (v) => views.push(v),
+      newCallId: () => `${ID.slice(0, 31)}${ids++}`,
+    } as Partial<CallDeps>);
+    // A first call rings, and is hung up: its close at the box is still settling.
+    await e.calls.place(A, 'audio', QUOTE);
+    expect(e.signals).toEqual([400]);
+    void e.calls.hangup();
+    await vi.waitFor(() => expect(closing.asks).toHaveLength(1));
+    first = false;
+    // The next Ring waits for its approval.
+    setups.length = 0;
+    const next = e.calls.place(C, 'audio', QUOTE);
+    expect(approval.asks).toHaveLength(1);
+    const setup = e.calls.ringSetup();
+    expect(setup).toMatchObject({ peer: C, media: 'audio' });
+    expect(setups).toEqual([setup]);
+    // The first call's close settles now: new views of THAT call, nothing about this set-up.
+    const seen = views.length;
+    closing.asks[0].resolve(ended());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(views.length).toBeGreaterThan(seen);
+    expect(e.calls.ringSetup()).toBe(setup);
+    expect(setups).toEqual([setup]);
+    // A press now still starts nothing; Cancel ends this very set-up, and its late approval sends nothing.
+    await e.calls.place(C, 'audio', QUOTE);
+    expect(approval.asks).toHaveLength(1);
+    e.calls.cancelPlacing(setup!.id);
+    expect(e.calls.ringSetup()).toBeNull();
+    expect(setups).toEqual([setup, null]);
+    approval.asks[0].resolve(true);
+    await next;
+    expect(e.signals).toEqual([400]);
+  });
+
+  it('Cancel, then the approval answers late: nothing rings or pays, and the next Ring is its own set-up', async () => {
+    const approval = later<boolean>();
+    const e = engine({ authorize: approval.ask });
+    const first = e.calls.place(A, 'audio', QUOTE);
+    const one = e.calls.ringSetup()!;
+    e.calls.cancelPlacing(one.id);
+    const second = e.calls.place(A, 'video', QUOTE);
+    const two = e.calls.ringSetup()!;
+    expect(two.id).not.toBe(one.id);
+    // A stale Cancel for the first set-up leaves the second alone.
+    e.calls.cancelPlacing(one.id);
+    expect(e.calls.ringSetup()).toBe(two);
+    approval.asks[0].resolve(true);
+    await first;
+    expect(e.signals).toEqual([]);
+    expect(e.calls.ringSetup()).toBe(two);
+    approval.asks[1].resolve(true);
+    await second;
+    expect(e.signals).toEqual([400]);
+    expect(e.calls.ringSetup()).toBeNull();
+    e.calls.endLocal();
+  });
+
+  it('two presses in the same tick: one set-up, one ring', async () => {
+    const approval = later<boolean>();
+    const setups: unknown[] = [];
+    const e = engine({ authorize: approval.ask, onSetup: (s) => setups.push(s) });
+    const presses = [e.calls.place(A, 'audio', QUOTE), e.calls.place(A, 'video', QUOTE), e.calls.place(C, 'audio', QUOTE)];
+    expect(approval.asks).toHaveLength(1);
+    expect(setups).toHaveLength(1);
+    expect(e.calls.ringSetup()).toMatchObject({ peer: A, media: 'audio' });
+    approval.asks[0].resolve(true);
+    await Promise.all(presses);
+    expect(e.signals).toEqual([400]);
+    // Its own card is up: the set-up is over, by the engine alone.
+    expect(e.calls.ringSetup()).toBeNull();
+    expect(setups).toHaveLength(2);
     e.calls.endLocal();
   });
 });

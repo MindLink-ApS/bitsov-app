@@ -598,3 +598,23 @@ it.each([
   n.dispose();
   resetSelfNamesForTests();
 });
+
+it.each(['en', 'da'] as const)('%s: a Mac says once, two minutes before, that a call ends; never on a phone', async lang => {
+  setLanguagePref(lang);
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Macintosh');
+  const mac = createMessageNotifications();
+  const open = vi.fn();
+  mac.callEndsSoon('c1:20', 'Kim', () => true, open); mac.callEndsSoon('c1:20', 'Kim', () => true, open); await flush();
+  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: 'BitSov',
+    body: lang === 'en' ? 'Your call with Kim ends in 2 minutes.' : 'Dit opkald med Kim slutter om 2 minutter.', sound: 'NSUserNotificationDefaultSoundName' }));
+  // The next held time of the same call (after a press to go on) is said again; a call that ended meanwhile is not.
+  mac.callEndsSoon('c1:40', 'Kim', () => true, open); mac.callEndsSoon('c2:20', 'Kim', () => false, open); await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(2);
+  mac.dispose();
+  vi.unstubAllGlobals();
+  const phone = createMessageNotifications({ mobile: true });
+  phone.callEndsSoon('c3:20', 'Kim', () => true, open); await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(2);
+  phone.dispose();
+});

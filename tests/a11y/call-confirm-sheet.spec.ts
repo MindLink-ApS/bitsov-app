@@ -28,11 +28,10 @@ function confirmation(lang: 'en' | 'da') {
   const control = lang === 'en' ? controlEn : controlDa;
   const amount = (n: string) => `${n} sats`;
   return `<div class="call-confirm" role="dialog" data-call-confirm-box="audio">
-    <p class="call-confirm-text"><strong>${app.uiCall} Robin?</strong> <span class="hint">${app.uiUpTo105} ${amount('21')}${app.uiNothingIsPaidUntilYouPressRing}</span></p>
+    <p class="call-confirm-text"><strong>${fill(app.callConfirmAudio, 'Robin')}</strong> <span class="hint">${app.uiUpTo105} ${amount('21')}${app.uiNothingIsPaidUntilYouPressRing}</span></p>
     <p class="hint" data-call-minute-price>${fill(control.uiCallMinutePrice, amount('10'), amount('5'))}</p>
     <p class="hint" data-call-reservation-max>${fill(control.uiCallReservationShort, amount('3 600'))}</p>
-    <details class="quiet-detail" data-call-reservation-detail><summary>${app.uiDetails}</summary><p class="hint">${fill(control.uiCallReservationMax, amount('3 600'))}</p></details>
-    <details class="quiet-detail" data-call-stun-detail><summary>${app.uiDetails}</summary><p class="hint" data-call-stun-source>${app.uiNoSTUNServerIsSetSoCallsConnect}</p></details>
+    <details class="quiet-detail" data-call-reservation-detail><summary>${app.uiDetails}</summary><p class="hint">${fill(control.uiCallReservationMax, amount('3 600'))}</p><p class="hint" data-call-stun-source>${app.uiNoSTUNServerIsSetSoCallsConnect}</p></details>
     <div class="call-confirm-actions"><button type="button" class="soft" data-call-confirm-cancel>${app.uiCancel}</button><button type="button" class="primary soft money" data-call-confirm="audio">${app.uiRing}</button></div>
   </div>`;
 }

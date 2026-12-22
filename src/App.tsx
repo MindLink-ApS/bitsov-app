@@ -346,7 +346,12 @@ function AppScreen() {
   // onComplete then never runs. The mark itself still waits for a ready,
   // finished (non-bootstrap) local status in markCompletedLocalNode.
   const localSetupFinishing = () => { pendingLocalSetupMark = true; setSetupRestarting(true); };
-  const localSetupFailed = () => { pendingLocalSetupMark = false; setSetupRestarting(false); };
+  // A setup whose box did not answer in time but holds the confirmed identity is handed to
+  // the ordinary start (the host says `returning`): its words were confirmed, so the mark waits.
+  const localSetupFailed = () => {
+    setSetupRestarting(false);
+    void readStatus().then(() => { if (alive && returning() !== true) pendingLocalSetupMark = false; });
+  };
   const completeLocalSetup = () => {
     setSetupIntent(null);
     void poll().then(() => {
@@ -423,6 +428,7 @@ function AppScreen() {
   const [unknownLong, setUnknownLong] = createSignal(false);
   const unknownTimer = window.setTimeout(() => setUnknownLong(true), START_SLOW_MS);
   onCleanup(() => clearTimeout(unknownTimer));
+  const startBoxAgain = async () => { try { await source().boxStartAgain(); } finally { await poll(); } };
   // Nor for a box that said no to this app, or a Mac that cannot keep its key: no start can
   // succeed then, and the setup has the way on (a new link).
   const startCannotSucceed = () => pairing().refused === true || status().connection_error?.kind === 'secure_storage_unavailable';
@@ -452,7 +458,7 @@ function AppScreen() {
       </Show>
       <Show when={returningStart()}>
         <BoxStarting remote={pairing().remote || linkUnreadable()} linkUnreadable={linkUnreadable() && !pairing().remote}
-          slow={!!lastRead()?.box_slow} stopped={!!lastRead()?.box_stopped}
+          slow={!!lastRead()?.box_slow} stopped={!!lastRead()?.box_stopped} end={lastRead()?.box_end ?? null} onStartAgain={startBoxAgain}
           signInFailed={pairing().state === 'failed'} error={pairing().state === 'failed' ? pairing().reason : lastRead()?.error ?? null}
           onRetrySignIn={retryPairing} onQuit={() => source().appQuit()} onChangeBox={() => setChangeNode(true)} />
       </Show>
@@ -548,6 +554,7 @@ function AppScreen() {
                     onComplete={completeLocalSetup}
                     onFinishing={localSetupFinishing}
                     onFinishFailed={localSetupFailed}
+                    boxCommitted={status().setup_box_starting === true}
                     onWholePage={setSetupWhole}
                   />
                 </Show>
@@ -681,13 +688,13 @@ function AppScreen() {
     <Show
       when={trustAck()}
       fallback={
-        <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} boxStartedHere={status().box_started_here} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} />
+        <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} localOwner={status().local_owner === true && !pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} boxStartedHere={status().box_started_here} boxEnd={status().box_end} onStartBox={startBoxAgain} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} />
       }
     >
       <ControlCenter
         localApproval={pairing().state === 'fallback'}
         spendScoped={pairing().scopes.includes('spend')}
-        remote={pairing().remote}
+        remote={pairing().remote} localOwner={status().local_owner === true && !pairing().remote}
         phone={onPhone}
         hostedBy={pairing().hosted_by ?? null}
         offline={offlineScreen()}
@@ -706,6 +713,8 @@ function AppScreen() {
         ready={status().ready}
         boxStopped={status().box_stopped === true}
         boxStartedHere={status().box_started_here}
+        boxEnd={status().box_end}
+        onStartBox={startBoxAgain}
         error={status().error}
         pillStatus={pillStatus()}
         ownId={status().node_id}

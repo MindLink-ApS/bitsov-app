@@ -82,7 +82,7 @@ const makeLive = (page: Page) => page.evaluate(() => {
   videos.className = 'call-videos';
   videos.innerHTML = '<div class="call-self" data-call-self><span class="call-self-label" data-call-self-label>You</span></div>';
   actions.before(videos);
-  for (const [name, attr] of [['Camera', 'data-call-camera'], ['Mute', 'data-call-mute']]) {
+  for (const [name, attr] of [['Camera', 'data-call-camera'], ['Unmute microphone', 'data-call-mute']]) {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'soft'; b.textContent = name; b.setAttribute(attr, '');
     actions.prepend(b);

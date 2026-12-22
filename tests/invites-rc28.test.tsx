@@ -200,3 +200,29 @@ it('someone who has joined is not among those still waiting', async () => {
   await vi.advanceTimersByTimeAsync(200);
   expect($('[data-meet-open]')).toBeNull();
 });
+
+it('a new invitation in place of an old one whose cancel answer was lost: only the check, no second act, until the box says', async () => {
+  let lose = false;
+  const approve = box.host.inviteOwnApprove;
+  box.host.inviteOwnApprove = async (...a) => {
+    if (lose) throw { code: 'invite_unknown', message: 'We do not know whether the invite was cancelled.' };
+    return approve(...a);
+  };
+  await openApp();
+  await invite();
+  await press('[data-invite-own-approve]');
+  await vi.waitFor(() => expect($('[data-meet-ready]')).not.toBeNull());
+  await press('[data-meet-back]');
+  await press('[data-meet-open-show]');
+  await press('[data-meet-remake]');
+  await confirm('invite_cancel');
+  // The cancel's answer is lost: the box may or may not have taken the invitation back.
+  lose = true;
+  await press('[data-invite-own-approve]');
+  await vi.waitFor(() => expect($('[data-invite-lost="invite_cancel"]')).not.toBeNull());
+  await vi.advanceTimersByTimeAsync(100);
+  // No new invitation is asked for, and no other act on it is offered.
+  expect(box.ops.filter((o) => o.ask.kind === 'invite_create')).toHaveLength(1);
+  for (const act of ['[data-meet-remake]', '[data-invite-own-cancel]', '[data-meet-open-show]', '[data-invite-own-approve]']) expect($(act), act).toBeNull();
+  expect($('[data-invite-check]')).not.toBeNull();
+});

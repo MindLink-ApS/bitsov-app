@@ -4,6 +4,7 @@ import { DelayedSpinner } from '../control/DelayedSpinner';
 import { HelpStatusLine } from '../control/HelpPage';
 import { hostText } from '../control/hostCopy';
 import { QuitButton } from '../control/QuitButton';
+import { BoxEndButton, boxEndLine, restarting, type BoxEnd } from '../control/boxEnd';
 import './boxStarting.css';
 
 /** How long an ordinary start may take before the page says it is slow. A UI cue, not a result. */
@@ -24,12 +25,15 @@ export function BoxStarting(props: {
   slow: boolean;
   /** The box ended or could not be started. */
   stopped: boolean;
+  /** What becomes of a box that ended (the host's word). */
+  end: BoxEnd | null;
   /** The host's own words, for Details. */
   error: string | null;
   /** The box answered, but this app could not sign in to it. */
   signInFailed: boolean;
   onRetrySignIn: () => void | Promise<void>;
   onQuit: () => Promise<void>;
+  onStartAgain: () => Promise<void>;
   /** Opens the setup, where a new link can be scanned or pasted (a box elsewhere). */
   onChangeBox: () => void;
 }) {
@@ -40,7 +44,8 @@ export function BoxStarting(props: {
   onCleanup(() => { clearTimeout(timer); clearTimeout(stuckTimer); });
   const verySlow = () => props.slow || stuck();
   const [retrying, setRetrying] = createSignal(false);
-  const state = () => props.stopped || (props.error !== null && !props.signInFailed) || (props.remote && props.signInFailed) ? 'failed' as const
+  const state = () => restarting(props.end) ? (verySlow() ? 'slow' as const : 'starting' as const)
+    : props.stopped || props.end !== null || (props.error !== null && !props.signInFailed) || (props.remote && props.signInFailed) ? 'failed' as const
     : props.signInFailed ? 'sign-in' as const
     : verySlow() || late() ? 'slow' as const : 'starting' as const;
   let title!: HTMLHeadingElement;
@@ -53,7 +58,7 @@ export function BoxStarting(props: {
   return (
     <section class="box-starting" data-box-starting={state()} aria-label={t('startTitle')}>
       <h1 ref={title} tabindex="-1">{t(state() === 'failed' ? (props.remote ? 'startStoppedTitleRemote' : 'startStoppedTitle') : state() === 'sign-in' ? 'startSignInTitle' : props.remote ? 'startTitleRemote' : 'startTitle')}</h1>
-      <p role="status">{t(state() === 'failed' ? (props.linkUnreadable ? 'startLinkUnreadable' : props.remote ? 'startStoppedRemote' : 'startStopped') : state() === 'sign-in' ? 'startSignIn' : state() === 'slow' ? (verySlow() && !props.remote ? 'startVerySlow' : 'startSlow') : 'startSoon')}</p>
+      <p role="status">{props.end !== null && (state() === 'failed' || props.end === 'again') ? boxEndLine(props.end) : t(state() === 'failed' ? (props.linkUnreadable ? 'startLinkUnreadable' : props.remote ? 'startStoppedRemote' : 'startStopped') : state() === 'sign-in' ? 'startSignIn' : state() === 'slow' ? (verySlow() && !props.remote ? 'startVerySlow' : 'startSlow') : 'startSoon')}</p>
       <Show when={state() === 'starting' || state() === 'slow'}><DelayedSpinner /></Show>
       <Show when={state() !== 'starting'}><HelpStatusLine /></Show>
       <Show when={state() === 'sign-in' || (state() === 'failed' && props.remote)}>
@@ -63,7 +68,9 @@ export function BoxStarting(props: {
         }}>{t('obTryAgain')}</button>
       </Show>
       <Show when={!props.remote && (state() === 'failed' || (state() === 'slow' && verySlow()))}>
-        <QuitButton primary={state() === 'failed'} onQuit={props.onQuit} />
+        <Show when={state() === 'failed'} fallback={<QuitButton onQuit={props.onQuit} />}>
+          <BoxEndButton end={props.end} primary onStart={props.onStartAgain} onQuit={props.onQuit} />
+        </Show>
       </Show>
       <Show when={props.remote && state() !== 'starting'}>
         <button type="button" class="quiet" data-start-change onClick={props.onChangeBox}>{t('obUseDifferentNode')}</button>

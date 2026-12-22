@@ -24,3 +24,25 @@ describe('permission usage strings', () => {
     });
   }
 });
+
+// A Danish Mac asks in Danish too: the Mac bundle carries the same Danish texts as iOS.
+describe('Danish permission texts on the Mac', () => {
+  const strings = (f: string) => Object.fromEntries([...readFileSync(join(__dirname, '../src-tauri', f), 'utf8')
+    .matchAll(/^"(\w+)" = "(.*)";$/gm)].map((m) => [m[1], m[2]]));
+  const mac = strings('macos/da.lproj/InfoPlist.strings');
+  const ios = strings('gen/apple/bitsov-app_iOS/da.lproj/InfoPlist.strings');
+  for (const key of ['NSMicrophoneUsageDescription', 'NSCameraUsageDescription', 'NSLocalNetworkUsageDescription']) {
+    it(`${key} is in Danish and matches iOS`, () => {
+      expect(mac[key], `${key} missing in the Mac da.lproj`).toBeTruthy();
+      expect(mac[key]).toBe(ios[key]);
+    });
+  }
+  it('the microphone question says when, in Danish', () => {
+    expect(mac.NSMicrophoneUsageDescription).toBe('BitSov bruger kun mikrofonen, mens du optager en talebesked eller er i et opkald.');
+  });
+  it('the Mac bundle copies it into Resources/da.lproj', () => {
+    const conf = JSON.parse(readFileSync(join(__dirname, '../src-tauri/tauri.conf.json'), 'utf8'));
+    expect(conf.bundle.macOS.files['Resources/da.lproj/InfoPlist.strings']).toBe('macos/da.lproj/InfoPlist.strings');
+    expect(plist('Info.plist')).toMatch(/<key>CFBundleLocalizations<\/key>\s*<array><string>en<\/string><string>da<\/string><\/array>/);
+  });
+});
