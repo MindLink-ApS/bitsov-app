@@ -222,14 +222,14 @@ export function pngInfo(b: Uint8Array): { width: number; height: number; alpha: 
 /** Chunks a stripped PNG keeps: the picture, its colour and timing for display, nothing that holds words. */
 const PNG_KEEP = new Set(['IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS', 'gAMA', 'cHRM', 'sRGB', 'iCCP', 'sBIT', 'bKGD', 'pHYs', 'hIST', 'cICP', 'mDCv', 'cLLi', 'acTL', 'fcTL', 'fdAT', 'iDOT']);
 
-/** The turn a PNG's eXIf chunk holds, 1 when none. */
+/** The turn a PNG's eXIf chunk holds, wherever it sits up to the end chunk (before or after the picture data); 1 when none. */
 function pngOrientation(b: Uint8Array): number {
   const u32 = (o: number) => b[o] * 2 ** 24 + ((b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]);
   for (let i = 8; i + 12 <= b.length;) {
     const len = u32(i);
     const type = String.fromCharCode(...b.subarray(i + 4, i + 8));
     if (type === 'eXIf' && i + 8 + len <= b.length) return tiffOrientation(b.subarray(i + 8, i + 8 + len)) ?? 1;
-    if (type === 'IEND' || type === 'IDAT') break;
+    if (type === 'IEND') break;
     i += 12 + len;
   }
   return 1;
@@ -290,16 +290,18 @@ const read = async (file: Blob, at: number, n: number) => bytesOf(file.slice(at,
 /** A JPEG's size: its blocks walked over the file in small reads, to the frame block. */
 async function jpegSizeOf(file: Blob): Promise<{ width: number; height: number } | null> {
   let p = 2;
-  for (let blocks = 0; blocks < 4096 && p < file.size; blocks++) {
+  for (let reads = 0; reads < 65_536 && p < file.size; reads++) {
     const h = await read(file, p, 64);
     let m = 0;
     if (h[0] !== 0xff) return null;
     while (m < h.length && h[m] === 0xff) m++;
-    if (m >= h.length) { p += m; continue; } // a long run of fill bytes
+    // Fill bytes up to the end of this window: read on from the last of them.
+    if (m >= h.length) { if (h.length < 64) return null; p += m - 1; continue; }
     const marker = h[m];
     if (marker === 0xda || marker === 0xd9 || marker === 0x00) return null;
     if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { p += m + 1; continue; }
-    if (m + 8 > h.length) return null;
+    // The block's head runs past this window: read again from its 0xFF.
+    if (m + 8 > h.length) { if (h.length < 64) return null; p += m - 1; continue; }
     const len = (h[m + 1] << 8) | h[m + 2];
     if (len < 2) return null;
     if (isSof(marker)) return len >= 7 ? { height: (h[m + 4] << 8) | h[m + 5], width: (h[m + 6] << 8) | h[m + 7] } : null;
@@ -358,12 +360,13 @@ export async function pictureSize(file: Blob): Promise<{ width: number; height: 
   const le24 = (o: number) => b[o] | (b[o + 1] << 8) | (b[o + 2] << 16);
   if (b[0] === 0xff && b[1] === 0xd8) return jpegSizeOf(file);
   if (PNG_SIG.every((x, k) => b[k] === x)) { const i = pngInfo(await read(file, 0, 33)); return i && { width: i.width, height: i.height }; }
-  if (startsWith(b, 0, 'GIF8')) return { width: le16(6), height: le16(8) };
-  if (startsWith(b, 0, 'BM')) { const w = new DataView(b.buffer, b.byteOffset).getInt32(18, true); const h = new DataView(b.buffer, b.byteOffset).getInt32(22, true); return { width: Math.abs(w), height: Math.abs(h) }; }
+  if (startsWith(b, 0, 'GIF8')) return b.length < 10 ? null : { width: le16(6), height: le16(8) };
+  if (startsWith(b, 0, 'BM')) {
+    if (b.length < 26) return null; const w = new DataView(b.buffer, b.byteOffset).getInt32(18, true); const h = new DataView(b.buffer, b.byteOffset).getInt32(22, true); return { width: Math.abs(w), height: Math.abs(h) }; }
   if (startsWith(b, 0, 'RIFF') && startsWith(b, 8, 'WEBP')) {
-    if (startsWith(b, 12, 'VP8 ') && b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a) return { width: le16(26) & 0x3fff, height: le16(28) & 0x3fff };
-    if (startsWith(b, 12, 'VP8L') && b[20] === 0x2f) return { width: 1 + (b[21] | ((b[22] & 0x3f) << 8)), height: 1 + ((b[22] >> 6) | (b[23] << 2) | ((b[24] & 0x0f) << 10)) };
-    if (startsWith(b, 12, 'VP8X')) return { width: 1 + le24(24), height: 1 + le24(27) };
+    if (startsWith(b, 12, 'VP8 ') && b.length >= 30 && b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a) return { width: le16(26) & 0x3fff, height: le16(28) & 0x3fff };
+    if (startsWith(b, 12, 'VP8L') && b.length >= 25 && b[20] === 0x2f) return { width: 1 + (b[21] | ((b[22] & 0x3f) << 8)), height: 1 + ((b[22] >> 6) | (b[23] << 2) | ((b[24] & 0x0f) << 10)) };
+    if (startsWith(b, 12, 'VP8X') && b.length >= 30) return { width: 1 + le24(24), height: 1 + le24(27) };
     return null;
   }
   if (startsWith(b, 4, 'ftyp')) return heicSizeOf(file);
@@ -389,9 +392,10 @@ export async function fitPicture(file: File, opts: { encode?: Encode; limit?: nu
   if (fits && !heic) {
     const b = await bytesOf(file);
     const jpeg = stripJpeg(b);
-    if (jpeg && known) return { kind: 'as_is', file: fileOf(jpeg, file.name, 'image/jpeg'), clean: true, preview: true };
+    // A stripped result is always what goes; an unknown size only means no preview.
+    if (jpeg) return { kind: 'as_is', file: fileOf(jpeg, file.name, 'image/jpeg'), clean: true, preview: known };
     const png = stripPng(b);
-    if (png && known) return { kind: 'as_is', file: fileOf(png, file.name, 'image/png'), clean: true, preview: true };
+    if (png) return { kind: 'as_is', file: fileOf(png, file.name, 'image/png'), clean: true, preview: known };
     // GIF and WebP go as they are (an animation would not survive drawing): their line says
     // place data may be in them. A JPEG or PNG that cannot be walked to its end is drawn again.
     if (!(b[0] === 0xff && b[1] === 0xd8) && !pngInfo(b)) return { kind: 'as_is', file, clean: false, preview: known };

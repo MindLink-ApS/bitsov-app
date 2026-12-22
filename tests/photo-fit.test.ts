@@ -479,6 +479,96 @@ describe('one place decides size, before anything decodes the picture', () => {
   });
 });
 
+describe('fill bytes and late chunks do not lose the size or the turn', () => {
+  /** The fixture with `n` fill bytes before every marker after the start. */
+  const filled = (n: number) => {
+    const out: number[] = [0xff, 0xd8];
+    let i = 2;
+    while (i < JPEG.length) {
+      const marker = JPEG[i + 1];
+      out.push(...new Array(n).fill(0xff));
+      if (marker === 0xda) { out.push(...JPEG.subarray(i)); break; }
+      const len = (JPEG[i + 2] << 8) | JPEG[i + 3];
+      out.push(...JPEG.subarray(i, i + 2 + len));
+      i += 2 + len;
+    }
+    return Uint8Array.from(out);
+  };
+  it.each([1, 55, 56, 57, 60, 61, 62, 63, 64, 65, 127, 128, 200, 1000])('%i fill bytes before each block: the size is still read, and the stripped picture goes', async (n) => {
+    const b = filled(n);
+    expect(await pictureSize(new Blob([b]))).toEqual({ width: 64, height: 32 });
+    const r = await fitPicture(new File([b], 'filled.jpg', { type: 'image/jpeg' }), { encode: never });
+    expect(r.kind === 'as_is' && r.clean && r.preview).toBe(true);
+    if (r.kind === 'as_is') expect(hasGpsTag(await bytes(r.file))).toBe(false);
+  });
+
+  it('an eXIf chunk after the picture data: its turn is read and written back before the picture data', () => {
+    const tiff = [0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0];
+    const body = Uint8Array.from([...ascii8('eXIf'), ...tiff]);
+    const crc = crc32(body);
+    const chunk = [0, 0, 0, tiff.length, ...body, crc >>> 24, (crc >> 16) & 0xff, (crc >> 8) & 0xff, crc & 0xff];
+    const iend = PNG.length - 12;
+    const late = Uint8Array.from([...PNG.subarray(0, iend), ...chunk, ...PNG.subarray(iend)]);
+    expect(at(late, ascii8('eXIf'))).toBeGreaterThan(at(late, ascii8('IDAT')));
+    const out = stripPng(late)!;
+    const i = at(out, ascii8('eXIf'));
+    expect(i).toBeGreaterThan(0);
+    expect(out[i + 4 + 19]).toBe(6);
+    expect(i).toBeLessThan(at(out, ascii8('IDAT')));
+    expect(count(out, ascii8('eXIf'))).toBe(1);
+  });
+});
+
+describe('the one promise, for any file: if the original bytes go out, the line says the place may be in them', () => {
+  // A small generator with a fixed start: the same files every run.
+  let state = 0x5e1f;
+  const rand = (n: number) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 8) % n; };
+  const pick = <T,>(xs: T[]) => xs[rand(xs.length)];
+  const bases: [string, string, () => Uint8Array][] = [
+    ['jpg', 'image/jpeg', () => new Uint8Array(JPEG)],
+    ['jpg', 'image/jpeg', () => new Uint8Array(MPF)],
+    ['jpg', 'image/jpeg', () => new Uint8Array(PROGRESSIVE)],
+    ['jpg', 'image/jpeg', () => withFill(JPEG)],
+    ['png', 'image/png', () => new Uint8Array(PNG)],
+    ['gif', 'image/gif', () => Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x10, 0, 0x10, 0, 0, 0, 0, 0x3b])],
+    ['webp', 'image/webp', () => webpOf(640, 480)],
+    ['heic', 'image/heic', () => heicOf(4032, 3024)],
+    ['bmp', 'image/bmp', () => { const b = new Uint8Array(64); b.set([0x42, 0x4d]); b[18] = 8; b[22] = 8; return b; }],
+    ['tiff', 'image/tiff', () => Uint8Array.from([0x49, 0x49, 0x2a, 0, 8, 0, 0, 0])],
+  ];
+  const mutations: ((b: Uint8Array) => Uint8Array)[] = [
+    (b) => b,
+    (b) => b.subarray(0, Math.max(2, rand(b.length))), // cut short
+    (b) => Uint8Array.from([...b, ...JPEG]), // something glued after
+    (b) => { const c = new Uint8Array(b); for (let k = 0; k < 3; k++) c[2 + rand(Math.max(1, c.length - 2))] = rand(256); return c; }, // bytes changed
+    (b) => { const c = Array.from(b); c.splice(2 + rand(Math.max(1, c.length - 2)), 0, ...new Array(rand(90)).fill(0xff)); return Uint8Array.from(c); }, // fill bytes somewhere
+  ];
+  const encoders: Encode[] = [
+    fakeEncoder(() => 300_000).encode,
+    async () => { throw new Error('undecodable'); },
+    async () => { throw new Error('too_many_pixels'); },
+    async () => { throw new Error('timeout'); },
+  ];
+  it('holds for 600 generated files, over or under the byte limit, with every encoder outcome', async () => {
+    let originals = 0;
+    let cleaned = 0;
+    for (let n = 0; n < 600; n++) {
+      const [ext, type, make] = pick(bases);
+      const b = pick(mutations)(make());
+      const file = rand(4) === 0 ? big(b, `p${n}.${ext}`, type, 3_000_000) : new File([new Uint8Array(b)], `p${n}.${ext}`, { type });
+      const r = await fitPicture(file, { encode: pick(encoders) });
+      if (r.kind !== 'as_is' && r.kind !== 'smaller') continue;
+      const out = await bytes(r.file);
+      const same = r.file === file || (out.length === b.length && out.every((v, k) => v === b[k]));
+      if (same) { originals++; expect(placeLine(r), `${ext} #${n}`).toBe('photoPlaceMayBeIn'); }
+      // What is said clean as a JPEG is one picture only: nothing glued after its end.
+      if (r.clean && r.kind === 'as_is' && ext === 'jpg') { cleaned++; expect(count(out, [0xff, 0xd8]), `${ext} #${n}`).toBe(1); }
+    }
+    expect(originals).toBeGreaterThan(20);
+    expect(cleaned).toBeGreaterThan(20);
+  });
+});
+
 describe('the size said', () => {
   it('one decimal, in the language\'s own mark', () => {
     expect(megabytes(812_345, 'da')).toBe('0,8 MB');
