@@ -3,6 +3,7 @@ import { copyPlainText } from '../assistant/copy';
 import { HelpLink, HelpPage } from './HelpPage';
 import brandMark from '../assets/bitsov-mark.png';
 import { createMissedCalls } from './missedCalls';
+import { BACK_KEEP_MS, BACK_PER_FRIEND, backState, createBackWatch, refusedAsOffline, type BackState } from './sendWhenBack';
 import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab } from './PhoneShell';
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
@@ -277,7 +278,12 @@ export type Prefill = {
   sats: number | null;
   /** Put back from an Unsent card: only into an empty box; the card ends when applied. */
   unsentId?: string;
+  /** A "send when back" card's Send: the ordinary send runs at once, at this shown price or not at all. */
+  sendAt?: number;
 };
+
+/** What a "send when back" card shows: its state, the contact's name, the price read now. */
+type BackView = { state: (until?: number) => BackState; name: string; msat: number | null; straight: boolean; onSend: (id: string, msat: number) => void };
 
 /**
  * A composer's message box, as the send queue sees it. The queue gives text
@@ -386,6 +392,12 @@ export type Actions = {
   queue: SendQueue;
   /** A message that did not go and paid nothing, kept whole on its track. */
   keepUnsent: (t: TrackRef, text: string, reason: string) => void;
+  /** Typed while the contact is offline: kept on its card to send when they are back. False when 20 already wait. */
+  keepForBack?: (t: TrackRef, text: string) => boolean;
+  /** Since when this contact has been connected without a break, else null. */
+  backSince?: (peer: string) => number | null;
+  /** A "send when back" card's Send: its text into the box and the ordinary send, at `msat` shown. */
+  sendUnsent?: (t: TrackRef, id: string, msat: number) => void;
   /**
    * Retry a paid, undelivered message through its own journal record. With
    * `approvedMsat`, the owner approved that price because admission may be due again.
@@ -500,6 +512,9 @@ export const quoteRetryAfterMs = (error: unknown): number | null => {
 
 export function ControlCenter(props: Props) {
   const notifications = isTauri() ? createMessageNotifications({ mobile: isMobilePlatform(), ios: appPlatform() === 'ios' }) : null;
+  const backWatch = createBackWatch();
+  /** Sends pressed on a "send when back" card (track and text → its `until`): refused as offline, the card waits again. */
+  const backPresses = new Map<string, number | undefined>();
   onMount(() => { void notifications?.checkPermission(); });
   onCleanup(() => notifications?.dispose());
   const phoneLayout = createPhoneLayout();
@@ -1762,6 +1777,16 @@ export function ControlCenter(props: Props) {
           : tr('caNotSentNothingPaidAnEarlierMessageWasPaid515');
       }
       const here = box && box.key() === trackKey(t) ? box : null;
+      const backKey = `${trackKey(t)}\n${text}`;
+      const fromBack = backPresses.has(backKey);
+      const until = backPresses.get(backKey);
+      backPresses.delete(backKey);
+      if (!r.ok && outcome === 'refused' && fromBack && refusedAsOffline(r.error)) {
+        // Gone again by the time it went: nothing was paid, and the card waits for them again.
+        addArtifact(t, { type: 'unsent', text, why: 'back', reason: '', until });
+        announce(tr('caMessageNotSent'));
+        return;
+      }
       if (!r.ok && outcome === 'refused') {
         // Back in the box only where it was typed: the same composer, untouched since the press.
         if (here && here.id === at.box && here.revision() === at.revision && !here.draft()) {
@@ -2642,6 +2667,19 @@ export function ControlCenter(props: Props) {
       if ((artifacts[trackKey(t)] ?? []).find((x) => x.id === id)?.type === 'sending') dropArtifact(t, id);
     },
     keepUnsent: (t, text, reason) => { addArtifact(t, { type: 'unsent', text, why: 'refused', reason }); },
+    keepForBack: (t, text) => {
+      const waiting = (artifacts[trackKey(t)] ?? []).filter((a) => a.type === 'unsent' && a.why === 'back').length;
+      if (waiting >= BACK_PER_FRIEND) return false;
+      addArtifact(t, { type: 'unsent', text, why: 'back', reason: '', until: Date.now() + BACK_KEEP_MS });
+      return true;
+    },
+    backSince: (peer) => backWatch.since(peer),
+    sendUnsent: (t, id, msat) => {
+      const a = (artifacts[trackKey(t)] ?? []).find((x) => x.id === id);
+      if (a?.type !== 'unsent' || a.why !== 'back') return;
+      backPresses.set(`${trackKey(t)}\n${a.text}`, a.until);
+      setPrefill({ seq: ++prefillSeq, key: trackKey(t), mode: 'message', text: a.text, sats: null, unsentId: id, sendAt: msat });
+    },
     settleWaiting: (t, id, reason) => {
       const a = (artifacts[trackKey(t)] ?? []).find((x) => x.id === id);
       if (a?.type !== 'sending' || !a.waiting) return;
@@ -2899,6 +2937,20 @@ export function ControlCenter(props: Props) {
   const nameOf = (id: string) => (id.toLowerCase() === ownId().toLowerCase() ? tr('uiYou') : peerName(peerById().get(id.toLowerCase()), id));
   /** Calls name a person as the owner does, or Unknown contact: no id in a call alert, notification or card. */
   const callNameOf = (id: string) => callPersonName(id).name;
+  // Send when back: since when each contact has been connected without a break, from the polled list.
+  createEffect(() => backWatch.observe(peers(), Date.now()));
+  // One Mac banner when a contact with a waiting card is back: their name, never the message.
+  createEffect(() => {
+    const t = now();
+    for (const p of peers()) {
+      const since = backWatch.since(p.node_id);
+      if (since === null) continue;
+      const cards = artifacts[trackKey({ kind: 'peer', id: p.node_id })] ?? [];
+      if (cards.some((a) => a.type === 'unsent' && a.why === 'back' && backState(a.until, since, t) === 'back')) {
+        notifications?.friendBack(`${p.node_id}:${since}`, callNameOf(p.node_id));
+      }
+    }
+  });
   /** Ringtones the owner quieted with Escape on this device, by peer and call id (display and sound only). */
   const [quietRings, setQuietRings] = createSignal<ReadonlySet<string>>(new Set());
   const ringQuiet = (id: string) => quietRings().has(id);
@@ -4249,6 +4301,19 @@ function Conversation(props: {
     const t = props.track;
     return t.kind === 'peer' && (props.budget?.rows ?? []).some((r) => !r.room && r.target.toLowerCase() === t.id.toLowerCase());
   };
+  // Send when back: the price Send would cap at now, as the composer shows it; null while it cannot be read.
+  const [shownMsat, setShownMsat] = createSignal<{ msat: number | null; straight: boolean }>({ msat: null, straight: false });
+  const backSince = () => (props.track.kind === 'peer' ? props.actions.backSince?.(props.track.id) ?? null : null);
+  const backView = (): BackView | undefined => props.track.kind !== 'peer' ? undefined : {
+    state: (until) => backState(until, backSince(), props.now),
+    name: moneyWho(),
+    msat: shownMsat().msat,
+    straight: shownMsat().straight,
+    onSend: (id, msat) => props.actions.sendUnsent?.(props.track, id, msat),
+  };
+  // Back, with cards waiting: read their price again now, so the card can show it.
+  createEffect(on(() => props.artifacts.some((a) => a.type === 'unsent' && a.why === 'back' && backState(a.until, backSince(), props.now) === 'back'),
+    (asks) => { if (asks) props.refreshPrice(); }, { defer: true }));
   let stream: HTMLDivElement | undefined;
   // A request card's Pay: hands the invoice to the composer's Pay review. Never pays.
   const [payRequest, setPayRequest] = createSignal<{ seq: number; bolt11: string } | null>(null);
@@ -4478,7 +4543,7 @@ function Conversation(props: {
                     )}
                   </Match>
                   <Match when={artifact()}>
-                    {(a) => <ArtifactView callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} />}
+                    {(a) => <ArtifactView callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} back={backView()} />}
                   </Match>
                 </Switch>
               </>
@@ -4531,6 +4596,7 @@ function Conversation(props: {
         pendingKey={pendingKey()}
         headSlot={metaSlot()}
         peerConnected={props.track.kind === 'peer' ? props.peer?.connected : undefined}
+        onShownMsat={setShownMsat}
       />
     </>
   );
@@ -6210,7 +6276,7 @@ function DoorView(props: { card: DoorCard; at: number; nameOf: (id: string) => s
   );
 }
 
-function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: Artifact; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void }) {
+function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: Artifact; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void; back?: BackView }) {
   return (
     <Switch>
       <Match when={props.a.type === 'call-line' && props.a}>
@@ -6237,14 +6303,26 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
       <Match when={props.a.type === 'unsent' && props.a}>
         {(a) => {
           const u = () => a() as Extract<Artifact, { type: 'unsent' }>;
+          // Kept for when they are back: never sent by itself; once they are back, one press at the price read now.
+          const back = () => (u().why === 'back' && props.back ? props.back : null);
+          const state = () => back()?.state(u().until) ?? null;
           return (
-            <article class="msg out unsent" data-unsent={u().why}>
+            <article class="msg out unsent" data-unsent={u().why} data-back={state() ?? undefined}>
               <div class="bubble">{u().text}</div>
               <div class="stamp">
-                <span class="sats" data-unsent-reason>{u().why === 'held' ? tr('chatWaitingForPaymentCheck') : tr('chatNotSentNothingPaid')}{plainLine(u().reason)}</span>
+                <Show when={back()} fallback={
+                  <span class="sats" data-unsent-reason>{u().why === 'held' ? tr('chatWaitingForPaymentCheck') : tr('chatNotSentNothingPaid')}{plainLine(u().reason)}</span>
+                }>{(b) => (
+                  <span class="sats" data-unsent-reason role="status">{state() === 'expired' ? tr('backExpired', b().name)
+                    : state() === 'waiting' ? tr('backWaiting', b().name)
+                    : b().msat === null ? tr('backReadingPrice', b().name) : b().straight ? tr('backReady', b().name) : tr('backReadyApprove', b().name)}</span>
+                )}</Show>
               </div>
-              <NodeText message={u().reason} />
+              <Show when={!back()}><NodeText message={u().reason} /></Show>
               <div class="unsent-actions">
+                <Show when={state() === 'back' && back()!.straight && back()!.msat !== null ? back()!.msat : null}>
+                  {(msat) => <button type="button" class="primary soft money" data-back-send={msat()} onClick={() => back()!.onSend(u().id, msat())}>{tr('backSendNow', fmtAmount(msat(), 'up', true))}</button>}
+                </Show>
                 <button type="button" class="link" data-unsent-restore onClick={() => props.onRestore?.(u().id)}>{tr('chatPutBackInTheBox')}</button>
                 <button type="button" class="link" data-unsent-discard onClick={() => props.onDiscard?.(u().id)}>{tr('chatDiscard')}</button>
               </div>
@@ -7000,6 +7078,8 @@ function Composer(props: {
   noChannel?: boolean;
   /** Lightning spendable now, whole sats; null when not known. The pay card checks it before its review. */
   spendableSats?: number | null;
+  /** The message price Send would cap at now (null while it cannot be read), and whether Send would go without an approval first. */
+  onShownMsat?: (shown: { msat: number | null; straight: boolean }) => void;
 }) {
   const [mode, setMode] = createSignal<Mode>('message');
   // UX-RT 27 item 1: the host refuses a new paid send while a paid message has not arrived.
@@ -7425,6 +7505,8 @@ function Composer(props: {
           props.onPrefillUsed?.();
           return;
         }
+        // Gone again at the press: the card goes on waiting, and nothing is sent or paid.
+        if (p.sendAt !== undefined && offlineNow()) { props.onPrefillUsed?.(); return; }
         cancelOwner();
         setOwnerExpired(false);
         composerRevision++; withdrawSelf();
@@ -7442,9 +7524,12 @@ function Composer(props: {
           setAmount(draftAmount);
           setMemo(p.text);
         }
-        setDrafted(true);
+        // Put back from an Unsent card is the owner's own text, not an AI draft.
+        setDrafted(!p.unsentId);
         if (p.unsentId) props.actions.discardUnsent(props.track, p.unsentId);
         props.onPrefillUsed?.();
+        // The card's Send is the press: the ordinary send, at the price it showed or not at all.
+        if (p.sendAt !== undefined) void submit(p.sendAt);
       },
     ),
   );
@@ -9101,6 +9186,20 @@ function Composer(props: {
     return p && p !== tr('uiPriceLoading') ? p : null;
   };
   const headLoading = () => priceProblem() === tr('uiPriceLoading');
+  /** Offline by the peer list or by their node's refusal. */
+  const offlineNow = () => !room() && (props.peerConnected === false || headOffline());
+  /** Typed while they are offline: Send becomes "Send when they are back", which keeps it and pays nothing. */
+  const keepForBack = () => mode() === 'message' && props.track.kind === 'peer' && !!props.actions.keepForBack && !!draft().trim()
+    && !props.admissionResume && phoneGate() === null && offlineNow();
+  // Only a price Send would pay at once: one that first needs an approval is not offered on the card.
+  createEffect(() => props.onShownMsat?.(mode() === 'message' && !room() ? { msat: messageShown().msat, straight: !needsTouch() && (!viaBudget() || stand().kind === 'ok') } : { msat: null, straight: false }));
+  const keep = () => {
+    const text = draft();
+    if (!props.actions.keepForBack?.(props.track, text)) { setNote(tr('sendWhenBackFull', moneyWho(), String(BACK_PER_FRIEND))); return; }
+    composerRevision++; withdrawSelf();
+    setDraft('');
+    setNote(null);
+  };
   /** The recipient's node refused as offline: the header says offline whatever the peer list last said. */
   const headOffline = () =>
     !room() && (recipientOffline(props.quote?.send_unavailable) || recipientOffline(door()?.error) || headProblem() === tr('caContactOfflineTryWhenOnline', moneyWho()));
@@ -9598,7 +9697,10 @@ function Composer(props: {
             </div>
           </div>
         </Show>
-        <Show when={mode() === 'message'}>
+        <Show when={mode() === 'message' && keepForBack()}>
+          <button type="button" class="primary soft send-btn" data-send-when-back onClick={keep}>{tr('sendWhenBack', moneyWho())}</button>
+        </Show>
+        <Show when={mode() === 'message' && !keepForBack()}>
           <button
             type="submit"
             class="primary soft send-btn money"
@@ -9613,7 +9715,8 @@ function Composer(props: {
           </button>
         </Show>
       </div>
-      <Show when={disabledReason()}>
+      <Show when={keepForBack()}><p class="hint" data-send-when-back-line>{tr('sendWhenBackLine', moneyWho())}</p></Show>
+      <Show when={disabledReason() && !keepForBack()}>
         {/* An empty box needs no telling before anyone has tried anything: only a screen reader hears why Send is off. */}
         {/* Nor said twice: a reason the price line above already shows is for a screen reader only. */}
         {/* The header shows the price and status, and the approval prompt below says what waits: in a message

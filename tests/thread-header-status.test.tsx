@@ -42,7 +42,7 @@ async function open(source: Source, draft = 'Hi there') {
 /** What a sighted owner reads under the input: screen-reader-only text left out. */
 const visibleUnderComposer = () => {
   const meta = $('[data-composer]').cloneNode(true) as HTMLElement;
-  meta.querySelectorAll('.sr-only, textarea, [data-send], [data-composer-plus], [data-composer-menu], [data-voice-record], [data-file-input]').forEach((n) => n.remove());
+  meta.querySelectorAll('.sr-only, textarea, [data-send], [data-send-when-back], [data-composer-plus], [data-composer-menu], [data-voice-record], [data-file-input]').forEach((n) => n.remove());
   // A folded ⓘ shows its icon only; the open spending window's own ⓘ (with Lock now) is an icon, not text.
   meta.querySelectorAll('details:not([open])').forEach((d) => d.querySelectorAll(':scope > :not(summary)').forEach((n) => n.remove()));
   meta.querySelectorAll('[data-spend-status]:not([open]) > summary').forEach((n) => n.remove());
@@ -96,9 +96,9 @@ it('spins the refresh while the price is read, and shows a dash until it is know
 });
 
 it.each([
-  ['en-US', 'offline', 'Robin is offline. Try again when they are online.'],
-  ['da-DK', 'offline', 'Robin er offline. Prøv igen, når de er online.'],
-])('moves an offline refusal into the header: status, refresh, and the line behind ⓘ (%s)', async (locale, word, sentence) => {
+  ['en-US', 'offline', 'Robin is offline. Try again when they are online.', 'Send when Robin is back', 'Nothing is paid now. When Robin is back, you see the price and press Send.'],
+  ['da-DK', 'offline', 'Robin er offline. Prøv igen, når de er online.', 'Send, når Robin er tilbage', 'Intet betales nu. Når Robin er tilbage, ser du prisen og trykker Send.'],
+])('moves an offline refusal into the header: status, refresh, and the line behind ⓘ (%s)', async (locale, word, sentence, keepWord, keepLine) => {
   vi.spyOn(navigator, 'language', 'get').mockReturnValue(locale);
   const source = sourceForSend();
   const read = vi.fn(async () => ({ ...quote, send_unavailable: `Quote unavailable: ${OFFLINE}` }));
@@ -109,13 +109,10 @@ it.each([
   expect(chip()).toBe('–');
   expect(head().querySelector('[data-head-problem]')?.textContent).toBe(sentence);
   expect(visibleUnderComposer()).not.toContain('offline');
-  expect(visibleUnderComposer()).toBe('');
-  // Send stays off, and its reason is still told to a screen reader.
-  const send = $<HTMLButtonElement>('[data-send]');
-  expect(send.disabled).toBe(true);
-  const reason = document.getElementById(send.getAttribute('aria-describedby')!);
-  expect(reason?.textContent).toBe(sentence);
-  expect(reason?.classList.contains('sr-only')).toBe(true);
+  // With words typed, Send becomes "send when they are back", which pays nothing now.
+  expect(visibleUnderComposer()).toBe(keepLine);
+  expect($('[data-send]')).toBeNull();
+  expect($<HTMLButtonElement>('[data-send-when-back]').textContent).toBe(keepWord);
   // The header's refresh reads the price again.
   const calls = read.mock.calls.length;
   expect(refresh()?.hasAttribute('data-price-retry')).toBe(true);
@@ -264,7 +261,7 @@ describe('the header, state by state', () => {
   const rows: Row[] = [
     { name: 'a price known, online', chip: '3 sats', status: 'online', problem: false, spinning: false, under: '' },
     { name: 'the price still being read', setup: (s) => { s.priceQuote = () => new Promise(() => {}); }, chip: '–', status: 'online', problem: false, spinning: true, under: '' },
-    { name: 'their node refused as offline', setup: (s) => { s.priceQuote = async () => ({ ...quote, send_unavailable: `Quote unavailable: ${OFFLINE}` }); }, chip: '–', status: 'offline', problem: true, spinning: false, under: '' },
+    { name: 'their node refused as offline', setup: (s) => { s.priceQuote = async () => ({ ...quote, send_unavailable: `Quote unavailable: ${OFFLINE}` }); }, chip: '–', status: 'offline', problem: true, spinning: false, under: /^Nothing is paid now\. When Robin is back/ },
     { name: 'any other price refusal', setup: (s) => { s.priceQuote = async () => ({ ...quote, send_unavailable: 'Quote unavailable: bad gateway' }); }, chip: '–', status: 'online', problem: true, spinning: false, under: '' },
     {
       name: 'a first contact',

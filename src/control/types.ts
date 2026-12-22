@@ -916,7 +916,8 @@ export type Artifact =
    * `refused` (the send was refused before paying) or `held` (never dispatched
    * because an earlier payment's result is not known yet).
    */
-  | { id: string; at: number; type: 'unsent'; text: string; why: 'refused' | 'held'; reason: string }
+  // `back`: kept while the contact was offline, to send when they are back (by a press, never by itself); `until` ends its Send.
+  | { id: string; at: number; type: 'unsent'; text: string; why: 'refused' | 'held' | 'back'; reason: string; until?: number }
   /**
    * A message this app sent whose result its host never saw (a restart, a lost
    * reply), restored from the host's op list. The host keeps no text: only

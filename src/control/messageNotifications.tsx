@@ -305,6 +305,11 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
      * again just before sending: a call that ended, or a countdown that ran out, while the phone
      * was answering about permission gets no alert at all.
      */
+    /**
+     * Mac: a contact with a message waiting for them is back online, said once per return, with
+     * their name and never the message. Phones, Windows and Linux: nothing. It never sends.
+     */
+    friendBack(id: string, who: string) { if (calls) void notify(`back:${id}`, t('notificationFriendBack', name(who))); },
     callStopping(id: string, current?: () => boolean) { if (mobile) void notify(`call-stopping:${id}`, t('notificationCallStopping'), current); },
     dispose() {
       // The Dock badge outlives this page's shell (a locked box unmounts it): leave it clear.

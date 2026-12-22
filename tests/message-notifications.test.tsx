@@ -595,3 +595,26 @@ it.each([
   n.dispose();
   resetSelfNamesForTests();
 });
+
+it.each(['en', 'da'] as const)('on a Mac (%s), a contact with a waiting message is said back once per return, by name, never the message', async lang => {
+  setLanguagePref(lang);
+  const n = createMessageNotifications();
+  n.friendBack('peer:a:1000', 'Robin'); n.friendBack('peer:a:1000', 'Robin'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: lang === 'en' ? 'Robin is back online.' : 'Robin er online igen.', sound: 'NSUserNotificationDefaultSoundName' });
+  n.friendBack('peer:a:2000', 'Robin'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(2);
+  // Not with the window in front, and not without permission: nothing asks for it.
+  native.isFocused.mockResolvedValue(true); n.friendBack('peer:a:3000', 'Robin'); await flush();
+  native.isFocused.mockResolvedValue(false); native.isPermissionGranted.mockResolvedValue(false); n.friendBack('peer:a:4000', 'Robin'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(2);
+  expect(native.requestPermission).not.toHaveBeenCalled();
+  n.dispose();
+});
+
+it('on a phone, a contact being back is not announced', async () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  const n = createMessageNotifications({ mobile: true });
+  n.friendBack('peer:a:1000', 'Robin'); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  n.dispose();
+});
