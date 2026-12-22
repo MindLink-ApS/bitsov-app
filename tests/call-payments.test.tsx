@@ -2942,6 +2942,21 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect($('[data-call-box-ceiling]')!.textContent).toContain('at most');
   });
 
+  it('on a box that renews the hold, the box\'s figure is the first hold only, and the whole call\'s most is said with it', async () => {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    stubHost({ quote: () => QUOTE, replies: { node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+      lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), capabilities: ['call_hold_renew_v1'], max_call_minutes: 10 }) } });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-box-first]')).not.toBeNull());
+    const ring = 2 * QUOTE.call_total_msat!;
+    const line = $('[data-call-box-ceiling]')!.textContent!;
+    expect(line).toContain('the first 10 minutes cost at most');
+    // The real consent ceiling: the ring plus the most any renewal may reach.
+    expect(line).toContain(`never past ${amount(ring + QUOTE.reservation_max_msat!, 'up')} in all`);
+    expect(line).not.toContain('so this call costs at most');
+  });
+
   it.each([
     ['a phone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)', true],
     ['a computer', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', false],

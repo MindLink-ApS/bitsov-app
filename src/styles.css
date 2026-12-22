@@ -770,6 +770,8 @@ html[data-theme='light'] .custody-note { color: #6b4c00; }
 .fund { display: flex; flex-direction: column; gap: var(--s-4); }
 .qr { width: 184px; height: 184px; background: #fff; border-radius: var(--r-control); padding: 6px; align-self: center; }
 .address { font-family: var(--font-mono); font-size: var(--t-sm); line-height: var(--lh-body); color: var(--accent); background: var(--sunk); border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px 12px; overflow-wrap: anywhere; user-select: all; display: block; }
+.person-code { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-2); width: min(340px, 100%); font-family: var(--font-mono); font-size: 1.45em; font-weight: 600; letter-spacing: .04em; user-select: text; }
+.person-code > span { padding: var(--s-2) 0; text-align: center; color: var(--ink); background: var(--sunk); border: 1px solid var(--line-strong); border-radius: var(--r-control); }
 .progress { display: flex; flex-direction: column; gap: var(--s-2); }
 .bar { height: 6px; background: var(--sunk); border-radius: var(--r-chip); overflow: hidden; }
 .fill { height: 100%; background: var(--accent); border-radius: var(--r-chip); transition: width var(--d-slow) var(--ease); }

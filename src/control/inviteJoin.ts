@@ -74,6 +74,13 @@ function write(s: Store) {
 /** A short form of a node key for a name: never the whole key. */
 export const keyShortName = (id: string): string => norm(id).slice(0, 8);
 
+/**
+ * Whether the box already had someone, after one more invite. What was settled before stands: a
+ * contact stays one, and someone invited again before they ever came is still new, although the
+ * first invite put them on the list. Contact itself is never undone: see `REACHED_KEY`.
+ */
+const knownAfter = (before: boolean | undefined, now: boolean | undefined): boolean | undefined => before ?? now;
+
 /** Remember an invite this box made, with the name the owner typed (if any). */
 export function rememberInvite(
   box: string, key: string, name: string | null | undefined, until: number,
@@ -84,8 +91,7 @@ export function rememberInvite(
   if (!b || !isKey(k)) return;
   const s = read();
   const cleaned = (name ?? '').trim() || null;
-  // Invited again before they ever came: they are still new to this box.
-  const known = (s[b] ?? []).some((r) => r.key === k && r.known === false) ? false : at.known;
+  const known = knownAfter((s[b] ?? []).find((r) => r.key === k)?.known, at.known);
   const rows = (s[b] ?? []).filter((r) => r.key !== k);
   rows.push({ key: k, name: cleaned, until, made: at.made, present: at.present, ...(known === undefined ? {} : { known }) });
   s[b] = rows.slice(-MAX_PER_BOX);
@@ -139,10 +145,13 @@ export function nameInvitedContact(key: string, wanted?: string | null): string 
  * own record is what tells "never reached" from "not connected right now".
  */
 const ACCEPTED_KEY = 'bitsov.invites.accepted.v1';
+/** Everyone the box has been seen in contact with. A one-way step: nothing here takes a key out. */
+const REACHED_KEY = 'bitsov.invites.reached.v1';
+const MAX_REACHED_PER_BOX = 1000;
 
-function readAccepted(): Record<string, string[]> {
+function readKeys(store: string): Record<string, string[]> {
   try {
-    const parsed = JSON.parse(localStorage.getItem(ACCEPTED_KEY) ?? 'null') as unknown;
+    const parsed = JSON.parse(localStorage.getItem(store) ?? 'null') as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     return Object.fromEntries(Object.entries(parsed as Record<string, unknown>)
       .filter((row): row is [string, unknown[]] => Array.isArray(row[1]))
@@ -152,9 +161,9 @@ function readAccepted(): Record<string, string[]> {
   }
 }
 
-function writeAccepted(box: string, keys: string[]) {
+function writeKeys(store: string, box: string, keys: string[], max: number) {
   try {
-    localStorage.setItem(ACCEPTED_KEY, JSON.stringify({ ...readAccepted(), [box]: keys.slice(-MAX_PER_BOX) }));
+    localStorage.setItem(store, JSON.stringify({ ...readKeys(store), [box]: keys.slice(-max) }));
   } catch {
     /* private mode: a refusal then keeps its ordinary words */
   }
@@ -166,21 +175,61 @@ export function rememberAccepted(box: string, key: string, at: { known: boolean 
   const b = norm(box);
   const k = norm(key);
   if (at.known || !b || !isKey(k)) return;
-  writeAccepted(b, [...(readAccepted()[b] ?? []).filter((x) => x !== k), k]);
+  writeKeys(ACCEPTED_KEY, b, [...(readKeys(ACCEPTED_KEY)[b] ?? []).filter((x) => x !== k), k], MAX_PER_BOX);
+}
+
+/*
+ * An act made before the box's contacts were read: whether it already had this person is not
+ * known, and that is neither yes nor no. It is decided by the first list asked for after the act
+ * (`asked` orders the two). Until then nothing is claimed. In memory: a restart leaves it open.
+ */
+const undecided = new Map<string, { box: string; key: string; how: 'sent' | 'accepted'; asked: number }>();
+const slot = (box: string, key: string) => `${norm(box)}|${norm(key)}`;
+
+export function decideKnownLater(box: string, key: string, how: 'sent' | 'accepted', asked: number) {
+  if (!norm(box) || !isKey(norm(key))) return;
+  undecided.set(slot(box, key), { box: norm(box), key: norm(key), how, asked });
+  setRevision((n) => n + 1);
+}
+
+/** Not yet known whether the box had them before. Tracked in a reactive scope. */
+export function knownUndecided(box: string, key: string): boolean {
+  revision();
+  return undecided.has(slot(box, key));
+}
+
+/** The contacts list of `box`, asked for at `asked`: settles the acts made before it was asked for. */
+export function decideKnownFrom(box: string, list: readonly { node_id: string; connected?: boolean; session?: boolean }[], asked: number) {
+  let changed = false;
+  for (const [id, act] of undecided) {
+    if (act.box !== norm(box) || asked < act.asked) continue;
+    undecided.delete(id);
+    changed = true;
+    const listed = list.find((p) => norm(p.node_id) === act.key);
+    // Both acts put the person on the list themselves (an older box lists someone invited after its
+    // next start), so being listed says nothing: only a connection or a session shows contact.
+    const known = listed?.connected === true || listed?.session === true;
+    if (known) markReached(act.box, act.key);
+    else if (act.how === 'accepted') rememberAccepted(act.box, act.key, { known });
+    else {
+      const s = read();
+      if (s[act.box]?.some((r) => r.key === act.key && r.known === undefined)) {
+        s[act.box] = s[act.box].map((r) => (r.key === act.key && r.known === undefined ? { ...r, known: false } : r));
+        write(s);
+      }
+    }
+  }
+  if (changed) setRevision((n) => n + 1);
 }
 
 /** The box was seen connected to them, or they wrote or were admitted: on either side of an invite. */
 export function markReached(box: string, key: string) {
+  if (undecided.delete(slot(box, key))) setRevision((n) => n + 1);
   const b = norm(box);
   const k = norm(key);
-  const keys = readAccepted()[b];
-  if (keys?.includes(k)) writeAccepted(b, keys.filter((x) => x !== k));
-  // The sent invite itself stays until it is a join (`takeJoined`).
-  const s = read();
-  if (s[b]?.some((r) => r.key === k && r.known === false)) {
-    s[b] = s[b].map((r) => (r.key === k ? { ...r, known: true } : r));
-    write(s);
-  }
+  const reached = readKeys(REACHED_KEY)[b] ?? [];
+  if (!b || !isKey(k) || reached.includes(k)) return;
+  writeKeys(REACHED_KEY, b, [...reached, k], MAX_REACHED_PER_BOX);
 }
 
 /** An invite brought this person, new to the box, and nothing has shown them since. Tracked in a reactive scope. */
@@ -188,13 +237,16 @@ export function notReachedSinceInvite(box: string, key: string): boolean {
   revision();
   const b = norm(box);
   const k = norm(key);
-  return (readAccepted()[b] ?? []).includes(k) || (read()[b] ?? []).some((r) => r.key === k && r.known === false);
+  if (readKeys(REACHED_KEY)[b]?.includes(k)) return false;
+  return (readKeys(ACCEPTED_KEY)[b] ?? []).includes(k) || (read()[b] ?? []).some((r) => r.key === k && r.known === false);
 }
 
 export function resetSentInvitesForTests() {
+  undecided.clear();
   try {
     localStorage.removeItem(STORE_KEY);
     localStorage.removeItem(ACCEPTED_KEY);
+    localStorage.removeItem(REACHED_KEY);
   } catch {
     /* ignore */
   }

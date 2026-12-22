@@ -33876,10 +33876,16 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             (0, String::new())
         });
         let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(sessions));
+        // A box that quotes a first contact before paying (as the message test's box).
+        *g1.first_contact.lock().unwrap() =
+            Some((200, serde_json::json!({"recipient": A, "max_total_msat": 9000, "expires_at": now_unix() + 120})));
         g1.grant.lock().unwrap()["message_per_payment_max_msat"] = 7_000.into();
         g1_approved(&node, 500_000).await;
         *g1.quote.lock().unwrap() = Some(serde_json::json!({"recipient": A, "admission_msat": 1_000, "message_msat": 1_000,
             "max_routing_fee_msat": 10_000, "total_msat": 12_000, "expires_at": now_unix() + 60}));
+        // A paired app holds the box's live grant by the time a call is placed; this test reads it the same way.
+        *node.state.node_grant.lock().unwrap() = read_grant(&node.state).await.unwrap();
+        assert!(node.state.node_grant.lock().unwrap().is_some(), "the box holds a grant");
         let call = call_answer_not_admitted(&node.state, A).await.expect("refused before any request");
         assert_eq!(call.code, "call_not_admitted");
         assert!(call.message.contains("calls from you") && call.message.contains("No call was placed"), "{}", call.message);
