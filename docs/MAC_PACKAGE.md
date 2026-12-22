@@ -218,11 +218,18 @@ What the script does:
    trust are separate checks.
 6. **Inspection.** Prints `file`, `otool -L`, the sidecar's Mach-O `minos`, and
    `codesign -dvv` diagnostics.
-7. **DMG.** With `--dmg`, creates a plain compressed image using
+7. **DMG.** With `--dmg`, creates a compressed image using
    `hdiutil create -volname BitSov -format UDZO`, then requires `hdiutil verify`
-   to pass. The image contains a copy of the **already verified** app and a link
-   to Applications, so the app can be dragged into place. There is no Finder
-   layout, and no Tauri DMG generation before signing.
+   to pass. The image contains a copy of the **already verified** app, a link
+   to `/Applications` and the window it opens with: the app on the left, a grey
+   arrow, and Applications on the right, so the app is dragged across to install
+   it. The picture has no words, so nothing needs translating.
+   `scripts/mac_dmg_layout.py` writes the picture (`.background/background.png`)
+   and the Finder layout (`.DS_Store`) with Python's standard library only: no
+   Finder, no display and nothing downloaded, so CI builds the same image.
+   The layout sets icon view, so a Finder set to list or column view still
+   shows the arrangement.
+   There is no Tauri DMG generation before signing.
    Build, signing, signature verification and image failures are fatal.
 
 It prints `PACKAGE: PASS (structure, source sidecar integrity and final code signature)`.
@@ -382,6 +389,61 @@ box is never run). The app version is a build input, and the check reads it
 back: the built app's `Info.plist` (`CFBundleShortVersionString`,
 `CFBundleVersion`), the DMG name and the version the app shows (Copy
 versions) must all be `BITSOV_APP_VERSION`.
+
+A release is always signed by the same Developer ID team: macOS may stop an
+update signed by anyone else from reading the app's own keychain entry, and
+then the box cannot start. So `--release` refuses an ad-hoc or missing
+`BITSOV_MAC_SIGNING_IDENTITY` before anything is built, and needs
+`BITSOV_MAC_EXPECT_TEAM` (the 10-character team). After signing,
+`release-mac.py team` checks the team of the finished app, of every Mach-O
+inside it and of the DMG against it, and names only what differs, by its place
+in the app, without printing either team. The manifest records the team only as `signing_team_sha256`.
+Give the last release's manifest as `BITSOV_PREVIOUS_MANIFEST` and the build is
+refused unless its app version is higher and its signing team the same.
+
+After signing, `release-mac.py image` mounts the finished DMG read-only (not
+shown in Finder) and requires its top level to be exactly the app, a link to
+exactly `/Applications`, `.background/background.png` and a `.DS_Store` that
+opens in icon view, places the two icons and shows the picture. The one thing macOS adds by
+itself is allowed: `.fseventsd`, which a volume gets once it was mounted
+writable (a freshly made image has none; one converted to read-write, mounted
+and back has it). It must be a real folder of plain, non-executable files with
+the names macOS gives them (`fseventsd-uuid` and 16-digit hex ids); a link, a
+subfolder, an executable or another name in it fails. `.Trashes`,
+`.Spotlight-V100` and any other name were not seen on such a volume and fail.
+Anything more or other fails the release before the manifest is written.
+An attach that fails is a failed check. The check reads `.background` and
+`.DS_Store` only as what they are: a link there fails, and nothing is read
+through it. Ctrl-C, a stop or a closed terminal (INT, TERM, HUP) during the
+check, the attach itself included, waits for the attach, detaches and then
+ends the run. A closed terminal sends HUP to the whole job: the package
+script also traps it, and runs its cleanup only after the check has detached.
+The check mounts out of Finder's sight at its own `image-check-*` folder in
+the target folder, not under `/Volumes`. If even a forced detach fails, it
+names that folder and the `hdiutil detach -force` line that ejects it, and
+fails; the next `--dmg` build is refused while that mount stands.
+
+The Mac Package job runs these checks on real `hdiutil` images; the layout
+tests in `scripts/test-package-mac.py` mount real images there and run
+`release-mac.py image` on them. Linux runs them on a copied folder.
+
+### The DMG, with or without `--release`
+
+These apply to every `--dmg` build, not only a release:
+
+- The DMG is built, signed and checked in a private staging folder under the
+  target folder. Only after every check do the manifest (release only) and
+  the DMG move to their final names, as the last step. A failure or a signal
+  at any point before that leaves neither behind.
+- At the start, the dmg folder keeps earlier DMGs under another name (and
+  their manifests); this build's own name and every other stale file there
+  are removed. The local Intel build lists only its own DMG in `SHA256SUMS`.
+- A volume named `BitSov` that is already mounted is refused before anything
+  is built.
+- If the target folder, or any folder between it and the dmg folder, is a
+  link, the build is refused before anything is built or cleaned.
+- The picture and layout are never written through a link.
+- The log names the DMG by its file name only.
 
 A release log never names the signing identity or team: the signing output
 is copied through `release-mac.py redact`, and the closing `codesign -dvv` is
