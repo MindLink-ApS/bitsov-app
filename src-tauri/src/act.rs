@@ -1585,17 +1585,105 @@ pub fn invoice_status(status: u16, body: &str) -> InvoiceStatus {
     InvoiceStatus { state, amount_msat: reply.amount_msat }
 }
 
+/// What this box's own payment record says about the invoices of request cards.
+/// Only the box's record: nothing a contact wrote is read here. It is the wallet's
+/// own store, written just after a payment leaves (ldk-node `bolt11.rs`): a box
+/// stopped in between never records it, so `none` is not proof of "not paid".
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PaymentRecord {
+    pub payment_hash: String,
+    /// `sent` or `received`; null when the box has no payment under this hash.
+    pub direction: Option<&'static str>,
+    /// `settled`, `open` (created or in flight), `failed`, `none` (the box has no
+    /// such payment), `unread` (it did not say), or `hidden` (this session may not
+    /// read payments, or the node has no such route).
+    pub state: &'static str,
+    pub amount_msat: Option<u64>,
+    /// `settled` and `failed`: the box's own time for it, Unix ms. Null when only
+    /// the single-payment route answered, which names no time.
+    pub at_ms: Option<u64>,
+}
+
+/// `GET /payments?limit=100`, newest first: the node's maximum. A record missing
+/// from a full page may still exist, so it is asked for by its hash.
+pub const PAYMENT_PAGE: usize = 100;
+/// Most invoices asked about in one read.
+pub const PAYMENT_RECORDS_MAX: usize = 50;
+
+impl PaymentRecord {
+    pub fn without(payment_hash: &str, state: &'static str) -> Self {
+        Self { payment_hash: payment_hash.to_string(), direction: None, state, amount_msat: None, at_ms: None }
+    }
+}
+
+/// One payment as either node route writes it. The preimage and memo are not read.
+#[derive(Deserialize, Debug)]
+pub struct PaymentRow {
+    #[serde(default)]
+    pub payment_hash: String,
+    status: String,
+    direction: String,
+    #[serde(default)]
+    amount_msat: Option<u64>,
+    /// Unix seconds, on the list only.
+    #[serde(default)]
+    timestamp: Option<u64>,
+}
+
+impl PaymentRow {
+    /// The two routes case the same words differently.
+    pub fn record(&self, payment_hash: &str) -> PaymentRecord {
+        let direction = match self.direction.to_ascii_lowercase().as_str() {
+            "outgoing" => "sent",
+            "incoming" => "received",
+            _ => return PaymentRecord::without(payment_hash, "unread"),
+        };
+        let state = match self.status.to_ascii_lowercase().as_str() {
+            "settled" => "settled",
+            "pending" | "inflight" => "open",
+            "failed" | "expired" => "failed",
+            _ => return PaymentRecord::without(payment_hash, "unread"),
+        };
+        PaymentRecord {
+            payment_hash: payment_hash.to_string(),
+            direction: Some(direction),
+            state,
+            amount_msat: self.amount_msat,
+            at_ms: matches!(state, "settled" | "failed").then(|| self.timestamp.filter(|t| *t > 0).and_then(|t| t.checked_mul(1000))).flatten(),
+        }
+    }
+}
+
+/// This session may never read payments here: asking again would not change it.
+pub fn payments_hidden(status: u16) -> bool {
+    matches!(status, 401 | 403 | 404)
+}
+
+/// `GET /payments/{hash}`. "No such payment" only in the node's own words for
+/// exactly this hash (konsensus-core `PaymentNotFound`); any other failure is
+/// not an answer, and never reads as "not paid".
+pub fn payment_record_by_hash(payment_hash: &str, status: u16, body: &str) -> PaymentRecord {
+    if payments_hidden(status) {
+        return PaymentRecord::without(payment_hash, "hidden");
+    }
+    if (200..300).contains(&status) {
+        return serde_json::from_str::<PaymentRow>(body).ok()
+            .filter(|row| row.payment_hash.eq_ignore_ascii_case(payment_hash))
+            .map_or_else(|| PaymentRecord::without(payment_hash, "unread"), |row| row.record(payment_hash));
+    }
+    let absent = status == 502 && serde_json::from_str::<serde_json::Value>(body).ok()
+        .is_some_and(|v| v["error"].as_str().is_some_and(|e| e.ends_with(&format!("payment not found: {payment_hash}"))));
+    PaymentRecord::without(payment_hash, if absent { "none" } else { "unread" })
+}
+
 // ---- invites ------------------------------------------------------------------
 
 /// `POST /invites` body: an invite bound to one invitee's key.
 pub fn invite_body(invitee: &str, addr: &str, hours: u64, now_unix: u64) -> Result<serde_json::Value, ActionError> {
     let invitee = control::node_id(invitee).map_err(ActionError::invalid)?;
     let addr = addr.trim();
-    let port_ok = addr
-        .rsplit_once(':')
-        .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok_and(|p| p > 0));
-    if !port_ok || addr.len() > 255 || addr.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(ActionError::invalid("your address must be host:port, as the invitee will dial it"));
+    if !crate::invite_address::dialable(addr) {
+        return Err(ActionError::invalid("This address cannot be used in an invite. Write numbers and a port, like 203.0.113.7:9736."));
     }
     if !(1..=INVITE_MAX_HOURS).contains(&hours) {
         return Err(ActionError::invalid("an invite can last from 1 hour to 30 days"));
@@ -2530,12 +2618,13 @@ mod tests {
     fn invites_are_bound_to_one_key_and_bounded_in_time() {
         let body = invite_body(A, "203.0.113.5:9735", 24, 1_000).unwrap();
         assert_eq!(body, json!({"invitee_pubkey": A, "expiry_unix": 1_000 + 86_400, "addr": "203.0.113.5:9735"}));
-        assert!(invite_body(A, "nohost", 24, 0).is_err());
-        assert!(invite_body(A, "host:0", 24, 0).is_err());
-        assert!(invite_body(A, "a b:1", 24, 0).is_err());
-        assert!(invite_body(A, "h:1", 0, 0).is_err());
-        assert!(invite_body(A, "h:1", INVITE_MAX_HOURS + 1, 0).is_err());
-        assert!(invite_body("x", "h:1", 1, 0).is_err());
+        for refused in ["nohost", "host:0", "a b:1", "box.example.org:9736", "127.0.0.1:9736", "0.0.0.0:9736", "203.0.113.5:0"] {
+            assert!(invite_body(A, refused, 24, 0).is_err(), "{refused}");
+        }
+        assert!(invite_body(A, "203.0.113.5:1", 1, 0).is_ok());
+        assert!(invite_body(A, "203.0.113.5:1", 0, 0).is_err());
+        assert!(invite_body(A, "203.0.113.5:1", INVITE_MAX_HOURS + 1, 0).is_err());
+        assert!(invite_body("x", "203.0.113.5:1", 1, 0).is_err());
         assert_eq!(invite_token("bitsov://invite/eyJ2Ijoy_-x").unwrap(), "eyJ2Ijoy_-x");
         assert!(invite_token("bitsov://invite/a b").is_err());
         assert!(invite_token("").is_err());
