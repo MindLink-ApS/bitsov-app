@@ -734,7 +734,7 @@ pub(super) async fn join_on_platform(state: &NodeState, input: JoinInput, platfo
     let binding = if second_device {
         let node = state.node_id.lock().unwrap().clone().ok_or_else(|| refusal(403))?;
         let client_id = match &*state.auth.lock().unwrap() { AuthMode::Paired(s) => s.client_id.clone(), _ => return Err(refusal(403)) };
-        DeviceBinding { node: bitsov_app::home_node::identity_fingerprint(&node), client_id, device_keys: vec![], owner_device_count: None, device_approvals: None }
+        DeviceBinding { node: bitsov_app::home_node::identity_fingerprint(&node), client_id, device_keys: vec![], owner_device_count: None, device_approvals: None, local_owner_device: None }
     } else { device_binding(state).await? };
     check_binding(state, &binding)?;
     if binding

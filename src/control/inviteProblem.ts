@@ -12,7 +12,7 @@ const CAUSES: readonly (readonly [RegExp, CopyKey])[] = [
   [/invite nonce already accepted/i, 'caInviteAlreadyUsed'],
   [/rate limit exceeded/i, 'caInviteTooManyTries'],
   [/pending invite already exists/i, 'caInviteOneIsOpen'],
-  [/must be host:port|addr cannot be empty|addr port|addr too long/i, 'caInviteAddressShape'],
+  [/must be host:port|addr cannot be empty|addr port|addr too long/i, 'inviteAddrShape'],
   [/64-character hex node id/i, 'caInviteIdShape'],
   [/invalid invite: |invalid token |does not look like a BitSov invite/i, 'caInviteLinkDamaged'],
 ];

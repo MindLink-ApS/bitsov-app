@@ -433,6 +433,8 @@ export type RestoreOutcome = { node_id: string; restart_required: boolean; resta
 
 /** A refused or failed action, as the host rejects it. */
 export type ActionError = {
+  /** Refused before any payment because the recipient's box is not connected. */
+  recipient_offline?: true;
   // Unknown includes transport loss after dispatch: it must never mean "not sent".
   code:
     | 'spend_unknown'
@@ -488,7 +490,7 @@ export type ActionError = {
     // Node #696: device approvals pause after an owner device change; no weekly budget to open from yet.
     | 'approval_key_cooldown' | 'weekly_budget_unknown'
     // App funding guards (src/control/fundingGate.ts), refused before the box is asked:
-    | 'words_not_saved' | 'beta_cap_reached' | 'beta_cap_unread'
+    | 'words_not_saved' | 'reply_not_admitted' | 'call_not_admitted' | 'invite_unknown' | 'invite_not_done' | 'beta_cap_reached' | 'beta_cap_unread'
     // The window opened, but not by this call: the waiting budget approval was not added to it.
     | 'budget_not_armed'
     // The withdrawn request's absence could not be saved: payments were locked (fail closed).
@@ -757,6 +759,15 @@ export type InvoiceAmount = {
 };
 /** `invoice_status`: an invoice we issued, as the node reports it. Read only. */
 export type InvoiceStatus = { state: 'paid' | 'waiting' | 'failed' | 'unknown'; amount_msat: number | null };
+/** `payment_records`: what the box's own payment record says about one invoice (`act::PaymentRecord`). */
+export type PaymentRecord = {
+  payment_hash: string;
+  direction: 'sent' | 'received' | null;
+  state: 'settled' | 'open' | 'failed' | 'none' | 'unread' | 'hidden';
+  amount_msat: number | null;
+  /** `settled` and `failed`: the box's own time, Unix ms; null when it named none. */
+  at_ms: number | null;
+};
 export type PaymentReceipt = {
   /** Proven routing fee for a settled payment; absent when unknown or unsupported. */
   fee_paid_msat?: number;
@@ -772,6 +783,24 @@ export type PaymentReceipt = {
 export type PaymentOutcome = { status: 'settled' | 'open' | 'unknown' };
 export type InviteView = { invite_id: string; invite_link: string; invitee: string; expires_at_ms: number };
 export type RedeemView = { inviter_pubkey: string; addr: string };
+/**
+ * Node #821: an invite act on a Mac's own box, asked first. The box states it as
+ * signed lines; `peer`, `address` and `expiry_unix` are those lines, the only
+ * things shown before the Touch ID press. `asked` goes back unchanged.
+ */
+export type InviteOwnAsked =
+  | { kind: 'invite_create'; terms: { invitee_pubkey: string; addr: string; expiry_unix: number } }
+  | { kind: 'invite_accept'; terms: { token: string } }
+  | { kind: 'invite_cancel'; terms: { invite_id: string } };
+export type InviteOwnAsk = { op_id: string; approval_message: string; asked: InviteOwnAsked; kind: InviteOwnAsked['kind']; peer: string; address: string; expiry_unix: number };
+export type InviteOwnDone =
+  | ({ kind: 'invite_create' } & InviteView)
+  | ({ kind: 'invite_accept' } & RedeemView)
+  | { kind: 'invite_cancel'; invite_id: string };
+export type InviteOwnRequest =
+  | { kind: 'create'; invitee: string; addr: string; hours: number }
+  | { kind: 'accept'; invite: string }
+  | { kind: 'cancel'; invite_id: string };
 export type FileReceipt = {
   readmission_msat?: number;
   fee_paid_msat?: number;
@@ -916,7 +945,7 @@ export type Artifact =
    * `refused` (the send was refused before paying) or `held` (never dispatched
    * because an earlier payment's result is not known yet).
    */
-  | { id: string; at: number; type: 'unsent'; text: string; why: 'refused' | 'held'; reason: string }
+  | { id: string; at: number; type: 'unsent'; text: string; why: 'refused' | 'held'; reason: string; /** The refusal behind `reason`, when its words depend on what is known now. */ error?: ActionError }
   /**
    * A message this app sent whose result its host never saw (a restart, a lost
    * reply), restored from the host's op list. The host keeps no text: only

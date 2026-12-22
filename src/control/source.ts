@@ -9,6 +9,7 @@ import type { ApprovalRequest, ApprovalView, DeviceKeysView, PairedDevice } from
 // is a host command.
 
 import { isMobilePlatform } from '../platform';
+import { language } from '../i18n';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { NodeStatus, PairingView } from '../onboarding/pairing';
@@ -45,7 +46,12 @@ import type {
   InvoiceAmount,
   InvoiceStatus,
   InvoiceView,
+  PaymentRecord,
   InviteView,
+  InviteOwnAsk,
+  InviteOwnAsked,
+  InviteOwnDone,
+  InviteOwnRequest,
   PaymentReceipt,
   RedeemView,
   RoomQuote,
@@ -96,6 +102,8 @@ export interface Source {
   nodeUnlockRemember(remember: boolean): Promise<void>;
   /** Fresh Mac only: the owner's explicit choice to create a node (recovery phrase and wallet) here. */
   nodeSetupLocal(confirmed: boolean): Promise<void>;
+  /** Quit BitSov as Cmd-Q does, box first (a computer only). */
+  appQuit(): Promise<void>;
   nodeRepairInitialized(confirmed: boolean): Promise<void>;
   nodeRepairPriceFloor(confirmed: boolean): Promise<void>;
   pairingStatus(): Promise<PairingView>;
@@ -125,6 +133,8 @@ export interface Source {
   firstContactQuote(peer: string): Promise<FirstContactQuote>;
   /** K1: this node's signed introduction for the QR (read). */
   introductionMine(): Promise<Introduction>;
+  /** This Mac's private-network address with its box's port, when the box listens there. Null otherwise. */
+  inviteAddressMine(): Promise<string | null>;
   /** K1: verify a scanned or pasted introduction. Local only: nothing is sent. */
   introductionRead(text: string): Promise<Introduction>;
   /** K1: Continue: the node dials the introduced node, unprivileged. Pays nothing. */
@@ -214,6 +224,11 @@ export interface Source {
   deviceKeys(): Promise<DeviceKeysView>;
   /** Node #696: approve this pairing's own weekly_budget with Touch ID (the box's only owner device); the host re-reads and checks the node's bytes first. */
   weeklySelfApprove(opId: string, approvalMessage: string): Promise<ApprovalView>;
+  /**
+   * Whether this device's signature of the named approval would bring a Touch ID sheet now, by the
+   * host's own rule (the one that decides at signing). Optional: without it, every signature asks.
+   */
+  approvalPrompts?(kind: 'weekly_budget' | 'first_contact', budgetMsat?: number): Promise<boolean>;
   /** Node #696: after a weekly budget was approved, withdraw the console request and ask again inside it. */
   weeklyOpen(): Promise<SpendView>;
   /** Read only: the devices paired to the box (GET /pair), by name and day added. */
@@ -267,10 +282,18 @@ export interface Source {
   invoiceAmount(bolt11: string): Promise<InvoiceAmount>;
   /** Read only: whether an invoice we issued was paid to this node. */
   invoiceStatus(bolt11: string): Promise<InvoiceStatus>;
+  /** Read only: the box's own payment record for each of these invoices, in order. */
+  paymentRecords(bolt11: string[]): Promise<PaymentRecord[]>;
   pay(bolt11: string, amountMsat: number, maxMsat: number): Promise<PaymentReceipt>;
   keysend(destPubkey: string, amountMsat: number, memo: string | null, maxMsat: number): Promise<PaymentReceipt>;
   inviteCreate(invitee: string, addr: string, hours: number): Promise<InviteView>;
   inviteRedeem(invite: string): Promise<RedeemView>;
+  /** Node #821, first press: the box states the invite act; nothing changes there. */
+  inviteOwnAsk(request: InviteOwnRequest): Promise<InviteOwnAsk>;
+  /** Node #821, second press: Touch ID signs exactly what was shown, and the box carries it out. */
+  inviteOwnApprove(opId: string, approvalMessage: string, asked: InviteOwnAsked): Promise<InviteOwnDone>;
+  /** An approved invite act whose answer was lost: what the box lists now settles it (reads only). */
+  inviteOwnSettle(asked: InviteOwnAsked, signed: { peer: string; address: string; expiry_unix: number; invite: string }, knownBefore: boolean): Promise<InviteOwnDone>;
   filePrice(): Promise<PaymentQuote>;
   fileSend(recipient: string, filename: string, mimeType: string, dataB64: string, maxMsat: number, firstContactMsat?: number): Promise<FileReceipt>;
   /** Read-only: a received voice note (kind 200, audio/*) by its message id. Never pays. */
@@ -341,6 +364,7 @@ export const hostSource: Source = {
   },
   remoteAccessReplace: (link) => invoke<RemoteImportView>('remote_access_connect', { link }),
   nodeSetupLocal: (confirmed) => invoke<void>('node_setup_local', { confirmed }),
+  appQuit: () => invoke<void>('app_quit'),
   nodeRepairInitialized: (confirmed) => invoke<void>('node_repair_initialized', { confirmed }),
   nodeRepairPriceFloor: (confirmed) => invoke<void>('node_repair_price_floor', { confirmed }),
   identityRestore: (mnemonic) => invoke<RestoreOutcome>('identity_restore', { mnemonic }),
@@ -357,6 +381,7 @@ export const hostSource: Source = {
   priceQuote: (peer) => invoke<PriceQuote>('price_quote', { peer: peer ?? null }),
   firstContactQuote: (peer) => invoke<FirstContactQuote>('first_contact_quote', { peer }),
   introductionMine: () => invoke<Introduction>('introduction_mine'),
+  inviteAddressMine: () => invoke<string | null>('invite_address_mine'),
   introductionRead: (text) => invoke<Introduction>('introduction_read', { text }),
   introductionOpen: (text, allowLocal) => invoke<Introduction>('introduction_open', { text, allow_local: allowLocal }),
   frontDoorMine: () => invoke<FrontDoor>('front_door_mine'),
@@ -417,6 +442,9 @@ export const hostSource: Source = {
   approvalApprove: (opId, approvalMessage) => invoke<ApprovalView>('owner_approval_approve', { opId, approvalMessage }),
   deviceKeys: () => invoke<DeviceKeysView>('owner_device_keys'),
   weeklySelfApprove: (opId, approvalMessage) => invoke<ApprovalView>('weekly_budget_self_approve', { opId, approvalMessage }),
+  // A host without the rule's command (no prompt-free signing) asks every time: say Touch ID.
+  // A first contact is answered for its contact budget: without one the host says a prompt will come.
+  approvalPrompts: (kind, budgetMsat) => invoke<boolean>('approval_prompts', { kind, budgetMsat: budgetMsat ?? null }).then((v) => v !== false, () => true),
   weeklyOpen: () => invoke<SpendView>('weekly_budget_open'),
   pairedDevices: () => invoke<PairedDevice[]>('paired_devices'),
   weeklyFigure: () => invoke<number | null>('weekly_budget_figure'),
@@ -445,11 +473,18 @@ export const hostSource: Source = {
   invoiceCreate: (amountMsat, note) => invoke<InvoiceView>('invoice_create', { amount_msat: amountMsat, note, expiry_secs: null }),
   invoiceAmount: (bolt11) => invoke<InvoiceAmount>('invoice_amount', { bolt11 }),
   invoiceStatus: (bolt11) => invoke<InvoiceStatus>('invoice_status', { bolt11 }),
+  paymentRecords: (bolt11) => invoke<PaymentRecord[]>('payment_records', { bolt11 }),
   pay: (bolt11, amountMsat, maxMsat) => invoke<PaymentReceipt>('payment_pay', { bolt11, amount_msat: amountMsat, max_msat: maxMsat }),
   keysend: (destPubkey, amountMsat, memo, maxMsat) =>
     invoke<PaymentReceipt>('payment_keysend', { dest_pubkey: destPubkey, amount_msat: amountMsat, memo, max_msat: maxMsat }),
   inviteCreate: (invitee, addr, hours) => invoke<InviteView>('invite_create', { invitee, addr, hours }),
   inviteRedeem: (invite) => invoke<RedeemView>('invite_redeem', { invite }),
+  inviteOwnAsk: (request) => invoke<InviteOwnAsk>('invite_own_ask', request.kind === 'create'
+    ? { kind: 'create', invitee: request.invitee, addr: request.addr, hours: request.hours }
+    : request.kind === 'accept' ? { kind: 'accept', invite: request.invite } : { kind: 'cancel', invite_id: request.invite_id }),
+  // The page picks only the sheet's fixed wording; its code and date come from the box's signed lines.
+  inviteOwnApprove: (opId, approvalMessage, asked) => invoke<InviteOwnDone>('invite_own_approve', { op_id: opId, approval_message: approvalMessage, asked, lang: language() }),
+  inviteOwnSettle: (asked, signed, knownBefore) => invoke<InviteOwnDone>('invite_own_settle', { asked, signed, known_before: knownBefore }),
   filePrice: () => invoke<PaymentQuote>('file_price'),
   fileSend: (recipient, filename, mimeType, dataB64, maxMsat, firstContactMsat) =>
     invoke<FileReceipt>('file_send', { recipient, filename, mime_type: mimeType, data_b64: dataB64, max_msat: maxMsat, first_contact_msat: firstContactMsat ?? null }),

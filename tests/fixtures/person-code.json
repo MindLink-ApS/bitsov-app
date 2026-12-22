@@ -1,0 +1,61 @@
+{
+  "about": "One person code per 64-character id: the first 60 bits in 23456789ABCDEFGHJKLMNPQRSTUVWXYZ, three groups of four. Read by the app page and the host. A null code means the input is no id.",
+  "cases": [
+    {
+      "id": "0000000000000000000000000000000000000000000000000000000000000000",
+      "code": "2222 2222 2222"
+    },
+    {
+      "id": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "code": "ZZZZ ZZZZ ZZZZ"
+    },
+    {
+      "id": "5cc02a7826680f999d5aa7eaa44449eb56d740e4fb786e3b80b434687037052c",
+      "code": "DM24 NY38 F29T"
+    },
+    {
+      "id": "423f5ad099cca9c633c4f2c7eb7cf4eeedfdff21e221a1bcda72d96366ebd1f0",
+      "code": "AAZP PN6T TLNW"
+    },
+    {
+      "id": "f1c8903584ceb347617f550c4a25a5cdd90c5ffcf1a31a3b811803c21f0e07e2",
+      "code": "Y96B 2FE6 TUTN"
+    },
+    {
+      "id": "dc968f9df6a276ecd66bcda0a9bc89f9a48946fa131c393fba50b84e7b8fccdc",
+      "code": "VLDA Z9HQ NBVG"
+    },
+    {
+      "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "code": "TM8E TM8E TM8E"
+    },
+    {
+      "id": "5CC02A7826680F999D5AA7EAA44449EB56D740E4FB786E3B80B434687037052C",
+      "code": "DM24 NY38 F29T"
+    },
+    {
+      "id": "  423f5ad099cca9c633c4f2c7eb7cf4eeedfdff21e221a1bcda72d96366ebd1f0\n",
+      "code": "AAZP PN6T TLNW"
+    },
+    {
+      "id": "",
+      "code": null
+    },
+    {
+      "id": "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "code": null
+    },
+    {
+      "id": "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "code": null
+    },
+    {
+      "id": "gfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "code": null
+    },
+    {
+      "id": "02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "code": null
+    }
+  ]
+}
