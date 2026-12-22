@@ -1,3 +1,4 @@
+import { TestMoneyMark } from './testMoney';
 import { t as tr } from '../i18n';
 import { language, t } from '../i18n';
 import { deviceWord, isMobilePlatform } from '../platform';
@@ -95,6 +96,7 @@ export function OwnerApprovals(props: OwnerApprovalsProps) {
           <For each={shown()}>
             {(v) => (
               <li class="owner-approval" data-owner-approval={v.op_id}>
+                <TestMoneyMark />
                 <ul class="owner-approval-terms" data-approval-terms role="list">
                   <For each={termLines(v, props.nameOf)}>{(line, i) => <li classList={{ lead: i() === 0 }}>{line}</li>}</For>
                 </ul>
@@ -253,6 +255,7 @@ export function OwnerApprovalWait(props: {
         <p>
           <strong>{tr('caWaitingForYourApprovalOnYourOtherOwnerDevice')}</strong>{' '}{whereLine(props.where)}</p>
         <ul class="owner-approval-terms" role="list"><For each={termLines(view())}>{(line, i) => <li classList={{ lead: i() === 0 }}>{line}</li>}</For></ul>
+        <TestMoneyMark />
         <Show when={props.after}><p data-approval-wait-after>{props.after}</p></Show>
         <p class="hint" data-approval-wait-expires>{tr('caExpiresIn')}{' '}{clock(left())}{tr('caCancelOnlyStopsWaitingHereTheRequestExpiresBy')}</p>
         <Show when={error()}><p class="err-note" role="alert">{error()}</p></Show>

@@ -1389,6 +1389,9 @@ describe('acting from the track', () => {
     expect(ready).not.toBeNull();
     expect(ready.querySelector('.basis summary')?.textContent).toMatch(/about 1 sat/);
     expect(ready.textContent).not.toMatch(/about 2/);
+    // Said before it is sent, with the time the request itself carries: the same as on its card.
+    expect(ready.querySelector('[data-request-final]')?.textContent).toMatch(/^The request cannot be withdrawn\. It expires /);
+    expect(ready.querySelector('[data-request-final]')?.textContent).toBe(card.querySelector('[data-own-request-open]')?.textContent);
   });
 
   it.each(['invoice', 'keysend'])('explains a refused app %s and keeps its draft', async (method) => {

@@ -1,3 +1,4 @@
+import { TestMoneyMark } from './control/testMoney';
 import { t } from './i18n';
 import { hostText } from './control/hostCopy';
 import { invoke } from '@tauri-apps/api/core';
@@ -1174,6 +1175,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
             fallback={
               <div class="panel funded">
                 <h2>{t('obFundingSeen')}</h2>
+                <TestMoneyMark />
                 <p class="hint">
                   {t('obObservedAmount', fmtAmount(received() * 1000, 'down'))}{t('obFundingNext')}</p>
                 <Show when={fund()!.funding_evidence}>
@@ -1224,6 +1226,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                 <div class="numbers">
                   <strong>{fmtAmount(received() * 1000, 'down')}</strong>{t('obOfAmountSeen', fmtAmount(required() * 1000, 'up'))}
                 </div>
+                <TestMoneyMark />
               </div>
               {/* Waiting for the deposit is true only with an address to send to, below the ceiling, and while the status reads. */}
               <Show when={depositAddress() && !capHeld() && !error()}>
