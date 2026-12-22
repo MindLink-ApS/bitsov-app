@@ -8769,7 +8769,9 @@ function Composer(props: {
         // box's only owner device and the box takes its approval (over the tunnel, or locally on
         // its own Mac, node #820), this press is that approval, and the message goes under it.
         let firstMsat: number | undefined;
-        const selfPlain = !room() && pressDoor && !readmit() && props.actions.knownAtNode?.(peer) !== true
+        // A reply can need it too: on a price_open box, answering someone who wrote first can
+        // cost their entry fee (the box refused it as a first contact, `readmit`). Same approval.
+        const selfPlain = !room() && pressDoor && (readmit() || props.actions.knownAtNode?.(peer) !== true)
           && props.actions.ownerDeviceApproval?.() === true && props.actions.firstContactSelfOffered?.() === true
           && props.actions.firstContactSelfLikely?.() === true && props.actions.firstContactSelfApprove !== undefined;
         if (selfPlain) {
@@ -8850,6 +8852,13 @@ function Composer(props: {
           if (r.ok) props.actions.doorOpened(peer);
           if (r.ok) props.actions.setDoorRefused(peer, null);
           if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer, price: r.error.admission });
+          else if (!r.ok && r.error.code === 'grant_readmission') {
+            // The box wants this contact's door paid first (a reply on a price_open box, or a
+            // reconnect): its quote shows, the words come back, and the next press approves it.
+            if (target() === peer) setDoor(null);
+            setReadmitFor(peer);
+            if (unchanged() && !draft().trim()) { setDraft(text); setDrafted(true); }
+          }
           else if (!r.ok && pressDoor && ['price_changed', 'price_cap_exceeded'].includes(r.error.code)) {
             // A contact not yet admitted refused this total before paying: read
             // their quote again; this cap is never sent again.
@@ -9430,6 +9439,12 @@ function Composer(props: {
       </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{note()}</p>
+      </Show>
+      {/* A reply the box wants paid as a first contact, on the plain path: said as a first-time cost. */}
+      <Show when={readmit() && !viaBudget() && props.actions.firstContactSelfOffered?.() === true && props.actions.firstContactSelfLikely?.() === true ? (readmitPrice() ?? doorQuote()) : null}>
+        {(q) => <p class="hint door-quote" data-reply-first={q().total_msat}>
+          {tr('replyFirstTimeCost', fmtAmount(q().total_msat, 'up'), fmtAmount(q().admission_msat, 'up'), fmtAmount(q().message_msat, 'up'))}
+        </p>}
       </Show>
       <Show when={weeklyHere() && props.actions.weeklyNeeded?.() ? weeklyCard(props.actions) : null}>
         {(w) => <div data-weekly-composer><WeeklyBudgetCard offer={w().offer} actions={w().actions} now={props.now}
@@ -10030,10 +10045,16 @@ function BudgetBar(props: {
             <div class="approval budget-first" data-first-contact>
               <Show when={st().again ? props.door : null}>
                 {(q) => (
+                  <Show when={props.actions.firstContactSelfOffered?.() === true && props.actions.firstContactSelfLikely?.() === true} fallback={
                   <p class="door-quote" data-door-quote={q().total_msat} data-readmit>
                     {who()} {tr('uiReconnectedAndAsksToBeAdmittedAgain')} <strong>{fmtAmount(q().admission_msat, 'up')}</strong>{tr('uiThen')}{' '}
                     <strong>{fmtAmount(q().message_msat, 'up')}</strong> {tr('uiForThisMessage')} <strong>{shownTotal(q().total_msat, [q().admission_msat, q().message_msat, q().max_routing_fee_msat ?? 0])}</strong> {tr('uiInAllIncluding')} {feeCeiling(q().max_routing_fee_msat ?? 0)}{tr('uiNothingIsPaidUntilYouSend')}
-                  </p>
+                  </p>}>
+                    {/* This device approves it on Send: a reply that costs their entry fee once, said as such. */}
+                    <p class="door-quote" data-door-quote={q().total_msat} data-readmit data-reply-first>
+                      {tr('replyFirstTimeCost', fmtAmount(q().total_msat, 'up'), fmtAmount(q().admission_msat, 'up'), fmtAmount(q().message_msat, 'up'))}
+                    </p>
+                  </Show>
                 )}
               </Show>
               <Show when={st().again ? null : props.door}>

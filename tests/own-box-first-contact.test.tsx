@@ -38,13 +38,13 @@ const armed = { id: 'g-fc', ready: true, expires_at_ms: Date.now() + 120_000, ow
   request: { client_id: 'this-mac', grant_op_id: 'g-fc', recipient: A, max_total_msat: 14000, contact_budget_msat: 14000 } };
 const LOCAL = [OWNER_DEVICE_APPROVAL, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_SELF];
 
-function setup(caps: string[]) {
+function setup(caps: string[], newContact = true) {
   const source = sampleSource({ firstLiveMs: 1e9 });
   source.budgetStatus = async () => budget();
   source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + WINDOW, pending: null, window_ms: WINDOW });
   // Someone new: nothing was ever sent to them from here.
   const messages = source.messages.bind(source);
-  source.messages = async (peer, before) => (await messages(peer, before)).filter((m) => m.sender.toLowerCase() !== SAMPLE_OWN_ID.toLowerCase());
+  if (newContact) source.messages = async (peer, before) => (await messages(peer, before)).filter((m) => m.sender.toLowerCase() !== SAMPLE_OWN_ID.toLowerCase());
   const overview = source.nodeOverview.bind(source);
   source.nodeOverview = async () => ({ ...await overview(), capabilities: caps });
   source.deviceKeys = async () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null,
@@ -106,4 +106,30 @@ it('a refused self approval on the plain path sends nothing and keeps the words'
   expect(source.send).not.toHaveBeenCalled();
   expect(element<HTMLTextAreaElement>('[data-composer] textarea').value).toBe('keep me');
   expect(mount.textContent).not.toContain('raw');
+});
+
+it('a reply the box refuses as a first contact (price_open: their entry fee) is approved the same way on the next press', async () => {
+  const source = setup(LOCAL, false);
+  let refused = false;
+  source.send = vi.fn(async (recipient: string) => {
+    if (!refused) { refused = true; throw { code: 'grant_readmission', message: 'host words' }; }
+    return { message_id: 'sent-own', recipient, is_room: false, delivered: true, amount_msat: 14000, sent_at_ms: Date.now() };
+  }) as never;
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
+  type('thanks for writing');
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
+  element<HTMLButtonElement>('[data-send]').click();
+  await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1));
+  // A reply: nothing was asked before the box said what it costs.
+  expect(source.approvalRequest).not.toHaveBeenCalled();
+  // The words come back, the cost is the door's, and it is said as a first-time cost.
+  await vi.waitFor(() => expect(element<HTMLTextAreaElement>('[data-composer] textarea').value).toBe('thanks for writing'));
+  await vi.waitFor(() => expect(element('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('14000'));
+  await vi.waitFor(() => expect(mount.textContent).toContain('the first time'));
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
+  element<HTMLButtonElement>('[data-send]').click();
+  await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(2));
+  expect(source.approvalRequest).toHaveBeenCalledWith({ kind: 'first_contact', terms: { recipient: A, max_total_msat: 14000 } });
+  expect(source.firstContactSelfApprove).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(source.send).mock.calls[1][5]).toBe(14000);
 });
