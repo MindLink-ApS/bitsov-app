@@ -110,6 +110,7 @@
     "allow-invoice-create",
     "allow-invoice-amount",
     "allow-invoice-status",
+    "allow-payment-records",
     "allow-payment-pay",
     "allow-payment-keysend",
     "allow-payment-outcome",
