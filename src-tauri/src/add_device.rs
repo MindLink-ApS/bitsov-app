@@ -377,7 +377,7 @@ pub async fn run(state: &NodeState, input: Input) -> Result<View, ActionError> {
             let signature = device_sign(
                 owner.blob,
                 message,
-                "create a one-use ticket to add a device to your BitSov node".into(),
+                system_words::Sheet::AddDeviceCode.now(),
             )
             .await?;
             #[derive(Deserialize)]
@@ -439,7 +439,7 @@ pub async fn run(state: &NodeState, input: Input) -> Result<View, ActionError> {
             let signature = device_sign(
                 owner.blob,
                 message,
-                "approve the new BitSov device whose four words you compared".into(),
+                system_words::Sheet::ApproveNewDevice.now(),
             )
             .await?;
             reviewed
@@ -766,7 +766,7 @@ pub(super) async fn join_on_platform(state: &NodeState, input: JoinInput, platfo
     let proof = device_sign(
         blob.clone(),
         device::registration_message(&binding.node, &binding.client_id, &record.public_key),
-        "prepare this device for owner approval".into(),
+        system_words::Sheet::PrepareThisDevice.now(),
     )
     .await?;
     let descriptor = state
@@ -829,7 +829,7 @@ pub(super) async fn join_on_platform(state: &NodeState, input: JoinInput, platfo
             &record.public_key,
             &digest,
         ),
-        "confirm this device's comparison words for owner approval".into(),
+        system_words::Sheet::ConfirmThisDevicesWords.now(),
     )
     .await?;
     bound_request(

@@ -92,6 +92,9 @@ mod device_key;
 #[path = "device_key_mobile.rs"]
 mod device_key;
 #[cfg(all(desktop, not(feature = "mobile")))]
+#[path = "box_restart.rs"]
+mod box_restart;
+#[cfg(all(desktop, not(feature = "mobile")))]
 #[path = "local_owner.rs"]
 mod local_owner;
 #[cfg(all(desktop, not(feature = "mobile")))]
@@ -121,6 +124,9 @@ mod weekly_budget;
 mod first_contact_self;
 #[path = "owner_contact.rs"]
 mod owner_contact;
+// The words macOS shows for this app: Touch ID reasons and the app menu, in the app's language.
+#[path = "system_words.rs"]
+mod system_words;
 
 /// Node API bind — konsensus ApiConfig `default_api_addr()` = 127.0.0.1:3141.
 /// Loopback ONLY (Gate G2): never point this at a non-loopback host until a
@@ -409,6 +415,9 @@ struct NodeState {
     /// This app is stopping its own box to start it again: its exit is no surprise.
     #[cfg(all(desktop, not(feature = "mobile")))]
     box_stop_expected: AtomicBool,
+    /// Starts this app's own box again after a crash.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    box_keeper: box_restart::Keeper,
     /// A fresh profile: startup created nothing and waits for the owner to
     /// choose this Mac (`node_setup_local`) or a node at home.
     #[cfg(all(desktop, not(feature = "mobile")))]
@@ -978,9 +987,9 @@ impl NodeState {
         #[cfg(any(mobile, feature = "mobile"))]
         let local_setup_needed = false;
         #[cfg(all(desktop, not(feature = "mobile")))]
-        let box_stopped = self.box_stopped();
+        let (box_stopped, restarting) = (self.box_stopped(), self.box_keeper.restarting());
         #[cfg(any(mobile, feature = "mobile"))]
-        let box_stopped = false;
+        let (box_stopped, restarting) = (false, false);
         let (unlock_state, pending_device) = home_unlock::locked_view(self);
         // A signed Mac package carries the private Keychain entitlement; an
         // unsigned development build does not and says so in owner setup.
@@ -1009,11 +1018,13 @@ impl NodeState {
             link_unreadable: self.link_unreadable.load(Ordering::SeqCst),
             box_slow: self.box_slow.load(Ordering::SeqCst),
             box_stopped,
+            #[cfg(all(desktop, not(feature = "mobile")))]
+            box_end: self.box_keeper.shown(),
             // A transport cooldown pauses reads; it does not revoke pairing. A box whose
             // process is gone answers nothing, so nothing may be sent through it.
             ready: *self.ready.lock().unwrap() && !box_stopped,
             node_id: self.node_id.lock().unwrap().clone(),
-            error: self.error.lock().unwrap().clone(),
+            error: if restarting { None } else { self.error.lock().unwrap().clone() },
             connection_error: self.remote_retry.connection_error(),
         }
     }
@@ -1065,6 +1076,8 @@ impl NodeState {
             box_slow: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
             box_stop_expected: AtomicBool::new(false),
+            #[cfg(all(desktop, not(feature = "mobile")))]
+            box_keeper: Default::default(),
             #[cfg(all(desktop, not(feature = "mobile")))]
             local_setup_needed: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
@@ -1171,8 +1184,11 @@ struct Status {
     link_unreadable: bool,
     /// The box on this computer is starting and has taken longer than a health budget.
     box_slow: bool,
-    /// The box this app started has ended by itself. Nothing starts it again meanwhile.
+    /// The box this app started has ended by itself and is not started again yet.
     box_stopped: bool,
+    /// What becomes of a box that ended: being started again, or why it is not (`box_restart`).
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    box_end: Option<box_restart::Shown>,
     ready: bool,
     node_id: Option<String>,
     error: Option<String>,
@@ -1519,6 +1535,7 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
     let routing_policy = configured_routing_policy(config);
     let network = configured_network(config);
     let child = state.spawn_child(&mut cmd)?;
+    state.box_keeper.runs(&program);
     if let Some(password) = password {
         if owner_password::deliver(child.take_stdin(), password).is_err() {
             stop_supervised_node(&child, Duration::from_secs(1));
@@ -1533,6 +1550,7 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
     // recognized initialization refusal reasons (for explicit repair consent).
     let refused = Arc::new(AtomicBool::new(false));
     let price_refused = Arc::new(AtomicBool::new(false));
+    let words = Arc::new(Mutex::new(box_restart::LastWords::default()));
     let mut readers = Vec::new();
     for (label, pipe) in [
         ("out", child.take_stdout().map(PipeKind::Out)),
@@ -1542,6 +1560,7 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
             let codes = (label == "out").then(|| state.printed_codes.clone());
             let refused = refused.clone();
             let price_refused = price_refused.clone();
+            let words = words.clone();
             readers.push(std::thread::spawn(move || {
                 let reader: Box<dyn std::io::Read + Send> = match pipe {
                     PipeKind::Out(p) => Box::new(p),
@@ -1558,6 +1577,7 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
                     if label == "err" && price_floor::refusal(&line) {
                         price_refused.store(true, Ordering::SeqCst);
                     }
+                    if label == "err" { words.lock().unwrap().hear(&line); }
                     log_node_line(label, &line, local_owner);
                 }
             }));
@@ -1581,6 +1601,7 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
             &waiter,
             status.as_ref().is_ok_and(|status| !status.success()) && refused.load(Ordering::SeqCst),
             status.as_ref().is_ok_and(|status| !status.success()) && price_refused.load(Ordering::SeqCst),
+            box_restart::end_of(&status, &words.lock().unwrap()),
         );
         #[cfg(all(test, unix))]
         if let Some(done) = handle.try_state::<post_rc7_tests::SupervisorExit>() {
@@ -1972,6 +1993,7 @@ async fn restart_node(
 ) -> Result<bool, String> {
     let state = app.state::<NodeState>();
     refuse_external(&state)?;
+    let _changing = state.box_keeper.changing();
     *state.ready.lock().unwrap() = false;
     *state.node_id.lock().unwrap() = None;
     *state.all_in_caps_node.lock().unwrap() = None;
@@ -3693,6 +3715,40 @@ fn app_quit(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
     Err("A phone app is closed from the phone.".into())
 }
 
+/// The page's language, so the Touch ID sheets and the app menu say what the screen says.
+/// Only "en" or "da": the host picks its own fixed words for either.
+#[tauri::command]
+fn app_language(window: WebviewWindow<impl tauri::Runtime>, lang: String) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    let lang = system_words::tell(&lang)?;
+    #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+    {
+        // The dev-only Assistant item lives in the menu Tauri made; leave that menu as it is.
+        if !(assistant_dev_enabled() || assistant_node_enabled()) {
+            let app = window.app_handle();
+            app.set_menu(system_words::app_menu(app, lang).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        }
+    }
+    #[cfg(not(all(target_os = "macos", not(feature = "mobile"))))]
+    let _ = lang;
+    Ok(())
+}
+
+/// The owner's press when a stopped box is not started again by itself. Only claims the start:
+/// the one task of `box_restart` makes it, and the status says how it goes.
+#[tauri::command]
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn box_start_again(window: WebviewWindow<impl tauri::Runtime>, state: State<'_, NodeState>) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    box_restart::press(&state)
+}
+#[tauri::command]
+#[cfg(any(mobile, feature = "mobile"))]
+fn box_start_again(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    Err("A phone has no box of its own to start.".into())
+}
+
 /// The only initialization-repair entry point; no startup/polling path calls it.
 #[tauri::command]
 #[cfg(all(desktop, not(feature = "mobile")))]
@@ -3816,6 +3872,7 @@ async fn node_repair_price_floor(
 async fn start_after_repair(
     app: &AppHandle<impl tauri::Runtime>, state: &NodeState, config: &Path,
 ) -> Result<(), String> {
+    let _changing = state.box_keeper.changing();
     *state.error.lock().unwrap() = None;
     let result = async {
         spawn_node(app, config)?;
@@ -4459,6 +4516,7 @@ async fn identity_restore(
         let outcome = RestoreOutcome { node_id, restart_required: true, restarted: true };
         return Ok(outcome);
     }
+    let _changing = state.box_keeper.changing();
     let restored = request_identity_restore(state.inner(), phrase).await?;
 
     // The node writes the phrase to its data dir and reports restart_required; the
@@ -11269,11 +11327,11 @@ async fn do_device_key_register(state: &NodeState) -> Result<device::DeviceView,
     let message = device::registration_message(&binding.node, &binding.client_id, &record.public_key);
     let name = device::registration_name(std::env::consts::OS);
     let reason = if cfg!(target_os = "macos") {
-        "register this Mac with your BitSov node, so it can approve payments with Touch ID"
+        system_words::Sheet::RegisterThisMac
     } else {
-        "register this device with your BitSov node, so it can approve payments with biometrics"
+        system_words::Sheet::RegisterThisDevice
     };
-    let proof = device_sign(blob, message, reason.into()).await?;
+    let proof = device_sign(blob, message, reason.now()).await?;
     let body = serde_json::json!({"public_key": record.public_key, "name": name, "proof": proof});
     let (status, text) = call_api(state, reqwest::Method::POST, "/pair/device-key", Some(body)).await.map_err(ActionError::node)?;
     if !status.is_success() {
@@ -12942,8 +13000,12 @@ impl NodeState {
         if self.quitting.load(Ordering::SeqCst) {
             return Err("the app is quitting; the node was not started".into());
         }
+        if slot.as_ref().is_some_and(|child| child_is_live(child)) {
+            return Err("the box is already running; no second one was started".into());
+        }
         let child =
             Arc::new(SharedChild::spawn(cmd).map_err(|e| format!("node start failed: {e}"))?);
+        self.box_keeper.started();
         self.box_stop_expected.store(false, Ordering::SeqCst);
         self.sidecar_terminated.store(false, Ordering::SeqCst);
         self.initialization_refused.store(false, Ordering::SeqCst);
@@ -12968,13 +13030,18 @@ impl NodeState {
             && *self.initialization_repair.lock().unwrap() == InitializationRepair::None
     }
 
-    fn record_node_exit(&self, child: &Arc<SharedChild>, initialization_refused: bool, price_floor_refused: bool) {
+    fn record_node_exit(&self, child: &Arc<SharedChild>, initialization_refused: bool, price_floor_refused: bool, end: box_restart::End) {
         let slot = self.child.lock().unwrap();
-        if slot.as_ref().is_some_and(|current| Arc::ptr_eq(current, child)) {
-            self.initialization_refused.store(initialization_refused, Ordering::SeqCst);
-            self.price_floor_refused.store(price_floor_refused, Ordering::SeqCst);
-            self.sidecar_terminated.store(true, Ordering::SeqCst);
-        }
+        if !slot.as_ref().is_some_and(|current| Arc::ptr_eq(current, child)) { return; }
+        self.initialization_refused.store(initialization_refused, Ordering::SeqCst);
+        self.price_floor_refused.store(price_floor_refused, Ordering::SeqCst);
+        // Neither the sign-in nor the paid minutes of the box that is gone outlive it.
+        *self.ready.lock().unwrap() = false;
+        *self.token.lock().unwrap() = None;
+        box_restart::end_paid_minutes(self);
+        // Decided before the end is visible, so no status read finds one without the other.
+        box_restart::ended(self, end);
+        self.sidecar_terminated.store(true, Ordering::SeqCst);
     }
 
     /// Stop the registered node ahead of a restart. It stays registered for the whole
@@ -13644,6 +13711,9 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
     let builder = tauri::Builder::default().plugin(navigation_guard::init());
     #[cfg(all(any(target_os = "macos", target_os = "windows", target_os = "linux"), not(feature = "mobile")))]
     let builder = builder.plugin(tauri_plugin_notification::init());
+    // The app menu in this Mac's language from the start; `app_language` redraws it in the app's.
+    #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+    let builder = builder.menu(|app| system_words::app_menu(app, system_words::Lang::now()));
     #[cfg(all(desktop, not(feature = "mobile")))]
     let builder = builder
         // Voice notes and calls: let the webview use the mic/camera without a
@@ -13683,6 +13753,8 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             local_owner_finalize,
             local_owner_reconcile,
             app_quit,
+            app_language,
+            box_start_again,
             node_setup_local,
             node_repair_initialized,
             node_repair_price_floor,
@@ -13867,6 +13939,8 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             #[cfg(all(feature = "mcp-grant", desktop, not(feature = "mobile")))]
             install_mcp(app)?;
             let handle = app.handle().clone();
+            #[cfg(all(desktop, not(feature = "mobile")))]
+            tauri::async_runtime::spawn(box_restart::keep_running(handle.clone()));
             tauri::async_runtime::spawn(bootstrap_node(handle));
             tauri::async_runtime::spawn(live_bridge(app.handle().clone()));
             Ok(())
@@ -15865,6 +15939,8 @@ mod control_act_tests {
     //! refusal locks the window, and the owner-grant path on a paired node.
     include!("add_device_tests.rs");
     include!("starter_tests.rs");
+    #[cfg(unix)]
+    mod box_restart_flow { use super::*; include!("box_restart_flow_tests.rs"); }
     #[tokio::test]
     async fn rc7_and_malformed_capabilities_refuse_all_variable_sends() {
         for status in [
@@ -35607,6 +35683,8 @@ mod assistant_acl_tests {
                 "local_owner_finalize",
                 "local_owner_reconcile",
                 "app_quit",
+                "app_language",
+                "box_start_again",
                 "node_setup_local",
                 "node_repair_initialized",
                 "node_repair_price_floor",

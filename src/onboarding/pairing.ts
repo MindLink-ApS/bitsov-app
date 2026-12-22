@@ -1,3 +1,4 @@
+import type { BoxEnd } from '../control/boxEnd';
 import { hostText } from '../control/hostCopy';
 import { t } from '../i18n';
 
@@ -66,8 +67,10 @@ export type NodeStatus = {
   link_unreadable?: boolean;
   /** The box on this computer is starting and has taken longer than a minute. */
   box_slow?: boolean;
-  /** The box this app started has ended by itself; nothing starts it again meanwhile. */
+  /** The box this app started has ended by itself and is not running yet again. */
   box_stopped?: boolean;
+  /** What becomes of a box that ended: being started again, or why it is not. */
+  box_end?: BoxEnd | null;
   ready: boolean;
   node_id: string | null;
   error: string | null;

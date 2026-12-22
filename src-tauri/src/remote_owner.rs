@@ -404,7 +404,7 @@ async fn run_pending(state: &NodeState, setup: &mut Setup, input: Input) -> Resu
                     &attempt.record.public_key,
                     &attempt.digest,
                 ),
-                "Confirm the four words match your BitSov box page".into(),
+                system_words::Sheet::SetupWordsMatch.now(),
                 false,
             )
             .await
@@ -788,7 +788,7 @@ async fn resume(state: &NodeState, completion: &mut Completion) -> Result<View, 
         let signature = setup_signature(
             completion.blob.clone(),
             message,
-            "Start your newly configured BitSov box".into(),
+            system_words::Sheet::SetupStartBox.now(),
             true,
         )
         .await

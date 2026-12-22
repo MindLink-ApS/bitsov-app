@@ -833,6 +833,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     remoteAccessReplace: () => Promise.reject(tr('caRemoteAccessIsNotAvailableWithSampleData')),
     nodeSetupLocal: async () => {},
     appQuit: async () => {},
+    boxStartAgain: async () => {},
     nodeRepairInitialized: async () => {},
     nodeRepairPriceFloor: async () => {},
     identityRestore: () => Promise.reject(tr('caRestoreIsNotAvailableWithSampleData')),

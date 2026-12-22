@@ -24,6 +24,17 @@ unsafe extern "C" {
         capacity: usize,
         length: *mut usize,
     ) -> i32;
+    #[cfg(not(feature = "mobile"))]
+    fn bitsov_sheet_language_set(lang: i32);
+}
+
+/// The app's language for the Touch ID sheets the Swift bridge words itself (opening the
+/// box): `Some(true)` Danish, `Some(false)` English. Before it is set, the bridge uses the
+/// language this device speaks.
+#[cfg(not(feature = "mobile"))]
+pub fn set_sheet_language(danish: bool) {
+    // SAFETY: a plain integer; the bridge stores it under its own lock.
+    unsafe { bitsov_sheet_language_set(if danish { 2 } else { 1 }) }
 }
 
 pub fn store(service: &str, bytes: &[u8], secret: bool) -> Result<i32, NulError> {

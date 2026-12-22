@@ -30,6 +30,17 @@ public func bitsov_client_data_protection_available() -> Int32 {
     #endif
 }
 
+/// The reason when the app reads its own pairing, in the app's language once the host has
+/// set it (`sheetSpeaksDanish`). A Mac puts it after "BitSov is trying to"; Face ID on a
+/// phone shows it alone, so there it is a sentence of its own.
+func openAppReason() -> String {
+    #if os(iOS)
+    return sheetSpeaksDanish() ? "Åbn BitSov på denne enhed." : "Open BitSov on this device."
+    #else
+    return sheetSpeaksDanish() ? "åbne BitSov på denne enhed" : "open BitSov on this device"
+    #endif
+}
+
 @_cdecl("bitsov_auth_context_create")
 public func bitsov_auth_context_create(_ reason: UnsafePointer<CChar>?, _ setupFinish: Int32) -> UnsafeMutableRawPointer? {
     guard let reason = reason, let text = String(validatingUTF8: reason), !text.isEmpty else { return nil }
@@ -113,7 +124,7 @@ struct ClientKeychain {
 
     func readData(_ account: String, context supplied: LAContext? = nil) -> (OSStatus, Data?) {
         let context = supplied ?? LAContext()
-        if supplied == nil { context.localizedReason = "Access your BitSov device identity" }
+        if supplied == nil { context.localizedReason = openAppReason() }
         defer { if supplied == nil { context.invalidate() } }
         clientKeychainLock.lock()
         defer { clientKeychainLock.unlock() }

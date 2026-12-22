@@ -33,8 +33,8 @@ const protocol: Record<string, Record<string, string[]>> = {
       'Your node cannot open front doors yet.', 'Your node only connects to peers you added yourself, and a front door does not add one. Nothing was sent.'],
     plainDialFailure: ['front_door_invalid: this is your own front door'],
   },
-  // The host's Touch ID sentence for a contact (device.rs intent_reason), quoted word for word because macOS shows it in English.
-  'control/sendPrompt.ts': { sendPromptReason: ['approve paying up to {0} in total for up to 24 hours, at most {1} per message, to {2}'] },
+  // The host's Touch ID sentence for a contact (device.rs intent_reason_in), quoted word for word in the language the host draws the sheet in.
+  'control/sendPrompt.ts': { sendPromptReason: ['approve paying up to {0} in total for up to 24 hours, at most {1} per message, to {2}', 'godkende at betale op til {0} i alt i op til 24 timer, højst {1} pr. besked, til kontakten {2}…{3}'] },
   'control/readiness.ts': { readinessSource: ['not_ready'], MONEY_NOT_READY: ['Money is not ready yet. Your box will retry automatically.'] },
   'control/polling.ts': { pollingSource: ['Shell closed', 'Shell stopped'] },
   'control/wallet.ts': { artifactActivity: ['Paid an invoice', 'Paid a node directly', 'Invoice · {0}'], activityLabel: ['Invoice · '] },

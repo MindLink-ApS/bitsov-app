@@ -24,6 +24,7 @@
     "allow-local-owner-cancel",
     "allow-local-owner-finalize",
     "allow-local-owner-reconcile",
+    "allow-app-language",
     "allow-node-setup-local",
     "allow-node-repair-initialized",
     "allow-node-repair-price-floor",

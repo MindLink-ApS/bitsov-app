@@ -99,7 +99,7 @@ pub(super) async fn run(state: &NodeState, setup: &mut Setup, input: Input) -> R
                 return Err(invalid("Invalid ticket challenge. Nothing was signed."));
             }
             let message = protocol::ticket_message(&owner.binding.node, &challenge.nonce).map_err(invalid)?;
-            let signature = device_sign(owner.blob, message, "create a one-use second-device ticket".into()).await?;
+            let signature = device_sign(owner.blob, message, system_words::Sheet::SecondDeviceCode.now()).await?;
             #[derive(Deserialize)]
             struct Issued { uri: String, expires_at: i64 }
             let text = request(state, reqwest::Method::POST, "/pair/ticket", Some(serde_json::json!({
@@ -129,7 +129,7 @@ pub(super) async fn run(state: &NodeState, setup: &mut Setup, input: Input) -> R
             let latest: Pending = decode_act("second-device comparison", &text)?;
             if latest != reviewed { return Err(invalid("The comparison changed. Compare again before deciding.")); }
             let signature = device_sign(owner.blob.clone(), reviewed.message(reject),
-                if reject { "reject the second device whose words differ" } else { "approve the second device whose four words you compared" }.into()).await?;
+                if reject { system_words::Sheet::TurnAwaySecondDevice } else { system_words::Sheet::ApproveSecondDevice }.now()).await?;
             validate(&reviewed, &owner, &ctx)?;
             let decision = if reject { "reject" } else { "approve" };
             let text = request(state, reqwest::Method::POST, &format!("/pair/device-key/{op_id}/second-device/{decision}"), Some(serde_json::json!({"approver_key_id":owner.key_id,"signature":signature}))).await?;

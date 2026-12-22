@@ -16,6 +16,8 @@
     "allow-local-owner-finalize",
     "allow-local-owner-reconcile",
     "allow-app-quit",
+    "allow-app-language",
+    "allow-box-start-again",
     "allow-node-setup-local",
     "allow-node-repair-initialized",
     "allow-node-repair-price-floor",

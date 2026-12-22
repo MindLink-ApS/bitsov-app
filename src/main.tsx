@@ -1,4 +1,5 @@
 import { watchSystemLanguage } from './i18n';
+import { tellHostLanguage } from './hostLanguage';
 import { render } from 'solid-js/web';
 import App from './App';
 import { appPlatform } from './platform';
@@ -22,6 +23,7 @@ if (appPlatform() === 'android') {
 applyResolvedTheme(resolveTheme(themePref()));
 watchSystemTheme();
 watchSystemLanguage();
+tellHostLanguage();
 
 const root = document.getElementById('root');
 if (root) render(() => <App />, root);
