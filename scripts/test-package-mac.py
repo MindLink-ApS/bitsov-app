@@ -3,10 +3,12 @@
 import datetime
 import hashlib
 import json
+import os
 import plistlib
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -729,6 +731,42 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("src-tauri/target/release-version.conf.json", build[1])
         self.assertEqual((build[7], build[8]), ("0", "0"), result.stdout)
         self.assertNotIn("RELEASE", result.stdout)
+
+class RedactTests(unittest.TestCase):
+    """release-mac.py redact: a failed release still says why, without who signed it."""
+
+    def redact(self, text, identity="Developer ID Application: Test Person (ABCDE12345)"):
+        env = dict(os.environ, BITSOV_MAC_SIGNING_IDENTITY=identity)
+        return subprocess.run([sys.executable, str(ROOT / "scripts/release-mac.py"), "redact"], input=text, env=env,
+                              text=True, capture_output=True, check=True).stdout
+
+    def test_a_codesign_error_keeps_its_reason(self):
+        log = ("Developer ID Application: Test Person (ABCDE12345): no identity found\n"
+               "Developer ID Application: Test Person (ABCDE12345): ambiguous (matches \"Developer ID Application: "
+               "Test Person (ABCDE12345)\" and \"Developer ID Application: Test Person (ABCDE12345)\" in login.keychain-db)\n"
+               "src/BitSov Beta.app: errSecInternalComponent\n"
+               "error: The timestamp service is not available. (team ABCDE12345)\n")
+        out = self.redact(log)
+        self.assertEqual(out, "[signing identity]: no identity found\n"
+                              "[signing identity]: ambiguous (matches \"[signing identity]\" and \"[signing identity]\" in login.keychain-db)\n"
+                              "src/BitSov Beta.app: errSecInternalComponent\n"
+                              "error: The timestamp service is not available. (team [team])\n")
+
+    def test_lines_that_are_only_the_signer_are_dropped(self):
+        log = ("Executable=/x/BitSov Beta.app/Contents/MacOS/bitsov-app\n"
+               "Authority=Developer ID Application: Test Person (ABCDE12345)\n"
+               "Authority=Developer ID Certification Authority\n"
+               "TeamIdentifier=ABCDE12345\n"
+               "origin=Developer ID Application: Test Person (ABCDE12345)\n"
+               "src/BitSov Beta.app: valid on disk\n")
+        self.assertEqual(self.redact(log), "Executable=/x/BitSov Beta.app/Contents/MacOS/bitsov-app\n"
+                                           "src/BitSov Beta.app: valid on disk\n")
+
+    def test_another_signer_named_in_a_line_is_hidden_too(self):
+        out = self.redact("Apple Development: Someone Else (ZYXWV98765): this identity cannot be used\n")
+        self.assertEqual(out, "[signing identity]: this identity cannot be used\n")
+        self.assertNotIn("ZYXWV98765", out)
+
 
 if __name__ == "__main__":
     unittest.main()

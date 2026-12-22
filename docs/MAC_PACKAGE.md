@@ -385,7 +385,9 @@ versions) must all be `BITSOV_APP_VERSION`.
 
 A release log never names the signing identity or team: the signing output
 is copied through `release-mac.py redact`, and the closing `codesign -dvv` is
-left out.
+left out. Lines that only name the signer (`Authority=`, `TeamIdentifier=`,
+`origin=`) are dropped; in any other line the identity becomes
+`[signing identity]` and its team `[team]`, so a failed signing still says why.
 
 Beside the DMG, `BitSov_<version>_<arch>.dmg.manifest.txt` lists the DMG
 sha256, arch, app commit and version, box tag and sha256, network, the hub id

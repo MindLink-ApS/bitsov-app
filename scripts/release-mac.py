@@ -273,17 +273,34 @@ def cmd_manifest(args):
     return 0
 
 
-IDENTITY_LINE = re.compile(r"^\s*(Authority|TeamIdentifier|origin|Signature|Identifier)=|Developer ID|Apple Development|Apple Distribution|\([A-Z0-9]{10}\)")
+# Lines that say nothing but who signed: dropped whole.
+SIGNER_ONLY = re.compile(r"^\s*(Authority|TeamIdentifier|origin)=")
+# A certificate name inside any other line: "Kind: Name (TEAM)". Up to the first
+# team in brackets, so a quoted name ends where the name does.
+SIGNER_NAME = re.compile(
+    r"(Developer ID Application|Developer ID Installer|Apple Development|Apple Distribution"
+    r"|Mac Developer|3rd Party Mac Developer Application|3rd Party Mac Developer Installer)"
+    r": [^\n\"]*?\([A-Z0-9]{10}\)")
+TEAM = re.compile(r"\(([A-Z0-9]{10})\)\s*$")
 
 
 def cmd_redact(_args):
-    """The signing log, line by line, without the signing identity or team."""
-    identity = os.environ.get("BITSOV_MAC_SIGNING_IDENTITY", "-")
+    """The signing log, line by line, without the signing identity or team.
+
+    A failed codesign names the identity at the start of its error: the
+    name goes, the reason stays.
+    """
+    identity = os.environ.get("BITSOV_MAC_SIGNING_IDENTITY", "-").strip()
+    named = identity not in ("", "-")
+    team = TEAM.search(identity) if named else None
     for line in sys.stdin:
-        if IDENTITY_LINE.search(line):
+        if SIGNER_ONLY.search(line):
             continue
-        if identity not in ("", "-"):
+        if named:
             line = line.replace(identity, "[signing identity]")
+        line = SIGNER_NAME.sub("[signing identity]", line)
+        if team:
+            line = line.replace(team.group(1), "[team]")
         sys.stdout.write(line)
         sys.stdout.flush()
     return 0
