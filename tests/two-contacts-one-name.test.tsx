@@ -13,9 +13,8 @@ import {
   setPetname,
 } from '../src/control/petnames';
 import { peerKnownName, peerPlainName, strangerName } from '../src/control/state';
-import { budgetLeftFor } from '../src/control/sendPrecheck';
 import { setLanguagePref } from '../src/i18n';
-import type { BudgetView, Peer } from '../src/control/types';
+import type { Peer } from '../src/control/types';
 
 const ANNA = 'a1'.repeat(32);
 const OTHER = 'b2'.repeat(32);
@@ -165,20 +164,5 @@ describe('"You can write now" only when what is left covers the price, at a pric
     expect(quoteCost({ kind: 0, own_msat: 0, peer_msat: 2000, peer_age_secs: 900, peer_stale: true, max_routing_fee_msat: 1000 })).toBe(null);
     expect(quoteCost({ kind: 0, own_msat: 0, peer_msat: 2000, peer_age_secs: 5, peer_stale: false, max_routing_fee_msat: 1000 })).toBe(3000);
     expect(quoteCost({ kind: 0, own_msat: 0, peer_msat: null, peer_age_secs: null, peer_stale: false, max_routing_fee_msat: 1000 })).toBe(null);
-  });
-
-  it('what is left: the grant, the contact in it, the week, the day and the contact row', () => {
-    const now = 1_000_000;
-    const view = {
-      paused: false, waiting_for_owner: false, autopay: { state: 'open', open_until_ms: null, ceiling_msat: 50_000, basis: null },
-      preset: 'everyday', ceiling_msat: 40_000, spent_msat: 10_000, unsettled_msat: 0, accounted_msat: 10_000,
-      rows: [{ target: ANNA, room: false, limit_msat: 8_000, spent_msat: 1_000, accounted_msat: 1_000 }],
-      presets: [], window_ms: 86_400_000, max_daily_msat: 100_000,
-      node_grant: { expires_at_ms: now + 60_000, budget_msat: 100_000, remaining_msat: 25_000, per_call_max_msat: 6_000, recipient_left_msat_by_recipient: { [OTHER]: 4_000 } },
-    } as unknown as BudgetView;
-    expect(budgetLeftFor(view, ANNA, now)).toBe(7_000);
-    expect(budgetLeftFor(view, OTHER, now)).toBe(4_000);
-    expect(budgetLeftFor(view, THIRD, now)).toBe(25_000);
-    expect(budgetLeftFor(null, THIRD, now)).toBe(null);
   });
 });

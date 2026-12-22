@@ -87,7 +87,8 @@ import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, typ
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
-import { budgetLeftFor, INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
+import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
+import { bookRemaining, gatedPay, liveGrantLeft, messageSendPath, sendsViaBudget } from './sendPath';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -3359,8 +3360,15 @@ export function ControlCenter(props: Props) {
                       // The largest single active channel: a message is one payment, and a split is not promised.
                       funds: walletKnown() && !errors.wallet && !moneyBlocked() && wallet() ? Math.max(0, ...wallet()!.channels.filter((c) => c.active).map((c) => c.local_balance_msat)) : null,
                       approved: roomCanSpend() && sendGate() === null,
-                      // A yes that is used up does not let one write: what is left for them is compared with the price.
-                      left: (peer: string) => budgetLeftFor(budget(), peer, now()),
+                      // The way Send would pay one message to them, and what is left that way (`messageSendPath`);
+                      // a phone that cannot spend is refused whatever the way.
+                      pay: (peer: string, cost: number | null) => gatedPay(sendGate(peer) === null, messageSendPath({
+                        budget: budget(), target: peer, room: false, costMsat: cost, nowMs: Math.max(now(), Date.now()),
+                        budgetStale: grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)),
+                        spendPending: spend()?.state === 'pending', noEnvelopeFor: noEnvelopeFor(), readmit: false, message: true,
+                        windowOpen: spendLine(spend(), now()).open,
+                        touchable: device()?.state === 'registered' && !deviceApprovalRefused(),
+                      })),
                     })}
                     onWrite={(id) => setTrack({ kind: 'peer', id: id.toLowerCase() })}
                     source={source}
@@ -7808,36 +7816,13 @@ function Composer(props: {
   const gatedFirst = () => phoneGate() !== null && doorWanted();
   const budget = () => props.budget ?? null;
   /** The book's rolling limits apply even when a separate spending window supplies authority. */
-  const appBudgetRemaining = () => {
-    const b = budget();
-    if (!b) return null;
-    const used = b.accounted_msat ?? b.spent_msat + b.unsettled_msat;
-    const ceiling = b.autopay.state === 'open' ? Math.min(b.ceiling_msat, b.autopay.ceiling_msat ?? 0) : b.ceiling_msat;
-    const row = b.rows.find(row => row.target.toLowerCase() === target().toLowerCase() && row.room === room());
-    const contact = row?.limit_msat == null ? null
-      : Math.max(0, row.limit_msat - (row.accounted_msat ?? row.spent_msat + (row.unsettled_msat ?? 0)));
-    return { total: Math.max(0, ceiling - used), contact };
-  };
-  /** The current node grant covers this contact and the displayed send ceiling. */
-  const liveGrantRemaining = (): number | null => {
-    const b = budget();
-    const g = b?.node_grant;
-    const peer = target().toLowerCase();
-    const now = Math.max(props.now, Date.now());
-    const cost = shown().msat;
-    // A first message (or a re-admission) is capped as the node caps the owner's one-time OK;
-    // a file keeps the message cap.
-    const firstContact = firstContactSend(b, peer, room(), readmit(), mode() === 'message');
-    if (props.budgetStale || !g || b?.paused || b?.waiting_for_owner || props.spend?.state === 'pending' ||
-        props.actions.noEnvelopeFor()?.toLowerCase() === peer || g.expires_at_ms <= now || cost === null ||
-        grantPaymentMax(g, firstContact) < cost || (g.envelopes && (g.envelopes[peer] ?? 0) <= now)) return null;
-    let remaining = Math.min(g.remaining_msat, g.recipient_left_msat_by_recipient?.[peer] ?? Infinity);
-    if (b.autopay.state === 'open') {
-      const local = appBudgetRemaining()!;
-      remaining = Math.min(remaining, local.total, local.contact ?? Infinity);
-    }
-    return remaining >= cost ? remaining : null;
-  };
+  const appBudgetRemaining = () => bookRemaining(budget(), target(), room());
+  /** The current node grant covers this contact and the displayed send ceiling (`liveGrantLeft`, as the meet page reads it). */
+  const liveGrantRemaining = (): number | null => liveGrantLeft({
+    budget: budget(), target: target(), room: room(), costMsat: shown().msat, nowMs: Math.max(props.now, Date.now()),
+    budgetStale: !!props.budgetStale, spendPending: props.spend?.state === 'pending', noEnvelopeFor: props.actions.noEnvelopeFor(),
+    readmit: readmit(), message: mode() === 'message',
+  });
   // A door total the node refused before paying: never sent again as the cap.
   // Held by the Shell per contact, so it outlives this composer and other chats.
   const refusedFor = (peer: string) => props.actions.doorRefusedFor(peer);
@@ -7855,12 +7840,9 @@ function Composer(props: {
    * Messages go through the budget unless the owner opened the ten-minute
    * window by hand with no budget approval, or the host has no budget to show.
    */
-  const viaBudget = () => {
-    const b = budget();
-    // Messages and files share budget / window rules; pay & request stay manual.
-    if ((mode() !== 'message' && mode() !== 'file') || !b) return false;
-    return b.paused || b.waiting_for_owner || b.autopay.state === 'open' || (!line().open && !(touchable() && liveGrantRemaining() !== null));
-  };
+  const viaBudget = () =>
+    // Messages and files share budget / window rules; pay & request stay manual. The one decision: `sendsViaBudget`.
+    (mode() === 'message' || mode() === 'file') && sendsViaBudget(budget(), line().open, touchable() && liveGrantRemaining() !== null);
   // A known contact the node would not re-admit from the budget after a
   // reconnect (its grant does not budget them yet): the door card, once more.
   const [readmitFor, setReadmitFor] = createSignal<string | null>(null);
@@ -11229,7 +11211,7 @@ function NewTrack(props: {
   /** An invite was accepted: read the contacts again. */
   onAccepted: () => void;
   /** Most this box can send in one payment now (msat), null when unknown; and whether the owner approved an amount for messages. */
-  payNow: () => { funds: number | null; approved: boolean; left?: (peer: string) => number | null };
+  payNow: () => { funds: number | null; approved: boolean; pay?: (peer: string, cost: number | null) => { approved: boolean; left: number | null } };
   /** Open the conversation with this person. */
   onWrite: (id: string) => void;
   source: Source;
@@ -12123,7 +12105,8 @@ function NewTrack(props: {
     waited: props.now - r.at,
     session: redeemedPeer()?.session === true,
     cost: meetCost(),
-    ...(({ left, ...rest }) => ({ ...rest, left: left?.(r.inviter) ?? null }))(props.payNow()),
+    // Approved and what is left come from the way Send would pay (`gatedPay`); without it, the plain yes.
+    ...(({ pay, ...rest }) => (pay ? { ...rest, ...pay(r.inviter, meetCost()) } : rest))(props.payNow()),
     keepsDialing: props.ownInvites === true,
     remote: props.remote,
   }, r.name);

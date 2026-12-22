@@ -35,29 +35,6 @@ export const KEYSEND_PAYMENTS_TARGET = 'app:keysend-payments';
 
 const satsDown = (msat: number) => groupDigits(String(Math.floor(Math.max(0, msat) / 1000)));
 
-/**
- * What is left to pay a contact now, msat, by the same sums as Send: the live grant and this contact's
- * part of it, the book's rolling week, the day's total and this contact's own row. Null without a
- * budget read. A figure the app does not hold is not a limit.
- */
-export function budgetLeftFor(b: BudgetView | null, peer: string, nowMs: number): number | null {
-  if (!b) return null;
-  const id = peer.toLowerCase();
-  const g = b.node_grant && b.node_grant.expires_at_ms > nowMs ? b.node_grant : null;
-  const theirs = g?.recipient_left_msat_by_recipient?.[id];
-  const total = b.accounted_msat ?? b.spent_msat + b.unsettled_msat;
-  const ceiling = Math.min(b.autopay?.ceiling_msat ?? Infinity, b.ceiling_msat);
-  const row = b.rows.find((r) => !r.room && r.target.toLowerCase() === id);
-  const left = Math.min(
-    g ? g.remaining_msat : Infinity,
-    theirs ?? Infinity,
-    b.week_msat !== undefined ? b.week_msat - (b.week_accounted_msat ?? 0) : Infinity,
-    ceiling - total,
-    row && row.limit_msat !== null ? row.limit_msat - (row.accounted_msat ?? row.spent_msat + (row.unsettled_msat ?? 0)) : Infinity,
-  );
-  return Number.isFinite(left) ? Math.max(0, left) : null;
-}
-
 /** The first check that fails, in one sentence; null when every known check passes. */
 export function sendPrecheck(i: SendPrecheckInput): SendPrecheck | null {
   const fail = (code: SendPrecheckCode, line: string): SendPrecheck => ({ code, line });
