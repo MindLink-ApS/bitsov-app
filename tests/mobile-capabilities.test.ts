@@ -14,6 +14,7 @@ const commands = (raw: string): string[] =>
  * means every app command the computer may call, the phone may call too.
  */
 const desktopOnly: Record<string, string> = {
+  'allow-invite-address-mine': 'reads the network address of the computer the box runs on; a phone runs no box',
   'allow-app-quit': 'quits BitSov, box first, when the box on this computer did not start or has stopped; a phone runs no box',
 };
 
