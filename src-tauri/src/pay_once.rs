@@ -311,6 +311,13 @@ fn refusal(status: u16, body: &str) -> ActionError {
     error
 }
 
+/// Another owner device is enrolled: the box will not take this Mac's own approval of a payment.
+pub(crate) const NOT_ONLY_OWNER: &str = "This Mac is not your box’s only owner device, so it can’t pay a request on its own. Nothing was paid.";
+
+fn not_only_owner() -> ActionError {
+    ActionError::new("approval_forbidden", NOT_ONLY_OWNER)
+}
+
 pub(crate) fn unavailable() -> ActionError {
     ActionError::new("pay_once_unavailable", "Your box can't pay requests yet. Nothing was paid.")
 }
@@ -364,7 +371,11 @@ pub(crate) async fn prepare(state: &NodeState, client: &str, key_id: &str, payme
     if !node_offers(state, CAPABILITY).await {
         return Err(unavailable());
     }
-    weekly_budget::check_single_owner(state, key_id, (now_ms() / 1000) as i64)
+    // The box lets this Mac approve its own payment only while it holds the
+    // box's one owner device key (node: `self_approval` needs
+    // `holds_single_owner_key`); with another owner device the box would make
+    // an operation only that other device may approve. Said before it is asked.
+    weekly_budget::check_single_owner_or(state, key_id, (now_ms() / 1000) as i64, not_only_owner)
         .await
         .map_err(|e| if e.code == owner_approval::KEY_COOLDOWN { key_changed() } else { e })?;
     let asked = match exchange(state, reqwest::Method::POST, "/pair/approval-request", Some(payment.request())).await {
@@ -482,23 +493,122 @@ where
     let journal = locked_spend_journal(state)?;
     let node_id = state.node_id.lock().unwrap().clone().ok_or_else(|| ActionError::new("app_not_ready", "No node identity."))?;
     let body = serde_json::json!({"bolt11": payment.bolt11, "approval_op": op_id});
-    let mut pending = journal.begin_operation(&node_id, "/payments/pay", &body, stated.max_total_msat, None)?;
+    // The whole record, built before anything is written: never a half-made row.
+    let mut pending = journal.unsaved(&node_id, "/payments/pay", &body, stated.max_total_msat)?;
     pending.target = Some(spend_journal::Target::Payment { hash: stated.payment_hash.clone() });
     pending.approval_op = Some(op_id.clone());
     pending.all_in = true;
-    pending.dispatched_at = Some(now_ms());
-    // In this app's own book as the box counts it: held at its most now,
-    // settled at what the box reports, released only when proven unpaid.
-    with_book(state, true, |book| {
-        book.reserve(pending.charge_id(), budget::INVOICE_PAYMENTS, false, stated.max_total_msat, now_ms());
-        Ok(())
-    })?;
     pending.budgeted = true;
-    if let Err(e) = journal.save(&pending) {
-        release_own_reservation(state, pending.charge_id())?;
+    if let Err(e) = hold(state, &journal, &mut pending) {
+        // Nothing was sent: take back exactly this attempt's row and book entry.
+        // If that fails too, the row stays without `dispatched_at` and the next
+        // check clears it (`clear_never_sent`).
+        if !stopped() {
+            let _ = undo(state, &journal, &pending);
+        }
         return Err(e.into());
     }
     Ok(Ready { _money, journal, pending, path, op_id, signature, stated })
+}
+
+/// The writes before the send, in this order, under the money lock:
+///
+/// 1. the complete record, with no `dispatched_at`;
+/// 2. its entry in this app's book, held at its most (settled at what the
+///    box reports, released only when proven unpaid);
+/// 3. the record again, now with `dispatched_at`.
+///
+/// Only [`send`] sends, and only after step 3 succeeded, so a pay-once record
+/// without `dispatched_at` provably never reached the box. Every earlier
+/// pay-once record carried it from its first save. A record with it may have
+/// been sent and is settled only by the box's record of the approval.
+fn hold(state: &NodeState, journal: &Journal, pending: &mut spend_journal::Pending) -> Result<(), ActionError> {
+    fault(1)?;
+    journal.save(pending)?;
+    fault(2)?;
+    with_book(state, true, |book| {
+        book.reserve(pending.charge_id(), budget::INVOICE_PAYMENTS, false, pending.max_msat, now_ms());
+        Ok(())
+    })?;
+    fault(3)?;
+    pending.dispatched_at = Some(now_ms());
+    journal.save(pending)?;
+    fault(4)
+}
+
+/// Takes back an attempt that never reached the box: its own book entry, and
+/// the pending record only while it is still this attempt's. Safe to repeat.
+fn undo(state: &NodeState, journal: &Journal, pending: &spend_journal::Pending) -> Result<(), ActionError> {
+    undo_fault()?;
+    release_own_reservation(state, pending.charge_id())?;
+    if journal.pending()?.is_some_and(|p| p.id == pending.id) {
+        journal.clear()?;
+    }
+    Ok(())
+}
+
+/// A pay-once record that provably never reached the box (no `dispatched_at`,
+/// see [`hold`]): left by a failed undo or a stop between the writes. Cleared,
+/// with its book entry. Run only under the money lock and the journal lock, so
+/// no attempt of this app is between its writes. Any other record is left alone.
+pub(crate) fn clear_never_sent(state: &NodeState, journal: &Journal, pending: &spend_journal::Pending) -> Result<bool, ActionError> {
+    if pending.approval_op.is_none() || pending.dispatched_at.is_some() || pending.accounting_msat.is_some() || pending.paid.is_some() {
+        return Ok(false);
+    }
+    undo(state, journal, pending)?;
+    Ok(true)
+}
+
+#[cfg(not(test))]
+fn fault(_: u8) -> Result<(), ActionError> {
+    Ok(())
+}
+
+#[cfg(not(test))]
+fn stopped() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+fn undo_fault() -> Result<(), ActionError> {
+    Ok(())
+}
+
+/// Tests: make one write before the send fail, its undo fail too, or the app
+/// stop right before it (no undo runs; the next start finds what is on disk).
+#[cfg(test)]
+pub(crate) mod faults {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Fault {
+        Fail(u8),
+        UndoFails(u8),
+        Stop(u8),
+    }
+    thread_local! {
+        pub(crate) static AT: std::cell::Cell<Option<Fault>> = const { std::cell::Cell::new(None) };
+    }
+}
+
+#[cfg(test)]
+fn fault(step: u8) -> Result<(), ActionError> {
+    use faults::Fault::*;
+    match faults::AT.with(|f| f.get()) {
+        Some(Fail(at) | UndoFails(at) | Stop(at)) if at == step => Err(ActionError::node("test fault")),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+fn undo_fault() -> Result<(), ActionError> {
+    match faults::AT.with(|f| f.get()) {
+        Some(faults::Fault::UndoFails(_)) => Err(ActionError::node("test fault")),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+fn stopped() -> bool {
+    matches!(faults::AT.with(|f| f.get()), Some(faults::Fault::Stop(_)))
 }
 
 /// An attempt ready to send: the money lock held, the attempt journaled.

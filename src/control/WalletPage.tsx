@@ -53,6 +53,7 @@ export type WalletActions = {
   approve: () => Promise<void>;
   /** How a request is paid from here (payOnce.ts); absent keeps the window. */
   payPath?: () => PayPath;
+  payCannotText?: () => string;
   /** This app runs its box on this Mac: only what that box can do is offered. */
   oneMac?: () => boolean;
 };
@@ -886,7 +887,7 @@ function SendView(props: {
   const hint = (): string | null => {
     const r = recipient();
     if (r.kind === 'onchain') return props.actions.oneMac?.() === true ? t('payOnchainCannotYet') : t('extraSendingOnChainIsAnOwnerActionAt');
-    if (r.kind === 'invoice' && way() === 'cannot') return t('payCannotYet');
+    if (r.kind === 'invoice' && way() === 'cannot') return props.actions.payCannotText?.() ?? t('payCannotYet');
     if (r.kind === 'node' && way() === 'cannot') return t('payDirectCannotYet');
     if (r.kind === 'unknown' && to().trim()) return t('extraThatIsNotALightningInvoiceOrA');
     if (r.kind === 'invoice' && !read() && !readError()) return t('extraReadingTheInvoice');

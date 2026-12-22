@@ -58,6 +58,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['This pairing cannot approve its own request.', 'Denne parring kan ikke godkende sin egen anmodning.'],
   ['This request is for the requesting device itself. Nothing was signed.', 'Denne anmodning skal godkendes af den enhed, der sendte den. Intet blev underskrevet.'],
   ['This Mac is not the box’s only owner device, so it cannot approve its own weekly budget.', 'Denne Mac er ikke boksens eneste ejerenhed og kan derfor ikke godkende sit eget ugebudget.'],
+  ['This Mac is not your box’s only owner device, so it can’t pay a request on its own. Nothing was paid.', 'Denne Mac er ikke din boks’ eneste ejerenhed, så den kan ikke betale en anmodning alene. Intet blev betalt.'],
   ['Approvals from your devices are paused after a device change. Nothing was approved.', 'Godkendelser fra dine enheder er sat på pause efter en ændring af enheder. Intet blev godkendt.'],
   ['Your node has no weekly budget for this app yet. Nothing was opened.', 'Din boks har endnu intet ugebudget til denne app. Intet blev åbnet.'],
   ['Payments were locked: this app could not save that the request was withdrawn. Nothing was paid. Free up space on this device, then approve again.', 'Betalinger blev låst: appen kunne ikke gemme, at anmodningen blev trukket tilbage. Intet blev betalt. Frigør plads på enheden, og godkend så igen.'],

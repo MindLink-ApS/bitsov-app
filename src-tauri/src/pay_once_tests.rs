@@ -1067,3 +1067,107 @@ async fn a_connection_lost_at_the_send_stays_uncertain_also_after_a_restart() {
     assert!(no_pending_spend(&fresh).is_err(), "Pay stays fenced after a restart");
     assert_eq!(book(&fresh), vec![(p.amount_msat + p.max_fee_msat, false)]);
 }
+
+/// Another owner device is enrolled: the box would make an operation only that
+/// device may approve, so the host says why and never asks the box to pay.
+#[tokio::test]
+async fn another_owner_device_is_said_as_such_and_the_box_is_not_asked() {
+    let (state, seen, server) = scripted(vec![
+        caps(),
+        (line("GET", "/pair/device-keys"), 200, keys(2, &[KEY, "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"], None)),
+    ])
+    .await;
+    let _dir = with_journal(&state);
+    let err = approve_and_pay(&state, "requester", KEY, &payment(), no_prompt).await.unwrap_err();
+    server.await.unwrap();
+    assert_eq!((err.code, err.message.as_str()), ("approval_forbidden", NOT_ONLY_OWNER));
+    assert!(!err.message.contains("weekly"), "{}", err.message);
+    assert!(not_sent_code(err.code));
+    assert_eq!(seen.lock().unwrap().len(), 2, "the box was asked to pay");
+}
+
+fn signs(_: String, _: String) -> std::future::Ready<Result<String, ActionError>> {
+    std::future::ready(Ok("3045".to_string()))
+}
+
+/// A host on the same folder after a restart, talking to `replies`.
+async fn restarted_with(dir: &tempfile::TempDir, replies: Vec<(String, u16, Value)>) -> (Arc<NodeState>, tokio::task::JoinHandle<()>) {
+    let (state, _seen, server) = scripted(replies).await;
+    *state.app_dir.lock().unwrap() = Some(dir.path().to_path_buf());
+    *state.node_id.lock().unwrap() = Some("02".to_owned() + &"cd".repeat(32));
+    (state, server)
+}
+
+/// Each write before the send failing, its undo failing too, and the app
+/// stopping right before each write: nothing is sent, what stays on disk is at
+/// most this attempt's own row without `dispatched_at`, the next check clears
+/// it asking nobody, and then a new payment goes through.
+#[tokio::test]
+async fn a_failed_write_a_failed_undo_or_a_stop_before_the_send_never_blocks_spending() {
+    use faults::Fault::*;
+    let p = payment();
+    for fault in [Fail(1), Fail(2), Fail(3), UndoFails(1), UndoFails(2), UndoFails(3), Stop(1), Stop(2), Stop(3)] {
+        let (state, seen, server) = scripted(up_to_signature(&p)).await;
+        let dir = with_journal(&state);
+        faults::AT.with(|f| f.set(Some(fault)));
+        let err = approve_and_pay(&state, "requester", KEY, &p, signs).await.unwrap_err();
+        faults::AT.with(|f| f.set(None));
+        server.await.unwrap();
+        assert!(not_sent_code(err.code), "{fault:?}: {} ({})", err.code, err.message);
+        assert!(seen.lock().unwrap().iter().all(|(l, _)| *l != approve()), "{fault:?}: sent");
+        if let Some(left) = pending(&state) {
+            assert!(left.dispatched_at.is_none(), "{fault:?}: a row that looks sent");
+            assert_eq!(left.approval_op.as_deref(), Some(OP), "{fault:?}: a half-made row");
+        }
+        if matches!(fault, Fail(_)) {
+            assert!(pending(&state).is_none(), "{fault:?}: the undo left the row");
+            assert_eq!(book(&state), vec![], "{fault:?}: the undo left the book entry");
+        }
+        // The next start: the check clears what never left, and asks nobody.
+        let fresh = restarted(&dir);
+        do_spend_reconcile(&fresh).await.unwrap();
+        assert!(pending(&fresh).is_none(), "{fault:?}: still pending after the check");
+        assert_eq!(book(&fresh), vec![], "{fault:?}: still held after the check");
+        // A new payment goes through.
+        let mut replies = up_to_signature(&p);
+        replies.push((approve(), 200, settled(&p)));
+        let (next, server) = restarted_with(&dir, replies).await;
+        let receipt = approve_and_pay(&next, "requester", KEY, &p, signs).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(receipt.status, "settled", "{fault:?}");
+        assert!(pending(&next).is_none(), "{fault:?}");
+        assert_eq!(book(&next), vec![(1_012, true)], "{fault:?}");
+    }
+}
+
+/// A stop after the last save, right before the send: it may have been sent
+/// as far as anyone can tell later, so only the box's record of the approval
+/// settles it, never the start-up check.
+#[tokio::test]
+async fn a_stop_after_the_last_save_is_settled_only_by_the_boxs_record() {
+    use faults::Fault::*;
+    let p = payment();
+    let (state, seen, server) = scripted(up_to_signature(&p)).await;
+    let dir = with_journal(&state);
+    faults::AT.with(|f| f.set(Some(Stop(4))));
+    approve_and_pay(&state, "requester", KEY, &p, signs).await.unwrap_err();
+    faults::AT.with(|f| f.set(None));
+    server.await.unwrap();
+    assert!(seen.lock().unwrap().iter().all(|(l, _)| *l != approve()));
+    assert!(pending(&state).is_some_and(|k| k.dispatched_at.is_some()));
+    // The box still holds the approval open: nothing is proven, the attempt stays.
+    let (fresh, server) = restarted_with(&dir, vec![(approval(), 200, statement(&p))]).await;
+    do_spend_reconcile(&fresh).await.unwrap_err();
+    server.await.unwrap();
+    assert!(pending(&fresh).is_some(), "cleared without the box's word");
+    assert!(no_pending_spend(&fresh).is_err());
+    assert_eq!(book(&fresh), vec![(p.amount_msat + p.max_fee_msat, false)]);
+    // The box says it ran out unused: now it goes.
+    let mut expired = statement(&p);
+    expired["status"] = json!("expired");
+    let (later, server) = restarted_with(&dir, vec![(approval(), 200, expired)]).await;
+    do_spend_reconcile(&later).await.unwrap();
+    server.await.unwrap();
+    assert!(pending(&later).is_none());
+    assert_eq!(book(&later), vec![]);
+}

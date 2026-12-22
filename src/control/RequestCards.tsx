@@ -38,6 +38,8 @@ export function RequestCard(props: {
   check?: JSX.Element;
   /** This box cannot pay a request at all (payOnce.ts): no Pay, one line, and the code for another wallet. */
   cannotPay?: boolean;
+  /** Why this box cannot pay it from here; default: it cannot pay requests yet. */
+  cannotWhy?: string;
   /** A payment of it with no answer holds back every other request at this box (its one-payment approval). */
   holdsOthers?: boolean;
   onPay: (bolt11: string) => void;
@@ -96,7 +98,7 @@ export function RequestCard(props: {
           <button type="button" class="soft" data-request-ask disabled={asking()} onClick={() => void ask()}>{tr('chatRequestAskAgain')}</button>
         </Match>
         <Match when={state() === 'payable' && props.cannotPay}>
-          <span class="hint" role="status" data-request-cannot>{tr('payCannotYet')} {tr('requestPayElsewhere')}</span>
+          <span class="hint" role="status" data-request-cannot>{props.cannotWhy ?? tr('payCannotYet')} {tr('requestPayElsewhere')}</span>
           <span class="hint">{expiresWhen(props.inv.expires_at_ms, props.now)}</span>
           <RequestQr bolt11={props.inv.bolt11} />
           <CopyInvoice bolt11={props.inv.bolt11} />

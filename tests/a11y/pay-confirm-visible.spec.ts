@@ -28,10 +28,13 @@ sampleSource = (opts) => {
   return s;
 };`;
 
+// A long note of the payer's own: on the small phone the review then has to scroll on any
+// font, so that case always proves the scrolling path. The others must fit at 100%.
+const LONG_NOTE = 'Tak for kaffen, for frokosten i går og for at du kørte mig hjem bagefter. Det var en rigtig god dag. Vi ses snart igen, og næste gang er det min tur til at give.';
 const SCREENS = [
-  { name: 'mac', width: 1280, height: 800, phone: false, large: 21 },
-  { name: 'phone', width: 393, height: 852, phone: true, large: 25.5 },
-  { name: 'small phone', width: 375, height: 667, phone: true, large: 25.5 },
+  { name: 'mac', width: 1280, height: 800, phone: false, large: 21, note: 'Tak for kaffen', fits: true },
+  { name: 'phone', width: 393, height: 852, phone: true, large: 25.5, note: 'Tak for kaffen', fits: true },
+  { name: 'small phone', width: 375, height: 667, phone: true, large: 25.5, note: LONG_NOTE, fits: false },
 ] as const;
 type Screen = (typeof SCREENS)[number];
 
@@ -52,13 +55,13 @@ async function openChat(page: Page, screen: Screen, rootPx = 0) {
   await expect(page.locator(BAR)).toBeVisible();
 }
 
-async function openPay(page: Page) {
+async function openPay(page: Page, note = 'Tak for kaffen') {
   await page.locator('[data-composer-plus]').click();
   await page.locator('[data-composer-mode="pay"]').click();
   await page.getByRole('tab', { name: 'Direkte', exact: true }).click();
   await page.locator('[data-pay-amount]').fill('400');
   await page.locator('[data-pay-pubkey]').fill(NODE);
-  await page.locator('[data-pay-note]').fill('Tak for kaffen');
+  await page.locator('[data-pay-note]').fill(note);
 }
 
 async function openReview(page: Page) {
@@ -95,7 +98,8 @@ for (const screen of SCREENS) {
       test(`${large ? 'large text' : '100%'}: the confirm button is on screen and the review can be read`, async ({ page }) => {
         await openChat(page, screen, large ? screen.large : 0);
         await page.locator('[data-message-draft]').fill(DRAFT);
-        await openPay(page);
+        // Large text scrolls anyway; the long note there would be taller than the window itself.
+        await openPay(page, large ? 'Tak for kaffen' : screen.note);
         await expect.soft(page.locator(BAR), 'the message box steps aside').toBeHidden();
         expect.soft(await reachable(page, PAY), 'Pay is on top').toBe(true);
         await page.locator(PAY).click();
@@ -107,13 +111,14 @@ for (const screen of SCREENS) {
         const scrolls = await body.evaluate((el) => el.scrollHeight > el.clientHeight + 1);
         expect(await body.evaluate((el) => el.scrollTop), 'the review opens at its first line').toBe(0);
         expect(await page.locator('[data-pay-back]').evaluate((el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getClientRects().length; }), 'Back is one whole word').toBe(1);
-        if (!large) expect(scrolls, 'it fits without scrolling').toBe(false);
+        if (!large) expect(scrolls, screen.fits ? 'it fits without scrolling' : 'the long note makes it scroll').toBe(!screen.fits);
         for (const end of ['top', 'bottom'] as const) {
           await body.evaluate((el, to) => { el.scrollTop = to === 'top' ? 0 : el.scrollHeight; }, end);
           expect(await reachable(page, CONFIRM), `confirm, text at its ${end}`).toBe(true);
           expect(await reachable(page, '[data-pay-back]'), `back, text at its ${end}`).toBe(true);
         }
-        for (const sel of ['[data-payee]', '[data-review-amount]', '[data-review-total]']) {
+        // Every part of the review, each reachable and readable with nothing over it, the button on screen.
+        for (const sel of ['[data-payee]', '[data-test-money]', '[data-review-amount]', '[data-review-fee]', '[data-review-total]', '[data-review-note]', '[data-review-no-take-back]']) {
           if (scrolls) await page.locator(`[data-pay-review] ${sel}`).evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
           else await body.evaluate((el) => { el.scrollTop = 0; });
           expect(await readable(page, `[data-pay-review] ${sel}`), `${sel} can be read`).toBe(true);

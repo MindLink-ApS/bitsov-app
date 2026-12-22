@@ -1009,6 +1009,41 @@ describe('a request in chat', () => {
     expect($('[data-message="in-1"] [data-request-pay]')).toBeNull();
   });
 
+  // The box takes this Mac's own approval of a payment only while it is the box's one
+  // owner device. With another one enrolled, Pay is not offered and the reason is the true one.
+  it.each([
+    ['en', 'Another device of yours also approves for your box, so this Mac can’t pay a request on its own.'],
+    ['da', 'En anden af dine enheder godkender også for din boks, så denne Mac kan ikke betale en anmodning alene.'],
+  ] as const)('%s: another owner device enrolled: no Pay, its own reason, and the box is never asked', async (lang, line) => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const host = stubHost(oneMac(['owner_device_approval_v1', 'owner_device_approval_local_self_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      owner_device_keys: () => ({ device_approvals: 'enabled', local_owner_device: true, owner_device_count: 2, device_keys: [], owner_key_cooldown_until: null, self_approval_cooldown_until: null }),
+      payment_pay_once: () => { throw { code: 'node', message: 'never asked' }; },
+    }));
+    await openShell();
+    setLanguagePref(lang);
+    try {
+      await vi.waitFor(() => expect(text('[data-message="in-1"] [data-request-cannot]')).toContain(line));
+      expect($('[data-message="in-1"] [data-request-pay]')).toBeNull();
+      expect(text('[data-message="in-1"]')).not.toMatch(/weekly budget|ugebudget/);
+      expect(host.used('payment_pay_once')).toHaveLength(0);
+    } finally {
+      setLanguagePref('en');
+    }
+  });
+
+  it('one owner device: Pay is offered as before', async () => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    stubHost(oneMac(['owner_device_approval_v1', 'owner_device_approval_local_self_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      owner_device_keys: () => ({ device_approvals: 'enabled', local_owner_device: true, owner_device_count: 1, device_keys: [], owner_key_cooldown_until: null, self_approval_cooldown_until: null }),
+    }));
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    expect($('[data-message="in-1"] [data-request-cannot]')).toBeNull();
+  });
+
   it('a device code on another route stays as it was: not proof by itself', () => {
     expect(provenUnpaid('device_cancelled')).toBe(false);
   });

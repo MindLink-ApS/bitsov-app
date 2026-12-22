@@ -492,6 +492,8 @@ export type Actions = {
   pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number, payee?: string) => Promise<Outcome<PaymentReceipt>>;
   /** How a request is paid from here (payOnce.ts); absent keeps today's path. */
   payPath?: () => PayPath;
+  /** Why a request cannot be paid from here, when `payPath` says it cannot. */
+  payCannotText?: () => string;
   /** This app runs its box on this Mac (payOnce.ts): only what that box can do is offered. */
   oneMac?: () => boolean;
   keysend: (t: TrackRef, pubkey: string, msat: number, memo: string, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
@@ -1285,6 +1287,8 @@ export function ControlCenter(props: Props) {
   const localSelf = () => localSelfOffered() && deviceKeys()?.local_owner_device === true;
   /** This device's own key and the box's owner devices are read: remotely, or locally where the box can take self approvals. */
   const keysReadable = () => approvalsCapable() || localSelfOffered();
+  /** Another owner device is enrolled: the box will not take this Mac's own approval of a payment (node: self_approval). */
+  const notOnlyOwner = () => { const k = keysReadable() ? deviceKeys() : null; return typeof k?.owner_device_count === 'number' && k.owner_device_count > 1; };
   // A failed read is said, never shown as "nothing is waiting", and stale entries go.
   const [approvalsError, setApprovalsError] = createSignal<string | null>(null);
   // Kept outcomes outlive the Settings panel (Node → Body → Node), until Dismiss.
@@ -2804,7 +2808,9 @@ export function ControlCenter(props: Props) {
       return offer && props.localOwner === true && props.remote !== true ? { ...offer, onThisMac: true } : offer;
     },
     weeklyNeeded,
-    payPath: () => payPath(overview()?.capabilities, props.localOwner === true && props.remote !== true),
+    // The box takes this Mac's own approval of a payment only while it is the box's one owner device.
+    payPath: () => { const p = payPath(overview()?.capabilities, props.localOwner === true && props.remote !== true); return p === 'one_approval' && notOnlyOwner() ? 'cannot' : p; },
+    payCannotText: () => (notOnlyOwner() ? tr('payCannotNotOnlyOwner') : tr('payCannotYet')),
     oneMac: () => props.localOwner === true && props.remote !== true,
     weeklyBox,
     approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, boxNowMs(ownId(), now())),
@@ -3048,7 +3054,7 @@ export function ControlCenter(props: Props) {
       // On the box's own Mac a request is paid by one approval for exactly it,
       // or not at all: never through a spend window that cannot pay it.
       const path = actions.payPath?.() ?? 'window';
-      if (path === 'cannot') return { ok: false, error: { code: 'pay_once_unavailable', message: tr('payCannotYet') } };
+      if (path === 'cannot') return { ok: false, error: { code: 'pay_once_unavailable', message: actions.payCannotText?.() ?? tr('payCannotYet') } };
       paymentGeneration++;
       const box = props.ownId;
       const hash = invoicePaymentHash(bolt11);
@@ -4834,6 +4840,7 @@ function Conversation(props: {
                         readInvoice={props.track.kind === 'peer' ? props.actions.readInvoice : undefined}
                         paidInvoices={paidInvoices()}
                         payCannot={props.actions.payPath?.() === 'cannot'}
+                        payCannotWhy={props.actions.payCannotText?.()}
                         payHolds={props.actions.payPath?.() === 'one_approval'}
                         records={records}
                         callActions={props.actions}
@@ -4963,6 +4970,7 @@ function MessageView(props: {
   paidInvoices?: Map<string, { status: string; at: number }>;
   /** This box cannot pay a request at all: request cards offer no Pay, only the code for another wallet. */
   payCannot?: boolean;
+  payCannotWhy?: string;
   /** A payment with no answer holds back the others (the box's one-payment approval). */
   payHolds?: boolean;
   /** The box's own payment record for the requests in this thread. */
@@ -5058,7 +5066,7 @@ function MessageView(props: {
         </Show>}
       >
         {(inv) => <RequestCard inv={inv()} name={moneyName(props.nameOf, props.m.sender)} now={props.now ?? Date.now()} blocked={!!props.moneyBlocked}
-          records={props.records} session={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} cannotPay={props.payCannot} holdsOthers={props.payHolds}
+          records={props.records} session={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} cannotPay={props.payCannot} cannotWhy={props.payCannotWhy} holdsOthers={props.payHolds}
           payee={<PayeeLine payee={inv().payee} peer={props.m.sender} name={moneyName(props.nameOf, props.m.sender)} />}
           check={<Show when={props.callActions}>{(acts) => <Reconcile actions={acts()} hasPending />}</Show>} />}
       </Show>
@@ -8039,7 +8047,7 @@ function Composer(props: {
     : payKind() === 'invoice' ? props.actions.payPath?.() ?? 'window'
     : directPath(props.actions.oneMac?.() === true));
   /** Why this pay press cannot pay from here, in one plain line. */
-  const cannotLine = () => (payKind() === 'keysend' ? tr('payDirectCannotYet') : tr('payCannotYet'));
+  const cannotLine = () => (payKind() === 'keysend' ? tr('payDirectCannotYet') : props.actions.payCannotText?.() ?? tr('payCannotYet'));
   /** A spend window must be opened before this press can spend. */
   const windowClosed = () => !line().open && payWay() === 'window';
   const target = () => (props.track as { id: string }).id;
@@ -10245,7 +10253,7 @@ function Composer(props: {
                         <div><dt>{tr('uiNetworkFee')}</dt><dd data-review-fee>{tr('uiUpTo178')} {fmtAmount(routingFee(rv().msat), 'up')}</dd></div>
                         <div><dt>{tr('uiTotalAtMost')}</dt><dd data-review-total>{shownTotal(allIn(rv().msat), [rv().msat, routingFee(rv().msat)])}</dd></div>
                         <Show when={rv().kind === 'keysend' && (rv() as { memo: string }).memo.trim()}>
-                          <div><dt>{tr('uiNote')}</dt><dd>{(rv() as { memo: string }).memo.trim()}</dd></div>
+                          <div><dt>{tr('uiNote')}</dt><dd data-review-note>{(rv() as { memo: string }).memo.trim()}</dd></div>
                         </Show>
                       </dl>
                       <span class="basis">{tr('uiYouPayTheRealFeeNeverAboveThis')}</span>

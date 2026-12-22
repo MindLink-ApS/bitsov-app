@@ -7258,6 +7258,10 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
     // list below: an earlier failed try at the same invoice is there too, and
     // would read as proof while this approval may still go through.
     if pending.approval_op.is_some() {
+        // Provably never sent (see pay_once::hold): only its own row and book entry go.
+        if pay_once::clear_never_sent(state, &journal, &pending)? {
+            return Ok(UNPAID_RELEASE_FINISHED.into());
+        }
         if let Some(done) = pay_once::settle(state, &journal, &mut pending).await? {
             return Ok(done);
         }
