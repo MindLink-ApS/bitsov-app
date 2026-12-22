@@ -1,5 +1,5 @@
-import { copy, language, t as tr } from '../i18n';
-import { HOST_COPY_DA, nodeTail } from './hostCopy';
+import { language, t as tr } from '../i18n';
+import { isAppText, nodeTail } from './hostCopy';
 /**
  * Soften backend refusal codes so the UI never shows raw snake_case strings
  * as the primary message. Details stay available behind a tap.
@@ -23,28 +23,6 @@ export function splitNodeText(message: string): SoftenedError | null {
   return split && { summary: split.line, detail: split.text, money: true };
 }
 
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-let danishLines: { whole: Set<string>; filled: RegExp[] } | undefined;
-/** A line the app has in Danish: its own copy, or the host's sentence translated (`HOST_COPY_DA`). */
-function knownDanishLine(line: string): boolean {
-  if (!danishLines) {
-    const all = [...Object.values(copy.da), ...HOST_COPY_DA.map(([, da]) => da)];
-    const slot = /\{\d*\}/;
-    danishLines = {
-      whole: new Set(all.filter((da) => !slot.test(da))),
-      // A template needs words of its own (three or more) to say a line is Danish: "{0} og {1}" says nothing.
-      filled: all.filter((da) => slot.test(da) && (da.replace(/\{\d*\}/g, '').match(/\p{L}{2,}/gu) ?? []).length >= 3).map((da) => new RegExp(`^${escape(da).replace(/\\\{\d*\\\}/g, '[\\s\\S]+?')}$`)),
-    };
-  }
-  return danishLines.whole.has(line) || danishLines.filled.some((re) => re.test(line));
-}
-/** Danish as a whole, or sentence by sentence as `hostText` joins the host's lines. */
-function knownDanish(message: string): boolean {
-  if (knownDanishLine(message)) return true;
-  const parts = message.split(/(?<=[.!?])\s+/);
-  return parts.length > 1 && parts.every(knownDanishLine);
-}
-
 /**
  * Map host/node error text to a calm summary (+ optional detail).
  * `fallback` replaces only the generic summary for technical text; money text is never replaced.
@@ -56,8 +34,9 @@ export function softenError(raw: unknown, fallback?: string): SoftenedError {
   const split = splitNodeText(m);
   if (split) return split;
   // In Danish a host sentence with no translation is never shown as it came: one honest
-  // general line, the sentence under Details. English is shown as the host wrote it.
-  const untranslated = language() === 'da' && !knownDanish(m);
+  // general line, the sentence under Details. Text the app made or translated carries a
+  // mark (`isAppText`) and is shown; only the rest is judged. English is unchanged.
+  const untranslated = language() === 'da' && !isAppText(m);
 
   // Preserve the entire money warning. In particular, transport/address text
   // inside an unknown or settled outcome must not turn it into a connection error.
@@ -91,7 +70,8 @@ export function softenError(raw: unknown, fallback?: string): SoftenedError {
     return { summary: tr('caWeCouldNotConnectToYourNode'), detail: m };
   }
 
-  const technical = (text: string) => /[a-z0-9]+_[a-z0-9_]+|\b(?:Error|TypeError):|[{}\n]|(?:https?:|bitsov:)\/\/|(?:^|\s)\/[\w/.-]+|\b[45]\d\d\b|\b[a-f0-9]{16,}\b|\b[\w.-]+:\d{2,5}\b/i.test(text);
+  // host:port, never a clock: "kl. 10:00" / "at 10:00" is the person's time (the week refusal).
+  const technical = (text: string) => /[a-z0-9]+_[a-z0-9_]+|\b(?:Error|TypeError):|[{}\n]|(?:https?:|bitsov:)\/\/|(?:^|\s)\/[\w/.-]+|\b[45]\d\d\b|\b[a-f0-9]{16,}\b|\b(?!\d{1,2}:\d{2}\b)[\w.-]+:\d{2,5}\b/i.test(text);
   // Known refusals may carry readable advice, but never surface a raw dump.
 
   const coded = /^([a-z][a-z0-9_]+):\s*(.+)$/is.exec(m);

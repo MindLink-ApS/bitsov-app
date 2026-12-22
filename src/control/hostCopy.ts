@@ -1,4 +1,4 @@
-import { language } from '../i18n';
+import { copy, language } from '../i18n';
 import { HOST_COPY_MONEY_DA } from './hostMoneyCopy';
 
 /**
@@ -720,7 +720,56 @@ export function nodeTail(message: string): { line: string; text: string } | null
   return null;
 }
 
+/**
+ * A mark on text that reaches `softenError`: made by the app (translated by `hostText`,
+ * or joined from such parts) or raw (the host's own words, no Danish). Only text the app
+ * made, or its own copy, counts as the app's; everything else is judged, so a host line
+ * that never passed `hostText` is still caught. A string carries no mark of its own, so
+ * the marks are kept here by value, for the last few hundred texts.
+ */
+const MARKS_KEPT = 500;
+const marks = new Map<string, 'raw' | 'made'>();
+function mark(text: string, kind: 'raw' | 'made') {
+  const key = text.trim();
+  marks.delete(key);
+  marks.set(key, kind);
+  if (marks.size > MARKS_KEPT) marks.delete(marks.keys().next().value!);
+}
+/** Text the app made or translated, or its own copy: shown as it stands, never judged. */
+export function isAppText(text: string): boolean {
+  const key = text.trim();
+  const kind = marks.get(key);
+  return kind === 'made' || (kind !== 'raw' && isAppCopy(key));
+}
+/** `joined` is made from `from` and the app's own words: the app's if `from` was, else raw. */
+export function markJoined(from: string, joined: string): string {
+  mark(joined, isAppText(from) ? 'made' : 'raw');
+  return joined;
+}
+
+let appLines: { whole: Set<string>; filled: RegExp[] } | undefined;
+/**
+ * The app's own words (its copy, either language), passed back through `hostText`, as
+ * an error the page threw itself: never marked raw. A template needs three words of
+ * its own to count: "{0} og {1}" says nothing.
+ */
+function isAppCopy(text: string): boolean {
+  if (!appLines) {
+    const all = [...Object.values(copy.da), ...Object.values(copy.en)];
+    const slot = /\{\d*\}/;
+    appLines = {
+      whole: new Set(all.filter((line) => !slot.test(line))),
+      filled: all.filter((line) => slot.test(line) && (line.replace(/\{\d*\}/g, '').match(/\p{L}{2,}/gu) ?? []).length >= 3)
+        .map((line) => new RegExp(`^${escape(line).replace(/\\\{\d*\\\}/g, '[\\s\\S]+?')}$`)),
+    };
+  }
+  return appLines.whole.has(text) || appLines.filled.some((re) => re.test(text));
+}
+
 /** The refusal in the app's language: Danish where the host's exact text is known, otherwise as the host wrote it. */
 export function hostText(message: string, lang: string = language()): string {
-  return lang === 'da' ? danish(message, 0) : message;
+  const da = danish(message, 0);
+  if (da !== message) mark(da, 'made');
+  else if (marks.get(message.trim()) !== 'made' && !isAppCopy(message.trim())) mark(message, 'raw');
+  return lang === 'da' ? da : message;
 }

@@ -1,5 +1,5 @@
 import { cleanSelfName, shownSelfName } from './selfName';
-import { hostText } from './hostCopy';
+import { hostText, markJoined } from './hostCopy';
 import { t as tr } from '../i18n';
 import { betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimits';
 import { t, possessive } from '../i18n';
@@ -274,7 +274,8 @@ export function asActionError(e: unknown): ActionError {
     // The rolling week: when it has room again, in the person's words, when the host knows.
     if (code === 'week_exhausted' && msat(opens_at_ms) && opens_at_ms > 0) {
       out.opens_at_ms = opens_at_ms;
-      out.message = `${out.message} ${tr('budgetWeekOpensAt', day(opens_at_ms), clock(opens_at_ms))}`;
+      // Joined from the host's line and the app's own: judged as that line was (`markJoined`).
+      out.message = markJoined(out.message, `${out.message} ${tr('budgetWeekOpensAt', day(opens_at_ms), clock(opens_at_ms))}`);
     }
     if (undelivered && msat(undelivered.paid_msat)) {
       out.undelivered = {
