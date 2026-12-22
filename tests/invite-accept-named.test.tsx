@@ -660,22 +660,29 @@ describe('accepting and making invites', () => {
     }, 20_000);
 
     it('a contacts read that answers after a newer one does not put the old list back', async () => {
-      const slow = { on: false };
+      const slow = { on: false, refuse: false };
       const late: (() => void)[] = [];
       const { host, state } = await refusedWhileListed({
         peers_list: () => (slow.on ? new Promise((done) => { late.push(() => done([robin, inviter(false)])); }) : [robin, inviter(true)]),
+        price_quote: (args) => {
+          if (slow.refuse && args?.peer === A) throw '/pricing failed (400): Recipient is offline.';
+          return { kind: 0, own_msat: 1000, peer_msat: 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false };
+        },
       });
       state.hold = false;
-      slow.on = true;
       const reads = () => host.used('peers_list').length;
-      let before = reads();
+      // The regular read is asked and does not answer yet.
+      slow.on = true;
       await vi.advanceTimersByTimeAsync(16_000);
-      await waitFor(() => expect(reads()).toBeGreaterThan(before));
+      await waitFor(() => expect(late.length).toBe(1));
+      // A refusal asks for the list again, and that one answers at once.
       slow.on = false;
-      before = reads();
-      await vi.advanceTimersByTimeAsync(16_000);
-      await waitFor(() => expect(reads()).toBeGreaterThan(before));
-      late.forEach((answer) => answer());
+      slow.refuse = true;
+      const before = reads();
+      await openChat(A);
+      await waitFor(() => expect(reads()).toBe(before + 1));
+      await openChat(C);
+      late[0]();
       await vi.advanceTimersByTimeAsync(100);
       expect(text('[data-failed-reason]')).toContain('They are connected now.');
     }, 20_000);
