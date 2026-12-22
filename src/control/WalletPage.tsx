@@ -633,7 +633,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
     if (!inv) return null;
     const logged = received();
     if (check() === 'unknown') return tr('caInvoiceStateUnknown');
-    return logged ? statusWords(logged, props.now) : t('extraWaitingToBePaid');
+    return logged ? statusWords(logged, props.now) : t(inv.expires_at_ms <= props.now ? 'extraExpired' : 'extraWaitingToBePaid');
   };
   const uri = () => {
     const a = address();
@@ -643,12 +643,14 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
   };
 
   // A made invoice stays visible and usable until it is paid or expires, even once it takes the last room under the ceiling.
+  // Once expired nobody can pay it: no QR, no invoice text, nothing to copy; only that it expired, and a new request.
+  const expired = () => received()?.status !== 'paid' && (invoice()?.expires_at_ms ?? Infinity) <= props.now;
   const ShownInvoice = () => (
     <Show when={invoice()}>
       {(inv) => (
         <div class="wallet-request" data-receive-invoice data-receive-status={status() ?? ''}>
           <Show when={received()?.status === 'paid'} fallback={<>
-            <QR value={inv().bolt11.toUpperCase()} label={t('receiveInvoiceQR')} />
+            <Show when={!expired()}><QR value={inv().bolt11.toUpperCase()} label={t('receiveInvoiceQR')} /></Show>
             <span class="wallet-request-amount"><AmountWithExact msat={inv().amount_msat} round="down" /></span>
           </>}>
             <SettledPayment direction="received" msat={received()?.msat ?? null} />
@@ -656,9 +658,9 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
           <span class="wallet-status" classList={{ ok: received()?.status === 'paid' }} data-receive-state>{status()}</span>
           <Show when={check() === 'unread'}><p class="hint" role="status" data-receive-unread>{tr('caInvoiceNotChecked')}</p></Show>
           <Show when={check() === 'unknown'}><p class="hint" role="status" data-receive-unknown>{tr('caInvoiceUnknownHint')}</p></Show>
-          <code class="address" data-bolt11>{inv().bolt11}</code>
+          <Show when={!expired()}><code class="address" data-bolt11>{inv().bolt11}</code></Show>
           <div class="row wallet-request-actions">
-            <CopyButton text={inv().bolt11} label={t('receiveCopyInvoice')} />
+            <Show when={!expired()}><CopyButton text={inv().bolt11} label={t('receiveCopyInvoice')} /></Show>
             <button type="button" class="link" data-receive-new onClick={() => { setInvoice(null); setAmount(''); setNote(''); }}>{t('receiveNew')}</button>
           </div>
           <p class="hint">{t('receiveExpires', clock(inv().expires_at_ms))}</p>

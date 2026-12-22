@@ -4,8 +4,9 @@
  * on-chain deposit target above the room is refused.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
-import { setLanguagePref } from '../src/i18n';
+import { setLanguagePref, t } from '../src/i18n';
 import { setDenom } from '../src/control/prefs';
 import { WalletPage } from '../src/control/WalletPage';
 import { Fund } from '../src/App';
@@ -634,5 +635,96 @@ describe('a wallet answer that arrives after the box changed', () => {
       await next;
       expect(openInvoiceMsat()).toBe(0);
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('two deposit starts', () => {
+  it('go one at a time, so an answer only ever retires a target the box worked on before it', async () => {
+    const replies: ((v: unknown) => void)[] = [];
+    const made: number[] = [];
+    const source = {
+      wallet: async () => walletOf(0),
+      fundStart: (sats: number) => new Promise((ok) => { made.push(sats); replies.push(ok); }),
+      invoiceCreate: async (msat: number) => ({ bolt11: `lnbc${msat}`, amount_msat: msat, note: null, expires_at_ms: Date.now() + 3_600_000 }),
+      fundState: async () => null,
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 20_000);
+    const first = guarded.fundStart(5_000);
+    const second = guarded.fundStart(10_000);
+    await tick(); await tick();
+    // The second is not sent while the first is unanswered: the box cannot work on them out of order.
+    expect(made).toEqual([5_000]);
+    replies[0]({});
+    await first;
+    await tick(); await tick();
+    expect(made).toEqual([5_000, 10_000]);
+    replies[1]({});
+    await second;
+    await guarded.wallet();
+    // The box waits for 10,000 now; that is what stays held, and an invoice gets only the rest.
+    expect(openInvoiceMsat()).toBe(10_000_000);
+    const invoice = await guarded.invoiceCreate(15_000_000, '') as { amount_msat: number };
+    expect(invoice.amount_msat).toBe(10_000_000);
+  });
+
+  it('a start with no answer is never retired by a later one: the box may have worked on it last', async () => {
+    let n = 0;
+    const source = {
+      wallet: async () => walletOf(0),
+      fundStart: async () => { n += 1; if (n === 1) throw { code: 'node', message: '/onboarding/start request failed: operation timed out' }; return {}; },
+      fundState: async () => null,
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 20_000);
+    await expect(guarded.fundStart(5_000)).rejects.toBeTruthy();
+    await guarded.fundStart(10_000);
+    await guarded.wallet();
+    expect(openInvoiceMsat()).toBe(15_000_000);
+  });
+});
+
+describe('an invoice that has expired', () => {
+  it('shows no QR, no invoice text and no copy button: only that it expired, and a new request', async () => {
+    const wallet = channelWallet(30_000);
+    const source = {
+      wallet: async () => wallet,
+      invoiceCreate: async (msat: number) => ({ bolt11: 'lnbc50u1expires', amount_msat: msat, note: null, expires_at_ms: Date.now() + 600_000 }),
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    const invoice = async (msat: number) => ({ ok: true as const, value: await guarded.invoiceCreate(msat, '') });
+    const unused = async (): Promise<never> => { throw new Error('unexpected'); };
+    const [now, setNow] = createSignal(Date.now());
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <WalletPage tab="receive" onTab={() => {}} onClose={() => {}}
+      wallet={wallet} moneyBlocked={false} spend={null} spendGate={null}
+      now={now()} ownId={NODE} histories={[]} threadMessages={[]} nameOf={id => id}
+      actions={{ readInvoice: unused, pay: unused, keysend: unused, invoice: invoice as never, approve: unused }}
+      reads={{ messages: async () => [], fundingAddress: unused, invoiceStatus: async () => ({ state: 'waiting', amount_msat: null }) }} onRefresh={() => {}}
+      fundGate={fundingGate(NODE, wallet, false, 50_000)} />, host);
+    await flush();
+    const input = host.querySelector<HTMLInputElement>('[data-receive-amount], input[inputmode]')!;
+    input.value = '5000';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    host.querySelector<HTMLFormElement>('form.wallet-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(host!.querySelector('[data-receive-invoice] [data-wallet-qr]')).not.toBeNull());
+    setNow(Date.now() + 601_000);
+    await flush();
+    const shown = host.querySelector('[data-receive-invoice]')!;
+    expect(shown.querySelector('[data-wallet-qr]')).toBeNull();
+    expect(shown.querySelector('[data-bolt11]')).toBeNull();
+    expect(shown.textContent).not.toContain('lnbc50u1expires');
+    expect(shown.textContent).not.toContain(t('receiveCopyInvoice'));
+    expect(shown.querySelector('[data-receive-state]')?.textContent).toBe(t('extraExpired'));
+    expect(shown.querySelector('[data-receive-new]')).not.toBeNull();
+  });
+});
+
+describe('the line when waiting requests fill the ceiling', () => {
+  it('names invoices, gifts and deposits, in both languages', () => {
+    try {
+      expect(t('fundCapOpen')).toBe('Invoices, gifts and deposits still waiting fill the ceiling. Wait until they are paid or expire.');
+      setLanguagePref('da');
+      expect(t('fundCapOpen')).toBe('Fakturaer, gaver og indbetalinger, der stadig venter, fylder loftet op. Vent, til de er betalt eller udløbet.');
+    } finally { setLanguagePref('en'); }
   });
 });

@@ -1,8 +1,11 @@
 /**
- * The ceiling under any order of events. A model box, as hard as it can be on this app: a wallet
- * answer is the balance when it was asked (the oldest it could be) and may arrive late and in any
- * order; a request that timed out may still exist at the box; gifts and invoices are paid while
- * reads are out; the box can change; time passes.
+ * The ceiling under any order of events. A model box, as hard as it can be on this app: the box
+ * works through the requests it received in an order of its own, and its answers reach the app in
+ * any other order, or never (the app then hears a timeout). The box acts on a request only while it
+ * is out: by the time the app gives up on it (the host's 15 s timeout drops the connection, and the
+ * node's handler with it) or stops, the box has acted on it or never will. A wallet answer is the
+ * balance when the box read it. Gifts and invoices are paid
+ * while reads are out; the box can change; the app can restart; time passes.
  *
  * After every step, for each box: its balance plus everything still payable to it is at most the
  * ceiling. At the end, once everything is settled, read and expired, the room is the whole room
@@ -15,6 +18,23 @@ import type { WalletOverview } from '../src/control/types';
 import { logActivity, resetActivityLog } from '../src/control/wallet';
 
 const CAP = 50_000;
+// How many sequences, how long, and from which: a longer search sets FUNDING_RUNS, FUNDING_STEPS, FUNDING_FIRST.
+const RUNS = Number(process.env.FUNDING_RUNS ?? 300);
+const STEPS = Number(process.env.FUNDING_STEPS ?? 40);
+const FIRST = Number(process.env.FUNDING_FIRST ?? 1);
+/**
+ * Searches aimed at a few kinds of event each: a rare order among them (two deposit starts the box
+ * works on in one order and answers in the other) comes up within a few thousand sequences, where
+ * among all kinds it would take far more.
+ */
+const FOCUS: string[][] = [
+  ['deposit', 'invoice', 'read', 'serve', 'answer'],
+  ['deposit', 'gift', 'read', 'serve', 'answer', 'timeout'],
+  ['gift', 'invoice', 'read', 'learn', 'pay', 'serve', 'answer'],
+  ['deposit', 'invoice', 'read', 'serve', 'answer', 'timeout', 'restart', 'time'],
+  ['deposit', 'invoice', 'gift', 'read', 'box', 'serve', 'answer'],
+];
+const FOCUS_RUNS = Number(process.env.FUNDING_FOCUS_RUNS ?? 4000);
 const BOXES = ['a'.repeat(64), 'b'.repeat(64)];
 const walletOf = (sats: number): WalletOverview => ({ balance_msat: sats * 1000, lightning_outbound_msat: 0, channels: [] } as unknown as WalletOverview);
 
@@ -26,11 +46,16 @@ function rng(seed: number) {
 
 type Payable = { kind: 'invoice' | 'gift' | 'deposit'; id: string; msat: number; expiresAtMs: number; paid: boolean; learned: boolean };
 type Box = { id: string; sats: number; items: Payable[]; source: Source };
-type Deferred = { box: Box; run: number; settle: () => void; wallet?: boolean };
+/** A request the box received. `act` is the box working on it; its answer is delivered separately. */
+type Request = { box: Box; run: number; wallet: boolean; act: (ok: (v: unknown) => void, fail: (e: unknown) => void) => void;
+  ok: (v: unknown) => void; fail: (e: unknown) => void; done: boolean };
+type Answer = { req: Request; out: { value: unknown } | { error: unknown } };
 
-function world(seed: number) {
+function world(seed: number, kinds?: string[]) {
   const pick = rng(seed);
-  const deferred: Deferred[] = [];
+  // Received by a box and not worked on yet; and answers on their way back to the app.
+  const received: Request[] = [];
+  const answers: Answer[] = [];
   // The app's run: a restart starts a new one. A call from an earlier run never hears its answer.
   let run = 0;
   const calls: { run: number; done: boolean }[] = [];
@@ -43,11 +68,19 @@ function world(seed: number) {
   const mins = (ms: number) => Math.round((ms - T0) / 60000);
   const state = () => `t=${mins(Date.now())} cur=${current} ` + boxes.map((b) => b.id[0] + ':' + b.sats + ' [' + b.items.map((i) => i.id.slice(0, 6) + '/' + i.msat / 1000 + (i.paid ? 'P' : '') + '@' + mins(i.expiresAtMs)).join(',') + ']').join(' ')
     + ' holds=' + (JSON.parse(localStorage.getItem('bitsov.funding-holds') ?? '[]') as { id: string; msat: number; expiresAtMs: number; settledSeq?: number }[])
-      .map((h) => h.id.slice(0, 10) + '/' + h.msat / 1000 + '@' + mins(h.expiresAtMs) + (h.settledSeq !== undefined ? 'S' : '')).join(',') + ` def=${deferred.length}`;
+      .map((h) => h.id.slice(0, 10) + '/' + h.msat / 1000 + '@' + mins(h.expiresAtMs) + (h.settledSeq !== undefined ? 'S' : '')).join(',') + ` recv=${received.length} ans=${answers.length}`;
   const offerEnds = new Map<string, number>();
-  // The box acts when the test lets it; the answer reaches the app only if the app is still the run that asked.
+  // The box acts when the test lets it, in its own order; the answer travels separately and reaches the app
+  // only if it is still the run that asked and has not given up on it (a timeout).
   const later = <T,>(box: Box, act: (ok: (v: T) => void, fail: (e: unknown) => void) => void, wallet = false) =>
-    new Promise<T>((ok, fail) => { const asked = run; deferred.push({ box, run: asked, wallet, settle: () => (asked === run ? act(ok, fail) : act(() => {}, () => {})) }); });
+    new Promise<T>((ok, fail) => {
+      received.push({ box, run, wallet, act: act as Request['act'], ok: ok as (v: unknown) => void, fail, done: false });
+    });
+  const deliver = (a: Answer) => {
+    if (a.req.done || a.req.run !== run) return;
+    a.req.done = true;
+    if ('value' in a.out) a.req.ok(a.out.value); else a.req.fail(a.out.error);
+  };
   // A wallet answer from a box that is no longer current is not this box's: it must do nothing at all.
   const foreign: string[] = [];
 
@@ -126,20 +159,43 @@ function world(seed: number) {
   const steps: Record<string, () => Promise<void> | void> = {
     invoice: () => start(guarded.invoiceCreate((1 + pick(30)) * 1_000_000, '')),
     gift: () => start(guarded.sponsorRequest(`bitsov://introduce#${(5 + pick(20)) * 1_000_000}.${counter += 1}`)),
-    deposit: () => start(guarded.fundStart(1_000 * (1 + pick(20)))),
+    deposit: () => start(guarded.fundStart(1_000 * (1 + pick(10)))),
     // The wallet refresh: what it returns is shown, so it must be the current box's.
     read: () => {
       const asked = boxes[current];
       start(guarded.wallet().then(() => { if (boxes[current] !== asked) foreign.push(`a refresh asked on ${asked.id[0]} showed a balance on ${boxes[current].id[0]}`); }));
     },
+    // The box works on one request it received: any of them, not the oldest first.
+    serve: () => {
+      if (!received.length) return;
+      const req = received.splice(pick(received.length), 1)[0];
+      let out: Answer['out'] = { error: 'no answer' };
+      req.act((value) => { out = { value }; }, (error) => { out = { error }; });
+      answers.push({ req, out });
+    },
+    // One answer reaches the app: any of them, not in the order the box worked.
     answer: async () => {
-      if (!deferred.length) return;
-      const d = deferred.splice(pick(deferred.length), 1)[0];
-      const elsewhere = d.wallet && d.box !== boxes[current];
-      const before = localStorage.getItem('bitsov.funding-holds');
-      d.settle();
+      if (!answers.length) return;
+      const a = answers.splice(pick(answers.length), 1)[0];
+      const elsewhere = a.req.wallet && a.req.box !== boxes[current] && !a.req.done && a.req.run === run;
+      const ids = () => new Set((JSON.parse(localStorage.getItem('bitsov.funding-holds') ?? '[]') as { id: string }[]).map((h) => h.id));
+      const before = ids();
+      deliver(a);
       await flush();
-      if (elsewhere && localStorage.getItem('bitsov.funding-holds') !== before) foreign.push(`a wallet answer from ${d.box.id[0]} changed the holds on ${boxes[current].id[0]}`);
+      // Only a reading releases (removes) a hold; a call that was waiting for its turn may take one meanwhile.
+      const after = ids();
+      if (elsewhere && [...before].some((id) => !after.has(id))) foreign.push(`a wallet answer from ${a.req.box.id[0]} released a hold on ${boxes[current].id[0]}`);
+    },
+    // The app gives up on a request (the host's own timeout), before or after the box worked on it. One the box
+    // has not worked on yet is worked on just then, or never; its answer is never heard.
+    timeout: () => {
+      const waiting = [...received, ...answers.map((a) => a.req)].filter((r) => !r.done && r.run === run);
+      if (!waiting.length) return;
+      const req = waiting[pick(waiting.length)];
+      const at = received.indexOf(req);
+      if (at >= 0) { received.splice(at, 1); if (pick(2)) req.act(() => {}, () => {}); }
+      req.done = true;
+      req.fail({ code: 'node', message: '/x request failed: operation timed out' });
     },
     pay: () => {
       const open = boxes.flatMap((b) => b.items.filter((i) => !i.paid && i.expiresAtMs > Date.now()).map((i) => [b, i] as const));
@@ -163,17 +219,23 @@ function world(seed: number) {
     // The app stops and starts again, possibly in the middle of a request or between a settlement and the
     // next reading. The box still acts on what it received, as the app stopped; the old run hears nothing.
     restart: () => {
+      // The box works on each request it has not yet, just as the app stops, or never.
+      for (const req of received.splice(0)) if (pick(2)) req.act(() => {}, () => {});
       run += 1;
-      for (const d of deferred.splice(0).filter((x) => x.run < run)) d.settle();
       restartForTests();
       guarded = guard();
     },
     time: () => { vi.setSystemTime(Date.now() + pick(40) * 60_000); },
   };
-  const names = Object.keys(steps);
+  // Each sequence uses its own share of the kinds of event (the box always works and answers), so rare
+  // orders among a few kinds come up as often as the common ones among all.
+  // FUNDING_KINDS names them for a search aimed at a few kinds.
+  const only = kinds ?? process.env.FUNDING_KINDS?.split(',');
+  const names = Object.keys(steps).filter((name) => (only ? only.includes(name) : name === 'serve' || name === 'answer' || pick(2) === 0));
 
   return {
     async run(n: number) {
+      log.push('kinds: ' + names.join(' '));
       for (let k = 0; k < n; k++) {
         const name = names[pick(names.length)];
         await steps[name]();
@@ -185,8 +247,10 @@ function world(seed: number) {
     /** Every answer given, every payment learned, two days later: the whole room is free again. */
     async drain() {
       // Answer everything, including reads the calls make again, until every call has ended.
-      for (let i = 0; i < 2_000 && (deferred.length || open()); i++) {
-        if (deferred.length) deferred.shift()!.settle();
+      for (let i = 0; i < 4_000 && (received.length || answers.length || open()); i++) {
+        if (received.length) { const req = received.shift()!; let out: Answer['out'] = { error: 'no answer' };
+          req.act((value) => { out = { value }; }, (error) => { out = { error }; }); answers.push({ req, out }); }
+        else if (answers.length) deliver(answers.shift()!);
         await flush();
         log.push('drain ' + state());
         check('drain');
@@ -218,12 +282,22 @@ describe('the ceiling under any order of events', () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); resetSponsorAsks(); resetActivityLog(); });
   afterEach(() => { vi.useRealTimers(); resetSponsorAsks(); resetActivityLog(); });
 
-  it.each(Array.from({ length: 300 }, (_, i) => i + 1))('seed %i: never above the ceiling, never locked out', async (seed) => {
+  it.each(Array.from({ length: RUNS }, (_, i) => i + FIRST))('seed %i: never above the ceiling, never locked out', async (seed) => {
     const w = world(seed);
-    await w.run(40);
+    await w.run(STEPS);
     const { box, gate } = await w.drain();
     expect(openInvoiceMsat()).toBe(0);
     expect(gate.roomMsat).toBe(Math.max(0, CAP - box.sats) * 1000);
+  });
+
+  describe.each(FOCUS.map((kinds) => [kinds.join(' ')]))('only %s', (kinds) => {
+    it.each(Array.from({ length: FOCUS_RUNS }, (_, i) => i + 1))('seed %i', async (seed) => {
+      const w = world(seed, kinds.split(' '));
+      await w.run(60);
+      const { box, gate } = await w.drain();
+      expect(openInvoiceMsat()).toBe(0);
+      expect(gate.roomMsat).toBe(Math.max(0, CAP - box.sats) * 1000);
+    });
   });
 
   it('a restart between a settlement and the next reading: that reading still releases the hold', async () => {

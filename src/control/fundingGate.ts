@@ -156,6 +156,24 @@ const putHold = (hold: Hold) => saveHolds([...holds().filter((h) => h.id !== hol
 const dropProvenNothing = (id: string) => { if (holds().some((h) => h.id === id)) saveHolds(holds().filter((h) => h.id !== id)); };
 
 /**
+ * One deposit start at a time, from its request until its answer has been applied or the call has
+ * failed. Turns are taken in the order the calls took their room. The host gives every request an
+ * answer or an error within its own timeout (15 s), so a turn always ends; if the app stops
+ * instead, the next run starts with no turn taken and the request's hold is an orphan
+ * (`readHolds`). A start that failed without proof keeps its hold, as `sending`, for a day from the
+ * failure.
+ */
+let depositTurn: Promise<void> = Promise.resolve();
+/** Waits for the turn; the returned function ends it. */
+function takeDepositTurn(): Promise<() => void> {
+  let end!: () => void;
+  const mine = new Promise<void>((resolve) => { end = resolve; });
+  const before = depositTurn;
+  depositTurn = before.then(() => mine);
+  return before.then(() => end);
+}
+
+/**
  * Holds whose request is still out in this run: never released, whatever their expiry, since the box
  * may still make the request. If the app stops first, the next run restarts their lifetime (`readHolds`).
  */
@@ -221,6 +239,7 @@ export function restartForTests(): void {
   askSeq = 0;
   lastReleaseSeq = 0;
   inFlight.clear();
+  depositTurn = Promise.resolve();
   saveHolds(readHolds());
 }
 
@@ -432,7 +451,7 @@ export function fundingSource(
         };
       }
       if (!fundingMethods.has(key)) return value.bind(get());
-      return async (...args: unknown[]) => {
+      const fund = async (...args: unknown[]) => {
         // The source reaches whichever box is current when it is called, so nothing can pin a box. Instead the
         // call keeps the box it began with, and any answer that arrives after the box changed is thrown away.
         const { nodeId, exempt } = scope();
@@ -452,8 +471,11 @@ export function fundingSource(
           if (!sameBox()) throw changed();
           return address;
         }
-        // A new deposit target replaces this box's earlier one (see below).
-        const replaced = (h: Hold) => key === 'fundStart' && h.kind === 'deposit' && h.nodeId === box;
+        // A new deposit target replaces this box's earlier ones: only those whose answer was applied before this
+        // request was sent. The box worked on them before this one, so this one is the box's target now. A start
+        // with no answer is not among them: the box may have worked on it after this one, so it keeps its hold.
+        let earlier = new Set<string | undefined>();
+        const replaced = (h: Hold) => key === 'fundStart' && h.kind === 'deposit' && h.nodeId === box && earlier.has(h.gen);
         const pending = `sending:${key}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
         // Read the room and take the hold, one call at a time.
         let giftEndsMs: number | null = null;
@@ -498,48 +520,54 @@ export function fundingSource(
           }
           return msat;
         });
-        let result: unknown;
+        // A deposit start waits for the one before it to be answered and applied (`takeDepositTurn`).
+        const endTurn = key === 'fundStart' ? await takeDepositTurn() : () => {};
         try {
-          // The box changed while this call waited its turn: nothing is sent, and its room goes back.
-          if (!sameBox()) { if (amount > 0) dropProvenNothing(pending); throw changed(); }
-          result = await ask(call);
-          // Answered after the box changed: which box made it is unknown. Its hold stays, for no box in particular,
-          // its full time from now, and the answer is not used.
-          if (!sameBox()) throw changed();
-        } catch (e) {
-          // Nothing was made: the room goes back. Otherwise the hold stays until it expires, counted from now:
-          // the box may have made the request at any point until this answer, so its lifetime starts here at the
-          // latest. A gift's hold keeps the offer's end, which the box never goes past.
-          if (provenNothingMade(e)) dropProvenNothing(pending);
-          else {
-            const until = key === 'sponsorRequest' && giftEndsMs ? giftEndsMs : Date.now() + (key === 'fundStart' ? DEPOSIT_HOLD_MS : UNKNOWN_HOLD_MS);
-            if (holds().some((h) => h.id === pending)) saveHolds(holds().map((h) => (h.id === pending ? { ...h, expiresAtMs: until } : h)));
+          let result: unknown;
+          try {
+            // The box changed while this call waited its turn: nothing is sent, and its room goes back.
+            if (!sameBox()) { if (amount > 0) dropProvenNothing(pending); throw changed(); }
+            earlier = new Set(holds().filter((h) => h.kind === 'deposit' && h.nodeId === box).map((h) => h.gen));
+            result = await ask(call);
+            // Answered after the box changed: which box made it is unknown. Its hold stays, for no box in particular,
+            // its full time from now, and the answer is not used.
+            if (!sameBox()) throw changed();
+          } catch (e) {
+            // Nothing was made: the room goes back. Otherwise the hold stays until it expires, counted from now:
+            // the box may have made the request at any point until this answer, so its lifetime starts here at the
+            // latest. A gift's hold keeps the offer's end, which the box never goes past.
+            if (provenNothingMade(e)) dropProvenNothing(pending);
+            else {
+              const until = key === 'sponsorRequest' && giftEndsMs ? giftEndsMs : Date.now() + (key === 'fundStart' ? DEPOSIT_HOLD_MS : UNKNOWN_HOLD_MS);
+              if (holds().some((h) => h.id === pending)) saveHolds(holds().map((h) => (h.id === pending ? { ...h, expiresAtMs: until } : h)));
+            }
+            throw e;
+          } finally {
+            inFlight.delete(pending);
           }
-          throw e;
-        } finally {
-          inFlight.delete(pending);
-        }
-        // A new deposit target ends the box's earlier one: settled now, released by the next reading asked after it.
-        const keep: Hold[] = holds().filter((h) => h.id !== pending)
-          .map((h) => (replaced(h) ? { ...h, kind: 'retired' as const, id: `${h.id}:${h.gen ?? ''}`, settledSeq: h.settledSeq ?? askSeq } : h));
-        if (key === 'invoiceCreate' && amount > 0) {
-          const inv = result as { bolt11?: unknown; amount_msat?: unknown; expires_at_ms?: unknown } | null;
-          if (inv && typeof inv.bolt11 === 'string') {
-            keep.push({ gen: newGen(), id: `i:${inv.bolt11.slice(0, 120)}`, kind: 'invoice', msat: known(inv.amount_msat as number) || amount,
-              expiresAtMs: known(inv.expires_at_ms as number) || Date.now() + UNKNOWN_HOLD_MS });
+          // A new deposit target ends the box's earlier one: settled now, released by the next reading asked after it.
+          const keep: Hold[] = holds().filter((h) => h.id !== pending)
+            .map((h) => (replaced(h) ? { ...h, kind: 'retired' as const, id: `${h.id}:${h.gen ?? ''}`, settledSeq: h.settledSeq ?? askSeq } : h));
+          if (key === 'invoiceCreate' && amount > 0) {
+            const inv = result as { bolt11?: unknown; amount_msat?: unknown; expires_at_ms?: unknown } | null;
+            if (inv && typeof inv.bolt11 === 'string') {
+              keep.push({ gen: newGen(), id: `i:${inv.bolt11.slice(0, 120)}`, kind: 'invoice', msat: known(inv.amount_msat as number) || amount,
+                expiresAtMs: known(inv.expires_at_ms as number) || Date.now() + UNKNOWN_HOLD_MS });
+            }
+          } else if (key === 'sponsorRequest' && amount > 0) {
+            const ask = result as { payment_hash?: unknown; amount_msat?: unknown; expires_at?: unknown } | null;
+            if (ask && typeof ask.payment_hash === 'string') {
+              keep.push({ gen: newGen(), id: `g:${ask.payment_hash}`, kind: 'gift', hash: ask.payment_hash, nodeId: box, msat: known(ask.amount_msat as number) || amount,
+                expiresAtMs: known(ask.expires_at as number) > 0 ? (ask.expires_at as number) * 1000 : Date.now() + UNKNOWN_HOLD_MS });
+            }
+          } else if (key === 'fundStart' && amount > 0) {
+            keep.push({ gen: newGen(), id: `d:${box}`, kind: 'deposit', nodeId: box, msat: amount, expiresAtMs: Date.now() + DEPOSIT_HOLD_MS });
           }
-        } else if (key === 'sponsorRequest' && amount > 0) {
-          const ask = result as { payment_hash?: unknown; amount_msat?: unknown; expires_at?: unknown } | null;
-          if (ask && typeof ask.payment_hash === 'string') {
-            keep.push({ gen: newGen(), id: `g:${ask.payment_hash}`, kind: 'gift', hash: ask.payment_hash, nodeId: box, msat: known(ask.amount_msat as number) || amount,
-              expiresAtMs: known(ask.expires_at as number) > 0 ? (ask.expires_at as number) * 1000 : Date.now() + UNKNOWN_HOLD_MS });
-          }
-        } else if (key === 'fundStart' && amount > 0) {
-          keep.push({ gen: newGen(), id: `d:${box}`, kind: 'deposit', nodeId: box, msat: amount, expiresAtMs: Date.now() + DEPOSIT_HOLD_MS });
-        }
-        saveHolds(keep);
-        return result;
+          saveHolds(keep);
+          return result;
+        } finally { endTurn(); }
       };
+      return fund;
     },
   });
 }
