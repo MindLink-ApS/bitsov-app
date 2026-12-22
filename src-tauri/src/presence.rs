@@ -1,25 +1,25 @@
 //! Which device-key signatures ask for Touch ID.
 //!
 //! Touch ID is asked once at pairing. After that, on an unlocked Mac, the
-//! owner device key signs some approvals without a prompt, as long as the
-//! money they can release stays within 25,000 sats in any 7 days:
+//! owner device key signs some approvals without a prompt, as long as what
+//! they can release in any 7 days stays within 25,000 sats. Everything else
+//! asks: pairing and registration, a new device or client, spend grants and
+//! resets for other clients, unlocking the home node, and anything over the
+//! ceiling.
 //!
-//! - a weekly budget card counts its whole total;
-//! - a contact envelope counts its whole budget;
-//! - a first contact adds nothing while a card signed this way is still able
-//!   to spend and covers it: the node opens a first contact only inside a live
-//!   budget grant of that client, never above what is left of it, and pays it
-//!   from that same grant. With no such card it counts its largest amount.
+//! | Approval | Whose money | Most it releases | Last moment it can | Proved by the signed |
+//! |---|---|---|---|---|
+//! | weekly card | its own: the pairing's weekly budget | its weekly total | `expires_at` + `window_secs` (at most 7 days) | `max_total_msat` = `budget_msat`, `daily_msat`, `per_call_max_msat`, `window_secs`, `expires_at` |
+//! | contact envelope | its own: the pairing's relation grant | its budget | `issued_at` + 5 min + `window_secs` (at most 24 h) | `budget_msat`, `per_act_max_msat`, `window_secs`, `issued_at` |
+//! | first contact, same pairing as a card signed here that can still spend and is at least as large | that card's: the node pays it from the pairing's live grant, never above it | nothing more | the card's | `node`, `client`, `client_pubkey`, `epoch` equal to the card's; the larger of `max_total_msat` and `budget_msat` |
+//! | any other first contact | counted as its own | the larger of `max_total_msat` and `budget_msat` | `expires_at` + 7 days: the grant's end is not signed, so the longest budget a device can approve | `max_total_msat`, `budget_msat`, `expires_at` |
 //!
-//! Each approval counts from the moment it is signed until 7 days after the
-//! last moment it can spend (its window, plus a day for calls already under
-//! way). So any approvals whose spending can fall in one 7-day stretch are
-//! counted together, and a card that replaced an earlier one is counted
-//! together with it.
-//!
-//! Everything else asks: pairing and registration, a new device or client,
-//! spend grants and resets for other clients, unlocking the home node, and
-//! anything over the ceiling.
+//! A "pairing" is the exact `node`, `client`, `client_pubkey` and `epoch` the
+//! node binds the approval to. Each approval counts from the moment it is
+//! signed until 7 days after its last moment, plus a day for calls already
+//! under way (by this Mac's clock if that is later than the signed times). So
+//! any approvals whose spending can fall in one 7-day stretch are counted
+//! together, and a card that replaced an earlier one is counted with it.
 //!
 //! The figures are read from the exact bytes being signed, so the node
 //! verifies what the app counted. Each accepted kind is parsed line by line in
@@ -36,9 +36,8 @@ use std::sync::Mutex;
 /// 25,000 sats).
 pub(crate) const WEEKLY_CEILING_MSAT: u64 = 25_000_000;
 const WEEK_SECS: i64 = 7 * 86_400;
-/// The longest contact envelope the node opens (24 hours), and the longest
-/// spend grant a first contact can sit inside.
-const GRANT_MAX_SECS: i64 = 86_400;
+/// The longest contact envelope the node opens (24 hours).
+const ENVELOPE_MAX_SECS: i64 = 86_400;
 /// How far the node lets a contact envelope's `issued_at` differ from its clock.
 const INTENT_SKEW_SECS: i64 = 300;
 /// After a window ends, a call admitted before the end may still pay its
@@ -47,7 +46,7 @@ const SPEND_GRACE_SECS: i64 = 86_400;
 /// The tally beside the key's own storage; public figures only. Apple builds.
 #[allow(dead_code)]
 pub(crate) const LEDGER_FILE: &str = "approval-presence.json";
-const LEDGER_VERSION: u8 = 2;
+const LEDGER_VERSION: u8 = 3;
 const LEDGER_MAX_BYTES: u64 = 512 * 1024;
 const LEDGER_MAX_ENTRIES: usize = 4096;
 
@@ -69,16 +68,18 @@ pub(crate) enum Scope {
 }
 
 /// What a prompt-free signature can release, from its signed bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Ask {
     /// A weekly budget card: its total, the last moment it can spend by the
-    /// node's clock, and how long it lasts once applied.
-    Card { msat: u64, ends: i64, lasts: i64 },
+    /// node's clock, how long it lasts once applied, and its pairing.
+    Card { msat: u64, ends: i64, lasts: i64, pairing: String },
     /// A contact envelope: its budget, the last moment it can spend by the
     /// node's clock, and how long it lasts once applied.
     Envelope { msat: u64, ends: i64, lasts: i64 },
-    /// A first contact: the larger of its first payment and contact budget.
-    Contact(u64),
+    /// A first contact: the larger of its first payment and contact budget,
+    /// the last moment that budget can spend if no card covers it, how long
+    /// that is, and its pairing.
+    Contact { msat: u64, ends: i64, lasts: i64, pairing: String },
 }
 
 /// A field that must be a decimal amount above zero.
@@ -142,19 +143,23 @@ pub(crate) fn classify(message: &str) -> Option<Ask> {
             };
             let f = fields(&lines[1..], &names)?;
             let (recipient, max_total, budget, per_call, window) = (f[6], f[7], f[8], f[9], f[10]);
+            // node, client, client_pubkey and epoch: what the node binds to.
+            let pairing = [f[0], f[2], f[3], f[4]].join("\n");
+            let expires_at = time(f[13])?;
             if kind == "first_contact" {
                 if !node_id(recipient) || per_call != "-" || window != "-" {
                     return None;
                 }
                 let (first, contact) = (amount(max_total)?, amount(budget)?);
-                return Some(Ask::Contact(first.max(contact)));
+                let ends = expires_at.checked_add(WEEK_SECS)?;
+                return Some(Ask::Contact { msat: first.max(contact), ends, lasts: WEEK_SECS, pairing });
             }
             let weekly = amount(max_total)?;
             let (daily, per_call, window) = (amount(f[14])?, amount(per_call)?, time(window)?);
             let ok = recipient == "-" && amount(budget)? == weekly && daily <= weekly
                 && per_call <= weekly && window <= WEEK_SECS;
-            let ends = time(f[13])?.checked_add(window)?;
-            ok.then_some(Ask::Card { msat: weekly, ends, lasts: window })
+            let ends = expires_at.checked_add(window)?;
+            ok.then_some(Ask::Card { msat: weekly, ends, lasts: window, pairing })
         }
         header @ ("bitsov-relation-intent-v1" | "bitsov-relation-intent-v2") => {
             let mut names = vec!["node", "client"];
@@ -167,7 +172,7 @@ pub(crate) fn classify(message: &str) -> Option<Ask> {
             let (peer, level, budget, per_act, window) = (f[n - 7], f[n - 6], f[n - 5], f[n - 4], f[n - 3]);
             let (budget, window) = (amount(budget)?, time(window)?);
             let ok = node_id(peer) && level == "1" && amount(per_act)? <= budget
-                && window <= GRANT_MAX_SECS;
+                && window <= ENVELOPE_MAX_SECS;
             let ends = time(f[n - 2])?.checked_add(INTENT_SKEW_SECS + window)?;
             ok.then_some(Ask::Envelope { msat: budget, ends, lasts: INTENT_SKEW_SECS + window })
         }
@@ -191,18 +196,20 @@ pub(crate) fn reserve(scope: &Scope, message: &str, now_s: i64) -> Presence {
     // By the node's signed times, or by this Mac's clock if that is later.
     let end = |ends: i64, lasts: i64| ends.max(now_s.saturating_add(lasts));
     let (msat, until, card) = match ask {
-        Ask::Card { msat, ends, lasts } => (msat, end(ends, lasts), true),
-        Ask::Envelope { msat, ends, lasts } => (msat, end(ends, lasts), false),
-        Ask::Contact(msat) => {
-            // Inside a card that can still spend and covers it: the node pays
-            // it from that card's grant, so it releases nothing more.
-            let covered = ledger.entries.iter().filter(|e| e.card)
+        Ask::Card { msat, ends, lasts, pairing } => (msat, end(ends, lasts), Some(pairing)),
+        Ask::Envelope { msat, ends, lasts } => (msat, end(ends, lasts), None),
+        Ask::Contact { msat, ends, lasts, pairing } => {
+            // Inside the latest card of the same pairing, if that card can
+            // still spend and covers it: the node pays it from that pairing's
+            // grant, so it releases nothing more.
+            let covered = ledger.entries.iter()
+                .filter(|e| e.card.as_deref() == Some(pairing.as_str()))
                 .max_by_key(|e| e.at)
-                .is_some_and(|c| c.until > now_s && msat <= c.msat);
+                .is_some_and(|c| c.until.saturating_sub(SPEND_GRACE_SECS) > now_s && msat <= c.msat);
             if covered {
                 return Presence::Unlocked;
             }
-            (msat, now_s.saturating_add(GRANT_MAX_SECS), false)
+            (msat, end(ends, lasts), None)
         }
     };
     let counted = ledger.entries.iter().fold(0u64, |s, e| s.saturating_add(e.msat));
@@ -237,8 +244,9 @@ struct Entry {
     until: i64,
     /// The most it can release, msat.
     msat: u64,
-    /// A weekly budget card (first contacts inside it add nothing).
-    card: bool,
+    /// A weekly budget card's pairing (first contacts of the same pairing
+    /// inside it add nothing); `None` for anything else.
+    card: Option<String>,
 }
 
 fn load(scope: &Scope) -> Result<Ledger, ()> {
@@ -340,12 +348,14 @@ mod tests {
 
     #[test]
     fn each_kind_counts_its_largest_spend_and_how_long_it_lasts() {
-        assert_eq!(classify(&first_contact(100 * SAT, 500 * SAT)), Some(Ask::Contact(500 * SAT)));
-        assert_eq!(classify(&first_contact(100 * SAT, 50 * SAT)), Some(Ask::Contact(100 * SAT)));
+        let pairing = "node:fp\nclient:requester\nclient_pubkey:AB\nepoch:2".to_string();
+        let contact = |msat| Ask::Contact { msat, ends: NOW + 300 + WEEK_SECS, lasts: WEEK_SECS, pairing: pairing.clone() };
+        assert_eq!(classify(&first_contact(100 * SAT, 500 * SAT)), Some(contact(500 * SAT)));
+        assert_eq!(classify(&first_contact(100 * SAT, 50 * SAT)), Some(contact(100 * SAT)));
         assert_eq!(classify(&card(17_500 * SAT)),
-            Some(Ask::Card { msat: 17_500 * SAT, ends: NOW + 300 + WEEK_SECS, lasts: WEEK_SECS }));
+            Some(Ask::Card { msat: 17_500 * SAT, ends: NOW + 300 + WEEK_SECS, lasts: WEEK_SECS, pairing: pairing.clone() }));
         let envelope = Ask::Envelope { msat: 200 * SAT, ends: 1 + 300 + DAY, lasts: 300 + DAY };
-        assert_eq!(classify(&intent(200 * SAT)), Some(envelope));
+        assert_eq!(classify(&intent(200 * SAT)), Some(envelope.clone()));
         let v2 = intent(200 * SAT).replace("client:c\n", "client:c\nepoch:3\n").replace("-v1\n", "-v2\n");
         assert_eq!(classify(&v2), Some(envelope));
     }
@@ -373,6 +383,7 @@ mod tests {
             fc.replace("per_call_max_msat:-", "per_call_max_msat:1000"),
             fc.replace("window_secs:-", "window_secs:600"),
             fc.replace(&peer(), "-"),
+            fc.replace("expires_at:1790000300", "expires_at:-"),
             fc.replace("kind:first_contact", "kind:first_contact\nkind:spend_grant"),
             format!("{fc}\nextra:1"),
             card(10_000 * SAT).replace("budget_msat:10000000", "budget_msat:20000000"),
@@ -421,9 +432,10 @@ mod tests {
         }
         // An envelope is a grant of its own: on top of a full card it asks.
         assert_eq!(reserve(&scope, &intent(1), NOW + 100), Presence::Biometric);
-        // Once the card's window and its calls are over, a first contact is no
-        // longer inside it, and the card still fills the 7 days after.
-        let over = NOW + 300 + WEEK_SECS + SPEND_GRACE_SECS;
+        // Once the card's window is over, a first contact is no longer inside
+        // it, and the card still fills the 7 days after.
+        let over = NOW + 300 + WEEK_SECS;
+        assert_eq!(reserve(&scope, &first_contact(100 * SAT, 500 * SAT), over - 1), Presence::Unlocked);
         assert_eq!(reserve(&scope, &first_contact(100 * SAT, 500 * SAT), over), Presence::Biometric);
         assert_eq!(reserve(&scope, &first_contact(100 * SAT, 500 * SAT), CARD_LAPSES), Presence::Unlocked);
     }
@@ -527,6 +539,48 @@ mod tests {
         assert_eq!(reserve(&card_scope, &card(1), NOW - WEEK_SECS * 2), Presence::Biometric);
     }
 
+    /// The same message signed for another pairing.
+    fn for_pairing(message: &str, client: &str) -> String {
+        message.replace("client:requester\n", &format!("client:{client}\n"))
+    }
+
+    #[test]
+    fn a_card_covers_first_contacts_of_its_own_pairing_only() {
+        let scope = memory("pairing");
+        assert_eq!(reserve(&scope, &card(20_000 * SAT), NOW), Presence::Unlocked);
+        assert_eq!(reserve(&scope, &first_contact(100 * SAT, 20_000 * SAT), NOW + 1), Presence::Unlocked);
+        // Another client, key, epoch or node: not the card's grant, so it counts.
+        let fc = first_contact(100 * SAT, 5_001 * SAT);
+        for other in [
+            for_pairing(&fc, "other"),
+            fc.replace("client_pubkey:AB", "client_pubkey:CD"),
+            fc.replace("epoch:2", "epoch:3"),
+            fc.replace("node:fp", "node:fq"),
+        ] {
+            assert_eq!(reserve(&scope, &other, NOW + 2), Presence::Biometric, "{other}");
+        }
+        assert_eq!(reserve(&scope, &for_pairing(&first_contact(100 * SAT, 5_000 * SAT), "other"), NOW + 3), Presence::Unlocked);
+        assert_eq!(reserve(&scope, &for_pairing(&first_contact(1, 1), "other"), NOW + 4), Presence::Biometric);
+        // The other pairing's own card covers its contacts, but counts too.
+        let both = memory("both");
+        assert_eq!(reserve(&both, &card(12_500 * SAT), NOW), Presence::Unlocked);
+        assert_eq!(reserve(&both, &for_pairing(&card(12_500 * SAT), "other"), NOW + 1), Presence::Unlocked);
+        assert_eq!(reserve(&both, &for_pairing(&first_contact(100 * SAT, 12_500 * SAT), "other"), NOW + 2), Presence::Unlocked);
+        assert_eq!(reserve(&both, &intent(1), NOW + 3), Presence::Biometric);
+    }
+
+    #[test]
+    fn a_lone_first_contact_counts_for_the_longest_budget_it_can_sit_in() {
+        let scope = memory("lone");
+        assert_eq!(reserve(&scope, &first_contact(100 * SAT, 25_000 * SAT), NOW), Presence::Unlocked);
+        // Its grant's end is not signed: up to 7 days after `expires_at`, a day
+        // for calls, then the 7 days after that.
+        let lapses = NOW + 300 + WEEK_SECS + SPEND_GRACE_SECS + WEEK_SECS;
+        assert_eq!(reserve(&scope, &intent(1), NOW + 3 * DAY), Presence::Biometric);
+        assert_eq!(reserve(&scope, &intent(1), lapses - 1), Presence::Biometric);
+        assert_eq!(reserve(&scope, &intent(1), lapses), Presence::Unlocked);
+    }
+
     /// A small fixed generator, so a failing sequence can be replayed.
     struct Steps(u64);
     impl Steps {
@@ -538,8 +592,8 @@ mod tests {
         }
     }
 
-    /// A model of the node, kept apart from the tally: when each signed
-    /// approval can spend, and how much new money it releases.
+    /// Money a signed approval releases on the box, and when it can be spent:
+    /// any time in [from, to).
     #[derive(Debug)]
     struct Spend {
         from: i64,
@@ -547,58 +601,96 @@ mod tests {
         msat: u64,
     }
 
-    /// Cards, first contacts and envelopes in any order over three weeks: what
-    /// was signed without a prompt and can spend inside any 7 days never adds
+    /// A small model of the box, written from the node's rules and not from
+    /// the tally: per pairing, the weekly cards it holds (signed with or
+    /// without Touch ID) and when each one's grant is live.
+    #[derive(Default)]
+    struct BoxModel {
+        /// (pairing, live until, weekly total).
+        cards: Vec<(u64, i64, u64)>,
+    }
+
+    impl BoxModel {
+        /// A card applied by `expires_at`, open for `window` after it.
+        fn card(&mut self, pairing: u64, now: i64, expires_at: i64, window: i64, msat: u64) -> Spend {
+            self.cards.push((pairing, expires_at + window, msat));
+            Spend { from: now, to: expires_at + window + SPEND_GRACE_SECS, msat }
+        }
+
+        /// An envelope: its own relation grant, live for its window after the
+        /// node takes it (at most 5 minutes after `issued_at`).
+        fn envelope(&self, now: i64, issued_at: i64, window: i64, msat: u64) -> Spend {
+            Spend { from: now, to: issued_at + 300 + window + SPEND_GRACE_SECS, msat }
+        }
+
+        /// A first contact sits in a live grant of its own pairing, never
+        /// above it, and is paid from it. Inside a live card of that pairing
+        /// that covers it, it releases nothing new. Otherwise count it, for
+        /// the longest budget a device can approve after `expires_at`.
+        fn first_contact(&self, pairing: u64, now: i64, expires_at: i64, msat: u64) -> Spend {
+            let inside = self.cards.iter().any(|&(p, live, card)| p == pairing && live > now && msat <= card);
+            let released = if inside { 0 } else { msat };
+            Spend { from: now, to: expires_at + WEEK_SECS + SPEND_GRACE_SECS, msat: released }
+        }
+    }
+
+    /// Cards, first contacts and envelopes for three pairings, in any order
+    /// over several weeks, with windows that end at different times: what was
+    /// signed without a prompt and can be spent inside any 7 days never adds
     /// up to more than the ceiling.
     #[test]
     fn no_sequence_releases_more_than_the_ceiling_in_any_seven_days() {
         let amounts = [1, 100 * SAT, 500 * SAT, 2_500 * SAT, 5_000 * SAT, 12_500 * SAT,
             17_500 * SAT, 24_999 * SAT, 25_000 * SAT, 25_001 * SAT];
         let gaps = [0, 1, 600, DAY / 2, DAY, 3 * DAY, WEEK_SECS - 1, WEEK_SECS, WEEK_SECS + DAY];
+        let card_windows = [DAY, 3 * DAY, WEEK_SECS];
+        let envelope_windows = [60, 3_600, DAY];
+        let applied_within = [1, 120, 300];
         let mut steps = Steps(0x9e37_79b9_7f4a_7c15);
         let mut prompt_free = 0;
-        for run in 0..3_000 {
+        let mut inside = 0;
+        for run in 0..4_000 {
             let scope = memory(&format!("search-{run}"));
             let mut now = NOW;
+            let mut model = BoxModel::default();
             let mut spends: Vec<Spend> = Vec::new();
-            // Cards the node holds (with or without Touch ID): (from, to, msat).
-            let mut cards: Vec<(i64, i64, u64)> = Vec::new();
             let mut trail = Vec::new();
-            for _ in 0..(4 + steps.next(10)) {
+            for _ in 0..(4 + steps.next(12)) {
                 now += gaps[steps.next(gaps.len() as u64) as usize];
                 let msat = amounts[steps.next(amounts.len() as u64) as usize];
                 let kind = steps.next(3);
-                // Messages signed now: a card the node may apply for 5
-                // minutes, an envelope issued now.
+                let pairing = steps.next(3);
+                let client = format!("client{pairing}");
+                let expires_at = now + applied_within[steps.next(3) as usize];
                 let (message, spend) = match kind {
                     0 => {
+                        let window = card_windows[steps.next(3) as usize];
                         let w = msat.to_string();
-                        let m = owner("weekly_budget", "-", &w, &w, &msat.min(700_000).to_string(), "604800",
+                        let m = owner("weekly_budget", "-", &w, &w, &msat.min(700_000).to_string(), &window.to_string(),
                             &format!("\ndaily_msat:{}", msat.min(2_500_000)))
-                            .replace("expires_at:1790000300", &format!("expires_at:{}", now + 300));
-                        (m, Spend { from: now, to: now + 300 + WEEK_SECS + SPEND_GRACE_SECS, msat })
+                            .replace("expires_at:1790000300", &format!("expires_at:{expires_at}"));
+                        (for_pairing(&m, &client), model.card(pairing, now, expires_at, window, msat))
                     }
                     1 => {
-                        let m = intent(msat).replace("issued_at:1", &format!("issued_at:{now}"));
-                        (m, Spend { from: now, to: now + 300 + DAY + SPEND_GRACE_SECS, msat })
+                        let window = envelope_windows[steps.next(3) as usize];
+                        let m = intent(msat).replace("issued_at:1", &format!("issued_at:{now}"))
+                            .replace("window_secs:86400", &format!("window_secs:{window}"))
+                            .replace("client:c\n", &format!("client:{client}\n"));
+                        (m, model.envelope(now, now, window, msat))
                     }
                     _ => {
-                        // The node opens a first contact only inside a live
-                        // grant, never above it, and pays it from that grant:
-                        // inside a live card that covers it, nothing new.
-                        let inside = cards.iter().any(|&(_, to, card)| to > now && msat <= card);
-                        let released = if inside { 0 } else { msat };
-                        (first_contact(1u64.max(msat.min(100 * SAT)), msat),
-                            Spend { from: now, to: now + DAY + SPEND_GRACE_SECS, msat: released })
+                        let m = first_contact(1u64.max(msat.min(100 * SAT)), msat)
+                            .replace("expires_at:1790000300", &format!("expires_at:{expires_at}"));
+                        (for_pairing(&m, &client), model.first_contact(pairing, now, expires_at, msat))
                     }
                 };
                 let presence = reserve(&scope, &message, now);
-                trail.push((kind, msat, now - NOW, presence));
-                if kind == 0 {
-                    cards.push((spend.from, spend.to, msat));
-                }
+                trail.push((kind, pairing, msat, now - NOW, presence));
                 if presence == Presence::Unlocked {
                     prompt_free += 1;
+                    if kind == 2 && spend.msat == 0 {
+                        inside += 1;
+                    }
                     spends.push(spend);
                 }
             }
@@ -611,7 +703,9 @@ mod tests {
                 assert!(total <= WEEKLY_CEILING_MSAT, "run {run}: {total} msat in 7 days after {k}: {trail:?}");
             }
         }
-        // The search reached the prompt-free path, not only prompts.
-        assert!(prompt_free > 3_000, "{prompt_free}");
+        // The search reached the prompt-free path and first contacts inside a
+        // card, not only prompts.
+        assert!(prompt_free > 4_000, "{prompt_free}");
+        assert!(inside > 100, "{inside}");
     }
 }
