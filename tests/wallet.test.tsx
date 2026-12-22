@@ -926,6 +926,22 @@ describe('the Wallet page', () => {
     expect(moneyCalls(host)).toHaveLength(0);
   });
 
+  it('on a test box the review itself carries the test-money mark, beside its amounts', async () => {
+    stubHost({
+      spend_status: () => open(),
+      node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 2, e2ee_sessions: 2, pending_deliveries: 0,
+        lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), capabilities: [], network: 'signet' }),
+    });
+    await openWallet('send');
+    await vi.waitFor(() => expect($('[data-send-amount]')).not.toBeNull());
+    type('[data-send-amount]', '2');
+    type('[data-send-to]', INVOICE);
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(false));
+    click('[data-send-review]');
+    await vi.waitFor(() => expect($('[data-wallet-review]')).not.toBeNull());
+    expect(text('[data-wallet-review] [data-test-money]')).toBe('Test money');
+  });
+
   it('Send an invoice, amount first: the host reads the invoice, a mismatch blocks, the one review pays once at its all-in cap', async () => {
     const host = stubHost({ spend_status: () => open() });
     await openWallet('send');
@@ -943,7 +959,11 @@ describe('the Wallet page', () => {
     click('[data-send-review]');
     await vi.waitFor(() => expect($('[data-wallet-review]')).not.toBeNull());
     expect($('[data-wallet-review]')!.getAttribute('data-review-max-msat')).toBe('7000');
-    expect(text('[data-review-payee]')).toMatch(/025a5a5a…5a5a5a5a/);
+    // The same short key as the chat's review and the Touch ID text (the host's rule).
+    expect(text('[data-review-payee]')).toBe('The app can’t tell who this bill is from. It pays 025a5a5a…5a5a.');
+    // Everything the chat's review says: their own words, the test-money mark, and that it can't be taken back.
+    expect(text('[data-wallet-review] [data-review-description]')).toMatch(/coffee/);
+    expect(text('[data-wallet-review] [data-review-no-take-back]')).toBe('Once sent, it can’t be taken back.');
     expect(moneyCalls(host)).toHaveLength(0);
     // Back withdraws it; a fresh review is needed.
     click('[data-review-back]');

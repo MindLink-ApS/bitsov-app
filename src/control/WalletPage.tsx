@@ -5,6 +5,7 @@ import { StarterBalance, type StarterBalanceProps } from './StarterBalance';
 import { activityLabel, onchainMore, spendNow } from './wallet';
 import { t } from '../i18n';
 import { TestMoneyFirst, TestMoneyMark } from './testMoney';
+import { shortPayee } from './bolt11';
 import { SettledPayment } from './SettledPayment';
 import { NodeText, plainLine, SoftError } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';
@@ -911,7 +912,7 @@ function SendView(props: {
             <Show when={read()}>
               {(inv) => (
                 <p class="hint" data-send-invoice={inv().amount_msat}>
-                  {t('uiInvoiceFor')} {fmtAmount(inv().amount_msat, 'up')} {t('extraToNode')} {shortId(inv().payee)}
+                  {t('uiInvoiceFor')} {fmtAmount(inv().amount_msat, 'up')} {t('extraToNode')} {shortPayee(inv().payee)}
                   {inv().description?.trim() ? ` · ${payeeWrites(inv().description!)}` : ''}
                 </p>
               )}
@@ -947,12 +948,14 @@ function SendView(props: {
         {(rv) => (
           <div class="pay-review" data-wallet-review data-review-msat={rv().msat} data-review-max-msat={rv().maxMsat}>
             <p class="pay-review-title">{rv().kind === 'invoice' ? t('uiPayThisLightningInvoice') : t('uiPayALightningNodeDirectly')}</p>
-            <p class="hint" data-review-payee>
-              {t('extraToNode95')} {shortId(rv().kind === 'invoice' ? (rv() as { payee: string }).payee : (rv() as { pubkey: string }).pubkey)}
+            {/* Named as the chat's review and the Touch ID text name it: no contact here, so the key, in the host's short form. */}
+            <p class="hint" data-review-payee data-payee={rv().kind === 'invoice' ? 'unknown' : 'direct'}>
+              {rv().kind === 'invoice' ? t('payeeNoName', shortPayee((rv() as { payee: string }).payee)) : t('payeeDirect', shortPayee((rv() as { pubkey: string }).pubkey))}
             </p>
             <Show when={rv().kind === 'invoice' && (rv() as { description?: string | null }).description?.trim()}>
               {(d) => <p class="hint" data-review-description>{payeeWrites(d())}</p>}
             </Show>
+            <TestMoneyMark />
             <dl>
               <dt>{t('uiAmount')}</dt>
               <dd data-review-amount>{fmtAmount(rv().msat, 'up')}</dd>
@@ -963,9 +966,11 @@ function SendView(props: {
               <dd data-review-total>{fmtAmount(rv().maxMsat, 'up')}</dd>
               <Show when={rv().kind === 'keysend' && (rv() as { memo: string }).memo.trim()}>
                 <dt>{t('uiNote')}</dt>
-                <dd>{(rv() as { memo: string }).memo.trim()}</dd>
+                <dd data-review-note>{(rv() as { memo: string }).memo.trim()}</dd>
               </Show>
             </dl>
+            {/* Said once, quietly: a payment cannot be pulled back. */}
+            <p class="hint" data-review-no-take-back>{t('payNoTakeBack')}</p>
             <Show when={precheckLine()}>{(p) => <p class="err-note" role="status" data-send-precheck={p().code}>{p().line}</p>}</Show>
             <div class="composer-bar">
               <button type="button" class="link" data-review-back disabled={busy()} onClick={() => setReview(null)}>{t('uiBack')}</button>

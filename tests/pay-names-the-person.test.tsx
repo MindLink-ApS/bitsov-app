@@ -8,7 +8,7 @@ import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { resetActivityLog } from '../src/control/wallet';
 import { setDenom } from '../src/control/prefs';
 import { PAY_INVOICE_CAPABILITY } from '../src/control/payOnce';
-import { payeeKnown, plainName } from '../src/control/bolt11';
+import { payeeKnown, plainName, shortPayee } from '../src/control/bolt11';
 
 // Paying a friend: the review and Touch ID name them only when the invoice pays
 // the Lightning key the box proved for them. A bill that is not theirs needs one
@@ -85,6 +85,18 @@ function stubHost(opts: { localOwner: boolean; caps: string[] }, overrides: Reco
   return { used: (cmd: string) => calls.filter((c) => c.cmd === cmd) };
 }
 
+
+describe('one short form of a payee key', () => {
+  it('is the host’s own (pay_once.rs, the Touch ID text): first eight, an ellipsis, last four', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync('src-tauri/src/pay_once.rs', 'utf8');
+    const m = /format!\("\{\}…\{\}", &payee\[\.\.(\d+)\.min\(payee\.len\(\)\)\], &payee\[payee\.len\(\)\.saturating_sub\((\d+)\)\.\.\]\)/.exec(src);
+    expect(m, 'the host’s short form moved').not.toBeNull();
+    const [head, tail] = [Number(m![1]), Number(m![2])];
+    const key = `02${'5a'.repeat(31)}cd`;
+    expect(shortPayee(key)).toBe(`${key.slice(0, head)}…${key.slice(-tail)}`);
+  });
+});
 
 describe('paying a friend from the chat', () => {
   let dispose: (() => void) | undefined;
