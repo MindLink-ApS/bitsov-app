@@ -1039,6 +1039,61 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(host.used('first_contact_request')).toHaveLength(0);
   });
 
+  /**
+   * A day's cap of 10 sats, read only once the new contact's price is known: the stand is then
+   * at once a first message its budget cannot hold, before any door quote was read.
+   */
+  const heldCap = (peerMsat: number, door: Reply) => {
+    const view = open([{ target: ROBIN, room: false, limit_msat: 10_000, spent_msat: 0 }], { ceiling_msat: 10_000, autopay: { state: 'open', open_until_ms: Date.now() + DAY - 60_000, ceiling_msat: 10_000, basis: 'node_grant' } });
+    let release: () => void = () => {};
+    const held = new Promise<void>((go) => { release = go; });
+    const host = stubHost(view, {
+      // Robin keeps the ordinary price; Nadia, the new contact, asks this one.
+      price_quote: (args) => ({ kind: 0, own_msat: 1000, peer_msat: Object.values(args ?? {}).includes(NEW) ? peerMsat : 2000, peer_age_secs: 30, max_routing_fee_msat: 0, peer_stale: false }),
+      budget_status: () => held.then(() => view),
+      // Robin's door, if it is asked while the budget is not read yet: the ordinary 2 sats.
+      first_contact_quote: (args) => args?.peer === NEW ? door(args)
+        : { recipient: args!.peer, admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 0, total_msat: 2000, expires_at: Math.floor(Date.now() / 1000) + 60 },
+    });
+    return { host, release };
+  };
+  const writeToNew = async (host: ReturnType<typeof stubHost>, release: () => void) => {
+    await openShell();
+    $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
+    type('[data-composer] textarea', 'hello including the door');
+    // Their price is asked before the budget is read: the stand is a short first message from its first read on.
+    await waitFor(() => expect(host.used('price_quote').some((c) => Object.values(c.args ?? {}).includes(NEW))).toBe(true));
+    release();
+  };
+
+  it.each([
+    ['the message price alone is over the day\'s cap', 12_000, 15_000],
+    ['only the door puts it over', 2_000, 17_500],
+  ] as const)('a first message its budget cannot hold reads their door quote too (%s): the line says the price with the door', async (_case, peerMsat, total) => {
+    const { host, release } = heldCap(peerMsat, () => ({ recipient: NEW, admission_msat: 2000, message_msat: peerMsat, max_routing_fee_msat: total - 2000 - peerMsat, total_msat: total, expires_at: Math.floor(Date.now() / 1000) + 60 }));
+    await writeToNew(host, release);
+    await waitFor(() => expect(host.used('first_contact_quote').some((c) => c.args?.peer === NEW)).toBe(true));
+    // The line stands the whole first message, door included, against the cap: never the bare price.
+    await waitFor(() => expect($('[data-first-short]')?.getAttribute('data-first-short')).toBe(String(total)));
+    expect($<HTMLButtonElement>('[data-composer] [data-send]')!.disabled).toBe(true);
+    sendOnly();
+    await vi.advanceTimersByTimeAsync(30);
+    expect(host.used('message_send')).toHaveLength(0);
+    expect(host.used('first_contact_request')).toHaveLength(0);
+  });
+
+  it('a first message over the cap whose door quote cannot be read: the quote is asked, the bare price is not given as its cost, and nothing is sent', async () => {
+    const { host, release } = heldCap(12_000, () => { throw { code: 'peer_offline', message: 'The contact is not connected.' }; });
+    await writeToNew(host, release);
+    await waitFor(() => expect(host.used('first_contact_quote').some((c) => c.args?.peer === NEW)).toBe(true));
+    await vi.advanceTimersByTimeAsync(30);
+    expect($('[data-first-short]')?.getAttribute('data-first-short') ?? null).not.toBe('12000');
+    sendOnly();
+    await vi.advanceTimersByTimeAsync(30);
+    expect(host.used('message_send')).toHaveLength(0);
+    expect(host.used('first_contact_request')).toHaveLength(0);
+  });
+
   it.each([
     ['no Touch ID ahead', false, 10_000, true],
     ['Touch ID ahead', true, 10_000, true],

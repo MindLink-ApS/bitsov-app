@@ -206,6 +206,7 @@ import {
   firstContactSend,
   strangerName,
 } from './state';
+import { firstContactWanted } from './sendPath';
 import type {
   CallQuote,
   AdmissionPrice,
@@ -8039,14 +8040,7 @@ function Composer(props: {
   // has no line for this peer, whatever the thread holds: inbound history
   // does not open their door for us (merge-gate finding 7). Otherwise, when
   // we have never sent to them. (A cost-free stand: `shown` depends on this.)
-  const doorWanted = () => {
-    if (room() || props.admissionResume) return false;
-    if (readmit()) return true;
-    const kind = budgetStand(budget(), target(), false, null).kind;
-    if (kind === 'first' || kind === 'first_short') return true;
-    if (kind === 'ok' || kind === 'contact_used' || kind === 'total_used') return false;
-    return props.firstContact;
-  };
+  const doorWanted = () => firstContactWanted(budget(), target(), room(), readmit(), !!props.admissionResume, props.firstContact);
   // Build flag VITE_TOUCH_SEND_FIRST (default off): first-message Touch ID on
   // a node whose confirmed overview names relation_envelope_id_v1, before any
   // grant exists yet.
@@ -8071,6 +8065,8 @@ function Composer(props: {
   // when they have shared no price: a contact whose price is known keeps its flow, where
   // the sheet reads the door quote when it opens.
   const composed = () => mode() === 'message' && draft().trim() !== '' && props.quote?.peer_msat === null;
+  /** The budget pays by itself now (open, not paused, not waiting for the owner): it decides every send. */
+  const budgetPays = () => { const b = budget(); return !!b && b.autopay.state === 'open' && !b.paused && !b.waiting_for_owner; };
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   createEffect(() => {
     if (props.moneyBlocked) { setDoor(null); return; }
@@ -8094,9 +8090,13 @@ function Composer(props: {
     // arrived (no session yet) has no price, Send stays disabled, and the sheet that
     // would read it can never open. Reading it asks their box for its price (their node
     // signs a quote); it approves, opens and pays nothing.
-    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(stand().kind === 'first' || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null || phoneGate() !== null || composed())))) return;
+    // While the budget pays by itself, every first contact (`firstContactWanted`) reads it, whatever
+    // the stand: one its budget cannot hold (`first_short`) is stood against their door total too, so
+    // the page says the true price, door included.
+    if (room() || !doorWanted() || (mode() !== 'message' && mode() !== 'file') || !(budgetPays() || (stand().kind === 'off' && (firstSpendOpen() || needsTouch() || line().open || liveGrantRemaining() !== null || phoneGate() !== null || composed())))) return;
     const peer = target();
-    if (untrack(door)?.peer === peer) return;
+    // Read again whenever the door is cleared (Retry, an expiry), whatever else changed.
+    if (door()?.peer === peer) return;
     const request = { peer, quote: null, loading: true };
     setDoor(request);
     if (retryTimer !== undefined) { clearTimeout(retryTimer); retryTimer = undefined; }
