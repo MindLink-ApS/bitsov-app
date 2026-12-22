@@ -3465,7 +3465,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     const most = 171_000;
     expect(most).toBe(callHoldMsat(QUOTE, 10));
     expect($('[data-call-approval-most]')!.getAttribute('data-call-approval-most')).toBe(String(most));
-    expect($('[data-call-approval-most]')!.textContent).toBe(`The call to Robin costs at most ${amount(most, 'up')}. Approve it once here, then press Ring.`);
+    expect($('[data-call-approval-most]')!.textContent?.trim()).toBe(`The call to Robin costs at most ${amount(most, 'up')}. Approve it once here, then press Ring.`);
     expect(host.used('call_signal')).toHaveLength(offers);
     expect(host.used('call_block')).toHaveLength(0);
     // The approval, asked for this call: then straight back to the Ring confirm for Robin. Nothing rings by itself.
