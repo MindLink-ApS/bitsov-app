@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLanguagePref } from '../src/i18n';
-import { ACCEPT_WAIT_MS, meetState, type MeetFacts } from '../src/control/meetState';
+import { ACCEPT_WAIT_MS, ANSWERS_WAIT_MS, meetState, type MeetFacts } from '../src/control/meetState';
 
 afterEach(() => setLanguagePref('en'));
 
-const ready: MeetFacts = { known: true, usable: true, net: 'public', onThisMac: true, tailscale: null, reach: null, connected: true, reached: true, waited: 0, session: true, cost: 3000, funds: 3000, approved: true, keepsDialing: true, remote: false };
+const ready: MeetFacts = { known: true, usable: true, net: 'public', onThisMac: true, tailscale: null, reach: null, answering: 0, connected: true, reached: true, waited: 0, session: true, cost: 3000, funds: 3000, approved: true, keepsDialing: true, remote: false };
 const linked = "You're connected with Anna.";
 
 // Each row changes one fact from "everything works".
@@ -91,7 +91,7 @@ describe('whether their computer answers on that network', () => {
   const late = { ...ready, connected: false, reached: false, net: 'private', waited: ACCEPT_WAIT_MS, tailscale: 'on' } as const;
   it('nothing comes back: said as it is, with the network first', () => {
     const state = meetState({ ...late, reach: 'silent' }, 'Anna');
-    expect([state.line, state.next, state.also![0]]).toEqual(['Your Mac cannot reach Anna’s Mac.', 'You must be on the same Tailscale network. Have you accepted the invitation to it?', 'Is Tailscale on at Anna’s?']);
+    expect([state.line, state.next, state.also![0]]).toEqual(['Your Mac cannot reach Anna’s Mac.', 'You must be on the same Tailscale network. Have you accepted the invitation to it?', 'Check that Tailscale is on at Anna’s, or sign in to Tailscale again.']);
   });
   it.each([['no_box', 'Their Mac answers. Is BitSov open at Anna’s?'], ['answers', 'Their Mac answers. Your box tries again by itself.']] as const)('%s: nothing about the network is asked', (reach, next) => {
     expect(meetState({ ...late, reach }, 'Anna')).toEqual({ line: 'Your box has not reached Anna yet.', next, canWrite: false });
@@ -99,6 +99,24 @@ describe('whether their computer answers on that network', () => {
   it.each([['Anna', 'Din Mac kan ikke nå Annas Mac.'], ['Jens', 'Din Mac kan ikke nå Jens’ Mac.']])('in Danish: %s', (name, line) => {
     setLanguagePref('da');
     expect(meetState({ ...late, reach: 'silent' }, name).line).toBe(line);
+  });
+  // A listening port is not proof of their box: another program, a new identity or an old invitation answers too.
+  it.each([
+    ['en', 'Their Mac answers, but your boxes do not find each other.', 'Ask Anna for a new invitation.', 'Did you say no to local network? Open System Settings and search for “Local Network”.'],
+    ['da', 'Deres Mac svarer, men jeres bokse finder ikke hinanden.', 'Bed Anna om en ny invitation.', 'Har du sagt nej til lokalt netværk? Åbn Systemindstillinger, og søg efter “Lokalt netværk”.'],
+  ] as const)('it answers, but three minutes bring no contact: said, with what to do (%s)', (lang, line, next, local) => {
+    setLanguagePref(lang);
+    expect(meetState({ ...late, reach: 'answers', answering: ANSWERS_WAIT_MS - 1 }, 'Anna').needsNewInvite).toBeUndefined();
+    expect(meetState({ ...late, reach: 'answers', answering: ANSWERS_WAIT_MS }, 'Anna')).toEqual({ line, next, also: [local], needsNewInvite: true, canWrite: false });
+    // Nothing to ask of this Mac when the box is not on it; and nothing of this once they are connected.
+    expect(meetState({ ...late, reach: 'answers', answering: ANSWERS_WAIT_MS, onThisMac: false }, 'Anna').also).toBeUndefined();
+    expect(meetState({ ...late, reach: 'answers', answering: ANSWERS_WAIT_MS, connected: true }, 'Anna').needsNewInvite).toBeUndefined();
+  });
+  it('in Danish: silent, with Tailscale on here', () => {
+    setLanguagePref('da');
+    expect(meetState({ ...late, reach: 'silent' }, 'Anna').also![0]).toBe('Se, om Tailscale er tændt hos Anna, eller log ind i Tailscale igen.');
+    // Not tried yet: only asked about their side.
+    expect(meetState({ ...late, reach: null }, 'Anna').also![0]).toBe('Er Tailscale tændt hos Anna?');
   });
   it('does not matter before the minute, on the same wifi, or when connected', () => {
     for (const change of [{ waited: 0 }, { net: 'home' }, { connected: true }] as const) {
