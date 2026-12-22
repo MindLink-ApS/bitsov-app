@@ -218,11 +218,16 @@ What the script does:
    trust are separate checks.
 6. **Inspection.** Prints `file`, `otool -L`, the sidecar's Mach-O `minos`, and
    `codesign -dvv` diagnostics.
-7. **DMG.** With `--dmg`, creates a plain compressed image using
+7. **DMG.** With `--dmg`, creates a compressed image using
    `hdiutil create -volname BitSov -format UDZO`, then requires `hdiutil verify`
-   to pass. The image contains a copy of the **already verified** app and a link
-   to Applications, so the app can be dragged into place. There is no Finder
-   layout, and no Tauri DMG generation before signing.
+   to pass. The image contains a copy of the **already verified** app, a link
+   to `/Applications` and the window it opens with: the app on the left, a grey
+   arrow, and Applications on the right, so the app is dragged across to install
+   it. The picture has no words, so nothing needs translating.
+   `scripts/mac_dmg_layout.py` writes the picture (`.background/background.png`)
+   and the Finder layout (`.DS_Store`) with Python's standard library only: no
+   Finder, no display and nothing downloaded, so CI builds the same image.
+   There is no Tauri DMG generation before signing.
    Build, signing, signature verification and image failures are fatal.
 
 It prints `PACKAGE: PASS (structure, source sidecar integrity and final code signature)`.
@@ -382,6 +387,22 @@ box is never run). The app version is a build input, and the check reads it
 back: the built app's `Info.plist` (`CFBundleShortVersionString`,
 `CFBundleVersion`), the DMG name and the version the app shows (Copy
 versions) must all be `BITSOV_APP_VERSION`.
+
+A release is always signed by the same Developer ID team: macOS may stop an
+update signed by anyone else from reading the app's own keychain entry, and
+then the box cannot start. So `--release` refuses an ad-hoc or missing
+`BITSOV_MAC_SIGNING_IDENTITY` before anything is built, and needs
+`BITSOV_MAC_EXPECT_TEAM` (the 10-character team). After signing,
+`release-mac.py team` checks the finished app's team against it without
+printing either. The manifest records the team only as `signing_team_sha256`.
+Give the last release's manifest as `BITSOV_PREVIOUS_MANIFEST` and the build is
+refused unless its app version is higher and its signing team the same.
+
+After signing, `release-mac.py image` mounts the finished DMG read-only (not
+shown in Finder) and requires its top level to be exactly the app, a link to
+exactly `/Applications`, `.background/background.png` and a `.DS_Store` that
+places the two icons and shows the picture. Anything more or other fails the
+release before the manifest is written.
 
 A release log never names the signing identity or team: the signing output
 is copied through `release-mac.py redact`, and the closing `codesign -dvv` is

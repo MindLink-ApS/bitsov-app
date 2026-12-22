@@ -15,8 +15,8 @@
 #                           (scripts/release-mac.py, docs/MAC_PACKAGE.md)
 #   --remote-only           use the existing signet-only remote test profile,
 #                           with no sidecar fetch or bundled node
-#   --dmg                   create a plain .dmg from the verified app
-#                           (no Finder layout or Applications shortcut)
+#   --dmg                   create a .dmg from the verified app: it opens
+#                           with the app, an arrow and an Applications link
 #   --call-seal             enable sealed call audio for a test build
 #   --use-existing-sidecar  bundle the sidecar already at
 #                           src-tauri/bin/konsensus-<target> instead
@@ -286,6 +286,10 @@ fi
 if [ "$RELEASE" = 1 ]; then
   # A release log is public: never the signing identity or team (pipefail keeps the exit status).
   bash scripts/sign-mac-app.sh "${SIGN_APP_ARGS[@]}" 2>&1 | python3 scripts/release-mac.py redact
+  # Signed by the team every earlier release came from, or an update loses the app's keychain entry.
+  python3 scripts/release-mac.py team --app "$APP"
+  # The finished image holds the app, the link to /Applications and its layout: nothing else.
+  python3 scripts/release-mac.py image --dmg "$DMG_PATH" --app-name "$(basename "$APP")" --work-dir "$TARGET_DIR"
   # Notarized is what the stapler finds on the finished image and app, nothing else.
   STAPLED=no
   if xcrun stapler validate "$DMG_PATH" >/dev/null 2>&1 && xcrun stapler validate "$APP" >/dev/null 2>&1; then

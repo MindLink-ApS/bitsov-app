@@ -5,10 +5,14 @@
   inspect   read the finished app: the hub and flags are in it, its version
             (Info.plist, the DMG name, what the app shows) is this drop's,
             the bundled box is the pinned one for the expected tag
+  team      the finished app is signed by the expected team (never printed)
+  image     open the finished DMG read-only: the app, a link to exactly
+            /Applications and the window layout, nothing else
   manifest  write the public manifest beside the DMG
   redact    copy the signing log through, without the signing identity
 
-Reads files and the environment only. It never opens or runs the app or the
+Reads files and the environment only (image mounts the DMG read-only, out of
+Finder's sight, and unmounts it). It never opens or runs the app or the
 box, and it never prints a hub address or key: only the hub id, shortened.
 Exit 2: a refused input. Exit 1: the finished app does not carry the inputs.
 """
@@ -136,6 +140,67 @@ def expected_flags(env):
     }
 
 
+TEAM_ID = re.compile(r"[A-Z0-9]{10}")
+
+
+def team_sha256(team):
+    """How a manifest records the signing team: never the team itself."""
+    return hashlib.sha256(team.encode()).hexdigest()
+
+
+def read_manifest(path):
+    rows = {}
+    for line in Path(path).read_text().splitlines():
+        key, sep, value = line.partition(": ")
+        if sep:
+            rows[key] = value
+    return rows
+
+
+def signing_problems(env, version):
+    """An update signed by anyone else may lose the app's own keychain entry, and then
+    the box cannot start: a release is signed by the team testers' copies came from."""
+    out = []
+    identity = env.get("BITSOV_MAC_SIGNING_IDENTITY", "")
+    if identity.strip() in ("", "-"):
+        out.append("BITSOV_MAC_SIGNING_IDENTITY must be the Developer ID that signs every release; "
+                   "an ad-hoc or missing signature is refused")
+    team = env.get("BITSOV_MAC_EXPECT_TEAM", "")
+    if not TEAM_ID.fullmatch(team):
+        out.append("BITSOV_MAC_EXPECT_TEAM must be the signing team (10 capital letters and digits) "
+                   "of every release; the finished app is checked against it")
+        team = None
+    previous = env.get("BITSOV_PREVIOUS_MANIFEST", "")
+    if previous:
+        try:
+            rows = read_manifest(previous)
+        except (OSError, UnicodeDecodeError):
+            out.append("BITSOV_PREVIOUS_MANIFEST cannot be read")
+            return out
+        before = rows.get("app_version", "")
+        if not VERSION.match(before):
+            out.append("the previous release manifest names no app version")
+        elif VERSION.match(version) and tuple(map(int, version.split("."))) <= tuple(map(int, before.split("."))):
+            out.append(f"BITSOV_APP_VERSION {version} must be higher than the previous release {before}")
+        if not HEX64.match(rows.get("signing_team_sha256", "")):
+            out.append("the previous release manifest names no signing team")
+        elif team and rows["signing_team_sha256"] != team_sha256(team):
+            out.append("BITSOV_MAC_EXPECT_TEAM is another signing team than the previous release")
+    return out
+
+
+def cmd_team(args):
+    """The finished app is signed by the expected team. Neither team is printed."""
+    shown = subprocess.run(["codesign", "-d", "--verbose=2", args.app], capture_output=True, text=True)
+    found = [line.split("=", 1)[1].strip() for line in (shown.stdout + shown.stderr).splitlines()
+             if line.startswith("TeamIdentifier=")]
+    if shown.returncode == 0 and found == [os.environ.get("BITSOV_MAC_EXPECT_TEAM", "")]:
+        print("SIGNING TEAM: as expected")
+        return 0
+    print("SIGNING TEAM: not the expected team (an update would lose the app's keychain entry)")
+    return 1
+
+
 def cmd_inputs(args):
     env = os.environ
     problems = []
@@ -158,6 +223,7 @@ def cmd_inputs(args):
         problems.append("VITE_BETA_FUNDING_CAP_SATS must be the funding ceiling per box: "
                         f"a whole number of sats from 1 to {OWNER_FUNDING_CAP_SATS}")
     problems += hub_problems(env)
+    problems += signing_problems(env, version)
     if args.dirty:
         problems.append("the checkout has uncommitted changes; a release is built from a commit")
     if problems:
@@ -165,7 +231,8 @@ def cmd_inputs(args):
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
         return 2
-    print(f"RELEASE INPUTS: OK (app {version}, box {args.tag}, hub {env['BITSOV_STARTER_HUB_NODE_ID'][:12]})")
+    after = f", after {read_manifest(env['BITSOV_PREVIOUS_MANIFEST'])['app_version']}" if env.get("BITSOV_PREVIOUS_MANIFEST") else ""
+    print(f"RELEASE INPUTS: OK (app {version}, box {args.tag}, hub {env['BITSOV_STARTER_HUB_NODE_ID'][:12]}{after})")
     return 0
 
 
@@ -263,6 +330,8 @@ def cmd_manifest(args):
         ("rail_advanced", flags["rail_advanced"]),
         # What the stapler check found on the finished DMG and app, not what was asked for.
         ("notarized", "yes" if args.stapled == "yes" else "no"),
+        # The next release must be signed by the same team (inputs checks it).
+        ("signing_team_sha256", team_sha256(env["BITSOV_MAC_EXPECT_TEAM"])),
         ("built", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")),
     ]
     text = "".join(f"{k}: {v}\n" for k, v in rows)
@@ -282,6 +351,34 @@ SIGNER_NAME = re.compile(
     r"|Mac Developer|3rd Party Mac Developer Application|3rd Party Mac Developer Installer)"
     r": [^\n\"]*?\([A-Z0-9]{10}\)")
 TEAM = re.compile(r"\(([A-Z0-9]{10})\)\s*$")
+
+
+def cmd_image(args):
+    """The finished image's top level is what testers should see, and nothing more."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import mac_dmg_layout
+    import tempfile
+    Path(args.work_dir).mkdir(parents=True, exist_ok=True)
+    mount = tempfile.mkdtemp(prefix="image-check-", dir=args.work_dir)
+    try:
+        subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, args.dmg],
+                       check=True, stdout=subprocess.DEVNULL)
+        try:
+            found = mac_dmg_layout.problems(mount, args.app_name)
+        finally:
+            subprocess.run(["hdiutil", "detach", mount], check=True, stdout=subprocess.DEVNULL)
+    finally:
+        try:
+            os.rmdir(mount)
+        except OSError:
+            pass
+    for line in found:
+        print("IMAGE CHECK: " + line)
+    if found:
+        print("IMAGE CHECK: FAIL")
+        return 1
+    print("IMAGE CHECK: PASS (the app, a link to /Applications and the window layout)")
+    return 0
 
 
 def cmd_redact(_args):
@@ -319,6 +416,12 @@ def main():
     p.add_argument("--tag", required=True)
     p.add_argument("--box-sha256", required=True)
     p.add_argument("--dmg-name", required=True)
+    p = sub.add_parser("team")
+    p.add_argument("--app", required=True)
+    p = sub.add_parser("image")
+    p.add_argument("--dmg", required=True)
+    p.add_argument("--app-name", required=True)
+    p.add_argument("--work-dir", required=True)
     p = sub.add_parser("manifest")
     p.add_argument("--dmg", required=True)
     p.add_argument("--dist", required=True)
@@ -328,7 +431,7 @@ def main():
     p.add_argument("--stapled", choices=("yes", "no"), required=True)
     sub.add_parser("redact")
     args = parser.parse_args()
-    return {"inputs": cmd_inputs, "inspect": cmd_inspect, "manifest": cmd_manifest, "redact": cmd_redact}[args.cmd](args)
+    return {"inputs": cmd_inputs, "inspect": cmd_inspect, "team": cmd_team, "image": cmd_image, "manifest": cmd_manifest, "redact": cmd_redact}[args.cmd](args)
 
 
 if __name__ == "__main__":

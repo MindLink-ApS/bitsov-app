@@ -95,7 +95,7 @@ elif name == "hdiutil":
     if args[0] == "create":
         image = pathlib.Path(args[2])
         assert args == ["create", "-srcfolder", str(image), "-volname", "BitSov", "-format", "UDZO", str(dmg)], args
-        assert sorted(p.name for p in image.iterdir()) == ["Applications", app.name], args
+        assert sorted(p.name for p in image.iterdir()) == [".DS_Store", ".background", "Applications", app.name], args
         assert os.readlink(image / "Applications") == "/Applications"
         assert pathlib.Path("verified-app").exists()
         assert not dmg.exists(), "a stale or partial image must be removed before create"
@@ -138,7 +138,7 @@ class NativePackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="native package ") as tmp:
             root = Path(tmp)
             env = self.fixture.prepare(root)
-            for name in ("package-mac.sh", "sign-mac-app.sh", "check-mac-bundle.sh"):
+            for name in ("package-mac.sh", "sign-mac-app.sh", "check-mac-bundle.sh", "mac_dmg_layout.py"):
                 shutil.copy2(ROOT / "scripts" / name, root / "scripts" / name)
             (root / "src-tauri/bin").mkdir(parents=True)
             shutil.copy2(ROOT / "src-tauri/tauri.conf.json", root / "src-tauri/tauri.conf.json")
@@ -399,7 +399,7 @@ elif name == "codesign":
 elif name == "hdiutil":
     if args[0] == "create":
         image = pathlib.Path(args[args.index("-srcfolder") + 1])
-        assert sorted(p.name for p in image.iterdir()) == ["Applications", app.name], args
+        assert sorted(p.name for p in image.iterdir()) == [".DS_Store", ".background", "Applications", app.name], args
         pathlib.Path(args[-1]).write_bytes(b"verified image")
     else:
         assert args[0] == "verify" and pathlib.Path(args[-1]).read_bytes() == b"verified image", args
@@ -433,7 +433,7 @@ class LocalIntelPackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="local intel ") as tmp:
             root = Path(tmp)
             (root / "scripts").mkdir()
-            for name in ("package-mac.sh", "sign-mac-app.sh", "check-mac-bundle.sh", "fetch-node-sidecar.sh",
+            for name in ("package-mac.sh", "sign-mac-app.sh", "check-mac-bundle.sh", "fetch-node-sidecar.sh", "mac_dmg_layout.py",
                          "build-local-mac-intel.sh"):
                 source = ROOT / "scripts" / name
                 self.assertTrue(source.is_file(), f"missing local packaging entry point: {name}")
