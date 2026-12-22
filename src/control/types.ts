@@ -826,7 +826,9 @@ export type InviteOwnAsk = { op_id: string; approval_message: string; asked: Inv
 export type InviteOwnDone =
   | ({ kind: 'invite_create' } & InviteView)
   | ({ kind: 'invite_accept' } & RedeemView)
-  | { kind: 'invite_cancel'; invite_id: string };
+  | { kind: 'invite_cancel'; invite_id: string }
+  /** A cancel whose answer was lost, where the box shows the invite was used just before: they are a contact now. */
+  | { kind: 'invite_used'; invite_id: string; invitee: string };
 export type InviteOwnRequest =
   | { kind: 'create'; invitee: string; addr: string; hours: number }
   | { kind: 'accept'; invite: string }
