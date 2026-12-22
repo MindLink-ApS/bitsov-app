@@ -4088,6 +4088,7 @@ async fn remote_access_connect_at<R: tauri::Runtime>(
     *state.readmission_ask.lock().unwrap() = None;
     *state.owner_contact.lock().unwrap() = None;
     first_contact_self::set_mark(state, None);
+    own_invite::forget_box(state);
     *state.front_door_ask.lock().unwrap() = None;
     // Config fallbacks describe the old node; the remint cooldown also gates
     // paired auth. Neither its policy/network nor its cooldown transfers.
