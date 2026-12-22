@@ -592,6 +592,17 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.refused(*self.release(VITE_BETA_FUNDING_CAP_SATS=value)[:2], "VITE_BETA_FUNDING_CAP_SATS must be")
 
+    def test_release_funding_ceiling_is_at_most_the_owner_cap_and_read_as_the_runtime_reads_it(self):
+        # The owner's decision: at most 50 000 sats per friend. Anything the app
+        # would read differently (no cap at all) is refused too: above the safe
+        # integer range, non-ASCII digits, a trailing newline or spaces.
+        ok = self.release(VITE_BETA_FUNDING_CAP_SATS="50000")[0]
+        self.assertEqual(ok.returncode, 0, ok.stdout)
+        for value in ("50001", "9007199254740992", "99999999999999999", "\u0662\u0661\u0660\u0660\u0660",
+                      "21000\n", " 21000", "21000 ", "\uff12\uff11\uff10\uff10\uff10"):
+            with self.subTest(value=value):
+                self.refused(*self.release(VITE_BETA_FUNDING_CAP_SATS=value)[:2], "VITE_BETA_FUNDING_CAP_SATS must be")
+
     def test_release_refuses_another_box_version(self):
         self.refused(*self.release(BITSOV_EXPECT_NODE_TAG=None)[:2], "BITSOV_EXPECT_NODE_TAG is not set")
         self.refused(*self.release(BITSOV_EXPECT_NODE_TAG="v0.3.0-rc28")[:2],

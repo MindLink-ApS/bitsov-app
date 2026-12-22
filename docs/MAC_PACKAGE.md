@@ -366,7 +366,7 @@ Refused inputs (`scripts/release-mac.py inputs`):
   `example.*` names. A private address or `.local` name passes only with
   `BITSOV_HUB_PRIVATE_OK=1`, for a hub on the testers' own network;
 - the starter balance, its auto step or the beta spend limits not exactly `1`;
-- a funding ceiling that is not a whole number of sats above 0;
+- a funding ceiling that is not a whole number of sats from 1 to 50000 (the owner's ceiling per box), written as the app reads it: ASCII digits, no leading zero, nothing around them;
 - `BITSOV_EXPECT_NODE_TAG` missing or not the tag `scripts/fetch-node-sidecar.sh` pins;
 - `BITSOV_APP_VERSION` missing, not `X.Y.Z`, or still the repository's version;
 - uncommitted changes in the checkout.

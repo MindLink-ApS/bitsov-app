@@ -24,7 +24,16 @@ from pathlib import Path
 HUB = ("BITSOV_STARTER_HUB_NODE_ID", "BITSOV_STARTER_HUB_ADDR",
        "BITSOV_STARTER_HUB_LN_PUBKEY", "BITSOV_STARTER_HUB_LN_ADDR")
 VERSION = re.compile(r"^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$")
-CAP = re.compile(r"^[1-9]\d{0,15}$")
+# The owner's ceiling per friend's box for this beta, in sats.
+OWNER_FUNDING_CAP_SATS = 50_000
+# Read as the app reads it (fundingGate.ts betaCapSats, vite.config.ts
+# betaFundingCapFlag): ASCII digits only, no leading zero, nothing around them.
+CAP = re.compile(r"[1-9][0-9]*")
+
+
+def funding_cap_ok(value):
+    """A whole number of sats from 1 to the owner's ceiling, written exactly as the app reads it."""
+    return CAP.fullmatch(value) is not None and int(value) <= OWNER_FUNDING_CAP_SATS
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 LN_KEY = re.compile(r"^0[23][0-9a-f]{64}$")
 LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
@@ -135,8 +144,9 @@ def cmd_inputs(args):
     for name in ("VITE_STARTER_BALANCE", "VITE_STARTER_AUTO", "VITE_BETA_SPEND_LIMITS"):
         if env.get(name) != "1":
             problems.append(f"{name} must be exactly 1 for a release DMG")
-    if not CAP.match(env.get("VITE_BETA_FUNDING_CAP_SATS", "")):
-        problems.append("VITE_BETA_FUNDING_CAP_SATS must be the funding ceiling per box: a whole number of sats above 0")
+    if not funding_cap_ok(env.get("VITE_BETA_FUNDING_CAP_SATS", "")):
+        problems.append("VITE_BETA_FUNDING_CAP_SATS must be the funding ceiling per box: "
+                        f"a whole number of sats from 1 to {OWNER_FUNDING_CAP_SATS}")
     problems += hub_problems(env)
     if args.dirty:
         problems.append("the checkout has uncommitted changes; a release is built from a commit")
