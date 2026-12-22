@@ -23197,8 +23197,9 @@ mod control_act_tests {
             // A lost answer keeps the press on record as unknown; the hold and its confirmation stay as they were.
             assert_eq!((kept.renewal.map(|r| r.pressed), kept.press_unknown.is_some(), kept.confirmed_msat, kept.renewed_msat), (lost.then_some(true), lost, Some(41_000), 0), "{case}: the hold as it was");
             do_call_block(&node.state, A, CALL_ID, 2).await.unwrap_or_else(|e| panic!("{case} minute 2: {}", e.message));
-            // That minute read the old hold: the box did not apply the press, so it is withdrawn.
-            assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().renewal, None, "{case}: withdrawn on the old hold");
+            // That minute read the old hold. A lost answer may still be applied by the box, so the
+            // press stays on record until its held minutes end; any other one is not there at all.
+            assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().renewal.map(|r| r.pressed), lost.then_some(true), "{case}: kept only while its answer is lost");
             do_call_block(&node.state, A, CALL_ID, 3).await.unwrap_or_else(|e| panic!("{case} minute 3: {}", e.message));
             assert_eq!(do_call_block(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_minutes_above_hold", "{case}: nothing past the agreed time");
         }
