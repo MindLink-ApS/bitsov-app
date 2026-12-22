@@ -36,7 +36,7 @@ import { createMessageEntrance } from './messageEntrance';
 import { LocalNodeSwitch } from '../onboarding/LocalNodeSwitch';
 import { PairAnotherNode } from '../onboarding/PairAnotherNode';
 import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQrScanner';
-import { appPlatform, deviceWord, isMobilePlatform } from '../platform';
+import { appPlatform, deviceWord, isMacOS, isMobilePlatform } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
@@ -11667,7 +11667,8 @@ function NewTrack(props: {
     // Until it is known whether the box had them before, nothing is claimed about reaching them.
     known: props.peersKnown && !knownUndecided(props.ownId, r.inviter),
     usable: usableAddress(r.addr),
-    sharedNet: addressKind(r.addr) === 'private',
+    net: addressKind(r.addr),
+    onThisMac: !props.remote && isMacOS(),
     connected: props.connectedNow(r.inviter),
     // A connection, a message or an admission shows the box reached them, also one that came and
     // went between two reads of the contacts.
@@ -12231,6 +12232,7 @@ function NewTrack(props: {
                 <div class={inviterConnected() ? 'ok-note' : 'hint'} data-redeemed role="status">
                   <span data-redeemed-line>{acceptState(r()).line}</span>
                   <Show when={acceptState(r()).next}>{(next) => <div data-redeemed-next>{next()}</div>}</Show>
+                  <Show when={acceptState(r()).also}>{(also) => <div data-redeemed-also>{also()}</div>}</Show>
                   <Show when={acceptState(r()).canWrite}>
                     <button type="button" class="primary" data-meet-write onClick={() => props.onWrite(r().inviter)}>{tr('meetWrite', r().name)}</button>
                   </Show>
