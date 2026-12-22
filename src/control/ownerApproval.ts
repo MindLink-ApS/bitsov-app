@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-import { BETA_PER_PAYMENT_MSAT, BETA_WEEK_MSAT, betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimits';
+import { BETA_DAY_MSAT, BETA_PER_PAYMENT_MSAT, BETA_WEEK_MSAT, betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimits';
 /**
  * Owner approval from an enrolled owner device (node owner-approval-v1,
  * capability `owner_device_approval_v1`, node #303). Renderer contract only:
@@ -85,7 +85,7 @@ export type FirstContactTerms = {
 /** A weekly budget as asked. The node writes every default before showing it, so a view carries all four. */
 export type WeeklyBudgetTerms = {
   weekly_msat: number;
-  /** At most 2,500 sats. */
+  /** At most the box's `daily_max_msat` (2,500 sats unless its `[spend]` raises it). */
   daily_msat?: number;
   per_call_max_msat?: number;
   /** 1..7 */
@@ -99,11 +99,11 @@ export type WeeklyBudgetTerms = {
  */
 export const WEEKLY_BUDGET_TERMS_STANDARD = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 } as const;
 /**
- * With VITE_BETA_SPEND_LIMITS: the beta figures (6,000 sats a payment, 25,000
- * a week) as far as the node signs a weekly budget today. The node takes a
- * daily cap of at most 2,500 sats, a per-payment cap of at most the daily cap
- * and a week of at most seven days of it, so this asks for exactly that.
- * Mirrored in weekly_budget.rs `BETA`.
+ * With VITE_BETA_SPEND_LIMITS, on a box that reports no bounds: the beta
+ * figures (6,000 sats a payment, 12,500 a day, 25,000 a week) as far as such
+ * a box signs a weekly budget. It takes a daily cap of at most 2,500 sats, a
+ * per-payment cap of at most the daily cap and a week of at most seven days
+ * of it, so this asks for exactly that. Mirrored in weekly_budget.rs `BETA`.
  */
 export const WEEKLY_BUDGET_TERMS_BETA = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 2_500_000, days: 7 } as const;
 type WeeklyAsked = { readonly weekly_msat: number; readonly daily_msat: number; readonly per_call_max_msat: number; readonly days: number };
@@ -112,8 +112,10 @@ export const DEFAULT_SPEND_BOUNDS = { per_payment_max_msat: 2_500_000, daily_max
 /** The most a box ever reports (its `[spend]` hard maximums). */
 export const HARD_MAX_SPEND_BOUNDS = { per_payment_max_msat: 6_010_000, daily_max_msat: 25_000_000, weekly_max_msat: 25_000_000, max_msat_per_10_minutes: 12_100_000 } as const;
 type Bounds = { per_payment_max_msat: number; daily_max_msat: number; weekly_max_msat: number };
-/** With the flag, the owner's beta figures: 6,000 sats a payment, 25,000 in a week, no lower daily figure. */
-const BETA_FIGURES = { weekly_msat: BETA_WEEK_MSAT, daily_msat: BETA_WEEK_MSAT, per_call_max_msat: BETA_PER_PAYMENT_MSAT, days: 7 } as const;
+/** A signet box with the beta `[spend]` section (local_owner.rs `spend_section`). Mirrored in grant.rs. */
+export const BETA_SPEND_BOUNDS = { per_payment_max_msat: 6_010_000, daily_max_msat: 12_500_000, weekly_max_msat: 25_000_000, max_msat_per_10_minutes: 12_100_000 } as const;
+/** With the flag, the owner's beta figures: 6,000 sats a payment, 12,500 a day, 25,000 in a week. */
+const BETA_FIGURES = { weekly_msat: BETA_WEEK_MSAT, daily_msat: BETA_DAY_MSAT, per_call_max_msat: BETA_PER_PAYMENT_MSAT, days: 7 } as const;
 /**
  * The weekly card's terms for this build on a box with these bounds (or the
  * defaults when it reports none): this build's figures, each at most what the
@@ -133,8 +135,8 @@ export function weeklyBudgetTerms(env?: BetaSpendLimitsEnv, bounds?: Bounds | nu
   };
 }
 export const WEEKLY_BUDGET_TERMS: WeeklyAsked = weeklyBudgetTerms();
-/** What a box allows when it reported less than the beta's 6,000 a payment or 25,000 a week. */
-export type BoxBelowBeta = { perPaymentMsat: number; weekMsat: number };
+/** What a box allows when it reported less than the beta's 6,000 a payment, 12,500 a day or 25,000 a week. */
+export type BoxBelowBeta = { perPaymentMsat: number; dayMsat: number; weekMsat: number };
 /**
  * With the flag, the box's reported bounds when one of them is below the
  * beta's (a box whose settings a person edited, or one that never got the beta
@@ -143,9 +145,10 @@ export type BoxBelowBeta = { perPaymentMsat: number; weekMsat: number };
  */
 export function boxBelowBeta(bounds: (Bounds & { reported?: boolean }) | null | undefined, env?: BetaSpendLimitsEnv): BoxBelowBeta | null {
   if (!betaSpendLimitsEnabled(env) || !bounds?.reported) return null;
-  const perPaymentMsat = Math.min(BETA_PER_PAYMENT_MSAT, bounds.per_payment_max_msat, bounds.daily_max_msat);
-  const weekMsat = Math.min(BETA_WEEK_MSAT, bounds.weekly_max_msat, bounds.daily_max_msat * 7);
-  return perPaymentMsat < BETA_PER_PAYMENT_MSAT || weekMsat < BETA_WEEK_MSAT ? { perPaymentMsat, weekMsat } : null;
+  const dayMsat = Math.min(BETA_DAY_MSAT, bounds.daily_max_msat);
+  const perPaymentMsat = Math.min(BETA_PER_PAYMENT_MSAT, bounds.per_payment_max_msat, dayMsat);
+  const weekMsat = Math.min(BETA_WEEK_MSAT, bounds.weekly_max_msat, dayMsat * 7);
+  return perPaymentMsat < BETA_PER_PAYMENT_MSAT || dayMsat < BETA_DAY_MSAT || weekMsat < BETA_WEEK_MSAT ? { perPaymentMsat, dayMsat, weekMsat } : null;
 }
 /** What tripped this pairing's spend grant. Only grant_paused needs a reset; the others recover with time. */
 export type BreakerTrip = 'grant_paused' | 'rate_limit_minute' | 'rate_limit_hour' | 'velocity_limit';

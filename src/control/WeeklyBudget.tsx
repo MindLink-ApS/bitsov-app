@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, onCleanup, Show, type JSX } from 'soli
 import { language, t } from '../i18n';
 import { deviceWord, isMobilePlatform } from '../platform';
 import type { ActionError, SpendView } from './types';
-import { BETA_PER_PAYMENT_MSAT, BETA_WEEK_MSAT } from './betaSpendLimits';
+import { BETA_DAY_MSAT, BETA_PER_PAYMENT_MSAT, BETA_WEEK_MSAT } from './betaSpendLimits';
 import {
   approvalSats, refusalText, secondsLeft, termLines,
   WEEKLY_BUDGET_TERMS, type ApprovalView, type WeeklyBudgetTerms, type WeeklyOffer,
@@ -151,9 +151,9 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
     const ours = props.offer.asked ?? WEEKLY_BUDGET_TERMS;
     return {
       daily_msat: node?.daily_msat ?? ours.daily_msat,
+      weekly_msat: node?.weekly_msat ?? ours.weekly_msat,
       per_call_max_msat: node?.per_call_max_msat ?? ours.per_call_max_msat,
       days: node?.days ?? ours.days,
-      weekly_msat: node?.weekly_msat ?? ours.weekly_msat,
     };
   };
   return (
@@ -164,11 +164,10 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
         {/* Where this Mac approves it itself nobody is asked: the heading names the budget, not a request. */}
         <p><strong data-weekly-title>{props.offer.self ? t('weeklySelfTitle') : t('weeklyAskTitle')}</strong></p>
         <p data-weekly-terms-line>
-          {t('weeklyAskTerms', approvalSats(terms().daily_msat), approvalSats(terms().per_call_max_msat), terms().days)}{' '}
-          <span data-weekly-total>{t('weeklyAskTotalShort', approvalSats(terms().weekly_msat), terms().days)}</span>
+          {t('weeklyAskTerms', approvalSats(terms().daily_msat), approvalSats(terms().weekly_msat), approvalSats(terms().per_call_max_msat), terms().days)}
         </p>
         <Show when={props.offer.below}>
-          {(b) => <p class="hint" data-weekly-box-below>{t('weeklyBoxBelowBeta', approvalSats(b().perPaymentMsat), approvalSats(b().weekMsat), approvalSats(BETA_PER_PAYMENT_MSAT), approvalSats(BETA_WEEK_MSAT))}</p>}
+          {(b) => <p class="hint" data-weekly-box-below>{t('weeklyBoxBelowBeta', approvalSats(b().perPaymentMsat), approvalSats(b().dayMsat), approvalSats(b().weekMsat), approvalSats(BETA_PER_PAYMENT_MSAT), approvalSats(BETA_DAY_MSAT), approvalSats(BETA_WEEK_MSAT))}</p>}
         </Show>
         <Show when={phase() === 'waiting' && view()}>
           {(v) => <>

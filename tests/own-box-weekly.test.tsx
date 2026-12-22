@@ -46,11 +46,21 @@ function setup(caps = CAPS) {
   return source;
 }
 
+it('a box on this Mac (not a remote app) with the real capability list gets the weekly card', async () => {
+  // The card's condition reads the owner keys on an own box too (keysReadable), not only
+  // in a remote app (approvalsCapable). A merge that keeps the remote-only condition fails here.
+  setup();
+  await vi.waitFor(() => expect($('[data-weekly-home] [data-weekly-ask]')).not.toBeNull());
+  expect(text('[data-weekly-home] [data-weekly-terms-line]')).not.toBe('');
+});
+
 it('after setup the weekly budget is offered once, its card stating all it approves; one press approves it', async () => {
   const source = setup();
   await vi.waitFor(() => expect($('[data-weekly-home]')).not.toBeNull());
-  expect(text('[data-weekly-home] [data-weekly-total]')).toContain('17');
-  expect(text('[data-weekly-home] [data-weekly-total]')).toContain('7 days');
+  // One terms line names the day, the week in all and the days; no second week line.
+  expect(text('[data-weekly-home] [data-weekly-terms-line]')).toContain('17');
+  expect(text('[data-weekly-home] [data-weekly-terms-line]')).toContain('7 days');
+  expect($('[data-weekly-home] [data-weekly-total]')).toBeNull();
   $<HTMLButtonElement>('[data-weekly-home] [data-weekly-ask]')!.click();
   await vi.waitFor(() => expect(source.weeklyOpen).toHaveBeenCalledTimes(1));
   expect(source.approvalRequest).toHaveBeenCalledWith({ kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS } });
@@ -78,7 +88,7 @@ it('"Not now" puts it away; it stays under Budget; the first Send shows the one 
   expect($<HTMLButtonElement>('[data-send]')!.textContent).not.toContain('Touch ID');
   const card = $('[data-weekly-composer]')!;
   expect(card.querySelectorAll('strong').length).toBe(1);
-  expect(text('[data-weekly-composer] [data-weekly-total]')).toContain('17');
+  expect(text('[data-weekly-composer] [data-weekly-terms-line]')).toContain('17');
   // The rest waits under Details.
   expect(card.querySelector('details [data-weekly-hint]')).not.toBeNull();
   expect(card.querySelector('details [data-weekly-exact]')).not.toBeNull();

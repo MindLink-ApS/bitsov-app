@@ -961,7 +961,7 @@ fn spend_keys_follow_the_pinned_box_version() {
         }
         let spend = read(&with)["spend"].clone();
         assert_eq!(spend["max_per_payment_sats"].as_integer(), Some(6_010));
-        assert_eq!(spend["max_daily_sats"].as_integer(), Some(25_000));
+        assert_eq!(spend["max_daily_sats"].as_integer(), Some(12_500));
         assert_eq!(spend["max_weekly_sats"].as_integer(), Some(25_000));
         assert_eq!(spend["breaker_sats_per_10_minutes"].as_integer(), Some(12_100));
         assert_eq!(spend.as_table().unwrap().len(), 4, "{network}");
@@ -969,4 +969,20 @@ fn spend_keys_follow_the_pinned_box_version() {
     // The box's reported bounds for exactly these keys are its hard maximums.
     assert_eq!(grant::SpendBounds::HARD_MAX.per_payment_max_msat, 6_010_000);
     assert_eq!(grant::SpendBounds::HARD_MAX.max_msat_per_10_minutes, 12_100_000);
+    // The section loads on the box by its own rules (konsensus-api SpendBounds::from_sats):
+    // each above zero and within its maximum, per payment ≤ day ≤ week, and a raised
+    // per-payment bound with a breaker at least as large. The box then reports these.
+    let s = local_owner::spend_section("signet").unwrap();
+    let k = |key: &str| s[key].as_u64().unwrap() * 1_000;
+    let reported = grant::SpendBounds {
+        per_payment_max_msat: k("max_per_payment_sats").min(k("max_daily_sats")),
+        daily_max_msat: k("max_daily_sats"),
+        weekly_max_msat: k("max_weekly_sats").min(k("max_daily_sats") * 7),
+        max_msat_per_10_minutes: k("breaker_sats_per_10_minutes"),
+    };
+    assert_eq!(reported, grant::SpendBounds::BETA);
+    assert!(reported.max_msat_per_10_minutes >= reported.per_payment_max_msat);
+    assert!(reported.daily_max_msat < reported.weekly_max_msat, "the day is its own number");
+    let body = serde_json::json!({ "spend_bounds": reported }).to_string();
+    assert_eq!(grant::parse_spend_bounds(&body), Some(reported));
 }

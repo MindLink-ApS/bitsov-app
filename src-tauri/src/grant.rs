@@ -134,6 +134,13 @@ impl SpendBounds {
         weekly_max_msat: 17_500_000,
         max_msat_per_10_minutes: 1_000_000,
     };
+    /// A signet box with the beta section (local_owner.rs `spend_section`).
+    pub const BETA: Self = Self {
+        per_payment_max_msat: 6_010_000,
+        daily_max_msat: 12_500_000,
+        weekly_max_msat: 25_000_000,
+        max_msat_per_10_minutes: 12_100_000,
+    };
     /// The most a box ever reports (its hard maximums).
     pub const HARD_MAX: Self = Self {
         per_payment_max_msat: 6_010_000,
@@ -226,6 +233,60 @@ pub fn proposal_within(amount_msat: u64, minimum: Option<u64>, hold: Option<u64>
         "ttl_secs": ttl,
         "per_call_max_msat": allowance.per_call_max_msat.min(budget),
     }))
+}
+
+/// Why a live weekly budget opens no window for this when the box's own count
+/// is the reason: its rolling day, or its week, has no room for `minimum` (or
+/// for anything). The ordinary owner path would be a dead end then: the box
+/// counts every window it opens against the same day and week.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeeklyShort {
+    Day,
+    Week,
+}
+
+/// [`WeeklyShort`] when [`proposal_within`] opens nothing because the day or
+/// the week is used. None when it opens one, when it is not a live weekly
+/// budget, when `hold` is more than its per-payment limit, when it ends too
+/// soon, or when `minimum` is more than a whole day or week could ever hold:
+/// those take the owner path, as before.
+pub fn weekly_short(amount_msat: u64, minimum: Option<u64>, hold: Option<u64>, allowance: &Allowance, now_s: i64) -> Option<WeeklyShort> {
+    if proposal_within(amount_msat, minimum, hold, allowance, now_s).is_some()
+        || !allowance.weekly_live(now_s)
+        || hold.is_some_and(|h| h > allowance.per_call_max_msat)
+        || allowance.until.saturating_sub(now_s) < MIN_TTL_SECS as i64
+    {
+        return None;
+    }
+    let need = minimum.unwrap_or(0).max(1);
+    if need > allowance.daily_msat || need > allowance.weekly_msat? {
+        return None;
+    }
+    if allowance.weekly_remaining_msat? < need {
+        return Some(WeeklyShort::Week);
+    }
+    (allowance.remaining_msat.min(allowance.daily_msat) < need).then_some(WeeklyShort::Day)
+}
+
+/// The refusal for [`WeeklyShort`]: what the box allows, and that it opens
+/// again as the rolling day or week moves on. The box names no time.
+pub fn weekly_short_error(short: WeeklyShort, allowance: &Allowance) -> ActionError {
+    match short {
+        WeeklyShort::Day => ActionError::new(
+            "box_day_used",
+            format!(
+                "Today’s amount is used: your box pays at most {} in any 24 hours. It opens again as the last 24 hours roll on. Nothing was sent or paid.",
+                amount(allowance.daily_msat)
+            ),
+        ),
+        WeeklyShort::Week => ActionError::new(
+            "box_week_used",
+            format!(
+                "This week’s amount is used: your box pays at most {} in any 7 days. It opens again as the days roll on. Nothing was sent or paid.",
+                amount(allowance.weekly_msat.unwrap_or(0))
+            ),
+        ),
+    }
 }
 
 pub fn unreadable() -> ActionError {
@@ -623,6 +684,8 @@ mod tests {
         let mut more = beta;
         more["next"] = serde_json::json!(1);
         assert_eq!(parse_spend_bounds(&body(more)), Some(SpendBounds::HARD_MAX));
+        // The beta section's own report: a day below the week.
+        assert_eq!(parse_spend_bounds(&body(serde_json::to_value(SpendBounds::BETA).unwrap())), Some(SpendBounds::BETA));
     }
 
     use super::*;

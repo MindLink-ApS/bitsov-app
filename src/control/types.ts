@@ -447,7 +447,7 @@ export type ActionError = {
     | 'call_id_used' | 'call_busy' | 'call_signal_in_flight' | 'call_signal_invalid' | 'call_not_live'
     | 'owner_only' | 'owner_contact_expired' | 'owner_contact_unavailable'
     | 'sponsor_owner_approval_required'
-    | 'budget_paused' | 'budget_exhausted' | 'ceiling_exhausted' | 'week_exhausted' | 'budget_ledger_full' | 'first_contact' | 'budget_needed' | 'budget_unreadable'
+    | 'budget_paused' | 'budget_exhausted' | 'ceiling_exhausted' | 'week_exhausted' | 'box_day_used' | 'box_week_used' | 'budget_ledger_full' | 'first_contact' | 'budget_needed' | 'budget_unreadable'
     // G1 node grants: refused before any payment (see src-tauri/src/grant.rs).
     | 'grant_ended' | 'grant_exhausted' | 'grant_per_call' | 'grant_recipient' | 'grant_unpriced' | 'grant_ledger' | 'grant_refused' | 'grant_unknown' | 'grant_first_contact' | 'grant_readmission'
     | 'grant_no_envelope'
@@ -688,6 +688,16 @@ export type BudgetView = BudgetAccounting & {
   ledger_full?: boolean;
   /** What an owner device may approve on this box (`spend_bounds_v1`), or this version's defaults (`reported` false). Absent on older hosts. */
   spend_bounds?: SpendBoundsView;
+  /** This pairing's live weekly budget at the box: its rolling day and week left. Absent without one, and on older hosts. */
+  box_budget?: BoxBudgetView;
+};
+
+/** A live weekly budget as the box counts it, msat. `day_left_msat` leaves out what an open approval already holds. */
+export type BoxBudgetView = {
+  daily_msat: number;
+  day_left_msat: number;
+  weekly_msat: number;
+  week_left_msat: number;
 };
 
 /** The box's spend bounds, msat. `max_msat_per_10_minutes` is the bound, not the room left. */

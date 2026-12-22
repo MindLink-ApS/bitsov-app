@@ -132,17 +132,36 @@ a box reports it (zero, above the hard maximum, or per payment > daily >
 weekly), keeps this version's defaults: 2 500 / 2 500 / 17 500 / 1 000 sats.
 
 - The weekly card asks for this build's figures, each at most what the box
-  reports: with `VITE_BETA_SPEND_LIMITS`, 6 000 sats a payment and 25 000 a
-  week; without it, what it always asked. A number above the box's is never
+  reports: with `VITE_BETA_SPEND_LIMITS`, 6 000 sats a payment, 12 500 a day
+  (rolling 24 hours) and 25 000 a week; without it, what it always asked. The
+  card states the day and the week in one line. A number above the box's is never
   asked for or shown. The host checks the node's request against the same
   numbers before a self approval.
 - The checks before Confirm also say the box's per-payment and 10-minute
   numbers, but only ones the box reported.
-- With the flag, when the reported per-payment or weekly number is below the
-  beta's (an edited section, or a box without one), the weekly card says so in
+- Under a live weekly budget (`allowance` with `weekly_msat`), the budget view
+  carries `box_budget`: the box's day and week left. A payment the open
+  approval cannot take, with no room left in the box's day but room in its
+  week, is stopped before Confirm with "Today's amount is used … It opens
+  again as the last 24 hours roll on", and the week left. Nobody is asked to
+  approve anything. The box does not say when its day opens, so no time is
+  named.
+- The same holds after Confirm, for every way to spend inside a live weekly
+  budget (a message, a file, a first contact, Ring, and a call's next
+  approval): when the box's day or week has no room for what is asked, the
+  host refuses with `box_day_used` or `box_week_used` and the box's number,
+  "opens again as the last 24 hours roll on" (or as the days roll on). No
+  owner request is made: the box counts every window it opens against the
+  same day and week, so that request could never be granted from a device.
+  A call whose approval ran out inside a weekly budget says the box's day,
+  its week, or Call again with what is left today; never "ask the owner".
+- With the flag, when the reported per-payment, daily or weekly number is
+  below the beta's (an edited section, or a box without one), the weekly card says so in
   one line under its limits, with the box's numbers; the box's numbers decide.
 - A new test-network box made by this app gets the beta `[spend]` section
-  (6 010 / 25 000 / 25 000 / 12 100 sats) only under the flag and only when the
+  (6 010 / 12 500 / 25 000 / 12 100 sats: per payment, day, week, 10-minute
+  breaker; it loads under the box's own rules, per payment ≤ day ≤ week and a
+  breaker at least the per-payment number) only under the flag and only when the
   bundled box version takes it (v0.3.0-rc28 or later; earlier boxes refuse
   unknown keys). The pin in `scripts/fetch-node-sidecar.sh` decides. A
   test-network box made earlier gets the same section at its next start,

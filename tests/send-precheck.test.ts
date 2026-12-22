@@ -160,7 +160,9 @@ describe('the checks before Confirm', () => {
   });
 
   it('the day counts what the book already holds', () => {
-    const r = sendPrecheck(input({ budget: { ...betaBook(), accounted_msat: 22_000_000 } }));
+    // The beta book's day is 12 500 sats, the box's own day.
+    expect(BETA_BOOK_CEILING_MSAT).toBe(12_500_000);
+    const r = sendPrecheck(input({ budget: { ...betaBook(), accounted_msat: 9_500_000 } }));
     expect(r?.code).toBe('day_left');
     expect(r?.line).toBe('At most 3 000 sats are left to send today.');
   });

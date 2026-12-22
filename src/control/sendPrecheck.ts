@@ -33,7 +33,7 @@ export type SendPrecheckInput = {
 
 export type SendPrecheckCode =
   | 'not_ready' | 'paused' | 'cooldown' | 'spendable' | 'per_payment' | 'speed' | 'speed_wait'
-  | 'rate_minute' | 'rate_hour' | 'unsettled' | 'failures' | 'grant_left' | 'week_left' | 'day_left' | 'invoice';
+  | 'rate_minute' | 'rate_hour' | 'unsettled' | 'failures' | 'day_used' | 'grant_left' | 'week_left' | 'day_left' | 'invoice';
 export type SendPrecheck = { code: SendPrecheckCode; line: string };
 
 export const INVOICE_PAYMENTS_TARGET = 'app:invoice-payments';
@@ -82,6 +82,15 @@ export function sendPrecheck(i: SendPrecheckInput): SendPrecheck | null {
   // 4. All-in against what is left: of the approval (the grant), then of the
   // book's rolling week, then of the app's own day (and this row's). A week
   // whose spending is not known makes no claim.
+  // The box's weekly budget: a payment the open approval cannot take needs a
+  // new one inside the box's rolling day. When the day has no room for it but
+  // the week has, say so: it is the day, not the week, and nobody is asked.
+  // A request paid with one approval is held to the box's own payment limits, not to this budget.
+  const wk = i.oneApproval ? undefined : b?.box_budget;
+  if (wk && !(g && i.allInMsat <= g.remaining_msat)) {
+    if (i.allInMsat > wk.week_left_msat) return fail('week_left', t('precheckWeekLeft', satsDown(wk.week_left_msat)));
+    if (i.allInMsat > wk.day_left_msat) return fail('day_used', t('precheckDayUsed', satsDown(wk.daily_msat), satsDown(wk.week_left_msat)));
+  }
   if (g && i.allInMsat > g.remaining_msat) return fail('grant_left', t('precheckGrantLeft', satsDown(g.remaining_msat)));
   if (!i.oneApproval && b && b.week_msat !== undefined && b.week_accounted_msat !== undefined) {
     const weekLeft = b.week_msat - b.week_accounted_msat;
