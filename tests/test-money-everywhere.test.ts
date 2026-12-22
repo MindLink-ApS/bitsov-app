@@ -49,7 +49,7 @@ const EXEMPT: Record<string, [number, string]> = {
   'control/Shell.tsx CallButtons': [15, PRICE],
   'control/Shell.tsx CallMinutesLine': [18, INSIDE],
   'control/Shell.tsx CallPanel': [13, INSIDE],
-  'control/Shell.tsx Composer': [40, PRICE],
+  'control/Shell.tsx Composer': [39, PRICE],
   'control/Shell.tsx ControlCenter': [2, WORDS],
   'control/Shell.tsx Conversation': [6, DOOR],
   'control/Shell.tsx DoorView': [2, DOOR],

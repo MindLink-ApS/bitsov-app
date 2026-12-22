@@ -156,9 +156,9 @@ for (const phone of [true, false]) {
       let answer!: (r: PaymentReceipt) => void;
       const { pay } = await confirm(phone, () => new Promise((r) => { answer = r; }));
       const line = () => text('[data-composer-paying]');
-      expect(line()).toBe('Betaler op til 405 sats…');
+      expect(line()).toBe('Betaler op til 405 sats… Testpenge');
       await tick(STILL_SENDING_MS - 200);
-      expect(line()).toBe('Betaler op til 405 sats…');
+      expect(line()).toBe('Betaler op til 405 sats… Testpenge');
       await tick(400);
       expect(line()).toBe('Betaler stadig. Betal ikke igen.');
       await tick(60_000);

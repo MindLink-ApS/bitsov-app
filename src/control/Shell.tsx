@@ -10167,7 +10167,7 @@ function Composer(props: {
         <p class="err-note" data-room-blocked>{blocked()}</p>
       </Show>
       <Show when={payingHere()}>
-        {(p) => <p class="hint" data-composer-paying role="status">{stillPaying() ? tr('payStillPaying') : tr('payPayingUpTo', fmtAmount(p().msat, 'up'))}</p>}
+        {(p) => <p class="hint" data-composer-paying role="status">{stillPaying() ? tr('payStillPaying') : <>{tr('payPayingUpTo', fmtAmount(p().msat, 'up'))}{' '}<TestMoneyMark /></>}</p>}
       </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
         {/* Red only for what went wrong; the weekly budget just approved is good news, said in the calm text colour. */}
