@@ -1346,7 +1346,7 @@ describe('acting from the track', () => {
     expect($('[data-spend]')).toBeNull();
     type('[data-request-amount]', '21');
     type('[data-request-note]', 'coffee');
-    await waitFor(() => expect(text('[data-send]')).toBe('Create invoice'));
+    await waitFor(() => expect(text('[data-send]')).toBe('Make request'));
     submit();
     await waitFor(() => expect(text('[data-artifact="invoice"] [data-own-request]')).toContain('21 sats'));
     expect(text('[data-artifact="invoice"] [data-request-purpose]')).toBe('For: coffee');
@@ -1378,7 +1378,7 @@ describe('acting from the track', () => {
     await openShell();
     $<HTMLButtonElement>('[data-composer-mode="request"]')!.click();
     type('[data-request-amount]', '1.5');
-    await waitFor(() => expect(text('[data-send]')).toBe('Create invoice'));
+    await waitFor(() => expect(text('[data-send]')).toBe('Make request'));
     submit();
     await waitFor(() => expect($('[data-artifact="invoice"]')).not.toBeNull());
     expect((host.used('invoice_create')[0].args as { amount_msat: number }).amount_msat).toBe(1500);
@@ -1653,7 +1653,7 @@ describe('acting from the track', () => {
       expect(text('[data-request-hint]')).toContain('Receiving is free');
       type('[data-request-amount]', '0.00000021');
       type('[data-request-note]', 'dinner');
-      await waitFor(() => expect(text('[data-send]')).toBe('Create invoice'));
+      await waitFor(() => expect(text('[data-send]')).toBe('Make request'));
       submit();
       await waitFor(() => expect($('[data-artifact="invoice"] svg.qr')).not.toBeNull());
       expect(host.used('invoice_create')[0].args).toEqual({ amount_msat: 21_000, note: 'dinner', expiry_secs: null });
