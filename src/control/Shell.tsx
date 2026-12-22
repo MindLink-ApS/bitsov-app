@@ -1690,6 +1690,7 @@ export function ControlCenter(props: Props) {
               return null;
             }
             unlisten = off;
+            hearPaySettled();
             // The link state comes from the host's socket, replayed on the channel
             // just subscribed: the bridge usually opened before this shell mounted.
             return source.liveLink();
@@ -2573,6 +2574,44 @@ export function ControlCenter(props: Props) {
   const recheckHoldWhenGone = (r: Outcome<unknown>) => {
     if (!r.ok && r.error.code === 'retry_unavailable' && hostPending() !== null) void actions.reconcile();
   };
+  /** What a check answered, by hand or by the host itself: the cards, the hold and the reads follow it. */
+  const afterCheck = (r: Outcome<string>): Outcome<string> => {
+    const facts = checkFacts(r);
+    // The box's final "unknown" for the payment the host held: kept as unknown, never offered again as unpaid.
+    if (!r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL && props.ownId) markTriedUnknown(props.ownId);
+    setLastCheck({});
+    // Known either way, or the host let go of its record (the box's final "unknown").
+    if (facts.paymentKnown || facts.fenceCleared) {
+      if (facts.fenceCleared) setReconciled((v) => v + 1);
+      setLastReconciliation({ ...facts, text: r.ok ? r.value : r.error.message, pendingId: r.ok ? null : r.error.pending_id ?? null });
+      // The check cleared the host's record (e.g. a lost Deliver again that did arrive): the app hold ends too.
+      if (facts.fenceCleared) setHostPending(null);
+      else if (!r.ok && r.error.pending_id) setHostPending(r.error.pending_id);
+      void loadBudget();
+      void loadWallet();
+    }
+    // The check may have settled an open operation: re-read the host's record
+    // for this chat (which also ends a read card whose first send it was), and
+    // its thread, where a settled send now shows.
+    const here = track();
+    if (here) { loadOps(here); loadThread(here); }
+    return r;
+  };
+  // The host's own check of this Mac's open payment by one approval (pay_once_watch):
+  // the same as a press on Check, so messages, Ring and the card are free without one.
+  // Subscribed once, after the live channel is: that one stays the shell's first listener.
+  let offPaySettled: (() => void) | undefined;
+  let paySettledAsked = false;
+  let shellGone = false;
+  const hearPaySettled = () => {
+    if (paySettledAsked || shellGone) return;
+    paySettledAsked = true;
+    void source.onPaySettled?.((r) => {
+      void checkPaymentOutcomes();
+      afterCheck(r);
+    }).then((off) => { if (shellGone) off(); else offPaySettled = off; }, () => { paySettledAsked = false; });
+  };
+  onCleanup(() => { shellGone = true; offPaySettled?.(); });
   const actions: Actions = {
     remote: () => props.remote === true,
     localApproval: () => props.localApproval === true,
@@ -2725,28 +2764,8 @@ export function ControlCenter(props: Props) {
       if (generation !== paymentGeneration || revision !== pendingRevision()) {
         return { ok: false, error: { code: 'spend_unknown', message: tr('caANewerPaymentStartedCheckPendingResultAgain') } };
       }
-      const facts = checkFacts(r);
-      // The box's final "unknown" for the payment the host held: kept as unknown, never offered again as unpaid.
-      if (!r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL && props.ownId) markTriedUnknown(props.ownId);
-      setLastCheck({});
-      // Known either way, or the host let go of its record (the box's final "unknown").
-      if (facts.paymentKnown || facts.fenceCleared) {
-        if (facts.fenceCleared) setReconciled((v) => v + 1);
-        setLastReconciliation({ ...facts, text: r.ok ? r.value : r.error.message, pendingId: r.ok ? null : r.error.pending_id ?? null });
-        // The check cleared the host's record (e.g. a lost Deliver again that did arrive): the app hold ends too.
-        if (facts.fenceCleared) setHostPending(null);
-        else if (!r.ok && r.error.pending_id) setHostPending(r.error.pending_id);
-        void loadBudget();
-        void loadWallet();
-      }
-      // The check may have settled an open operation: re-read the host's record
-      // for this chat (which also ends a read card whose first send it was), and
-      // its thread, where a settled send now shows.
-      const here = track();
-      if (here) { loadOps(here); loadThread(here); }
-      return r;
-    },
-    approveBudget: async (ceilingMsat, preset) => {
+      return afterCheck(r);
+    },    approveBudget: async (ceilingMsat, preset) => {
       clearContactApprovalError();
       setErrors('budget', undefined);
       const { result: r } = await requestSpendApproval(() => source.budgetApprove(ceilingMsat, preset));

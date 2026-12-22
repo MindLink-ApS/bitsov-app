@@ -358,8 +358,13 @@ function stubHost(overrides: Record<string, Reply> = {}, network: string | null 
     'plugin:event|unlisten': () => null,
     ...overrides,
   };
+  const callbacks = new Map<number, (e: unknown) => void>();
   vi.stubGlobal('__TAURI_INTERNALS__', {
-    transformCallback: () => 1,
+    transformCallback: (cb: (e: unknown) => void) => {
+      const id = callbacks.size + 1;
+      callbacks.set(id, cb);
+      return id;
+    },
     invoke: (cmd: string, args?: Record<string, unknown>) => {
       calls.push({ cmd, args });
       const reply = REPLIES[cmd];
@@ -372,7 +377,13 @@ function stubHost(overrides: Record<string, Reply> = {}, network: string | null 
     },
   });
   vi.stubGlobal('__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => {} });
-  return { spend, used: (cmd: string) => calls.filter((c) => c.cmd === cmd) };
+  /** The host's own check told the page (pay_once_watch). */
+  const emitSettled = (payload: unknown) => {
+    // The shell on screen: an earlier one may have been mounted and gone.
+    const listen = calls.filter((c) => c.cmd === 'plugin:event|listen' && c.args!.event === 'pay-once-settled').pop();
+    callbacks.get(listen!.args!.handler as number)!({ event: 'pay-once-settled', id: 9, payload });
+  };
+  return { spend, emitSettled, used: (cmd: string) => calls.filter((c) => c.cmd === cmd) };
 }
 
 describe('a request in chat', () => {
@@ -961,6 +972,65 @@ describe('a request in chat', () => {
   it('every code the host gives before the approval is sent proves this attempt unpaid', () => {
     expect(notSentCodes.length).toBeGreaterThan(5);
     for (const code of notSentCodes) expect(provenUnpaid(code) || unsignedOnOneApproval(code), code).toBe(true);
+  });
+
+  // The host asks the box about its own open payment by itself (pay_once_watch) and tells
+  // the page when that ends it: the card turns and messages go again, with no press on Check.
+  it.each([
+    ['settled', { ok: true, value: 'Paid: the box settled this payment.' }, 'settled'],
+    ['failed', { ok: true, value: 'Not paid: the box says this payment failed.' }, 'payable'],
+    ['unknown', { ok: false, error: { code: 'payment_unknown_final', message: 'Your box can’t tell whether the payment went through. Ask the recipient before you pay again.' } }, 'unknown'],
+  ] as const)('the host’s own check ends an open payment (%s): the card turns, and the next message goes without a press', async (_, said, shown) => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    let box: PaymentRecord['state'] = 'none';
+    let settledByHost = false;
+    const HELD = { code: 'not_dispatched', message: 'An earlier payment from this Mac has no final result yet, so nothing new is sent or paid until your box knows how it ended. This was not sent. Nothing was paid.' };
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_pay_once: (args) => {
+        box = 'open';
+        return { method: 'invoice', amount_msat: args!.amount_msat, max_routing_fee_msat: 5000, fee_paid_msat: null, status: 'inflight', paid_at_ms: Date.now() };
+      },
+      payment_records: () => [{ payment_hash: hash, direction: box === 'none' ? null : 'sent', state: box, amount_msat: 21_000, at_ms: box === 'open' ? null : Date.now() }],
+      message_send: (args) => {
+        if (box === 'open' && !settledByHost) throw HELD;
+        return { message_id: 'sent-2', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+      },
+    }));
+    host.spend.v = openView();
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('unresolved'));
+    // Held: it says the app asks by itself.
+    await vi.waitFor(() => expect(text('[data-message="in-1"] [data-request-held]')).toContain('The app asks your box again by itself.'));
+    // While open, a message waits: a press sends nothing.
+    $<HTMLButtonElement>('[data-composer-close]')?.click();
+    await vi.waitFor(() => expect($('[data-send]')!.classList.contains('send-btn')).toBe(true));
+    type('[data-composer] textarea', 'and one more');
+    await new Promise((r) => setTimeout(r, 20));
+    $<HTMLButtonElement>('[data-send]')!.click();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(host.used('message_send')).toHaveLength(0);
+    // The draft is kept for when the payment has ended.
+    expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('and one more');
+    // The host's own check: the box's record decides; the host let go of its record.
+    box = shown === 'settled' ? 'settled' : shown === 'payable' ? 'failed' : 'open';
+    settledByHost = true;
+    host.emitSettled(said);
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe(shown));
+    expect($('[data-message="in-1"] [data-request-held]')).toBeNull();
+    // No press: the page never asked, never paid again.
+    expect(host.used('spend_reconcile')).toHaveLength(0);
+    expect(host.used('payment_pay_once')).toHaveLength(1);
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-send]')!.click();
+    await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+    expect(host.used('message_send')[0].args!.plaintext).toBe('and one more');
+    expect(host.used('message_send')[0].args!.recipient).toBe(A);
   });
 
   async function payCard(bolt11: string, fail: { code: string; message: string }) {

@@ -79,8 +79,8 @@ describe('the words', () => {
   });
 
   it.each([
-    ['en', 'Your Mac doesn’t know whether the payment of 400 sats went through. For safety you can’t pay other requests until your box knows. Until then, messages and new calls from this Mac wait too.'],
-    ['da', 'Din Mac ved ikke, om betalingen på 400 sats gik igennem. Af sikkerhedsgrunde kan du ikke betale andre regninger, før din boks ved det. Imens venter også beskeder og nye opkald fra denne Mac.'],
+    ['en', 'Your Mac doesn’t know whether the payment of 400 sats went through. For safety you can’t pay other requests until your box knows. Until then, messages and new calls from this Mac wait too. The app asks your box again by itself.'],
+    ['da', 'Din Mac ved ikke, om betalingen på 400 sats gik igennem. Af sikkerhedsgrunde kan du ikke betale andre regninger, før din boks ved det. Imens venter også beskeder og nye opkald fra denne Mac. Appen spørger boksen igen af sig selv.'],
   ] as const)('this Mac’s own record still open: messages and new calls wait too, never “still work” (%s)', (lang, words) => {
     setLanguagePref(lang);
     const text = flat(heldText(400_000, null, true));

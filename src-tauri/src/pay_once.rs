@@ -1013,11 +1013,152 @@ pub(crate) async fn pay(state: &NodeState, bolt11: &str, amount_msat: u64, max_m
 pub(crate) fn before_asking(state: &NodeState) -> Result<(String, (DeviceSigningKey, String)), NotSent> {
     refuse_if_paused(state)?;
     // Any open record holds this payment back, and it never leaves: said as such.
-    if spend_journal(state)?.pending()?.is_some_and(|p| !p.resumable) {
+    // Read from the snapshot, so a check holding the journal (by hand, or the
+    // host's own) is never mistaken for one; `unsaved` decides again under the lock.
+    let dir = app_files_dir(state).ok_or_else(|| spend_journal::unknown("The app data directory is not ready."))?;
+    if spend_journal::read_pending(&dir.join("app-spend"))?.is_some_and(|p| !p.resumable) {
         return Err(ActionError::new("not_dispatched", spend_journal::HELD_BY_PAYMENT).into());
     }
     let client = client(state)?;
     Ok((client, owner_approval::registered_key(state)?))
+}
+
+// ---- the host asks by itself ------------------------------------------------
+//
+// While this Mac has an open payment by one approval, nothing paid leaves it
+// (`spend_journal::fenced`). So the host does not wait for a press on Check:
+// it runs the same check (`do_spend_reconcile`, under the money lock, which
+// reads the box's record and decides only on it) by itself. Soon after the
+// send, then every half minute for ten minutes, then every five minutes; at
+// once at the start, when the box is ready again, when its identity comes
+// back and after a wake. One ask at a time, never beside a send, only for
+// this box's own record. It reads; it never sends, pays or approves.
+
+/// Nudges for [`watch`].
+#[derive(Default)]
+pub(crate) struct Watch {
+    nudge: tokio::sync::Notify,
+    sent: std::sync::atomic::AtomicBool,
+}
+
+impl Watch {
+    /// A payment by one approval just returned: ask soon, from the start of the pace.
+    pub(crate) fn sent(&self) {
+        self.sent.store(true, Ordering::SeqCst);
+        self.nudge.notify_one();
+    }
+}
+
+/// How often [`watch`] asks and looks.
+#[derive(Clone, Copy)]
+pub(crate) struct Pace {
+    /// The wait before ask number `step` (from 0) after a send.
+    pub next: fn(usize) -> std::time::Duration,
+    /// While a payment is open: how often to look for the box being ready again, a wake or a send.
+    pub look: std::time::Duration,
+    /// With nothing open: how often to look anyway.
+    pub idle: std::time::Duration,
+    /// A send holds the money lock: how long to wait before trying again.
+    pub busy: std::time::Duration,
+    /// The wall clock ran ahead of this process by more than this: the Mac slept.
+    pub wake: std::time::Duration,
+}
+
+impl Pace {
+    pub(crate) const LIVE: Pace = Pace {
+        next: next_ask,
+        look: std::time::Duration::from_secs(2),
+        idle: std::time::Duration::from_secs(60),
+        busy: std::time::Duration::from_secs(1),
+        wake: std::time::Duration::from_secs(30),
+    };
+}
+
+/// 3, 5, 10 and 20 seconds after the send; then every 30 seconds for ten
+/// minutes; then every five minutes.
+pub(crate) fn next_ask(step: usize) -> std::time::Duration {
+    const SOON: [u64; 4] = [3, 2, 5, 10];
+    std::time::Duration::from_secs(match step {
+        s if s < SOON.len() => SOON[s],
+        s if s < SOON.len() + 20 => 30,
+        _ => 300,
+    })
+}
+
+/// This box's own open payment by one approval: its record's id. Read from
+/// the journal's snapshot, never by opening it: that takes the journal's
+/// lock, which a send must find free.
+fn own_open(state: &NodeState) -> Option<String> {
+    let node = state.node_id.lock().unwrap().clone()?;
+    let open = spend_journal::read_pending(&app_files_dir(state)?.join("app-spend")).ok()??;
+    (open.approval_op.is_some() && open.node_id == node).then_some(open.id)
+}
+
+/// Runs until the app quits. `told` hears every check of its own that ended
+/// the open record: what a press on Check would have answered.
+pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Result<String, ActionError>)) {
+    use tokio::time::Instant;
+    let mut step = 0usize;
+    // At the app's start: at once.
+    let mut due = Some(Instant::now());
+    let mut seen_ready = false;
+    let mut seen_node: Option<String> = None;
+    let mut clock = (std::time::Instant::now(), std::time::SystemTime::now());
+    loop {
+        if state.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let now = Instant::now();
+        let woke = clock.1.elapsed().unwrap_or_default() > clock.0.elapsed() + pace.wake;
+        clock = (std::time::Instant::now(), std::time::SystemTime::now());
+        let ready = *state.ready.lock().unwrap();
+        let node = state.node_id.lock().unwrap().clone();
+        if woke || (ready && !seen_ready) || node != seen_node {
+            due = Some(now);
+        }
+        (seen_ready, seen_node) = (ready, node);
+        if state.pay_watch.sent.swap(false, Ordering::SeqCst) {
+            step = 0;
+            due = Some(now + (pace.next)(0));
+        }
+        let open = own_open(state);
+        match (&open, due) {
+            (None, _) => {
+                step = 0;
+                due = None;
+            }
+            (Some(_), None) => due = Some(now + (pace.next)(step)),
+            _ => {}
+        }
+        if let (Some(id), Some(at)) = (&open, due) {
+            if at <= now && ready {
+                if state.money.try_lock().is_err() {
+                    // A send is under way: never beside it.
+                    due = Some(now + pace.busy);
+                } else {
+                    let said = do_spend_reconcile(state).await;
+                    if own_open(state).as_ref() == Some(id) {
+                        step += 1;
+                        due = Some(Instant::now() + (pace.next)(step));
+                    } else {
+                        // A press on Check that came first has told the page already.
+                        if !matches!(&said, Ok(text) if text == NO_PENDING_SPEND) {
+                            told(said);
+                        }
+                        step = 0;
+                        due = None;
+                    }
+                }
+                continue;
+            }
+        }
+        let cap = if open.is_some() { pace.look } else { pace.idle };
+        let wait = due.map_or(cap, |at| at.saturating_duration_since(now).min(cap));
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = state.pay_watch.nudge.notified() => {}
+        }
+    }
 }
 
 #[cfg(test)]

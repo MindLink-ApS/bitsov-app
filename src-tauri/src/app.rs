@@ -531,6 +531,9 @@ struct NodeState {
     /// approval or grant simply running out. A call's minutes may outlive
     /// its approval only while this is what it was when the call was offered.
     spend_stops: std::sync::atomic::AtomicU64,
+    /// This Mac's own open payment by one approval, asked about by the host
+    /// itself (`pay_once::watch`).
+    pay_watch: pay_once::Watch,
     /// Calls that may still send their own hangup and reconnect request after
     /// the owner's approval ran out (`held_call_plan`). A leaf lock, like
     /// `call_consents`.
@@ -1141,6 +1144,7 @@ impl NodeState {
             call_seal: Mutex::new(None),
             call_consents: Mutex::new(CallConsents::default()),
             spend_stops: std::sync::atomic::AtomicU64::new(0),
+            pay_watch: pay_once::Watch::default(),
             held_calls: Mutex::new(HeldCalls::default()),
             node_grant: Mutex::new(None),
             spend_bounds: Mutex::new(None),
@@ -7250,6 +7254,9 @@ async fn do_op_repair_call_index(state: &NodeState, index_id: &str) -> Result<Op
 }
 
 /// Waits for any money POST in flight (`NodeState::money`), then reads its record.
+/// The check found nothing open: someone else's check came first, or nothing was there.
+const NO_PENDING_SPEND: &str = "No pending spend.";
+
 async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
     let mut existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = async {
@@ -7257,7 +7264,7 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
     // A failed refresh cannot erase an ID already observed before the wait.
     existing_operation = pending_operation_id(state).unwrap_or_else(|_| existing_operation.clone());
     let journal = locked_spend_journal(state)?;
-    let Some(mut pending) = journal.pending()? else { return Ok("No pending spend.".into()); };
+    let Some(mut pending) = journal.pending()? else { return Ok(NO_PENDING_SPEND.into()); };
     let operation_id = pending.operation_id.clone();
     let result = async {
     if state.node_id.lock().unwrap().as_deref() != Some(pending.node_id.as_str()) {
@@ -12542,6 +12549,8 @@ async fn payment_pay_once(
     // only when the box proved the payee is theirs.
     let who = pay_once::Who { contact, name, lang: pay_once::Lang::from_tag(lang.as_deref()) };
     let result = pay_once::pay(state.inner(), &bolt11, amount_msat, max_msat, &who).await;
+    // Whatever came of it: if it left a record open, the host asks the box about it by itself.
+    state.pay_watch.sent();
     act::with_op(Fallback(existing_operation.as_deref()), result)
 }
 
@@ -13408,6 +13417,25 @@ fn live_link(
 /// node accepts alongside the `bitsov.jwt.` subprotocol); the renderer only sees
 /// parsed [`control::LiveEvent`]s. Waits for the node to be ready, reconnects
 /// with backoff, and stops once the app is quitting.
+/// The page hears here when the host's own check settled this Mac's open
+/// payment by one approval: what a press on Check would have answered.
+const PAY_ONCE_SETTLED_EVENT: &str = "pay-once-settled";
+
+/// The host asks the box about this Mac's own open payment by one approval
+/// by itself, also while the window is hidden, and tells the page when it is
+/// settled, proven unpaid, or finally unknown.
+async fn pay_once_watch(app: AppHandle) {
+    let state = app.state::<NodeState>();
+    pay_once::watch(&state, pay_once::Pace::LIVE, |said| {
+        let payload = match said {
+            Ok(text) => serde_json::json!({"ok": true, "value": text}),
+            Err(error) => serde_json::json!({"ok": false, "error": error}),
+        };
+        let _ = app.emit_to(MAIN_WINDOW_LABEL, PAY_ONCE_SETTLED_EVENT, payload);
+    })
+    .await;
+}
+
 async fn live_bridge(app: AppHandle) {
     let state = app.state::<NodeState>();
     let session_identity = Mutex::new(None::<String>);
@@ -14630,6 +14658,7 @@ fn start_after_ios_setup(app: &AppHandle) {
     *app.state::<NodeState>().error.lock().unwrap() = None;
     tauri::async_runtime::spawn(bootstrap_node(app.clone()));
     tauri::async_runtime::spawn(live_bridge(app.clone()));
+    tauri::async_runtime::spawn(pay_once_watch(app.clone()));
 }
 
 /// The owner's Try again. The `Startup` lock is held across the cleanup and the
@@ -14895,6 +14924,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(bootstrap_node(handle));
             tauri::async_runtime::spawn(live_bridge(app.handle().clone()));
+            tauri::async_runtime::spawn(pay_once_watch(app.handle().clone()));
             Ok(())
         })
 }

@@ -223,12 +223,13 @@ export function heldPayment(box: string, except?: string): { hash: string; msat:
  * What the person is told while a payment with an unknown result holds back the others.
  * `ownOpen`: this Mac's own record of that payment is still open. Then this Mac sends
  * nothing paid at all until it is settled, messages and new calls included. Otherwise
- * (the box refused, so this Mac holds no open record) only payments wait.
+ * (the box refused, so this Mac holds no open record) only payments wait. The host asks
+ * the box about its own open record by itself (`pay_once_watch`); the card says so.
  */
 export function heldText(msat: number | null, untilMs: number | null, ownOpen: boolean): string {
   const what = msat === null ? tr('payHeldEarlier') : tr('payHeldWhat', amount(msat, 'up'));
   const until = untilMs === null ? tr('payHeldUntilKnown') : tr('payHeldUntilKnownOr', pausedUntilText(untilMs));
-  return `${what} ${until} ${tr(ownOpen ? 'payHeldMessagesWait' : 'payHeldStillWorks')}`;
+  return ownOpen ? `${what} ${until} ${tr('payHeldMessagesWait')} ${tr('payHeldAsksItself')}` : `${what} ${until} ${tr('payHeldStillWorks')}`;
 }
 
 /** Tests only. */
