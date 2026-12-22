@@ -83,6 +83,12 @@ fn pending(state: &NodeState) -> Option<spend_journal::Pending> {
     spend_journal(state).unwrap().pending().unwrap()
 }
 
+/// This app's book rows for request payments: (msat, settled).
+fn book(state: &NodeState) -> Vec<(u64, bool)> {
+    with_book(state, false, |b| Ok(b.ledger.iter().filter(|e| e.target == budget::INVOICE_PAYMENTS).map(|e| (e.msat, e.settled)).collect()))
+        .unwrap()
+}
+
 #[test]
 fn the_host_reads_the_invoice_and_holds_it_to_the_reviewed_cost() {
     let p = payment();
@@ -212,6 +218,8 @@ async fn one_touch_id_pays_exactly_this_request_and_the_box_pays_it() {
     // Nothing was journaled before the signature; the settled payment leaves nothing behind.
     assert_eq!(*journal_at_sign.lock().unwrap(), Some(false));
     assert!(pending(&state).is_none());
+    // The app's own book counts it as the box does: amount and the fee paid.
+    assert_eq!(book(&state), vec![(1_012, true)]);
 }
 
 #[tokio::test]
@@ -233,8 +241,78 @@ async fn the_attempt_is_saved_before_the_approval_leaves_and_a_lost_answer_stays
     assert_eq!(kept.target, Some(spend_journal::Target::Payment { hash: p.payment_hash.clone() }));
     assert_eq!(kept.max_msat, p.amount_msat + p.max_fee_msat);
     assert!(kept.dispatched_at.is_some());
-    // Fenced: no other payment goes until it is settled.
+    // Fenced: no other payment goes until it is settled, and the book holds it at its most.
     assert!(no_pending_spend(&state).is_err());
+    assert_eq!(kept.approval_op.as_deref(), Some(OP));
+    assert_eq!(book(&state), vec![(p.amount_msat + p.max_fee_msat, false)]);
+}
+
+/// After a restart: the box's record of the approval settles the attempt,
+/// also one that never reached the wallet; a missing record proves nothing.
+#[tokio::test]
+async fn an_open_attempt_is_settled_from_the_boxs_record_after_a_restart() {
+    let p = payment();
+    let open_attempt = |result: Option<Value>, status: &str| {
+        let mut replies = up_to_signature(&p);
+        replies.push((approve(), 502, json!({})));
+        replies.push((approval(), 200, statement(&p)));
+        let mut later = statement(&p);
+        later["status"] = json!(status);
+        if let Some(r) = result { later["result"] = r; }
+        (replies, later)
+    };
+    let cases: Vec<(&str, Option<Value>, &str, Option<(u64, bool)>)> = vec![
+        ("settled", Some(json!({"status": "settled", "payment_hash": p.payment_hash, "amount_msat": 1_000, "fee_paid_msat": 7})), "consumed", Some((1_007, true))),
+        ("failed", Some(json!({"status": "failed", "payment_hash": p.payment_hash, "amount_msat": 1_000})), "consumed", None),
+        // Never approved, and it ran out: it never reached the wallet.
+        ("expired unused", None, "expired", None),
+    ];
+    for (what, result, status, booked) in cases {
+        let (mut replies, later) = open_attempt(result, status);
+        replies.push((approval(), 200, later));
+        let (state, _seen, server) = scripted(replies).await;
+        let _dir = with_journal(&state);
+        approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap_err();
+        // The app restarts: the reconcile reads the box's record.
+        let journal = spend_journal(&state).unwrap();
+        let mut open = journal.pending().unwrap().unwrap();
+        let said = settle(&state, &journal, &mut open).await.unwrap();
+        server.await.unwrap();
+        assert!(said.is_some(), "{what}");
+        assert!(pending(&state).is_none(), "{what}");
+        assert_eq!(book(&state), booked.into_iter().collect::<Vec<_>>(), "{what}");
+    }
+    // Still pending, or no record: nothing is proven, the attempt stays.
+    for later in [Some(statement(&p)), None] {
+        let (mut replies, _) = open_attempt(None, "pending");
+        match later {
+            Some(v) => replies.push((approval(), 200, v)),
+            None => replies.push((approval(), 404, json!({"error": "unknown"}))),
+        }
+        let (state, _seen, server) = scripted(replies).await;
+        let _dir = with_journal(&state);
+        approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap_err();
+        let journal = spend_journal(&state).unwrap();
+        let mut open = journal.pending().unwrap().unwrap();
+        assert_eq!(settle(&state, &journal, &mut open).await.unwrap(), None);
+        server.await.unwrap();
+        assert!(pending(&state).is_some());
+        assert_eq!(book(&state), vec![(p.amount_msat + p.max_fee_msat, false)]);
+    }
+}
+
+#[test]
+fn the_record_proves_only_this_payment_at_most_its_cost() {
+    let p = payment();
+    let max = p.amount_msat + p.max_fee_msat;
+    let with = |r: Value| { let mut v = statement(&p); v["status"] = json!("consumed"); v["result"] = r; v };
+    let h = p.payment_hash.as_str();
+    assert_eq!(proven(&with(json!({"status": "settled", "payment_hash": h, "amount_msat": 1_000, "fee_paid_msat": 3})), h, max), Proven::Settled { msat: 1_003, fee_known: true });
+    assert_eq!(proven(&with(json!({"status": "settled", "payment_hash": h, "amount_msat": 1_000})), h, max), Proven::Settled { msat: max, fee_known: false });
+    assert_eq!(proven(&with(json!({"status": "settled", "payment_hash": h, "amount_msat": 1_000, "fee_paid_msat": max})), h, max), Proven::Open);
+    assert_eq!(proven(&with(json!({"status": "failed", "payment_hash": "00".repeat(32)})), h, max), Proven::Open);
+    assert_eq!(proven(&with(json!({"status": "in_flight", "payment_hash": h, "amount_msat": 1_000})), h, max), Proven::Open);
+    assert_eq!(proven(&statement(&p), h, max), Proven::Open);
 }
 
 #[tokio::test]
@@ -302,6 +380,8 @@ async fn a_refusal_at_the_signature_proves_nothing_paid_and_approval_used_does_n
     server.await.unwrap();
     assert_eq!((err.code, err.reason.as_deref()), ("pay_refused", Some("payment_limit_daily")));
     assert!(pending(&state).is_none());
+    // Proven unpaid: its hold in the book is gone.
+    assert!(book(&state).is_empty(), "{:?}", book(&state));
 
     // Failed after the approval, and the box's record does not say so yet: unknown, kept.
     let mut replies = up_to_signature(&p);

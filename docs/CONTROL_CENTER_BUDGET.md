@@ -169,6 +169,16 @@ approval for exactly it (`payment_pay_once`, `src-tauri/src/pay_once.rs`):
 - Every payment asks for Touch ID. This kind is never one a prompt-free
   signature may release.
 
+The attempt is held in this app's own book at its most, settled at what the box
+reports (amount and fee), and released only when proven unpaid, so the app and
+the box count the same payment. After a restart the reconcile reads the box's
+record of the approval first (a settled or failed result, or an approval that
+ran out unused) and then the payment list; a missing record proves nothing.
+
+On the box's own Mac the app offers nothing that box cannot do yet: paying a
+node directly and sending on-chain each say so in one line, with no approval
+button, and the channel list says the app cannot close a channel.
+
 A box without the capability cannot pay a request from here. The app says so
 before anything is pressed and offers no approval that cannot work. The contact
 card (a messaging approval) is not offered in Pay on any box.

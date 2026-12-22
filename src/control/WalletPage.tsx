@@ -52,6 +52,8 @@ export type WalletActions = {
   approve: () => Promise<void>;
   /** How a request is paid from here (payOnce.ts); absent keeps the window. */
   payPath?: () => PayPath;
+  /** This app runs its box on this Mac: only what that box can do is offered. */
+  oneMac?: () => boolean;
 };
 
 /** Reads only. */
@@ -255,6 +257,7 @@ export function WalletPage(props: {
                 </Show>
                 <Show when={(props.wallet?.channels.length ?? 0) > 0}>
                   <p class="hint" data-wallet-channel-words-alone>{tr('walletChannelWordsAlone')}</p>
+                  <Show when={props.actions.oneMac?.() === true}><p class="hint" data-wallet-channel-close-cannot>{tr('walletChannelCloseCannotYet')}</p></Show>
                   <p class="hint" data-wallet-channel-comes-back>{tr('walletChannelComesBack')}</p>
                 </Show>
                 <Show when={onchainMore(props.wallet, notReady()) !== null}>
@@ -757,7 +760,11 @@ function SendView(props: {
   const line = () => spendLine(props.spend, props.now);
   const recipient = () => readRecipient(to());
   /** A request on the box's own Mac: one Touch ID pays it, or it cannot be paid yet (payOnce.ts). */
-  const way = (): PayPath => (recipient().kind === 'invoice' ? props.actions.payPath?.() ?? 'window' : 'window');
+  const way = (): PayPath => {
+    const r = recipient();
+    if (r.kind === 'invoice') return props.actions.payPath?.() ?? 'window';
+    return r.kind === 'node' && props.actions.oneMac?.() === true ? 'cannot' : 'window';
+  };
   /** A spend window must be opened before this can pay. */
   const windowClosed = () => !line().open && way() === 'window';
   const msat = () => typedMsat(amount());
@@ -863,8 +870,9 @@ function SendView(props: {
 
   const hint = (): string | null => {
     const r = recipient();
-    if (r.kind === 'onchain') return t('extraSendingOnChainIsAnOwnerActionAt');
+    if (r.kind === 'onchain') return props.actions.oneMac?.() === true ? t('payOnchainCannotYet') : t('extraSendingOnChainIsAnOwnerActionAt');
     if (r.kind === 'invoice' && way() === 'cannot') return t('payCannotYet');
+    if (r.kind === 'node' && way() === 'cannot') return t('payDirectCannotYet');
     if (r.kind === 'unknown' && to().trim()) return t('extraThatIsNotALightningInvoiceOrA');
     if (r.kind === 'invoice' && !read() && !readError()) return t('extraReadingTheInvoice');
     return null;

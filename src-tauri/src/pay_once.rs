@@ -317,8 +317,20 @@ where
     let body = serde_json::json!({"bolt11": payment.bolt11, "approval_op": op_id});
     let mut pending = journal.begin_operation(&node_id, "/payments/pay", &body, stated.max_total_msat, None)?;
     pending.target = Some(spend_journal::Target::Payment { hash: stated.payment_hash.clone() });
+    pending.approval_op = Some(op_id.clone());
+    pending.all_in = true;
     pending.dispatched_at = Some(now_ms());
-    journal.save(&pending)?;
+    // In this app's own book as the box counts it: held at its most now,
+    // settled at what the box reports, released only when proven unpaid.
+    with_book(state, true, |book| {
+        book.reserve(pending.charge_id(), budget::INVOICE_PAYMENTS, false, stated.max_total_msat, now_ms());
+        Ok(())
+    })?;
+    pending.budgeted = true;
+    if let Err(e) = journal.save(&pending) {
+        release_own_reservation(state, pending.charge_id())?;
+        return Err(e);
+    }
     let sent = exchange(
         state,
         reqwest::Method::POST,
@@ -334,7 +346,7 @@ where
             let reason = value["reason"].as_str().unwrap_or_default();
             if (400..500).contains(&s) && refusal_words(reason).is_some() {
                 // Checked again at the signature, before it paid: nothing left.
-                journal.clear()?;
+                finish(state, &journal, &mut pending, Proven::Unpaid)?;
                 return Err(refusal(s, &text));
             }
             // `approval_used`: it failed after the approval. Only the box's
@@ -347,20 +359,103 @@ where
     // No readable answer: the box's own record of the approval.
     let answer = match answer {
         Some(a) => Some(a),
-        None => match exchange(state, reqwest::Method::GET, &path, None).await {
-            Some((s, text)) if (200..300).contains(&s) => serde_json::from_str::<Value>(&text).ok(),
-            _ => None,
-        },
+        None => read_approval(state, &op_id).await,
     };
     let Some(receipt) = answer.as_ref().and_then(|a| receipt(&a["result"], &stated)) else {
         return Err(spend_journal::unknown(if used { USED } else { UNKNOWN }));
     };
-    // Settled, or proven unpaid: nothing about it is open any more.
-    if receipt.status == "settled" || receipt.status == "failed" {
-        journal.clear()?;
-    }
-    // In flight: the journal keeps it until the payment record settles it.
+    let proven = proven(answer.as_ref().unwrap(), &stated.payment_hash, stated.max_total_msat);
+    finish(state, &journal, &mut pending, proven)?;
+    // In flight: the journal keeps it until the box's record settles it.
     Ok(receipt)
+}
+
+/// What the box's record of an approval proves about its one payment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Proven {
+    /// Settled: what left the wallet, fee included (the most it could cost
+    /// when the box does not say its fee).
+    Settled { msat: u64, fee_known: bool },
+    /// Proven that nothing left: failed, or an approval that ran out unused.
+    Unpaid,
+    /// Not known yet.
+    Open,
+}
+
+/// `GET /pair/approval/{op}`: the box's record, or nothing.
+async fn read_approval(state: &NodeState, op_id: &str) -> Option<Value> {
+    let path = owner_approval::operation_path(op_id).ok()?;
+    match exchange(state, reqwest::Method::GET, &path, None).await {
+        Some((s, text)) if (200..300).contains(&s) => serde_json::from_str::<Value>(&text).ok(),
+        _ => None,
+    }
+}
+
+/// The box's record of the approval, read for exactly this hash and at most
+/// this cost. A missing record (a restart, or one pruned later) proves nothing.
+pub(crate) fn proven(view: &Value, hash: &str, max_msat: u64) -> Proven {
+    let result = &view["result"];
+    if result.is_object() {
+        if result["payment_hash"].as_str() != Some(hash) {
+            return Proven::Open;
+        }
+        return match result["status"].as_str() {
+            Some("failed") => Proven::Unpaid,
+            Some("settled") => {
+                let Some(amount) = result["amount_msat"].as_u64() else { return Proven::Open };
+                let fee = result["fee_paid_msat"].as_u64();
+                match fee.and_then(|f| amount.checked_add(f)) {
+                    Some(paid) if paid <= max_msat => Proven::Settled { msat: paid, fee_known: true },
+                    Some(_) => Proven::Open,
+                    None if amount <= max_msat => Proven::Settled { msat: max_msat, fee_known: false },
+                    None => Proven::Open,
+                }
+            }
+            _ => Proven::Open,
+        };
+    }
+    // Never approved, and now it never can be: its approval ran out unused.
+    if view["status"] == "expired" && view["payment"]["payment_hash"].as_str() == Some(hash) {
+        return Proven::Unpaid;
+    }
+    Proven::Open
+}
+
+/// Book and journal follow what is proven: settled at its cost, released
+/// when unpaid, kept (and fencing every other payment) while open.
+pub(crate) fn finish(state: &NodeState, journal: &Journal, pending: &mut spend_journal::Pending, proven: Proven) -> Result<(), ActionError> {
+    match proven {
+        Proven::Open => Ok(()),
+        Proven::Unpaid => {
+            release_own_reservation(state, pending.charge_id())?;
+            journal.clear()
+        }
+        Proven::Settled { msat, fee_known } => {
+            pending.paid = Some(budget::Paid { msat, fee_unknown: !fee_known });
+            pending.accounting_msat = Some(msat);
+            journal.save(pending)?;
+            close_charge(state, pending.charge_id(), Some(msat), pending.target.as_ref())?;
+            journal.clear()
+        }
+    }
+}
+
+/// After a restart, or when the owner asks: settle an open attempt from the
+/// box's record of its approval. It may never have reached the wallet, so the
+/// payment list alone cannot prove it. `None`: not known here; the caller
+/// goes on to the payment list.
+pub(crate) async fn settle(state: &NodeState, journal: &Journal, pending: &mut spend_journal::Pending) -> Result<Option<String>, ActionError> {
+    let (Some(op_id), Some(spend_journal::Target::Payment { hash })) = (pending.approval_op.clone(), pending.target.clone()) else {
+        return Ok(None);
+    };
+    let Some(view) = read_approval(state, &op_id).await else { return Ok(None) };
+    let proven = proven(&view, &hash, pending.max_msat);
+    finish(state, journal, pending, proven)?;
+    Ok(match proven {
+        Proven::Settled { .. } => Some("Previous payment settled. Nothing was dispatched again.".into()),
+        Proven::Unpaid => Some("Not paid: your box proves the previous payment did not go through. Nothing was dispatched again. You can pay again.".into()),
+        Proven::Open => None,
+    })
 }
 
 /// The paired client this request is made under. The box decides whether

@@ -39,7 +39,7 @@ import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQr
 import { appPlatform, deviceWord, isMobilePlatform } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
-import { payPath, type PayPath } from './payOnce';
+import { directPath, payPath, type PayPath } from './payOnce';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, weeklyBudgetTerms, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
 import { sendPromptReason } from './sendPrompt';
@@ -452,6 +452,8 @@ export type Actions = {
   pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
   /** How a request is paid from here (payOnce.ts); absent keeps today's path. */
   payPath?: () => PayPath;
+  /** This app runs its box on this Mac (payOnce.ts): only what that box can do is offered. */
+  oneMac?: () => boolean;
   keysend: (t: TrackRef, pubkey: string, msat: number, memo: string, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
   file: (t: TrackRef, file: File, maxMsat: number, firstContactMsat?: number) => Promise<Outcome<unknown>>;
   /** Read-only: a playable URL for a voice note in the thread. Never pays. */
@@ -2591,6 +2593,7 @@ export function ControlCenter(props: Props) {
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
     weeklyOffer: () => weeklyOffer(overview()?.capabilities, approvalsCapable() ? deviceKeys() : null, device()?.state === 'registered', now(), budget()?.spend_bounds),
     payPath: () => payPath(overview()?.capabilities, props.localOwner === true && props.remote !== true),
+    oneMac: () => props.localOwner === true && props.remote !== true,
     approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
     weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...weeklyBudgetTerms(undefined, budget()?.spend_bounds) } })),
     weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
@@ -2947,6 +2950,7 @@ export function ControlCenter(props: Props) {
     invoice: (msat, note) => actions.invoice(WALLET, msat, note),
     approve: async () => { await actions.approve(); },
     payPath: () => actions.payPath?.() ?? 'window',
+    oneMac: () => actions.oneMac?.() === true,
   };
   const openWallet = (tab: WalletTab = 'activity') => {
     // Settings is replaced by Wallet; its hidden controls cannot receive focus on return.
@@ -7494,7 +7498,11 @@ function Composer(props: {
    * paid by one Touch ID for exactly it, or cannot be paid yet. Messages, files
    * and node payments keep the spend window.
    */
-  const payWay = (): PayPath => (mode() === 'pay' && payKind() === 'invoice' ? props.actions.payPath?.() ?? 'window' : 'window');
+  const payWay = (): PayPath => (mode() !== 'pay' ? 'window'
+    : payKind() === 'invoice' ? props.actions.payPath?.() ?? 'window'
+    : directPath(props.actions.oneMac?.() === true));
+  /** Why this pay press cannot pay from here, in one plain line. */
+  const cannotLine = () => (payKind() === 'keysend' ? tr('payDirectCannotYet') : tr('payCannotYet'));
   /** A spend window must be opened before this press can spend. */
   const windowClosed = () => !line().open && payWay() === 'window';
   const target = () => (props.track as { id: string }).id;
@@ -8532,7 +8540,7 @@ function Composer(props: {
     if (!pressed && mode() === 'message' && !draft().trim()) return;
     if (phoneGate()) return;
     // This box cannot pay a request yet: said before the press, and nothing is asked.
-    if (payWay() === 'cannot') { setNote(tr('payCannotYet')); return; }
+    if (payWay() === 'cannot') { setNote(cannotLine()); return; }
     if (props.moneyBlocked || (spends() && props.budgetStale) || busy() || contactWaiting()) return;
     if (mode() === 'message' && !readmitPrice() && doorLapsed(Math.max(Date.now(), props.now))) {
       // Their quote expired: read it again, quietly, before anything is approved
@@ -9087,7 +9095,7 @@ function Composer(props: {
     if (mode() === 'file' && queue.blocked()) return queue.blocked();
     if (phoneGate()) return gatedFirstTotal() ? `${phoneGate()} ${tr('phoneSendFirstMessagePrice', moneyWho(), gatedFirstTotal()!)}` : phoneGate();
     if (mode() === 'pay' && queue.blocked()) return tr('payHoldUnknown');
-    if (payWay() === 'cannot') return tr('payCannotYet');
+    if (payWay() === 'cannot') return cannotLine();
     if (props.moneyBlocked) return tr('firstSpendOffline');
     if (spends() && props.budgetStale) return tr('firstSpendChecking');
     if (busy()) return tr('firstSpendBusy');
@@ -9477,7 +9485,7 @@ function Composer(props: {
                 </div>
               )}
             </Show>
-            <Show when={payWay() === 'cannot'}><p class="err-note" role="status" data-pay-cannot>{tr('payCannotYet')}</p></Show>
+            <Show when={payWay() === 'cannot'}><p class="err-note" role="status" data-pay-cannot>{cannotLine()}</p></Show>
             <Show when={payPrecheckLine()}>{(p) => <p class="err-note" role="status" data-pay-precheck={p().code}>{p().line}</p>}</Show>
           </div>
         </Match>

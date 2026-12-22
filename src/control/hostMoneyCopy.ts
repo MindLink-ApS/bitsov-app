@@ -48,6 +48,8 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['The payment did not go through, and this approval is used up. The app checks with your box before you pay again.', 'Betalingen gik ikke igennem, og godkendelsen er brugt. Appen tjekker med din boks, før du kan betale igen.'],
   ['This app is not paired with your box. Nothing was paid.', 'Appen er ikke parret med din boks. Intet blev betalt.'],
   ['Could not reach your box. Nothing was paid.', 'Kunne ikke nå din boks. Intet blev betalt.'],
+  ['Previous payment settled. Nothing was dispatched again.', 'Den forrige betaling er afregnet. Intet blev sendt af sted igen.'],
+  ['Not paid: your box proves the previous payment did not go through. Nothing was dispatched again. You can pay again.', 'Ikke betalt: din boks viser, at den forrige betaling ikke gik igennem. Intet blev sendt af sted igen. Du kan betale igen.'],
   ['The invoice amount does not match the cost you confirmed. Nothing was paid.', 'Fakturaens beløb passer ikke til det, du bekræftede. Intet blev betalt.'],
   ['Knock first. You have no session with this node yet: Knock from their profile link (it pays their admission once), then read their porch.', 'Bank på først. Du har ingen forbindelse til denne boks endnu: Bank på fra deres profillink (det betaler deres adgang én gang), og læs så deres kort.'],
   ['Their node is not reachable right now: your node is not connected to it. Try again when they are online.', 'Deres boks kan ikke nås lige nu: din boks er ikke forbundet til den. Prøv igen, når de er online.'],

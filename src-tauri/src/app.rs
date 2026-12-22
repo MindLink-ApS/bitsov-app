@@ -6934,6 +6934,13 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
     if finish_unpaid_release(state, &journal, &pending)? {
         return Ok(UNPAID_RELEASE_FINISHED.into());
     }
+    // A request paid by one approval: the box's record of that approval
+    // settles it, also one that never reached the wallet; else the list below.
+    if pending.approval_op.is_some() {
+        if let Some(done) = pay_once::settle(state, &journal, &mut pending).await? {
+            return Ok(done);
+        }
+    }
     if pending.evidence_reservation_msat.is_some() {
         let id = pending.operation_id.clone().ok_or_else(|| spend_journal::unknown("Payment evidence has no operation identity. Inspect the owner node."))?;
         return reconcile_operation(state, &journal, pending, &id).await;

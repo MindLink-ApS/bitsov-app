@@ -28,6 +28,14 @@ export function payPath(caps: readonly string[] | undefined, localOwner: boolean
   return caps?.includes(OWNER_DEVICE_APPROVAL) && caps.includes(PAY_INVOICE_CAPABILITY) ? 'one_approval' : 'cannot';
 }
 
+/**
+ * Paying a Lightning node directly (keysend) from the box's own Mac: no
+ * approval the box takes can pay one yet, so the app offers none.
+ */
+export function directPath(localOwner: boolean): 'cannot' | 'window' {
+  return localOwner ? 'cannot' : 'window';
+}
+
 /** The box's reasons for refusing a payment before it is signed (host `pay_refused`). */
 export const PAY_REFUSAL_REASONS = [
   'payment_invoice_invalid', 'payment_no_amount', 'payment_invoice_expired', 'payment_own_invoice',

@@ -245,6 +245,54 @@ describe('paying a request on the box’s own Mac', () => {
     await vi.waitFor(() => expect($('[data-touch-approval]')).toBeNull());
   });
 
+  it.each([
+    ['en', 'Your box can’t pay a node directly yet. Ask them for a request instead.', 'Your box can’t send on-chain yet. This app sends over Lightning only.'],
+    ['da', 'Din boks kan ikke betale direkte til en node endnu. Bed dem om en anmodning i stedet.', 'Din boks kan ikke sende på kæden endnu. Denne app sender kun over Lightning.'],
+  ] as const)('%s: on the box’s own Mac the Wallet offers no direct or on-chain send that cannot work', async (locale, direct, onchain) => {
+    setLanguagePref(locale);
+    const host = stubHost({ localOwner: true, caps: CAPS });
+    await openWalletSend();
+    type('[data-send-amount]', '1');
+    type('[data-send-to]', PAYEE);
+    await vi.waitFor(() => expect(text('[data-send-hint]')).toBe(direct));
+    // No "Approve spending" that leads nowhere: the one button is off, and says Review.
+    expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(true);
+    expect(text('[data-send-review]')).not.toMatch(/approve|godkend/i);
+    expect($('[data-send-window]')).toBeNull();
+    $<HTMLFormElement>('[data-wallet-send] form')!.requestSubmit();
+    type('[data-send-to]', 'tb1qsampledata0notarealaddress0donotsend');
+    await vi.waitFor(() => expect(text('[data-send-hint]')).toBe(onchain));
+    for (const cmd of [...OTHER_MONEY, 'payment_pay_once']) expect(host.used(cmd), cmd).toHaveLength(0);
+  });
+
+  it('on the box’s own Mac the composer’s Direct says why it cannot pay, and asks for nothing', async () => {
+    const host = stubHost({ localOwner: true, caps: CAPS });
+    await openComposerPay();
+    [...mount.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find((b) => b.textContent === 'Direct')!.click();
+    await vi.waitFor(() => expect($('[data-pay-pubkey]')).not.toBeNull());
+    type('[data-pay-pubkey]', PAYEE);
+    type('[data-pay-amount]', '1');
+    await vi.waitFor(() => expect(text('[data-pay-cannot]')).toBe('Your box can’t pay a node directly yet. Ask them for a request instead.'));
+    expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+    expect(text('[data-send]')).not.toMatch(/approve/i);
+    $<HTMLFormElement>('form[data-composer]')?.requestSubmit();
+    await vi.waitFor(() => true);
+    for (const cmd of [...OTHER_MONEY, 'payment_pay_once']) expect(host.used(cmd), cmd).toHaveLength(0);
+  });
+
+  it.each([true, false])('the channel sentence says the app cannot close one only on the box’s own Mac (%s)', async (localOwner) => {
+    stubHost({ localOwner, caps: CAPS }, {
+      payments_overview: () => ({ balance_msat: 1_000_000, lightning_outbound_msat: 500_000,
+        channels: [{ channel_id: 'c1', peer_pubkey: `02${'c1'.repeat(32)}`, capacity_msat: 1_000_000, local_balance_msat: 500_000, remote_balance_msat: 400_000, active: true }] }),
+    });
+    await openApp();
+    click('[data-profile]');
+    await vi.waitFor(() => expect($('[data-avatar-menu]')).not.toBeNull());
+    click('[data-open-wallet]');
+    await vi.waitFor(() => expect($('[data-wallet-channel-comes-back]')).not.toBeNull());
+    expect(text('[data-wallet-channel-close-cannot]')).toBe(localOwner ? 'This app can’t close a channel yet.' : '');
+  });
+
   it('elsewhere (not the box’s own Mac) payments keep today’s path', async () => {
     const host = stubHost({ localOwner: false, caps: CAPS });
     await openWalletSend();
