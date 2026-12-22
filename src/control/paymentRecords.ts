@@ -25,9 +25,10 @@ export type Settled = { direction: 'sent' | 'received'; msat: number | null; at:
 /**
  * One try to pay a request. `before`: what the box's record last said of it before
  * the try (`at`: that failure's own time), so a failure written since can be told
- * from an older one. Absent when it was not known.
+ * from an older one. Absent when it was not known. `shared`: another attempt at the
+ * same request was open meanwhile, so a failure at the box may be that one's.
  */
-type Attempt = { at: number; before?: { state: 'none' | 'failed'; at: number | null } };
+type Attempt = { at: number; shared?: true; before?: { state: 'none' | 'failed'; at: number | null } };
 /** `tried`: this device's attempts, by attempt id, that may have paid. `closed`: expired, and not paid when last read. */
 type Book = { settled: Record<string, Settled>; tried: Record<string, Record<string, Attempt>>; closed: Record<string, number> };
 
@@ -50,7 +51,7 @@ function load(): Record<string, Book> {
       if (isObject(saved.tried)) for (const [hash, attempts] of Object.entries(saved.tried)) {
         if (!isObject(attempts)) continue;
         for (const [id, a] of Object.entries(attempts)) {
-          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(isObject(a.before) && (a.before.state === 'none' || a.before.state === 'failed') ? { before: { state: a.before.state, at: typeof a.before.at === 'number' ? a.before.at : null } } : {}) };
+          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(a.shared === true ? { shared: true as const } : {}), ...(isObject(a.before) && (a.before.state === 'none' || a.before.state === 'failed') ? { before: { state: a.before.state, at: typeof a.before.at === 'number' ? a.before.at : null } } : {}) };
         }
       }
       out[box] = book;
@@ -97,7 +98,9 @@ const seenKey = (box: string, hash: string) => `${box.toLowerCase()} ${hash}`;
 export function startAttempt(box: string, hash: string, id: string = crypto.randomUUID()): string {
   const before = seen.get(seenKey(box, hash));
   change(box, (b) => {
-    (b.tried[hash] ??= {})[id] = { at: Date.now(), ...(before ? { before } : {}) };
+    const attempts = (b.tried[hash] ??= {});
+    attempts[id] = { at: Date.now(), ...(before ? { before } : {}) };
+    if (Object.keys(attempts).length > 1) for (const a of Object.values(attempts)) a.shared = true;
     delete b.closed[hash];
   });
   return id;
@@ -110,6 +113,8 @@ export function startAttempt(box: string, hash: string, id: string = crypto.rand
  */
 export function endAttempt(box: string, hash: string, id: string, outcome: 'not_paid' | 'open') {
   if (outcome === 'open') return;
+  // What the box said before may be older than this attempt's own failure: the next attempt starts not knowing.
+  seen.delete(seenKey(box, hash));
   change(box, (b) => {
     const attempts = b.tried[hash];
     if (!attempts?.[id]) return;
@@ -117,12 +122,17 @@ export function endAttempt(box: string, hash: string, id: string, outcome: 'not_
     if (!Object.keys(attempts).length) delete b.tried[hash];
   });
 }
-/** This failure is the attempt's own: the only attempt open, and the box wrote it after what it said before. */
+/**
+ * This failure is the attempt's own: no other attempt was ever open beside it, and the
+ * box dates it after the attempt began and after what it said before. A failure without
+ * a time proves nothing.
+ */
 function failedSince(attempts: Record<string, Attempt> | undefined, record: PaymentRecord): boolean {
   const open = Object.values(attempts ?? {});
-  if (open.length !== 1 || record.state !== 'failed' || record.direction !== 'sent') return false;
-  const before = open[0].before;
-  return before !== undefined && (before.state === 'none' || (before.at !== null && record.at_ms !== null && record.at_ms > before.at));
+  if (open.length !== 1 || record.state !== 'failed' || record.direction !== 'sent' || record.at_ms === null) return false;
+  const [{ at, before, shared }] = open;
+  if (shared || before === undefined || record.at_ms < at) return false;
+  return before.state === 'none' || (before.at !== null && record.at_ms > before.at);
 }
 /** Tests only. */
 export function resetPaymentRecords() {
