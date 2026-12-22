@@ -162,9 +162,8 @@ describe('accepting and making invites', () => {
   }
 
   const pick = async (job: 'add' | 'accept') => {
-    $<HTMLButtonElement>('[data-meet-back]')?.click();
-    await waitFor(() => expect($(`[data-meet-job="${job}"]`)).not.toBeNull());
-    $<HTMLButtonElement>(`[data-meet-job="${job}"]`)!.click();
+    // This box takes no signed invites: the old way stands whole, on one page.
+    await waitFor(() => expect($('[data-old-box]')).not.toBeNull());
     await waitFor(() => expect($(job === 'add' ? '[data-invite-create]' : '[data-invite-redeem]')).not.toBeNull());
   };
   async function openNewTrack(host: ReturnType<typeof stubHost>, job: 'add' | 'accept' = 'accept') {

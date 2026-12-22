@@ -98,6 +98,7 @@ fn main() {
             "first_contact_quote",
             "introduction_mine",
             "invite_address_mine",
+            "account_first_name",
             "introduction_read",
             "introduction_open",
             "front_door_mine",

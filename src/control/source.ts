@@ -132,6 +132,8 @@ export interface Source {
   introductionMine(): Promise<Introduction>;
   /** This Mac's private-network address with its box's port, when the box listens there. Null otherwise. */
   inviteAddressMine(): Promise<string | null>;
+  /** The first name on this Mac's own user account, to start the name field with. Null when there is none. */
+  accountFirstName(): Promise<string | null>;
   /** K1: verify a scanned or pasted introduction. Local only: nothing is sent. */
   introductionRead(text: string): Promise<Introduction>;
   /** K1: Continue: the node dials the introduced node, unprivileged. Pays nothing. */
@@ -372,6 +374,7 @@ export const hostSource: Source = {
   firstContactQuote: (peer) => invoke<FirstContactQuote>('first_contact_quote', { peer }),
   introductionMine: () => invoke<Introduction>('introduction_mine'),
   inviteAddressMine: () => invoke<string | null>('invite_address_mine'),
+  accountFirstName: () => invoke<string | null>('account_first_name'),
   introductionRead: (text) => invoke<Introduction>('introduction_read', { text }),
   introductionOpen: (text, allowLocal) => invoke<Introduction>('introduction_open', { text, allow_local: allowLocal }),
   frontDoorMine: () => invoke<FrontDoor>('front_door_mine'),

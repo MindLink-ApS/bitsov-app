@@ -1106,7 +1106,9 @@ describe('invisible payments in the composer and the context panel', () => {
     await waitFor(() => expect($('[data-new-track]')).not.toBeNull());
     expect($('[data-intro-mine]')).toBeNull();
     expect($('[data-intro-open]')).toBeNull();
-    expect(text('[data-meet-choice]')).toContain('I want a friend to add me');
+    // This box takes no signed invites: one line, and the older way whole.
+    expect(text('[data-old-box]')).toBe('The new way does not work with your box yet. Here is the old one.');
+    expect($('[data-meet-choice]')).toBeNull();
     expect(text('.send-next')).toContain('Browse');
     $<HTMLButtonElement>('[data-track="discover"]')!.click();
     await waitFor(() => expect($('[data-panel="discover"]')).not.toBeNull());
@@ -1354,7 +1356,7 @@ describe('invisible payments in the composer and the context panel', () => {
     // Without a card the node id is still shareable.
     await waitFor(() => expect(text('[data-intro-unavailable]')).toContain('cannot sign an introduction'));
     expect(text('[data-new-track] code.address')).toBe(OWN);
-    expect(text('[data-own-id-send-to]')).toBe('Copy your request and send it to the person who will add you.');
+    expect(text('[data-old-own-id]')).toContain('Send it to the person who will invite you.');
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     $<HTMLButtonElement>('[data-own-id-copy]')!.click();
@@ -1394,8 +1396,6 @@ describe('invisible payments in the composer and the context panel', () => {
     });
     await openShell();
     $<HTMLButtonElement>('[data-track="new"]')!.click();
-    await waitFor(() => expect($('[data-meet-job="added"]')).not.toBeNull());
-    $<HTMLButtonElement>('[data-meet-job="added"]')!.click();
     await waitFor(() => expect($('[data-starter-include]')).not.toBeNull());
     expect(text('[data-starter-purse]')).toContain('0 sats of 100\u202f000 sats');
     $<HTMLButtonElement>('[data-starter-include]')!.click();
@@ -1404,8 +1404,6 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(text('[data-intro-link]')).toBe(OFFER_LINK);
     expect(host.used('sponsor_approve')).toHaveLength(0);
 
-    // Reviewing a request stands on the first screen.
-    $<HTMLButtonElement>('[data-meet-back]')!.click();
     await waitFor(() => expect($('[data-starter-review]')).not.toBeNull());
     type('[data-starter-request-text]', 'bitsov://sponsor-request#REQ');
     $<HTMLButtonElement>('[data-starter-review] button[type="submit"]')!.click();
@@ -1439,8 +1437,6 @@ describe('invisible payments in the composer and the context panel', () => {
     });
     await openShell();
     $<HTMLButtonElement>('[data-track="new"]')!.click();
-    await waitFor(() => expect($('[data-meet-job="added"]')).not.toBeNull());
-    $<HTMLButtonElement>('[data-meet-job="added"]')!.click();
     await waitFor(() => expect($('[data-starter-include]')).not.toBeNull());
     $<HTMLButtonElement>('[data-starter-include]')!.click();
     await waitFor(() => expect(host.used('spend_request')).toHaveLength(1));

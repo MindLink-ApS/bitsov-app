@@ -4800,6 +4800,25 @@ async fn invite_address_mine(
     Ok(own_invite_address(state.inner(), private_network_addresses))
 }
 
+/// The first name on this computer's own user account, to start the name field with.
+/// Shown to the person, who may change it, before it is put in any message; the host
+/// sends it nowhere.
+#[tauri::command]
+fn account_first_name(window: WebviewWindow<impl tauri::Runtime>) -> Result<Option<String>, String> {
+    reject_sealed_window(&window)?;
+    #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+    return Ok(bitsov_ffi::account_full_name().as_deref().and_then(first_name));
+    #[cfg(not(all(target_os = "macos", not(feature = "mobile"))))]
+    Ok(None)
+}
+
+/// The first word of a full name, when it reads like a name at all.
+#[cfg(any(test, all(target_os = "macos", not(feature = "mobile"))))]
+fn first_name(full: &str) -> Option<String> {
+    let first = full.split_whitespace().next()?;
+    (first.chars().count() <= 32 && first.chars().all(|c| c.is_alphabetic() || c == '-' || c == '\'')).then(|| first.to_owned())
+}
+
 #[cfg(all(desktop, not(feature = "mobile"), unix))]
 fn private_network_addresses() -> Vec<std::net::Ipv4Addr> {
     bitsov_ffi::point_to_point_ipv4().unwrap_or_default()
@@ -13788,6 +13807,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             first_contact_quote,
             introduction_mine,
             invite_address_mine,
+            account_first_name,
             introduction_read,
             introduction_open,
             front_door_mine,
@@ -35702,6 +35722,15 @@ mod stop_adapter_tests {
     }
 
     #[test]
+    fn the_name_field_starts_with_a_first_name_or_nothing() {
+        for (full, want) in [("Anna Berg", Some("Anna")), ("  Åse-Marie  N ", Some("Åse-Marie")), ("王小明", Some("王小明")),
+            ("", None), ("   ", None), ("admin1", None), ("root;x", None)] {
+            assert_eq!(first_name(full).as_deref(), want, "{full:?}");
+        }
+        assert_eq!(first_name(&"a".repeat(33)), None);
+    }
+
+    #[test]
     fn the_invite_address_is_offered_only_for_a_box_this_app_runs_here() {
         let own = bitsov_app::invite_address::SHARED_NETWORK;
         let tailnet = || vec![own];
@@ -36092,6 +36121,7 @@ mod assistant_acl_tests {
                 "first_contact_quote",
                 "introduction_mine",
                 "invite_address_mine",
+                "account_first_name",
                 "introduction_read",
                 "introduction_open",
                 "front_door_mine",

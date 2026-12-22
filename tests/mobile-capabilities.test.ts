@@ -14,6 +14,7 @@ const commands = (raw: string): string[] =>
  * means every app command the computer may call, the phone may call too.
  */
 const desktopOnly: Record<string, string> = {
+  'allow-account-first-name': "reads the name on the computer's user account; a phone has none to read",
   'allow-invite-address-mine': 'reads the network address of the computer the box runs on; a phone runs no box',
 };
 

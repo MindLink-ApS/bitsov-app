@@ -24,7 +24,7 @@ it('does not say the whole app lacks a camera', () => {
         overview={null}
         moneyBlocked={false}
         walletReady={false}
-        onShare={() => {}}
+        onShare={() => {}} onMeet={() => {}}
         onAddContact={() => {}}
         onAddSats={() => {}}
       />

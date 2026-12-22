@@ -45,12 +45,10 @@ it('shows the node owner command while New-track approval is pending', async () 
   source.spendRequest = async () => (spend = { ...spend, state: 'pending', pending: { op_id: 'probe', expires_at_ms: Date.now() + 600000, owner_action: 'konsensus grant --op probe', owner_can_grant: true } });
   start(source);
   select<HTMLButtonElement>('[data-track="new"]').click();
-  select<HTMLButtonElement>('[data-meet-job="add"]').click();
+  await vi.waitFor(() => expect(mount.querySelector('[data-invite-create-submit]')?.textContent).toBe('Approve first'));
   select<HTMLButtonElement>('[data-invite-create-submit]').click();
   await vi.waitFor(() => expect(select<HTMLButtonElement>('[data-invite-create-submit]').textContent).toBe('Waiting for approval'));
   expect(select<HTMLButtonElement>('[data-invite-create-submit]').disabled).toBe(true);
-  select<HTMLButtonElement>('[data-meet-back]').click();
-  select<HTMLButtonElement>('[data-meet-job="accept"]').click();
   expect(select<HTMLButtonElement>('[data-invite-accept-submit]').disabled).toBe(true);
   expect(mount.textContent).toContain('konsensus grant --op probe');
   expect(mount.querySelector('[data-owner-action]')).not.toBeNull();

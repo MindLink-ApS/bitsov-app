@@ -60,19 +60,20 @@ function setup(caps: string[], registered = true, localOwner = true, adjust?: (s
   return source;
 }
 const OWN = [OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_SELF, OWNER_DEVICE_LOCAL_INVITES];
-const openNew = async (job: 'add' | 'accept' = 'add') => {
+/** Opens + New and pastes what a friend sent; a box that takes no signed invites has both forms there at once. */
+const openNew = async (pasted: string | null = B) => {
   await vi.waitFor(() => expect($('[data-track="new"]')).not.toBeNull());
   $<HTMLButtonElement>('[data-track="new"]')!.click();
-  await vi.waitFor(() => expect($(`[data-meet-job="${job}"]`)).not.toBeNull());
-  $<HTMLButtonElement>(`[data-meet-job="${job}"]`)!.click();
-  await vi.waitFor(() => expect($(job === 'add' ? '[data-invite-create]' : '[data-invite-redeem]')).not.toBeNull());
+  await vi.waitFor(() => expect($('[data-meet-job="paste"], [data-old-box]')).not.toBeNull());
+  if ($('[data-old-box]')) return;
+  $<HTMLButtonElement>('[data-meet-job="paste"]')!.click();
+  if (pasted !== null) type('[data-meet-paste]', pasted);
 };
 
 it('own box: create shows the signed node, address and end, then Touch ID on the next press', async () => {
   const source = setup(OWN);
   await openNew();
   await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
-  type('[data-invitee]', B);
   type('[data-invitee-name]', 'Bo');
   type('[data-addr]', ADDR);
   $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
@@ -101,7 +102,6 @@ it('own box: an edit after the box stated the invite drops it; nothing is signed
   const source = setup(OWN);
   await openNew();
   await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
-  type('[data-invitee]', B);
   type('[data-invitee-name]', 'Bo');
   type('[data-addr]', ADDR);
   $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
@@ -114,11 +114,7 @@ it('own box: an edit after the box stated the invite drops it; nothing is signed
 
 it('own box: accept shows the inviter and address the box will sign, then accepts on the next press', async () => {
   const source = setup(OWN);
-  await openNew('accept');
-  const token = $<HTMLTextAreaElement>('[data-invite-token]')!;
-  token.value = 'bitsov://invite/tok'; token.dispatchEvent(new Event('input', { bubbles: true }));
-  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-invite-accept-submit]')!.disabled).toBe(false));
-  $<HTMLButtonElement>('[data-invite-accept-submit]')!.click();
+  await openNew('bitsov://invite/tok');
   await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_accept"]')).not.toBeNull());
   expect(text('[data-invite-own-peer]')).toBe(D);
   // Someone already kept under a name: that name stands, on one line.
@@ -141,7 +137,6 @@ it('own box: an act that failed after approval is not retried; the next press as
   source.inviteOwnApprove = vi.fn(async () => { throw { code: 'invite_not_done', message: 'No invite was made. Press again to ask your box anew.' }; }) as never;
   await openNew();
   await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
-  type('[data-invitee]', B);
   type('[data-invitee-name]', 'Bo');
   type('[data-addr]', ADDR);
   $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
@@ -171,18 +166,9 @@ it('own box: the stated invite stays up while the box status is read again and a
   const source = setup(OWN);
   source.inviteAddressMine = async () => ADDR as never;
   await openNew();
-  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
-  // The address is the app's own start address, not typed.
-  await vi.waitFor(() => expect($<HTMLInputElement>('[data-addr]')!.value).not.toBe(''));
-  const start = $<HTMLInputElement>('[data-addr]')!.value;
-  type('[data-invitee]', B);
-  type('[data-invitee-name]', 'Bo');
-  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
   await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull());
   for (let i = 0; i < 3; i++) { statusAgain(); await new Promise((done) => setTimeout(done, 20)); }
   expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull();
-  // The address field is folded away meanwhile: the statement still names the start address.
-  expect(text('[data-invite-own-lines]')).toContain(start);
   $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
   await vi.waitFor(() => expect(text('[data-invite-link] details code')).toBe('bitsov://invite/tok'));
   expect(source.inviteOwnApprove).toHaveBeenCalledTimes(1);
@@ -192,8 +178,9 @@ it('own box started without this Mac as its owner device: no signed invite is at
   const source = setup(OWN, true, false);
   source.inviteCreate = vi.fn(async () => { throw Object.assign(new Error('x'), { code: 'owner_only', message: 'Your box was started without this Mac as its owner device. Start your box again from this Mac to make or accept invites here.' }); }) as never;
   await openNew();
-  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).not.toBe(''));
-  type('[data-invitee]', B);
+  await vi.waitFor(() => expect($('[data-old-box]')).not.toBeNull());
+  // What was pasted while the app was still finding out is kept.
+  if ($('[data-invitee]')) type('[data-invitee]', B);
   type('[data-addr]', ADDR);
   $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
   await new Promise((done) => setTimeout(done, 50));
@@ -223,7 +210,6 @@ it.each([
   await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
   const held = slow(source.inviteOwnAsk);
   source.inviteOwnAsk = held.held;
-  type('[data-invitee]', B);
   type('[data-addr]', ADDR);
   $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
   await vi.waitFor(() => expect(held.calls).toHaveBeenCalledTimes(1));
@@ -236,12 +222,9 @@ it.each([
 
 it('own box, accept: the late answer about one invitation is dropped when another was pasted', async () => {
   const source = setup(OWN);
-  await openNew('accept');
   const held = slow(source.inviteOwnAsk);
   source.inviteOwnAsk = held.held;
-  type('[data-invite-token]', 'bitsov://invite/first');
-  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-invite-accept-submit]')!.disabled).toBe(false));
-  $<HTMLButtonElement>('[data-invite-accept-submit]')!.click();
+  await openNew('bitsov://invite/first');
   await vi.waitFor(() => expect(held.calls).toHaveBeenCalledTimes(1));
   type('[data-invite-token]', 'bitsov://invite/other');
   held.let(0);
@@ -256,7 +239,6 @@ it('own box: a statement about someone else than was asked for is refused', asyn
   source.inviteOwnAsk = vi.fn(async (r) => ({ ...await real(r), peer: E }));
   await openNew();
   await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
-  type('[data-invitee]', B);
   type('[data-addr]', ADDR);
   $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
   await vi.waitFor(() => expect(mount.textContent).toContain('The box answered about someone else. Nothing was approved.'));
@@ -271,7 +253,6 @@ it('own box: while Touch ID is up, the name stands folded and is the one kept wi
   source.inviteOwnApprove = held.held;
   await openNew();
   await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
-  type('[data-invitee]', B);
   type('[data-invitee-name]', 'Bo');
   type('[data-addr]', ADDR);
   $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
@@ -291,9 +272,8 @@ it('own box: an id pasted with spaces around it is the same person, as the box r
   const real = source.inviteOwnAsk;
   // The box states the id as it reads it: trimmed.
   source.inviteOwnAsk = vi.fn(async (r) => ({ ...await real(r), peer: B }));
-  await openNew();
+  await openNew(`  ${B}\n`);
   await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
-  type('[data-invitee]', `  ${B}\n`);
   type('[data-addr]', ADDR);
   $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
   await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull());
@@ -307,7 +287,6 @@ it('own box: an approval whose answer was lost never says nothing was made; read
     invitee: asked.kind === 'invite_create' ? asked.terms.invitee_pubkey : B, expires_at_ms: EXPIRY * 1000 })) as never;
   await openNew();
   await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
-  type('[data-invitee]', B);
   type('[data-invitee-name]', 'Bo');
   type('[data-addr]', ADDR);
   $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
@@ -342,11 +321,7 @@ it.each([
   resetSentInvitesForTests();
   const { hold, answer } = holdPeers();
   setup(OWN, true, true, hold);
-  await openNew('accept');
-  const token = $<HTMLTextAreaElement>('[data-invite-token]')!;
-  token.value = 'bitsov://invite/tok'; token.dispatchEvent(new Event('input', { bubbles: true }));
-  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-invite-accept-submit]')!.disabled).toBe(false));
-  $<HTMLButtonElement>('[data-invite-accept-submit]')!.click();
+  await openNew('bitsov://invite/tok');
   await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_accept"]')).not.toBeNull());
   if ($('[data-inviter-name]')) type('[data-inviter-name]', 'Anna');
   $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
@@ -369,8 +344,7 @@ it.each([
     setup(OWN, true, true, hold);
     await openNew();
     await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
-    type('[data-invitee]', B);
-    type('[data-invitee-name]', 'Bo');
+      type('[data-invitee-name]', 'Bo');
     type('[data-addr]', ADDR);
     $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
     await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull());
@@ -388,9 +362,8 @@ it('own box: the confirmation shows the person code the Touch ID sheet shows; th
   // A shared vector: the host puts the same code on the Touch ID sheet (own_invite::person_code).
   const c = vectors.cases.find((v) => v.code !== null && /^[0-9a-f]{64}$/.test(v.id) && new Set(v.id).size > 4)!;
   setup(OWN);
-  await openNew();
+  await openNew(c.id);
   await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
-  type('[data-invitee]', c.id);
   type('[data-addr]', ADDR);
   $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
   await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull());

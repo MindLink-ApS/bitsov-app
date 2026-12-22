@@ -871,6 +871,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
       ok({ recipient: peer, admission_msat: 2000, message_msat: 2000, max_routing_fee_msat: 10000, total_msat: 14000, expires_at: Math.floor(Date.now() / 1000) + 60 }),
     // K1: sample cards are not signed; the host verifies real ones.
     inviteAddressMine: () => ok(null),
+    accountFirstName: () => ok(null),
     introductionMine: () => ok(sampleIntroduction(SAMPLE_OWN_ID, 'node.example.org:9735', 'public', 10_000)),
     introductionRead: (text) =>
       text.trim() === SAMPLE_INTRO_LINK

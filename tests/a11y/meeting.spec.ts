@@ -2,9 +2,12 @@ import { expect, test, type Page } from '@playwright/test';
 
 // Two people meet, each in their own window of the real app with a stand-in host: no node.
 // One job on the screen at a time, reachable by keyboard, and the code with its one button in
-// view without scrolling. MEET_SHOTS=<folder> also writes a picture of each step.
-const host = (me: { own: string; other: string }) => {
-  const OWN = me.own, A = 'a'.repeat(64);
+// view without scrolling. It starts on the first screen of two new boxes. MEET_SHOTS=<folder> also writes a picture of each step.
+const host = (me: { own: string; other: string; name: string; caps: string[] }) => {
+  const OWN = me.own;
+  /** The week is approved here, by the person; until then nothing may pay. */
+  const paid = () => w.__approved === true;
+  const weekly = () => ({ op_id: 'wk', node: 'fp', client_id: 'this-mac', client_pubkey: 'ab'.repeat(32), epoch: 2, grant_op: null, request: { kind: 'weekly_budget', terms: w.__terms }, nonce: '11'.repeat(16), expires_at: Math.floor(Date.now() / 1000) + 300, approval_message: 'm', status: 'pending', owner_action: null, self_approval: true });
   const ADDR = '203.0.113.7:9736';
   const w = window as unknown as Record<string, unknown>;
   localStorage.setItem('bitsov.language', 'da');
@@ -13,15 +16,18 @@ const host = (me: { own: string; other: string }) => {
   const R: Record<string, (a: Record<string, unknown>) => unknown> = {
     node_status: () => ({ ready: true, node_id: OWN, error: null }), trust_acknowledge: () => true,
     pairing_status: () => ({ state: 'paired', scopes: ['read', 'receive', 'spend'], short_code: 'ABCD-EFGH', code_from_node: true, reason: null, remote: false, bootstrap: null }),
-    node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0, lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), capabilities: ['room_binding_v1', 'owner_device_approval_v1', 'owner_device_approval_local_self_v1', 'owner_device_approval_local_invites_v1'], money_ready: true, readiness: null }),
-    peers_list: () => [{ node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null, rooms: true, session: true },
-      ...(w.__linked ? [{ node_id: me.other, addr: null, label: null, connected: true, fingerprint: null, session: true }] : [])],
+    node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 0, e2ee_sessions: 0, pending_deliveries: 0, lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), capabilities: me.caps, ...(w.__syncing ? { money_ready: false, readiness: { state: 'synchronizing', retry_attempt: 0, retry_after_secs: null, events: [] } } : { money_ready: true, readiness: null }) }),
+    account_first_name: () => me.name,
+    peers_list: () => [...(w.__linked ? [{ node_id: me.other, addr: null, label: null, connected: true, fingerprint: null, session: true }] : [])],
     rooms_list: () => [], messages_list: () => [], room_thread: () => [],
     price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 1000, peer_age_secs: 30, max_routing_fee_msat: 5000, peer_stale: false }),
     payments_overview: () => ({ balance_msat: 100000000, lightning_outbound_msat: 50000000, channels: [{ channel_id: 'c1', peer_pubkey: `02${'c1'.repeat(32)}`, capacity_msat: 100000000, local_balance_msat: 50000000, remote_balance_msat: 40000000, active: true }] }),
     fund_state: () => null, file_price: () => ({ principal_msat: 1000, max_routing_fee_msat: 5000, total_msat: 6000 }),
-    spend_status: () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600000, pending: null, window_ms: 600000 }),
-    budget_status: () => ({ paused: false, waiting_for_owner: false, ceiling_msat: 500000, max_daily_msat: 100000000, spent_msat: 0, unsettled_msat: 0, preset: 'careful', presets: [{ id: 'careful', contact_msat: 50000, room_msat: 100000, ceiling_msat: 500000 }], rows: [{ target: A, room: false, limit_msat: 50000, spent_msat: 0 }], autopay: { state: 'open', open_until_ms: Date.now() + 86400000, ceiling_msat: 500000, basis: 'node_grant' }, window_ms: 600000, node_grant: null }),
+    spend_status: () => (paid() ? { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600000, pending: null, window_ms: 600000 } : { state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600000 }),
+    owner_approval_request: (a) => { w.__terms = (a.request as { terms: unknown }).terms; return weekly(); },
+    weekly_budget_self_approve: () => { w.__approved = true; return { ...weekly(), status: 'consumed' }; },
+    weekly_budget_open: () => R.spend_status({}),
+    budget_status: () => ({ paused: false, waiting_for_owner: false, ceiling_msat: 500000, max_daily_msat: 100000000, spent_msat: 0, unsettled_msat: 0, preset: 'careful', presets: [{ id: 'careful', contact_msat: 50000, room_msat: 100000, ceiling_msat: 500000 }], rows: [], autopay: paid() ? { state: 'open', open_until_ms: Date.now() + 86400000, ceiling_msat: 500000, basis: 'node_grant' } : { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, window_ms: 600000, node_grant: null }),
     op_list: () => ({ operations: [], skipped: 0, has_more: false }), live_link: () => null,
     invite_address_mine: () => ADDR, device_key_status: () => ({ state: 'registered', fingerprint: 'AB' }),
     owner_device_keys: () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null, local_owner_device: true, device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] }),
@@ -53,14 +59,20 @@ const inView = async (page: Page, ...selectors: string[]) => {
     });
     expect(at, selector).toEqual({ inside: true, top: true });
   }
-  expect(await page.locator('[data-meet-page]').evaluate((el) => el.scrollTop)).toBe(0);
+  expect(await page.locator('[data-meet-page]').evaluateAll((all) => all.map((el) => el.scrollTop)).then((tops) => tops.every((t) => t === 0))).toBe(true);
 };
-const open = async (page: Page, own: string, other: string) => {
-  await page.addInitScript(host, { own, other });
+const CAPS = ['room_binding_v1', 'front_door_v1', 'owner_device_approval_v1', 'owner_device_approval_local_self_v1', 'owner_device_approval_local_invites_v1', 'owner_device_approval_weekly_budget_v1', 'owner_device_approval_weekly_budget_self_v1'];
+/** The first screen after setup: nobody to write to yet. */
+const first = async (page: Page, own: string, other: string, name: string, caps = CAPS) => {
+  await page.addInitScript(host, { own, other, name, caps });
   await page.goto('/');
   await page.locator('button', { hasText: 'Jeg forstår' }).first().click();
+  await expect(page.locator('[data-welcome-next]')).toBeVisible();
+};
+const open = async (page: Page, own: string, other: string) => {
+  await first(page, own, other, 'Bo');
   await page.locator('[data-track="new"]').first().click();
-  await expect(page.locator('[data-meet-job]')).toHaveCount(3);
+  await expect(page.locator('[data-meet-job]')).toHaveCount(2);
 };
 const viewport = { width: 1280, height: 800 };
 
@@ -70,83 +82,108 @@ test('two people meet, one job on the screen at a time, with the code in view at
   const bo = await (await context()).newPage(), anna = await (await context()).newPage();
   let step = 0;
   const shot = async (page: Page, name: string) => { step++; if (shots) await page.screenshot({ path: `${shots}/meet-${step}-${name}.png`, animations: 'disabled' }); };
-  await open(bo, BO, ANNA); await open(anna, ANNA, BO);
+  await first(bo, BO, ANNA, 'Bo'); await first(anna, ANNA, BO, 'Anna');
+  /** Presses, counted as they are made; a paste is not a press. */
+  const presses = { bo: 0, anna: 0 };
+  const tap = async (who: 'bo' | 'anna', selector: string) => { presses[who]++; await (who === 'bo' ? bo : anna).locator(selector).first().click(); };
 
-  await inView(bo, '[data-meet-job="added"]', '[data-meet-job="add"]', '[data-meet-job="accept"]');
-  for (const row of await bo.locator('[data-meet-job]').all()) {
-    // Read once the entrance has settled.
-    await expect.poll(async () => (await row.boundingBox())!.height).toBeGreaterThanOrEqual(64);
-  }
-  await shot(bo, 'valg');
+  await inView(bo, '[data-welcome-meet="paste"]', '[data-welcome-meet="added"]', '[data-weekly-ask]');
+  await shot(bo, 'foerste-skaerm');
+  // The amount for the week can wait: "Ikke nu" is not part of the meeting, and nothing is lost by it.
+  await bo.locator('[data-weekly-home] summary').click(); await bo.locator('[data-weekly-later]').click();
 
-  await bo.locator('[data-meet-job="added"]').click();
-  await bo.locator('[data-own-name]').fill('Bo');
-  await bo.locator('[data-own-request-copy]').click();
+  await tap('bo', '[data-welcome-meet="added"]');
+  await expect(bo.locator('[data-own-name-line]')).toContainText('Bo');
+  await tap('bo', '[data-own-request-copy]');
   await expect(bo.locator('[data-own-request-copied]')).toBeVisible();
-  await inView(bo, '[data-own-request-copy]', '[data-person-code="own"]');
-  await shot(bo, 'bo-anmodning');
+  await inView(bo, '[data-own-request-copy]', '[data-person-code="own"]', '[data-meet-paste]');
+  await shot(bo, 'bo-inviterer');
 
-  await anna.locator('[data-meet-job="added"]').click(); await anna.locator('[data-own-name]').fill('Anna');
-  await anna.locator('[data-meet-back]').click(); await anna.locator('[data-meet-job="add"]').click();
-  await anna.locator('[data-invitee]').fill(await copied(bo));
-  await expect(anna.locator('[data-invitee-read]')).toBeVisible();
-  await expect(anna.locator('[data-addr]')).toBeHidden();
-  await inView(anna, '[data-invitee-name]', '[data-invite-create-submit]');
-  await shot(anna, 'anna-sat-ind');
-
-  await anna.locator('[data-invite-create-submit]').click();
+  await tap('anna', '[data-welcome-meet="paste"]');
+  await expect(anna.locator('[data-meet-paste]')).toBeVisible();
+  await inView(anna, '[data-meet-paste]');
+  await shot(anna, 'anna-saetter-ind');
+  await anna.locator('[data-meet-paste]').fill(await copied(bo));
   await expect(anna.locator('[data-invite-own-approve]')).toBeVisible();
-  await inView(anna, '[data-meet-answered]', '[data-person-code="theirs"]', '[data-invite-own-approve]', '[data-meet-differs]');
+  await inView(anna, '[data-meet-saved-as]', '[data-person-code="theirs"]', '[data-invite-own-approve]', '[data-meet-differs]');
   await shot(anna, 'anna-kode');
 
-  await anna.locator('[data-invite-own-approve]').click();
+  await tap('anna', '[data-invite-own-approve]');
   await expect(anna.locator('[data-invite-copy]')).toBeVisible();
   await inView(anna, '[data-meet-ready]', '[data-invite-copy]', '[data-person-code="own"]', '[data-meet-next-news]');
-  await anna.locator('[data-invite-copy]').click();
+  await tap('anna', '[data-invite-copy]');
   await expect(anna.locator('[data-invite-copied]')).toBeVisible();
   await shot(anna, 'anna-invitation-klar');
 
-  // Bo pastes it in the wrong place: the app opens the right one.
-  await bo.locator('[data-meet-back]').click(); await bo.locator('[data-meet-job="add"]').click();
-  await bo.locator('[data-invitee]').fill(await copied(anna));
-  await expect(bo.locator('[data-invite-redeem]')).toBeVisible();
-  await shot(bo, 'bo-rette-sted');
-  await bo.locator('[data-invite-accept-submit]').click();
+  // The answer goes where Bo already is.
+  await bo.locator('[data-meet-paste]').fill(await copied(anna));
   await expect(bo.locator('[data-invite-own-approve]')).toBeVisible();
   await inView(bo, '[data-meet-saved-as]', '[data-person-code="theirs"]', '[data-invite-own-approve]', '[data-meet-differs]');
   await shot(bo, 'bo-kode');
 
-  await bo.locator('[data-invite-own-approve]').click();
+  await tap('bo', '[data-invite-own-approve]');
   await expect(bo.locator('[data-redeemed]')).toBeVisible();
   await shot(bo, 'bo-gemt');
   for (const p of [bo, anna]) await p.evaluate(() => { (window as unknown as { __linked: boolean }).__linked = true; });
+  // What is missing stands with its button, also after "Ikke nu".
+  await expect(bo.locator('[data-redeemed-approve] [data-weekly-ask]')).toBeVisible({ timeout: 40_000 });
+  await expect(bo.locator('[data-weekly-ask]:visible')).toHaveCount(1);
+  await inView(bo, '[data-redeemed-next]', '[data-redeemed-approve] [data-weekly-ask]');
+  await shot(bo, 'bo-godkend-beloeb');
+  await tap('bo', '[data-redeemed-approve] [data-weekly-ask]');
   await expect(bo.locator('[data-meet-write]')).toBeVisible({ timeout: 40_000 });
   await inView(bo, '[data-redeemed-line]', '[data-meet-write]');
   await shot(bo, 'bo-kan-skrive');
   await expect(anna.locator('[data-join-notice]')).toBeVisible({ timeout: 40_000 });
   await shot(anna, 'anna-bo-er-med');
+  expect(presses).toEqual({ bo: 4, anna: 3 });
   await bo.context().close(); await anna.context().close();
+});
+
+test('while the box catches up, the switched-off button says so', async ({ browser, baseURL }) => {
+  const page = await (await browser.newContext({ baseURL, viewport })).newPage();
+  await page.addInitScript(() => { (window as unknown as { __syncing: boolean }).__syncing = true; });
+  await first(page, ANNA, BO, 'Anna');
+  await page.locator('[data-welcome-meet="paste"]').click();
+  await page.locator('[data-meet-paste]').fill(BO);
+  await expect(page.locator('[data-invite-create-submit]')).toHaveText('Videre');
+  await expect(page.locator('[data-invite-create-submit]')).toBeDisabled();
+  await expect(page.locator('[data-meet-waits]')).toHaveText('Venter på, at din boks henter det nyeste fra Bitcoin.');
+  await inView(page, '[data-meet-waits]');
+  if (shots) await page.screenshot({ path: `${shots}/meet-venter.png`, animations: 'disabled' });
+  await page.context().close();
+});
+
+test('a box that does not take the new way shows one line and the old way whole', async ({ browser, baseURL }) => {
+  const page = await (await browser.newContext({ baseURL, viewport })).newPage();
+  await first(page, BO, ANNA, 'Bo', CAPS.filter((c) => !c.includes('local_invites')));
+  await page.locator('[data-welcome-meet="added"]').click();
+  await expect(page.locator('[data-old-box]')).toHaveText('Den nye måde virker ikke med din boks endnu. Her er den gamle.');
+  for (const part of ['[data-old-own-id]', '[data-invite-create]', '[data-invite-redeem]']) await expect(page.locator(part)).toBeVisible();
+  for (const gone of ['[data-meet-job]', '[data-meet-paste]', '[data-own-request-copy]']) await expect(page.locator(gone)).toHaveCount(0);
+  if (shots) await page.screenshot({ path: `${shots}/meet-old-box.png`, animations: 'disabled' });
+  await page.context().close();
 });
 
 test('the choice works from the keyboard and is named for a screen reader', async ({ browser, baseURL }) => {
   const page = await (await browser.newContext({ baseURL, viewport })).newPage();
   await open(page, BO, ANNA);
   const choice = page.getByRole('navigation', { name: 'Hvad vil du?' });
-  await expect(choice.getByRole('listitem')).toHaveCount(3);
-  await choice.getByRole('button', { name: 'En ven har sendt mig en anmodning' }).focus();
+  await expect(choice.getByRole('listitem')).toHaveCount(2);
+  await choice.getByRole('button', { name: 'Jeg har en kode eller et link fra en ven' }).focus();
   await page.keyboard.press('Enter');
   await expect(page.locator('[data-meet-title]')).toBeFocused();
-  await expect(page.locator('[data-meet-title]')).toHaveText('Tilføj nogen');
+  await expect(page.locator('[data-meet-title]')).toHaveText('Jeg har en kode eller et link fra en ven');
   await page.locator('[data-meet-back]').focus();
   await page.keyboard.press('Enter');
-  await expect(page.locator('[data-meet-job="add"]')).toBeFocused();
+  await expect(page.locator('[data-meet-job="paste"]')).toBeFocused();
   await page.context().close();
 });
 
 test('the choice and a job fit a phone-wide window without sideways scrolling', async ({ browser, baseURL }) => {
   const page = await (await browser.newContext({ baseURL, viewport: { width: 393, height: 852 } })).newPage();
   await open(page, BO, ANNA);
-  for (const job of ['added', 'add', 'accept']) {
+  for (const job of ['added', 'paste']) {
     await page.locator(`[data-meet-job="${job}"]`).click();
     expect(await page.locator('[data-meet-page]').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await page.locator('[data-meet-back]').click();

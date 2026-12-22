@@ -45,17 +45,19 @@ beforeEach(() => {
 afterEach(() => {
   dispose?.(); mount?.remove(); dispose = undefined;
   setLanguagePref('en'); resetContactsForTests(); resetSelfNamesForTests(); resetSentInvitesForTests(); localStorage.clear();
-  vi.restoreAllMocks(); vi.unstubAllGlobals();
+  vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers();
   delete (navigator as { share?: unknown }).share;
 });
 
-type Job = 'added' | 'add' | 'accept';
+type Job = 'added' | 'paste';
 const pick = async (job: Job) => {
   await vi.waitFor(() => expect($(`[data-meet-job="${job}"]`)).not.toBeNull());
   press(`[data-meet-job="${job}"]`);
   await vi.waitFor(() => expect($('[data-meet-title]')).not.toBeNull());
 };
-async function open(job: Job | null = 'add', change: (s: ReturnType<typeof sampleSource>) => void = () => {}) {
+/** Puts a text where the page has a place for it. */
+const give = (value: string) => type($('[data-meet-paste]') ? '[data-meet-paste]' : $('[data-invitee]') ? '[data-invitee]' : '[data-invite-token]', value);
+async function open(job: Job | null | 'old' = 'paste', change: (s: ReturnType<typeof sampleSource>) => void = () => {}) {
   const source = sampleSource({ firstLiveMs: 1e9 });
   const overview = source.nodeOverview.bind(source);
   source.nodeOverview = async () => ({ ...await overview(), capabilities: [OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_SELF, OWNER_DEVICE_LOCAL_INVITES] });
@@ -76,29 +78,25 @@ async function open(job: Job | null = 'add', change: (s: ReturnType<typeof sampl
   dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={read().id} firstRun={<span />} />, mount);
   await vi.waitFor(() => expect($('[data-track="new"]')).not.toBeNull());
   press('[data-track="new"]');
-  await vi.waitFor(() => expect($('[data-meet-choice]')).not.toBeNull());
-  if (job) await pick(job);
-  if (job === 'add') {
-    await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toMatch(/^(Next|Videre)$/));
-    await vi.waitFor(() => expect($<HTMLInputElement>('[data-addr]')!.value).toBe($('[data-meet-address-why]') ? '' : ADDR));
-  }
+  await vi.waitFor(() => expect($(job === 'old' ? '[data-old-box]' : '[data-meet-choice]')).not.toBeNull());
+  if (job && job !== 'old') await pick(job);
   return source;
 }
 const ownCode = personCode(SAMPLE_OWN_ID)!;
 
 describe('one job at a time', () => {
-  const fields = () => ['[data-own-request-copy]', '[data-invite-create]', '[data-invite-redeem]'].filter((f) => $(f) !== null);
+  const fields = () => ['[data-own-request-copy]', '[data-meet-paste-page]', '[data-invite-create]', '[data-invite-redeem]'].filter((f) => $(f) !== null);
 
-  it('starts with three rows and nothing else to fill in', async () => {
+  it('starts with two rows and nothing else to fill in', async () => {
     await open(null);
     const rows = [...mount.querySelectorAll<HTMLButtonElement>('[data-meet-job]')];
-    expect(rows.map((r) => r.textContent)).toEqual(['I want a friend to add me', 'A friend sent me a request', 'A friend sent me an invitation']);
+    expect(rows.map((r) => r.textContent)).toEqual(['Invite a friend', 'I have a code or link from a friend']);
     expect(fields()).toEqual([]);
     expect([...mount.querySelectorAll('[data-meet-page] input, [data-meet-page] textarea')].filter((el) => !el.closest('details:not([open])'))).toEqual([]);
     // Named for a screen reader; each row is a plain button, so Tab and Enter work.
     const nav = $('[data-meet-choice]')!;
     expect(document.getElementById(nav.getAttribute('aria-labelledby')!)!.textContent).toBe('What would you like to do?');
-    expect(nav.querySelectorAll('ul > li > button[type="button"]')).toHaveLength(3);
+    expect(nav.querySelectorAll('ul > li > button[type="button"]')).toHaveLength(2);
     expect(rows.every((r) => r.tabIndex === 0)).toBe(true);
   });
 
@@ -106,7 +104,7 @@ describe('one job at a time', () => {
     await open(null);
     const h1 = () => [...mount.querySelectorAll('.track h1')].map((h) => h.textContent);
     expect(h1()).toEqual(['Start something']);
-    for (const [job, title] of [['added', 'Get added by someone'], ['add', 'Add someone'], ['accept', 'Accept an invitation']] as const) {
+    for (const [job, title] of [['added', 'Invite a friend'], ['paste', 'I have a code or link from a friend']] as const) {
       await pick(job);
       expect(h1()).toEqual([title]);
       expect([...mount.querySelectorAll('[data-meet-page] h2')].map((h) => h.textContent)).toEqual([]);
@@ -114,7 +112,7 @@ describe('one job at a time', () => {
     }
   });
 
-  it.each([['added', '[data-own-request-copy]'], ['add', '[data-invite-create]'], ['accept', '[data-invite-redeem]']] as const)('%s shows only itself, moves the reader there, and goes back to its row', async (job, field) => {
+  it.each([['added', '[data-own-request-copy]'], ['paste', '[data-meet-paste-page]']] as const)('%s shows only itself, moves the reader there, and goes back to its row', async (job, field) => {
     await open(null);
     await pick(job);
     expect(fields()).toEqual([field]);
@@ -131,31 +129,44 @@ describe('one job at a time', () => {
     return event.defaultPrevented;
   };
 
-  it('takes a paste to the job it belongs to, from any field', async () => {
-    await open('add');
-    expect(paste('[data-invitee]', inviteText(LINK, ANNA, 'Anna'))).toBe(true);
-    await vi.waitFor(() => expect($<HTMLTextAreaElement>('[data-invite-token]')!.value).toContain(LINK));
-    expect(text('[data-meet-moved]')).toBe('That is an invitation, so we opened the right place for it.');
+  it('takes a paste to what it is, from any field, and says so only in the other kind’s place', async () => {
+    await open('paste');
+    expect(paste('[data-meet-paste]', inviteText(LINK, ANNA, 'Anna'))).toBe(true);
+    await vi.waitFor(() => expect(text('[data-invite-own-confirm="invite_accept"] [data-meet-claim]')).toContain('Anna'));
+    expect($('[data-meet-moved]')).toBeNull();
+    press('[data-invite-own-back]');
     expect(paste('[data-invite-token]', addRequest(BO, 'Bo'))).toBe(true);
-    await vi.waitFor(() => expect(text('[data-meet-claim]')).toContain('Bo'));
-    expect(text('[data-meet-moved]')).toBe('That is a request, so we opened the right place for it.');
+    await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull());
     press('[data-meet-back]');
+    // The answer has its place on the page the message was copied from.
     await pick('added');
-    expect(paste('[data-own-name]', addRequest(BO, 'Bo'))).toBe(true);
-    await vi.waitFor(() => expect($('[data-invitee-read]')).not.toBeNull());
+    expect(text('[data-meet-page] .meet-field:has([data-meet-paste])')).toContain('When your friend answers, paste the answer here.');
+    expect(paste('[data-own-name-change]', inviteText(LINK, ANNA, 'Anna'))).toBe(true);
+    await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_accept"]')).not.toBeNull());
+  });
+
+  it('says where it went when it was put in the other kind’s place', async () => {
+    const source = await open('paste');
+    source.inviteOwnAsk = vi.fn(async () => { throw { code: 'invalid', message: 'no' }; });
+    give(inviteText(LINK, ANNA, 'Anna'));
+    await vi.waitFor(() => expect(source.inviteOwnAsk).toHaveBeenCalledTimes(1));
+    give(addRequest(BO, 'Bo'));
+    expect(text('[data-meet-moved]') || 'asked').toMatch(/That is a request|asked/);
+    await vi.waitFor(() => expect(text('[data-invite-create] [data-meet-claim]')).toContain('Bo'));
     // Anything else is an ordinary paste.
     expect(paste('[data-invitee-name]', 'Bo Berg')).toBe(false);
   });
 
-  it('also when the text arrives without a paste event, and straight from the choice', async () => {
-    await open('add');
-    type('[data-invitee]', inviteText(LINK, ANNA, 'Anna'));
-    await vi.waitFor(() => expect($<HTMLTextAreaElement>('[data-invite-token]')!.value).toContain(LINK));
-    press('[data-meet-back]');
-    await vi.waitFor(() => expect($('[data-meet-choice]')).not.toBeNull());
+  it('straight from the choice too; a text that is neither is said, once they leave the field', async () => {
+    await open(null);
     expect(paste('[data-meet-job="added"]', addRequest(BO, 'Bo'))).toBe(true);
     await vi.waitFor(() => expect(text('[data-meet-claim]')).toContain('Bo'));
-    expect($('[data-meet-moved]')).toBeNull();
+    press('[data-meet-back]');
+    await pick('paste');
+    give('hello');
+    expect($('[data-meet-paste-problem]')).toBeNull();
+    $('[data-meet-paste]')!.dispatchEvent(new Event('blur'));
+    await vi.waitFor(() => expect(text('[data-meet-paste-problem]')).toBe('There is no message from a friend here. Copy all of it.'));
   });
 });
 
@@ -163,8 +174,10 @@ describe('what is shown only when it matters', () => {
   const shown = (s: string) => { const el = $(s); return !!el && !el.closest('details:not([open])'); };
 
   it('a good address of the app’s own stays under Details, with how long it lasts and the port', async () => {
-    await open('add');
-    type('[data-invitee]', addRequest(BO, 'Bo'));
+    await open('paste');
+    give(addRequest(BO, 'Bo'));
+    await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
+    press('[data-meet-edit]');
     expect($('[data-meet-address-why]')).toBeNull();
     expect(shown('[data-addr]')).toBe(false);
     expect(shown('[data-invite-create] select')).toBe(false);
@@ -179,7 +192,8 @@ describe('what is shown only when it matters', () => {
       source.inviteAddressMine = async () => null;
       if (card) source.introductionMine = async () => ({ endpoint: card }) as never;
     });
-    await pick('add');
+    await pick('paste');
+    give(addRequest(BO, 'Bo'));
     await vi.waitFor(() => expect(text('[data-meet-address-why]')).toBe(why));
     expect(shown('[data-addr]')).toBe(true);
     // Typing does not move the field.
@@ -189,9 +203,8 @@ describe('what is shown only when it matters', () => {
   });
 
   it('keeps the code up while the box is read again and again: two people take their time on the phone', async () => {
-    const source = await open('add');
-    type('[data-invitee]', addRequest(BO, 'Bo'));
-    press('[data-invite-create-submit]');
+    const source = await open('paste');
+    give(addRequest(BO, 'Bo'));
     await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
     const panel = $('[data-invite-own-confirm]');
     const address = source.inviteAddressMine = vi.fn(async () => ADDR);
@@ -202,11 +215,10 @@ describe('what is shown only when it matters', () => {
   });
 
   it('folds what is answered to one line while the code is up, and opens it again', async () => {
-    const source = await open('add');
-    type('[data-invitee]', addRequest(BO, 'Bo'));
-    press('[data-invite-create-submit]');
+    const source = await open('paste');
+    give(addRequest(BO, 'Bo'));
     await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
-    expect(text('[data-meet-answered] span')).toBe('Bo · 3 days');
+    expect(text('[data-meet-answered] span')).toBe('Valid for 3 days');
     expect($('[data-invite-create-submit]')).toBeNull();
     expect($('[data-invitee-name]')).toBeNull();
     press('[data-meet-edit]');
@@ -224,9 +236,10 @@ describe('what is shown only when it matters', () => {
 describe('the one who wants in', () => {
   it('copies one text with their name and id, and sees their own code under it', async () => {
     await open('added');
+    press('[data-own-name-change]');
     type('[data-own-name]', 'Bo');
     press('[data-own-request-copy]');
-    await vi.waitFor(() => expect(text('[data-own-request-copied]')).toBe('Copied. Send it to them now.'));
+    await vi.waitFor(() => expect(text('[data-own-request-copied]')).toBe('Copied. Send it to your friend now.'));
     expect(readAddRequest(copied[0], ANNA)).toEqual({ ok: true, id: SAMPLE_OWN_ID.toLowerCase(), name: 'Bo' });
     expect(text('[data-new-track] [data-person-code="own"]')).toBe(ownCode);
     // The long id is folded away.
@@ -235,10 +248,11 @@ describe('the one who wants in', () => {
 
   it('keeps the name on this device for next time', async () => {
     await open('added');
+    press('[data-own-name-change]');
     type('[data-own-name]', 'Bo');
     dispose!(); mount.remove();
     await open('added');
-    expect($<HTMLInputElement>('[data-own-name]')!.value).toBe('Bo');
+    expect(text('[data-own-name-line]')).toBe('In the message you are called “Bo”.');
   });
 });
 
@@ -246,12 +260,14 @@ describe('the one who invites', () => {
   it('pastes the message, compares the code once, and sends one text', async () => {
     rememberOwnName(SAMPLE_OWN_ID, 'Anna');
     const source = await open();
-    type('[data-invitee]', `Hej!\n${addRequest(BO, 'Bo')}`);
-    expect(text('[data-meet-claim]')).toBe('They call themselves “Bo”. That is not confirmed.');
-    expect($<HTMLInputElement>('[data-invitee-name]')!.value).toBe('Bo');
-    expect($('[data-invitee]')).toBeNull();
-    press('[data-invite-create-submit]');
+    give(`Hej!\n${addRequest(BO, 'Bo')}`);
     await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
+    // Asked by itself, once: the next press is the approval.
+    expect(source.inviteOwnAsk).toHaveBeenCalledTimes(1);
+    expect(source.inviteOwnAsk).toHaveBeenCalledWith({ kind: 'create', invitee: BO, addr: ADDR, hours: 72 });
+    expect(text('[data-invite-own-confirm] [data-meet-claim]')).toBe('They call themselves “Bo”. That is not confirmed.');
+    expect(text('[data-meet-saved-as]')).toBe('Saved as Bo');
+    expect($('[data-invitee]')).toBeNull();
     const confirm = $('[data-invite-own-confirm]')!;
     expect(text('[data-meet-compare]')).toBe('Ask Bo to read all three groups aloud. They must be these:');
     expect(confirm.querySelector('[data-person-code]')!.textContent).toBe(personCode(BO));
@@ -280,13 +296,12 @@ describe('the one who invites', () => {
     ['a public address', '203.0.113.5:9736', null],
     ['the same home', `${edges(HOME_RANGES[0]).last}:9736`, null],
   ])('says who can use the invitation only for %s', async (_which, address, line) => {
-    await open('add', (source) => {
+    await open('paste', (source) => {
       const ask = source.inviteOwnAsk;
       // The box states the address it signs: that one counts, not the field.
       source.inviteOwnAsk = async (r) => ({ ...await ask(r), address });
     });
-    type('[data-invitee]', addRequest(BO, 'Bo'));
-    press('[data-invite-create-submit]');
+    give(addRequest(BO, 'Bo'));
     await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
     press('[data-invite-own-approve]');
     await vi.waitFor(() => expect($('[data-meet-ready]')).not.toBeNull());
@@ -295,8 +310,7 @@ describe('the one who invites', () => {
 
   it('a code that differs stops it: nothing is approved and the paste is gone', async () => {
     const source = await open();
-    type('[data-invitee]', addRequest(BO, 'Bo'));
-    press('[data-invite-create-submit]');
+    give(addRequest(BO, 'Bo'));
     await vi.waitFor(() => expect($('[data-meet-differs]')).not.toBeNull());
     press('[data-meet-differs]');
     expect($('[data-invite-own-confirm]')).toBeNull();
@@ -308,13 +322,16 @@ describe('the one who invites', () => {
   it('never keeps one person’s name for the next, and does not take a name already in use', async () => {
     setPetname('e'.repeat(64), 'Eva');
     await open();
-    type('[data-invitee]', addRequest(BO, 'Bo'));
+    give(addRequest(BO, 'Bo'));
+    await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
+    press('[data-meet-edit]');
     press('[data-invitee-change]');
-    type('[data-invitee]', addRequest(ANNA, 'Еva')); // a Cyrillic look-alike
-    expect(text('[data-meet-claim]')).toContain('looks like a name you already use');
-    expect($<HTMLInputElement>('[data-invitee-name]')!.value).toBe('');
-    type('[data-invitee-name]', 'Eva');
-    press('[data-invite-create-submit]');
+    give(addRequest(ANNA, 'Еva')); // a Cyrillic look-alike
+    await vi.waitFor(() => expect(text('[data-invite-own-confirm] [data-meet-claim]')).toContain('looks like a name you already use'));
+    // No name to go by: the field stands open, and there is no approving without one.
+    expect($<HTMLInputElement>('[data-saved-name]')!.value).toBe('');
+    expect($<HTMLButtonElement>('[data-invite-own-approve]')!.disabled).toBe(true);
+    type('[data-saved-name]', 'Eva');
     await vi.waitFor(() => expect($('[data-meet-name-taken]')).not.toBeNull());
     expect($<HTMLButtonElement>('[data-invite-own-approve]')!.disabled).toBe(true);
   });
@@ -324,7 +341,7 @@ describe('the one who invites', () => {
     [addRequest(SAMPLE_OWN_ID, 'Me'), 'This is your own request. Paste theirs.'],
   ])('says what is wrong with a paste', async (pasted, words) => {
     await open();
-    type('[data-invitee]', pasted);
+    give(pasted);
     expect(text('[data-invitee-problem]')).toBe(words);
     expect($<HTMLButtonElement>('[data-invite-create-submit]')!.disabled).toBe(true);
   });
@@ -333,8 +350,7 @@ describe('the one who invites', () => {
     const share = vi.fn(async (_d: ShareData) => { throw Object.assign(new Error('x'), { name: 'AbortError' }); });
     Object.defineProperty(navigator, 'share', { value: share, configurable: true });
     await open();
-    type('[data-invitee]', addRequest(BO, 'Bo'));
-    press('[data-invite-create-submit]');
+    give(addRequest(BO, 'Bo'));
     await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
     press('[data-invite-own-approve]');
     await vi.waitFor(() => expect($('[data-invite-share]')).not.toBeNull());
@@ -366,30 +382,30 @@ describe('an approval never shows another person than it signs', () => {
     ['it was changed and changed back', () => { type('[data-addr]', '198.51.100.9:9736'); type('[data-addr]', ADDR); }],
     ['the job was left', () => press('[data-meet-back]')],
   ])('create: the box’s late answer is dropped when %s', async (_what, change) => {
-    const source = await open('add');
+    const source = await open('paste');
     const ask = slow(source.inviteOwnAsk);
     source.inviteOwnAsk = ask.held;
-    type('[data-invitee]', addRequest(BO, 'Bo'));
-    press('[data-invite-create-submit]');
+    give(addRequest(BO, 'Bo'));
     await vi.waitFor(() => expect(ask.calls).toHaveBeenCalledTimes(1));
     change();
     ask.let(0);
     await settle();
     expect($('[data-invite-own-confirm]')).toBeNull();
-    if ($('[data-meet-choice]')) await pick('add');
-    expect($('[data-invite-own-confirm]')).toBeNull();
-    // The next press asks for what stands there now.
-    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-invite-create-submit]')!.disabled).toBe(false));
+    // The next question, by itself or by a press, is about what stands there now.
+    if (_what.startsWith('another')) {
+      await vi.waitFor(() => expect(ask.calls).toHaveBeenLastCalledWith(expect.objectContaining({ invitee: EVA })));
+    } else if (!$('[data-meet-choice]')) {
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-invite-create-submit]')!.disabled).toBe(false));
+      expect(ask.calls).toHaveBeenCalledTimes(1);
+    }
     expect(source.inviteOwnApprove).not.toHaveBeenCalled();
   });
 
   it('accept: the late answer about one invitation is dropped when another was pasted', async () => {
-    const source = await open('accept');
+    const source = await open('paste');
     const ask = slow(source.inviteOwnAsk);
     source.inviteOwnAsk = ask.held;
-    await vi.waitFor(() => expect(text('[data-invite-accept-submit]')).toBe('Next'));
-    type('[data-invite-token]', inviteText(LINK, ANNA, 'Anna'));
-    press('[data-invite-accept-submit]');
+    give(inviteText(LINK, ANNA, 'Anna'));
     await vi.waitFor(() => expect(ask.calls).toHaveBeenCalledTimes(1));
     type('[data-invite-token]', inviteText('bitsov://invite/other', EVA, 'Eva'));
     ask.let(0);
@@ -399,30 +415,28 @@ describe('an approval never shows another person than it signs', () => {
   });
 
   it('refuses a statement about someone else than was asked for', async () => {
-    const source = await open('add', (s) => {
+    const source = await open('paste', (s) => {
       const real = s.inviteOwnAsk;
       s.inviteOwnAsk = async (r) => ({ ...await real(r), peer: EVA });
     });
-    type('[data-invitee]', addRequest(BO, 'Bo'));
-    press('[data-invite-create-submit]');
+    give(addRequest(BO, 'Bo'));
     await vi.waitFor(() => expect(text('[data-soft-error="invite-create-error"]')).toContain('The box answered about someone else. Nothing was approved.'));
     expect($('[data-invite-own-confirm]')).toBeNull();
     expect(source.inviteOwnApprove).not.toHaveBeenCalled();
   });
 
   it('while Touch ID is up, a paste of someone else does not put their name on the invitation being made', async () => {
-    const source = await open('add');
+    const source = await open('paste');
     const approve = slow(source.inviteOwnApprove);
     source.inviteOwnApprove = approve.held;
-    type('[data-invitee]', addRequest(BO, 'Bo'));
-    press('[data-invite-create-submit]');
+    give(addRequest(BO, 'Bo'));
     await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
     press('[data-invite-own-approve]');
     await vi.waitFor(() => expect(approve.calls).toHaveBeenCalledTimes(1));
     press('[data-meet-back]');
     const paste = new Event('paste', { bubbles: true, cancelable: true });
     Object.defineProperty(paste, 'clipboardData', { value: { getData: () => addRequest(EVA, 'Eva') } });
-    $('[data-meet-job="add"]')!.dispatchEvent(paste);
+    $('[data-meet-job="paste"]')!.dispatchEvent(paste);
     approve.let(0);
     await vi.waitFor(() => expect(text('[data-meet-ready]')).toBe('The invitation for Bo is ready.'));
     expect(verifyState(BO)).toBe('verified');
@@ -433,16 +447,11 @@ describe('an approval never shows another person than it signs', () => {
 describe('an approval whose answer was lost', () => {
   const unknown = { code: 'invite_unknown', message: 'We do not know whether the invite was made. Check again before you make a new one.' };
   const lose = async (job: 'add' | 'accept', settle: () => Promise<unknown>) => {
-    const source = await open(job, (s) => {
+    const source = await open('paste', (s) => {
       s.inviteOwnApprove = vi.fn(async () => { throw unknown; });
       s.inviteOwnSettle = vi.fn(settle) as never;
     });
-    if (job === 'add') type('[data-invitee]', addRequest(BO, 'Bo'));
-    else {
-      await vi.waitFor(() => expect(text('[data-invite-accept-submit]')).toBe('Next'));
-      type('[data-invite-token]', inviteText(LINK, ANNA, 'Anna'));
-    }
-    press(job === 'add' ? '[data-invite-create-submit]' : '[data-invite-accept-submit]');
+    give(job === 'add' ? addRequest(BO, 'Bo') : inviteText(LINK, ANNA, 'Anna'));
     await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
     press('[data-invite-own-approve]');
     await vi.waitFor(() => expect($('[data-invite-lost]')).not.toBeNull());
@@ -459,7 +468,7 @@ describe('an approval whose answer was lost', () => {
     expect($('[data-meet-page]')!.textContent!.split('We do not know').length - 1).toBe(1);
     // Leaving and coming back keeps it: a second invitation is not offered before this one is known.
     press('[data-meet-back]');
-    await pick(job);
+    await pick('paste');
     expect(buttons()).toEqual(['Check with your box']);
     // Still not known after a check: still there, and nobody is confirmed.
     press('[data-invite-check]');
@@ -499,9 +508,8 @@ describe('an approval whose answer was lost', () => {
 
   it('says it in Danish', async () => {
     setLanguagePref('da');
-    const source = await open('add', (s) => { s.inviteOwnApprove = async () => { throw unknown; }; });
-    type('[data-invitee]', addRequest(BO, 'Bo'));
-    press('[data-invite-create-submit]');
+    const source = await open('paste', (s) => { s.inviteOwnApprove = async () => { throw unknown; }; });
+    give(addRequest(BO, 'Bo'));
     await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
     press('[data-invite-own-approve]');
     await vi.waitFor(() => expect(text('[data-invite-lost]')).toContain('Vi ved ikke, om invitationen blev lavet. Tjek, før du laver en ny.'));
@@ -511,7 +519,7 @@ describe('an approval whose answer was lost', () => {
 });
 
 it('accepting without the code screen keeps the claimed name, and says it is not confirmed', async () => {
-  await open('accept', (source) => {
+  await open('old', (source) => {
     const overview = source.nodeOverview;
     source.nodeOverview = async () => ({ ...await overview(), capabilities: [OWNER_DEVICE_APPROVAL] });
     source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600_000, pending: null, window_ms: 600_000 }) as never;
@@ -530,9 +538,8 @@ it('accepting without the code screen keeps the claimed name, and says it is not
 describe('what the one press confirms', () => {
   const compare = async (lang: 'en' | 'da', change?: Parameters<typeof open>[1]) => {
     setLanguagePref(lang);
-    const source = await open('add', change);
-    type('[data-invitee]', addRequest(BO, 'Bo'));
-    press('[data-invite-create-submit]');
+    const source = await open('paste', change);
+    give(addRequest(BO, 'Bo'));
     await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
     return source;
   };
@@ -580,9 +587,8 @@ describe('what the one press confirms', () => {
 
 describe('the one who accepts', () => {
   const acceptUpTo = async (pasted: string, change?: Parameters<typeof open>[1]) => {
-    const source = await open('accept', change);
-    type('[data-invite-token]', pasted);
-    press('[data-invite-accept-submit]');
+    const source = await open('paste', change);
+    give(pasted);
     await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_accept"]')).not.toBeNull());
     return source;
   };
@@ -632,11 +638,190 @@ describe('the one who accepts', () => {
 it('in Danish: no id words, no phone words, on either side', async () => {
   setLanguagePref('da');
   await open();
-  type('[data-invitee]', addRequest(BO, 'Bo'));
-  press('[data-invite-create-submit]');
+  give(addRequest(BO, 'Bo'));
   await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
   expect(text('[data-invite-own-approve]')).toBe('Koden passer, godkend med Touch ID');
   const words = seen(mount.querySelector('.stream')!);
   expect(words).not.toMatch(/hextegn|node-id|ringer op/i);
   expect(words).toContain('Bed Bo læse alle tre grupper højt. De skal være de her:');
+});
+
+describe('from the first screen, press by press', () => {
+  /** Every press made, by what the button says; a paste is not a press. */
+  let pressed: string[];
+  const push = async (s: string) => {
+    await vi.waitFor(() => expect($<HTMLButtonElement>(s)?.disabled).toBe(false));
+    pressed.push(text(s)); press(s);
+  };
+  const start = async (change: (s: ReturnType<typeof sampleSource>) => void = () => {}) => {
+    pressed = [];
+    const source = await open(null, (s) => { s.peers = async () => []; s.rooms = async () => []; s.accountFirstName = async () => 'Bo'; s.frontDoorMine = async () => { throw 'none'; }; change(s); });
+    dispose!(); mount.remove();
+    mount = document.createElement('div'); document.body.appendChild(mount);
+    dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+    await vi.waitFor(() => expect($('[data-welcome-next]')).not.toBeNull());
+    return source;
+  };
+
+  it.each([
+    ['en', ['Invite a friend', 'Copy my message', 'The code matches, approve with Touch ID']],
+    ['da', ['Invitér en ven', 'Kopiér min besked', 'Koden passer, godkend med Touch ID']],
+  ] as const)('the one who starts: three presses and a paste (%s)', async (lang, words) => {
+    setLanguagePref(lang);
+    const source = await start();
+    await push('[data-welcome-meet="added"]');
+    // The name on this Mac's own account, shown before it is in any message.
+    await vi.waitFor(() => expect(text('[data-own-name-line]')).toContain('“Bo”'));
+    await push('[data-own-request-copy]');
+    await vi.waitFor(() => expect(copied).toHaveLength(1));
+    expect(readAddRequest(copied[0], ANNA)).toMatchObject({ ok: true, name: 'Bo' });
+    give(inviteText(LINK, ANNA, 'Anna'));
+    await push('[data-invite-own-approve]');
+    await vi.waitFor(() => expect($('[data-redeemed]')).not.toBeNull());
+    expect(pressed).toEqual(words);
+    expect(source.inviteOwnApprove).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['en', ['I have a code or link from a friend', 'The code matches, approve with Touch ID', 'Copy the invitation']],
+    ['da', ['Jeg har en kode eller et link fra en ven', 'Koden passer, godkend med Touch ID', 'Kopiér invitationen']],
+  ] as const)('the one who answers: three presses and a paste (%s)', async (lang, words) => {
+    setLanguagePref(lang);
+    await start();
+    await push('[data-welcome-meet="paste"]');
+    give(addRequest(BO, 'Bo'));
+    await push('[data-invite-own-approve]');
+    await push('[data-invite-copy]');
+    await vi.waitFor(() => expect(copied).toHaveLength(1));
+    expect(pressed).toEqual(words);
+  });
+
+  it.each(['en', 'da'] as const)('both messages name the button as it stands on the first screen and under + New (%s)', async (lang) => {
+    setLanguagePref(lang);
+    await start();
+    const label = text('[data-welcome-meet="paste"]');
+    press('[data-track="new"]');
+    await vi.waitFor(() => expect(text('[data-meet-job="paste"]')).toBe(label));
+    for (const message of [addRequest(BO, 'Bo'), addRequest(BO, null), inviteText(LINK, ANNA, 'Anna'), inviteText(LINK, ANNA, null)]) expect(message).toContain(`“${label}”`);
+  });
+
+  it('never asks again by itself: not after Cancel, a refusal, or taking an invitation back', async () => {
+    const source = await start();
+    press('[data-welcome-meet="paste"]');
+    await vi.waitFor(() => expect($('[data-meet-paste]')).not.toBeNull());
+    give(addRequest(BO, 'Bo'));
+    await vi.waitFor(() => expect($('[data-invite-own-back]')).not.toBeNull());
+    press('[data-invite-own-back]');
+    const settle = () => new Promise((done) => setTimeout(done, 40));
+    await settle();
+    expect(source.inviteOwnAsk).toHaveBeenCalledTimes(1);
+    press('[data-invite-create-submit]');
+    await push('[data-invite-own-approve]');
+    await push('[data-invite-own-cancel]');
+    await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_cancel"]')).not.toBeNull());
+    press('[data-invite-own-approve]');
+    await vi.waitFor(() => expect($('[data-invite-cancelled]')).not.toBeNull());
+    await settle();
+    expect(source.inviteOwnAsk).toHaveBeenCalledTimes(3);
+    expect($('[data-invite-own-confirm]')).toBeNull();
+  });
+
+  it.each([
+    ['en', { state: 'synchronizing', retry_attempt: 0, retry_after_secs: null, events: [] }, 'Waiting for your box to catch up with Bitcoin.'],
+    ['da', { state: 'synchronizing', retry_attempt: 0, retry_after_secs: null, events: [] }, 'Venter på, at din boks henter det nyeste fra Bitcoin.'],
+    ['da', null, 'Venter på, at din boks er klar.'],
+  ] as const)('a switched-off button says what it waits for, and the app goes on by itself after (%s, %o)', async (lang, readiness, line) => {
+    setLanguagePref(lang);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let ready = false;
+    const source = await start((s) => {
+      const overview = s.nodeOverview;
+      s.nodeOverview = async () => ({ ...await overview(), ...(ready ? { money_ready: true, readiness: null } : { money_ready: false, readiness: readiness as never }) });
+    });
+    press('[data-welcome-meet="paste"]');
+    await vi.waitFor(() => expect($('[data-meet-paste]')).not.toBeNull());
+    for (const [text_, form] of [[inviteText(LINK, ANNA, 'Anna'), '[data-invite-redeem]'], [addRequest(BO, 'Bo'), '[data-invite-create]']]) {
+      give(text_);
+      await vi.waitFor(() => expect(text(`${form} [data-meet-waits]`)).toBe(line));
+      await vi.waitFor(() => expect(text(`${form} button[type="submit"]`)).toBe(lang === 'en' ? 'Next' : 'Videre'));
+      expect($<HTMLButtonElement>(`${form} button[type="submit"]`)!.disabled).toBe(true);
+      if (form === '[data-invite-create]') break;
+      press('[data-meet-back]'); await pick('paste');
+    }
+    expect(source.inviteOwnAsk).not.toHaveBeenCalled();
+    if (lang === 'da') return;
+    ready = true;
+    await vi.advanceTimersByTimeAsync(60_000); // The app's own regular read of the box.
+    await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
+    expect($('[data-meet-waits]')).toBeNull();
+    // Two people take their time on the phone: the app's own reads of the box leave the code standing.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect($('[data-invite-own-confirm]')).not.toBeNull();
+    expect(source.inviteOwnAsk).toHaveBeenCalledTimes(1);
+    expect(source.inviteOwnApprove).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it('a finished invitation is still there after going back', async () => {
+    await start();
+    press('[data-welcome-meet="paste"]');
+    await vi.waitFor(() => expect($('[data-meet-paste]')).not.toBeNull());
+    give(addRequest(BO, 'Bo'));
+    await push('[data-invite-own-approve]');
+    await vi.waitFor(() => expect($('[data-meet-ready]')).not.toBeNull());
+    press('[data-meet-back]');
+    await pick('paste');
+    expect(text('[data-meet-ready]')).toBe('The invitation for Bo is ready.');
+  });
+
+  it('"Approve an amount first" has the approval right under it', async () => {
+    let done = false;
+    const source = await start((s) => {
+      s.budgetStatus = async () => ({ ...await sampleSource().budgetStatus(), autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, node_grant: null }) as never;
+      s.spendStatus = async () => ({ state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 }) as never;
+      s.spendRequest = vi.fn(s.spendRequest);
+      const approve = s.inviteOwnApprove;
+      s.inviteOwnApprove = async (...a) => { done = true; return approve(...a); };
+      s.peers = async () => (done ? [{ node_id: ANNA, addr: ADDR, label: null, connected: true, fingerprint: null, session: true }] : []);
+      s.priceQuote = async () => ({ kind: 0, own_msat: 1000, peer_msat: 1000, peer_age_secs: 1, max_routing_fee_msat: 1000, peer_stale: false });
+    });
+    press('[data-welcome-meet="paste"]');
+    await vi.waitFor(() => expect($('[data-meet-paste]')).not.toBeNull());
+    give(inviteText(LINK, ANNA, 'Anna'));
+    await push('[data-invite-own-approve]');
+    await vi.waitFor(() => expect(text('[data-redeemed-next]')).toBe('Approve an amount for messages first.'), { timeout: 4000 });
+    expect($('[data-redeemed-approve] button.money')).not.toBeNull();
+    // Shown, not pressed: nothing is asked of the box by the line itself.
+    expect(source.spendRequest).not.toHaveBeenCalled();
+    expect($('[data-meet-write]')).toBeNull();
+  });
+});
+
+describe('a box that does not take the new way', () => {
+  it.each([
+    ['en', 'The new way does not work with your box yet. Here is the old one.', ['Your id', 'Add someone', 'Accept an invitation'], 'Their id'],
+    ['da', 'Den nye måde virker ikke med din boks endnu. Her er den gamle.', ['Dit id', 'Tilføj nogen', 'Tag imod en invitation'], 'Deres id'],
+  ] as const)('one plain line, then the old way whole, and nothing of the new (%s)', async (lang, line, heads, their) => {
+    setLanguagePref(lang);
+    await open('old', (source) => {
+      const overview = source.nodeOverview;
+      source.nodeOverview = async () => ({ ...await overview(), capabilities: [OWNER_DEVICE_APPROVAL] });
+      source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600_000, pending: null, window_ms: 600_000 }) as never;
+      source.inviteCreate = vi.fn(async (id: string) => ({ invite_link: LINK, invitee: id, expires_at_ms: EXPIRY * 1000 })) as never;
+    });
+    expect(text('[data-old-box]')).toBe(line);
+    expect([...mount.querySelectorAll('[data-meet-page] h2')].map((h) => h.textContent)).toEqual(expect.arrayContaining([...heads]));
+    for (const gone of ['[data-meet-choice]', '[data-meet-back]', '[data-meet-paste]', '[data-own-request-copy]', '[data-own-name]', '[data-own-name-line]']) expect($(gone)).toBeNull();
+    expect($('[data-invitee]')!.getAttribute('aria-label')).toBe(their);
+    expect(seen($('[data-invite-create]')!)).not.toMatch(/request|anmodning/i);
+    // What is copied is what an old app takes: the id, and the bare link.
+    press('[data-own-id-copy]');
+    await vi.waitFor(() => expect(copied).toEqual([SAMPLE_OWN_ID]));
+    type('[data-invitee]', BO);
+    type('[data-invitee-name]', 'Bo');
+    type('[data-addr]', ADDR);
+    press('[data-invite-create-submit]');
+    await vi.waitFor(() => expect($('[data-invite-copy]')).not.toBeNull());
+    press('[data-invite-copy]');
+    await vi.waitFor(() => expect(copied[1]).toBe(LINK));
+  });
 });

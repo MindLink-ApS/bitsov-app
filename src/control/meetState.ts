@@ -39,14 +39,15 @@ export type MeetFacts = {
 /** How long after an accept the app waits before it says the box has not reached them. */
 export const ACCEPT_WAIT_MS = 60_000;
 
-export function meetState(f: MeetFacts, name: string): { line: string; next?: string; also?: string; canWrite: boolean } {
+export function meetState(f: MeetFacts, name: string): { line: string; next?: string; also?: string; needsBudget?: true; canWrite: boolean } {
   const say = (line: string, next?: string) => ({ line, ...(next ? { next } : {}), canWrite: false });
   if (f.known && f.connected) {
     const line = tr('inviteConnectedWith', name);
     if (!f.session) return say(line, tr('meetWaitSession'));
     if (f.cost === null) return say(line, tr('meetWaitPrice'));
     if (f.cost > 0 && (f.funds === null || f.funds < f.cost)) return say(line, tr('meetNoFunds'));
-    if (f.cost > 0 && !f.approved) return say(line, tr('meetNoBudget'));
+    // The page puts the approval right under this line, whatever was pressed on the home screen.
+    if (f.cost > 0 && !f.approved) return { ...say(line, tr('meetNoBudget')), needsBudget: true };
     return { line, next: tr('meetCanWrite'), canWrite: true };
   }
   if (!f.usable) return say(tr('inviteAcceptedBadAddress', name), tr('inviteAskForNewOne'));
@@ -57,5 +58,7 @@ export function meetState(f: MeetFacts, name: string): { line: string; next?: st
   // Tailscale off on either side, and a "Don't Allow" to the Mac's question about the local network.
   const also = f.onThisMac && (f.net === 'private' || f.net === 'home') ? { also: tr('meetLocalNetworkAsked') } : {};
   if (f.net === 'private') return { ...say(tr('contactNotReachedYet', name), tr('meetCheckTailscale')), ...also };
+  // Trying again never helps across two homes: the address exists only inside theirs.
+  if (f.net === 'home') return { ...say(tr('contactNotReachedYet', name), tr('meetHomeOnly', name)), ...also };
   return { ...say(tr('contactNotReachedYet', name), tr(f.keepsDialing ? 'meetRetries' : f.remote ? 'contactNotReachedAsk' : 'contactNotReachedReopen')), ...also };
 }

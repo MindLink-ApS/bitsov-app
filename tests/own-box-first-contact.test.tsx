@@ -205,13 +205,12 @@ it('writing first to someone not invited: before the press it says they can answ
   element<HTMLButtonElement>('[data-card-make-invite]').click();
   // New opens with them filled in as the invitee; nothing is made until its own presses.
   await vi.waitFor(() => expect(mount.querySelector('[data-invite-create]')).not.toBeNull());
-  expect(mount.querySelector('[data-meet-page]')!.getAttribute('data-meet-page')).toBe('add');
+  // This box takes no signed invites: the older way, whole, with the reader at their name.
+  expect(mount.querySelector('[data-meet-page]')!.getAttribute('data-meet-page')).toBe('old');
   expect(element<HTMLInputElement>('[data-invitee-name]').value).toBe('Robin');
   expect(mount.querySelector('[data-invitee]')).toBeNull();
-  // The other jobs are not on the screen, and the choice is one press away.
-  expect(mount.querySelector('[data-invite-redeem]')).toBeNull();
-  element<HTMLButtonElement>('[data-meet-back]').click();
-  await vi.waitFor(() => expect(mount.querySelector('[data-meet-choice]')).not.toBeNull());
+  await vi.waitFor(() => expect(document.activeElement).toBe(element('[data-invitee-name]')));
+  expect(mount.querySelector('[data-invite-redeem]')).not.toBeNull();
 });
 
 it('someone known only by the name they give themselves: it is filled in and shown as claimed', async () => {
