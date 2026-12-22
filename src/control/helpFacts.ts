@@ -10,16 +10,17 @@ import type { NodeOverview } from './types';
  * so Help follows every read, a read that throws included. Read only; nothing here asks the box.
  */
 const [boxSource, setBoxSource] = createSignal<() => BoxState>(() => 'ukendt');
-// `null` until the app says; then whether its box is elsewhere (a link) or the one it starts itself.
-const [remoteSource, setRemoteSource] = createSignal<() => boolean | null>(() => null);
+// True only on the host's positive fact that the box connected now is the one this app started.
+const [ownSource, setOwnSource] = createSignal<() => boolean>(() => false);
 const [overview, setOverview] = createSignal<NodeOverview | null>(null);
-/** The app's own page answer and whether its box is elsewhere; `null` when the app goes away. */
-export const followHelpBox = (read: (() => BoxState) | null, remote: (() => boolean | null) | null = null) => {
+/** The app's own page answer and its own-box fact; `null` when the app goes away. */
+export const followHelpBox = (read: (() => BoxState) | null, ownBox: (() => boolean) | null = null) => {
   setBoxSource(() => read ?? (() => 'ukendt' as const));
-  setRemoteSource(() => remote ?? (() => null));
+  setOwnSource(() => ownBox ?? (() => false));
 };
 export const helpBox = (): BoxState => boxSource()();
-const helpRemote = () => remoteSource()();
+/** Whether the connected box is, by the host's word, the one this app started itself. */
+export const helpOwnBox = (): boolean => ownSource()();
 
 /** The box version this build bundles: the pin scripts/fetch-node-sidecar.sh fetches and verifies. */
 export const BOX_BUNDLED: string = typeof __BOX_BUNDLED__ === 'string' ? __BOX_BUNDLED__ : 'unknown';
@@ -59,20 +60,22 @@ export const HELP_REPORT_SHAPES: [string, RegExp][] = [
 
 export type HelpReportInput = {
   box: BoxState; overview: NodeOverview | null;
-  /** Whether the box is elsewhere; `null` or absent when not known. */
-  remote?: boolean | null;
+  /** The host said the connected box is the one this app started itself; absent is not known. */
+  ownBox?: boolean;
   /** The box version this build bundles (`BOX_BUNDLED`). */
-  bundled?: string;   released?: boolean; version?: string; commit?: string; lang?: string; now?: Date;
+  bundled?: string;
+  released?: boolean; version?: string; commit?: string; lang?: string; now?: Date;
 };
 
 /**
  * The box's version, from a true source only. The host has no running box's release to give
  * (`overview.version` is its API label, "api v2", never a release). A release build's own box
- * on this computer is the build it bundles: said as that, "medfoelgende". Anything else is unknown.
+ * on this computer is the build it bundles: said as that, "medfoelgende", and only when the host
+ * said that box is the one connected (`ownBox`). Anything else is unknown.
  */
 function boxVersion(input: HelpReportInput): string {
   const released = input.released ?? APP_RELEASED;
-  return released && input.remote === false ? `${input.bundled ?? BOX_BUNDLED} medfoelgende` : UNKNOWN;
+  return released && input.ownBox === true ? `${input.bundled ?? BOX_BUNDLED} medfoelgende` : UNKNOWN;
 }
 
 /**
@@ -100,4 +103,4 @@ export function helpReport(input: HelpReportInput): string {
   return ['BitSov hjaelp-oplysninger', ...lines].join('\n');
 }
 
-export const currentHelpReport = () => helpReport({ box: helpBox(), overview: overview(), remote: helpRemote() });
+export const currentHelpReport = () => helpReport({ box: helpBox(), overview: overview(), ownBox: helpOwnBox() });

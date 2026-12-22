@@ -264,9 +264,13 @@ function AppScreen() {
   const offline = () => boxOffline(status());
   // Help says what these pages say: it reads this one answer, never a copy of the status.
   const boxNow = createMemo(() => boxPage({ status: status(), lastRead: lastRead(), held: setupHeld(), remote: pairing().remote }));
-  // Whether the box is the one this app starts itself: known only once the host has said both.
-  const [pairingRead, setPairingRead] = createSignal(false);
-  followHelpBox(boxNow, () => (onPhone || remote() ? true : pairingRead() && lastRead() !== null ? false : null));
+  // The host's positive fact that the box connected now is the one this app started itself:
+  // `local_owner` is set only by this launch starting its own box (a saved link takes effect at
+  // the next launch), and the box answers and has not ended. Before any answer, with a link that
+  // cannot be read, a box elsewhere or a box that stopped, it is not known.
+  const ownBoxConnected = () => !onPhone && status().local_owner === true && status().ready === true
+    && status().box_stopped !== true && !pairing().remote && lastRead()?.link_unreadable !== true;
+  followHelpBox(boxNow, ownBoxConnected);
   onCleanup(() => followHelpBox(null));
   const offlineScreen = (level: () => 1 | 2 = () => 2) => <Show when={offline()}><OfflineNode remote={pairing().remote} level={level()}
     lastSeen={!status().node_id || status().node_id === lastSeen()?.nodeId ? lastSeen()?.at : null}
@@ -355,7 +359,6 @@ function AppScreen() {
     try {
       const next = await source().pairingStatus();
       setPairing(next);
-      setPairingRead(true);
       if (phoneSetup() === null) {
         // Never infer a new install from the host's temporary remote=false.
         if (typeof status().phone_setup === 'boolean') setPhoneSetup(status().phone_setup!);

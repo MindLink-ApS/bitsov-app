@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import App from '../src/App';
 import { appDa } from '../src/appCopy';
-import { currentHelpReport, helpStatusLine, noteHelpOverview } from '../src/control/helpFacts';
+import { currentHelpReport, helpBox, helpOwnBox, helpReport, helpStatusLine, noteHelpOverview } from '../src/control/helpFacts';
 import type { NodeOverview } from '../src/control/types';
 import { setLanguagePref } from '../src/i18n';
 import { START_SLOW_MS } from '../src/onboarding/BoxStarting';
@@ -96,5 +96,40 @@ describe('Help, the copied text and the page say the same about the box', () => 
     const shown = visible('[data-help-status-line]');
     if (shown) expect(shown.textContent).toBe(helpStatusLine());
     expect(copiedPeers()).toBe(c.help === 'koerer' ? '3' : 'ukendt');
+  });
+});
+
+// The bundled box version is said only on the host's positive fact that the box connected now is
+// the one this app started itself. A pairing that has not been read says remote: false too, as
+// does a saved link that cannot be read; neither is that fact.
+type Own = { name: string; status: Record<string, unknown> | null; pairing: Record<string, unknown> | null; own: boolean };
+const OWN_CASES: Own[] = [
+  { name: 'before attach (nothing answered yet)', status: null, pairing: null, own: false },
+  { name: 'a saved link that cannot be read', status: { ...STATUS, link_unreadable: true }, pairing: PAIRING, own: false },
+  { name: 'a box elsewhere, imported and running', status: { ...READY, local_owner: false }, pairing: { ...PAIRED, remote: true }, own: false },
+  { name: 'own box running', status: { ...READY, local_owner: true }, pairing: PAIRED, own: true },
+  { name: 'own box stopped', status: { ...STATUS, local_owner: true, box_stopped: true }, pairing: PAIRED, own: false },
+];
+
+describe('the copied box version names the bundled build only for this app\'s own connected box', () => {
+  it.each(OWN_CASES)('$name', async c => {
+    vi.stubGlobal('__TAURI_INTERNALS__', {
+      transformCallback: () => 1,
+      invoke: (cmd: string) => {
+        // Before attach: the host has not answered either read.
+        if (cmd === 'node_status') return c.status ? Promise.resolve(c.status) : new Promise(() => {});
+        if (cmd === 'pairing_status' || cmd === 'pairing_retry') return c.pairing ? Promise.resolve(c.pairing) : new Promise(() => {});
+        return Promise.reject(new Error(`unavailable ${cmd}`));
+      },
+    });
+    vi.stubGlobal('__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => {} });
+    mount = document.createElement('div'); document.body.appendChild(mount);
+    dispose = render(() => <App />, mount);
+    await vi.advanceTimersByTimeAsync(1700);
+    expect(helpOwnBox()).toBe(c.own);
+    // As a release would copy it (vitest builds are development ones).
+    const copied = helpReport({ box: helpBox(), overview: null, released: true, version: '0.1.4', bundled: 'v0.3.0-rc25', ownBox: helpOwnBox() });
+    expect(copied).toContain(c.own ? 'box_version: v0.3.0-rc25 medfoelgende' : 'box_version: ukendt');
+    expect(currentHelpReport()).toContain('box_version: ukendt');
   });
 });
