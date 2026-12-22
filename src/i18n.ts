@@ -6,6 +6,7 @@ import { phoneCopy } from './onboarding/phoneCopy';
 import { assistantQuestionsEn, assistantQuestionsDa } from './assistantQuestionsCopy';
 import { controlDa, controlEn } from './controlCopy';
 import { appDa, appEn } from './appCopy';
+import { fitsAHole, markText } from './textMark';
 
 export const copy = {
   en: { ...phoneCopy.en, ...appEn, ...controlEn, ...assistantQuestionsEn, ...onboardingEn },
@@ -49,7 +50,9 @@ export function watchSystemLanguage() {
   return () => window.removeEventListener('languagechange', sync);
 }
 export function t(key: CopyKey, ...values: (string | number)[]): string {
-  return copy[language()][key].replace(/\{(\d+)\}/g, (slot, index: string) => String(values[Number(index)] ?? slot));
+  const line = copy[language()][key].replace(/\{(\d+)\}/g, (slot, index: string) => String(values[Number(index)] ?? slot));
+  // A filled line is the app's own only if every value fits a hole (`textMark`).
+  return values.length ? markText(line, values.every(fitsAHole) ? 'made' : 'raw') : line;
 }
 
 /** Names are inflected before insertion; the rest of the sentence stays translated. */
