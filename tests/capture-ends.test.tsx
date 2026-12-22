@@ -113,11 +113,15 @@ const ways: Record<string, (s: Shell) => Promise<void>> = {
   'the page is locked or gone': async () => { dispose!(); dispose = undefined; },
   'the box stops': async (s) => { s.setStopped(true); },
   'another box is chosen': async (s) => { s.setOwn('9'.repeat(64)); },
+  // No box is known for a moment in between, as while the app signs in to the new one.
+  'another box is chosen, by way of none': async (s) => { s.setOwn(''); await tick(); s.setOwn('9'.repeat(64)); },
 };
+const PERSONAL = ['a voice note', 'the offer to ask for the microphone', 'the camera that reads a link'];
 /** What stays open, and why: nothing of it leaves the box, it is in front of the person, and they end it there. */
 const stays: Record<string, string[]> = {
-  'the box stops': ['a voice note', 'the offer to ask for the microphone', 'the camera that reads a link'],
-  'another box is chosen': ['a voice note', 'the offer to ask for the microphone', 'the camera that reads a link'],
+  'the box stops': PERSONAL,
+  'another box is chosen': PERSONAL,
+  'another box is chosen, by way of none': PERSONAL,
 };
 
 describe.each(Object.keys(ways))('%s', (way) => {
@@ -152,6 +156,29 @@ describe.each(Object.keys(ways))('%s', (way) => {
       expect(s.signals.filter((k) => k === 400 || k === 401).length).toBeLessThanOrEqual(2);
     });
   });
+});
+
+it.each(['an answer', 'a ring'])('the same box, unknown for a moment: %s waiting for the microphone is still its own and goes on', async (holder) => {
+  auto = false;
+  const s = await shell();
+  await holders[holder](s);
+  await vi.waitFor(() => expect(mics).toHaveLength(1));
+  s.setOwn(''); await tick();
+  s.setOwn(s.own); await tick();
+  mics[0].give(); await tick(40);
+  expect(mics[0].stopped()).toBe(false);
+  expect(s.signals).toEqual([holder === 'an answer' ? 401 : 400]);
+});
+
+it.each(['an answer', 'a ring', 'a meeting'])('a yes to %s while no box is known sends and pays nothing: it could reach another one', async (holder) => {
+  auto = false;
+  const s = await shell();
+  await holders[holder](s);
+  await vi.waitFor(() => expect(mics).toHaveLength(1));
+  s.setOwn(''); await tick();
+  mics[0].give(); await tick(40);
+  expect(s.signals).toEqual([]);
+  expect(mics[0].stopped()).toBe(true);
 });
 
 it('a meeting asks before the window hides, as a call does, and names who is in it', async () => {
