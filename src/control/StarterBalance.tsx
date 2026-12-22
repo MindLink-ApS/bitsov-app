@@ -1,3 +1,4 @@
+import { TestMoneyMark } from './testMoney';
 import { usePairingActivity } from '../pairingActivity';
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from 'solid-js';
 import { t, type CopyKey } from '../i18n';
@@ -307,7 +308,7 @@ function StarterStep(props: { nodeId: string; api: StarterApi; auto?: boolean } 
       </Show>
       <Show when={status() && confirmed(status()!)} fallback={<p class="hint">{t('starterPending')}</p>}>
         <Show when={Number.isSafeInteger(status()?.push_sats) && status()!.push_sats! >= 0}>
-          <p>{t('starterReceived', amount(status()!.push_sats! * 1000, 'down'))}</p>
+          <p>{t('starterReceived', amount(status()!.push_sats! * 1000, 'down'))} <TestMoneyMark /></p>
         </Show>
         <p class="hint">{t('starterSpendable')}</p>
       </Show>

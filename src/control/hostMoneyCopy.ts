@@ -12,6 +12,8 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['Not sent - nothing was paid. They are not in this room\'s member list.', 'Ikke sendt – intet blev betalt. De er ikke på rummets medlemsliste.'],
   ['Not sent: no member could be reached. Nothing was paid.', 'Ikke sendt: ingen medlemmer kunne nås. Intet blev betalt.'],
   ['this contact', 'denne kontakt'],
+  ['Today’s amount is used: your box pays at most {} in any 24 hours. It opens again as the last 24 hours roll on. Nothing was sent or paid.', 'Dagens beløb er brugt: din boks betaler højst {0} på 24 timer. Det åbner igen, efterhånden som de seneste 24 timer går. Intet blev sendt eller betalt.'],
+  ['This week’s amount is used: your box pays at most {} in any 7 days. It opens again as the days roll on. Nothing was sent or paid.', 'Ugens beløb er brugt: din boks betaler højst {0} på 7 dage. Det åbner igen, efterhånden som dagene går. Intet blev sendt eller betalt.'],
   ['this room', 'dette rum'],
   ['Not sent - nothing was paid. Network fee would exceed your limit. ({})', 'Ikke sendt – intet blev betalt. Netværksgebyret ville overstige din grænse. ({0})'],
   ['The all-in amount overflows.', 'Det samlede beløb er for stort til at kunne regnes.'],
