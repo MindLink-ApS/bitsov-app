@@ -45,7 +45,9 @@ export function DeviceList(props: { loadPaired: () => Promise<PairedDevice[]>; l
         <Match when={list.error}><p class="hint" role="status" data-device-read-error>{t('devReadError')}</p></Match>
         <Match when={list()}>
           {(view) => (
-            <Show when={view().rows.length} fallback={<p class="hint">{t('devNone')}</p>}>
+            <>
+            {/* "No devices" only when the box's own list was read and is empty; a failed read says so instead. */}
+            <Show when={view().rows.length} fallback={<Show when={view().all}><p class="hint">{t('devNone')}</p></Show>}>
               <ul class="device-rows">
                 <For each={view().rows}>
                   {(d) => (
@@ -58,8 +60,9 @@ export function DeviceList(props: { loadPaired: () => Promise<PairedDevice[]>; l
                   )}
                 </For>
               </ul>
-              <Show when={!view().all}><p class="hint" role="status" data-device-read-error>{t('devReadError')}</p></Show>
             </Show>
+            <Show when={!view().all}><p class="hint" role="status" data-device-read-error>{t('devReadError')}</p></Show>
+            </>
           )}
         </Match>
       </Switch>

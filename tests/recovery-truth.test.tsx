@@ -196,3 +196,36 @@ it('Settings passes this device\'s fingerprint to the device list', () => {
   expect(shell).toContain('<DeviceList loadPaired={() => source.pairedDevices()} load={() => source.deviceKeys()} ownFingerprint={() => device()?.fingerprint ?? null}');
   expect('devOnlyThis' in EN).toBe(false);
 });
+
+describe('the device list says what it could read, in every case', () => {
+  const never = () => new Promise<never>(() => {});
+  const fail = async (): Promise<never> => { throw new Error('x'); };
+  const row: PairedDevice = { name: 'Min telefon', added_at: 1_765_000_000, this_device: true };
+  const ownerKeys = (n: number): DeviceKeysView => ({
+    device_approvals: 'enabled',
+    owner_device_count: n,
+    device_keys: Array.from({ length: n }, (_, i) => ({ key_id: `k${i}`, fingerprint: `f${i}`, name: `Enhed ${i}`, registered_at: 1_765_000_000 })),
+  });
+  type Case = [string, () => Promise<PairedDevice[]>, () => Promise<DeviceKeysView>, { rows: number; none: boolean; error: boolean }];
+  const cases: Case[] = [
+    ['box list still loading', never, async () => ownerKeys(1), { rows: 0, none: false, error: false }],
+    ['box list read, with rows', async () => [row], async () => ownerKeys(1), { rows: 1, none: false, error: false }],
+    ['box list read, no rows', async () => [], async () => ownerKeys(0), { rows: 0, none: true, error: false }],
+    ['box list failed, fallback still loading', fail, never, { rows: 0, none: false, error: false }],
+    ['box list failed, fallback with rows', fail, async () => ownerKeys(2), { rows: 2, none: false, error: true }],
+    ['box list failed, fallback with no rows', fail, async () => ownerKeys(0), { rows: 0, none: false, error: true }],
+    ['box list failed, fallback failed too', fail, fail, { rows: 0, none: false, error: true }],
+  ];
+
+  it.each(cases)('%s', async (_name, loadPaired, load, want) => {
+    setLanguagePref('da');
+    show(() => <DeviceList loadPaired={loadPaired} load={load} ownFingerprint={() => null} kind="phone" />);
+    // Let every settled promise land before reading.
+    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => expect(mount.querySelectorAll('[data-device-row]')).toHaveLength(want.rows));
+    expect(mount.textContent!.includes('Ingen enheder at vise.'), 'no-devices line').toBe(want.none);
+    expect(mount.querySelectorAll('[data-device-read-error]')).toHaveLength(want.error ? 1 : 0);
+    // Never both "no devices" and "could not read".
+    expect(want.none && want.error).toBe(false);
+  });
+});
