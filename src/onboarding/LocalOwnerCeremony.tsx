@@ -7,6 +7,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { LocalTrustDisclosure } from './LocalTrustDisclosure';
 import { trustInSetup } from './trustInSetup';
 import { backupRefusal } from './backupCheck';
+import { createWordsCover, ScreenSeen, WordsCovered } from './wordsCover';
 import './setupPage.css';
 export interface PendingOwner {
   ceremony_id: string; node_id: string; mnemonic: string;
@@ -95,6 +96,9 @@ export function LocalOwnerCeremony(props: {
   const [wordErrors, setWordErrors] = createSignal<Partial<Record<number, 'missing' | 'misspelt'>>>({});
   const [mismatch, setMismatch] = createSignal(false);
   const [creating, setCreating] = createSignal(false);
+  // How often the box said no to the words of this phrase: a paper that is wrong never fits.
+  const [refusals, setRefusals] = createSignal(0);
+  const wordsCover = createWordsCover(() => step() === 'phrase');
   let words = ['', '', ''];
   let ceremonyId: string | undefined;
   let pendingNodeId: string | undefined;
@@ -131,7 +135,7 @@ export function LocalOwnerCeremony(props: {
   const create = () => run(async () => {
     clear();
     expired = false;
-    setMismatch(false); setWordErrors({});
+    setMismatch(false); setWordErrors({}); setRefusals(0);
     setCreating(true);
     let reply: PendingOwner;
     try { reply = await api.create(); } catch (e) { if (alive) setCreating(false); throw e; }
@@ -189,6 +193,11 @@ export function LocalOwnerCeremony(props: {
       const wrong = [0, 1, 2].find(i => wordErrors()[i]);
       (now === 'backup' ? field(wrong ?? 0) : root?.querySelector<HTMLElement>('h1'))?.focus({ preventScroll: true });
     });
+  }, { defer: true }));
+  // The words and what covers them take each other's place: a screen reader is put at the new title.
+  createEffect(on(wordsCover.cover, () => {
+    if (step() !== 'phrase') return;
+    queueMicrotask(() => { if (alive) root?.querySelector<HTMLElement>('h1')?.focus({ preventScroll: true }); });
   }, { defer: true }));
   /** Enter goes to the next word, then to the button. It never confirms: the notice is confirmed by the button alone. */
   const nextWord = (event: KeyboardEvent, at: number) => {
@@ -249,6 +258,7 @@ export function LocalOwnerCeremony(props: {
       pendingNodeId = nodeId;
       if (refused.kind === 'mismatch') setMismatch(true);
       else setWordErrors(Object.fromEntries(refused.at.map(i => [i, 'misspelt' as const])));
+      setRefusals(n => n + 1);
       setStep('backup');
     } finally { submitted.fill(''); if (alive) { setFinishing(false); stopWaiting(); } }
   });
@@ -301,6 +311,7 @@ export function LocalOwnerCeremony(props: {
         <label for="owner-restore-phrase">{t('obRecoveryLabel')}</label>
         <input id="owner-restore-phrase" type="password" autocomplete="off" autocapitalize="none" spellcheck={false}
           disabled={busy()} value={restoreWords()} onInput={e => setRestoreWords(e.currentTarget.value)} />
+        <ScreenSeen />
         <p class="hint">{t('obOwnerRestoreNote')}</p>
         <p class="hint" data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
         <button type="submit" class="quiet" data-owner-restore-submit disabled={busy()}>
@@ -309,18 +320,21 @@ export function LocalOwnerCeremony(props: {
           {t('obCancel')}</button>
       </form>
     </Show>
-    <Show when={step() === 'phrase' && !creating()}>
+    <Show when={step() === 'phrase' && !creating() ? wordsCover.cover() : null}>{why =>
+      <><WordsCovered page why={why()} count={phrase().split(/\s+/).filter(Boolean).length} busy={busy()} onShow={wordsCover.show} />{timeLeft()}</>}</Show>
+    <Show when={step() === 'phrase' && !creating() && wordsCover.cover() === null}>
       {head(t('obWriteRecovery'), t('obRecoveryShownOnce'))}
-      {/* In rows of six, read downwards; the numbers are the ones the next page asks for. */}
-      <ol class="recovery-phrase" role="list" style={{ '--rows': Math.ceil(phrase().split(/\s+/).length / 2) }}>
+      {/* In two columns, read downwards; the numbers are the ones the next page asks for. */}
+      <ol class="recovery-phrase" classList={{ long: phrase().split(/\s+/).length > 12 }} role="list" style={{ '--rows': Math.ceil(phrase().split(/\s+/).length / 2) }}>
         <For each={phrase().split(/\s+/).filter(Boolean)}>{(word, i) => <li><span class="nr">{i() + 1}.</span> {word}</li>}</For>
       </ol>
       <p data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
       {timeLeft()}
-      <button type="button" class="primary" data-words-written disabled={busy()} onClick={() => { clearSecrets(); setStep('backup'); }}>{t('obWroteItDown')}</button>
+      <button type="button" class="primary" data-words-written disabled={busy()} onClick={e => { if (e.detail > 1) return; clearSecrets(); setStep('backup'); }}>{t('obWroteItDown')}</button>
     </Show>
     <Show when={step() === 'backup'}>
       {head(t('obCheckWords'), t('obEnterThreeOrdered'))}
+      <ScreenSeen />
       <div class="word-fields">
         <For each={indices()}>{(index, i) => <div>
           <label for={`backup-${i()}`}>{t('obBackupWord', index + 1)}</label>
@@ -335,6 +349,8 @@ export function LocalOwnerCeremony(props: {
         </div>}</For>
       </div>
       <Show when={mismatch()}><p class="err-note" role="alert" data-words-mismatch>{t('obWordsNotMatching')}</p></Show>
+      {/* Only while the box still holds this phrase and nothing is set up: Cancel then drops it, and a new start makes new words. */}
+      <Show when={refusals() >= 2}><p data-paper-wrong>{t('obPaperWrong', t('obCancelSetup'))}</p></Show>
       <Show when={showTrustDisclosure()} fallback={<p data-custody-sentence>{t('obLocalTrustShort')}</p>}>
         <LocalTrustDisclosure data-gate="g6-local-trust-in-setup">
           <p>{t('obLocalTrustInSetup')}</p>

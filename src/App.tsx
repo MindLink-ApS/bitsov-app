@@ -10,6 +10,7 @@ import { pollWatchBatch, statusWatchSamples, watchPoller, type WatchSamples, typ
 import type { AssistantId } from './control/assistants';
 import { LockedNode, RememberUnlock } from './onboarding/LockedNode';
 import { RemoteOwnerCeremony } from './onboarding/RemoteOwnerCeremony';
+import { ScreenSeen } from './onboarding/wordsCover';
 import { LocalOwnerCeremony } from './onboarding/LocalOwnerCeremony';
 import { LocalTrustDisclosure } from './onboarding/LocalTrustDisclosure';
 import { InitializationRepair } from './onboarding/InitializationRepair';
@@ -943,6 +944,7 @@ function IdentityGate(props: {
             value={phrase()}
             onInput={(e) => setPhrase(e.currentTarget.value)}
           />
+          <ScreenSeen />
           <p class="hint">
             {t('obRestoreHint')}</p>
           <p class="hint" data-phrase-brings-back>{t('obPhraseBringsBack')}</p>

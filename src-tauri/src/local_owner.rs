@@ -358,7 +358,7 @@ pub const NO_TOUCH_ID_NOTE: &str = "This Mac has no Touch ID that BitSov can use
 /// Shown after an in-app restore: the node has the identity, but this Mac was
 /// not enrolled for approvals (a restore enrolls no device).
 pub const RESTORED_NOTE: &str = "Your identity was restored from its recovery phrase. Touch ID approvals are not set up on this Mac, so it cannot approve spending.";
-const TOUCH_ID_GONE: &str = "Touch ID is not available on this Mac right now, so setup did not start and nothing was created. Turn on Touch ID, or quit and reopen BitSov to set up this Mac without Touch ID approvals.";
+const TOUCH_ID_GONE: &str = "Touch ID is not available on this Mac right now, so setup did not start and nothing was created. Turn on Touch ID, or quit BitSov (Cmd-Q) and open it again to set up this Mac without Touch ID approvals.";
 const RESTORE_REFUSED: &str = "The recovery phrase was not accepted. Check that it has all 12 or 24 words, spelled right and in order. Nothing was restored.";
 const RESTORE_CLOSED: &str = "This node is not accepting a restore. Nothing was restored.";
 

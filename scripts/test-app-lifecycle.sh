@@ -23,10 +23,22 @@ APP=src-tauri/src/app.rs
 # (SIGPIPE) once a body outgrows awk's 4 KiB output buffer.
 body() { awk "$1" "$APP"; }
 grep_in() { local b; b=$(body "$1"); shift; grep "$@" <<<"$b"; }
-if grep -q 'RunEvent::ExitRequested { .. } | RunEvent::Exit' "$APP"; then
+if grep -q 'RunEvent::ExitRequested { code: Some(_), .. } => Some(Self::ExitWithCode)' "$APP" \
+  && grep -q 'RunEvent::Exit => Some(Self::LoopEnding)' "$APP" \
+  && grep_in '/^fn on_lifecycle_event/,/^}/' -q 'exit_answer(ExitSignal::of(event)?' \
+  && grep -q 'let lifecycle = on_lifecycle_event(app, &event, BOX_OUTLIVES_LAST_WINDOW' "$APP"; then
   ok "run loop handles both ExitRequested and Exit (Cmd-Q path)"
 else
   no "run loop must match BOTH RunEvent::ExitRequested and RunEvent::Exit — Cmd-Q emits Exit"
+fi
+# Only a closed last window, on the Mac, before any quit, may keep the box running
+# (the main window is normally hidden instead). Every other signal must reach the
+# quit teardown.
+if grep_in '/^fn exit_answer/,/^}/' -q 'ExitSignal::LastWindowClosed if box_outlives_last_window && !quit_begun => ExitAnswer::KeepBoxRunning' \
+  && grep_in '/^fn exit_answer/,/^}/' -q '_ => ExitAnswer::StopBox'; then
+  ok "only a closed last window keeps the box; every quit stops it"
+else
+  no "exit_answer must keep the box only for a closed last window and stop it on every quit"
 fi
 if grep -q 'fn stop_supervised_node' "$APP"; then ok "teardown goes through stop_supervised_node"
 else no "stop_supervised_node missing"; fi
@@ -76,7 +88,8 @@ if grep_in '/^fn spawn_node/,/^}/' -q 'spawn_child' \
 else
   no "spawn_node must spawn via NodeState::spawn_child so quit can refuse a replacement"
 fi
-if grep -q 'stop_for_quit(NODE_SHUTDOWN_BUDGET)' "$APP"; then
+if grep_in '/^fn stop_box_for_quit/,/^}/' -q 'stop_for_quit(NODE_SHUTDOWN_BUDGET)' \
+  && grep_in '/^fn on_lifecycle_event/,/^}/' -q 'stop_box_for_quit(&state, activity);'; then
   ok "the exit handler stops the node through stop_for_quit"
 else
   no "the exit handler must call stop_for_quit"

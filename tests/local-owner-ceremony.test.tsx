@@ -1,5 +1,7 @@
+import { showWords } from './helpers/showWords';
 import { render } from 'solid-js/web';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setLanguagePref } from '../src/i18n';
 import { LocalOwnerCeremony, type OwnerApi } from '../src/onboarding/LocalOwnerCeremony';
 import { onboardingEn as enCopy, onboardingDa as daCopy } from '../src/onboarding/onboardingCopy';
 const phrase = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
@@ -9,10 +11,16 @@ afterEach(() => { dispose?.(); document.body.innerHTML = ''; });
 const tick = async () => { await new Promise(r => setTimeout(r, 0)); };
 const type = (values: string[]) => document.querySelectorAll<HTMLInputElement>('[data-backup-word]').forEach((input, i) => { input.value = values[i]; input.dispatchEvent(new Event('input', { bubbles: true })); });
 const typed = () => [...document.querySelectorAll<HTMLInputElement>('[data-backup-word]')].map(i => i.value);
+const SHOW = 'Nobody can see my screen. Show the words';
+const shown = () => document.querySelector('.recovery-phrase') !== null;
+const press = async (text: string) => { [...document.querySelectorAll('button')].find(b => b.textContent === text)!.click(); await tick(); };
+/** Presses a button; a test that is not about the page before the words goes past it. */
 const click = async (text: string) => {
   // The three words are asked for before the confirm goes on; a test that is not about them types any.
   if (text.startsWith('Confirm')) type(typed().map(word => word || 'abandon'));
-  [...document.querySelectorAll('button')].find(b => b.textContent === text)!.click(); await tick(); };
+  await press(text);
+  if (text === 'Create identity') await reveal(); };
+const reveal = async () => { if ([...document.querySelectorAll('button')].some(b => b.textContent === SHOW)) await press(SHOW); };
 function mount(overrides: Partial<OwnerApi> = {}, props: { start?: 'create' | 'restore' | null; touchId?: boolean; keychainProtected?: boolean; onStartUsed?: () => void } = {}) {
   const api: OwnerApi = { create: vi.fn(async () => pending()), cancel: vi.fn(async () => {}), finalize: vi.fn(async () => {}), reconcile: vi.fn(async () => {}), restore: vi.fn(async () => {}), ...overrides };
   dispose = render(() => <LocalOwnerCeremony api={api} onComplete={() => {}} {...props} />, document.body);
@@ -107,6 +115,7 @@ it('start="create" with Touch ID creates once on mount and shows the recovery ph
   const api = mount({}, { start: 'create', touchId: true });
   await tick();
   expect(api.create).toHaveBeenCalledTimes(1);
+  await reveal();
   expect(document.body.textContent).toContain('abandon');
   expect([...document.querySelectorAll('button')].some(b => b.textContent === 'Create identity')).toBe(false);
 });
@@ -129,6 +138,7 @@ it('after Cancel setup from an auto-created phrase, create is not called again u
   const api = mount({}, { start: 'create', touchId: true });
   await tick();
   expect(api.create).toHaveBeenCalledTimes(1);
+  await reveal();
   expect(document.body.textContent).toContain('abandon');
   await click('Cancel setup');
   expect(api.cancel).toHaveBeenCalledWith('c'.repeat(32));
@@ -254,7 +264,7 @@ it('a long wait for the box: a spinner, words that change at 20 s and 70 s, and 
     dispose = render(() => <LocalOwnerCeremony api={api} onComplete={() => {}} boxCommitted={committed()} />, document.body);
     const step = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); };
     const press = async (text: string) => { [...document.querySelectorAll('button')].find(b => b.textContent === text)!.click(); await step(0); };
-    await press('Create identity'); await press('I wrote it down');
+    await press('Create identity'); showWords(document.body); await step(0); await press('I wrote it down');
     type(['abandon', 'above', 'abuse']);
     await press('Confirm with Touch ID');
     const line = () => document.querySelector('[data-owner-finishing]')?.textContent;
@@ -353,4 +363,106 @@ it('tells the page when it needs all of it, and gives it back', async () => {
   expect(whole[whole.length - 1]).toBe(true);
   dispose!();
   expect(whole[whole.length - 1]).toBe(false);
+});
+
+const pageText = () => document.documentElement.outerHTML + [...document.querySelectorAll('input')].map(i => i.value).join(' ');
+/** No word of the phrase, in the markup or a field; `ordinary` is also a common word. */
+const noWordsBut = (ordinary: string) => phrase.split(' ').filter(w => w !== ordinary).forEach(word => expect(pageText()).not.toMatch(new RegExp(`\\b${word}\\b`)));
+describe('the words and a screen others may see', () => {
+  afterEach(() => { setLanguagePref('en'); Object.defineProperty(document, 'hidden', { value: false, configurable: true }); });
+  it.each([
+    ['en', 'Next come your 12 words', 'Can anyone see your screen? Stop screen sharing and recording first.', SHOW],
+    ['da', 'Nu kommer dine 12 ord', 'Er der nogen, der kan se din skærm? Stop skærmdeling og optagelse først.', 'Ingen kan se min skærm. Vis ordene'],
+  ] as const)('before the words: the question, one button, and no word anywhere in the page (%s)', async (lang, title, line, button) => {
+    setLanguagePref(lang);
+    mount({}, { start: 'create' }); await tick();
+    expect(document.querySelector('h1')!.textContent).toBe(title);
+    expect(document.querySelector('[data-screen-seen]')!.textContent).toBe(line);
+    expect([...document.querySelectorAll('button.primary')].map(b => b.textContent)).toEqual([button]);
+    expect(shown()).toBe(false);
+    noWordsBut('about');
+    // It never says that the app hides them from a sharing: it cannot.
+    expect(document.body.textContent).not.toMatch(/hidden from|cannot be seen|skjult|kan ikke ses/i);
+    await press(button);
+    expect(shown()).toBe(true);
+    expect(document.querySelectorAll('.recovery-phrase li')).toHaveLength(12);
+  });
+  it('says how many words there are: the box makes 24', async () => {
+    mount({ create: vi.fn(async () => ({ ...pending(), mnemonic: `${phrase} ${phrase}` })) });
+    await press('Create identity');
+    expect(document.querySelector('h1')!.textContent).toBe('Next come your 24 words');
+    await press(SHOW);
+    expect(document.querySelectorAll('.recovery-phrase li')).toHaveLength(24);
+  });
+  it.each(['blur', 'hidden'] as const)('leaving BitSov (%s) covers the words; one press shows them again', async (how) => {
+    mount(); await click('Create identity');
+    expect(shown()).toBe(true);
+    if (how === 'blur') window.dispatchEvent(new Event('blur'));
+    else { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }
+    expect(shown()).toBe(false);
+    noWordsBut('about');
+    expect(document.querySelector('h1')!.textContent).toBe('Your words are covered');
+    expect([...document.querySelectorAll('button')].some(b => b.textContent === 'I wrote it down')).toBe(false);
+    await press(SHOW);
+    expect([...document.querySelectorAll('.recovery-phrase li')].map(li => li.textContent)[0]).toBe('1. abandon');
+  });
+  it('coming back does not show them by itself, and a new phrase starts covered', async () => {
+    mount(); await click('Create identity');
+    window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); await tick();
+    expect(shown()).toBe(false);
+    await press('Cancel setup'); await press('Create identity');
+    expect(document.querySelector('h1')!.textContent).toBe('Next come your 12 words');
+    expect(shown()).toBe(false);
+  });
+  it('the check asks about the screen without a button, and is never covered while they type', async () => {
+    mount(); await click('Create identity'); await click('I wrote it down');
+    expect(document.querySelector('[data-screen-seen]')!.textContent).toBe('Can anyone see your screen? Stop screen sharing and recording first.');
+    type(['abandon', 'above', '']);
+    window.dispatchEvent(new Event('blur')); await tick();
+    expect(typed()).toEqual(['abandon', 'above', '']);
+    expect([...document.querySelectorAll('button')].some(b => b.textContent === SHOW)).toBe(false);
+  });
+  it('a double click on "Show the words" does not go past them', async () => {
+    mount(); await press('Create identity');
+    [...document.querySelectorAll('button')].find(b => b.textContent === SHOW)!.click();
+    const wrote = [...document.querySelectorAll('button')].find(b => b.textContent === 'I wrote it down')!;
+    wrote.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })); await tick();
+    expect(shown()).toBe(true);
+  });
+  it('typing a phrase to restore has the same line', async () => {
+    mount({}, { start: 'restore' }); await tick();
+    expect(document.querySelector('form [data-screen-seen]')!.textContent).toBe('Can anyone see your screen? Stop screen sharing and recording first.');
+  });
+});
+
+describe('a paper that does not fit', () => {
+  const WRONG = 'Local owner setup refused (HTTP 400, backup_check_failed). No completion is confirmed. Check the node or cancel this attempt before starting again.';
+  afterEach(() => setLanguagePref('en'));
+  const wayOut = () => document.querySelector('[data-paper-wrong]')?.textContent ?? null;
+  it('the way out is said after the second failed check, and is what the button does', async () => {
+    const api = mount({ finalize: vi.fn(async () => { throw WRONG; }) });
+    await click('Create identity'); await click('I wrote it down');
+    await click('Confirm with Touch ID'); await tick();
+    expect(wayOut()).toBeNull();
+    await click('Confirm with Touch ID'); await tick();
+    expect(wayOut()).toBe('Does the paper not fit? Press “Cancel setup” and start again. Then you get new words.');
+    await press('Cancel setup');
+    expect(api.cancel).toHaveBeenCalledWith('c'.repeat(32));
+    await press('Create identity');
+    expect(api.create).toHaveBeenCalledTimes(2);
+    await reveal(); await click('I wrote it down');
+    expect(wayOut()).toBeNull();
+  });
+  it('in Danish it names the button as it stands', () => {
+    expect(daCopy.obPaperWrong.replace('{0}', daCopy.obCancelSetup)).toBe('Passer papiret ikke? Tryk “Annuller opsætning”, og begynd igen. Så får du nye ord.');
+  });
+  it('is not said when the box no longer holds the phrase, or when the outcome is not known', async () => {
+    const answers = [WRONG, 'Local owner setup refused (HTTP 410, ceremony_lost). No completion is confirmed.'];
+    mount({ finalize: vi.fn(async () => { throw answers.shift() ?? 'Outcome unknown'; }) });
+    await click('Create identity'); await click('I wrote it down');
+    await click('Confirm with Touch ID'); await tick();
+    await click('Confirm with Touch ID'); await tick();
+    expect(wayOut()).toBeNull();
+    expect(alerts()).toEqual([enCopy.obPhraseGone]);
+  });
 });
