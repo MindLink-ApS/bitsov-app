@@ -2010,7 +2010,7 @@ fn finalize_authenticated_pairing(
             && saved.transport_pubkey == current.transport_pubkey
             && saved.code == current.code)
         {
-            return Err(RemoteError::Local("remote pairing link was forgotten or replaced; restart BitSov".into()));
+            return Err(RemoteError::Local("remote pairing link was forgotten or replaced; quit BitSov and open it again".into()));
         }
         if scopes.is_empty() {
             let code = current.code.as_deref().unwrap();
