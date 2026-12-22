@@ -1039,6 +1039,41 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(host.used('first_contact_request')).toHaveLength(0);
   });
 
+  it.each([
+    ['no Touch ID ahead', false, 10_000, true],
+    ['Touch ID ahead', true, 10_000, true],
+    ['Touch ID ahead, and the budget holds it', true, 100_000, false],
+  ] as const)('one decision for the press (%s): label, title, disabled and submit agree', async (_state, touch, ceiling, stops) => {
+    const quote = () => ({ recipient: NEW, admission_msat: 2000, message_msat: 2000, max_routing_fee_msat: 13500, total_msat: 17500, expires_at: Math.floor(Date.now() / 1000) + 60 });
+    const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: ceiling, spent_msat: 0 }], {
+      ceiling_msat: ceiling,
+      autopay: { state: 'open', open_until_ms: Date.now() + DAY - 60_000, ceiling_msat: ceiling, basis: 'node_grant' },
+      ...(touch ? { node_grant: { budget_msat: 5_000_000, remaining_msat: 5_000_000, per_call_max_msat: 200_000, expires_at_ms: Date.now() + DAY, envelopes: {} } } : {}),
+    }), {
+      first_contact_quote: quote,
+      ...(touch ? { device_key_status: () => ({ available: true, state: 'registered', fingerprint: 'fixture', owner_action: null, expires_at_ms: null }) } : {}),
+    });
+    await openShell();
+    $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
+    type('[data-composer] textarea', 'hello including fees');
+    await waitFor(() => expect($('[data-first-short]') !== null).toBe(stops));
+    const button = $<HTMLButtonElement>('[data-composer] [data-send]')!;
+    const said = [button.textContent?.trim(), button.title, button.getAttribute('aria-label')];
+    if (stops) {
+      expect(said).toEqual(['Budget too small', 'Budget too small', 'Budget too small']);
+      expect(button.disabled).toBe(true);
+      sendOnly();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(host.used('relation_approve')).toHaveLength(0);
+      expect(host.used('first_contact_request')).toHaveLength(0);
+      expect(host.used('message_send')).toHaveLength(0);
+    } else {
+      // Not stopped: the press asks for Touch ID, and every place says so.
+      expect(said).toEqual(['Approve with Touch ID', 'Approve with Touch ID', 'Approve with Touch ID']);
+      await waitFor(() => expect(button.disabled).toBe(false));
+    }
+  });
+
   it('pays someone new on the first Send at the default budget, with no picker', async () => {
     const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]));
     await openShell();

@@ -7992,6 +7992,11 @@ function Composer(props: {
   // A door total the node refused before paying: never sent again as the cap.
   // Held by the Shell per contact, so it outlives this composer and other chats.
   const refusedFor = (peer: string) => props.actions.doorRefusedFor(peer);
+  /**
+   * The one decision that refuses a press before anything else, Touch ID included: its words, or null.
+   * Label, title, disabled and submit all read it, so they can never disagree.
+   */
+  const pressRefused = (): string | null => (viaBudget() && sendStopsAt(stand(), true) ? tr('firstShortButton') : null);
   /** The next tap here needs a new contact approval, not an already live grant. */
   const needsTouch = () =>
     // On a Mac with its own box the weekly budget is the one approval (owner decision): never a contact's too,
@@ -8476,6 +8481,8 @@ function Composer(props: {
 
   const label = () => {
     if (paying()) return tr('uiPaying');
+    const refused = pressRefused();
+    if (refused) return refused;
     if (deviceWait()) return tr('uiWaitingForYourOtherDevice');
     if (ownerWait()) return tr('uiWaitingForContactApproval');
     if (needsTouch()) {
@@ -8507,6 +8514,9 @@ function Composer(props: {
 
   /** The Send button's text, title and accessible name: what this press does. */
   const sendTitle = () => {
+    // A press that is refused says so first, never the Touch ID it will not ask.
+    const refused = pressRefused();
+    if (refused) return refused;
     if (props.budgetStale) return tr('uiSend');
     if (liveGrantRemaining() !== null) return tr('uiSend');
     if (!needsTouch() && !viaBudget() && spends() && !line().open && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable' && canContinue('grant')) {
@@ -9168,7 +9178,7 @@ function Composer(props: {
       return;
     }
     // Touch ID is never asked for a message the day's limit cannot hold: its line says so by the field.
-    if (viaBudget() && sendStopsAt(stand(), true)) return;
+    if (pressRefused()) return;
     if (needsTouch()) {
       if (pressed) { setNote(TOUCH_AGAIN()); return; }
       // Where the host names each contact's envelope, the message waits in its
@@ -9739,8 +9749,8 @@ function Composer(props: {
     (mode() === 'file' && cardExpired()) ||
     // A payment result is not known yet: a file never goes until it is checked.
     ((mode() === 'file' || mode() === 'pay') && queue.blocked() !== null) ||
-    // A first message its budget cannot hold stays off with Touch ID ahead too (`sendStopsAt`).
-    (viaBudget() && sendStopsAt(stand(), true)) ||
+    // A first message its budget cannot hold stays off with Touch ID ahead too (`pressRefused`).
+    pressRefused() !== null ||
     (needsTouch() ? false : viaBudget()
       ? sendStopsAt(stand(), false) || ((stand().kind === 'first' || stand().kind === 'ok' || stand().kind === 'off') && !ready())
       : spends() && !line().open
