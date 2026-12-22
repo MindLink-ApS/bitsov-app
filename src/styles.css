@@ -350,6 +350,8 @@ label.field input {
 .thread-newer { min-height: 2rem; padding: 2px var(--s-3); border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); font-size: var(--t-sm); box-shadow: 0 2px 8px rgba(0,0,0,.18); }
 @media (pointer: coarse) { .thread-newer { min-height: 44px; min-width: 44px; } }
 .chat-column { width: min(var(--chat-max), 100%); display: flex; flex-direction: column; gap: var(--s-4); }
+/* Each row's holder only names the row (the view keeps its place by it); its day line and row lay out as before. */
+.row-holder { display: contents; }
 .day { align-self: center; font-size: var(--t-xs); color: var(--faint); padding: 2px 10px; margin: var(--s-2) 0; }
 .msg { max-width: 82%; display: flex; flex-direction: column; gap: 3px; }
 .msg.in { align-self: flex-start; }

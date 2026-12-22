@@ -61,6 +61,9 @@ function geometry() {
   });
 }
 const stream = (root: HTMLElement) => root.querySelector<HTMLElement>('[data-stream]')!;
+/** What the thread draws, top to bottom: notices, then each row's day line and its message or card. */
+const laidOut = (root: HTMLElement) => [...root.querySelector('[data-stream] .chat-column')!.children]
+  .flatMap((el) => el.matches('[data-row-key]') ? [...el.children] : [el]);
 /** The person scrolls the thread to this place: the stream's own scroll event. */
 const scrollTo = async (root: HTMLElement, top: number) => { stream(root).scrollTop = top; stream(root).dispatchEvent(new Event('scroll')); await flush(); };
 const settled = async () => { await flush(); await new Promise(r => setTimeout(r, 0)); await flush(); };
@@ -163,7 +166,7 @@ it('a row above that grows while I read leaves the row I read where it was', asy
   let resized: (() => void) | undefined;
   vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { resized = cb; } observe() {} disconnect() {} });
   const { root } = await thread();
-  const rows = [...root.querySelector('[data-stream] .chat-column')!.children];
+  const rows = laidOut(root);
   expect(rows.length).toBeGreaterThan(1);
   rows.forEach((el, i) => geo.rows.set(el, i * 100));
   // Row 1 is the first in view, 50 px above the stream's top edge.
@@ -256,3 +259,128 @@ describe('with a paid send still on its way at the end of the thread', () => {
     expect(stream(root).scrollTop).toBe(1000);
   });
 });
+
+describe('who moves the view, in the real thread', () => {
+  const quote = { kind: 0, own_msat: 9000, peer_msat: 2250, peer_age_secs: 30, peer_stale: false, max_routing_fee_msat: 7500 };
+  const kim = 'b'.repeat(64);
+  const pending: { text: string; to: string; settle: (value: unknown) => void }[] = [];
+  const tune = (source: Parameters<NonNullable<Parameters<typeof shell>[0]>>[0]) => {
+    pending.length = 0;
+    source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600000, pending: null, window_ms: 600000 }) as never;
+    source.priceQuote = async () => quote as never;
+    source.send = vi.fn((to: string, _room: boolean, text: string) => new Promise((settle) => pending.push({ text, to, settle }))) as never;
+  };
+  const receipt = (id: string, to: string) => ({ message_id: id, recipient: to, is_room: false, delivered: true, amount_msat: 2250, fee_paid_msat: 0, max_routing_fee_msat: 7500, total_msat: 9750, sent_at_ms: Date.now() });
+  async function press(root: HTMLElement, text: string) {
+    const area = root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;
+    area.value = text; area.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.waitFor(() => expect(root.querySelector('[data-send-price]')?.textContent).toMatch(/^up to/));
+    root.querySelector<HTMLButtonElement>('[data-send]')!.click();
+    await settled();
+  }
+
+  it('the live echo of my send, while its card still shows, neither moves the view nor counts; nor does its receipt', async () => {
+    const { live, root } = await thread(tune);
+    const { SAMPLE_OWN_ID } = await import('../src/control/sample');
+    await press(root, 'on its way');
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    await scrollTo(root, 1000);
+    scrolls = [];
+    live({ id: 'echo-1', sender: SAMPLE_OWN_ID, recipient: robin, plaintext: 'on its way', timestamp: Date.now() + 1 }); await settled();
+    expect(root.querySelector('[data-sending]')).not.toBeNull();
+    expect(scrolls).toEqual([]);
+    // Far up, the pill is the arrow alone: nothing counted.
+    expect(pill(root)?.getAttribute('data-thread-newer') ?? '0').toBe('0');
+    pending[0].settle(receipt('echo-1', robin));
+    await vi.waitFor(() => expect(root.querySelector('[data-sending]')).toBeNull());
+    await settled();
+    expect(scrolls).toEqual([]);
+    expect(stream(root).scrollTop).toBe(1000);
+  });
+
+  it('a send waiting in line for another chat moves nothing in the chat shown, and keeps its count', async () => {
+    const { live, root } = await thread(tune);
+    await press(root, 'first');
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    await press(root, 'second, in line');
+    // Over to Kim, reading older messages there with one new one counted.
+    root.querySelector<HTMLButtonElement>(`[data-track="peer:${kim}"]`)!.click();
+    await vi.waitFor(() => expect(root.querySelector(`[data-track="peer:${kim}"]`)!.getAttribute('aria-current')).toBe('true'));
+    await settled();
+    await scrollTo(root, 1000);
+    live({ id: 'kim-1', sender: kim, timestamp: Date.now() + 1 }); await settled();
+    expect(pill(root)?.getAttribute('data-thread-newer')).toBe('1');
+    scrolls = [];
+    // Robin's first send settles; the one in line now goes to Robin.
+    pending[0].settle(receipt('first-1', robin));
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    await settled();
+    expect(pending[1].to).toBe(robin);
+    expect(scrolls).toEqual([]);
+    expect(pill(root)?.getAttribute('data-thread-newer')).toBe('1');
+  });
+
+  it('my message from another device lets go of the "N new" line and goes to the newest', async () => {
+    const { live, root } = await shell();
+    const { SAMPLE_OWN_ID } = await import('../src/control/sample');
+    geometry();
+    await vi.waitFor(() => expect(root.querySelector(`[data-track="peer:${kim}"]`)).not.toBeNull());
+    root.querySelector<HTMLButtonElement>(`[data-track="peer:${kim}"]`)!.click(); await flush();
+    live({ id: 'u-1', sender: robin, timestamp: Date.now() + 1 }); live({ id: 'u-2', sender: robin, timestamp: Date.now() + 2 }); await flush();
+    root.querySelector<HTMLButtonElement>(`[data-track="peer:${robin}"]`)!.click();
+    await vi.waitFor(() => expect(root.querySelector('[data-unread-divider]')).not.toBeNull());
+    await settled();
+    // The view sits at the "N new" line, far from the end.
+    await scrollTo(root, 1000);
+    scrolls = [];
+    live({ id: 'mine-elsewhere', sender: SAMPLE_OWN_ID, recipient: robin, timestamp: Date.now() + 3 }); await settled();
+    expect(scrolls[scrolls.length - 1]).toBe(5000);
+    // Held no more: the next one from Robin is followed too.
+    live({ id: 'u-3', sender: robin, timestamp: Date.now() + 4 }); await settled();
+    expect(scrolls[scrolls.length - 1]).toBe(5000);
+  });
+
+  it('the row size watch starts afresh for each chat opened', async () => {
+    const observed: Element[] = [];
+    const dropped: number[] = [];
+    vi.stubGlobal('ResizeObserver', class { observe(el: Element) { observed.push(el); } disconnect() { dropped.push(1); } });
+    const { root } = await thread();
+    const before = observed.length;
+    expect(before).toBeGreaterThan(0);
+    root.querySelector<HTMLButtonElement>(`[data-track="peer:${kim}"]`)!.click();
+    await vi.waitFor(() => expect(root.querySelector(`[data-track="peer:${kim}"]`)!.getAttribute('aria-current')).toBe('true'));
+    await settled();
+    expect(observed.length).toBeGreaterThan(before);
+    expect(observed[observed.length - 1].isConnected).toBe(true);
+    expect(dropped.length).toBeGreaterThan(0);
+  });
+
+  it('the row read keeps its place when the day line above it is taken away', async () => {
+    let resized: (() => void) | undefined;
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { resized = cb; } observe() {} disconnect() {} });
+    const { root } = await thread();
+    const holders = [...root.querySelectorAll('[data-row-key]')];
+    expect(holders.length).toBeGreaterThan(1);
+    const drawn = laidOut(root);
+    drawn.forEach((el, i) => geo.rows.set(el, i * 100));
+    // The first thing in view is a day line, or the row's own element: either way the place is a row.
+    const read = holders.find((h) => (geo.rows.get(h.lastElementChild!) ?? -1) >= 100)!;
+    const at = geo.rows.get(read.lastElementChild!)!;
+    await scrollTo(root, at - 50);
+    scrolls = [];
+    // Everything above the row read moves up by 100 (a day line goes); the row read must stay put.
+    drawn.forEach((el) => { const y = geo.rows.get(el)!; if (y < at) geo.rows.delete(el); else geo.rows.set(el, y - 100); });
+    resized!(); await settled();
+    expect(stream(root).scrollTop).toBe(at - 150);
+  });
+});
+
+it('a picture pasted where WebKit lists it only under items still says how to send it', async () => {
+  const { root } = await thread();
+  const box = root.querySelector<HTMLTextAreaElement>('[data-message-draft]')!;
+  const e = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(e, 'clipboardData', { value: { files: [], items: [{ kind: 'file', type: 'image/png' }], getData: () => '', types: ['Files'] } });
+  box.dispatchEvent(e); await flush();
+  expect(root.querySelector('[data-paste-not-yet]')).not.toBeNull();
+});
+

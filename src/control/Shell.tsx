@@ -1,4 +1,5 @@
 import { composingKey } from '../composingKey';
+import { judgeArrivals, seenOf, type ThreadRow, type ThreadSeen } from './threadView';
 import { CallCues, IncomingCallAlerts, OutgoingRingback } from './IncomingCallAlerts';
 import { copyPlainText } from '../assistant/copy';
 import { HelpLink, HelpPage } from './HelpPage';
@@ -4533,19 +4534,33 @@ function Conversation(props: {
    * stays put. Messages from others that arrive below are counted for the "↓ N new" pill.
    */
   let following = true;
-  /** The first row in view and its distance from the stream's top, at the last scroll. */
-  let anchor: { el: Element; top: number } | null = null;
+  /**
+   * The place read, at the last scroll: the message or card first in view, then the ones after it in
+   * view, each with its distance from the stream's top. Never a day line or a "N new" line, which
+   * older history can take away; if the row read goes, the next one still shown keeps the place.
+   */
+  let anchor: { key: string; top: number }[] | null = null;
   const [below, setBelow] = createSignal(0);
   const [farUp, setFarUp] = createSignal(false);
-  const firstInView = (): { el: Element; top: number } | null => {
-    const column = stream?.firstElementChild;
-    if (!stream || !column) return null;
+  /** A row's own element: the message or card, after its day and "N new" lines. */
+  const rowElement = (key: string): Element | null => {
+    const holder = stream?.querySelector(`[data-row-key="${CSS.escape(key)}"]`);
+    return holder?.lastElementChild ?? null;
+  };
+  const placeInView = (): { key: string; top: number }[] | null => {
+    if (!stream) return null;
     const top = stream.getBoundingClientRect().top;
-    for (const el of column.children) {
+    const bottom = top + stream.clientHeight;
+    const place: { key: string; top: number }[] = [];
+    for (const holder of stream.querySelectorAll<HTMLElement>('[data-row-key]')) {
+      const el = holder.lastElementChild;
+      if (!el) continue;
       const r = el.getBoundingClientRect();
-      if (r.bottom > top) return { el, top: r.top - top };
+      if (r.bottom <= top) continue;
+      if (place.length > 0 && r.top >= bottom) break;
+      place.push({ key: holder.dataset.rowKey!, top: r.top - top });
     }
-    return null;
+    return place.length > 0 ? place : null;
   };
   /** On the stream's own scroll event: where the view is now. */
   const measure = () => {
@@ -4554,7 +4569,7 @@ function Conversation(props: {
     following = left <= THREAD_NEAR_END_PX;
     setFarUp(left > Math.max(stream.clientHeight, THREAD_NEAR_END_PX));
     if (following) setBelow(0);
-    anchor = following ? null : firstInView();
+    anchor = following ? null : placeInView();
   };
   const toEnd = () => {
     following = true; anchor = null;
@@ -4566,59 +4581,59 @@ function Conversation(props: {
     if (!stream) return;
     if (holdAt !== null && toUnread(holdAt)) return;
     if (following) { stream.scrollTo?.({ top: stream.scrollHeight }); return; }
-    if (!anchor?.el.isConnected) return;
-    const moved = anchor.el.getBoundingClientRect().top - stream.getBoundingClientRect().top - anchor.top;
-    if (Math.abs(moved) >= 1) stream.scrollTop += moved;
+    for (const at of anchor ?? []) {
+      const el = rowElement(at.key);
+      if (!el) continue;
+      const moved = el.getBoundingClientRect().top - stream.getBoundingClientRect().top - at.top;
+      if (Math.abs(moved) >= 1) stream.scrollTop += moved;
+      return;
+    }
   };
   createEffect(on(() => props.messages.length + props.artifacts.length, () => queueMicrotask(settle)));
   // A card changing state, a clock line, a picture loading: a row's height changes without a new row.
-  onMount(() => {
+  // Watched afresh for each chat opened here.
+  createEffect(on(() => trackKey(props.track), () => {
     const column = stream?.firstElementChild;
     if (typeof ResizeObserver !== 'function' || !column) return;
     const ro = new ResizeObserver(() => settle());
     ro.observe(column);
     onCleanup(() => ro.disconnect());
-  });
-  // Messages from others that came in below the view since it left the end (not cards, not call lines).
-  // Compared as sets of keys, never by the last row's place: a card on its way, a retry card, a kept
-  // unsent card or a call line sorts last, and a message from a friend lands above it.
-  let counted: { track: string; keys: Set<string>; sending: Map<string, string> } | null = null;
-  createEffect(on([() => trackKey(props.track), items], ([track, rows]) => {
-    const keys = rows.map((row) => row.type === 'message' ? `message:${row.message.id}` : `artifact:${row.artifact.id}`);
-    const sending = new Map(rows.flatMap((row, i) => row.type === 'artifact' && row.artifact.type === 'sending' ? [[keys[i], row.artifact.text] as [string, string]] : []));
+  }));
+  // What arrived since the last look: one rule decides whether the view moves and what is counted
+  // (`judgeArrivals`, src/control/threadView.ts).
+  let counted: { track: string; seen: ThreadSeen } | null = null;
+  createEffect(on([() => trackKey(props.track), items], ([track, list]) => {
+    const rows: ThreadRow[] = list.map((row) => {
+      if (row.type === 'message') {
+        return { key: `message:${row.message.id}`, kind: 'message', id: row.message.id, own: isOutgoing(row.message, props.ownId), text: row.message.plaintext ?? '' };
+      }
+      const a = row.artifact;
+      return a.type === 'sending'
+        ? { key: `artifact:${a.id}`, kind: 'sending', text: a.text, echoes: (a.echoes ?? []).map((e) => e.id) }
+        : { key: `artifact:${a.id}`, kind: 'other' };
+    });
     if (counted?.track !== track) {
       // Another thread opened: it starts at its end (or its "N new" line), nothing counted.
       if (counted) { following = true; anchor = null; setBelow(0); setFarUp(false); }
-    } else if (!following) {
-      const seen = counted.keys;
-      // Older history read in lands above every row already shown; a new message lands after one of them.
-      const first = keys.findIndex((key) => seen.has(key));
-      // A card on its way that is gone now became its sent message: that is not new, and nothing moves.
-      const settled = [...counted.sending].filter(([key]) => !sending.has(key)).map(([, text]) => text);
-      const fresh = first < 0 ? [] : rows.filter((row, i) => {
-        if (i <= first || row.type !== 'message' || seen.has(keys[i])) return false;
-        if (!isOutgoing(row.message, props.ownId)) return true;
-        const was = settled.indexOf(row.message.plaintext ?? '');
-        if (was < 0) return true;
-        settled.splice(was, 1);
-        return false;
-      });
-      // Something the person sent from another device of theirs: back to the newest, where it shows.
-      if (fresh.some((row) => row.type === 'message' && isOutgoing(row.message, props.ownId))) { following = true; anchor = null; setBelow(0); setFarUp(false); }
-      else if (fresh.length > 0) setBelow((n) => n + fresh.length);
+    } else {
+      const verdict = judgeArrivals(counted.seen, rows, { following, place: (anchor ?? []).map((at) => at.key) });
+      // Sent from another device of theirs: back to the newest, where it shows, letting go of the "N new" line.
+      if (verdict.follow) { release(); following = true; anchor = null; setBelow(0); setFarUp(false); }
+      else if (verdict.count > 0) setBelow((n) => n + verdict.count);
     }
-    counted = { track, keys: new Set(keys), sending };
+    counted = { track, seen: seenOf(rows) };
   }));
   createEffect(on(() => props.unreadFrom?.id ?? null, (id) => {
     holdAt = id;
     if (id) queueMicrotask(() => { if (holdAt === id) toUnread(id); });
   }));
-  /** The person sent something: back to the newest, where it shows. */
-  const sentBySelf = () => { release(); toEnd(); };
+  /** The person sent something to the chat shown: back to the newest, where it shows. A send that goes
+   * later to another chat (one waiting in line) moves nothing here. */
+  const sentBySelf = (t: TrackRef) => { if (trackKey(t) !== trackKey(props.track)) return; release(); toEnd(); };
   const heldActions = createMemo<Actions>(() => ({
     ...props.actions,
-    send: (...args) => { sentBySelf(); return props.actions.send(...args); },
-    file: (...args) => { sentBySelf(); return props.actions.file(...args); },
+    send: (...args) => { sentBySelf(args[0]); return props.actions.send(...args); },
+    file: (...args) => { sentBySelf(args[0]); return props.actions.file(...args); },
   }));
   /** Only the person's own scrolling lets go of the line; a press on the scrollbar lands on the stream itself. */
   const scrolledByPerson = (e: Event) => { if (e.type !== 'pointerdown' || e.target === stream) release(); };
@@ -4742,7 +4757,8 @@ function Conversation(props: {
             const prev = () => items()[i() - 1];
             const newDay = () => !prev() || day(prev()!.at) !== day(item().at);
             return (
-              <>
+              // One holder per row (laid out as if it were not there): the view keeps its place by these keys.
+              <div class="row-holder" data-row-key={key}>
                 <Show when={newDay()}>
                   <p class="day">{day(item().at)}</p>
                 </Show>
@@ -4780,7 +4796,7 @@ function Conversation(props: {
                     {(a) => <ArtifactView records={records} now={props.now} to={props.track.kind === 'peer' ? props.track.id : null} callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} peer={props.track.kind === 'peer' ? props.track.id : null} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} />}
                   </Match>
                 </Switch>
-              </>
+              </div>
             );
           }}
         </For>
@@ -5337,6 +5353,13 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
       )}
     </Show>
   );
+}
+
+/** A paste that holds a picture or file. WebKit often leaves `files` empty and lists it only under `items`. */
+function pastesFile(data: DataTransfer | null | undefined): boolean {
+  if (!data) return false;
+  if ((data.files?.length ?? 0) > 0) return true;
+  return [...(data.items ?? [])].some((item) => item.kind === 'file');
 }
 
 /**
@@ -10018,7 +10041,7 @@ function Composer(props: {
           onInput={(e) => { setDraft(e.currentTarget.value); if (e.inputType !== 'insertFromPaste') setPasteNote(false); }}
           // A picture or file pasted here is not sent and the box shows nothing: say how it can be.
           // Text pastes as before. (A drop on the window is taken by the app, never by the page.)
-          onPaste={(e) => setPasteNote(modes().includes('file') && (e.clipboardData?.files.length ?? 0) > 0)}
+          onPaste={(e) => setPasteNote(modes().includes('file') && pastesFile(e.clipboardData))}
           // A phone keyboard has no Shift+Return: Return is a new line there and only Send sends,
           // so a stray key never spends.
           enterkeyhint={isMobilePlatform() ? 'enter' : 'send'}

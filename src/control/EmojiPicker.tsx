@@ -109,9 +109,11 @@ export function EmojiPicker(props: {
   const searchKeys = (e: KeyboardEvent) => {
     const first = scroller?.querySelector<HTMLButtonElement>('[data-emoji-pick]');
     if (e.key === 'Enter') {
-      e.preventDefault();
       e.stopPropagation();
-      if (searching() && first && !composingKey(e)) first.click();
+      // Enter that confirms a character being composed is the input method's own: left to it, nothing picked.
+      if (composingKey(e)) return;
+      e.preventDefault();
+      if (searching() && first) first.click();
       return;
     }
     // Handled here: the picker's own grid keys must not move it a second time.

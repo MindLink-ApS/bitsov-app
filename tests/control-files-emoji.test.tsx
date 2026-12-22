@@ -539,6 +539,12 @@ describe('received files and emoji in the thread', () => {
     expect(enter(), 'unmatched').toBe(true);
     find('heart');
     await vi.waitFor(() => expect($('[data-emoji-pick="❤️"]')).not.toBeNull());
+    // Enter that confirms a character being composed is the input method's: not cancelled, nothing picked.
+    const composing = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    Object.defineProperty(composing, 'keyCode', { value: 229 });
+    search.dispatchEvent(composing);
+    expect(composing.defaultPrevented, 'composing').toBe(false);
+    expect(ta.value).toBe('hello');
     expect(enter(), 'matched').toBe(true);
     await vi.waitFor(() => expect(ta.value.startsWith('hello')).toBe(true));
     await new Promise((r) => setTimeout(r, 50));
