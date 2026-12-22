@@ -946,8 +946,9 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       if (state !== null) setStartError(null);
       setError(null);
       // The onboarding record carries the address once started; fall back to the
-      // payments endpoint if the node did not include one.
-      if (state && !state.funding_address && !address() && !props.moneyBlocked?.() && !wordsHeld() && !capHeld()) {
+      // payments endpoint if the node did not include one. A deposit under way has its room
+      // already: at the ceiling the guarded source still gives this box its own deposit's address.
+      if (state && !state.funding_address && !address() && !props.moneyBlocked?.() && !wordsHeld()) {
         try {
           const fallback = await props.source.fundingAddress();
           if (stale(id)) return;

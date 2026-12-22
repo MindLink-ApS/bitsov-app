@@ -85,15 +85,29 @@ export function heldSats(wallet: WalletOverview | null | undefined): number | nu
 }
 
 /**
- * Room this app has taken under the ceiling for requests it made: invoices, gifts (sponsor
- * requests) and deposit targets. A hold is taken before a request is sent, so two requests at
- * once cannot both see the same room; it is given back on a proven failure and kept on an
- * unknown result until it expires. Kept on this device (all boxes, so it can only count too
- * much). An invoice's hold has the activity log's id, so a logged invoice counts once.
+ * The ceiling, in one place.
+ *
+ * Invariant: what the box can end up holding is never above the ceiling. The box holds what a
+ * wallet reading shows plus whatever may still come in for requests this app made (its holds).
+ * So the room is: ceiling − (wallet by a reading asked after the last release) − (every hold
+ * still kept). `fundingGate` is the only place that number is computed.
+ *
+ * - Readings are ordered by when they were asked (`askSeq`). A reading asked before the last
+ *   release may lack sats whose hold is gone; it is stale and gives no room (`fundingGate` with
+ *   its `askedSeq`). The funding calls read again instead.
+ * - A hold is taken before its request is sent, one funding call at a time.
+ * - A hold is released only together with a wallet reading that was asked after its end was
+ *   known: its settlement (gift received, deposit funded, invoice paid or failed) or its expiry.
+ *   The one exception is a request the box proved it never made: nothing can come in for it.
+ * - Holds are kept on this device for all boxes, so another box's holds can only count too much,
+ *   and only until they expire.
  */
 type HoldKind = 'invoice' | 'gift' | 'deposit' | 'sending';
-/** `gen`: this hold's own generation; a reconciliation releases only the generation it asked about. */
-type Hold = { id: string; kind: HoldKind; msat: number; expiresAtMs: number; hash?: string; nodeId?: string; gen?: string };
+/**
+ * `gen`: this hold's own generation; a reconciliation marks only the generation it asked about.
+ * `settledSeq`: the last reading asked when its settlement became known; only a later reading releases it.
+ */
+type Hold = { id: string; kind: HoldKind; msat: number; expiresAtMs: number; hash?: string; nodeId?: string; gen?: string; settledSeq?: number };
 let holdCounter = 0;
 const newGen = () => `${Date.now().toString(36)}.${(holdCounter += 1).toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
 const HOLDS_KEY = 'bitsov.funding-holds';
@@ -108,40 +122,90 @@ function readHolds(): Hold[] {
     return Array.isArray(raw) ? raw.filter((h) => h && typeof h.id === 'string' && typeof h.kind === 'string' && known(h.msat) > 0 && known(h.expiresAtMs) > 0) : [];
   } catch { return []; }
 }
+/** Saves the holds as given: an expired hold stays until a reading releases it. */
 function saveHolds(next: Hold[]): void {
-  const live = next.filter((h) => h.expiresAtMs > Date.now());
-  setHolds(live);
+  setHolds(next);
   try {
-    if (live.length) globalThis.localStorage?.setItem(HOLDS_KEY, JSON.stringify(live));
+    if (next.length) globalThis.localStorage?.setItem(HOLDS_KEY, JSON.stringify(next));
     else globalThis.localStorage?.removeItem(HOLDS_KEY);
   } catch { /* this session still counts them */ }
 }
 const putHold = (hold: Hold) => saveHolds([...holds().filter((h) => h.id !== hold.id), { ...hold, gen: hold.gen ?? newGen() }]);
-const dropHolds = (drop: (h: Hold) => boolean) => { if (holds().some(drop)) saveHolds(holds().filter((h) => !drop(h))); };
-/** Test seam. */
-export function resetSponsorAsks(): void { saveHolds([]); }
+/** Only for a request the box proved it never made. */
+const dropProvenNothing = (id: string) => { if (holds().some((h) => h.id === id)) saveHolds(holds().filter((h) => h.id !== id)); };
 
 /**
- * What requests this app made, still open and not expired, may yet bring in, in msat: invoices
- * from the activity log (any not known paid or failed: one the box cannot read may still be paid)
- * and the holds above (an invoice hold only until its log entry exists).
+ * Holds whose request is still out: never released, whatever their expiry, since the box may still
+ * make the request. Their saved expiry has a margin for the request itself, in case the app stops.
+ */
+const inFlight = new Set<string>();
+const IN_FLIGHT_MARGIN_MS = 600_000;
+
+/** Order of wallet readings, by when they were asked; and the reading that made the last release. */
+let askSeq = 0;
+let lastReleaseSeq = 0;
+
+/** Marks the matching holds' settlement as known now. They keep counting until a later reading. */
+function markSettled(match: (h: Hold) => boolean): void {
+  if (!holds().some((h) => match(h) && h.settledSeq === undefined)) return;
+  saveHolds(holds().map((h) => (match(h) && h.settledSeq === undefined ? { ...h, settledSeq: askSeq } : h)));
+}
+
+/** An invoice the activity log reports paid or failed is settled: known now. */
+function noteLoggedSettlements(): void {
+  const done = new Set(loggedActivity().filter((a) => a.kind === 'invoice' && (a.status === 'paid' || a.status === 'failed')).map((a) => a.id));
+  if (done.size) markSettled((h) => h.kind === 'invoice' && done.has(h.id));
+}
+
+/** One wallet reading, with the order it was asked in. */
+export type WalletReading = { askedSeq: number; askedAtMs: number; wallet: WalletOverview | null; error?: unknown };
+
+/**
+ * Reads the wallet and, with that reading, releases every hold whose end was known before it was
+ * asked (settled earlier, or expired before it). Readings asked earlier become stale.
+ */
+export async function readWallet(read: () => Promise<WalletOverview>): Promise<WalletReading> {
+  noteLoggedSettlements();
+  const askedSeq = ++askSeq;
+  const askedAtMs = Date.now();
+  let error: unknown;
+  const wallet = await read().catch((e: unknown) => { error = e; return null; });
+  if (wallet) {
+    const ends = (h: Hold) => !inFlight.has(h.id) && ((h.settledSeq !== undefined && h.settledSeq < askedSeq) || h.expiresAtMs <= askedAtMs);
+    if (holds().some(ends)) {
+      saveHolds(holds().filter((h) => !ends(h)));
+      lastReleaseSeq = Math.max(lastReleaseSeq, askedSeq);
+    }
+  }
+  return wallet ? { askedSeq, askedAtMs, wallet } : { askedSeq, askedAtMs, wallet, error };
+}
+
+/** Whether a reading asked at this point is still good for the room: asked after the last release. */
+export const readingCurrent = (askedSeq: number): boolean => askedSeq >= lastReleaseSeq;
+
+/** Test seam. */
+export function resetSponsorAsks(): void { saveHolds([]); lastReleaseSeq = askSeq; }
+
+/**
+ * What requests this app made may yet bring in, in msat: every hold still kept (expired or settled
+ * ones too, until a reading releases them), and logged invoices this app holds no hold for that are
+ * not known paid or failed and not expired (one the box cannot read may still be paid).
  */
 export function openInvoiceMsat(now = Date.now(), except?: (h: Hold) => boolean): number {
-  const logged = loggedActivity().filter((a) => a.kind === 'invoice');
-  const invoices = logged
-    .filter((a) => a.status !== 'paid' && a.status !== 'failed' && (a.expiresAt ?? 0) > now)
+  const ids = new Set(holds().map((h) => h.id));
+  const logged = loggedActivity()
+    .filter((a) => a.kind === 'invoice' && !ids.has(a.id) && a.status !== 'paid' && a.status !== 'failed' && (a.expiresAt ?? 0) > now)
     .reduce((sum, a) => sum + known(a.msat), 0);
-  const ids = new Set(logged.map((a) => a.id));
-  return invoices + holds().filter((h) => h.expiresAtMs > now && !ids.has(h.id) && !except?.(h)).reduce((sum, h) => sum + h.msat, 0);
+  return logged + holds().filter((h) => !except?.(h)).reduce((sum, h) => sum + h.msat, 0);
 }
 
 /**
- * Settle this box's saved holds against the box, whatever screen is open. A hold is released only
- * by a positive answer about that exact hold from that box: a gift the box reports received for
+ * Asks this box about its saved holds, whatever screen is open. A hold's settlement is known only
+ * from a positive answer about that exact hold from that box: a gift the box reports received for
  * that payment hash, a deposit the box reports funded. An empty answer (no deposit state yet, which
- * is normal right after a start), a failed read, or another box's answer releases nothing: such a
- * hold ends only at its own expiry. Runs on start and with the ordinary wallet refresh (through
- * `fundingSource`). Never throws.
+ * is normal right after a start), a failed read, or another box's answer settles nothing: such a
+ * hold ends only at its own expiry. A settled hold is released by the next wallet reading asked
+ * after it (`readWallet`). Runs with the ordinary wallet refresh (through `fundingSource`). Never throws.
  */
 export async function reconcileFundingHolds(
   source: Pick<Source, 'sponsorRequestStatus'> & Partial<Pick<Source, 'fundState'>>,
@@ -149,20 +213,20 @@ export async function reconcileFundingHolds(
 ): Promise<void> {
   const box = norm(nodeId);
   if (!box) return;
-  // Each answer releases only the exact hold (id and generation) it was asked about, so a hold
-  // replaced while the read was out is never released by the older answer.
+  // Each answer settles only the exact hold (id and generation) it was asked about, so a hold
+  // replaced while the read was out is never settled by the older answer.
   const same = (h: Hold) => (x: Hold) => x.id === h.id && x.gen === h.gen;
   for (const h of holds().filter((x) => x.kind === 'gift' && x.hash && x.nodeId === box)) {
     try {
       const st = await source.sponsorRequestStatus(h.hash!);
-      if (st?.state === 'received' && st.payment_hash === h.hash) dropHolds(same(h));
+      if (st?.state === 'received' && st.payment_hash === h.hash) markSettled(same(h));
     } catch { /* unread: the hold stays until it expires */ }
   }
   const deposit = holds().find((x) => x.kind === 'deposit' && x.nodeId === box);
   if (deposit && source.fundState) {
     try {
       const st = await source.fundState();
-      if (st && st.funded === true) dropHolds(same(deposit));
+      if (st && st.funded === true) markSettled(same(deposit));
     } catch { /* unread: the hold stays until it expires */ }
   }
 }
@@ -217,15 +281,21 @@ export type FundingGate = {
   roomMsat: number | null;
 };
 
-/** `exempt`: no words record can exist on this device for the box (a paired device, sample data). */
+/**
+ * The room under the ceiling: the only place it is computed (see the invariant above).
+ * `exempt`: no words record can exist on this device for the box (a paired device, sample data).
+ * `askedSeq`: when the wallet reading was asked (`readWallet`); a screen's own copy counts as current.
+ */
 export function fundingGate(
   nodeId: string | null | undefined,
   wallet: WalletOverview | null | undefined,
   exempt = false,
   cap: number | null = betaCapSats(),
   pendingMsat: number = cap === null ? 0 : openInvoiceMsat(),
+  askedSeq: number = lastReleaseSeq,
 ): FundingGate {
-  const held = heldSats(wallet);
+  // A reading asked before the last release may lack sats whose hold is gone: no room from it.
+  const held = readingCurrent(askedSeq) ? heldSats(wallet) : null;
   const roomMsat = cap === null ? null
     : held === null ? 0 : Math.floor(Math.max(0, (cap - held) * 1000 - known(pendingMsat)) / 1000) * 1000;
   const full = roomMsat !== null && roomMsat === 0;
@@ -288,40 +358,54 @@ export function fundingSource(
     get(_target, key: keyof Source) {
       const value = get()[key];
       if (typeof value !== 'function') return value;
-      // A gift seen arriving is in the balance now: it stops counting as an open request.
+      // A gift seen arriving is settled: the next wallet reading asked after this holds it, and releases its hold.
       if (key === 'sponsorRequestStatus') {
         return async (hash: string) => {
           const st = await get().sponsorRequestStatus(hash);
-          if (st?.state === 'received' && st.payment_hash === hash) dropHolds((h) => h.kind === 'gift' && h.hash === hash);
+          if (st?.state === 'received' && st.payment_hash === hash) markSettled((h) => h.kind === 'gift' && h.hash === hash);
           return st;
         };
       }
-      // The ordinary wallet refresh also settles saved holds, whichever screen is open (at most every 20 s).
+      // Every wallet read is an ordered reading (it may release holds); it also asks the box about
+      // saved holds, whichever screen is open (at most every 20 s).
       if (key === 'wallet') {
         return async () => {
-          const w = await get().wallet();
+          // One box for the whole call: the box chosen when it began.
+          const src = get();
+          const box = scope().nodeId;
+          const reading = await readWallet(() => src.wallet());
+          if (!reading.wallet) throw reading.error;
+          const w = reading.wallet;
           if (holds().length && Date.now() - lastReconcile >= 20_000) {
             lastReconcile = Date.now();
-            void reconcileFundingHolds(get(), scope().nodeId);
+            void reconcileFundingHolds(src, box);
           }
           return w;
         };
       }
       if (!fundingMethods.has(key)) return value.bind(get());
       return async (...args: unknown[]) => {
+        // One box for the whole call: its room is read from, and its request sent to, the box chosen when it began.
+        const src = get();
         const { nodeId, exempt } = scope();
         if (!exempt && !wordsSaved(nodeId)) throw { code: WORDS_NOT_SAVED, message: t('fundWordsFirst') };
         const limit = cap();
-        if (limit === null) return Reflect.apply(get()[key] as (...a: unknown[]) => unknown, get(), args);
+        if (limit === null) return Reflect.apply(src[key] as (...a: unknown[]) => unknown, src, args);
         const box = norm(nodeId);
+        // The address of a deposit target this box already holds room for: its room is taken, so no new room is asked.
+        if (key === 'fundingAddress' && holds().some((h) => h.kind === 'deposit' && h.nodeId === box)) {
+          return Reflect.apply(src[key] as (...a: unknown[]) => unknown, src, args);
+        }
         // A new deposit target replaces this box's earlier one, so the earlier one's hold is not counted against it.
         const replaced = (h: Hold) => key === 'fundStart' && h.kind === 'deposit' && h.nodeId === box;
         const pending = `sending:${key}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
         // Read the room and take the hold, one call at a time.
         let giftEndsMs: number | null = null;
         const amount = await inQueue(async () => {
-          const wallet = await get().wallet().catch(() => null);
-          const gate = fundingGate(nodeId, wallet, true, limit, openInvoiceMsat(Date.now(), replaced));
+          // The room comes from a reading asked after the last release; a stale one is read again.
+          let reading = await readWallet(() => src.wallet());
+          for (let tries = 0; tries < 3 && reading.wallet && !readingCurrent(reading.askedSeq); tries++) reading = await readWallet(() => src.wallet());
+          const gate = fundingGate(nodeId, reading.wallet, true, limit, openInvoiceMsat(Date.now(), replaced), reading.askedSeq);
           if (gate.heldSats === null) throw { code: BETA_CAP_UNREAD, message: t('fundCapUnread') };
           if (gate.full) throw { code: BETA_CAP_REACHED, message: t(gate.openFull ? 'fundCapOpen' : 'fundCapReached') };
           const room = gate.roomMsat!;
@@ -333,8 +417,9 @@ export function fundingSource(
             if (!(msat <= room)) throw { code: BETA_CAP_REACHED, message: t('fundCapRoomOnly', capNumber(room / 1000)) };
           }
           // A gift's amount is the giver's, not ours: read it first, and ask only if it fits the room.
+          // The room above was read together with the holds it counted, so a release while the offer is read cannot make it larger than true.
           if (key === 'sponsorRequest') {
-            const offer = await get().introductionRead(String(args[0]));
+            const offer = await src.introductionRead(String(args[0]));
             const gift = offer?.starter?.gift_msat;
             if (typeof gift !== 'number' || !Number.isSafeInteger(gift) || gift <= 0) throw { code: 'invalid', message: t('fundGiftUnread') };
             if (gift > room) throw { code: BETA_CAP_REACHED, message: t('fundCapGiftTooBig', capNumber(Math.ceil(gift / 1000)), capNumber(room / 1000)) };
@@ -346,16 +431,24 @@ export function fundingSource(
           // Taken before the request is sent. Without a proven "nothing made" it ends only at its expiry:
           // an invoice's hour (the host asks for 3600 s), the gift offer's end, or a day for a deposit target.
           const expiresAtMs = key === 'fundStart' ? Date.now() + DEPOSIT_HOLD_MS : key === 'sponsorRequest' && giftEndsMs ? giftEndsMs : Date.now() + UNKNOWN_HOLD_MS;
-          if (msat > 0) putHold({ id: pending, kind: 'sending', msat, expiresAtMs });
+          if (msat > 0) { inFlight.add(pending); putHold({ id: pending, kind: 'sending', msat, expiresAtMs: expiresAtMs + IN_FLIGHT_MARGIN_MS }); }
           return msat;
         });
         let result: unknown;
         try {
-          result = await Reflect.apply(get()[key] as (...a: unknown[]) => unknown, get(), args);
+          result = await Reflect.apply(src[key] as (...a: unknown[]) => unknown, src, args);
         } catch (e) {
-          // Nothing was made: the room goes back. Otherwise the hold stays until it expires.
-          if (provenNothingMade(e)) dropHolds((h) => h.id === pending);
+          // Nothing was made: the room goes back. Otherwise the hold stays until it expires, counted from now:
+          // the box may have made the request at any point until this answer, so its lifetime starts here at the
+          // latest. A gift's hold keeps the offer's end, which the box never goes past.
+          if (provenNothingMade(e)) dropProvenNothing(pending);
+          else {
+            const until = key === 'sponsorRequest' && giftEndsMs ? giftEndsMs : Date.now() + (key === 'fundStart' ? DEPOSIT_HOLD_MS : UNKNOWN_HOLD_MS);
+            if (holds().some((h) => h.id === pending)) saveHolds(holds().map((h) => (h.id === pending ? { ...h, expiresAtMs: until } : h)));
+          }
           throw e;
+        } finally {
+          inFlight.delete(pending);
         }
         const keep: Hold[] = holds().filter((h) => h.id !== pending && !replaced(h));
         if (key === 'invoiceCreate' && amount > 0) {

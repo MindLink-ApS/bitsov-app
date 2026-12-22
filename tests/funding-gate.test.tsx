@@ -281,10 +281,12 @@ describe('beta funding cap', () => {
     expect(host.querySelector('.progress')).not.toBeNull();
     expect(host.querySelector('[data-fund-cap-reached]')).not.toBeNull();
     dispose(); host.remove();
-    // No address in the record: none is asked for, and no start form is offered.
+    // No address in the record, and no deposit this device holds room for: the guarded source asks the box
+    // for none, and no start form is offered.
     const noAddress = vi.fn(async () => ({ ...state, funding_address: null }));
+    const raw = { wallet: async () => walletOf(50_000, 50_000), fundState: noAddress, fundingAddress, fundStart: vi.fn() } as unknown as Source;
     host = document.createElement('div'); document.body.append(host);
-    dispose = render(() => <Fund source={{ fundState: noAddress, fundingAddress, fundStart: vi.fn() } as unknown as Source} ready={() => true} gate={full} />, host);
+    dispose = render(() => <Fund source={fundingSource(() => raw, () => ({ nodeId: NODE, exempt: false }), () => 50_000)} ready={() => true} gate={full} />, host);
     await flush();
     expect(fundingAddress).not.toHaveBeenCalled();
     expect(host.querySelector('.progress')).not.toBeNull();

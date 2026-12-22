@@ -726,8 +726,9 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
         </form>
         <ShownInvoice />
       </Show>
-      <Show when={error()}>{(e) => <div data-receive-error><SoftError message={e()} /></div>}</Show>
       </Show>
+      {/* Outside the ceiling's fallback: a request that took the last room and failed still says why. */}
+      <Show when={error()}>{(e) => <div data-receive-error><SoftError message={e()} /></div>}</Show>
       </Show>
     </section>
   );

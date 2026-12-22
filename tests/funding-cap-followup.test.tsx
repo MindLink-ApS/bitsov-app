@@ -7,8 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import { setLanguagePref } from '../src/i18n';
 import { WalletPage } from '../src/control/WalletPage';
+import { Fund } from '../src/App';
 import {
-  assumeWordsSavedForTests, BETA_CAP_REACHED, fundingGate, fundingSource, markWordsSaved, openInvoiceMsat, resetSponsorAsks, reconcileFundingHolds,
+  assumeWordsSavedForTests, BETA_CAP_REACHED, fundingGate, fundingSource, markWordsSaved, openInvoiceMsat, resetSponsorAsks, reconcileFundingHolds, readWallet,
 } from '../src/control/fundingGate';
 import type { Source } from '../src/control/source';
 import type { InvoiceView, WalletOverview } from '../src/control/types';
@@ -120,6 +121,9 @@ describe('a gift (sponsor request) under the ceiling', () => {
     const ask = await guarded.sponsorRequest('bitsov://introduce#x');
     expect(openInvoiceMsat()).toBe(20_000_000);
     await guarded.sponsorRequestStatus(ask.payment_hash);
+    // Settled, but a reading asked before may not hold it yet: it counts until a later reading.
+    expect(openInvoiceMsat()).toBe(20_000_000);
+    await guarded.wallet();
     expect(openInvoiceMsat()).toBe(0);
   });
 
@@ -156,8 +160,11 @@ describe('a gift that arrives after the person left the screen', () => {
     expect(openInvoiceMsat()).toBe(20_000_000);
     expect(calls.status).toEqual([]);
     await guarded.wallet();
-    await vi.waitFor(() => expect(openInvoiceMsat()).toBe(0));
-    expect(calls.status).toHaveLength(1);
+    await vi.waitFor(() => expect(calls.status).toHaveLength(1));
+    await tick();
+    expect(openInvoiceMsat()).toBe(20_000_000);
+    await guarded.wallet();
+    expect(openInvoiceMsat()).toBe(0);
   });
 
   it('is found on start, by a new session reading saved requests', async () => {
@@ -165,6 +172,8 @@ describe('a gift that arrives after the person left the screen', () => {
     await first.guarded.sponsorRequest('bitsov://introduce#x');
     const second = sponsorSource(walletOf(40_000), 20_000_000);
     await reconcileFundingHolds(second.source, NODE);
+    expect(openInvoiceMsat()).toBe(20_000_000);
+    await second.guarded.wallet();
     expect(openInvoiceMsat()).toBe(0);
     expect(second.calls.status).toHaveLength(1);
   });
@@ -290,6 +299,8 @@ describe('a hold is released only by a positive answer about that hold and that 
     expect(openInvoiceMsat()).toBe(5_000_000);
     state = funded;
     await reconcileFundingHolds(source, NODE);
+    expect(openInvoiceMsat()).toBe(5_000_000);
+    await readWallet(async () => walletOf(10_000));
     expect(openInvoiceMsat()).toBe(0);
     // A second deposit whose state goes empty: kept until its own expiry.
     state = null;
@@ -298,8 +309,11 @@ describe('a hold is released only by a positive answer about that hold and that 
     try {
       vi.setSystemTime(Date.now() + 86_400_000 - 1_000);
       await reconcileFundingHolds(source, NODE);
+      await readWallet(async () => walletOf(10_000));
       expect(openInvoiceMsat()).toBe(5_000_000);
       vi.setSystemTime(Date.now() + 2_000);
+      expect(openInvoiceMsat()).toBe(5_000_000);
+      await readWallet(async () => walletOf(10_000));
       expect(openInvoiceMsat()).toBe(0);
     } finally { vi.useRealTimers(); }
   });
@@ -329,6 +343,8 @@ describe('a hold is released only by a positive answer about that hold and that 
     expect(openInvoiceMsat()).toBe(4_000_000);
     st.sponsorRequestStatus = async (hash: string) => ({ payment_hash: hash, state: hash === b.payment_hash ? 'received' : 'waiting', amount_msat: 2_000_000 });
     await reconcileFundingHolds(source, NODE);
+    expect(openInvoiceMsat()).toBe(4_000_000);
+    await readWallet(async () => walletOf(3_000));
     expect(openInvoiceMsat()).toBe(2_000_000);
   });
 
@@ -399,6 +415,8 @@ describe('only a proven "nothing was made" gives reserved room back', () => {
       const start = Date.now();
       await attempt('invoice', kept[0][2]);
       vi.setSystemTime(start + 3_600_000 + 1);
+      expect(openInvoiceMsat()).toBe(15_000_000);
+      await readWallet(async () => channelWallet(30_000));
       expect(openInvoiceMsat()).toBe(0);
       vi.setSystemTime(start);
       resetSponsorAsks();
@@ -406,11 +424,13 @@ describe('only a proven "nothing was made" gives reserved room back', () => {
       vi.setSystemTime(start + 7_200_000 - 1_000);
       expect(openInvoiceMsat()).toBe(15_000_000);
       vi.setSystemTime(start + 7_200_000 + 1_000);
+      await readWallet(async () => channelWallet(30_000));
       expect(openInvoiceMsat()).toBe(0);
       vi.setSystemTime(start);
       resetSponsorAsks();
       await attempt('deposit', kept[5][2]);
       vi.setSystemTime(start + 86_400_000 + 1);
+      await readWallet(async () => channelWallet(30_000));
       expect(openInvoiceMsat()).toBe(0);
     } finally { vi.useRealTimers(); }
   });
@@ -436,5 +456,69 @@ describe('a late answer about an older deposit', () => {
     answer(funded);
     await reading;
     expect(openInvoiceMsat()).toBe(8_000_000);
+  });
+});
+
+describe('a request that takes all the room and fails without proof', () => {
+  it('invoice: its own error stays on screen while its hold keeps the room', async () => {
+    const wallet = channelWallet(30_000);
+    const source = {
+      wallet: async () => wallet,
+      invoiceCreate: async () => { throw { code: 'node', message: '/payments/invoice request failed: operation timed out' }; },
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    const invoice = async (msat: number) => {
+      try { return { ok: true as const, value: await guarded.invoiceCreate(msat, '') }; }
+      catch (e) { return { ok: false as const, error: e as { code: string; message: string } }; }
+    };
+    const unused = async (): Promise<never> => { throw new Error('unexpected'); };
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <WalletPage tab="receive" onTab={() => {}} onClose={() => {}}
+      wallet={wallet} moneyBlocked={false} spend={null} spendGate={null}
+      now={Date.now()} ownId={NODE} histories={[]} threadMessages={[]} nameOf={id => id}
+      actions={{ readInvoice: unused, pay: unused, keysend: unused, invoice: invoice as never, approve: unused }}
+      reads={{ messages: async () => [], fundingAddress: unused, invoiceStatus: async () => ({ state: 'waiting', amount_msat: null }) }} onRefresh={() => {}}
+      fundGate={fundingGate(NODE, wallet, false, 50_000)} />, host);
+    await flush();
+    const input = host.querySelector<HTMLInputElement>('[data-receive-amount], input[inputmode]')!;
+    input.value = '20000';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    host.querySelector<HTMLFormElement>('form.wallet-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(openInvoiceMsat()).toBe(20_000_000));
+    await flush();
+    expect(fundingGate(NODE, wallet, false, 50_000).full).toBe(true);
+    expect(host.querySelector('[data-receive-invoice]')).toBeNull();
+    const error = host.querySelector('[data-receive-error]');
+    expect(error).not.toBeNull();
+    expect(error!.textContent).toContain('operation timed out');
+  });
+
+  it('deposit: its own address can still be fetched when the box gives none with the deposit', async () => {
+    const ADDR = 'bc1qreserveddepositxxxxxxxxxxxxxxxxxxxxxx';
+    const started = { current_step: 'awaiting_funding', tier: 'full', funding_address: null,
+      funding_amount_sats_required: 10_000, funding_amount_sats_received: 0, funding_evidence: null, funded: false };
+    let state: unknown = null;
+    const fetched: number[] = [];
+    const source = {
+      wallet: async () => walletOf(40_000),
+      fundState: async () => state,
+      fundStart: async () => { state = started; return started; },
+      fundingAddress: async () => { fetched.push(1); return { address: ADDR, network: null, note: null }; },
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={guarded} ready={() => true} gate={() => fundingGate(NODE, walletOf(40_000), false, 50_000)} />, host);
+    await flush();
+    const amount = host.querySelector<HTMLInputElement>('#amount')!;
+    amount.value = '10000';
+    amount.dispatchEvent(new Event('input', { bubbles: true }));
+    host.querySelector<HTMLFormElement>('form.panel')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(openInvoiceMsat()).toBe(10_000_000));
+    expect(fundingGate(NODE, walletOf(40_000), false, 50_000).full).toBe(true);
+    await vi.waitFor(() => expect(host!.querySelector('code.address')?.textContent).toBe(ADDR));
+    expect(fetched).toHaveLength(1);
+    // Another box with no deposit of its own here is still refused at the ceiling.
+    await expect(fundingSource(() => source, () => ({ nodeId: '12'.repeat(32), exempt: true }), () => 50_000).fundingAddress()).rejects.toMatchObject({ code: BETA_CAP_REACHED });
   });
 });

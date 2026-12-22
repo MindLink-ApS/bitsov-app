@@ -1,0 +1,202 @@
+/**
+ * The ceiling under any order of events. A model box, as hard as it can be on this app: a wallet
+ * answer is the balance when it was asked (the oldest it could be) and may arrive late and in any
+ * order; a request that timed out may still exist at the box; gifts and invoices are paid while
+ * reads are out; the box can change; time passes.
+ *
+ * After every step, for each box: its balance plus everything still payable to it is at most the
+ * ceiling. At the end, once everything is settled, read and expired, the room is the whole room
+ * left: nobody is locked out for good.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fundingGate, fundingSource, openInvoiceMsat, readWallet, resetSponsorAsks } from '../src/control/fundingGate';
+import type { Source } from '../src/control/source';
+import type { WalletOverview } from '../src/control/types';
+import { logActivity, resetActivityLog } from '../src/control/wallet';
+
+const CAP = 50_000;
+const BOXES = ['a'.repeat(64), 'b'.repeat(64)];
+const walletOf = (sats: number): WalletOverview => ({ balance_msat: sats * 1000, lightning_outbound_msat: 0, channels: [] } as unknown as WalletOverview);
+
+/** Small seeded generator, so a failing sequence can be replayed by its seed. */
+function rng(seed: number) {
+  let x = seed >>> 0 || 1;
+  return (n: number) => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x % n; };
+}
+
+type Payable = { kind: 'invoice' | 'gift'; id: string; msat: number; expiresAtMs: number; paid: boolean; learned: boolean };
+type Box = { id: string; sats: number; items: Payable[]; source: Source };
+type Deferred = { box: Box; settle: () => void };
+
+function world(seed: number) {
+  const pick = rng(seed);
+  const deferred: Deferred[] = [];
+  const calls: Promise<unknown>[] = [];
+  let finished = 0;
+  const start = (p: Promise<unknown>) => { calls.push(p.catch(() => null).finally(() => { finished += 1; })); };
+  const log: string[] = [];
+  let counter = 0;
+  let current = 0;
+  const T0 = Date.now();
+  const mins = (ms: number) => Math.round((ms - T0) / 60000);
+  const state = () => `t=${mins(Date.now())} cur=${current} ` + boxes.map((b) => b.id[0] + ':' + b.sats + ' [' + b.items.map((i) => i.id.slice(0, 6) + '/' + i.msat / 1000 + (i.paid ? 'P' : '') + '@' + mins(i.expiresAtMs)).join(',') + ']').join(' ')
+    + ' holds=' + (JSON.parse(localStorage.getItem('bitsov.funding-holds') ?? '[]') as { id: string; msat: number; expiresAtMs: number; settledSeq?: number }[])
+      .map((h) => h.id.slice(0, 10) + '/' + h.msat / 1000 + '@' + mins(h.expiresAtMs) + (h.settledSeq !== undefined ? 'S' : '')).join(',') + ` def=${deferred.length}`;
+  const offerEnds = new Map<string, number>();
+  const later = <T,>(box: Box, run: (ok: (v: T) => void, fail: (e: unknown) => void) => void) =>
+    new Promise<T>((ok, fail) => deferred.push({ box, settle: () => run(ok, fail) }));
+
+  const boxes: Box[] = BOXES.map((id) => {
+    const box = { id, sats: 30_000 + 1_000 * (BOXES.indexOf(id) * 3), items: [] } as unknown as Box;
+    const outcome = () => pick(4); // 0, 1: answered; 2: timed out (made anyway); 3: refused (nothing made)
+    box.source = {
+      // The balance when asked; the answer comes when the test lets it.
+      wallet: () => { const snap = box.sats; return later(box, (ok) => ok(walletOf(snap))); },
+      // The offer link carries its gift amount, so the box makes exactly the gift the app read.
+      introductionRead: async (link: string) => {
+        if (!offerEnds.has(link)) offerEnds.set(link, Math.floor(Date.now() / 1000) + 3_600);
+        return { node_id: 'f'.repeat(64), starter: { gift_msat: Number(link.split('#')[1].split('.')[0]), expires_at: offerEnds.get(link) } };
+      },
+      invoiceCreate: (msat: number) => later(box, (ok, fail) => {
+        const o = outcome();
+        if (o === 3) return fail({ code: 'node', message: '/payments/invoice failed (400): refused' });
+        const id = `inv${counter += 1}`;
+        const expiresAtMs = Date.now() + 3_600_000;
+        box.items.push({ kind: 'invoice', id, msat, expiresAtMs, paid: false, learned: false });
+        if (o === 2) return fail({ code: 'node', message: '/payments/invoice request failed: operation timed out' });
+        ok({ bolt11: id, amount_msat: msat, note: null, expires_at_ms: expiresAtMs });
+      }),
+      sponsorRequest: (link: string) => later(box, (ok, fail) => {
+        const o = outcome();
+        if (o === 3) return fail({ code: 'sponsor_purse_exhausted', message: '/sponsor/request failed (409): sponsor_purse_exhausted' });
+        const id = `g${counter += 1}`.padEnd(64, '0');
+        const msat = Number(link.split('#')[1].split('.')[0]);
+        // The box never lets a gift invoice outlive its offer.
+        const expiresAtMs = Math.min(Date.now() + 3_600_000, (offerEnds.get(link) ?? 0) * 1000);
+        box.items.push({ kind: 'gift', id, msat, expiresAtMs, paid: false, learned: false });
+        if (o === 2) return fail({ code: 'node', message: '/sponsor/request request failed: operation timed out' });
+        ok({ payment_hash: id, amount_msat: msat, expires_at: Math.floor(expiresAtMs / 1000) });
+      }),
+      sponsorRequestStatus: async (hash: string) => {
+        const g = box.items.find((i) => i.kind === 'gift' && i.id === hash);
+        return { payment_hash: hash, state: g?.paid ? 'received' : 'waiting', amount_msat: g?.msat ?? 0 };
+      },
+      fundState: async () => null,
+    } as unknown as Source;
+    return box;
+  });
+
+  const guarded = fundingSource(() => boxes[current].source, () => ({ nodeId: boxes[current].id, exempt: true }), () => CAP);
+  const payable = (box: Box) => box.items.filter((i) => !i.paid && i.expiresAtMs > Date.now()).reduce((s, i) => s + i.msat, 0);
+  const check = (step: string) => {
+    for (const box of boxes) {
+      const end = box.sats * 1000 + payable(box);
+      if (end > CAP * 1000) throw new Error(`seed ${seed}: box ${box.id[0]} can end with ${end / 1000} sats > ${CAP} after ${step}\n${log.join('\n')}`);
+    }
+  };
+  const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
+
+  const steps: Record<string, () => Promise<void> | void> = {
+    invoice: () => start(guarded.invoiceCreate((1 + pick(30)) * 1_000_000, '')),
+    gift: () => start(guarded.sponsorRequest(`bitsov://introduce#${(5 + pick(20)) * 1_000_000}.${counter += 1}`)),
+    read: () => start(guarded.wallet()),
+    answer: () => { if (deferred.length) deferred.splice(pick(deferred.length), 1)[0].settle(); },
+    pay: () => {
+      const open = boxes.flatMap((b) => b.items.filter((i) => !i.paid && i.expiresAtMs > Date.now()).map((i) => [b, i] as const));
+      if (!open.length) return;
+      const [b, i] = open[pick(open.length)];
+      i.paid = true;
+      b.sats += i.msat / 1000;
+    },
+    learn: async () => {
+      const done = boxes.flatMap((b) => b.items.filter((i) => i.paid && !i.learned).map((i) => [b, i] as const));
+      if (!done.length) return;
+      const [b, i] = done[pick(done.length)];
+      i.learned = true;
+      if (i.kind === 'invoice') logActivity([{ id: `i:${i.id}`, at: Date.now(), kind: 'invoice', direction: 'in', msat: i.msat, who: null, status: 'paid', bolt11: i.id, expiresAt: i.expiresAtMs }] as never);
+      else if (b === boxes[current]) await guarded.sponsorRequestStatus(i.id);
+    },
+    box: () => { current = 1 - current; },
+    time: () => { vi.setSystemTime(Date.now() + pick(40) * 60_000); },
+  };
+  const names = Object.keys(steps);
+
+  return {
+    async run(n: number) {
+      for (let k = 0; k < n; k++) {
+        const name = names[pick(names.length)];
+        await steps[name]();
+        await flush();
+        log.push(name + ' ' + state());
+        check(`${k}: ${name}`);
+      }
+    },
+    /** Every answer given, every payment learned, two days later: the whole room is free again. */
+    async drain() {
+      // Answer everything, including reads the calls make again, until every call has ended.
+      for (let i = 0; i < 2_000 && (deferred.length || finished < calls.length); i++) {
+        if (deferred.length) deferred.shift()!.settle();
+        await flush();
+        log.push('drain ' + state());
+        check('drain');
+      }
+      expect(finished).toBe(calls.length);
+      vi.setSystemTime(Date.now() + 2 * 86_400_000);
+      for (const b of boxes) for (const i of b.items) if (i.paid && !i.learned && i.kind === 'invoice') {
+        i.learned = true;
+        logActivity([{ id: `i:${i.id}`, at: Date.now(), kind: 'invoice', direction: 'in', msat: i.msat, who: null, status: 'paid', bolt11: i.id, expiresAt: i.expiresAtMs }] as never);
+      }
+      const box = boxes[current];
+      const settled = readWallet(() => Promise.resolve(walletOf(box.sats)));
+      const reading = await settled;
+      return { box, gate: fundingGate(box.id, reading.wallet, true, CAP, openInvoiceMsat(), reading.askedSeq), log };
+    },
+  };
+}
+
+describe('the ceiling under any order of events', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); resetSponsorAsks(); resetActivityLog(); });
+  afterEach(() => { vi.useRealTimers(); resetSponsorAsks(); resetActivityLog(); });
+
+  it.each(Array.from({ length: 300 }, (_, i) => i + 1))('seed %i: never above the ceiling, never locked out', async (seed) => {
+    const w = world(seed);
+    await w.run(40);
+    const { box, gate } = await w.drain();
+    expect(openInvoiceMsat()).toBe(0);
+    expect(gate.roomMsat).toBe(Math.max(0, CAP - box.sats) * 1000);
+  });
+
+  it('the reviewed case: a gift settles while an earlier wallet answer is out; that answer gives no room', async () => {
+    let answer: (w: WalletOverview) => void = () => {};
+    let sats = 30_000;
+    let hash = '';
+    const source = {
+      wallet: () => { const snap = sats; return new Promise<WalletOverview>((ok) => { answer = (w) => ok(w ?? walletOf(snap)); }); },
+      introductionRead: async () => ({ node_id: 'f'.repeat(64), starter: { gift_msat: 15_000_000, expires_at: Math.floor(Date.now() / 1000) + 3_600 } }),
+      sponsorRequest: async () => { hash = '1'.repeat(64); return { payment_hash: hash, amount_msat: 15_000_000, expires_at: Math.floor(Date.now() / 1000) + 3_600 }; },
+      sponsorRequestStatus: async (h: string) => ({ payment_hash: h, state: 'received', amount_msat: 15_000_000 }),
+      invoiceCreate: async (msat: number) => ({ bolt11: 'lnbc1x', amount_msat: msat, note: null, expires_at_ms: Date.now() + 3_600_000 }),
+      fundState: async () => null,
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: BOXES[0], exempt: true }), () => CAP);
+    const gift = guarded.sponsorRequest('bitsov://introduce#x');
+    await Promise.resolve(); answer(walletOf(30_000));
+    await gift;
+    // An invoice is asked for: its wallet read goes out with 30,000 (before the gift is paid).
+    const invoice = guarded.invoiceCreate(20_000_000, '');
+    await Promise.resolve();
+    const early = answer;
+    // The gift is paid and learned; a later reading holds it and releases its hold.
+    sats = 45_000;
+    await guarded.sponsorRequestStatus(hash);
+    const later = guarded.wallet();
+    await Promise.resolve(); answer(walletOf(45_000));
+    await later;
+    // The early answer arrives now: it is stale, so the call reads again.
+    early(walletOf(30_000));
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    answer(walletOf(45_000));
+    const made = await invoice as { amount_msat: number };
+    expect(made.amount_msat).toBe(5_000_000);
+  });
+});
