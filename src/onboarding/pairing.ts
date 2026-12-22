@@ -63,6 +63,8 @@ export type NodeStatus = {
   retry_after_secs?: number | null;
   /** Somebody has a box behind this app. Null while startup has not looked yet; absent from an older host. */
   returning?: boolean | null;
+  /** A link to a box elsewhere was saved here but could not be read. */
+  link_unreadable?: boolean;
   /** The box on this computer is starting and has taken longer than a minute. */
   box_slow?: boolean;
   /** The box this app started has ended by itself and is not running yet again. */

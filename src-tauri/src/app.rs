@@ -405,6 +405,8 @@ struct NodeState {
     /// Whether somebody already has a box behind this app (`has_box`): read once per
     /// launch, before anything starts. `None` until then. Display only.
     returning: Mutex<Option<bool>>,
+    /// A link to a box elsewhere was saved here but could not be read at launch. Display only.
+    link_unreadable: AtomicBool,
     /// The box this app started is alive but has not answered for a health budget.
     box_slow: AtomicBool,
     /// This app is stopping its own box to start it again: its exit is no surprise.
@@ -1010,6 +1012,7 @@ impl NodeState {
             regtest_test_build: crate::network_policy::REGTEST_TEST_BUILD,
             retry_after_secs,
             returning: *self.returning.lock().unwrap(),
+            link_unreadable: self.link_unreadable.load(Ordering::SeqCst),
             box_slow: self.box_slow.load(Ordering::SeqCst),
             box_stopped,
             #[cfg(all(desktop, not(feature = "mobile")))]
@@ -1066,6 +1069,7 @@ impl NodeState {
             #[cfg(all(desktop, not(feature = "mobile")))]
             local_startup: AtomicBool::new(false),
             returning: Mutex::new(Some(false)),
+            link_unreadable: AtomicBool::new(false),
             box_slow: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
             box_stop_expected: AtomicBool::new(false),
@@ -1173,6 +1177,8 @@ struct Status {
     retry_after_secs: Option<u64>,
     /// Somebody has a box behind this app; `None` while startup has not looked yet.
     returning: Option<bool>,
+    /// The saved link to a box elsewhere could not be read: somebody's box, never a fresh start.
+    link_unreadable: bool,
     /// The box on this computer is starting and has taken longer than a health budget.
     box_slow: bool,
     /// The box this app started has ended by itself and is not started again yet.
@@ -1695,8 +1701,16 @@ fn has_box(app_data_dir: &Path) -> bool {
             let config = app_data_dir.join("konsensus.toml");
             config.try_exists().unwrap_or(true) && !local_owner::awaiting_identity(&config).unwrap_or(false)
         }
-        Err(_) => false,
+        Err(_) => true,
     }
+}
+
+/// What the page may know before anything starts. The link's own flag is set first, so no
+/// status read finds a returning owner without it.
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn note_box(state: &NodeState, app_data_dir: &Path) {
+    state.link_unreadable.store(remote_access::load_persisted(app_data_dir).is_err(), Ordering::SeqCst);
+    *state.returning.lock().unwrap() = Some(has_box(app_data_dir));
 }
 
 /// The port of a loopback `http://127.0.0.1:<port>/api/v1` base; `None` otherwise.
@@ -2304,7 +2318,10 @@ async fn attach_remote_with(
 #[cfg(all(desktop, not(feature = "mobile"), not(unix)))]
 async fn bootstrap_node(app: AppHandle) {
     let state = app.state::<NodeState>();
-    *state.returning.lock().unwrap() = Some(app.path().app_data_dir().is_ok_and(|dir| has_box(&dir)));
+    match app.path().app_data_dir() {
+        Ok(dir) => note_box(&state, &dir),
+        Err(_) => *state.returning.lock().unwrap() = Some(false),
+    }
     if state.signet_only {
         let dir = match app.path().app_data_dir() {
             Ok(dir) => dir,
@@ -2347,7 +2364,7 @@ async fn bootstrap_node(app: AppHandle) {
 async fn bootstrap_node_at(app: &AppHandle<impl tauri::Runtime>, app_data_dir: PathBuf) {
     let state = app.state::<NodeState>();
     let _startup = StartupFinished(&state.local_startup);
-    *state.returning.lock().unwrap() = Some(has_box(&app_data_dir));
+    note_box(&state, &app_data_dir);
     match remote_access::load_persisted(&app_data_dir) {
         Ok(Some(_)) => {
             if let Err(error) = connect_remote_at(&state, &app_data_dir, true).await {
