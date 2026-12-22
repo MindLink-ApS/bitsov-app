@@ -539,7 +539,7 @@ async fn a_box_that_is_not_this_apps_child_is_asked_only_whether_it_is_up() {
 // ---- a box left behind by an app that crashed ------------------------------
 
 /// Runs with no parent of ours. `polite` ends when asked; `paying` first settles what it has in
-/// hand; `stubborn` does not end. `old-runs` is there exactly while it runs.
+/// hand; `stubborn` does not end. `old-runs` is there exactly while it runs; `beats` grows meanwhile.
 const LEFTOVER: &str = r#"#!/bin/bash
 cd "$(dirname "$0")" || exit 9
 case "$1" in
@@ -548,7 +548,7 @@ case "$1" in
   stubborn) trap 'touch asked' TERM ;;
 esac
 touch old-runs
-while [ ! -f old-end ]; do sleep 0.02; done
+while [ ! -f old-end ]; do sleep 0.02; echo >> beats; done
 rm -f old-runs
 "#;
 
@@ -645,6 +645,11 @@ async fn a_leftover_whose_program_was_moved_or_deleted_is_still_known() {
             std::fs::rename(&program, old.b.dir.join("in-the-trash")).unwrap();
             std::fs::write(&program, "the new one").unwrap();
         }
+        // macOS holds a program up for about a second, once, when another file stands in its place.
+        // The app waits 35 s for a leftover; at a test's pace that second would be all of it.
+        let beats = || std::fs::metadata(old.b.dir.join("beats")).map_or(0, |m| m.len());
+        let before = beats();
+        old.b.until("it goes on after the change", |_| beats() >= before + 3).await;
         // Another start notes itself meanwhile, and clears away what has ended.
         leftover_box::note(&old.config(), std::process::id());
         assert!(leftover_box::test::noted(&old.config()).contains(&old.pid), "deleted: {deleted}");

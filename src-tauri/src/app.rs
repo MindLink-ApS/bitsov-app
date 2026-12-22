@@ -3192,6 +3192,7 @@ async fn authenticate(state: &NodeState, data_dir: &Path) -> Result<(), String> 
         *state.pairing_view.lock().unwrap() = PairingView::pending();
         *state.auth.lock().unwrap() = AuthMode::Unauthenticated;
         *state.token.lock().unwrap() = None;
+        *state.ready.lock().unwrap() = false;
     }
     let outcome = match pairing_ctx(state, data_dir) {
         Ok(ctx) if state.remote_mode.load(Ordering::SeqCst) => {
