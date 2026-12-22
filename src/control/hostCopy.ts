@@ -15,6 +15,7 @@ export const UPGRADE_FOR_ALL_IN = 'Upgrade the node to enforce an all-in message
 export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ...HOST_COPY_MONEY_DA,
   ['A contact approval requires the exact retry price.', 'En godkendelse af kontakten kræver den præcise pris for det nye forsøg.'],
+  ['Too many invoices in one read.', 'For mange fakturaer i én læsning.'],
   ['No app storage.', 'Appen har ikke sit lager klar.'],
   // The host shows this one itself, as a Mac notification, in the same two languages.
   ['BitSov keeps running so you can get messages and calls. Choose Quit BitSov in the menu to stop it.', 'BitSov kører videre, så du kan få beskeder og opkald. Vælg Afslut BitSov i menuen for at stoppe den.'],
