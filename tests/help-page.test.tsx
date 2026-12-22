@@ -252,9 +252,10 @@ describe('on screen', () => {
     expect(tab.getAttribute('aria-selected')).toBe('true');
   });
 
+  // A box elsewhere (remote): the phone answers are for it. A box on this Mac alone has none (help-for-a-friend).
   it.each(['en', 'da'] as const)('%s: a lost phone is one tap from the device list: See your devices opens Devices', async (lang) => {
     setLanguagePref(lang);
-    show(() => <ControlCenter source={sampleSource({ firstLiveMs: 1e9 })} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />);
+    show(() => <ControlCenter source={sampleSource({ firstLiveMs: 1e9 })} active ready remote error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />);
     await vi.waitFor(() => expect(mount.querySelector('[data-tab="help"]')).not.toBeNull());
     mount.querySelector<HTMLButtonElement>('[data-tab="help"]')!.click();
     await vi.waitFor(() => expect(mount.querySelector('[data-help-page]')).not.toBeNull());

@@ -15,10 +15,18 @@ export const HUB_TRUST_CARDS: readonly { heading: CopyKey; lines: readonly CopyK
   { heading: 'hubFeesHeading', lines: ['hubFees'] },
 ];
 
+/**
+ * A box on this Mac is never "locked" with its channel open: it is off when BitSov is quit or the
+ * Mac is off or asleep. Its channel's other side must wait LDK's default of 144 blocks (about a day)
+ * before an old state is final, so the risk is the same, in its own words.
+ */
+export const HUB_TRUST_CARDS_OWN_MAC: readonly { heading: CopyKey; lines: readonly CopyKey[] }[] =
+  HUB_TRUST_CARDS.map((card) => (card.heading === 'hubLockedHeading' ? { heading: 'hubOffHeading', lines: ['hubOffMac'] } : card));
+
 type Level = 2 | 3;
 
 /** `quietTitle`: opened from its ⓘ toggle, which already shows the title; it stays for screen readers only. */
-export function HubTrust(props: { level: Level; titleId?: string; onDismiss?: () => void; quietTitle?: boolean }) {
+export function HubTrust(props: { level: Level; titleId?: string; onDismiss?: () => void; quietTitle?: boolean; ownMac?: boolean }) {
   const fallbackId = createUniqueId();
   const titleId = () => props.titleId ?? fallbackId;
   return (
@@ -30,7 +38,7 @@ export function HubTrust(props: { level: Level; titleId?: string; onDismiss?: ()
         </Show>
       </div>
       <ul class="hub-trust-cards" role="list">
-        <For each={HUB_TRUST_CARDS}>
+        <For each={props.ownMac ? HUB_TRUST_CARDS_OWN_MAC : HUB_TRUST_CARDS}>
           {(card) => (
             <li class="hub-trust-card">
               <Dynamic component={`h${props.level + 1}`} class="hub-trust-card-title">{t(card.heading)}</Dynamic>
@@ -44,7 +52,7 @@ export function HubTrust(props: { level: Level; titleId?: string; onDismiss?: ()
 }
 
 /** An ⓘ button that shows and hides the disclosure. */
-export function HubTrustInfo(props: { level: Level; initiallyOpen?: boolean; onHide?: () => void }) {
+export function HubTrustInfo(props: { level: Level; initiallyOpen?: boolean; onHide?: () => void; ownMac?: boolean }) {
   const [open, setOpen] = createSignal(props.initiallyOpen ?? false);
   const panelId = createUniqueId();
   let toggle: HTMLButtonElement | undefined;
@@ -69,7 +77,7 @@ export function HubTrustInfo(props: { level: Level; initiallyOpen?: boolean; onH
       </button>
       <div id={panelId}>
         <Show when={open()}>
-          <HubTrust level={props.level} onDismiss={hide} quietTitle />
+          <HubTrust level={props.level} onDismiss={hide} quietTitle ownMac={props.ownMac} />
         </Show>
       </div>
     </div>
