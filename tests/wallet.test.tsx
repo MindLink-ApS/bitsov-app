@@ -1157,7 +1157,7 @@ describe('the Wallet page', () => {
     stubHost({ messages_list: () => [] });
     await openWallet();
     await vi.waitFor(() => expect($('[data-activity-empty="none"]')).not.toBeNull());
-    expect(text('[data-activity-empty]')).toBe('No payments yet. Receive');
+    expect(text('[data-activity-empty]')).toContain('No payments yet. Payments you send and receive in this app show here.');
     click('[data-activity-direction="in"]');
     await vi.waitFor(() => expect($('[data-activity-empty="filtered"]')).not.toBeNull());
     expect(text('[data-activity-empty]')).toBe('Nothing matches this filter.');
