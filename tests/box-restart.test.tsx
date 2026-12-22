@@ -10,6 +10,7 @@ import { nodePill } from '../src/control/state';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import type { CallQuote } from '../src/control/types';
 import { appDa } from '../src/appCopy';
+import { keepsThroughPolls } from './keepsThroughPolls';
 import { setLanguagePref, t } from '../src/i18n';
 import { START_STUCK_MS } from '../src/onboarding/BoxStarting';
 
@@ -33,7 +34,7 @@ async function open(end: BoxEnd | null, more: object = {}) {
   status = { ready: false, node_id: null, error: null, local_setup_needed: false, returning: true, box_slow: false, box_stopped: true, box_end: end, ...more };
   vi.stubGlobal('__TAURI_INTERNALS__', { transformCallback: () => 1, invoke: async (cmd: string) => {
     calls.push(cmd);
-    if (cmd === 'node_status') return status;
+    if (cmd === 'node_status') return structuredClone(status);
     if (cmd === 'pairing_status') return { state: 'starting', scopes: [], short_code: null, code_from_node: false, reason: null, remote: false, bootstrap: null };
     if (cmd === 'app_quit') return null;
     if (cmd === 'box_start_again') { status = { ...status, box_end: 'starting' }; return null; }
@@ -80,6 +81,15 @@ describe('the start page', () => {
     expect($('[data-box-start-again]')).toBeNull();
     expect(page().querySelectorAll('button')).toHaveLength(1);
     expect($('[data-app-quit]')).not.toBeNull();
+  });
+});
+
+describe('a poll', () => {
+  it('leaves the page of a box that could not be started as the person left it', async () => {
+    await open('not_started', { error: 'node start failed' });
+    $<HTMLDetailsElement>('[data-start-detail]')!.open = true;
+    $('[data-box-start-again]')!.focus();
+    await keepsThroughPolls(mount, poll);
   });
 });
 

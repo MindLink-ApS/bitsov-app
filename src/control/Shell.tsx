@@ -2347,7 +2347,8 @@ export function ControlCenter(props: Props) {
   });
   onCleanup(() => meetings.endLocal());
   // The host has ended the paid minutes with the box; the call ends here at once, saying why.
-  createEffect(on(() => props.boxStopped === true || restarting(props.boxEnd), (gone) => {
+  const boxGone = createMemo(() => props.boxStopped === true || restarting(props.boxEnd));
+  createEffect(on(boxGone, (gone) => {
     if (!gone) return;
     calls.boxStopped();
     meetings.endLocal(tr('caCallEndBoxStopped'));
