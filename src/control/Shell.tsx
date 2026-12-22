@@ -23,6 +23,10 @@ import { OwnerApprovalSheets } from './OwnerApprovalSheet';
 import { FirstSpendSheet, type FirstSpendChoice } from './FirstSpendSheet';
 import { createAmountDraft } from './amountDraft';
 import { t as tr, possessive, language, type CopyKey, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
+import { dataUrlOf, fitPicture, isPicture, megabytes, placeLine, type PlaceLine } from './photoFit';
+
+/** A picture made ready here: whether it was made smaller, its one line about place data, its preview, and where it was chosen. */
+type ChosenPhoto = { smaller: boolean; placeLine: PlaceLine; preview: string | null; place: string };
 import { CallRepairs } from './CallRepairs';
 import { checkFacts, PAYMENT_UNKNOWN_FINAL, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
 import { HOST_APPROVE_CONTACT_FIRST, hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
@@ -8174,7 +8178,8 @@ function Composer(props: {
   // A request refused for an unsaved recovery phrase: the same line, note and button as Receive.
   const [wordsHeld, setWordsHeld] = createSignal(false);
   const [weeklyHere, setWeeklyHere] = createSignal(false);
-  const noteCalm = () => noteSaid() === tr('weeklyApprovedPressSend');
+  // Calm, not an error: Send is the one thing left, or a chosen picture is being made ready.
+  const noteCalm = () => noteSaid() === tr('weeklyApprovedPressSend') || noteSaid() === tr('photoPreparing');
   // The weekly budget asked for here is approved and open: its card goes, and the one thing left
   // to press is Send (the words stayed in the field). Said once, in the field's own note.
   createEffect(on(() => weeklyHere() && props.actions.weeklyNeeded?.() === false, (done) => {
@@ -8206,7 +8211,17 @@ function Composer(props: {
   // The invoice just created here, offered to send in chat as an ordinary message.
   const [created, setCreated] = createSignal<InvoiceView | null>(null);
   // file
-  const [file, setFile] = createSignal<File | null>(null);
+  // The file that goes and, when it is a picture made ready here, what was found about it: one
+  // value with one setter, so the picture's facts never outlive (or outlast) its file.
+  const [chosen, setChosen] = createSignal<{ file: File; photo: ChosenPhoto | null } | null>(null);
+  const file = () => chosen()?.file ?? null;
+  const photo = () => chosen()?.photo ?? null;
+  const setFile = (f: File | null, p: ChosenPhoto | null = null) => setChosen(f ? { file: f, photo: p } : null);
+  /** The box and contact a picture is prepared for: its result lands only there. */
+  const photoPlace = () => `${props.ownId}\n${trackKey(props.track)}`;
+  /** A file goes only where it was prepared; a file that is not a prepared picture has no place. */
+  const photoHere = (f: File | null) => { const c = untrack(chosen); return !c?.photo || c.file !== f || c.photo.place === untrack(photoPlace); };
+  let photoPending = false;
   let fileInput: HTMLInputElement | undefined;
   let draftInput: HTMLTextAreaElement | undefined;
   const [emojiOpen, setEmojiOpen] = createSignal(false);
@@ -8321,6 +8336,13 @@ function Composer(props: {
     r?.rec.cancel();
   };
   onCleanup(dropRecording);
+  // Another contact, room or box: a picture still being prepared (or a prepared one) belongs to
+  // the place it was chosen for, so its late result is dropped and nothing of it stays here.
+  createEffect(on(photoPlace, () => {
+    attachmentEdit++;
+    if (untrack(photo)) { setFile(null); if (fileInput) fileInput.value = ''; }
+    if (photoPending) { photoPending = false; setNote(null); }
+  }, { defer: true }));
   // Leaving the window stops an active recording (clip stays as an unsent
   // preview). If the mic prompt is still open (`starting`), bump generation so
   // a late grant does not start capture while the user is not looking. Do not
@@ -10359,6 +10381,12 @@ function Composer(props: {
         {
           const frozenFile = file()!;
           const frozenCap = shown().msat!;
+          // Once more where it goes: a picture prepared for another box or contact never goes here.
+          if (!photoHere(frozenFile)) {
+            setFile(null); if (fileInput) fileInput.value = '';
+            setNote(tr('photoChooseAgain'));
+            break;
+          }
           const atPress = dialAtPress();
           const unreachable = await dialFirst(t, atPress.card, atPress.dial);
           r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.file(t, frozenFile, frozenCap);
@@ -10799,6 +10827,46 @@ function Composer(props: {
           attachmentEdit++;
           composerRevision++; withdrawSelf();
           const picked = e.currentTarget.files?.[0] ?? null;
+          // A picture is made to fit and cleared of place data first (photoFit); the bytes that
+          // come out are the ones priced, approved and sent. Another choice starts over.
+          if (picked && isPicture(picked)) {
+            const edit = attachmentEdit;
+            const place = photoPlace();
+            const input = e.currentTarget;
+            // Still the very choice, for the very box and contact it was made for.
+            const current = () => edit === attachmentEdit && place === untrack(photoPlace);
+            setFile(null);
+            setNote(tr('photoPreparing'));
+            photoPending = true;
+            void fitPicture(picked).then(async (fit) => {
+              if (!current()) return;
+              photoPending = false;
+              if (fit.kind === 'refused') {
+                input.value = '';
+                setNote(`${tr(fit.why === 'too_many_pixels' ? 'photoTooManyPixels' : fit.why === 'failed' ? 'photoNotMadeReady' : 'uiThatFileIsOver14MB', picked.name)} ${tr('photoTip')}`);
+                return;
+              }
+              const ready = fit.kind === 'not_picture' ? picked : fit.file;
+              if (ready.size > FILE_MAX_BYTES) {
+                input.value = '';
+                setNote(tr('uiThatFileIsOver14MB', picked.name));
+                return;
+              }
+              photoPending = true;
+              const preview = fit.kind === 'not_picture' || !fit.preview ? null : await dataUrlOf(ready).catch(() => null);
+              if (!current()) return;
+              photoPending = false;
+              composerRevision++; withdrawSelf();
+              setNote(null);
+              setFile(ready, fit.kind === 'not_picture' ? null : { smaller: fit.kind === 'smaller', placeLine: placeLine(fit), preview, place });
+            }, () => {
+              if (!current()) return;
+              photoPending = false;
+              input.value = '';
+              setNote(`${tr('uiThatFileIsOver14MB', picked.name)} ${tr('photoTip')}`);
+            });
+            return;
+          }
           // Said at once, before any price or Send: this file can never go.
           if (picked && picked.size > FILE_MAX_BYTES) {
             e.currentTarget.value = '';
@@ -10833,7 +10901,19 @@ function Composer(props: {
               <div class="file-chip" data-file-chip>
                 <Show when={file()} fallback={<span class="hint">{recording() ? tr('uiRecordingUpTo', duration(recording()?.rec.limitMs ?? VOICE_MAX_MS)) : tr('uiChooseAFileFor', props.name)}</span>}>
                   {(f) => (
-                    <Show when={voicePreview()} fallback={<span class="file-name">{f().name}</span>}>
+                    <Show when={voicePreview()} fallback={
+                      <Show when={photo()} fallback={<span class="file-name">{f().name}</span>}>
+                        {(p) => (
+                          <span class="photo-chip" data-photo-chip>
+                            <Show when={p().preview}>{(src) => <img class="photo-preview" src={src()} alt={tr('photoPreview')} data-photo-preview />}</Show>
+                            <span class="file-name">{f().name}</span>
+                            <Show when={p().smaller}><span class="hint" data-photo-smaller>{tr('photoMadeSmaller', megabytes(f().size, language()))}</span></Show>
+                            {/* Every picture that goes says one of these (photoFit `placeLine`). */}
+                            <span class="hint" data-photo-place={p().placeLine}>{tr(p().placeLine)}</span>
+                          </span>
+                        )}
+                      </Show>
+                    }>
                       <audio controls src={voicePreview()!} data-voice-preview aria-label={tr('uiVoiceNotePreview')} />
                     </Show>
                   )}

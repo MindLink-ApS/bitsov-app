@@ -403,6 +403,9 @@ label.field input {
 .file-panel .file-chip { min-width: 0; padding: 0; }
 .file-panel .file-chip > .hint:last-child { flex-basis: 100%; margin: 0; }
 .file-panel .file-chip .file-name { min-width: 0; }
+.file-panel .photo-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.file-panel .photo-preview { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; flex: none; }
+.file-panel .photo-chip .hint { flex-basis: 100%; margin: 0; }
 /* The picker opens over the chat, not under the bar, so nothing moves. */
 .composer-emoji-wrap { position: relative; flex: none; display: flex; }
 /* Fixed over the chat, outside the composer's scroll box; Shell places it above the emoji button. */

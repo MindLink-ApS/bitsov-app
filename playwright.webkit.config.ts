@@ -30,6 +30,7 @@ export default defineConfig({
     'pay-confirm-visible.spec.ts',
     'payment-cards.spec.ts',
     'phone-landscape.spec.ts',
+    'photo-fit.spec.ts',
     'rail-labels.spec.ts',
     'safe-areas*.spec.ts',
     'setup-words.spec.ts',
