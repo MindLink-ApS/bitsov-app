@@ -10873,7 +10873,9 @@ function NewTrack(props: {
   const [addrChecked, setAddrChecked] = createSignal(false);
   const addrLineId = createUniqueId();
   const addrRefused = () => (addrChecked() && addr().trim() ? addressRefusal(addr()) : null);
-  createEffect(on(() => props.ownId, (box) => {
+  // A memo: the app's status is read every few seconds, and the same box again changes nothing here.
+  const ownBox = createMemo(() => props.ownId);
+  createEffect(on(ownBox, (box) => {
     if (addrTyped) return;
     setAddr('');
     if (!box) return;

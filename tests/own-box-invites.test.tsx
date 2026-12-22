@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
+import { createSignal } from 'solid-js';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF } from '../src/control/ownerApproval';
@@ -13,6 +14,7 @@ import type { InviteOwnAsk, InviteOwnAsked } from '../src/control/types';
 let dispose: (() => void) | undefined;
 let mount: HTMLElement;
 afterEach(() => { dispose?.(); mount?.remove(); });
+let statusAgain: () => void = () => {};
 const B = 'b'.repeat(64);
 const D = 'd'.repeat(64);
 const ADDR = '203.0.113.5:9735';
@@ -45,7 +47,10 @@ function setup(caps: string[], registered = true) {
     : asked.kind === 'invite_accept' ? { kind: 'invite_accept' as const, inviter_pubkey: D, addr: ADDR }
       : { kind: 'invite_cancel' as const, invite_id: asked.terms.invite_id });
   mount = document.createElement('div'); document.body.appendChild(mount);
-  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+  // Each status read hands a new answer with the same box id.
+  const [read, setRead] = createSignal({ id: SAMPLE_OWN_ID });
+  statusAgain = () => setRead({ id: SAMPLE_OWN_ID });
+  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={read().id} firstRun={<span />} />, mount);
   return source;
 }
 const OWN = [OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_SELF, OWNER_DEVICE_LOCAL_INVITES];
@@ -144,4 +149,23 @@ it('over the link (phone or remote Mac) a box that takes invites only locally of
   await vi.waitFor(() => expect($('[data-invite-on-box]')).not.toBeNull());
   expect($('[data-invite-create]')).toBeNull();
   expect($('[data-invite-redeem]')).toBeNull();
+});
+
+it('own box: the stated invite stays up while the box status is read again and again', async () => {
+  const source = setup(OWN);
+  source.inviteAddressMine = async () => ADDR as never;
+  await openNew();
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Create invite'));
+  // The address is the app's own start address, not typed.
+  await vi.waitFor(() => expect($<HTMLInputElement>('[data-addr]')!.value).not.toBe(''));
+  const start = $<HTMLInputElement>('[data-addr]')!.value;
+  type('[data-invitee]', B);
+  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull());
+  for (let i = 0; i < 3; i++) { statusAgain(); await new Promise((done) => setTimeout(done, 20)); }
+  expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull();
+  expect($<HTMLInputElement>('[data-addr]')!.value).toBe(start);
+  $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
+  await vi.waitFor(() => expect(text('[data-invite-link] code')).toBe('bitsov://invite/tok'));
+  expect(source.inviteOwnApprove).toHaveBeenCalledTimes(1);
 });

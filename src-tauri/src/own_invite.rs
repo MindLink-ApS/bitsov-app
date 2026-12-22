@@ -11,7 +11,7 @@
 //!   nothing at the box.
 //! - `approve`: on the next press the host reads the request again, checks it
 //!   is unchanged and exactly what was shown, signs the box's bytes with
-//!   Touch ID (the sheet names the same node, address and end) and posts
+//!   Touch ID (the sheet names the act, the other person's code and the end) and posts
 //!   them. Approving is what carries out the act.
 //!
 //! The renderer never shapes or signs the bytes. A box without the capability
@@ -191,16 +191,76 @@ fn checked(value: &Value, client: &str, asked: &Asked, expected_peer: Option<&st
     Ok(view)
 }
 
-/// The Touch ID text, built only from the box's signed fields.
-pub(crate) fn prompt(kind: &str, t: &Terms) -> String {
-    let end = chrono::DateTime::from_timestamp(t.expiry_unix as i64, 0)
-        .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
-        .unwrap_or_else(|| "-".into());
-    let peer = owner_approval::short_key(&t.peer);
-    match kind {
-        "invite_create" => format!("Invite box {peer} · It dials {} · Until {end}", t.address),
-        "invite_accept" => format!("Accept the invite from box {peer} · Your box dials {} · Until {end}", t.address),
-        _ => format!("Cancel the invite for box {peer}"),
+/// The language of the Touch ID sheet. The page picks only which fixed
+/// wording is used; every name, code and date in it comes from the box's
+/// signed fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lang { En, Da }
+
+impl Lang {
+    pub(crate) fn from_page(lang: Option<&str>) -> Lang {
+        if lang == Some("da") { Lang::Da } else { Lang::En }
+    }
+}
+
+const CODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+/// The person code the app's screens compare aloud: the first 60 bits of a
+/// 64-character id in an alphabet without 0, 1, I and O, as three groups of
+/// four. None for anything that is no id. The same vectors pin the page's
+/// copy (`tests/fixtures/person-code.json`).
+pub(crate) fn person_code(id: &str) -> Option<String> {
+    let hex = id.trim().to_ascii_lowercase();
+    if !node_id(&hex) {
+        return None;
+    }
+    let groups: Vec<String> = (0..3)
+        .map(|g| {
+            let bits = u32::from_str_radix(&hex[g * 5..g * 5 + 5], 16).unwrap_or_default();
+            [15, 10, 5, 0].iter().map(|shift| CODE_ALPHABET[((bits >> shift) & 31) as usize] as char).collect()
+        })
+        .collect();
+    Some(groups.join(" "))
+}
+
+fn end_text<Tz: chrono::TimeZone>(expiry_unix: u64, tz: &Tz, lang: Lang) -> String {
+    use chrono::{Datelike, Timelike};
+    let Some(at) = chrono::DateTime::from_timestamp(expiry_unix as i64, 0).map(|d| d.with_timezone(tz)) else {
+        return "-".into();
+    };
+    let day = at.weekday().num_days_from_monday() as usize;
+    let month = at.month0() as usize;
+    match lang {
+        Lang::En => {
+            const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+            const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            format!("{} {} {} {:02}:{:02}", DAYS[day], at.day(), MONTHS[month], at.hour(), at.minute())
+        }
+        Lang::Da => {
+            const DAYS: [&str; 7] = ["man", "tir", "ons", "tor", "fre", "lør", "søn"];
+            const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "maj", "jun", "jul", "aug", "sep", "okt", "nov", "dec"];
+            format!("{} {}. {} {:02}:{:02}", DAYS[day], at.day(), MONTHS[month], at.hour(), at.minute())
+        }
+    }
+}
+
+/// The Touch ID text, built only from the box's signed fields: the act, the
+/// other person's code from the signed id, and the end in this Mac's time.
+pub(crate) fn prompt(kind: &str, t: &Terms, lang: Lang) -> String {
+    prompt_in(kind, t, lang, &chrono::Local)
+}
+
+pub(crate) fn prompt_in<Tz: chrono::TimeZone>(kind: &str, t: &Terms, lang: Lang, tz: &Tz) -> String {
+    // `checked` has already refused a view whose peer is no id.
+    let code = person_code(&t.peer).unwrap_or_else(|| "-".into());
+    let end = end_text(t.expiry_unix, tz, lang);
+    match (kind, lang) {
+        ("invite_create", Lang::En) => format!("Invite {code} to your box, until {end}"),
+        ("invite_create", Lang::Da) => format!("Inviter {code} til din boks, indtil {end}"),
+        ("invite_accept", Lang::En) => format!("Accept the invite from {code}, until {end}"),
+        ("invite_accept", Lang::Da) => format!("Tag imod invitationen fra {code}, indtil {end}"),
+        (_, Lang::En) => format!("Cancel the invite for {code}"),
+        (_, Lang::Da) => format!("Annuller invitationen til {code}"),
     }
 }
 
@@ -217,14 +277,6 @@ async fn own_client(state: &NodeState) -> Result<(String, DeviceSigningKey, Stri
     let (blob, key_id) = owner_approval::registered_key(state)?;
     weekly_budget::check_single_owner(state, &key_id, (now_ms() / 1000) as i64).await?;
     Ok((client, blob, key_id))
-}
-
-/// This Mac may make its own invites: a local pairing with an enrolled owner
-/// key on a box that takes them. Read before choosing the route.
-pub(crate) async fn offered(state: &NodeState) -> bool {
-    !state.remote_mode.load(Ordering::SeqCst)
-        && owner_approval::registered_key(state).is_ok()
-        && node_offers(state, CAPABILITY).await
 }
 
 /// The other node of an existing invite of this box, from its own list.
@@ -276,9 +328,9 @@ pub(crate) async fn ask_with(state: &NodeState, client: &str, asked: Asked) -> R
     })
 }
 
-pub(crate) async fn approve(state: &NodeState, op_id: &str, displayed: &str, asked: Asked) -> Result<Done, ActionError> {
+pub(crate) async fn approve(state: &NodeState, op_id: &str, displayed: &str, asked: Asked, lang: Lang) -> Result<Done, ActionError> {
     let (client, blob, key_id) = own_client(state).await?;
-    approve_with(state, &client, &key_id, op_id, displayed, asked, |message, reason| device_sign(blob, message, reason)).await
+    approve_with(state, &client, &key_id, op_id, displayed, asked, lang, |message, reason| device_sign(blob, message, reason)).await
 }
 
 /// The approval with an injected signer: tests pass a software key.
@@ -289,6 +341,7 @@ pub(crate) async fn approve_with<F, Fut>(
     op_id: &str,
     displayed: &str,
     asked: Asked,
+    lang: Lang,
     sign: F,
 ) -> Result<Done, ActionError>
 where
@@ -309,7 +362,7 @@ where
     {
         return Err(changed());
     }
-    let signature = sign(first.approval_message.clone(), prompt(asked.kind(), &first.invite)).await?;
+    let signature = sign(first.approval_message.clone(), prompt(asked.kind(), &first.invite, lang)).await?;
     let now_client = match &*state.auth.lock().unwrap() {
         AuthMode::Paired(session) => Some(session.client_id.clone()),
         _ => None,
@@ -350,4 +403,58 @@ fn carried_out(result: &Value, asked: Asked, signed: &Terms) -> Result<Done, Act
             Done::InviteCancel { invite_id }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The host's code is the page's code: both read the same vectors.
+    #[test]
+    fn person_code_matches_the_shared_vectors() {
+        let raw: Value = serde_json::from_str(include_str!("../../tests/fixtures/person-code.json")).unwrap();
+        let cases = raw["cases"].as_array().unwrap();
+        assert!(cases.len() >= 10);
+        for case in cases {
+            let id = case["id"].as_str().unwrap();
+            assert_eq!(person_code(id).as_deref(), case["code"].as_str(), "{id:?}");
+        }
+    }
+
+    fn terms(peer: &str) -> Terms {
+        // Fri 25 Dec 2026 12:00 UTC.
+        Terms { peer: peer.into(), address: "203.0.113.5:9735".into(), expiry_unix: 1_798_200_000, invite: "-".into() }
+    }
+
+    /// The sheet names the act, the code from the signed id and the end in
+    /// this Mac's time, in the app's language; never the raw id or address.
+    #[test]
+    fn the_sheet_names_the_act_and_the_person_code() {
+        let peer = "5cc02a7826680f999d5aa7eaa44449eb56d740e4fb786e3b80b434687037052c";
+        let utc = chrono::Utc;
+        let t = terms(peer);
+        assert_eq!(prompt_in("invite_create", &t, Lang::En, &utc), "Invite DM24 NY38 F29T to your box, until Fri 25 Dec 12:00");
+        assert_eq!(prompt_in("invite_create", &t, Lang::Da, &utc), "Inviter DM24 NY38 F29T til din boks, indtil fre 25. dec 12:00");
+        assert_eq!(prompt_in("invite_accept", &t, Lang::En, &utc), "Accept the invite from DM24 NY38 F29T, until Fri 25 Dec 12:00");
+        assert_eq!(prompt_in("invite_accept", &t, Lang::Da, &utc), "Tag imod invitationen fra DM24 NY38 F29T, indtil fre 25. dec 12:00");
+        assert_eq!(prompt_in("invite_cancel", &t, Lang::En, &utc), "Cancel the invite for DM24 NY38 F29T");
+        assert_eq!(prompt_in("invite_cancel", &t, Lang::Da, &utc), "Annuller invitationen til DM24 NY38 F29T");
+        // The end is shown in the Mac's own zone: 13 hours ahead it is Saturday.
+        let east = chrono::FixedOffset::east_opt(13 * 3600).unwrap();
+        assert_eq!(prompt_in("invite_create", &t, Lang::Da, &east), "Inviter DM24 NY38 F29T til din boks, indtil lør 26. dec 01:00");
+        for lang in [Lang::En, Lang::Da] {
+            let text = prompt_in("invite_create", &t, lang, &utc);
+            assert!(!text.contains(peer) && !text.contains("5cc02a") && !text.contains("203.0.113.5"), "{text}");
+            assert!(std::ffi::CString::new(text).is_ok(), "the sheet takes it");
+        }
+    }
+
+    /// Only "da" picks the Danish wording; anything else from the page is English.
+    #[test]
+    fn the_page_only_picks_between_the_fixed_wordings() {
+        assert_eq!(Lang::from_page(Some("da")), Lang::Da);
+        for other in [None, Some("en"), Some("DA"), Some("da\n"), Some("Invite someone else")] {
+            assert_eq!(Lang::from_page(other), Lang::En);
+        }
+    }
 }

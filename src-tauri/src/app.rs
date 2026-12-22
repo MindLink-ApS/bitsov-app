@@ -12015,10 +12015,11 @@ async fn invite_own_approve(
     op_id: String,
     approval_message: String,
     asked: own_invite::Asked,
+    lang: Option<String>,
 ) -> Result<own_invite::Done, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    own_invite::approve(state.inner(), &op_id, &approval_message, asked).await
+    own_invite::approve(state.inner(), &op_id, &approval_message, asked, own_invite::Lang::from_page(lang.as_deref())).await
 }
 
 /// `POST /invites/accept`.
@@ -32199,7 +32200,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(inv_signed(&node), 0, "asking signs and creates nothing");
         let signed = Arc::new(Mutex::new(None));
         let record = signed.clone();
-        let done = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked.clone(), |message, reason| {
+        let done = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked.clone(), own_invite::Lang::En, |message, reason| {
             *record.lock().unwrap() = Some((message, reason));
             std::future::ready(Ok("3045".to_string()))
         }).await.unwrap();
@@ -32207,7 +32208,8 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let (message, reason) = signed.lock().unwrap().clone().unwrap();
         assert_eq!(message, shown.approval_message);
         assert!(message.ends_with(&format!("\ninvite_address:{INV_ADDR}\ninvite_expiry_unix:{expiry_unix}\ninvite:-\nself_approval:true")), "{message}");
-        assert!(reason.starts_with("Invite box cccccc…cccccc · It dials 203.0.113.5:9735 · Until "), "{reason}");
+        assert!(reason.starts_with(&format!("Invite {} to your box, until ", own_invite::person_code(C).unwrap())), "{reason}");
+        assert!(!reason.contains("cccc"), "only the code names the person: {reason}");
         assert_eq!(inv_signed(&node), 1);
     }
 
@@ -32227,7 +32229,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             // Nor on the second press, whatever the renderer passes back.
             let prompted = Arc::new(AtomicBool::new(false));
             let flag = prompted.clone();
-            let r = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, "x", asked, move |_, _| {
+            let r = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, "x", asked, own_invite::Lang::En, move |_, _| {
                 flag.store(true, Ordering::SeqCst);
                 std::future::ready(Ok("3045".to_string()))
             }).await;
@@ -32247,8 +32249,8 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let shown = own_invite::ask_with(&node.state, "c1", asked).await.unwrap();
         assert_eq!((shown.peer.as_str(), shown.address.as_str()), (D, INV_ADDR));
         assert!(shown.approval_message.contains(&format!("\ninvite:{}\n", blake3::hash(b"tok-abc").to_hex())));
-        let done = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked, |_, reason| {
-            assert!(reason.starts_with("Accept the invite from box dddddd…dddddd · Your box dials 203.0.113.5:9735 · Until 2030-03-17"), "{reason}");
+        let done = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked, own_invite::Lang::En, |_, reason| {
+            assert!(reason.starts_with(&format!("Accept the invite from {}, until ", own_invite::person_code(D).unwrap())), "{reason}");
             std::future::ready(Ok("3045".to_string()))
         }).await.unwrap();
         assert_eq!(done, own_invite::Done::InviteAccept { inviter_pubkey: D.into(), addr: INV_ADDR.into() });
@@ -32261,7 +32263,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let asked = own_invite::Asked::InviteCancel { invite_id: "inv-1".into() };
         let shown = own_invite::ask_with(&node.state, "c1", asked).await.unwrap();
         assert_eq!(shown.peer, C);
-        let done = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap();
+        let done = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked, own_invite::Lang::En, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap();
         assert_eq!(done, own_invite::Done::InviteCancel { invite_id: "inv-1".into() });
         // Not in the list: nothing is asked.
         let before = node.targets().len();
@@ -32275,13 +32277,13 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     async fn own_box_invite_failed_after_signing_asks_for_a_new_press() {
         let (node, _dir) = inv_node(true, D, None, true);
         let shown = own_invite::ask_with(&node.state, "c1", own_invite::create_terms(C, INV_ADDR, 72).unwrap()).await.unwrap();
-        let e = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked.clone(), |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap_err();
+        let e = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked.clone(), own_invite::Lang::En, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap_err();
         assert_eq!(e.code, "invite_not_done");
         assert_eq!(e.message, "No invite was made. Press again to ask your box anew.");
         assert_eq!(inv_signed(&node), 1, "one post, no retry");
         assert_eq!(node.targets().iter().filter(|t| *t == "POST /pair/approval-request").count(), 1, "not asked again by itself");
         // The used-up operation is not signed again: a second press on it is refused before Touch ID.
-        assert!(own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked, |_, _| -> std::future::Ready<Result<String, ActionError>> { unreachable!("no Touch ID for a used-up operation") }).await.is_err());
+        assert!(own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked, own_invite::Lang::En, |_, _| -> std::future::Ready<Result<String, ActionError>> { unreachable!("no Touch ID for a used-up operation") }).await.is_err());
         assert_eq!(inv_signed(&node), 1);
     }
 
