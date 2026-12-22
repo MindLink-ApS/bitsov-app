@@ -282,3 +282,40 @@ it('own box: while Touch ID is up, the name stands folded and is the one kept wi
   const sent = JSON.stringify(JSON.parse(localStorage.getItem('bitsov.invites.sent.v1') ?? '{}'));
   expect(sent).toContain('"name":"Bo"');
 });
+
+it('own box: an id pasted with spaces around it is the same person, as the box reads it', async () => {
+  const source = setup(OWN);
+  const real = source.inviteOwnAsk;
+  // The box states the id as it reads it: trimmed.
+  source.inviteOwnAsk = vi.fn(async (r) => ({ ...await real(r), peer: B }));
+  await openNew();
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
+  type('[data-invitee]', `  ${B}\n`);
+  type('[data-addr]', ADDR);
+  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull());
+  expect(mount.textContent).not.toContain('The box answered about someone else');
+});
+
+it('own box: an approval whose answer was lost never says nothing was made; reading the box settles it and shows the link', async () => {
+  const source = setup(OWN);
+  source.inviteOwnApprove = vi.fn(async () => { throw { code: 'invite_unknown', message: 'We do not know whether the invite was made. Check again before you make a new one.' }; }) as never;
+  source.inviteOwnSettle = vi.fn(async (asked: InviteOwnAsked) => ({ kind: 'invite_create' as const, invite_id: 'inv-9', invite_link: 'bitsov://invite/listed',
+    invitee: asked.kind === 'invite_create' ? asked.terms.invitee_pubkey : B, expires_at_ms: EXPIRY * 1000 })) as never;
+  await openNew();
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
+  type('[data-invitee]', B);
+  type('[data-invitee-name]', 'Bo');
+  type('[data-addr]', ADDR);
+  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-lost="invite_create"]')).not.toBeNull());
+  expect(mount.textContent).toContain('We do not know whether the invitation was made.');
+  expect(mount.textContent).not.toContain('No invite was made');
+  $<HTMLButtonElement>('[data-invite-check]')!.click();
+  await vi.waitFor(() => expect(text('[data-invite-link] details code')).toBe('bitsov://invite/listed'));
+  expect(source.inviteOwnSettle).toHaveBeenCalledWith({ kind: 'invite_create', terms: { invitee_pubkey: B, addr: ADDR, expiry_unix: EXPIRY } }, { peer: B, address: ADDR, expiry_unix: EXPIRY, invite: '-' }, true);
+  expect(source.inviteOwnApprove).toHaveBeenCalledTimes(1);
+  expect($('[data-invite-lost]')).toBeNull();
+});

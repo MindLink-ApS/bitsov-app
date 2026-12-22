@@ -20,7 +20,7 @@ const PROVEN_UNPAID = new Set([
   // The node's call time limit, or its limit on the hang-up: refused before this minute or offer was paid.
   'call_duration_cap', 'call_closing_above_limit',
   // Refused by the host before any reservation or request for this call.
-  'call_unsupported', 'call_needs_contact',
+  'call_unsupported', 'call_needs_contact', 'call_not_admitted',
   // A new call's offer the host gave up before anything was reserved, journaled or sent.
   'call_not_started',
   // The box approval ends before this call could: refused by the host before dispatch.

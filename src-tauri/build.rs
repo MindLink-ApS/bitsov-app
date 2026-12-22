@@ -134,6 +134,7 @@ fn main() {
             "first_contact_self_withdraw",
             "invite_own_ask",
             "invite_own_approve",
+            "invite_own_settle",
             "weekly_budget_open",
             "owner_device_keys",
             "add_device",

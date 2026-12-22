@@ -103,7 +103,7 @@ import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
-import type { InviteOwnAsk, InviteOwnRequest, PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
+import type { InviteOwnAsk, InviteOwnDone, InviteOwnRequest, PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
 import {
   doorCard,
   gateWords,
@@ -720,18 +720,19 @@ export function ControlCenter(props: Props) {
   const loadPrice = async (t: TrackRef) => {
     if (!track() || trackKey(track()!) !== trackKey(t)) return;
     const read = ++quoteRead;
+    const asked = askNow();
     setQuote(null);
     setQuoteError(undefined);
     try {
       const q = await source.priceQuote((t as { id: string }).id);
       // An answer for a chat that was left, or for an older read, is old news: nothing is taken from it.
       if (read !== quoteRead || !track() || trackKey(track()!) !== trackKey(t)) return;
-      if (recipientOffline(q.send_unavailable)) sawOffline(t);
+      if (recipientOffline(q.send_unavailable)) sawOffline(t, asked);
       setQuote(q);
     } catch (error) {
       if (read !== quoteRead || !track() || trackKey(track()!) !== trackKey(t)) return;
       setQuoteError({ error });
-      if (recipientOffline(error)) sawOffline(t);
+      if (recipientOffline(error)) sawOffline(t, asked);
     }
   };
   const [roomQuote, setRoomQuote] = createSignal<RoomQuote | null>(null);
@@ -1125,25 +1126,33 @@ export function ControlCenter(props: Props) {
       if (touchSendFirstEnabled() && revision === overviewRevision) setOverviewConfirmed(false);
     }, () => revision === overviewRevision);
   };
-  // The list may be older than a refusal: "connected now" is said only from a read begun after the last one.
-  let offlineRefusals = 0;
+  // A contacts list and a refusal as offline each speak of the moment they were asked. One count
+  // orders all those questions, so the answer to the newest question is the one that is told,
+  // whatever order the answers come in.
+  let questions = 0;
+  const askNow = () => ++questions;
+  let listAsked = 0;
   let refusalReadAt = 0;
-  // Who was refused as offline since the list was read, and when (a count). Only about that person:
-  // a refusal says nothing about anyone else.
+  // Who was refused as offline since the list was asked for, and when that question was asked. Only
+  // about that person: a refusal says nothing about anyone else.
   const [refusedSince, setRefusedSince] = createSignal<Record<string, number>>({});
-  const sawOffline = (t: TrackRef) => {
-    if (t.kind !== 'peer') return;
-    const at = ++offlineRefusals;
-    setRefusedSince((all) => ({ ...all, [t.id.toLowerCase()]: at }));
+  /** `asked` is `askNow()` from before the question: a list asked for later already knows better. */
+  const sawOffline = (t: TrackRef, asked: number) => {
+    if (t.kind !== 'peer' || asked < listAsked) return;
+    const id = t.id.toLowerCase();
+    setRefusedSince((all) => ({ ...all, [id]: Math.max(all[id] ?? 0, asked) }));
     // At most one extra read in five seconds: a read can lead to a quote that is refused again.
     // The regular read does the rest.
     if (Date.now() - refusalReadAt < 5000) return;
     refusalReadAt = Date.now();
     void loadPeers();
   };
-  const loadPeers = (): Promise<void> => { const seen = offlineRefusals; return attempt('peers', () => source.peers(), (value) => {
+  const loadPeers = (): Promise<void> => { const asked = askNow(); return attempt('peers', () => source.peers(), (value) => {
+    // An older read that answers late does not replace a newer list.
+    if (asked < listAsked) return;
+    listAsked = asked;
     setPeers(value);
-    setRefusedSince((all) => (Object.keys(all).length === 0 ? all : Object.fromEntries(Object.entries(all).filter(([, at]) => at > seen))));
+    setRefusedSince((all) => (Object.keys(all).length === 0 ? all : Object.fromEntries(Object.entries(all).filter(([, at]) => at > asked))));
     setPeersLoaded(true);
     if (!track() && !phoneLayout()) openAtStart(value);
   }); };
@@ -1621,11 +1630,11 @@ export function ControlCenter(props: Props) {
   createEffect(on(() => props.active && caps().energy, (on) => void (on && loadEnergy()), { defer: false }));
   createEffect(on(() => props.active && caps().membrane, (on) => void (on && loadMembrane()), { defer: false }));
 
-  // Opening a track: clear its unread count, load history, quote its cost.
+  // Opening a track: load history, quote its cost. Its unread count is cleared by the effect
+  // above, and only once someone looks: a chat picked at a background start stays unread.
   createEffect(
     on(track, (t) => {
       if (!t || !props.active) return;
-      readTrack(trackKey(t));
       quoteRead++;
       setQuote(null);
       setQuoteError(undefined);
@@ -1910,13 +1919,14 @@ export function ControlCenter(props: Props) {
   };
   /** Run one action (`about`: the person it goes to). An approval error re-reads the window; the caller shows the rest. */
   const act = async <T,>(run: () => Promise<T>, about?: TrackRef): Promise<Outcome<T>> => {
+    const asked = askNow();
     setPairingBlockingActions(n => n + 1);
     try {
       return { ok: true, value: await run() };
     } catch (e) {
       const error = asActionError(e);
       // Sent to them, so it is news about them whatever chat is open now: a card about it stays in theirs.
-      if (about && recipientOffline(error)) sawOffline(about);
+      if (about && recipientOffline(error)) sawOffline(about, asked);
       if (needsApproval(error) || error.code === 'spend_refused' || error.code === 'grant_ended') void loadSpend();
       // Only the box's own refusal holds Send. spend_locked is this app's local approval
       // (closed or changed mid-send); approving again changes nothing in the hold key, so
@@ -2128,11 +2138,16 @@ export function ControlCenter(props: Props) {
   /** The most answering costs, as each ringing call's card shows it (none on a free reply or before its price is read). */
   const shownCeilings = new Map<string, number | null>();
   /** `undefined`: the card is still reading it; `null`: the card shows no figure (free reply, or no price could be read). */
-  const shownCeiling = (callId: string, msat: number | null | undefined) => { if (msat === undefined) shownCeilings.delete(callId); else shownCeilings.set(callId, msat); };
+  // Keyed by caller and call id, as calls are told apart: two callers may use the same call id.
+  const shownCeiling = (peer: string, callId: string, msat: number | null | undefined) => {
+    const key = `${peer}:${callId}`;
+    if (msat === undefined) shownCeilings.delete(key); else shownCeilings.set(key, msat);
+  };
   /** For a call's banner: the card's figure at the moment the banner is sent, or nothing. */
-  const shownCeilingOf = (callId: string) => (): string | null | undefined => {
-    if (!shownCeilings.has(callId)) return undefined;
-    const msat = shownCeilings.get(callId);
+  const shownCeilingOf = (peer: string, callId: string) => (): string | null | undefined => {
+    const key = `${peer}:${callId}`;
+    if (!shownCeilings.has(key)) return undefined;
+    const msat = shownCeilings.get(key);
     return msat == null ? null : fmtAmount(msat, 'up');
   };
   const revealIncoming = (id: string, peer: string) => {
@@ -2287,6 +2302,8 @@ export function ControlCenter(props: Props) {
     quote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
     signal: async (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => {
       const r = await act(() => source.callSignal(peer, kind, plaintext, maxMsat, minutes, maxHangupMsat));
+      // Their box has not opened for a call from this one: said with their name, in the call's own words.
+      if (!r.ok && r.error.code === 'call_not_admitted') return { ok: false, error: { ...r.error, message: tr('callNotOpened', peerPlainName(peer)) } };
       if (!r.ok && (needsApproval(r.error) || r.error.code === 'grant_ended' || r.error.code === 'spend_refused' || /token lacks.*spend|403/i.test(r.error.message))) setCallApproval(true);
       void loadBudget();
       void loadWallet();
@@ -2339,7 +2356,7 @@ export function ControlCenter(props: Props) {
       const stopping = callStoppingId(view);
       if (stopping) notifications?.callStopping(stopping, () => callStoppingLive(callView(), stopping, Date.now()));
       notifications?.callSettled();
-      if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.callId));
+      if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.peer, view.callId));
     },
     onMissed: call => {
       missedCalls.add(call, openKey() === `peer:${call.peer}` && document.hasFocus() && !contextOpen() && walletTab() === null);
@@ -2349,7 +2366,7 @@ export function ControlCenter(props: Props) {
       setWaitingCalls(views);
       notifications?.callSettled();
       for (const view of views) if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) {
-        notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.callId));
+        notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.peer, view.callId));
       }
     },
     onStreams: (local, remote) => setCallStreams({ local, remote }),
@@ -2400,6 +2417,7 @@ export function ControlCenter(props: Props) {
     quote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
     signal: async (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => {
       const r = await act(() => source.callSignal(peer, kind, plaintext, maxMsat, minutes, maxHangupMsat));
+      if (!r.ok && r.error.code === 'call_not_admitted') return { ok: false, error: { ...r.error, message: tr('callNotOpened', peerPlainName(peer)) } };
       void loadBudget();
       void loadWallet();
       return r;
@@ -2656,7 +2674,10 @@ export function ControlCenter(props: Props) {
       void loadBudget();
       return { ...approvalResult(r), readsFrom };
     },
-    doorQuote: (peer) => source.firstContactQuote(peer).catch((error) => { if (recipientOffline(error)) sawOffline({ kind: 'peer', id: peer }); throw error; }),
+    doorQuote: (peer) => {
+      const asked = askNow();
+      return source.firstContactQuote(peer).catch((error) => { if (recipientOffline(error)) sawOffline({ kind: 'peer', id: peer }, asked); throw error; });
+    },
     dialDoor: async (step) => {
       try {
         await source.frontDoorOpen(step.link, false);
@@ -5311,7 +5332,7 @@ export function openPeerKeepingDraft(current: TrackRef | null, peer: string, ope
 export function CallPanel(props: {
   waiting?: boolean;
   /** Reports the most answering costs as this card shows it, so a banner can say the same figure. */
-  shownCeiling?: (callId: string, msat: number | null | undefined) => void;
+  shownCeiling?: (peer: string, callId: string, msat: number | null | undefined) => void;
   answerBlocked?: boolean;
   /** A phone that cannot spend: Answer waits with these words, and Decline only stops the ring here. */
   answerGate?: string | null;
@@ -5441,7 +5462,7 @@ export function CallPanel(props: {
     if (most !== null) return most;
     return noPrice() ? null : undefined;
   };
-  createEffect(() => { const id = v().callId; const most = bannerCeiling(); if (id) props.shownCeiling?.(id, most); });
+  createEffect(() => { const id = v().callId; const peer = v().peer; const most = bannerCeiling(); if (id && peer) props.shownCeiling?.(peer, id, most); });
   /** The owner's own name for them, or Unknown contact: never a remote claim or an id on the card. */
   const person = () => callPersonName(v().peer);
   const who = () => person().name;
@@ -6943,6 +6964,8 @@ type PayReview =
  */
 /** The least height an overlay above the field stays usable at: its search row and a few rows. */
 const OVERLAY_MIN_ROOM = 180;
+/** The same least height in root text heights, so it grows with larger text. */
+const OVERLAY_MIN_ROWS_REM = 8;
 
 function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'end', clear?: HTMLElement): () => void {
   const gap = 8, edge = 8;
@@ -6963,7 +6986,9 @@ function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'e
     // the smallest phone; with very large text it is not, and the overlay may reach over the bar
     // instead of shrinking to nothing.
     const head = anchor.closest('.track')?.querySelector(':scope > .track-head')?.getBoundingClientRect();
-    const usable = Math.min(0.4 * layoutH, OVERLAY_MIN_ROOM);
+    // The least usable height grows with the text: a search row and a few rows of choices at this size.
+    const rem = parseFloat(getComputedStyle(root).fontSize) || 16;
+    const usable = Math.min(0.4 * layoutH, Math.max(OVERLAY_MIN_ROOM, OVERLAY_MIN_ROWS_REM * rem));
     const ceiling = head && top - gap - edge - head.bottom >= usable ? Math.max(viewTop, head.bottom) : viewTop;
     pop.style.setProperty('--overlay-room', `${Math.max(0, top - gap - ceiling - edge)}px`);
     pop.style.bottom = `${layoutH - (top - gap)}px`;
@@ -11362,7 +11387,8 @@ function NewTrack(props: {
     const asked = askRevision;
     const ask = await props.source.inviteOwnAsk(request);
     if (!active || asked !== askRevision) return null;
-    if (request.kind === 'create' && ask.peer.toLowerCase() !== request.invitee.toLowerCase()) throw { code: 'invalid', message: tr('meetStatedOther') };
+    // Compared as the host reads an id (trimmed, lower case): spaces around a pasted id are not another person.
+    if (request.kind === 'create' && ask.peer.trim().toLowerCase() !== request.invitee.trim().toLowerCase()) throw { code: 'invalid', message: tr('meetStatedOther') };
     return ask;
   };
   const [inviteeName, setInviteeName] = createSignal('');
@@ -11396,7 +11422,8 @@ function NewTrack(props: {
       else await action();
     } catch (e) {
       const err = asActionError(e);
-      setErrs(which, err.message);
+      // A lost answer is said once, by the panel that can find out.
+      if (err.code !== 'invite_unknown' || !lost()) setErrs(which, err.message);
       if (!props.ownInvites && needsApproval(err)) await props.actions.approve();
     }
     setBusy(false);
@@ -11420,9 +11447,22 @@ function NewTrack(props: {
       // The box uses up the stated act when it is approved: whatever happens, the
       // next press asks anew. Nothing is asked or signed again by itself.
       let done;
-      try { done = await props.source.inviteOwnApprove(a.op_id, a.approval_message, a.asked); } finally { setOwnAsk(null); }
-      // The one press said the code matches, for the very id the box stated: kept with that person.
-      if (done.kind !== 'invite_cancel') markVerified(a.peer);
+      setLost(null);
+      try { done = await props.source.inviteOwnApprove(a.op_id, a.approval_message, a.asked); }
+      catch (e) {
+        // The answer was lost: the act may have happened. Kept, to be settled by reading the box.
+        if (asActionError(e).code === 'invite_unknown') setLost({ which, ask: a, invited, inviting, form, known, knownBefore: before?.has(a.peer.toLowerCase()) ?? true });
+        throw e;
+      } finally { setOwnAsk(null); }
+      applyDone(done, { ask: a, invited, inviting, form, known, before });
+    });
+  };
+  /** What an approved invite act did, kept and shown. */
+  const applyDone = (done: InviteOwnDone, at: { ask: InviteOwnAsk; invited: string; inviting: string; form: number; known: boolean; before: ReadonlyMap<string, unknown> | null | undefined }) => {
+    const { ask: a, invited, inviting, form, known, before } = at;
+    // The one press said the code matches, for the very id the box stated: kept with that person.
+    if (done.kind !== 'invite_cancel') markVerified(a.peer);
+    {
       if (done.kind === 'invite_create') {
         rememberInvite(props.ownId, done.invitee, invited, done.expires_at_ms, { made: Date.now(), present: props.connectedNow(done.invitee), known });
         setCancelled(false);
@@ -11437,6 +11477,25 @@ function NewTrack(props: {
         setMade(null);
         setCancelled(true);
       }
+    }
+  };
+  /** An approved act whose answer was lost, until reading the box settles it. */
+  const [lost, setLost] = createSignal<{ which: 'create' | 'redeem'; ask: InviteOwnAsk; invited: string; inviting: string; form: number; known: boolean; knownBefore: boolean } | null>(null);
+  /** Read what the box lists now: the act was done (shown as if answered), or it was not (said so). */
+  const checkLost = () => {
+    const l = lost();
+    if (!l) return;
+    void run(l.which, async () => {
+      const signed = { peer: l.ask.peer, address: l.ask.address, expiry_unix: l.ask.expiry_unix, invite: '-' };
+      let done;
+      try { done = await props.source.inviteOwnSettle(l.ask.asked, signed, l.knownBefore); }
+      catch (e) {
+        // The box says it was not done: that is an answer, and the form is there again.
+        if (asActionError(e).code === 'invite_not_done') setLost(null);
+        throw e;
+      }
+      setLost(null);
+      applyDone(done, { ask: l.ask, invited: l.invited, inviting: l.inviting, form: l.form, known: l.known, before: null });
     });
   };
   /** Cancelling the invite just made: asked and shown like creating it. */
@@ -11486,6 +11545,7 @@ function NewTrack(props: {
   );
   const daysLine = () => tr(hours() === 24 ? 'ca1Day' : hours() === 72 ? 'ca3Days' : 'ca7Days');
   const stating = (which: 'create' | 'redeem') => ownAsk()?.which === which && ownAsk()!.ask.kind !== 'invite_cancel';
+  const losing = (which: 'create' | 'redeem') => lost()?.which === which;
   const [renaming, setRenaming] = createSignal(false);
   // Whether the approval brings a Touch ID sheet, by the host's own rule; not known means it does.
   const [prompts, setPrompts] = createSignal(true);
@@ -11501,6 +11561,21 @@ function NewTrack(props: {
     if (which === 'create') { setRequestText(''); setInviteeName(''); } else setToken('');
     setStopped(which);
   };
+  /**
+   * A lost answer: what we know, and one way to find out (reading only). It stands alone, with who it
+   * is about: a new invitation is not offered before this one is known.
+   */
+  const LostCheck = (p: { which: 'create' | 'redeem' }) => (
+    <Show when={lost()?.which === p.which ? lost() : null}>
+      {(l) => (
+        <div class="approval" data-invite-lost={l().ask.kind}>
+          <p data-invite-lost-who>{who(l().ask.kind === 'invite_accept' ? l().inviting : l().invited)}</p>
+          <p>{tr(l().ask.kind === 'invite_create' ? 'inviteUnknownCreate' : l().ask.kind === 'invite_accept' ? 'inviteUnknownAccept' : 'inviteUnknownCancel')}</p>
+          <button type="button" class="primary" data-invite-check disabled={busy()} onClick={checkLost}>{tr('inviteCheckAgain')}</button>
+        </div>
+      )}
+    </Show>
+  );
   /**
    * The stated act, in the box's own signed fields. The code is worked out from the id
    * the box states, so comparing it and pressing once is the whole check.
@@ -12014,7 +12089,7 @@ function NewTrack(props: {
             }}
           >
             <Show when={showLegacyIntroductionUi}><h2>{tr('meetAddTitle')}</h2></Show>
-            <Show when={!stating('create') && !made()} fallback={<Show when={stating('create')}><Answered which="create" line={`${who(inviteeName())} · ${daysLine()}`} /></Show>}>
+            <Show when={!stating('create') && !made() && !losing('create')} fallback={<Show when={stating('create')}><Answered which="create" line={`${who(inviteeName())} · ${daysLine()}`} /></Show>}>
               {/* Once read, the long text goes away: nobody has to look at an id. */}
               <Show when={asked().ok} fallback={<>
                 <p class="hint">{tr('meetAddHint')}</p>
@@ -12053,7 +12128,7 @@ function NewTrack(props: {
               </button>
             </Show>
             <OwnConfirm which="create" />
-            <Show when={made()}>
+            <Show when={losing('create') ? null : made()}>
               {(m) => (
                 <div class="artifact" data-invite-link>
                   <p data-meet-ready role="status">{tr('meetReady', who(m().name))}</p>
@@ -12088,6 +12163,7 @@ function NewTrack(props: {
             <Show when={errs.create && errs.create !== MONEY_NOT_READY ? errs.create : null}>
               {(e) => <SoftError message={e()} summary={inviteProblem(e(), 'create')} data="invite-create-error" />}
             </Show>
+            <LostCheck which="create" />
           </form>
           </Show>
 
@@ -12127,7 +12203,7 @@ function NewTrack(props: {
             }}
           >
             <Show when={showLegacyIntroductionUi}><h2>{tr('caAcceptAnInvite')}</h2></Show>
-            <Show when={!stating('redeem') && !redeemed()} fallback={<Show when={stating('redeem')}><Answered which="redeem" line={tr('caInviteLink')} /></Show>}>
+            <Show when={!stating('redeem') && !redeemed() && !losing('redeem')} fallback={<Show when={stating('redeem')}><Answered which="redeem" line={tr('caInviteLink')} /></Show>}>
               <p class="hint">{tr('caPasteABitsovInviteLinkSomeoneSentYouYour')}</p>
               <textarea data-invite-token rows={3} placeholder={tr('caInviteLink')} value={token()} onInput={(e) => { if (route(e.currentTarget.value)) return; setStopped(null); setToken(e.currentTarget.value); }} aria-label={tr('caInviteLink')} />
               <button type="submit" class="primary" classList={{ money: !ready() }} data-invite-accept-submit disabled={props.moneyBlocked || busy() || (ready() ? !token().trim() : waiting())}>
@@ -12156,6 +12232,7 @@ function NewTrack(props: {
             <Show when={errs.redeem && errs.redeem !== MONEY_NOT_READY ? errs.redeem : null}>
               {(e) => <SoftError message={e()} summary={inviteProblem(e(), 'redeem')} data="invite-redeem-error" />}
             </Show>
+            <LostCheck which="redeem" />
           </form>
           </Show>
         </div>

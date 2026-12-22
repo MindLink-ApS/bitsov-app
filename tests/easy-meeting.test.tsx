@@ -430,6 +430,86 @@ describe('an approval never shows another person than it signs', () => {
   });
 });
 
+describe('an approval whose answer was lost', () => {
+  const unknown = { code: 'invite_unknown', message: 'We do not know whether the invite was made. Check again before you make a new one.' };
+  const lose = async (job: 'add' | 'accept', settle: () => Promise<unknown>) => {
+    const source = await open(job, (s) => {
+      s.inviteOwnApprove = vi.fn(async () => { throw unknown; });
+      s.inviteOwnSettle = vi.fn(settle) as never;
+    });
+    if (job === 'add') type('[data-invitee]', addRequest(BO, 'Bo'));
+    else {
+      await vi.waitFor(() => expect(text('[data-invite-accept-submit]')).toBe('Next'));
+      type('[data-invite-token]', inviteText(LINK, ANNA, 'Anna'));
+    }
+    press(job === 'add' ? '[data-invite-create-submit]' : '[data-invite-accept-submit]');
+    await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
+    press('[data-invite-own-approve]');
+    await vi.waitFor(() => expect($('[data-invite-lost]')).not.toBeNull());
+    return source;
+  };
+  const buttons = () => [...mount.querySelectorAll('[data-meet-page] .new-grid button')].map((b) => b.textContent);
+
+  it.each(['add', 'accept'] as const)('stands alone with who it is about, one line and one button (%s)', async (job) => {
+    await lose(job, async () => { throw unknown; });
+    expect(text('[data-invite-lost-who]')).toBe(job === 'add' ? 'Bo' : 'Anna');
+    expect(buttons()).toEqual(['Check with your box']);
+    expect(mount.querySelectorAll('[data-meet-page] .new-grid input, [data-meet-page] .new-grid textarea')).toHaveLength(0);
+    // Said once.
+    expect($('[data-meet-page]')!.textContent!.split('We do not know').length - 1).toBe(1);
+    // Leaving and coming back keeps it: a second invitation is not offered before this one is known.
+    press('[data-meet-back]');
+    await pick(job);
+    expect(buttons()).toEqual(['Check with your box']);
+    // Still not known after a check: still there, and nobody is confirmed.
+    press('[data-invite-check]');
+    await new Promise((done) => setTimeout(done, 30));
+    expect(buttons()).toEqual(['Check with your box']);
+    expect(verifyState(job === 'add' ? BO : ANNA)).toBe('unverified');
+  });
+
+  it('the link is found: the finished invitation, for the same person', async () => {
+    const source = await lose('add', async () => ({ kind: 'invite_create', invite_id: 'i9', invite_link: LINK, invitee: BO, expires_at_ms: EXPIRY * 1000 }));
+    press('[data-invite-check]');
+    await vi.waitFor(() => expect(text('[data-meet-ready]')).toBe('The invitation for Bo is ready.'));
+    expect($('[data-invite-lost]')).toBeNull();
+    expect(text('[data-invite-link] details code')).toBe(LINK);
+    expect(text('[data-invite-link] [data-person-code="own"]')).toBe(ownCode);
+    expect(verifyState(BO)).toBe('verified');
+    expect(source.inviteOwnApprove).toHaveBeenCalledTimes(1);
+  });
+
+  it('it was not made: said so, and the form is there again', async () => {
+    await lose('add', async () => { throw { code: 'invite_not_done', message: 'No invite was made. Press again to ask your box anew.' }; });
+    press('[data-invite-check]');
+    await vi.waitFor(() => expect($('[data-invite-create-submit]')).not.toBeNull());
+    expect($('[data-invite-lost]')).toBeNull();
+    expect($('[data-invite-create]')!.textContent).toContain('No invite was made');
+    expect($<HTMLInputElement>('[data-invitee-name]')!.value).toBe('Bo');
+    expect(verifyState(BO)).toBe('unverified');
+  });
+
+  it('an accept that did go through: the inviter by name, confirmed', async () => {
+    await lose('accept', async () => ({ kind: 'invite_accept', inviter_pubkey: ANNA, addr: ADDR }));
+    press('[data-invite-check]');
+    await vi.waitFor(() => expect(text('[data-redeemed-line]')).toContain('Anna is saved'));
+    expect(petnameOf(ANNA)).toBe('Anna');
+    expect(verifyState(ANNA)).toBe('verified');
+  });
+
+  it('says it in Danish', async () => {
+    setLanguagePref('da');
+    const source = await open('add', (s) => { s.inviteOwnApprove = async () => { throw unknown; }; });
+    type('[data-invitee]', addRequest(BO, 'Bo'));
+    press('[data-invite-create-submit]');
+    await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
+    press('[data-invite-own-approve]');
+    await vi.waitFor(() => expect(text('[data-invite-lost]')).toContain('Vi ved ikke, om invitationen blev lavet. Tjek, før du laver en ny.'));
+    expect(text('[data-invite-check]')).toBe('Tjek med din boks');
+    expect(source).toBeTruthy();
+  });
+});
+
 it('accepting without the code screen keeps the claimed name, and says it is not confirmed', async () => {
   await open('accept', (source) => {
     const overview = source.nodeOverview;
