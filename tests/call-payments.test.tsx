@@ -11,7 +11,10 @@
  * what was paid and what was released.
  */
 import { readFileSync } from 'node:fs';
-import { callHoldMsat } from '../src/control/ringBudget';
+import { join } from 'node:path';
+import { callHoldMsat, callReservationMsat } from '../src/control/ringBudget';
+import { BETA_SPEND_BOUNDS, weeklyBudgetTerms } from '../src/control/ownerApproval';
+import { firstBudgetDefault } from '../src/control/state';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import { sourceRelativePath } from './fixtures/sourceRelativePath';
@@ -3121,6 +3124,82 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect($('[data-call-box-ceiling]')!.getAttribute('data-call-box-ceiling')).toBe(String(callHoldMsat(QUOTE, 10)));
     expect($('[data-call-box-ceiling]')!.textContent).toContain('up to 10 minutes');
     expect($('[data-call-box-ceiling]')!.textContent).toContain('at most');
+  });
+
+  /**
+   * Two new friends, a box the app just made: the weekly budget approved (one approval),
+   * the contact's own budget set by the first message, then Ring. The call limit and the
+   * minute price are read from the settings the app writes for a new box, so a change there
+   * shows here.
+   */
+  const written = (() => {
+    const src = readFileSync(join(__dirname, '..', 'src-tauri', 'src', 'local_owner.rs'), 'utf8');
+    const minutes = Number(/"calls":\s*\{"max_call_minutes":\s*(\d+)/.exec(src)?.[1]);
+    const price = Number(/"pricing":\s*\{"call_block_msat":\s*([\d_]+)/.exec(src)?.[1]?.replace(/_/g, ''));
+    return { minutes, price };
+  })();
+  function freshBox(minutes: number): { host: ReturnType<typeof stubHost>; quote: CallQuote; terms: ReturnType<typeof weeklyBudgetTerms>; contact: number; firstMessage: number; hold: number } {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    vi.stubEnv('VITE_BETA_SPEND_LIMITS', '1');
+    const quote: CallQuote = { ...QUOTE, block_msat: written.price, reservation_max_msat: 240 * (written.price + FEE) };
+    // The weekly budget as the card asks it on a beta box (12 500 a day, 6 000 a call), approved.
+    const terms = weeklyBudgetTerms({ VITE_BETA_SPEND_LIMITS: '1' }, BETA_SPEND_BOUNDS);
+    // The contact's own budget, set by the first message (one message paid from it).
+    const firstMessage = 3_000;
+    const contact = firstBudgetDefault({ kind: 'first', again: false, suggest: 0, ceiling: terms.weekly_msat } as never, null, firstMessage);
+    const grant: NodeGrantSummary = {
+      expires_at_ms: Date.now() + 86_400_000, budget_msat: terms.daily_msat, remaining_msat: terms.daily_msat - firstMessage,
+      per_call_max_msat: terms.per_call_max_msat, envelopes: null,
+      recipient_left_msat_by_recipient: { [A]: contact - firstMessage },
+      breakers: { limits: { max_msat_per_10_minutes: BETA_SPEND_BOUNDS.max_msat_per_10_minutes }, reserved_msat_last_10_minutes: firstMessage },
+    } as never;
+    const host = stubHost({ minutes, grant, quote,
+      budget: () => ({
+        paused: false, autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null },
+        waiting_for_owner: false, preset: 'careful', ceiling_msat: terms.weekly_msat, spent_msat: firstMessage,
+        unsettled_msat: 0, rows: [], presets: [], window_ms: 86_400_000, max_daily_msat: terms.daily_msat, node_grant: grant,
+        spend_bounds: { ...BETA_SPEND_BOUNDS, reported: true },
+        box_budget: { daily_msat: terms.daily_msat, day_left_msat: terms.daily_msat - firstMessage, weekly_msat: terms.weekly_msat, week_left_msat: terms.weekly_msat - firstMessage },
+      }),
+      replies: { node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+        lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), capabilities: [], max_call_minutes: minutes }) } });
+    return { host, quote, terms, contact, firstMessage, hold: callHoldMsat(quote, minutes)! };
+  }
+
+  it.each([
+    ['the limit the app writes for a new box', (): number => written.minutes],
+    ['20 minutes', (): number => 20],
+  ] as const)('two new friends on a box the app made (%s): Ring rings with no second approval, and the first minute is paid', async (_name, limit) => {
+    const minutes = limit();
+    expect(Number.isInteger(minutes) && minutes > 0).toBe(true);
+    expect(written.price).toBeGreaterThan(0);
+    const { host, quote, terms, contact, firstMessage, hold } = freshBox(minutes);
+    // The whole call fits the contact's budget and each bound the box reports, with the exact hold.
+    expect(hold).toBeLessThanOrEqual(contact - firstMessage);
+    expect(hold).toBeLessThanOrEqual(terms.per_call_max_msat);
+    expect(hold).toBeLessThanOrEqual(BETA_SPEND_BOUNDS.daily_max_msat - firstMessage);
+    expect(hold).toBeLessThanOrEqual(BETA_SPEND_BOUNDS.max_msat_per_10_minutes - firstMessage);
+    expect(written.price + FEE).toBeLessThanOrEqual(BETA_SPEND_BOUNDS.per_payment_max_msat);
+    await openShell();
+    const callId = await ringAndAnswer(host);
+    expect(host.used('spend_request')).toHaveLength(0);
+    expect(host.used('call_signal')[0].args).toMatchObject({ kind: 400, minutes: { max_hold_msat: callReservationMsat(quote, minutes) } });
+    await vi.waitFor(() => expect(host.used('call_block')).toHaveLength(1));
+    expect(host.used('call_block')[0].args).toEqual({ peer: A, call_id: callId, seq: 0 });
+    expect(host.node.reservation!.spent_msat).toBe(written.price + FEE);
+  });
+
+  it('a box made elsewhere with the node\'s 60 minutes: the first call asks one approval for its whole hold, and nothing is placed', async () => {
+    const { host, contact, firstMessage, hold } = freshBox(60);
+    expect(hold).toBe(60 * (written.price + FEE) + QUOTE.offer_msat! + QUOTE.offer_max_routing_fee_msat + 6_000);
+    expect(hold).toBeGreaterThan(contact - firstMessage);
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect(mount.textContent).toContain(`The call to Robin costs at most ${amount(hold, 'up')}.`));
+    expect(host.used('call_signal')).toHaveLength(0);
+    expect(host.used('call_block')).toHaveLength(0);
   });
 
   it('on a box that renews the hold, the box\'s figure is the first hold only, and the whole call\'s most is said with it', async () => {
