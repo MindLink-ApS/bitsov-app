@@ -227,7 +227,10 @@ async fn within_caps(state: &NodeState, asked: &Asked) -> Result<String, ActionE
         return Err(owner_contact::unavailable());
     }
     let grant = read_grant(state).await?.ok_or_else(grant::ended)?;
-    grant.check(max_msat, Some(recipient), now_ms())?;
+    // As the node and `do_first_contact_request`: the send this approval
+    // covers is capped by its total, at most 100 sats and the signed
+    // per-payment limit, never by the messaging cap.
+    grant.check_under(grant::PaymentCap::FirstContact(max_msat), max_msat, Some(recipient), now_ms())?;
     if contact_budget_msat < max_msat || contact_budget_msat > grant.budget_msat || max_msat > FIRST_CONTACT_MAX_MSAT {
         return Err(ActionError::invalid("The contact budget must cover this first message within the node's grant."));
     }

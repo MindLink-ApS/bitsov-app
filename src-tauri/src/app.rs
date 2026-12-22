@@ -31637,6 +31637,12 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     /// when it offers that and this pairing holds the only one (node #818).
     /// The returned flag turns true once an approval was posted.
     fn fc_self_node(offered: bool, owners: &[&str]) -> (Fake, tempfile::TempDir, Arc<AtomicBool>) {
+        fc_self_node_capped(offered, owners, None)
+    }
+
+    /// [`fc_self_node`] whose grant reports `message_cap` as the node's
+    /// per-message payment cap (the 6-sat messaging cap on a real node).
+    fn fc_self_node_capped(offered: bool, owners: &[&str], message_cap: Option<u64>) -> (Fake, tempfile::TempDir, Arc<AtomicBool>) {
         let approved = Arc::new(AtomicBool::new(false));
         let single = owners == [FC_KEY];
         let keys = serde_json::json!({"device_approvals": "enabled", "owner_device_count": owners.len(), "owner_device_root": true,
@@ -31673,8 +31679,9 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 "GET" if p == format!("/pair/first-contact-grant/ab12?recipient={C}") => {
                     let mut v = serde_json::json!({"grant_op_id": "ab12", "recipient": C, "state": "pending", "approval_window_secs": 120, "approval": null});
                     if posted.load(Ordering::SeqCst) {
+                        let cap = current.lock().unwrap()["request"]["terms"]["max_total_msat"].as_u64().unwrap_or(10000);
                         v["state"] = "approved".into();
-                        v["approval"] = serde_json::json!({"recipient": C, "max_total_msat": 10000, "expires_at": now + 120,
+                        v["approval"] = serde_json::json!({"recipient": C, "max_total_msat": cap, "expires_at": now + 120,
                             "granted_by": format!("device:{FC_KEY}")});
                     }
                     reply(&v)
@@ -31685,6 +31692,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let (node, dir, g1) = g1_node_with(&["read", "receive"], Some(route));
         *g1.first_contact.lock().unwrap() = Some((200, serde_json::json!({})));
         g1.grant.lock().unwrap()["per_recipient_msat"] = serde_json::json!({C: 50_000});
+        if let Some(cap) = message_cap { g1.grant.lock().unwrap()["message_per_payment_max_msat"] = cap.into(); }
         (node, dir, approved)
     }
 
@@ -31804,6 +31812,44 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(compose_bodies(&node).is_empty());
     }
 
+    /// A real first message through a hub costs about 12 sats all in
+    /// (admission + message + routing). Under the node's 6-sat messaging cap,
+    /// a first contact is capped as the node caps it: its approved total, at
+    /// most 100 sats (as `do_first_contact_request`). 12 and 100 sats are
+    /// approved and armed; 101 is refused before anything is signed; an
+    /// ordinary message to a known contact keeps the 6-sat cap.
+    #[tokio::test]
+    async fn first_contact_self_uses_the_first_contact_cap_not_the_message_cap() {
+        for (cap, approves) in [(12_000u64, true), (100_000, true), (100_001, false)] {
+            let (node, _dir, approved) = fc_self_node_capped(true, &[FC_KEY], Some(6_000));
+            g1_approved(&node, 500_000).await;
+            let budget = cap.max(50_000) + 50_000;
+            let asked = first_contact_self::Asked { recipient: C.into(), max_total_msat: cap, budget_msat: Some(budget) };
+            let request = serde_json::json!({"kind": "first_contact", "terms": {"recipient": C, "max_total_msat": cap, "budget_msat": budget}});
+            let view = owner_approval::create(&node.state, request).await.unwrap();
+            let shown = view["approval_message"].as_str().unwrap().to_owned();
+            let press = first_contact_self::SendPress::for_test(&node.state);
+            let result = first_contact_self::self_approve_with(&node.state, Some(&press), "c1", FC_KEY, FC_OP, &shown, asked, |_, _| {
+                std::future::ready(Ok("3045".to_string()))
+            }).await;
+            if approves {
+                let armed = result.unwrap_or_else(|e| panic!("{cap} msat: {} {}", e.code, e.message));
+                assert!(armed.ready, "{cap}");
+                assert_eq!(armed.request.max_total_msat, cap);
+                assert!(approved.load(Ordering::SeqCst), "{cap}");
+            } else {
+                assert!(result.is_err(), "{cap} msat is above the first-contact cap");
+                assert_eq!(fc_approve_posts(&node), 0, "{cap}");
+            }
+        }
+        // An ordinary message still has the node's 6-sat cap.
+        let (node, _dir, _) = fc_self_node_capped(true, &[FC_KEY], Some(6_000));
+        g1_approved(&node, 500_000).await;
+        let grant = read_grant(&node.state).await.unwrap().unwrap();
+        grant.check(6_000, Some(A), now_ms()).unwrap();
+        assert_eq!(grant.check(6_001, Some(A), now_ms()).unwrap_err().code, "grant_per_call");
+    }
+
     /// The owner left the chat or changed the draft during the prompt: the
     /// press is withdrawn, and the signature made under it is never posted, so
     /// nothing is armed and the node's one-use grant is not spent.
@@ -31862,25 +31908,23 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     }
 
     /// A Mac that runs its own box talks to it locally (paired, not remote).
-    /// It never holds an owner device key there: enrolling one is remote-only
-    /// here and the node takes it only over a Noise session. The node marks a
-    /// first contact for self approval only for the pairing that holds the
-    /// box's only owner device key, and takes the approval only over Noise, so
-    /// it never asks this Mac to approve its own first contact and Send cannot
-    /// loop on a refused self approval. Even if a node did mark one, Send here
-    /// reads no key, signs and posts nothing, and sends nothing.
+    /// It can hold the box's enrolled owner key, so the node may mark its first
+    /// contact for self approval; but the box takes an owner approval only over
+    /// the remote (Noise) link, so this app does not try one locally. Send here
+    /// reads no key, signs and posts nothing, and sends nothing. (Letting the
+    /// box take this approval locally is a node change, not made here.)
     #[tokio::test]
     async fn first_contact_self_never_runs_on_a_local_owner_mac() {
         let (node, _dir, approved) = fc_self_node(true, &[FC_KEY]);
         g1_approved(&node, 500_000).await;
         assert!(!node.state.remote_mode.load(Ordering::SeqCst));
         assert!(matches!(*node.state.auth.lock().unwrap(), AuthMode::Paired(_)));
-        // No owner device key can be enrolled from here.
+        // Enrolling another device from here is remote-only too.
         for input in [add_device::JoinInput::StartSecond {}, add_device::JoinInput::Status] {
             assert!(add_device::join(&node.state, input).await.is_err());
         }
         assert!(!node.targets().iter().any(|t| t.contains("/pair/device-key")), "nothing enrolled or read");
-        // A node that marked it anyway: one press, refused before any key, signature or post.
+        // The node marks it (this pairing holds the only owner key): one press, refused before any key, signature or post.
         let view = owner_approval::create(&node.state, fc_request()).await.unwrap();
         assert_eq!(view["self_approval"], true);
         let shown = view["approval_message"].as_str().unwrap().to_owned();
