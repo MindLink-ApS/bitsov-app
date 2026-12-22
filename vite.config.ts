@@ -240,6 +240,13 @@ export function devPort(env: Record<string, string | undefined>): number {
   return port >= 1024 && port <= 65535 ? port : 1420;
 }
 
+// The beta funding cap per box, in sats: a whole positive number, or "" (off,
+// the default). Only a mainnet beta build sets it; no packaging script does yet.
+export function betaFundingCapFlag(env: Record<string, string | undefined>): string {
+  const value = (env.VITE_BETA_FUNDING_CAP_SATS ?? '').trim();
+  return /^[1-9]\d*$/.test(value) ? value : '';
+}
+
 // Tauri desktop dev server. strictPort: a taken port fails instead of moving,
 // so devUrl always matches.
 // The assistant entry is not the window Tauri shows at startup.
@@ -255,6 +262,7 @@ export default defineConfig({
     'import.meta.env.VITE_TOUCH_SEND_FIRST': JSON.stringify(touchSendFirstFlag(process.env)),
     'import.meta.env.VITE_KNOCK_IN_SEND': JSON.stringify(knockInSendFlag(process.env)),
     'import.meta.env.VITE_PASTE_ON_WELCOME': JSON.stringify(pasteOnWelcomeFlag(process.env)),
+    'import.meta.env.VITE_BETA_FUNDING_CAP_SATS': JSON.stringify(betaFundingCapFlag(process.env)),
     __APP_COMMIT__: JSON.stringify(appCommit(process.env)),
     __APP_VERSION__: JSON.stringify(appVersion()),
   },

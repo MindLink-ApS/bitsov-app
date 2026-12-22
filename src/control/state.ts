@@ -1,5 +1,6 @@
 import { cleanSelfName, shownSelfName } from './selfName';
 import { hostText, RECIPIENT_OFFLINE } from './hostCopy';
+import { offlineLine, recipientOffline, type Reach } from './offlineWords';
 import { t as tr } from '../i18n';
 import { t, possessive } from '../i18n';
 import { isChainUnavailable, MONEY_NOT_READY } from './readiness';
@@ -230,25 +231,13 @@ export function peerNotReadyMessage(error: unknown, name: string): string | null
 }
 
 /**
- * The recipient's node is offline. The host passes the node's refusal on as
- * `<path> failed (<status>): Recipient is offline. ...` (a quote read may add
- * a `Quote unavailable: ` prefix); the node's own text starts with
- * "Recipient is offline", the same text the host's send path matches on.
- */
-export function recipientOffline(error: unknown): boolean {
-  const text = typeof error === 'string' ? error
-    : error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message : '';
-  return /(?:^|\bfailed \(\d{3}\): )Recipient is offline\b/.test(text);
-}
-
-/**
  * A failed price read in plain words, in the app's language: the chain, the
  * peer's readiness or an offline recipient. Null for anything else, so the
  * caller says its own generic line; host text never reaches the composer.
  */
-export function quoteProblemMessage(error: unknown, name: string, neverReached = false): string | null {
+export function quoteProblemMessage(error: unknown, name: string, now: Reach = { connected: false, reached: true }): string | null {
   if (isChainUnavailable(error)) return tr('chainUnavailable');
-  if (recipientOffline(error)) return t(neverReached ? 'contactNotReachedYet' : 'caContactOfflineTryWhenOnline', name);
+  if (recipientOffline(error)) return offlineLine('price', now, name);
   return peerNotReadyMessage(error, name);
 }
 

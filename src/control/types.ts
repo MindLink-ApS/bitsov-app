@@ -488,6 +488,8 @@ export type ActionError = {
     | 'approval_rate_limited' | 'approval_invalid' | 'approval_unsaved' | 'approval_changed' | 'approval_self'
     // Node #696: device approvals pause after an owner device change; no weekly budget to open from yet.
     | 'approval_key_cooldown' | 'weekly_budget_unknown'
+    // App funding guards (src/control/fundingGate.ts), refused before the box is asked:
+    | 'words_not_saved' | 'beta_cap_reached' | 'beta_cap_unread'
     // The window opened, but not by this call: the waiting budget approval was not added to it.
     | 'budget_not_armed'
     // The withdrawn request's absence could not be saved: payments were locked (fail closed).
@@ -928,7 +930,7 @@ export type Artifact =
    * `refused` (the send was refused before paying) or `held` (never dispatched
    * because an earlier payment's result is not known yet).
    */
-  | { id: string; at: number; type: 'unsent'; text: string; why: 'refused' | 'held'; reason: string }
+  | { id: string; at: number; type: 'unsent'; text: string; why: 'refused' | 'held'; reason: string; /** The refusal behind `reason`, when its words depend on what is known now. */ error?: ActionError }
   /**
    * A message this app sent whose result its host never saw (a restart, a lost
    * reply), restored from the host's op list. The host keeps no text: only
