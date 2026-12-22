@@ -656,8 +656,8 @@ export function createMeetingEngine(deps: MeetingDeps) {
     },
 
     /** End without paying anything (the window is closing). Their legs time out. */
-    endLocal: () => {
-      if (active()) finish();
+    endLocal: (why: string | null = null) => {
+      if (active()) finish(why);
     },
 
     /** Closing the ended card waits until nothing is still settling: the tally is never dropped unseen. */

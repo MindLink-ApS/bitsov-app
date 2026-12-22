@@ -376,6 +376,7 @@ function AppScreen() {
   const startUnknown = () => !onPhone && status().returning === null && !status().error;
   // Nor for a box that said no to this app, or a Mac that cannot keep its key: no start can
   // succeed then, and the setup has the way on (a new link).
+  const startBoxAgain = async () => { try { await source().boxStartAgain(); } finally { await poll(); } };
   const startCannotSucceed = () => pairing().refused === true || status().connection_error?.kind === 'secure_storage_unavailable';
   const returningStart = () => status().returning === true && !startCannotSucceed() && !trustAck() && !showIdentityGate() && !repairing()
     && !networkRefused() && !status().locked && !offline() && !changeNode();
@@ -402,7 +403,7 @@ function AppScreen() {
         <button type="button" class="quiet offline-change" data-offline-change onClick={() => setChangeNode(true)}>{t('obUseDifferentNode')}</button>
       </Show>
       <Show when={returningStart()}>
-        <BoxStarting remote={pairing().remote} slow={!!status().box_slow} stopped={!!status().box_stopped}
+        <BoxStarting remote={pairing().remote} slow={!!status().box_slow} stopped={!!status().box_stopped} end={status().box_end ?? null} onStartAgain={startBoxAgain}
           signInFailed={pairing().state === 'failed'} error={pairing().state === 'failed' ? pairing().reason : status().error}
           onRetrySignIn={retryPairing} onQuit={() => source().appQuit()} onChangeBox={() => setChangeNode(true)} />
       </Show>
@@ -614,7 +615,7 @@ function AppScreen() {
     <Show
       when={trustAck()}
       fallback={
-        <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} />
+        <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} boxEnd={status().box_end} onStartBox={startBoxAgain} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} />
       }
     >
       <ControlCenter
@@ -638,6 +639,8 @@ function AppScreen() {
         nodeLocked={status().locked === true}
         ready={status().ready}
         boxStopped={status().box_stopped === true}
+        boxEnd={status().box_end}
+        onStartBox={startBoxAgain}
         error={status().error}
         pillStatus={pillStatus()}
         ownId={status().node_id}

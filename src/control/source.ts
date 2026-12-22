@@ -98,6 +98,8 @@ export interface Source {
   nodeSetupLocal(confirmed: boolean): Promise<void>;
   /** Quit BitSov as Cmd-Q does, box first (a computer only). */
   appQuit(): Promise<void>;
+  /** Start this computer's stopped box again. The host makes the one start; the status says how it goes. */
+  boxStartAgain(): Promise<void>;
   nodeRepairInitialized(confirmed: boolean): Promise<void>;
   nodeRepairPriceFloor(confirmed: boolean): Promise<void>;
   pairingStatus(): Promise<PairingView>;
@@ -340,6 +342,7 @@ export const hostSource: Source = {
   remoteAccessReplace: (link) => invoke<RemoteImportView>('remote_access_connect', { link }),
   nodeSetupLocal: (confirmed) => invoke<void>('node_setup_local', { confirmed }),
   appQuit: () => invoke<void>('app_quit'),
+  boxStartAgain: () => invoke<void>('box_start_again'),
   nodeRepairInitialized: (confirmed) => invoke<void>('node_repair_initialized', { confirmed }),
   nodeRepairPriceFloor: (confirmed) => invoke<void>('node_repair_price_floor', { confirmed }),
   identityRestore: (mnemonic) => invoke<RestoreOutcome>('identity_restore', { mnemonic }),

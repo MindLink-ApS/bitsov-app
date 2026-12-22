@@ -92,7 +92,7 @@ const RESTART_DELAY_MS = 2_000;
 const RESTART_REQUEST_MID = 'bitsov-restart-v1';
 const RESTART_ATTRIBUTE = 'a=x-bitsov-restart-of:';
 /** Plain end copy the ended card re-words in the current language (a sealed call that could not stay sealed). */
-export type EndKey = 'caCallSealEnded' | 'caCallSealNotAgreed';
+export type EndKey = 'caCallSealEnded' | 'caCallSealNotAgreed' | 'caCallEndBoxStopped';
 /** The phase the card and pill show: a live call whose node-routed media is interrupted reads as Reconnecting. */
 export const shownPhase = (v: Pick<CallView, 'phase' | 'interruptedUntil'>): Phase =>
   v.phase === 'live' && v.interruptedUntil != null ? 'reconnecting' : v.phase;
@@ -1937,6 +1937,14 @@ export function createCallEngine(deps: CallDeps) {
         // Without op_end_call (pre-H2 deps), record the closure after the paid hangup, as H2 does.
         if (!deps.endCall) for (const [operationId, wireCallId] of operationIds) void closeAdmission(operationId, owner.peer!, wireCallId);
       }
+    },
+
+    /** Our own box ended: no call goes on without it, and no signal can be paid. Never tried again by itself. */
+    boxStopped: () => {
+      for (const call of waiting.values()) call.endLocal();
+      if (!active()) return;
+      if (view.phase === 'calling') cancelled = view.callId;
+      end(null, tr('caCallEndBoxStopped'), { errorKey: 'caCallEndBoxStopped', endAtHost: false });
     },
 
     /** End without paying anything (the window is closing). The peer's side times out. */

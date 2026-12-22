@@ -1,0 +1,340 @@
+//! Starts this app's own box again after a crash: three tries, then the person's press.
+//!
+//! One task (`keep_running`) makes every such start, by itself or for the press, so two
+//! windows or a reload cannot make two. A box that ended by its own decision is never tried
+//! again: it said why, and the page says that. Nothing here sends or pays anything.
+use super::*;
+use std::time::SystemTime;
+use tokio::time::Instant as Awake;
+
+/// How long each try waits. Counted in time the computer is awake.
+const TRY_AFTER: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(30), Duration::from_secs(120)];
+/// A box that ran this long has recovered: its next crash is a first one again.
+const RAN_WELL: Duration = Duration::from_secs(600);
+/// Until then a crash is only "starting" to the person: most are over by then.
+const QUIET: Duration = Duration::from_secs(10);
+
+/// Tests run the same steps a hundred times faster.
+const fn paced(time: Duration) -> Duration { if cfg!(test) { Duration::from_millis(time.as_millis() as u64 / 100) } else { time } }
+
+/// Why the box's process ended, from its exit status and its last words (v0.3.0-rc25).
+/// Ordered: when an error names several, the later one says more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum End {
+    /// It ended by itself in order, or somebody asked it to. No reason known.
+    Closed,
+    Config,
+    Data,
+    Password,
+    Disk,
+    Busy,
+    /// Its data was written by a newer box than this one.
+    Newer,
+    /// Killed by a signal nobody sends politely, or a panic.
+    Crashed,
+    /// The box's program, or this app, was replaced on disk since it was started.
+    Updated,
+    /// This app could not start the process.
+    NotStarted,
+}
+
+impl End {
+    /// A press can help: what stood in the way is outside the box and may be gone now.
+    fn may_press(self) -> bool {
+        matches!(self, End::Closed | End::Disk | End::Busy | End::Crashed | End::NotStarted)
+    }
+}
+
+/// What the page shows of it (`Status::box_end`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Shown { Starting, Again, Tries, Closed, NotStarted, Busy, Disk, Newer, Updated, Password, Data, Config }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Phase {
+    /// Nothing to say: the box runs, or its end belongs to a setup, a repair or a restore.
+    #[default]
+    Idle,
+    Restarting { pressed: bool },
+    Ended(End),
+}
+
+/// Size, time and (Unix) inode of a file.
+type Print = (u64, Option<SystemTime>, u64);
+
+#[derive(Default)]
+struct Book {
+    phase: Phase,
+    tries: usize,
+    started: Option<Awake>,
+    first_end: Option<Awake>,
+    program: Option<(PathBuf, [Option<Print>; 2])>,
+}
+
+#[derive(Default)]
+pub(super) struct Keeper {
+    book: Mutex<Book>,
+    due: tokio::sync::Notify,
+    /// A repair, a restore or the owner setup is starting the box itself.
+    changing: std::sync::atomic::AtomicU32,
+    #[cfg(test)]
+    pub(super) pretend_sleep: AtomicBool,
+}
+
+/// While held, the box is somebody else's to start.
+pub(super) struct Changing<'a>(&'a Keeper);
+impl Drop for Changing<'_> {
+    fn drop(&mut self) { self.0.changing.fetch_sub(1, Ordering::SeqCst); }
+}
+
+impl Keeper {
+    pub(super) fn changing(&self) -> Changing<'_> {
+        self.changing.fetch_add(1, Ordering::SeqCst);
+        Changing(self)
+    }
+
+    pub(super) fn started(&self) { self.book.lock().unwrap().started = Some(Awake::now()); }
+
+    /// The files this box runs from, as they are now that it is started.
+    pub(super) fn runs(&self, program: &Path) {
+        self.book.lock().unwrap().program = Some((program.to_path_buf(), prints(program)));
+    }
+
+    fn replaced(&self) -> bool {
+        self.book.lock().unwrap().program.as_ref().is_some_and(|(program, then)| prints(program) != *then)
+    }
+
+    pub(super) fn shown(&self) -> Option<Shown> {
+        let book = self.book.lock().unwrap();
+        Some(match book.phase {
+            Phase::Idle => return None,
+            Phase::Restarting { .. } if book.first_end.is_some_and(|at| at.elapsed() >= paced(QUIET)) => Shown::Again,
+            Phase::Restarting { .. } => Shown::Starting,
+            Phase::Ended(End::Crashed) => Shown::Tries,
+            Phase::Ended(End::Closed) => Shown::Closed,
+            Phase::Ended(End::NotStarted) => Shown::NotStarted,
+            Phase::Ended(End::Busy) => Shown::Busy,
+            Phase::Ended(End::Disk) => Shown::Disk,
+            Phase::Ended(End::Newer) => Shown::Newer,
+            Phase::Ended(End::Updated) => Shown::Updated,
+            Phase::Ended(End::Password) => Shown::Password,
+            Phase::Ended(End::Data) => Shown::Data,
+            Phase::Ended(End::Config) => Shown::Config,
+        })
+    }
+
+    pub(super) fn restarting(&self) -> bool { matches!(self.book.lock().unwrap().phase, Phase::Restarting { .. }) }
+
+    fn set(&self, phase: Phase) { self.book.lock().unwrap().phase = phase; }
+}
+
+/// The box's program and this app's own, as they are on disk now.
+fn prints(program: &Path) -> [Option<Print>; 2] {
+    let print = |path: &Path| std::fs::metadata(path).ok().map(|m| {
+        #[cfg(unix)]
+        let file = std::os::unix::fs::MetadataExt::ino(&m);
+        #[cfg(not(unix))]
+        let file = 0;
+        (m.len(), m.modified().ok(), file)
+    });
+    [print(program), tauri::utils::platform::current_exe().ok().and_then(|app| print(&app))]
+}
+
+/// The box's last words: what followed its final `Error:` or a panic, reduced to the reason.
+/// The words themselves are never kept (they may be sensitive).
+#[derive(Default)]
+pub(super) struct LastWords { last: bool, reason: Option<End> }
+
+impl LastWords {
+    pub(super) fn hear(&mut self, line: &str) {
+        if line.starts_with("Error: ") || line.contains(" panicked at ") { *self = Self { last: true, reason: None }; }
+        if self.last { self.reason = self.reason.max(reason(line)); }
+    }
+}
+
+fn reason(line: &str) -> Option<End> {
+    const SAID: [(End, &[&str]); 6] = [
+        (End::Newer, &["state_generation_newer", "newer than this binary", "missing in the resolved migrations"]),
+        (End::Busy, &["state_generation_busy", "database is locked"]),
+        (End::Disk, &["(os error 28)", "database or disk is full"]),
+        (End::Password, &["wrong password or corrupted file", "mnemonic-file encryption password", "password descriptor", "password must be"]),
+        (End::Data, &["state_generation_invalid", "refusing state startup", "host_binding_", "INSTANCE invalid",
+            "(state_without_identity)", "(initialized_missing_identity)", "(initialized_store_corrupt)",
+            "database disk image is malformed", "file is not a database", "move-home migration journal exists",
+            "failed to read mnemonic", "has been modified"]),
+        (End::Config, &["mainnet_not_approved", "chain_network_mismatch", "failed to prepare startup from", "config invalid"]),
+    ];
+    SAID.iter().find(|(_, words)| words.iter().any(|w| line.contains(w))).map(|(end, _)| *end)
+}
+
+/// A reason it gave wins over how it ended. Only a signal nobody sends politely (a fault, an
+/// abort, a kill) or Rust's own panic exit is a crash: every refusal of the box's own is an
+/// orderly exit 1, and a port it could not take or a stop somebody asked for is an exit 0.
+pub(super) fn end_of(status: &std::io::Result<std::process::ExitStatus>, words: &LastWords) -> End {
+    let Ok(status) = status else { return End::Closed };
+    if let (false, Some(reason)) = (status.success(), words.reason) { return reason; }
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(status) {
+        return if matches!(signal, libc::SIGTERM | libc::SIGINT | libc::SIGHUP | libc::SIGQUIT) { End::Closed } else { End::Crashed };
+    }
+    if status.code() == Some(101) { End::Crashed } else { End::Closed }
+}
+
+/// The box is this app's to start again: a finished box of its own on this computer, with
+/// no quit, stop, setup, repair or restore under way.
+fn ours_to_start(state: &NodeState) -> bool {
+    !state.quitting.load(Ordering::SeqCst)
+        && !state.box_stop_expected.load(Ordering::SeqCst)
+        && !state.initialization_refused.load(Ordering::SeqCst)
+        && !state.price_floor_refused.load(Ordering::SeqCst)
+        && *state.initialization_repair.lock().unwrap() == InitializationRepair::None
+        && !state.remote_mode.load(Ordering::SeqCst)
+        && state.external_node.lock().unwrap().is_none()
+        && !state.local_setup_running.load(Ordering::SeqCst)
+        && state.box_keeper.changing.load(Ordering::SeqCst) == 0
+        && !local_owner::busy(state)
+        && state.config.lock().unwrap().as_ref().is_some_and(|config| !local_owner::awaiting_identity(config).unwrap_or(true))
+}
+
+/// The registered box has ended. Called with its slot held, before the end is visible.
+pub(super) fn ended(state: &NodeState, end: End) {
+    let ours = ours_to_start(state);
+    let mut book = state.box_keeper.book.lock().unwrap();
+    book.phase = if !ours {
+        Phase::Idle
+    } else if end != End::Crashed {
+        Phase::Ended(end)
+    } else {
+        if book.started.is_some_and(|at| at.elapsed() >= paced(RAN_WELL)) {
+            book.tries = 0;
+            book.first_end = None;
+        }
+        book.first_end.get_or_insert_with(Awake::now);
+        if book.tries < TRY_AFTER.len() { Phase::Restarting { pressed: false } } else { Phase::Ended(End::Crashed) }
+    };
+    drop(book);
+    state.box_keeper.due.notify_one();
+}
+
+/// No call goes on being paid through a box that is gone, whatever the page does: every open
+/// call's minutes end here, and a call kept past its approval sends nothing more.
+pub(super) fn end_paid_minutes(state: &NodeState) {
+    stop_spending(state);
+    for call in state.call_consents.lock().unwrap().entries.iter_mut().filter(|c| c.phase.open()) {
+        call.phase = ConsentPhase::Ended;
+        call.confirmed_msat = None;
+    }
+}
+
+/// "Start the box again". Claims the start for the one task; a second press is refused.
+pub(super) fn press(state: &NodeState) -> Result<(), String> {
+    if !state.box_stopped() || !ours_to_start(state) { return Err("There is no stopped box to start.".into()); }
+    let mut book = state.box_keeper.book.lock().unwrap();
+    match book.phase {
+        Phase::Ended(end) if end.may_press() => {
+            book.phase = Phase::Restarting { pressed: true };
+            book.tries = 0;
+            book.first_end = Some(Awake::now());
+        }
+        Phase::Ended(_) => return Err("Starting the box again cannot help here.".into()),
+        _ => return Err("The box is already being started.".into()),
+    }
+    drop(book);
+    state.box_keeper.due.notify_one();
+    Ok(())
+}
+
+/// The one task that starts an ended box. Spawned once per launch; ends with the app.
+pub(super) async fn keep_running(app: AppHandle<impl tauri::Runtime>) {
+    let state = app.state::<NodeState>();
+    while !state.quitting.load(Ordering::SeqCst) {
+        state.box_keeper.due.notified().await;
+        while let Some((child, after)) = next(&state) {
+            if wait(&state, &child, after).await {
+                start(&app, &child).await;
+            } else if state.box_keeper.restarting() {
+                state.box_keeper.set(Phase::Idle);
+            }
+        }
+    }
+}
+
+fn next(state: &NodeState) -> Option<(Arc<SharedChild>, Duration)> {
+    let child = state.child.lock().unwrap().clone();
+    let mut book = state.box_keeper.book.lock().unwrap();
+    let Phase::Restarting { pressed } = book.phase else { return None };
+    let Some(child) = child else {
+        book.phase = Phase::Idle;
+        return None;
+    };
+    Some((child, if pressed { Duration::ZERO } else { paced(TRY_AFTER[book.tries.min(TRY_AFTER.len() - 1)]) }))
+}
+
+/// Still that very box, still ended, still ours: nothing else started or stopped one meanwhile.
+fn still_due(state: &NodeState, child: &Arc<SharedChild>) -> bool {
+    state.box_keeper.restarting() && state.box_stopped() && ours_to_start(state)
+        && state.child.lock().unwrap().as_ref().is_some_and(|current| Arc::ptr_eq(current, child))
+}
+
+/// The computer slept between two looks: its clock moved on and the time awake did not.
+fn slept(clock: Duration, awake: Duration) -> bool { clock > awake + Duration::from_secs(5) }
+
+/// `after` in one stretch awake. A sleep in between starts the count again at the wake.
+async fn wait(state: &NodeState, child: &Arc<SharedChild>, after: Duration) -> bool {
+    // The exit is decided on a moment before it is visible.
+    while state.box_keeper.restarting() && state.child_running() { tokio::time::sleep(Duration::from_millis(10)).await; }
+    let mut left = after;
+    while !left.is_zero() {
+        if !still_due(state, child) { return false; }
+        let (clock, awake, step) = (SystemTime::now(), Awake::now(), left.min(Duration::from_secs(1)));
+        tokio::time::sleep(step).await;
+        let woke = slept(clock.elapsed().unwrap_or_default(), awake.elapsed());
+        #[cfg(test)]
+        let woke = state.box_keeper.pretend_sleep.swap(false, Ordering::SeqCst) || woke;
+        left = if woke { after } else { left - step };
+    }
+    still_due(state, child)
+}
+
+async fn start(app: &AppHandle<impl tauri::Runtime>, child: &Arc<SharedChild>) {
+    let state = app.state::<NodeState>();
+    let keeper = &state.box_keeper;
+    if keeper.replaced() { return keeper.set(Phase::Ended(End::Updated)); }
+    // Whoever answers at this box's address now is not this box.
+    if health_ok(&state).await { return keeper.set(Phase::Ended(End::Busy)); }
+    let Some(config) = state.config.lock().unwrap().clone() else { return keeper.set(Phase::Idle) };
+    let known = state.node_id.lock().unwrap().clone();
+    let spawned = {
+        // A payment or a hang-up still being settled with the box that is gone ends first.
+        let _money = state.money.lock().await;
+        if !still_due(&state, child) { return; }
+        stop_media_session(&state);
+        *state.error.lock().unwrap() = None;
+        keeper.book.lock().unwrap().tries += 1;
+        spawn_node(app, &config)
+    };
+    if let Err(error) = spawned {
+        set_error(&state, error);
+        return keeper.set(Phase::Ended(End::NotStarted));
+    }
+    // If it ends again, its exit has already decided what comes next (`ended`).
+    if wait_while_starting(&state).await.is_err() { return; }
+    finish_auth(&state, config.parent().unwrap_or(&config)).await;
+    let now = state.node_id.lock().unwrap().clone();
+    if known.is_some() && now != known {
+        drop_grant(&state);
+        *state.ready.lock().unwrap() = false;
+        *state.token.lock().unwrap() = None;
+        set_error(&state, "The box that came back is not the one that stopped. Nothing is sent through it.");
+    }
+    let running = state.child_running();
+    let mut book = keeper.book.lock().unwrap();
+    if running && matches!(book.phase, Phase::Restarting { .. }) {
+        book.phase = Phase::Idle;
+        book.first_end = None;
+    }
+}
+
+#[cfg(test)]
+#[path = "box_restart_tests.rs"]
+mod tests;

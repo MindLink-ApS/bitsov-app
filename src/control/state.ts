@@ -720,6 +720,8 @@ export function nodePill(input: {
   phone?: boolean;
   /** The box this app started has ended by itself: the host saw its process go. */
   stopped?: boolean;
+  /** ...and the app is starting it again by itself. */
+  restarting?: boolean;
   retryAfterSecs?: number | null;
   ready: boolean;
   error: string | null;
@@ -735,6 +737,7 @@ export function nodePill(input: {
    */
   statusChecked?: boolean;
 }): Pill {
+  if (input.restarting) return { tone: 'idle', text: t('uiStartingNode'), live: false };
   if (input.stopped) return { tone: 'err', text: t('uiNodeStopped'), live: false, stuck: true };
   if (input.phone && !input.remote) return { tone: 'idle', text: t('uiConnectToYourNode'), live: false };
   // One short line: the wait and its seconds are said once, where the retry is (the offline card's note).

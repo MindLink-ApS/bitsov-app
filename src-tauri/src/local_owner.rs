@@ -879,6 +879,7 @@ pub(crate) async fn restart_and_verify_with(
     expected: &str,
     approvals: Approvals,
 ) -> Result<(), String> {
+    let _changing = state.box_keeper.changing();
     // Own only our child; do not use restore's legacy listener-adoption/kill path.
     *state.ready.lock().unwrap() = false;
     *state.token.lock().unwrap() = None;
@@ -988,6 +989,10 @@ pub async fn verify_device(state: &NodeState) -> Result<(), String> {
 /// starts exactly as before.
 pub fn launch_without_touch_id(owner: bool, config: &Path, touch_id: bool) -> Result<bool, String> {
     Ok(owner && !touch_id && awaiting_identity(config)?)
+}
+/// A step of the owner setup is under way, or its words are waiting to be confirmed.
+pub fn busy(state: &NodeState) -> bool {
+    state.owner.operation.try_lock().is_err() || state.owner.pending.lock().unwrap().is_some()
 }
 /// No identity was committed yet: no config, or a config whose recovery file
 /// does not exist. A committed owner identity names its encrypted file.

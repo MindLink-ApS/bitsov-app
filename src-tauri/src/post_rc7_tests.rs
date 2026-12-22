@@ -345,7 +345,7 @@ fn a_delayed_exit_report_cannot_terminate_or_offer_repair_for_the_replacement() 
     let new = state
         .spawn_child(std::process::Command::new("/bin/sleep").arg("30"))
         .unwrap();
-    state.record_node_exit(&old, true, true);
+    state.record_node_exit(&old, true, true, box_restart::End::Closed);
     assert!(!state.sidecar_terminated.load(Ordering::SeqCst));
     assert!(!state.initialization_refused.load(Ordering::SeqCst));
     assert_eq!(
@@ -354,7 +354,7 @@ fn a_delayed_exit_report_cannot_terminate_or_offer_repair_for_the_replacement() 
     );
     new.kill().unwrap();
     new.wait().unwrap();
-    state.record_node_exit(&new, false, false);
+    state.record_node_exit(&new, false, false, box_restart::End::Closed);
     assert!(state.sidecar_terminated.load(Ordering::SeqCst));
     state.stop_for_restart(Duration::from_secs(1));
 }
@@ -912,7 +912,7 @@ async fn a_slow_box_is_waited_for_and_said_slow_and_never_started_twice() {
     assert!(Arc::ptr_eq(state.child.lock().unwrap().as_ref().unwrap(), &child));
     child.kill().unwrap();
     child.wait().unwrap();
-    state.record_node_exit(&child, false, false);
+    state.record_node_exit(&child, false, false, box_restart::End::Closed);
     assert!(waiting.await.unwrap().is_err());
     let status = state.status_snapshot();
     assert!(!status.box_slow && status.box_stopped);
@@ -929,22 +929,23 @@ async fn a_box_that_ends_by_itself_is_not_ready_and_a_stop_of_ours_is_no_surpris
     let child = state.spawn_child(&mut box_script(dir.path(), "exit 0")).unwrap();
     child.wait().unwrap();
     assert!(!state.status_snapshot().box_stopped, "not before its exit is recorded");
-    state.record_node_exit(&child, false, false);
+    state.record_node_exit(&child, false, false, box_restart::End::Closed);
     let status = state.status_snapshot();
     assert!(status.box_stopped);
     assert!(!status.ready, "nothing may be sent through a box that is gone");
 
     // A refusal the owner is asked about has its own page.
-    state.record_node_exit(&child, true, false);
+    state.record_node_exit(&child, true, false, box_restart::End::Closed);
     assert!(!state.status_snapshot().box_stopped);
 
     // A restart of ours: neither while it stops nor after.
     let child = state.spawn_child(&mut box_script(dir.path(), "exec sleep 600")).unwrap();
-    assert!(state.status_snapshot().ready);
+    assert!(!state.status_snapshot().ready, "a new process is not signed in to yet");
+    *state.ready.lock().unwrap() = true;
     state.box_stop_expected.store(true, Ordering::SeqCst);
     child.kill().unwrap();
     child.wait().unwrap();
-    state.record_node_exit(&child, false, false);
+    state.record_node_exit(&child, false, false, box_restart::End::Closed);
     assert!(!state.status_snapshot().box_stopped);
     assert!(state.stop_for_restart(Duration::from_secs(1)));
     assert!(!state.status_snapshot().box_stopped);

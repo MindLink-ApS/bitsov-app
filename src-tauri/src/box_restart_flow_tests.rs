@@ -1,0 +1,309 @@
+// The box's restart against a stand-in process and a loopback stand-in for its API. Included
+// under `control_act_tests` for its node, payments and calls. Never a real box, key or payment.
+use box_restart::{press, Shown};
+
+/// `plan`, one word per start: `kill` ends at once; `up` runs until told `die`, then is killed;
+/// `words` says the file `words` and exits 1; `term` ends as if asked to; `port` exits in order.
+const STAND_IN: &str = r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 9
+n=$(( $(cat runs 2>/dev/null || echo 0) + 1 )); echo $n > runs
+case "$(sed -n "${n}p" plan)" in
+  kill) kill -KILL $$ ;;
+  words) cat words >&2; exit 1 ;;
+  term) kill -TERM $$ ;;
+  port) exit 0 ;;
+  *) touch up; while [ ! -f die ]; do sleep 0.02; done; rm -f up die; kill -KILL $$ ;;
+esac
+"#;
+
+struct Boxed { app: tauri::App<tauri::test::MockRuntime>, seen: Seen, dir: PathBuf, _dir: tempfile::TempDir }
+
+impl Boxed {
+    fn state(&self) -> State<'_, NodeState> { self.app.state::<NodeState>() }
+    fn end(&self) -> Option<Shown> { self.state().status_snapshot().box_end }
+    fn runs(&self) -> u32 { std::fs::read_to_string(self.dir.join("runs")).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0) }
+    fn die(&self) { std::fs::write(self.dir.join("die"), "").unwrap(); }
+    fn posts(&self, path: &str) -> usize {
+        self.seen.lock().unwrap().iter().filter(|(m, t, ..)| m == "POST" && t.ends_with(path)).count()
+    }
+    async fn until(&self, what: &str, done: impl Fn(&NodeState) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !done(&self.state()) {
+            assert!(Instant::now() < deadline, "{what}: {:?}, {} starts", self.end(), self.runs());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    async fn up(&self) { self.until("up", |_| self.dir.join("up").exists()).await; }
+    async fn ready(&self, starts: u32) {
+        self.until("ready", |s| self.runs() == starts && s.status_snapshot().ready && self.end().is_none()).await;
+    }
+    async fn ended(&self, end: Shown) { self.until("ended", |_| self.end() == Some(end)).await; }
+    /// Long enough, at a test's pace, for every wait there is.
+    async fn nothing_more(&self) { tokio::time::sleep(Duration::from_millis(2_000)).await; }
+}
+
+impl Drop for Boxed {
+    fn drop(&mut self) { self.state().stop_for_quit(Duration::from_millis(200)); }
+}
+
+/// The app with its box as an ordinary launch leaves it: started here, not through startup.
+async fn boxed(plan: &str, routes: Routes) -> Boxed {
+    use std::os::unix::fs::PermissionsExt;
+    let place = Arc::new(Mutex::new(PathBuf::new()));
+    let up = place.clone();
+    let Fake { state, seen, _dir } = fake(AuthMode::Local, Arc::new(move |m, p, b| match p {
+        "/health" if up.lock().unwrap().join("up").exists() => (200, "{}".into()),
+        "/health" | "/pair/request" => (404, "{}".into()),
+        "/auth/local" => (200, r#"{"token":"tok.2"}"#.into()),
+        "/identity" => (200, serde_json::json!({"node_id": OWN}).to_string()),
+        _ => routes(m, p, b),
+    }));
+    let dir = _dir.path().to_path_buf();
+    *place.lock().unwrap() = dir.clone();
+    let program = dir.join("stand-in");
+    std::fs::write(&program, STAND_IN).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(dir.join("plan"), plan.replace(' ', "\n") + "\n").unwrap();
+    // Names an encrypted identity, as a finished setup does. The file itself is never made.
+    std::fs::write(dir.join("konsensus.toml"), format!("[identity]\nmnemonic_file = {:?}\n", dir.join("identity.enc"))).unwrap();
+    *state.test_sidecar.lock().unwrap() = Some(program);
+    *state.returning.lock().unwrap() = Some(true);
+    *state.ready.lock().unwrap() = true;
+    let app = tauri::test::mock_builder().manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+    tokio::spawn(box_restart::keep_running(app.handle().clone()));
+    spawn_node(app.handle(), &dir.join("konsensus.toml")).unwrap();
+    Boxed { app, seen, dir, _dir }
+}
+
+#[tokio::test]
+async fn a_box_that_crashes_once_is_back_and_was_only_said_to_start() {
+    let b = boxed("up up", happy()).await;
+    b.up().await;
+    b.die();
+    b.until("seen", |s| !s.status_snapshot().ready).await;
+    b.ended(Shown::Starting).await;
+    assert_eq!(b.state().status_snapshot().error, None);
+    b.ready(2).await;
+    b.nothing_more().await;
+    assert_eq!(b.runs(), 2);
+}
+
+#[tokio::test]
+async fn three_crashes_end_in_a_box_that_runs_and_the_person_is_told_meanwhile() {
+    let began = Instant::now();
+    let b = boxed("kill kill kill up", happy()).await;
+    b.ended(Shown::Again).await;
+    b.ready(4).await;
+    assert!(began.elapsed() >= Duration::from_millis(50 + 300 + 1200), "each try waited its time");
+}
+
+#[tokio::test]
+async fn after_the_fourth_crash_only_a_press_starts_it_once_and_by_the_same_task() {
+    let b = boxed("kill kill kill kill up", happy()).await;
+    b.ended(Shown::Tries).await;
+    b.nothing_more().await;
+    assert_eq!(b.runs(), 4, "three tries and no more");
+    let state = b.state();
+    // Two windows, or a double press.
+    assert!(press(&state).is_ok());
+    assert!(press(&state).is_err());
+    b.ready(5).await;
+    assert!(press(&state).is_err(), "nothing to start");
+    b.nothing_more().await;
+    assert_eq!(b.runs(), 5);
+}
+
+#[tokio::test]
+async fn a_second_start_is_refused_while_the_box_runs() {
+    let b = boxed("up up", happy()).await;
+    b.up().await;
+    let refused = spawn_node(b.app.handle(), &b.dir.join("konsensus.toml")).unwrap_err();
+    assert!(refused.contains("already running"), "{refused}");
+    assert_eq!(b.runs(), 1);
+}
+
+#[tokio::test]
+async fn a_box_that_refuses_is_never_tried_again_and_says_why() {
+    for (line, shown, again) in [
+        ("Error: state_generation_newer: data generation 9, binary supports 3", Shown::Newer, false),
+        ("Error: state_generation_busy: Resource temporarily unavailable (os error 35)", Shown::Busy, true),
+        ("Error: state_generation_invalid", Shown::Data, false),
+        ("Error: decryption failed — wrong password or corrupted file", Shown::Password, false),
+        ("Error: failed to prepare startup from konsensus.toml", Shown::Config, false),
+        ("Error: No space left on device (os error 28)", Shown::Disk, true),
+        ("Error: anything else", Shown::Closed, true),
+    ] {
+        // It crashes, and the start after that refuses.
+        let b = boxed("up words up", happy()).await;
+        b.up().await;
+        std::fs::write(b.dir.join("words"), format!("{line}\n")).unwrap();
+        b.die();
+        b.ended(shown).await;
+        b.nothing_more().await;
+        assert_eq!(b.runs(), 2, "{line}");
+        assert!(!b.state().status_snapshot().ready);
+        assert_eq!(press(&b.state()).is_ok(), again, "{line}");
+    }
+}
+
+#[tokio::test]
+async fn a_stop_somebody_asked_for_and_a_taken_port_are_no_crash() {
+    for plan in ["term", "port"] {
+        let b = boxed(plan, happy()).await;
+        b.ended(Shown::Closed).await;
+        b.nothing_more().await;
+        assert_eq!(b.runs(), 1, "{plan}");
+    }
+}
+
+#[tokio::test]
+async fn never_while_quitting_repairing_setting_up_or_with_a_box_elsewhere() {
+    type Set = fn(&NodeState);
+    let cases: [(&str, Set); 7] = [
+        ("quitting", |s| s.quitting.store(true, Ordering::SeqCst)),
+        ("our own stop", |s| s.box_stop_expected.store(true, Ordering::SeqCst)),
+        ("setup", |s| s.local_setup_running.store(true, Ordering::SeqCst)),
+        ("repair", |s| *s.initialization_repair.lock().unwrap() = InitializationRepair::Repairing),
+        ("restore", |s| std::mem::forget(s.box_keeper.changing())),
+        ("a box elsewhere", |s| s.remote_mode.store(true, Ordering::SeqCst)),
+        ("no identity yet", |s| *s.config.lock().unwrap() = Some("/nowhere/konsensus.toml".into())),
+    ];
+    for (what, set) in cases {
+        // Before the crash, and while the wait for the second try is on.
+        for late in [false, true] {
+            let b = boxed(if late { "kill kill up" } else { "up up" }, happy()).await;
+            let starts = if late { 2 } else { 1 };
+            if late {
+                b.until("second try waits", |s| b.runs() == 2 && s.box_stopped()).await;
+                set(&b.state());
+            } else {
+                b.up().await;
+                set(&b.state());
+                b.die();
+                b.until("ended", |s| s.sidecar_terminated.load(Ordering::SeqCst)).await;
+            }
+            b.nothing_more().await;
+            assert_eq!(b.runs(), starts, "{what}, late: {late}");
+            assert!(press(&b.state()).is_err(), "{what}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_sleep_starts_the_wait_again_at_the_wake() {
+    let b = boxed("kill kill up", happy()).await;
+    b.until("second try waits", |s| b.runs() == 2 && s.box_stopped()).await;
+    let state = b.state();
+    let woke = Instant::now();
+    state.box_keeper.pretend_sleep.store(true, Ordering::SeqCst);
+    b.until("third start", |_| b.runs() == 3).await;
+    // The 300 ms it was in when the sleep came, and all of it again.
+    assert!(woke.elapsed() >= Duration::from_millis(550), "{:?}", woke.elapsed());
+}
+
+#[tokio::test]
+async fn a_box_replaced_on_disk_waits_for_the_app_to_be_opened_again() {
+    let b = boxed("up up", happy()).await;
+    b.up().await;
+    std::fs::rename(b.dir.join("stand-in"), b.dir.join("old")).unwrap();
+    b.die();
+    b.ended(Shown::Updated).await;
+    b.nothing_more().await;
+    assert_eq!(b.runs(), 1);
+    assert!(press(&b.state()).is_err());
+}
+
+#[tokio::test]
+async fn somebody_else_at_the_boxs_address_is_never_joined() {
+    let b = boxed("up up", happy()).await;
+    b.up().await;
+    // The stand-in clears `up` as it ends; the address answers again before the first try.
+    b.die();
+    b.until("ended", |s| s.box_stopped()).await;
+    std::fs::write(b.dir.join("up"), "").unwrap();
+    b.ended(Shown::Busy).await;
+    assert_eq!(b.runs(), 1);
+}
+
+#[tokio::test]
+async fn a_payment_cut_off_by_the_crash_stays_unknown_and_nothing_is_sent_again() {
+    let place = Arc::new(Mutex::new(PathBuf::new()));
+    let dir = place.clone();
+    let b = boxed("up up", Arc::new(move |m, p, body| {
+        if p == "/messages/compose" {
+            // The box dies with the payment in hand: no answer ever comes.
+            std::fs::write(dir.lock().unwrap().join("die"), "").unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            panic!("the stand-in is gone, on purpose");
+        }
+        happy()(m, p, body)
+    })).await;
+    *place.lock().unwrap() = b.dir.clone();
+    b.up().await;
+    let state = b.state();
+    spend_advance(&state, true).await.unwrap();
+    assert_eq!(do_message_send(&state, A, false, "gm", 7000, None).await.unwrap_err().code, "spend_unknown");
+    b.ready(2).await;
+    b.nothing_more().await;
+    assert_eq!(b.posts("/messages/compose"), 1, "the app sends nothing again");
+    assert!(spend_journal(&state).unwrap().pending().unwrap().is_some());
+    assert_eq!(do_message_send(&state, A, false, "gm", 7000, None).await.unwrap_err().code, "spend_unknown", "blocked until settled");
+    assert_eq!(b.posts("/messages/compose"), 1);
+}
+
+#[tokio::test]
+async fn a_payment_pressed_while_the_box_is_gone_reaches_nobody() {
+    let b = boxed("up words", happy()).await;
+    std::fs::write(b.dir.join("words"), "Error: state_generation_invalid\n").unwrap();
+    b.up().await;
+    let state = b.state();
+    spend_advance(&state, true).await.unwrap();
+    b.die();
+    b.ended(Shown::Data).await;
+    assert!(do_message_send(&state, A, false, "gm", 7000, None).await.is_err());
+    assert_eq!(b.posts("/messages/compose"), 0);
+    assert!(spend_journal(&state).unwrap().pending().unwrap().is_none(), "nothing is left to settle");
+}
+
+#[tokio::test]
+async fn a_start_waits_for_a_payment_or_hang_up_still_being_settled() {
+    let b = boxed("up up", happy()).await;
+    b.up().await;
+    let state = b.state();
+    let settling = state.money.lock().await;
+    b.die();
+    b.nothing_more().await;
+    assert_eq!(b.runs(), 1);
+    drop(settling);
+    b.ready(2).await;
+}
+
+#[tokio::test]
+async fn the_minutes_of_a_call_end_with_the_box_and_stay_ended_when_it_is_back() {
+    let (routes, _) = minutes_routes("live", hold_json(8_000, 2_000, 60));
+    let b = boxed("up up", routes).await;
+    b.up().await;
+    let state = b.state();
+    spend_advance(&state, true).await.unwrap();
+    state.call_consents.lock().unwrap().register(OWN.into(), A, CALL_ID, MINUTES, spend_stops(&state)).unwrap();
+    state.call_consents.lock().unwrap().admit(OWN, A, CALL_ID);
+    let phase = || state.call_consents.lock().unwrap().find(OWN, A, CALL_ID).unwrap().phase.clone();
+    assert_eq!(phase(), ConsentPhase::Admitted);
+    b.die();
+    b.until("ended", |s| s.box_stopped()).await;
+    assert_eq!(phase(), ConsentPhase::Ended);
+    b.ready(2).await;
+    assert!(do_call_block(&state, A, CALL_ID, 0).await.is_err());
+    assert_eq!(b.posts("/messages/compose"), 0);
+}
+
+#[tokio::test]
+async fn ten_minutes_of_running_make_the_next_crash_a_first_one() {
+    let b = boxed("kill kill kill up up", happy()).await;
+    b.ready(4).await;
+    // At a test's pace: six seconds.
+    tokio::time::sleep(Duration::from_millis(6_100)).await;
+    b.die();
+    b.ready(5).await;
+}
