@@ -1,8 +1,10 @@
+import { composingKey } from '../composingKey';
 import { TestMoneyMark } from './testMoney';
 import { t as tr, displayDeviceWord } from '../i18n';
+import { hostPart, type HostLine } from '../textMark';
 import { WATCHES, type WatchNotice, type WatchRule, type WatchUpdate } from './watches';
 import { ASSISTANTS, modelProposalText, type ModelProposal, type LocalTurn, type AssistantId, type AssistantThread } from './assistants';
-import { SoftError } from './SoftError';
+import { SoftDetail, SoftError, SoftLine } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame } from './StreamFrame';
 // "Ask your node": the AI track in the main window.
@@ -117,7 +119,7 @@ export function AiTrack(props: {
   const suggestions = () => assistant?.suggestions ?? SUGGESTIONS();
   const [threadReady, setThreadReady] = createSignal(!assistant);
   const [threadBusy, setThreadBusy] = createSignal(!!assistant);
-  const [threadError, setThreadError] = createSignal<string | null>(null);
+  const [threadError, setThreadError] = createSignal<string | HostLine | null>(null);
   let revision = '';
   const [watchNotices, setWatchNotices] = createSignal<WatchNotice[]>([]);
   const [disabledWatches, setDisabledWatches] = createSignal<WatchRule[]>([]);
@@ -169,7 +171,7 @@ export function AiTrack(props: {
         turn: { at: t.at, question: t.question.slice(0, 500), answer: Array.from(answer).slice(0, 16_000).join('') } });
       revision = thread.revision;
     } catch (e) {
-      setThreadError(tr('caThisAnswerWasNotSaved', asActionError(e).message));
+      setThreadError(tr('caThisAnswerWasNotSaved', hostPart(asActionError(e).message)));
       setThreadReady(false);
     } finally { setThreadBusy(false); }
   };
@@ -415,7 +417,7 @@ export function AiTrack(props: {
             disabled={threadBusy() || session.turns.some(t => t.state === 'reading' || t.state === 'sending')}
             onClick={() => void forget()}>{tr('caForget')}</button>
         </div>
-        <Show when={threadError()}><p role="alert" data-assistant-error>{threadError()}</p></Show>
+        <Show when={threadError()}><p role="alert" data-assistant-error><SoftLine text={threadError()} /></p><SoftDetail message={threadError()} data="assistant-error" /></Show>
         <details class="ai-providers-bar ai-watches" data-assistant-watches>
           <summary>{tr('caWatchesWhileThisAppIsOpen')}</summary>
           <p>{tr('caLocalRulesUseExistingStatusAndCountsNoModel')}</p>
@@ -703,7 +705,7 @@ export function AiTrack(props: {
               e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 120)}px`;
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (e.key === 'Enter' && !e.shiftKey && !composingKey(e)) {
                 e.preventDefault();
                 void ask(draft());
               }

@@ -1,6 +1,7 @@
 import { t as tr } from '../i18n';
 import { createSignal, Show } from 'solid-js';
 import { softenError, splitNodeText } from './userFacing';
+import type { HostLine } from '../textMark';
 
 /** The line to read of a refusal: never the node's own text ({@link NodeText} shows that). */
 export const plainLine = (message: string): string => splitNodeText(message)?.summary ?? message;
@@ -11,6 +12,25 @@ export function NodeText(props: { message: string }) {
     <Show when={splitNodeText(props.message)?.detail}>
       {(text) => (
         <details class="quiet-detail" data-node-text>
+          <summary>{tr('uiDetails')}</summary>
+          <p class="hint">{text()}</p>
+        </details>
+      )}
+    </Show>
+  );
+}
+
+/** The line to read of an error, softened (`softenError`): put inside a line's own markup, with {@link SoftDetail} after it. */
+export function SoftLine(props: { text: string | HostLine | null | undefined }) {
+  return <>{props.text ? softenError(props.text).summary : ''}</>;
+}
+
+/** The softened line's Details, for a line that keeps its own markup: nothing when there is none. */
+export function SoftDetail(props: { message: string | HostLine | null | undefined; data?: string }) {
+  return (
+    <Show when={props.message ? softenError(props.message).detail : null}>
+      {(text) => (
+        <details class="quiet-detail" data-soft-detail={props.data ?? ''}>
           <summary>{tr('uiDetails')}</summary>
           <p class="hint">{text()}</p>
         </details>
