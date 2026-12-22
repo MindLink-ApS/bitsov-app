@@ -1151,7 +1151,7 @@ describe('the call engine with paid minutes', () => {
       }
     }
     // One place marks a call as placed by Ring, after the Ring check (`ringCall`).
-    expect(marked).toEqual(['control/Shell.tsx: return calls.place(peer, media, q, true);']);
+    expect(marked).toEqual(['control/Shell.tsx: return calls.place(peer, media, q, true, startedFrom ?? null);']);
     // The session is armed in one place, and only from that mark.
     expect(armed).toEqual(['control/call.ts: confirmWithinAgreed: pays && byRing,']);
     // placeCallByRing, the action that carries the mark, is called only by the Ring buttons' own place().
@@ -1159,11 +1159,11 @@ describe('the call engine with paid minutes', () => {
     expect(shell.match(/placeCallByRing\(/g)).toHaveLength(1);
     // ringCall's callers: the Ring button's action and Ring on an ended call.
     expect(shell.split('\n').filter((l) => /[^.\w]ringCall\(/.test(l)).map((l) => l.trim())).toEqual([
-      'placeCallByRing: (peer, media, quote) => ringCall(peer, media, quote),',
+      'placeCallByRing: (peer, media, quote, startedFrom) => ringCall(peer, media, quote, startedFrom),',
       'callAgain={(peer, media, quote) => { if (callGate() === null) ringCall(peer, media, quote); }}',
     ]);
     expect(shell).not.toMatch(/\bplaceCall\b/);
-    expect(shell).toContain('const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) return props.actions.placeCallByRing(props.peer, media, q); };');
+    expect(shell).toContain('const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) return props.actions.placeCallByRing(props.peer, media, q, me); };');
     // Ring on an ended call: its one caller is the priced call-again button.
     const again = shell.split('\n').filter((l) => /callAgain\(/.test(l));
     expect(again).toHaveLength(1);
@@ -2011,7 +2011,7 @@ const paired = { state: 'paired', scopes: ['read', 'receive', 'spend'], node_id:
 
 type Reply = (args?: Record<string, unknown>) => unknown;
 
-function stubHost(opts: { quote?: CallQuote | Reply; peers?: string[]; grant?: NodeGrantSummary; offer?: Reply; block?: Reply; hold?: Reply; confirmFailsOnce?: boolean; spendRequest?: Reply; ownerCanGrant?: boolean; minutes?: number; retireOnEnd?: boolean; endKeepsHold?: boolean; endLeavesUnresolved?: boolean; pairing?: Reply; spend?: SpendView; request?: Reply; reconcile?: Reply; dismiss?: Reply; budget?: Reply; cancel?: Reply; replies?: Record<string, Reply> } = {}) {
+function stubHost(opts: { endLater?: (settle: () => void) => void; quote?: CallQuote | Reply; peers?: string[]; grant?: NodeGrantSummary; offer?: Reply; block?: Reply; hold?: Reply; confirmFailsOnce?: boolean; spendRequest?: Reply; ownerCanGrant?: boolean; minutes?: number; retireOnEnd?: boolean; endKeepsHold?: boolean; endLeavesUnresolved?: boolean; pairing?: Reply; spend?: SpendView; request?: Reply; reconcile?: Reply; dismiss?: Reply; budget?: Reply; cancel?: Reply; replies?: Record<string, Reply> } = {}) {
   let retired = false;
   let confirmFailed = false;
   resetContactsForTests();
@@ -2081,7 +2081,10 @@ function stubHost(opts: { quote?: CallQuote | Reply; peers?: string[]; grant?: N
       // A minute whose payment is still unresolved stays in the closed hold.
       if (opts.endLeavesUnresolved && node.reservation) { node.reservation.remaining_msat = BLOCK + FEE; node.reservation.released_msat -= BLOCK + FEE; }
       if (opts.retireOnEnd) retired = true;
-      return { op_id: 'end', kind: 'call_hangup', peer: A, call_id: (args as { call_id: string }).call_id, state: 'settled', cap_msat: 6_000, paid_msat: 6_000, message_id: 'hangup' };
+      const settled = { op_id: 'end', kind: 'call_hangup', peer: A, call_id: (args as { call_id: string }).call_id, state: 'settled', cap_msat: 6_000, paid_msat: 6_000, message_id: 'hangup' };
+      // The close at the box settles when the test says so (a previous call settling late).
+      if (opts.endLater) return new Promise((resolve) => opts.endLater!(() => resolve(settled)));
+      return settled;
     },
     ...(opts.reconcile ? { spend_reconcile: opts.reconcile } : {}),
     ...(opts.dismiss ? { spend_dismiss_undelivered: opts.dismiss } : {}),
@@ -4022,6 +4025,86 @@ describe('the shell: consent, running cost, stop states and summary', () => {
         }
         break;
     }
+  }, 20_000);
+
+  it.each(['pairing', 'microphone', 'offer'] as const)('the previous call settling late while a Ring waits for the %s: that Ring keeps its own card and Cancel, no second Ring starts, and Cancel ends that very one', async (wait) => {
+    let settle: (() => void) | null = null;
+    const late: (() => void)[] = [];
+    let holding = false;
+    const hold = <T,>(value: () => T): T | Promise<T> => holding ? new Promise<T>((resolve) => { late.push(() => resolve(value())); }) : value();
+    const sent = (kind: number) => ({ operation_id: `op-${kind}`, message_id: 'sig', kind, amount_msat: 10_000, total_msat: 15_000, max_routing_fee_msat: 5000, delivered: true, accepted: true, sent_at_ms: Date.now() });
+    const opts: Parameters<typeof stubHost>[0] = { minutes: 60, endLater: (done) => { settle = done; },
+      pairing: () => (wait === 'pairing' ? hold(() => paired) : paired) };
+    const host = stubHost(opts);
+    const offers = () => host.used('call_signal').filter((c) => (c.args as { kind: number }).kind === 400).length;
+    const stream = () => {
+      const tracks = [{ kind: 'audio', enabled: true, stop: vi.fn() }];
+      return Object.assign(new MediaStream(), { getTracks: () => tracks, getAudioTracks: () => tracks, getVideoTracks: () => [], addTrack: () => {}, removeTrack: () => {} });
+    };
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => (wait === 'microphone' ? hold(stream) : stream()) } });
+    await openShell();
+    const sound = () => $<HTMLButtonElement>('[data-call="audio"]:not([data-call-back])')!;
+    const ring = async () => {
+      await vi.waitFor(() => expect(sound()?.disabled).toBe(false));
+      sound().click();
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+      $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    };
+    // A first call is answered and hung up; its close at the box has not settled.
+    await ringAndAnswer(host);
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect(settle).not.toBeNull());
+    expect(offers()).toBe(1);
+    // From the next Ring on, its one wait is held (the offer: until the test answers it).
+    if (wait === 'offer') opts.offer = () => hold(() => sent(400));
+    holding = true;
+    await ring();
+    await vi.waitFor(() => expect(late).toHaveLength(1));
+    // Where the person is: the "Calling…" line before the call's own card, else that card.
+    const cancel = wait === 'pairing' ? '[data-call-placing-cancel]' : '[data-call-hangup]';
+    expect($(cancel)).not.toBeNull();
+    // The first call's close settles now.
+    settle!();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect($(cancel)).not.toBeNull();
+    expect(sound().disabled).toBe(true);
+    // A press that reaches the button anyway starts nothing.
+    sound().disabled = false;
+    sound().click();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect($('[data-call-confirm]')).toBeNull();
+    // Cancel ends this very one: whatever answers late, nothing more rings or pays.
+    $<HTMLButtonElement>(cancel)!.click();
+    expect($('[data-call-placing]')).toBeNull();
+    holding = false;
+    for (const go of late.splice(0)) go();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(offers()).toBe(wait === 'offer' ? 2 : 1);
+    expect($('[data-call-panel="ringing"]')).toBeNull();
+  }, 20_000);
+
+  it('two presses in the same tick (Ring, then the call button): one set-up, one ring', async () => {
+    const answers: (() => void)[] = [];
+    let holding = false;
+    const host = stubHost({ minutes: 60, pairing: () => (holding ? new Promise((resolve) => { answers.push(() => resolve(paired)); }) : paired) });
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    holding = true;
+    const ringBtn = $<HTMLButtonElement>('[data-call-confirm="audio"]')!;
+    const sound = $<HTMLButtonElement>('[data-call="audio"]')!;
+    ringBtn.click();
+    sound.click();
+    ringBtn.click();
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(answers).toHaveLength(1);
+    expect($('[data-call-confirm]')).toBeNull();
+    expect(document.querySelectorAll('[data-call-placing]')).toHaveLength(1);
+    holding = false;
+    answers[0]();
+    await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
+    expect(host.used('call_signal').filter((c) => (c.args as { kind: number }).kind === 400)).toHaveLength(1);
   }, 20_000);
 
   it('a switched-off call button says its one true reason to a screen reader, never a price', async () => {

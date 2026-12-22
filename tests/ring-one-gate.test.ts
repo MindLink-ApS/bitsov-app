@@ -24,7 +24,7 @@ describe('one gate before Ring', () => {
       [...readFileSync(path, 'utf8').matchAll(/\bcalls\.place\(|\.place\(\s*peer\b/g)].map(() => path));
     expect(callers).toEqual(['src/control/Shell.tsx']);
     const start = shell.indexOf('const ringCall = ');
-    const end = shell.indexOf('return calls.place(peer, media, q, true);', start);
+    const end = shell.indexOf('return calls.place(peer, media, q, true, startedFrom ?? null);', start);
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const gate = shell.slice(start, end);
@@ -51,7 +51,7 @@ describe('one gate before Ring', () => {
   });
 
   it('the header confirm and Call again use it, and the redial card asks it before showing Ring', () => {
-    expect(shell).toContain('placeCallByRing: (peer, media, quote) => ringCall(peer, media, quote),');
+    expect(shell).toContain('placeCallByRing: (peer, media, quote, startedFrom) => ringCall(peer, media, quote, startedFrom),');
     expect(shell).toContain('callAgain={(peer, media, quote) => { if (callGate() === null) ringCall(peer, media, quote); }}');
     expect(shell).toContain('ringShort={(peer, quote) => ringRefusal(peer, quote)}');
   });

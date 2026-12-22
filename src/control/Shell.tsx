@@ -101,7 +101,7 @@ import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
-import { answerCost, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
+import { answerCost, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, type RingSetup, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
 import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANTS, MEETING_IDLE, type LegState, type MeetingView, type ShownQuotes } from './meeting';
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
@@ -329,8 +329,8 @@ export type SendQueue = {
   live: () => { text: string; seq: number };
 };
 
-/** One press of Ring, from the press until its call's card is up (or it ends or is cancelled). */
-type RingAttempt = { media: CallMedia; from: object; view?: CallView };
+/** Names each set of call buttons, so a Ring set-up shows only where it was pressed. */
+let callButtonsSeq = 0;
 
 /** The result of one action: its value, or why it did not happen. */
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
@@ -513,9 +513,9 @@ export type Actions = {
    * button showed, so the app may confirm such a hold itself. Anything else that ever places a
    * call (an assistant, a link, a notification) must not use this action.
    */
-  placeCallByRing: (peer: string, media: CallMedia, quote: CallQuote) => void | Promise<void>;
-  /** Cancel a Ring whose call is not up yet (the box has not answered): nothing is sent after it. */
-  cancelPlacing?: () => void;
+  placeCallByRing: (peer: string, media: CallMedia, quote: CallQuote, startedFrom?: string) => void | Promise<void>;
+  /** Cancel the Ring set-up `id` (its call is not up yet): nothing is sent after it. Another set-up is left alone. */
+  cancelPlacing?: (id?: number) => void;
   callActive: () => boolean;
   /** Read-only, display only: the current node grant for the call confirm's contact-budget line; null when unknown or stale. */
   callGrant?: () => NodeGrantSummary | null;
@@ -530,11 +530,10 @@ export type Actions = {
   /** When a contact's budget can hold a call again, after its one approval did not lift it (`contactUntil`); null otherwise. */
   contactUntil?: (peer: string, q: CallQuote) => number | null;
   /**
-   * The one Ring attempt being placed, shared by every call button (header, thread call back):
-   * while it is on, no button starts another. `from` names the button that shows its card and Cancel.
+   * The engine's one Ring set-up (`RingSetup`), read by every call button (header, thread call back):
+   * while it lives, no button starts another. `startedFrom` names the buttons that show "Calling…" and Cancel.
    */
-  ringPlacing?: () => RingAttempt | null;
-  setRingPlacing?: (attempt: RingAttempt | null) => void;
+  ringSetup?: () => RingSetup | null;
   /** A Ring confirm to open again for this contact after an approval; taken once by its call button. */
   ringAgainFor?: () => { peer: string; media: CallMedia } | null;
   ringAgainTaken?: () => void;
@@ -2243,7 +2242,7 @@ export function ControlCenter(props: Props) {
   };
   const rememberPress = (peer: string, media: CallMedia) => setRingPress({ peer, media });
   /** The one place a call is placed by Ring. */
-  const ringCall = (peer: string, media: CallMedia, q: CallQuote) => {
+  const ringCall = (peer: string, media: CallMedia, q: CallQuote, startedFrom?: string) => {
     if (moneyBlocked() || ringRefusal(peer, q) !== null) return;
     if (contactShortFor(peer, q)) {
       const fit = callFit(q, callLimitMinutes(), shownCallGrant(), budget()?.spend_bounds, Date.now(), callDirect(peer, q));
@@ -2255,12 +2254,12 @@ export function ControlCenter(props: Props) {
       return;
     }
     rememberPress(peer, media);
-    return calls.place(peer, media, q, true);
+    return calls.place(peer, media, q, true, startedFrom ?? null);
   };
   /** After an approval: the Ring confirm for this contact opens again (`CallButtons`), as the press chose it, never a call by itself. */
   const [ringAgain, setRingAgain] = createSignal<{ peer: string; media: CallMedia } | null>(null);
-  /** The Ring attempt being placed now, whichever call button started it (`RingAttempt`). */
-  const [ringPlacing, setRingPlacing] = createSignal<RingAttempt | null>(null);
+  /** The engine's one Ring set-up, as it publishes it (`onSetup`); the page never sets or clears it. */
+  const [ringSetup, setRingSetup] = createSignal<RingSetup | null>(null);
   // Another contact opened: the press made for the one before is dropped, and its confirm never comes back.
   createEffect(on(() => { const t = track(); return t?.kind === 'peer' ? t.id.toLowerCase() : null; }, (open) => {
     if (ringPress() && ringPress()!.peer.toLowerCase() !== open) setRingPress(null);
@@ -2430,6 +2429,7 @@ export function ControlCenter(props: Props) {
   const noBoxNow = (kind: number): ActionError | null => ((kind === CALL_OFFER || kind === CALL_ANSWER) && lastBox() !== '' && ownId() === ''
     ? { code: 'not_dispatched', message: tr('caSetupStoppedNothingPaid') } : null);
   const calls = createCallEngine({
+    onSetup: (setup) => setRingSetup(setup),
     // Called only once a call ends, after the shell has mounted and nameOf exists.
     nameOf: (id) => nameOf(id),
     onBudgetNeeded: showCallBudgetRequest,
@@ -2674,8 +2674,8 @@ export function ControlCenter(props: Props) {
     connected: connectedNow,
     reach,
     callQuote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
-    placeCallByRing: (peer, media, quote) => ringCall(peer, media, quote),
-    cancelPlacing: () => calls.cancelPlacing(),
+    placeCallByRing: (peer, media, quote, startedFrom) => ringCall(peer, media, quote, startedFrom),
+    cancelPlacing: (id) => calls.cancelPlacing(id),
     callView,
     callActive: () => !['idle', 'ended'].includes(callView().phase) || meetingOn(),
     callLimitMinutes,
@@ -2688,8 +2688,7 @@ export function ControlCenter(props: Props) {
     contactUntil: (peer, q) => contactUntil(peer, q),
     ringAgainFor: () => ringAgain(),
     ringAgainTaken: () => setRingAgain(null),
-    ringPlacing: () => ringPlacing(),
-    setRingPlacing: (attempt) => setRingPlacing(attempt),
+    ringSetup: () => ringSetup(),
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
     planMeeting: (peer) => {
       if (meetingOn() || routedCalls) return;
@@ -5408,29 +5407,22 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // the call stays in view with Cancel. Nothing is said about payment before it is known.
   // Tied to its own Ring press: an attempt that ends (or was cancelled) clears only itself, never the next one.
   // Shared by every call button, so none starts a second one; only the button that started it shows it.
-  const me = {};
-  const [ownPlacing, setOwnPlacing] = createSignal<RingAttempt | null>(null);
-  const placing = (): RingAttempt | null => (props.actions.ringPlacing ? props.actions.ringPlacing() : ownPlacing());
-  const setPlacing = (attempt: RingAttempt | null) => (props.actions.setRingPlacing ? props.actions.setRingPlacing(attempt) : setOwnPlacing(attempt));
-  const placingShown = () => placing()?.from === me && ['idle', 'ended'].includes(props.actions.callView?.().phase ?? 'idle');
-  // Once the call's own card is up, it is the one in view (and stays so until the call ends).
-  // The attempt is over once the call shows anything new of its own (its card, a refusal, an approval),
-  // even while its place() still settles: from then on the buttons follow the call, not the attempt.
-  createEffect(() => { const view = props.actions.callView?.(); const attempt = placing(); if (attempt && view && view !== attempt.view && view.phase !== 'idle') setPlacing(null); });
+  // The engine's one Ring set-up: these buttons show its "Calling…" and Cancel only when the press was theirs.
+  const me = `call-buttons-${++callButtonsSeq}`;
+  const placing = (): RingSetup | null => props.actions.ringSetup?.() ?? null;
+  const placingShown = () => placing()?.startedFrom === me;
   createEffect(on([() => props.peer, () => props.offline], () => setOfflineSaid(false), { defer: true }));
-  const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) return props.actions.placeCallByRing(props.peer, media, q); };
+  const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) return props.actions.placeCallByRing(props.peer, media, q, me); };
   // Leaving this contact while its Ring still waits (before the call's own card) ends that attempt,
   // by the same one way as Cancel: nothing of it comes late on another contact's page.
-  const leavePlacing = () => { if (placingShown()) { props.actions.cancelPlacing?.(); setPlacing(null); } };
+  const leavePlacing = () => { const s = placing(); if (s && s.startedFrom === me) props.actions.cancelPlacing?.(s.id); };
   createEffect(on(() => props.peer, leavePlacing, { defer: true }));
   onCleanup(leavePlacing);
   /** Ring pressed: in view at once, until the call's card (or an approval, or a refusal) takes over. */
   const placeInView = (media: CallMedia) => {
-    // The one place an attempt starts: while one is placing, a press starts nothing and changes nothing.
+    // While a set-up lives, a press starts nothing and changes nothing (the engine refuses it as well).
     if (placing()) return;
-    const attempt: RingAttempt = { media, from: me, view: props.actions.callView?.() };
-    setPlacing(attempt);
-    void Promise.resolve(place(media)).finally(() => { if (placing() === attempt) setPlacing(null); });
+    void place(media);
   };
   // A call pays and rings someone, so one tap only asks: the call/video button
   // opens a small confirm with the price, and Ring places it. A mis-tap on the
@@ -5612,7 +5604,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
       <div class="call-confirm" role="status" aria-live="polite" data-call-placing>
         <p class="call-confirm-text"><strong>{tr('callPlacing', props.name)}</strong></p>
         <div class="call-confirm-actions">
-          <button type="button" class="soft" data-call-placing-cancel onClick={() => { props.actions.cancelPlacing?.(); setPlacing(null); }}>{tr('uiCancel')}</button>
+          <button type="button" class="soft" data-call-placing-cancel onClick={() => { const s = placing(); if (s) props.actions.cancelPlacing?.(s.id); }}>{tr('uiCancel')}</button>
         </div>
       </div>
     </Show>
