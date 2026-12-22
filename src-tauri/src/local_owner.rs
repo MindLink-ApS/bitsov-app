@@ -138,6 +138,38 @@ mod tests {
         assert!(!error.to_lowercase().contains("seed"));
         assert!(state.owner.pending.lock().unwrap().is_none());
     }
+    /// A Touch ID refusal at the confirm is told apart by a fixed code, never by its words:
+    /// the setup screen goes back to the three words, and the box still holds the phrase.
+    #[test]
+    fn a_device_refusal_before_the_commit_is_a_fixed_code() {
+        let code = |c: &'static str| not_committed_device(&ActionError::new(c, "any words"));
+        assert_eq!(code("device_cancelled"), "setup_not_committed:cancelled");
+        assert_eq!(code("device_biometry"), "setup_not_committed:locked");
+        assert_eq!(code("device_unavailable"), "setup_not_committed:unavailable");
+        assert_eq!(code("device_invalid"), "setup_not_committed:refused");
+        assert_eq!(code("device_key"), "setup_not_committed:refused");
+        assert_eq!(not_committed("unavailable"), "setup_not_committed:unavailable");
+    }
+
+    /// Between the Touch ID check and `submit`, nothing is sent and the pending phrase stays
+    /// unsubmitted: every early return there carries the fixed code. After `submit` (the
+    /// commit may have happened) no error carries it, so the screen keeps the check page.
+    #[test]
+    fn only_a_refusal_before_the_commit_says_not_committed() {
+        let src = include_str!("local_owner.rs");
+        let start = src.find(&["pub async fn ", "finalize("].concat()).unwrap();
+        let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
+        let check = body.find("if !touch_id_available(state)").unwrap();
+        let sent = body.find("submit(state, &store, &mut pending, Some(").unwrap();
+        let before = &body[check..sent];
+        assert!(before.contains("return Err(not_committed(\"unavailable\"));"));
+        assert!(!before.contains("e.message)?"), "a refusal before the commit must carry the code");
+        assert!(!before.contains("return Err(\""));
+        assert!(!body[sent..].contains("not_committed"), "after submit the commit is unknown");
+        // The submitted flag is set only inside `submit`, after every refusal above.
+        assert!(!before.contains("submitted = true"));
+    }
+
     #[tokio::test]
     async fn without_touch_id_the_words_are_shown_and_finalize_sends_no_device() {
         let (state, server, bodies) = mock_recording(vec![
@@ -699,6 +731,27 @@ fn misspelt(words: &[Zeroizing<String>; 3]) -> Vec<usize> {
 }
 /// Read by the setup screen (`src/onboarding/backupCheck.ts`): positions, never a word.
 const MISSPELT: &str = "backup_word_misspelt:";
+/// Read by the setup screen (`src/onboarding/backupCheck.ts`): the confirm stopped before
+/// anything was sent to the box, so nothing is committed and the box still holds the phrase;
+/// the same words can be confirmed again. Followed by one fixed reason: `cancelled` (the
+/// Touch ID sheet was cancelled), `unavailable` (Touch ID cannot be used right now: lid
+/// closed, no fingerprint, or locked), `locked` (macOS refused biometry: locked out or none
+/// enrolled), or `refused` (the Secure Enclave or this Mac's own store said no). Never a word.
+const NOT_COMMITTED: &str = "setup_not_committed:";
+
+fn not_committed(why: &str) -> String {
+    format!("{NOT_COMMITTED}{why}")
+}
+
+/// A device error before the commit, as its fixed reason.
+fn not_committed_device(error: &ActionError) -> String {
+    not_committed(match error.code {
+        "device_cancelled" => "cancelled",
+        "device_biometry" => "locked",
+        "device_unavailable" => "unavailable",
+        _ => "refused",
+    })
+}
 
 pub async fn finalize(
     app: &AppHandle<impl tauri::Runtime>,
@@ -740,26 +793,28 @@ pub async fn finalize(
     if !touch_id_available(state) {
         // Nothing is submitted yet, so the same confirm press works again once
         // the sensor can be used (lid open, lockout cleared).
-        return Err("Touch ID cannot be used on this Mac right now (for example, the lid is closed, no fingerprint is added, or Touch ID is locked after failed tries). Nothing was set up. Open the lid, add a fingerprint in System Settings → Touch ID & Password, or unlock the Mac with its login password if Touch ID is locked. Then confirm again, or cancel setup.".into());
+        return Err(not_committed("unavailable"));
     }
-    let (blob, mut record) = match local_key(state, &store).map_err(|e| e.message)? {
+    // From here until `submit`, nothing is sent and the pending phrase stays unsubmitted:
+    // every refusal says so by its fixed code, and the same words can be confirmed again.
+    let (blob, mut record) = match local_key(state, &store).map_err(|e| not_committed_device(&e))? {
         Some(key) => key,
         None => {
             let policy = *state.device_policy.lock().unwrap();
             let (blob, public) = tokio::task::spawn_blocking(move || device_key::create(policy))
                 .await
-                .map_err(|_| "Creating the device key stopped unexpectedly.")?
-                .map_err(|e| device_error(e).message)?;
+                .map_err(|_| not_committed("refused"))?
+                .map_err(|e| not_committed_device(&device_error(e)))?;
             let record = device::Record {
                 public_key: hex::encode(public),
                 ..Default::default()
             };
             {
                 let _guard = state.device_lifecycle.lock().unwrap();
-                device::save_blob(&store, &blob).map_err(|e| e.message)?;
-                device::save_record(&store, &record).map_err(|e| e.message)?;
+                device::save_blob(&store, &blob).map_err(|e| not_committed_device(&e))?;
+                device::save_record(&store, &record).map_err(|e| not_committed_device(&e))?;
             }
-            (device_signing_key(&store, &record, blob).map_err(|e| e.message)?, record)
+            (device_signing_key(&store, &record, blob).map_err(|e| not_committed_device(&e))?, record)
         }
     };
     let proof = device_sign(
@@ -772,13 +827,13 @@ pub async fn finalize(
         backup_reason(system_language().as_deref()).into(),
     )
     .await
-    .map_err(|e| e.message)?;
-    record.key_id = Some(key_id(&record.public_key)?);
+    .map_err(|e| not_committed_device(&e))?;
+    record.key_id = Some(key_id(&record.public_key).map_err(|_| not_committed("refused"))?);
     record.registered = false;
     record.pending = None;
     {
         let _guard = state.device_lifecycle.lock().unwrap();
-        device::save_record(&store, &record).map_err(|e| e.message)?;
+        device::save_record(&store, &record).map_err(|e| not_committed_device(&e))?;
     }
     // Bind the #237 launcher password to the committed node identity before
     // finalize. The new item is device-only and protected by current biometry.
