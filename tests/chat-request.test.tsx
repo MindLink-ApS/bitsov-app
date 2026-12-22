@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import App from '../src/App';
 import * as bolt11Module from '../src/control/bolt11';
@@ -6,6 +6,8 @@ import { BECH32_CHARSET, bech32Checksum, cleanPurpose, payeeView, readChatInvoic
 import { compress, G, N, pointMul, sha256, toBig } from './secp';
 import type { InvoiceAmount, SpendView } from '../src/control/types';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
+import { assumeWordsSavedForTests, wordsRecorded } from '../src/control/fundingGate';
+import { resetActivityLog } from '../src/control/wallet';
 
 // Demo gap 6: Request's invoice travels as an ordinary paid chat message, and
 // a received one renders as a request card whose Pay only opens the review.
@@ -823,5 +825,83 @@ describe('a request in chat', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('a request in chat under the funding guards', () => {
+  let dispose: (() => void) | undefined;
+  let mount: HTMLElement;
+  // Invoices made by earlier tests stay open in the app's log and would take from the room.
+  beforeEach(() => resetActivityLog());
+
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+    mount?.remove();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  const $ = <T extends Element = HTMLElement>(sel: string) => mount.querySelector<T>(sel);
+  const text = (sel: string) => $(sel)?.textContent ?? '';
+  const type = (sel: string, value: string) => {
+    const el = $<HTMLInputElement | HTMLTextAreaElement>(sel)!;
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  async function openShell() {
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <App />, mount);
+    await vi.waitFor(() => expect([...mount.querySelectorAll('button')].some((b) => b.textContent?.includes('I understand'))).toBe(true));
+    [...mount.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('I understand'))!.click();
+    await vi.waitFor(() => expect($(`[data-track="peer:${A}"]`)?.getAttribute('aria-current')).toBe('true'));
+  }
+  const request = (sats: string) => {
+    $<HTMLButtonElement>('[data-composer-mode="request"]')!.click();
+    type('[data-request-amount]', sats);
+    $<HTMLButtonElement>('[data-send]')!.click();
+  };
+
+  it('no saved phrase on this Mac: the chat shows the same line, note and button as Receive', async () => {
+    assumeWordsSavedForTests(false);
+    const host = stubHost();
+    host.spend.v = openView();
+    await openShell();
+    request('21');
+    await vi.waitFor(() => expect($('[data-composer] [data-fund-words]')).not.toBeNull());
+    expect(text('[data-composer] [data-fund-words]')).toContain('Save your recovery phrase first. Then you can add money.');
+    expect($('[data-composer] [data-fund-words-note]')).not.toBeNull();
+    expect($('[data-composer-note]')).toBeNull();
+    expect(host.used('invoice_create')).toHaveLength(0);
+    $<HTMLButtonElement>('[data-composer] [data-fund-words-saved]')!.click();
+    await vi.waitFor(() => expect($('[data-composer] [data-fund-words]')).toBeNull());
+    expect(wordsRecorded(OWN)).toBe(true);
+    $<HTMLButtonElement>('[data-send]')!.click();
+    await vi.waitFor(() => expect(host.used('invoice_create')).toHaveLength(1));
+  });
+
+  it('cap on: a lowered request says so in one plain line', async () => {
+    vi.stubEnv('VITE_BETA_FUNDING_CAP_SATS', '50000');
+    const host = stubHost();
+    host.spend.v = openView();
+    await openShell();
+    request('60000');
+    await vi.waitFor(() => expect(host.used('invoice_create')).toHaveLength(1));
+    // 1,000 sats held: 49,000 left under the ceiling.
+    expect(host.used('invoice_create')[0].args!.amount_msat).toBe(49_000_000);
+    await vi.waitFor(() => expect(text('[data-fund-cap-lowered]')).toBe('Lowered to 49,000 sats because of the ceiling.'));
+  });
+
+  it('cap on: a request under what is left says nothing about the ceiling', async () => {
+    vi.stubEnv('VITE_BETA_FUNDING_CAP_SATS', '50000');
+    const host = stubHost();
+    host.spend.v = openView();
+    await openShell();
+    request('21');
+    await vi.waitFor(() => expect(host.used('invoice_create')).toHaveLength(1));
+    expect(host.used('invoice_create')[0].args!.amount_msat).toBe(21_000);
+    await vi.waitFor(() => expect($('[data-send-in-chat]')).not.toBeNull());
+    expect($('[data-fund-cap-lowered]')).toBeNull();
   });
 });
