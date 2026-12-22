@@ -117,6 +117,9 @@ pub(crate) enum Done {
     InviteCreate { invite_id: String, invite_link: String, invitee: String, expires_at_ms: u64 },
     InviteAccept { inviter_pubkey: String, addr: String },
     InviteCancel { invite_id: String },
+    /// A cancel whose answer was lost, where the box shows the invite was used just before:
+    /// the person is a contact now, and the invite was not cancelled.
+    InviteUsed { invite_id: String, invitee: String },
 }
 
 /// The box uses up the signed operation before it carries out the act: when
@@ -329,10 +332,68 @@ fn answer_lost(e: &ActionError) -> bool {
     matches!(e.code.as_ref(), "node" | "approval_unsaved")
 }
 
+/// An invite act this app signed: what was asked, the lines the box stated, and whether the
+/// inviter was a contact already (read by the host before the approval was posted).
+#[derive(Clone, Debug)]
+pub(crate) struct Signed {
+    /// The operation the approval was posted for (the page's, or a statement asked for again).
+    signed_op: String,
+    asked: Asked,
+    terms: Terms,
+    known_before: bool,
+}
+
+/// The last few signed acts are kept; an older one settles as not known.
+const SIGNED_KEPT: usize = 8;
+
+/// Another box was chosen: the acts signed or stated on the box before are forgotten, so a later
+/// Check never settles against the new box, and no statement of the old one is reused (as the
+/// message-only mark goes then too). A Check of such an act says it is not known.
+pub(crate) fn forget_box(state: &NodeState) {
+    state.own_invite_signed.lock().unwrap().clear();
+    state.own_invite_stated.lock().unwrap().clear();
+}
+
+fn remember(state: &NodeState, op_id: &str, signed: Signed) {
+    let mut kept = state.own_invite_signed.lock().unwrap();
+    kept.retain(|(id, _)| id != op_id);
+    kept.push((op_id.to_owned(), signed));
+    let over = kept.len().saturating_sub(SIGNED_KEPT);
+    kept.drain(..over);
+}
+
+/// `settle` for the page: only an act this app signed under `op_id`, with the same request and
+/// the same node, address and end the page names. Anything else, or nothing kept (another start
+/// of the app, say), is not known: the page's word never names a person or a result.
+pub(crate) async fn settle_signed(state: &NodeState, op_id: &str, asked: &Asked, page: &Terms) -> Result<Done, ActionError> {
+    let kept = state.own_invite_signed.lock().unwrap().iter().find(|(id, _)| id == op_id).map(|(_, s)| s.clone());
+    match kept {
+        Some(s) if s.asked == *asked && s.terms.peer.eq_ignore_ascii_case(&page.peer)
+            && s.terms.address == page.address && s.terms.expiry_unix == page.expiry_unix =>
+            settle(state, &s.signed_op, &s.asked, &s.terms, s.known_before).await,
+        _ => Err(unknown(asked)),
+    }
+}
+
+/// The box never used this approval: it still waits for it, or it ran out unused. Only this
+/// proves an act was not done. A used approval, or one that cannot be read (the box restarted,
+/// say), proves nothing: the box uses the approval up before it carries out the act, which may
+/// still be under way.
+async fn approval_unused(state: &NodeState, op_id: &str) -> bool {
+    owner_approval::status(state, op_id).await
+        .is_ok_and(|v| v["op_id"].as_str() == Some(op_id) && matches!(v["status"].as_str(), Some("pending" | "expired")))
+}
+
+/// What the box does not show as done: "not done" only when the approval proves it, else not known.
+async fn not_shown(state: &NodeState, op_id: &str, asked: &Asked, cause: &str) -> ActionError {
+    if approval_unused(state, op_id).await { not_done(asked, &ActionError::node(cause)) } else { unknown(asked) }
+}
+
 /// Settle an act whose answer was lost by reading what the box lists (read only): its own
-/// invites for a create or a cancel, its contacts for an accept. `known_before`: the inviter was
-/// already a contact before the accept, so the contacts list cannot tell.
-pub(crate) async fn settle(state: &NodeState, asked: &Asked, signed: &Terms, known_before: bool) -> Result<Done, ActionError> {
+/// invites for a create or a cancel, its contacts for an accept. What a list shows done is done;
+/// what it does not show is "not done" only if the approval was never used (`not_shown`).
+/// `known_before`: the inviter was already a contact before the accept, so the contacts list cannot tell.
+pub(crate) async fn settle(state: &NodeState, op_id: &str, asked: &Asked, signed: &Terms, known_before: bool) -> Result<Done, ActionError> {
     match asked {
         Asked::InviteCreate { invitee_pubkey, expiry_unix, .. } => {
             let list: Vec<Value> = get_json(state, "/invites").await.map_err(|_| unknown(asked))?;
@@ -343,17 +404,28 @@ pub(crate) async fn settle(state: &NodeState, asked: &Asked, signed: &Terms, kno
             match made {
                 Some(i) => {
                     let id = listed_id(i).ok_or_else(|| unknown(asked))?.to_owned();
-                    let token = i["invite_token_b64"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| unknown(asked))?;
-                    Ok(Done::InviteCreate { invite_id: id, invite_link: format!("bitsov://invite/{token}"), invitee: invitee_pubkey.clone(), expires_at_ms: expiry_unix * 1000 })
+                    // Shown only as the invite that was signed: that person, address and end. A link
+                    // that reads otherwise, or not at all, is not known (never "not done": one is listed).
+                    let invite_link = listed_link(i).filter(|l| link_is(l, invitee_pubkey, &signed.address, *expiry_unix) == Link::Bound)
+                        .ok_or_else(|| unknown(asked))?;
+                    Ok(Done::InviteCreate { invite_id: id, invite_link, invitee: invitee_pubkey.clone(), expires_at_ms: expiry_unix * 1000 })
                 }
-                None => Err(not_done(asked, &ActionError::node("Your box lists no such invite."))),
+                None => Err(not_shown(state, op_id, asked, "Your box lists no such invite.").await),
             }
         }
         Asked::InviteCancel { invite_id } => {
             let list: Vec<Value> = get_json(state, "/invites").await.map_err(|_| unknown(asked))?;
-            match list.iter().find(|i| listed_id(i) == Some(invite_id)) {
-                Some(i) if i["state"] == "pending" => Err(not_done(asked, &ActionError::node("Your box still lists the invite as open."))),
-                _ => Ok(Done::InviteCancel { invite_id: invite_id.clone() }),
+            let listed = list.iter().find(|i| listed_id(i) == Some(invite_id.as_str()));
+            match listed.and_then(|i| i["state"].as_str()) {
+                Some("revoked") => Ok(Done::InviteCancel { invite_id: invite_id.clone() }),
+                // Used just before the cancel: the person is a contact now, and nothing was cancelled.
+                Some("accepted" | "opening") => Ok(Done::InviteUsed {
+                    invite_id: invite_id.clone(),
+                    invitee: listed.and_then(|i| i["invitee_pubkey"].as_str()).unwrap_or(&signed.peer).to_ascii_lowercase(),
+                }),
+                Some("pending") => Err(not_shown(state, op_id, asked, "Your box still lists the invite as open.").await),
+                // Not listed, or any other state: not known.
+                _ => Err(unknown(asked)),
             }
         }
         Asked::InviteAccept { .. } => {
@@ -362,7 +434,7 @@ pub(crate) async fn settle(state: &NodeState, asked: &Asked, signed: &Terms, kno
             if peers.iter().any(|p| p["node_id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(&signed.peer))) {
                 Ok(Done::InviteAccept { inviter_pubkey: signed.peer.to_ascii_lowercase(), addr: signed.address.clone() })
             } else {
-                Err(not_done(asked, &ActionError::node("Your box does not list the inviter.")))
+                Err(not_shown(state, op_id, asked, "Your box does not list the inviter.").await)
             }
         }
     }
@@ -539,15 +611,10 @@ pub(crate) async fn open_invites(state: &NodeState) -> Result<Vec<OpenInvite>, A
     Ok(list.iter().filter_map(|i| {
         let expiry = i["expiry_unix"].as_u64().filter(|e| *e > now && i["state"] == "pending")?;
         let invitee = i["invitee_pubkey"].as_str().map(str::to_ascii_lowercase).filter(|id| node_id(id))?;
-        let token = i["invite_token_b64"].as_str()
-            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))?;
-        Some(OpenInvite {
-            invite_id: listed_id(i)?.to_owned(),
-            invite_link: format!("bitsov://invite/{token}"),
-            invitee,
-            addr: i["addr"].as_str().unwrap_or_default().to_owned(),
-            expires_at_ms: expiry.saturating_mul(1000),
-        })
+        let addr = i["addr"].as_str().unwrap_or_default().to_owned();
+        // The link to send again is the invite listed: that person, address and end, or it is not offered.
+        let invite_link = listed_link(i).filter(|l| link_is(l, &invitee, &addr, expiry) == Link::Bound)?;
+        Some(OpenInvite { invite_id: listed_id(i)?.to_owned(), invite_link, invitee, addr, expires_at_ms: expiry.saturating_mul(1000) })
     }).collect())
 }
 
@@ -605,6 +672,10 @@ where
         Asked::InviteAccept { .. } => listed_peer(state, &first.invite.peer).await.unwrap_or(true),
         _ => false,
     };
+    // What is about to be approved, kept by the host under the operation the page knows (`op_id`)
+    // with the one actually signed (`first.op_id`: a statement asked for again has a new one): a
+    // lost answer is read back against it, never against what the page later says was signed.
+    remember(state, op_id, Signed { signed_op: first.op_id.clone(), asked: asked.clone(), terms: first.invite.clone(), known_before });
     // From here the statement is used up, whatever the answer.
     forget(state, &first.op_id);
     let answer = match owner_approval::post_approve(state, &path, key_id, &signature).await {
@@ -612,13 +683,52 @@ where
         // The box said it refused, or that the act failed after the approval: proof nothing was done.
         Err(e) if !answer_lost(&e) => return Err(not_done(&asked, &e)),
         // No readable answer: what happened is read, never assumed.
-        Err(_) => return settle(state, &asked, &first.invite, known_before).await,
+        Err(_) => return settle(state, &first.op_id, &asked, &first.invite, known_before).await,
     };
     match carried_out(&answer["result"], asked.clone(), &first.invite) {
         // The box answered that it did the act, but what it did cannot be read: read the lists.
-        Err(e) if e.code == "invite_unreadable" => settle(state, &asked, &first.invite, known_before).await,
+        Err(e) if e.code == "invite_unreadable" => settle(state, &first.op_id, &asked, &first.invite, known_before).await,
         done => done,
     }
+}
+
+/// The person, address and end inside an invite link (`bitsov://invite/` and the box's
+/// URL-safe base64 of the invite's JSON). None when the link cannot be read so.
+fn link_terms(link: &str) -> Option<(String, String, u64)> {
+    use base64::Engine;
+    let token = link.strip_prefix("bitsov://invite/")?;
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(token).ok()?;
+    let invite: Value = serde_json::from_slice(&bytes).ok()?;
+    Some((invite["invitee_pubkey"].as_str()?.to_owned(), invite["addr"].as_str()?.to_owned(), invite["expiry_unix"].as_u64()?))
+}
+
+/// An invite link checked against the invite it is said to be.
+#[derive(Debug, PartialEq, Eq)]
+enum Link {
+    /// It is that person's invite, to that address, to that end.
+    Bound,
+    /// It reads as another invite.
+    Other,
+    /// It cannot be read.
+    Unreadable,
+}
+
+/// The one check every invite link this app shows goes through: made (`carried_out`), found again
+/// after a lost answer (`settle`) and listed to send again (`open_invites`).
+fn link_is(link: &str, invitee: &str, addr: &str, expiry_unix: u64) -> Link {
+    match link_terms(link) {
+        None => Link::Unreadable,
+        Some((to, at, ends)) if to.eq_ignore_ascii_case(invitee) && at == addr && ends == expiry_unix => Link::Bound,
+        Some(_) => Link::Other,
+    }
+}
+
+/// The link for a token the box lists.
+fn listed_link(i: &Value) -> Option<String> {
+    i["invite_token_b64"].as_str().map(|t| format!("bitsov://invite/{t}"))
 }
 
 /// What the box reports it did, checked against what was signed.
@@ -628,12 +738,20 @@ fn carried_out(result: &Value, asked: Asked, signed: &Terms) -> Result<Done, Act
     let text = |name: &str| result[name].as_str().map(str::to_owned)
         .ok_or_else(|| ActionError::new("invite_unreadable", "Your box returned an unreadable invite."));
     Ok(match asked {
-        Asked::InviteCreate { invitee_pubkey, expiry_unix, .. } => Done::InviteCreate {
-            invite_id: text("invite_id")?,
-            invite_link: text("invite_link")?,
-            invitee: invitee_pubkey,
-            expires_at_ms: expiry_unix * 1000,
-        },
+        Asked::InviteCreate { invitee_pubkey, expiry_unix, .. } => {
+            let invite_link = text("invite_link")?;
+            // The link shown is the invite that was signed: for that person, to this address, to that end.
+            let other = || ActionError::node("Your box made a different invite than the one shown.");
+            if !invitee_pubkey.eq_ignore_ascii_case(&signed.peer) || expiry_unix != signed.expiry_unix {
+                return Err(other());
+            }
+            match link_is(&invite_link, &invitee_pubkey, &signed.address, expiry_unix) {
+                Link::Bound => {}
+                Link::Unreadable => return Err(ActionError::new("invite_unreadable", "Your box returned an unreadable invite.")),
+                Link::Other => return Err(other()),
+            }
+            Done::InviteCreate { invite_id: text("invite_id")?, invite_link, invitee: invitee_pubkey, expires_at_ms: expiry_unix * 1000 }
+        }
         Asked::InviteAccept { .. } => {
             let inviter = text("inviter_pubkey")?;
             let addr = text("addr")?;
@@ -655,6 +773,52 @@ fn carried_out(result: &Value, asked: Asked, signed: &Terms) -> Result<Done, Act
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A made invite is shown only when its link is the invite that was signed: that person,
+    /// that address, that end. Another one is refused; an unreadable link is read from the lists.
+    #[test]
+    fn a_made_invite_link_is_bound_to_what_was_signed() {
+        use base64::Engine;
+        let peer = "c".repeat(64);
+        let signed = terms(&peer);
+        let asked = Asked::InviteCreate { invitee_pubkey: peer.clone(), addr: signed.address.clone(), expiry_unix: signed.expiry_unix };
+        let link = |invitee: &str, addr: &str, expiry: u64| {
+            let invite = serde_json::json!({"version": 1, "invitee_pubkey": invitee, "addr": addr, "expiry_unix": expiry});
+            format!("bitsov://invite/{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(invite.to_string()))
+        };
+        let result = |l: String| serde_json::json!({"invite_id": "inv-1", "invite_link": l});
+        let good = link(&peer.to_ascii_uppercase(), &signed.address, signed.expiry_unix);
+        assert_eq!(carried_out(&result(good.clone()), asked.clone(), &signed).unwrap(),
+            Done::InviteCreate { invite_id: "inv-1".into(), invite_link: good, invitee: peer.clone(), expires_at_ms: signed.expiry_unix * 1000 });
+        for other in [link(&"d".repeat(64), &signed.address, signed.expiry_unix), link(&peer, "198.51.100.7:9735", signed.expiry_unix), link(&peer, &signed.address, signed.expiry_unix + 1)] {
+            assert_eq!(carried_out(&result(other), asked.clone(), &signed).unwrap_err().code, "node");
+        }
+        for unreadable in ["bitsov://invite/tok".to_owned(), "https://example.com/x".to_owned(), link(&peer, &signed.address, signed.expiry_unix).replace("bitsov://", "other://")] {
+            assert_eq!(carried_out(&result(unreadable), asked.clone(), &signed).unwrap_err().code, "invite_unreadable");
+        }
+    }
+
+    /// Made, found again or listed: one check says whether a link is that invite.
+    #[test]
+    fn every_invite_link_goes_through_one_check() {
+        use base64::Engine;
+        let peer = "c".repeat(64);
+        let link = |invitee: &str, addr: &str, expiry: u64| {
+            let invite = serde_json::json!({"version": 1, "invitee_pubkey": invitee, "addr": addr, "expiry_unix": expiry});
+            format!("bitsov://invite/{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(invite.to_string()))
+        };
+        let good = link(&peer, "203.0.113.5:9736", 1_900_000_000);
+        assert_eq!(link_is(&good, &peer.to_ascii_uppercase(), "203.0.113.5:9736", 1_900_000_000), Link::Bound);
+        assert_eq!(link_is(&good, &"d".repeat(64), "203.0.113.5:9736", 1_900_000_000), Link::Other);
+        assert_eq!(link_is(&good, &peer, "198.51.100.7:9735", 1_900_000_000), Link::Other);
+        assert_eq!(link_is(&good, &peer, "203.0.113.5:9736", 1_900_000_001), Link::Other);
+        for bad in ["bitsov://invite/", "bitsov://invite/tok7", "bitsov://invite/a+b/c=", "other://invite/x"] {
+            assert_eq!(link_is(bad, &peer, "203.0.113.5:9736", 1_900_000_000), Link::Unreadable, "{bad}");
+        }
+        let row = |token: &str| serde_json::json!({"invite_token_b64": token});
+        assert_eq!(listed_link(&row(good.trim_start_matches("bitsov://invite/"))).as_deref(), Some(good.as_str()));
+        assert_eq!(listed_link(&serde_json::json!({})), None);
+    }
 
     /// The host's code is the page's code: both read the same vectors.
     #[test]
@@ -704,4 +868,20 @@ mod tests {
             assert_eq!(Lang::from_page(other), Lang::En);
         }
     }
+}
+
+// Kept after the module's own tests: the host-text scan reads a file only up to its first test item.
+/// Tests: one signed and one stated act kept, as after an approval on the box before.
+#[cfg(test)]
+pub(crate) fn keep_one_for_test(state: &NodeState) {
+    let asked = Asked::InviteCancel { invite_id: "inv-1".into() };
+    let terms = Terms { peer: "b".repeat(64), address: "203.0.113.5:9735".into(), expiry_unix: 1_900_000_000, invite: "inv-1".into() };
+    remember(state, "op-inv", Signed { signed_op: "op-inv".into(), asked: asked.clone(), terms, known_before: true });
+    state.own_invite_stated.lock().unwrap().push(Stated { client: "c1".into(), asked, hours: None, op_id: "op-inv".into() });
+}
+
+/// Tests: how many signed and stated acts are kept.
+#[cfg(test)]
+pub(crate) fn kept_for_test(state: &NodeState) -> (usize, usize) {
+    (state.own_invite_signed.lock().unwrap().len(), state.own_invite_stated.lock().unwrap().len())
 }

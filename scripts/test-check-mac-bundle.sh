@@ -55,6 +55,8 @@ good_tree() {
     "$d/bin/konsensus-aarch64-apple-darwin" "$app/Contents/MacOS/bitsov-mcp" \
     "$d/bin/bitsov-mcp-aarch64-apple-darwin"
   printf 'icns' > "$app/Contents/Resources/icon.icns"
+  mkdir -p "$app/Contents/Resources/da.lproj"
+  printf '"NSMicrophoneUsageDescription" = "x";\n' > "$app/Contents/Resources/da.lproj/InfoPlist.strings"
   plist 11.0 > "$app/Contents/Info.plist"
   printf '<!doctype html><title>BitSov</title>\n' > "$d/dist/index.html"
   printf 'console.log(1)\n' > "$d/dist/assets/index-abc123.js"
@@ -113,6 +115,8 @@ expect fail 'app executable not executable' 'FAIL  app executable is executable'
   chmod 0644 BitSov.app/Contents/MacOS/bitsov-app
 expect fail 'icon missing' 'FAIL  icon.icns is present' \
   rm BitSov.app/Contents/Resources/icon.icns
+expect fail 'Danish permission texts missing' 'FAIL  Danish permission texts are present' \
+  rm BitSov.app/Contents/Resources/da.lproj/InfoPlist.strings
 expect fail 'Info.plist malformed' 'FAIL  Info.plist is well-formed' \
   sh -c 'printf "<plist><dict>" > BitSov.app/Contents/Info.plist'
 expect fail 'minimum macOS left at the 10.13 default' 'FAIL  LSMinimumSystemVersion is 11.0' \

@@ -83,3 +83,31 @@ describe('what is left: the approval and the week are two things', () => {
   });
 
 });
+
+describe('a payment by one approval', () => {
+  const spent = book({
+    ceiling_msat: 500_000, spent_msat: 500_000, week_msat: 25_000_000, week_accounted_msat: 25_000_000,
+    node_grant: grant({ remaining_msat: 0, per_call_max_msat: 1_000, breakers: breakers({ payments_last_minute: 5, paused: false }) }),
+  });
+  const bounds = { reported: true, per_payment_max_msat: 6_010_000, daily_max_msat: 25_000_000, weekly_max_msat: 25_000_000, max_msat_per_10_minutes: 12_100_000 };
+
+  it('a used-up message grant and message budget do not block it', () => {
+    expect(sendPrecheck(input({ budget: spent }))?.code).toBe('per_payment');
+    expect(sendPrecheck(input({ budget: spent, oneApproval: true }))).toBeNull();
+  });
+
+  it('the box per-payment bound and its 10-minute bound still apply', () => {
+    const over = book({ ...spent, spend_bounds: { ...bounds, per_payment_max_msat: 1_000_000 } });
+    expect(sendPrecheck(input({ budget: over, oneApproval: true }))?.code).toBe('per_payment');
+    const fast = book({ ...spent, spend_bounds: { ...bounds, max_msat_per_10_minutes: 1_000_000 } });
+    expect(sendPrecheck(input({ budget: fast, oneApproval: true }))?.code).toBe('speed');
+  });
+
+  it('readiness, the app pause, cooldown, spendable and the invoice still apply', () => {
+    expect(sendPrecheck(input({ budget: spent, oneApproval: true, ready: false }))?.code).toBe('not_ready');
+    expect(sendPrecheck(input({ budget: book({ ...spent, paused: true }), oneApproval: true }))?.code).toBe('paused');
+    expect(sendPrecheck(input({ budget: spent, oneApproval: true, cooldown: true }))?.code).toBe('cooldown');
+    expect(sendPrecheck(input({ budget: spent, oneApproval: true, spendableSats: 10 }))?.code).toBe('spendable');
+    expect(sendPrecheck(input({ budget: spent, oneApproval: true, invoiceOk: false }))?.code).toBe('invoice');
+  });
+});

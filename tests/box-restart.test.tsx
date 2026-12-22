@@ -154,20 +154,29 @@ describe('a call when the box ends', () => {
     const signal = vi.fn();
     const getUserMedia = vi.fn();
     const views: CallView[] = [];
+    const setups: (string | null)[] = [];
     const quote: CallQuote = { offer_msat: 10_000, offer_max_routing_fee_msat: 5_000, signal_msat: 1_000, signal_max_routing_fee_msat: 5_000, call_total_msat: 21_000,
       block_msat: 10_000, block_max_routing_fee_msat: 5_000, reservation_max_msat: 3_600_000, minutes_payable: true };
     const engine = createCallEngine({ nameOf: () => 'Maya', quote: async () => ({ ok: true, value: quote }), signal, getUserMedia, peerConnection: vi.fn(),
-      authorize: () => new Promise<boolean>((resolve) => { yes = resolve; }), onView: (v: CallView) => { views.push(v); }, onStreams: () => {}, now: () => Date.now(),
+      authorize: () => new Promise<boolean>((resolve) => { yes = resolve; }), onView: (v: CallView) => { views.push(v); }, onSetup: (s: { peer: string } | null) => { setups.push(s?.peer ?? null); }, onStreams: () => {}, now: () => Date.now(),
     } as unknown as CallDeps);
     const placed = engine.place('a'.repeat(64), 'audio', quote);
     await vi.advanceTimersByTimeAsync(5);
+    expect(setups).toEqual(['a'.repeat(64)]);
     engine.boxStopped();
+    // The engine's one set-up is over: the page's "Calling…" goes, and the next Ring is free.
+    expect(setups).toEqual(['a'.repeat(64), null]);
+    expect(engine.ringSetup()).toBeNull();
     yes(true);
     await placed;
     await vi.advanceTimersByTimeAsync(1_000);
     expect(getUserMedia).not.toHaveBeenCalled();
     expect(signal).not.toHaveBeenCalled();
     expect(views.some((v) => v.phase === 'calling')).toBe(false);
+    void engine.place('b'.repeat(64), 'audio', quote);
+    await vi.advanceTimersByTimeAsync(5);
+    expect(engine.ringSetup()?.peer).toBe('b'.repeat(64));
+    engine.boxStopped();
   });
 
   it('ends at once, says why, and neither pays nor asks for anything', async () => {

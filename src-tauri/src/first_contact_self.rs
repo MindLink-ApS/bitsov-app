@@ -62,16 +62,52 @@ fn withdrawn() -> ActionError {
     )
 }
 
+/// The "message only" mark is kept on disk too: the box's one-use authority outlives this app
+/// (120 seconds), so a restart in between must not leave it unmarked for a file to spend.
+const ARMED_FILE: &str = "first-contact-armed.json";
+
+fn armed_path(state: &NodeState) -> Option<std::path::PathBuf> {
+    state.app_dir.lock().unwrap().as_ref().map(|dir| dir.join(ARMED_FILE))
+}
+
+/// Set or clear the mark, in memory and on disk.
+pub(crate) fn set_mark(state: &NodeState, armed: Option<owner_contact::Armed>) {
+    let path = armed_path(state);
+    *state.first_contact_armed.lock().unwrap() = armed.clone();
+    let Some(path) = path else { return };
+    match armed.and_then(|a| serde_json::to_vec(&a).ok()) {
+        Some(bytes) => {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path)).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+        None => { let _ = std::fs::remove_file(&path); }
+    }
+}
+
+/// The live mark: in memory, or after a restart the one kept on disk. An expired one is dropped.
+pub(crate) fn mark(state: &NodeState) -> Option<owner_contact::Armed> {
+    let now = now_ms();
+    let kept = state.first_contact_armed.lock().unwrap().clone().or_else(|| {
+        let bytes = std::fs::read(armed_path(state)?).ok()?;
+        serde_json::from_slice::<owner_contact::Armed>(&bytes).ok()
+    });
+    match kept {
+        Some(a) if a.expires_at_ms > now => {
+            *state.first_contact_armed.lock().unwrap() = Some(a.clone());
+            Some(a)
+        }
+        Some(_) => { set_mark(state, None); None }
+        None => None,
+    }
+}
+
 /// A file never spends an authority this device armed for a message's Send
 /// press: it is refused before anything is paid, and the authority stays for
-/// the message.
+/// the message (also after a restart of the app, while it lasts).
 pub(crate) fn refuse_file(state: &NodeState, recipient: &str) -> Result<(), ActionError> {
-    let now = now_ms();
-    let armed = {
-        let mut mark = state.first_contact_armed.lock().unwrap();
-        if mark.as_ref().is_some_and(|a| a.expires_at_ms <= now) { *mark = None; }
-        mark.as_ref().is_some_and(|a| a.recipient.eq_ignore_ascii_case(recipient))
-    };
+    let armed = mark(state).is_some_and(|a| a.recipient.eq_ignore_ascii_case(recipient));
     if armed {
         return Err(ActionError::new(
             "owner_only",
@@ -345,9 +381,9 @@ where
     // Armed for this message: a file never spends it (`refuse_file`). If the
     // press was withdrawn after the post, it stays for the next Send of a
     // message to this contact with these limits; nothing sends by itself.
-    *state.first_contact_armed.lock().unwrap() = Some(owner_contact::Armed {
+    set_mark(state, Some(owner_contact::Armed {
         grant_op_id: armed.request.grant_op_id.clone(), recipient: asked.recipient.clone(),
         max_total_msat: armed.request.max_total_msat, expires_at_ms: armed.expires_at_ms,
-    });
+    }));
     Ok(armed)
 }

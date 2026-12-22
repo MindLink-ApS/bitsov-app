@@ -508,6 +508,34 @@ async fn a_setup_hands_over_a_box_still_starting_and_it_is_signed_in_when_it_ans
     assert_eq!(state.status_snapshot().node_id.as_deref(), Some(OWN));
 }
 
+/// A first set-up whose box crashes, or is still starting after three minutes, goes over to the
+/// ordinary start. That start lets in the identity of the ceremony and no other.
+#[tokio::test]
+async fn a_box_a_setup_hands_over_is_let_in_only_with_the_identity_of_the_ceremony() {
+    for (plan, other) in [("kill up", true), ("kill up", false), ("mute", true), ("mute", false)] {
+        let what = format!("{plan}, another identity: {other}");
+        let b = before_start(plan, happy());
+        let state = b.state();
+        *state.config.lock().unwrap() = Some(b.dir.join("konsensus.toml"));
+        if other { std::fs::write(b.dir.join("identity"), C).unwrap(); }
+        // The three minutes pass at once; the box itself runs in real time.
+        if plan == "mute" { tokio::time::pause(); }
+        let setup = local_owner::restart_and_verify_with(b.app.handle(), &state, OWN, local_owner::Approvals::NoTouchId).await;
+        if plan == "mute" { tokio::time::resume(); }
+        assert!(setup.is_err(), "{what}");
+        assert!(local_owner::hand_over(b.app.handle(), &state), "{what}: the box is set up");
+        if plan == "mute" { std::fs::write(b.dir.join("up"), "").unwrap(); }
+        if other {
+            b.until(&what, |s| s.status_snapshot().error.as_deref() == Some(WRONG_BOX)).await;
+            b.nothing_more().await;
+            assert_eq!((state.token.lock().unwrap().clone(), state.status_snapshot().ready), (None, false), "{what}");
+        } else {
+            b.until(&what, |s| s.status_snapshot().ready).await;
+            assert_eq!(state.status_snapshot().node_id.as_deref(), Some(OWN), "{what}");
+        }
+    }
+}
+
 /// Something that is not this app's child answers at the box's address (a stand-in here, in
 /// the place of another BitSov). It is asked whether it is up and nothing else: no session,
 /// no words, no phrase, no backup check, no device key.

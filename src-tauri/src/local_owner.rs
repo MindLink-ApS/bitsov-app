@@ -999,26 +999,26 @@ pub(crate) async fn restart_and_verify_with(
             .clone()
             .ok_or("The sidecar config is unavailable.")?;
         state.stop_for_restart(NODE_SHUTDOWN_BUDGET);
-        spawn_node(app, &config)?;
         // The identity is committed when the config names its encrypted file: what is on disk,
-        // not what the node said. Only then does this box exist whatever happens next.
+        // not what the node said. Only then does this box exist whatever happens next, and only
+        // the identity of this ceremony is it, also for the ordinary start it may go over to.
         let committed = !awaiting_identity(&config).unwrap_or(true);
+        if committed { state.expect_box(expected); }
+        spawn_node(app, &config)?;
         if let Err(error) = wait_for_setup_box(state, committed).await {
             state.owner.hand_over.store(committed, Ordering::SeqCst);
             return Err(error);
         }
     }
     let start = state.box_start();
-    reauthenticate(state).await?;
+    const OTHER: &str = "The running identity does not match the ceremony. Owner setup is not confirmed.";
+    reauthenticate(state).await.map_err(|e| if e == WRONG_BOX { OTHER.to_string() } else { e })?;
     if bootstrap(state).await.is_ok_and(|b| b.state == "bootstrap") {
         return Err("The node did not commit an identity. Cancel and start a new ceremony.".into());
     }
     if fetch_node_id(state).await? != expected {
         refuse_box(state);
-        return Err(
-            "The running identity does not match the ceremony. Owner setup is not confirmed."
-                .into(),
-        );
+        return Err(OTHER.into());
     }
     if approvals != Approvals::TouchId {
         // No device was enrolled: say so in plain words and go live.

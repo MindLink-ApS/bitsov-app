@@ -115,6 +115,22 @@ export function invitePending(box: string, key: string): boolean {
  * A sign from before the invite is not a join and keeps the invite: a door
  * admission older than the invite, or a connection that was already there.
  */
+/** A cancelled invite: kept no more, so nobody is waited for and no later sign is a join through it. */
+export function forgetInvite(box: string, key: string, untilMs?: number) {
+  const b = norm(box);
+  const k = norm(key);
+  // Only the invite that was cancelled (its end, when given): a newer one for the same person stays.
+  if (untilMs !== undefined && read()[b]?.some((r) => r.key === k && r.until !== untilMs)) return;
+  // Its open "did the box have them before" question goes too: nothing is decided for a cancelled invite.
+  const open = undecided.get(slot(b, k));
+  if (open?.how === 'sent' && undecided.delete(slot(b, k))) setRevision((n) => n + 1);
+  const s = read();
+  if (!s[b]?.some((r) => r.key === k)) return;
+  s[b] = s[b].filter((r) => r.key !== k);
+  if (s[b].length === 0) delete s[b];
+  write(s);
+}
+
 export function takeJoined(box: string, key: string, sign: JoinSign = {}): SentInvite | null {
   const b = norm(box);
   const k = norm(key);

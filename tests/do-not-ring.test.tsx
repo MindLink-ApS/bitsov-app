@@ -303,6 +303,25 @@ describe('through the real shell', () => {
     expect(root.querySelectorAll('[data-waiting-calls] [data-call-panel]').length).toBe(3);
   });
 
+  it('a call that rang when the lid closed is over when the page is shown again, and missed at the time it came', async () => {
+    const { SAMPLE_OWN_ID } = await import('../src/control/sample');
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    const { ring, $ } = await shell();
+    const before = Date.now();
+    ring(robin, '5'.repeat(32));
+    await vi.waitFor(() => expect($('[data-call-panel="incoming"]')).not.toBeNull());
+    const came = Date.now(), clock = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(() => clock() + 2 * 3_600_000);
+    window.dispatchEvent(new Event('focus')); await flush();
+    expect($('[data-call-panel="incoming"]')).toBeNull();
+    expect(pause).toHaveBeenCalled();
+    const missed = JSON.parse(localStorage.getItem(`bitsov.missed-calls.${SAMPLE_OWN_ID.toLowerCase()}`) ?? '[]') as { peer: string; at: number }[];
+    expect(missed.map(r => r.peer)).toEqual([robin]);
+    expect(missed[0].at).toBeGreaterThanOrEqual(before);
+    expect(missed[0].at).toBeLessThanOrEqual(came);
+  });
+
   it('a press on the banner of a call behind the line shows that call\'s card and focuses it', async () => {
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
     away();
