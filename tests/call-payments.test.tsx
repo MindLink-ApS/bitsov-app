@@ -3865,6 +3865,165 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect($('[data-call-approval]')).toBeNull();
   }, 20_000);
 
+  // One Ring attempt at a time: the whole small state machine of a contact's call buttons, every
+  // press in every state. While an attempt is placing (or its call is up) no press starts another or
+  // changes anything, not even a press that reaches a button anyway; after Cancel they work at once.
+  type RingState = 'idle' | 'confirm' | 'placing' | 'card' | 'cancelled';
+  type RingPress = 'sound' | 'video' | 'Ring' | 'Ring by keyboard' | 'call back' | 'Cancel';
+  type RingResult = 'opens its confirm' | 'closes the confirm' | 'switches the confirm to video' | 'moves the confirm to the call back' | 'places the call' | 'ends the attempt' | 'nothing' | 'not there';
+  const RING_TABLE: [RingState, RingPress, RingResult][] = [
+    ['idle', 'sound', 'opens its confirm'],
+    ['idle', 'video', 'opens its confirm'],
+    ['idle', 'Ring', 'not there'],
+    ['idle', 'Ring by keyboard', 'not there'],
+    ['idle', 'call back', 'opens its confirm'],
+    ['idle', 'Cancel', 'not there'],
+    ['confirm', 'sound', 'closes the confirm'],
+    ['confirm', 'video', 'switches the confirm to video'],
+    ['confirm', 'Ring', 'places the call'],
+    ['confirm', 'Ring by keyboard', 'places the call'],
+    ['confirm', 'call back', 'moves the confirm to the call back'],
+    ['confirm', 'Cancel', 'not there'],
+    ['placing', 'sound', 'nothing'],
+    ['placing', 'video', 'nothing'],
+    ['placing', 'Ring', 'not there'],
+    ['placing', 'Ring by keyboard', 'not there'],
+    ['placing', 'call back', 'nothing'],
+    ['placing', 'Cancel', 'ends the attempt'],
+    ['card', 'sound', 'nothing'],
+    ['card', 'video', 'nothing'],
+    ['card', 'Ring', 'not there'],
+    ['card', 'Ring by keyboard', 'not there'],
+    ['card', 'call back', 'nothing'],
+    ['card', 'Cancel', 'not there'],
+    ['cancelled', 'sound', 'opens its confirm'],
+    ['cancelled', 'video', 'opens its confirm'],
+    ['cancelled', 'Ring', 'not there'],
+    ['cancelled', 'Ring by keyboard', 'not there'],
+    ['cancelled', 'call back', 'opens its confirm'],
+    ['cancelled', 'Cancel', 'not there'],
+  ];
+  it.each(RING_TABLE)('one Ring attempt at a time: in %s, a press on %s %s', async (state, press, result) => {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    const answers: (() => void)[] = [];
+    let holding = false;
+    const host = stubHost({ minutes: 60, pairing: () => (holding ? new Promise((resolve) => { answers.push(() => resolve(paired)); }) : paired) });
+    const stream = () => {
+      const tracks = [{ kind: 'audio', enabled: true, stop: vi.fn() }];
+      return Object.assign(new MediaStream(), { getTracks: () => tracks, getAudioTracks: () => tracks, getVideoTracks: () => [], addTrack: () => {}, removeTrack: () => {} });
+    };
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => stream() } });
+    await openShell();
+    // A missed call from Robin puts a "call back" in the thread: a second set of call buttons.
+    const missed = 'cccccccccccccccccccccccccccccccc';
+    host.emitLive({ type: 'message', room_id: null, message: { id: 'missed-offer', kind: 400, sender: A, recipient: OWN, timestamp: Date.now(),
+      plaintext: JSON.stringify({ v: 1, call_id: missed, media: 'audio', sdp: nodeRoutedSdp('offer', missed) }), payment_amount_msat: 10_000 } });
+    host.emitLive({ type: 'message', room_id: null, message: { id: 'missed-bye', kind: 403, sender: A, recipient: OWN, timestamp: Date.now(),
+      plaintext: JSON.stringify({ v: 1, call_id: missed, reason: 'hangup' }), payment_amount_msat: 1000 } });
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-missed-call] [data-call-back]')?.disabled).toBe(false));
+    const button = (p: RingPress) => (p === 'sound' ? $<HTMLButtonElement>('[data-call="audio"]:not([data-call-back])')
+      : p === 'video' ? $<HTMLButtonElement>('[data-call="video"]')
+      : p === 'call back' ? $<HTMLButtonElement>('[data-missed-call] [data-call-back]')
+      : p === 'Cancel' ? $<HTMLButtonElement>('[data-call-placing-cancel]')
+      : $<HTMLButtonElement>('[data-call-confirm]'));
+    const ring = async () => {
+      $<HTMLButtonElement>('[data-call="audio"]:not([data-call-back])')!.click();
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+      $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    };
+    // Into the state.
+    if (state === 'confirm') {
+      $<HTMLButtonElement>('[data-call="audio"]:not([data-call-back])')!.click();
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    }
+    if (state === 'placing' || state === 'cancelled') {
+      holding = true;
+      await ring();
+      await vi.waitFor(() => expect(answers).toHaveLength(1));
+      await vi.waitFor(() => expect($('[data-call-placing-cancel]')).not.toBeNull());
+      if (state === 'cancelled') { $<HTMLButtonElement>('[data-call-placing-cancel]')!.click(); holding = false; }
+    }
+    if (state === 'card') {
+      await ring();
+      await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
+    }
+    const reads = host.used('pairing_status').length;
+    const signals = host.used('call_signal').length;
+    const placingBefore = $('[data-call-placing]')?.outerHTML ?? null;
+    const target = button(press);
+    if (result === 'not there') {
+      expect(target).toBeNull();
+      return;
+    }
+    expect(target).not.toBeNull();
+    if (press === 'Ring by keyboard') {
+      target!.focus();
+      target!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      target!.click();
+    } else if (result === 'nothing') {
+      // Switched off, and a press that reaches it anyway (a stale render, a script) starts nothing either.
+      expect(target!.disabled).toBe(true);
+      target!.disabled = false;
+      target!.click();
+    } else {
+      target!.click();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    switch (result) {
+      case 'opens its confirm':
+        expect($(press === 'call back' ? '[data-missed-call] [data-call-confirm="audio"]' : `[data-call-confirm="${press === 'video' ? 'video' : 'audio'}"]`)).not.toBeNull();
+        expect($('[data-call-placing]')).toBeNull();
+        expect(host.used('call_signal')).toHaveLength(signals);
+        break;
+      case 'closes the confirm':
+        expect($('[data-call-confirm]')).toBeNull();
+        break;
+      case 'switches the confirm to video':
+        expect($('[data-call-confirm="video"]')).not.toBeNull();
+        expect($('[data-call-confirm="audio"]')).toBeNull();
+        break;
+      case 'moves the confirm to the call back':
+        expect(document.querySelectorAll('[data-call-confirm]')).toHaveLength(1);
+        expect($('[data-missed-call] [data-call-confirm="audio"]')).not.toBeNull();
+        break;
+      case 'places the call':
+        await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
+        expect(host.used('call_signal').filter((c) => (c.args as { kind: number }).kind === 400)).toHaveLength(1);
+        break;
+      case 'ends the attempt':
+        expect($('[data-call-placing]')).toBeNull();
+        // Its buttons work again at once.
+        expect(button('sound')!.disabled).toBe(false);
+        expect(button('video')!.disabled).toBe(false);
+        expect(button('call back')!.disabled).toBe(false);
+        answers[0]();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(host.used('call_signal')).toHaveLength(signals);
+        break;
+      case 'nothing':
+        // No new attempt: no read, no confirm, no signal; the one placing (or the call) stays as it was.
+        expect(host.used('pairing_status').length).toBe(reads);
+        expect($('[data-call-confirm]')).toBeNull();
+        expect(host.used('call_signal')).toHaveLength(signals);
+        expect($('[data-call-placing]')?.outerHTML ?? null).toBe(placingBefore);
+        if (state === 'placing') {
+          // Its Cancel still works on it: once the box answers, nothing is sent; then Ring goes at once.
+          $<HTMLButtonElement>('[data-call-placing-cancel]')!.click();
+          expect($('[data-call-placing]')).toBeNull();
+          holding = false;
+          answers[0]();
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          expect(host.used('call_signal')).toHaveLength(0);
+          await ring();
+          await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
+          expect(host.used('call_signal').filter((c) => (c.args as { kind: number }).kind === 400)).toHaveLength(1);
+        } else {
+          expect($('[data-call-panel="ringing"]')).not.toBeNull();
+        }
+        break;
+    }
+  }, 20_000);
+
   it('a switched-off call button says its one true reason to a screen reader, never a price', async () => {
     stubHost({ replies: {
       peers_list: () => [{ node_id: A, addr: null, label: 'Robin', connected: false, fingerprint: null, meetings: true }],

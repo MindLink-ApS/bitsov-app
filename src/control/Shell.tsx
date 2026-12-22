@@ -329,6 +329,9 @@ export type SendQueue = {
   live: () => { text: string; seq: number };
 };
 
+/** One press of Ring, from the press until its call's card is up (or it ends or is cancelled). */
+type RingAttempt = { media: CallMedia; from: object; view?: CallView };
+
 /** The result of one action: its value, or why it did not happen. */
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
 
@@ -336,6 +339,7 @@ type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
  * What the conversation can do. Messages pay inside the owner's budget; every
  * other spending call is refused by the host outside the ten-minute window.
  */
+
 export type Actions = {
   remote?: () => boolean;
   localApproval?: () => boolean;
@@ -525,6 +529,12 @@ export type Actions = {
   spendBounds?: () => ReportedBounds;
   /** When a contact's budget can hold a call again, after its one approval did not lift it (`contactUntil`); null otherwise. */
   contactUntil?: (peer: string, q: CallQuote) => number | null;
+  /**
+   * The one Ring attempt being placed, shared by every call button (header, thread call back):
+   * while it is on, no button starts another. `from` names the button that shows its card and Cancel.
+   */
+  ringPlacing?: () => RingAttempt | null;
+  setRingPlacing?: (attempt: RingAttempt | null) => void;
   /** A Ring confirm to open again for this contact after an approval; taken once by its call button. */
   ringAgainFor?: () => { peer: string; media: CallMedia } | null;
   ringAgainTaken?: () => void;
@@ -2249,6 +2259,8 @@ export function ControlCenter(props: Props) {
   };
   /** After an approval: the Ring confirm for this contact opens again (`CallButtons`), as the press chose it, never a call by itself. */
   const [ringAgain, setRingAgain] = createSignal<{ peer: string; media: CallMedia } | null>(null);
+  /** The Ring attempt being placed now, whichever call button started it (`RingAttempt`). */
+  const [ringPlacing, setRingPlacing] = createSignal<RingAttempt | null>(null);
   // Another contact opened: the press made for the one before is dropped, and its confirm never comes back.
   createEffect(on(() => { const t = track(); return t?.kind === 'peer' ? t.id.toLowerCase() : null; }, (open) => {
     if (ringPress() && ringPress()!.peer.toLowerCase() !== open) setRingPress(null);
@@ -2676,6 +2688,8 @@ export function ControlCenter(props: Props) {
     contactUntil: (peer, q) => contactUntil(peer, q),
     ringAgainFor: () => ringAgain(),
     ringAgainTaken: () => setRingAgain(null),
+    ringPlacing: () => ringPlacing(),
+    setRingPlacing: (attempt) => setRingPlacing(attempt),
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
     planMeeting: (peer) => {
       if (meetingOn() || routedCalls) return;
@@ -5393,10 +5407,16 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // From the Ring press until the call's own card is up (the box may take a moment to answer):
   // the call stays in view with Cancel. Nothing is said about payment before it is known.
   // Tied to its own Ring press: an attempt that ends (or was cancelled) clears only itself, never the next one.
-  const [placing, setPlacing] = createSignal<{ media: CallMedia } | null>(null);
-  const placingShown = () => placing() && ['idle', 'ended'].includes(props.actions.callView?.().phase ?? 'idle');
+  // Shared by every call button, so none starts a second one; only the button that started it shows it.
+  const me = {};
+  const [ownPlacing, setOwnPlacing] = createSignal<RingAttempt | null>(null);
+  const placing = (): RingAttempt | null => (props.actions.ringPlacing ? props.actions.ringPlacing() : ownPlacing());
+  const setPlacing = (attempt: RingAttempt | null) => (props.actions.setRingPlacing ? props.actions.setRingPlacing(attempt) : setOwnPlacing(attempt));
+  const placingShown = () => placing()?.from === me && ['idle', 'ended'].includes(props.actions.callView?.().phase ?? 'idle');
   // Once the call's own card is up, it is the one in view (and stays so until the call ends).
-  createEffect(() => { const phase = props.actions.callView?.().phase; if (placing() && phase && !['idle', 'ended'].includes(phase)) setPlacing(null); });
+  // The attempt is over once the call shows anything new of its own (its card, a refusal, an approval),
+  // even while its place() still settles: from then on the buttons follow the call, not the attempt.
+  createEffect(() => { const view = props.actions.callView?.(); const attempt = placing(); if (attempt && view && view !== attempt.view && view.phase !== 'idle') setPlacing(null); });
   createEffect(on([() => props.peer, () => props.offline], () => setOfflineSaid(false), { defer: true }));
   const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) return props.actions.placeCallByRing(props.peer, media, q); };
   // Leaving this contact while its Ring still waits (before the call's own card) ends that attempt,
@@ -5406,7 +5426,9 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   onCleanup(leavePlacing);
   /** Ring pressed: in view at once, until the call's card (or an approval, or a refusal) takes over. */
   const placeInView = (media: CallMedia) => {
-    const attempt = { media };
+    // The one place an attempt starts: while one is placing, a press starts nothing and changes nothing.
+    if (placing()) return;
+    const attempt: RingAttempt = { media, from: me, view: props.actions.callView?.() };
     setPlacing(attempt);
     void Promise.resolve(place(media)).finally(() => { if (placing() === attempt) setPlacing(null); });
   };
@@ -5423,6 +5445,8 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // Never closes by itself while the price is fetched: only Cancel, outside, Escape, or a read that rules the call out.
   createEffect(() => { if (buttonOff()) setArmed(null); });
   const arm = (media: CallMedia) => {
+    // While an attempt is placing: no confirm, nothing changed (its Cancel is the way out).
+    if (placing()) return;
     if (buttonOff() && offlineOnly()) { setOfflineSaid(true); return; }
     if (buttonOff()) return;
     if (armed() === media) { disarm(false); return; }
@@ -5481,19 +5505,19 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   return (
     <>
     <div class="call-buttons" data-call-buttons ref={wrap}>
-      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} data-call-offline={offlineOnly() && buttonOff() ? '' : undefined} aria-disabled={offlineOnly() && buttonOff() ? 'true' : undefined} disabled={buttonOff() && !offlineOnly()} aria-describedby={gateDescribed()} title={title()} aria-label={props.callbackMedia ? (cost() !== null ? tr('incomingCallBackCost', fmtAmount(cost()!, 'up')) + minuteSpoken() : tr('incomingCallBack')) : offWhy() ? `${tr('uiCall95', props.name, '')}. ${offWhy()}` : oneCost() ? `${tr('uiCall95', props.name, '')}. ${oneCost()}` : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) + minuteSpoken() : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
+      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} data-call-offline={offlineOnly() && buttonOff() ? '' : undefined} aria-disabled={offlineOnly() && buttonOff() ? 'true' : undefined} disabled={(buttonOff() && !offlineOnly()) || placing() !== null} aria-describedby={gateDescribed()} title={title()} aria-label={props.callbackMedia ? (cost() !== null ? tr('incomingCallBackCost', fmtAmount(cost()!, 'up')) + minuteSpoken() : tr('incomingCallBack')) : offWhy() ? `${tr('uiCall95', props.name, '')}. ${offWhy()}` : oneCost() ? `${tr('uiCall95', props.name, '')}. ${oneCost()}` : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) + minuteSpoken() : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" /></svg>
         <Show when={props.callbackMedia}>{tr('incomingCallBack')}</Show>
       </button>
       {/* Node-routed video, when this build has it: the same price and the same path as the audio. */}
       <Show when={!props.callbackMedia && nodeRoutedVideo()}>
-      <button type="button" class="soft call-button icon-btn" data-call="video" disabled={buttonOff()} aria-describedby={gateDescribed()} title={title()} aria-haspopup="dialog" aria-expanded={armed() === 'video'} onClick={() => arm('video')} aria-label={tr('uiVideoCall')}>
+      <button type="button" class="soft call-button icon-btn" data-call="video" disabled={buttonOff() || placing() !== null} aria-describedby={gateDescribed()} title={title()} aria-haspopup="dialog" aria-expanded={armed() === 'video'} onClick={() => arm('video')} aria-label={tr('uiVideoCall')}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="12" height="12" rx="2" /><path d="m15 10 6-3v10l-6-3z" /></svg>
       </button>
       </Show>
       {/* Video and meetings are app-to-app media: hidden while calls are node-routed (M6). */}
       <Show when={!props.callbackMedia && !nodeRoutedAudio()}>
-      <button type="button" class="soft call-button icon-btn" data-call="video" disabled={buttonOff()} aria-describedby={gateDescribed()} title={title()} aria-haspopup="dialog" aria-expanded={armed() === 'video'} onClick={() => arm('video')} aria-label={tr('uiVideoCall98', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) : '')}>
+      <button type="button" class="soft call-button icon-btn" data-call="video" disabled={buttonOff() || placing() !== null} aria-describedby={gateDescribed()} title={title()} aria-haspopup="dialog" aria-expanded={armed() === 'video'} onClick={() => arm('video')} aria-label={tr('uiVideoCall98', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) : '')}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="12" height="12" rx="2" /><path d="m15 10 6-3v10l-6-3z" /></svg>
       </button>
       <button type="button" class="soft call-button icon-btn quiet" data-call="meeting" disabled={off()} aria-describedby={gateDescribed()} title={tr('uiStartAMeetingWithAndUpToMore', props.name, MAX_PARTICIPANTS - 2)} aria-label={tr('uiStartAMeetingWith', props.name)} onClick={() => props.actions.planMeeting(props.peer)}>
