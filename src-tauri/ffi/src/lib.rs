@@ -93,6 +93,23 @@ mod interface_tests {
     }
 }
 
+/// The full name on the account this app runs under, as System Settings shows it.
+#[cfg(target_os = "macos")]
+pub fn account_full_name() -> Option<String> {
+    // SAFETY: passwd is a plain C struct of integers and pointers; all zero is a valid value of it.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    let mut buffer = vec![0 as libc::c_char; 16 * 1024];
+    // SAFETY: out-pointers to locals and a buffer with its own length, all alive for the call.
+    let status = unsafe { libc::getpwuid_r(libc::getuid(), &mut entry, buffer.as_mut_ptr(), buffer.len(), &mut found) };
+    if status != 0 || found.is_null() || entry.pw_gecos.is_null() {
+        return None;
+    }
+    // SAFETY: on success pw_gecos points to a NUL-terminated string inside `buffer`, still alive here.
+    let name = unsafe { std::ffi::CStr::from_ptr(entry.pw_gecos) }.to_str().ok()?.trim().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
 /// The user id of the process at the other end of a connected Unix socket
 /// (macOS `getpeereid`). The MCP endpoint refuses any peer but this user.
 #[cfg(target_os = "macos")]

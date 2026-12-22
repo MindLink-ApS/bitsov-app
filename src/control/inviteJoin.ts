@@ -99,6 +99,11 @@ export function rememberInvite(
 }
 
 /** True while this box waits for this key to show up. */
+/** The name typed on an invite this device sent, while the person has not shown up. */
+export function sentInviteName(box: string, key: string): string | null {
+  return read()[norm(box)]?.find((r) => r.key === norm(key))?.name ?? null;
+}
+
 export function invitePending(box: string, key: string): boolean {
   return (read()[norm(box)] ?? []).some((r) => r.key === norm(key));
 }

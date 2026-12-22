@@ -15,6 +15,12 @@ const commands = (raw: string): string[] =>
  */
 const desktopOnly: Record<string, string> = {
   'allow-box-start-again': 'starts the stopped box on this computer again; a phone runs no box',
+  'allow-contact-reach': 'tries a contact’s address on the Mac’s own private network, from the box’s own Mac',
+  'allow-tailscale-state': 'looks for the Mac app and this Mac’s own interfaces; the phone has its own recovery page',
+  'allow-tailscale-open-app': 'opens the Mac app; the phone uses open_tailscale',
+  'allow-tailscale-open-download': 'opens the Mac download page',
+  'allow-invites-open': 'lists open invites on the box’s own Mac, where they are made and cancelled',
+  'allow-account-first-name': "reads the name on the computer's user account; a phone has none to read",
   'allow-invite-address-mine': 'reads the network address of the computer the box runs on; a phone runs no box',
   'allow-app-quit': 'quits BitSov, box first, when the box on this computer did not start or has stopped; a phone runs no box',
 };

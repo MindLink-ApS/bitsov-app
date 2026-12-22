@@ -88,6 +88,9 @@ export function shownSelfName(nodeId: string, label?: string | null): string | n
   return selfNameClash(nodeId, label) ? null : selfNameOf(nodeId, label);
 }
 
+/** The owner's own names, as set from their public card. */
+export const ownNames = (): string[] => state.own();
+
 /** Test reset. */
 export function resetSelfNamesForTests(): void {
   state.setClaims({});

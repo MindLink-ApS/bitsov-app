@@ -12,6 +12,7 @@ pub mod budget;
 pub mod grant;
 pub mod introduction;
 pub mod invite_address;
+pub mod tailscale_mac;
 pub mod front_door;
 pub mod porch;
 pub mod sponsor;
