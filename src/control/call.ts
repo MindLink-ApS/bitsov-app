@@ -19,6 +19,7 @@ import { asActionError, messagePerPaymentMax, peerPlainName, velocityShort } fro
 import { amount } from './format';
 import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
 import { callHoldBounds } from './ringBudget';
+import { missedOnHide } from './quitGuard';
 import { SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
 import type { AudioCodecName, CallAudioDiagnostics } from './callAudio';
 import type { ActionError, CallQuote, CallReceipt, CallStatus, Message, MinutesConsent, NodeGrantSummary, OpView } from './types';
@@ -575,6 +576,7 @@ export function createCallEngine(deps: CallDeps) {
     receive: (m: Message, ownId: string) => Promise<void>;
     decline: (shown: CallQuote) => Promise<void>;
     ignore: () => void;
+    miss: () => void;
     note: (message: string) => void;
     dismiss: () => void;
     endLocal: () => void;
@@ -1983,6 +1985,13 @@ export function createCallEngine(deps: CallDeps) {
       set(IDLE);
     },
 
+    /** The ring stops here and nobody turned the call down: `ignore`, and it counts as missed. */
+    miss: () => {
+      if (view.phase !== 'incoming' || view.silenced) return;
+      if (view.callId && view.peer) deps.onMissed?.({ callId: view.callId, peer: view.peer, media: view.media, at: incomingAt });
+      api.ignore();
+    },
+
     /** Decline a ringing call: one paid hangup, at most the price `shown` on the button, so the caller stops ringing. */
     decline: (shown: CallQuote) => { if (answerUnsent()) return giveUpAnswer(); if (view.phase === 'incoming') cancelSetup(); return guarded(async () => {
       if (view.phase !== 'incoming') return;
@@ -2085,7 +2094,8 @@ export function createCallEngine(deps: CallDeps) {
     /**
      * The owner closed the window (the Mac hides it while the box runs on,
      * `quitGuard.ts`): nothing may ring, open the microphone or pay behind it.
-     * Waiting calls are ignored, and an answer or ring still being set up is
+     * Waiting calls stop ringing: the one the question names is ignored, the
+     * others are missed calls. An answer or ring still being set up is
      * cancelled first, whatever it waits for. A live or outgoing call goes
      * through Hang up, exactly as the End button (the peer is told, minutes stop
      * there, the mic and media close). A ringing call, or one whose answer has
@@ -2093,7 +2103,8 @@ export function createCallEngine(deps: CallDeps) {
      * else Ignore: never a paid decline whose price the owner has not seen.
      */
     endForClose: async () => {
-      for (const key of [...waiting.keys()]) waiting.get(key)?.ignore();
+      const missed = new Set(missedOnHide(view, [...waiting.values()].map((c) => c.view())));
+      for (const call of [...waiting.values()]) if (missed.has(call.view())) call.miss(); else call.ignore();
       const unanswered = answerUnsent();
       cancelSetup();
       if (view.phase === 'incoming') { await api.refuse(); return; }

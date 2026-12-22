@@ -9,7 +9,7 @@
 import { createRoot, createSignal } from 'solid-js';
 import { describe, expect, it, vi } from 'vitest';
 import { IDLE, type CallView } from '../src/control/call';
-import { callToEndOnHide, createCallQuitGuard, type ClosableWindow } from '../src/control/quitGuard';
+import { callToEndOnHide, createCallQuitGuard, missedOnHide, type ClosableWindow } from '../src/control/quitGuard';
 
 function fakeWindow() {
   let handler: ((event: { preventDefault(): void }) => void | Promise<void>) | null = null;
@@ -117,6 +117,15 @@ describe('whose call the close asks about', () => {
     expect(callToEndOnHide(call({ phase: 'live', state: 'live', peer: 'kim' }), [ringing])).toBe('kim');
     expect(callToEndOnHide(IDLE, [ringing])).toBe('robin');
     expect(callToEndOnHide(call({ phase: 'ended', state: 'ended', peer: 'kim' }), [ringing])).toBe('robin');
+  });
+
+  it('the calls beside it are the ones that become missed: never the named one, nor one already turned down', () => {
+    const kim = call({ phase: 'incoming', state: 'ringing', peer: 'kim' });
+    const live = call({ phase: 'live', state: 'live', peer: 'alex' });
+    expect(missedOnHide(live, [ringing, kim])).toEqual([ringing, kim]);
+    expect(missedOnHide(IDLE, [ringing, kim])).toEqual([kim]);
+    expect(missedOnHide(live, [{ ...ringing, silenced: true }, call({ phase: 'ended', state: 'ended', peer: 'kim' })])).toEqual([]);
+    expect(missedOnHide(IDLE, [])).toEqual([]);
   });
 
   it('nobody when nothing rings or runs', () => {

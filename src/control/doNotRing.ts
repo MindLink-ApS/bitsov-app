@@ -20,8 +20,6 @@ export const DO_NOT_RING_HOUR_MS = 3_600_000;
 export const DO_NOT_RING_MORNING_HOUR = 7;
 /** How often a timed choice is looked at while nothing else happens. */
 export const DO_NOT_RING_CHECK_MS = 15_000;
-/** Longest a timed choice can last: a stored end further away than this is damaged and is dropped. */
-const LONGEST_MS: Record<Exclude<DoNotRingKind, 'manual'>, number> = { hour: DO_NOT_RING_HOUR_MS, morning: 24 * DO_NOT_RING_HOUR_MS };
 
 /** When a choice made at `now` ends; null for "until I turn it on again". */
 export function doNotRingUntil(kind: DoNotRingKind, now: number): number | null {
@@ -38,7 +36,9 @@ export function doNotRingActive(state: DoNotRingState | null, now: number): bool
   if (!state || !Number.isFinite(now) || !(now >= state.from)) return false;
   if (state.kind === 'manual') return state.until === null;
   if (state.until === null) return false;
-  return now < state.until && state.until - state.from <= LONGEST_MS[state.kind];
+  // A stored end later than the one the choice gives is damaged. "Until 7" is judged by the next
+  // 07:00 on this clock, not by hours: the day the clocks go back has 25 of them.
+  return now < state.until && state.until <= doNotRingUntil(state.kind, state.from)!;
 }
 
 function readStored(storage: Storage | undefined): DoNotRingState | null {

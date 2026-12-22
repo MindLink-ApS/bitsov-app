@@ -180,6 +180,46 @@ describe('closing while an answer or a ring is still being set up', () => {
   });
 });
 
+describe('the other calls that ring when the window closes', () => {
+  const missedBy = () => { const missed: string[] = []; return { missed, onMissed: (c: { callId: string }) => { missed.push(c.callId); } }; };
+  const D = 'd'.repeat(64);
+
+  it('a call on the card is ended by the owner; every call waiting beside it is missed, once', async () => {
+    const m = missedBy();
+    const e = engine({ onMissed: m.onMissed });
+    await e.calls.receive(offer(), OWN);
+    await e.calls.receive(offer(C, 'c'.repeat(32)), OWN);
+    await e.calls.receive(offer(D, 'd'.repeat(32)), OWN);
+    await e.calls.endForClose();
+    expect(m.missed).toEqual(['c'.repeat(32), 'd'.repeat(32)]);
+    expect(e.signals).toEqual([]);
+    await e.calls.endForClose();
+    expect(m.missed).toHaveLength(2);
+  });
+
+  it('with no call on the card, the first one waiting is the one the question names; the rest are missed', async () => {
+    const m = missedBy();
+    const e = engine({ onMissed: m.onMissed });
+    await e.calls.receive(offer(), OWN);
+    await e.calls.receive(offer(C, 'c'.repeat(32)), OWN);
+    await e.calls.receive(offer(D, 'd'.repeat(32)), OWN);
+    e.calls.ignore();
+    await e.calls.endForClose();
+    expect(m.missed).toEqual(['d'.repeat(32)]);
+    expect(e.signals).toEqual([]);
+  });
+
+  it('one the owner turned down already is not missed', async () => {
+    const m = missedBy();
+    const e = engine({ onMissed: m.onMissed });
+    await e.calls.receive(offer(), OWN);
+    await e.calls.receive(offer(C, 'c'.repeat(32)), OWN);
+    e.calls.ignoreWaiting(`${C}:${'c'.repeat(32)}`);
+    await e.calls.endForClose();
+    expect(m.missed).toEqual([]);
+  });
+});
+
 describe('what else cancels a setup that waits for approval', () => {
   it('Decline: it declines at once, and the late approval answers nothing', async () => {
     const approval = later<boolean>();

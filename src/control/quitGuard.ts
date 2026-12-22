@@ -20,8 +20,14 @@ export type KeepRunning = {
 
 /** Whose call a close asks about where the window hides: the call on the card, else one still ringing beside it. */
 export function callToEndOnHide(view: CallView, waiting: CallView[]): string | null {
-  if (view.peer && (view.state === 'ringing' || view.state === 'connecting' || view.state === 'live' || view.state === 'reconnecting')) return view.peer;
-  return waiting.find((v) => v.phase === 'incoming' && !v.silenced && v.peer)?.peer ?? null;
+  return onCard(view) ? view.peer : stillRinging(waiting)[0]?.peer ?? null;
+}
+const onCard = (view: CallView) => !!view.peer && (view.state === 'ringing' || view.state === 'connecting' || view.state === 'live' || view.state === 'reconnecting');
+const stillRinging = (waiting: CallView[]) => waiting.filter((v) => v.phase === 'incoming' && !v.silenced && !!v.peer);
+
+/** The calls still ringing beside the one the question names: nobody turned them down, so hiding the window makes them missed calls. */
+export function missedOnHide(view: CallView, waiting: CallView[]): CallView[] {
+  return onCard(view) ? stillRinging(waiting) : stillRinging(waiting).slice(1);
 }
 
 /**

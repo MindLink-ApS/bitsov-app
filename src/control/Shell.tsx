@@ -28,7 +28,7 @@ import { CALL_STATE_WORD, OnCallPill } from './OnCallPill';
 import { callPersonName, CallSheetHead } from './CallSheetHead';
 import { CallRingingCost, callEndButtonKey } from './callWait';
 import { CloseNotice, createCloseNotice } from './CloseNotice';
-import { callToEndOnHide, createCallQuitGuard } from './quitGuard';
+import { callToEndOnHide, createCallQuitGuard, missedOnHide } from './quitGuard';
 import { QuitConfirm } from './QuitConfirm';
 import { AmountWithExact } from './ExactAmount';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -2087,7 +2087,10 @@ export function ControlCenter(props: Props) {
   const revealIncoming = (id: string, peer: string) => {
     setWalletTab(null); setContextOpen(false); setPhoneTab('chats');
     setTrack({ kind: 'peer', id: peer });
-    queueMicrotask(() => (waitingPanels.get(`${peer}:${id}`) ?? callPanel)?.focus());
+    // A call behind "more waiting" has no card yet: show them all, so the press lands on that call.
+    const key = `${peer}:${id}`;
+    if (!waitingPanels.has(key) && waitingCalls().some((v) => v.peer === peer && v.callId === id)) setShowAllWaiting(true);
+    queueMicrotask(() => (waitingPanels.get(key) ?? callPanel)?.focus());
   };
   const [callStreams, setCallStreams] = createSignal<{ local: MediaStream | null; remote: MediaStream | null }>({ local: null, remote: null });
   const [callApproval, setCallApproval] = createSignal(false);
@@ -3644,7 +3647,7 @@ export function ControlCenter(props: Props) {
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
       />
       <Show when={quitGuard.asking()}>
-        {(name) => <QuitConfirm name={name()} keepRunning={keepRunning} onStay={() => quitGuard.stay()} onClose={() => quitGuard.quit()} />}
+        {(name) => <QuitConfirm name={name()} keepRunning={keepRunning} others={missedOnHide(callView(), waitingCalls()).length} onStay={() => quitGuard.stay()} onClose={() => quitGuard.quit()} />}
       </Show>
       <Show when={!routedCalls}>
       <MeetingPanel
@@ -5378,7 +5381,8 @@ export function CallPanel(props: {
   createEffect(on(() => props.view.phase === 'incoming' ? props.view.callId : null, (callId) => {
     if (!callId) return;
     queueMicrotask(() => {
-      if (props.view.phase === 'incoming' && props.view.callId === callId && panel?.isConnected) panel.focus();
+      // Off the screen first: a waiting card already gone has no view left to read.
+      if (panel?.isConnected && props.view.phase === 'incoming' && props.view.callId === callId) panel.focus();
     });
   }));
   createEffect(() => {

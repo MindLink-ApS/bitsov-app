@@ -11,7 +11,7 @@ import {
 } from '../src/control/doNotRing';
 import { setLanguagePref, t } from '../src/i18n';
 
-const native = vi.hoisted(() => ({ isFocused: vi.fn(), isPermissionGranted: vi.fn(), requestPermission: vi.fn(), sendNotification: vi.fn(), onAction: vi.fn(), registerActionTypes: vi.fn(), show: vi.fn(), unminimize: vi.fn(), setFocus: vi.fn(), setBadgeCount: vi.fn(), requestUserAttention: vi.fn() }));
+const native = vi.hoisted(() => ({ isFocused: vi.fn(), isPermissionGranted: vi.fn(), requestPermission: vi.fn(), sendNotification: vi.fn(), onAction: vi.fn(), registerActionTypes: vi.fn(), show: vi.fn(), unminimize: vi.fn(), setFocus: vi.fn(), setBadgeCount: vi.fn(), requestUserAttention: vi.fn(), onCloseRequested: vi.fn() }));
 vi.mock('@tauri-apps/api/core', async original => {
   const api = await original<typeof import('@tauri-apps/api/core')>();
   return { ...api, invoke: (command: string, args: { options: unknown }) => command === 'plugin:notification|notify' ? native.sendNotification(args.options) : api.invoke(command, args) };
@@ -32,6 +32,7 @@ beforeEach(() => {
   localStorage.setItem('bitsov.notifications.enabled', 'true'); localStorage.setItem('bitsov.notifications.asked', 'true');
   native.isFocused.mockResolvedValue(false); native.isPermissionGranted.mockResolvedValue(true);
   native.onAction.mockResolvedValue({ unregister: vi.fn() }); native.setBadgeCount.mockResolvedValue(undefined); native.requestUserAttention.mockResolvedValue(undefined);
+  native.onCloseRequested.mockResolvedValue(() => {});
 });
 afterEach(() => { for (const c of cleanups) c(); cleanups = []; setLanguagePref('en'); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -55,6 +56,31 @@ describe('when it ends', () => {
     expect(doNotRingActive({ kind: 'hour', from: at(22), until: null }, at(22, 1))).toBe(false);
     expect(doNotRingActive({ kind: 'manual', from: at(22), until: null }, at(9, 0, 30))).toBe(true);
     expect(doNotRingActive(null, at(1))).toBe(false);
+  });
+});
+
+describe('the night the clocks go back', () => {
+  const zone = process.env.TZ;
+  beforeEach(() => { process.env.TZ = 'Europe/Copenhagen'; });
+  afterEach(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
+  // Clocks go back an hour in the night to 25 October 2026: a day later is 25 hours.
+  it.each([[7, 0, 25], [7, 30, 24.5], [22, 0, 10]])('"until 7" chosen at %i:%i lasts until 07:00 the next morning', (h, m, hours) => {
+    const from = new Date(2026, 9, 24, h, m).getTime();
+    const until = doNotRingUntil('morning', from)!;
+    expect(until - from).toBe(hours * DO_NOT_RING_HOUR_MS);
+    const state = { kind: 'morning' as const, from, until };
+    expect(doNotRingActive(state, from)).toBe(true);
+    expect(doNotRingActive(state, until - 1)).toBe(true);
+    expect(doNotRingActive(state, until)).toBe(false);
+    // Still only the next 07:00: a stored end after it is damaged.
+    expect(doNotRingActive({ ...state, until: until + 1 }, from)).toBe(false);
+  });
+  it('the night the clocks go forward: an end after the next 07:00 is damaged, though within 24 hours', () => {
+    const from = new Date(2026, 2, 28, 7, 0).getTime();
+    const until = doNotRingUntil('morning', from)!;
+    expect(until - from).toBe(23 * DO_NOT_RING_HOUR_MS);
+    expect(doNotRingActive({ kind: 'morning', from, until }, from + 1)).toBe(true);
+    expect(doNotRingActive({ kind: 'morning', from, until: until + DO_NOT_RING_HOUR_MS }, from + 1)).toBe(false);
   });
 });
 
@@ -276,6 +302,44 @@ describe('through the real shell', () => {
     $<HTMLButtonElement>('[data-waiting-more] button')!.click(); await flush();
     expect(root.querySelectorAll('[data-waiting-calls] [data-call-panel]').length).toBe(3);
   });
+
+  it('a press on the banner of a call behind the line shows that call\'s card and focuses it', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    away();
+    const { ring, $, root } = await shell();
+    const third = '7'.repeat(64);
+    ring(robin, '1'.repeat(32));
+    await vi.waitFor(() => expect($('[data-call-panel="incoming"]')).not.toBeNull());
+    for (const [peer, id] of [[kim, '2'], [robin, '3'], [third, '4']]) { ring(peer, id.repeat(32)); await flush(); }
+    await vi.waitFor(() => expect($('[data-waiting-more]')!.textContent).toMatch(/^1 more call waiting\./));
+    await vi.waitFor(() => expect(native.sendNotification).toHaveBeenCalledTimes(3), { timeout: 4_000 });
+    const press = native.onAction.mock.calls[0][0];
+    press({ actionId: 'tap', notification: { id: native.sendNotification.mock.calls[2][0].id } });
+    await vi.waitFor(() => expect(root.querySelectorAll('[data-waiting-calls] [data-call-panel]').length).toBe(3));
+    await vi.waitFor(() => expect(document.activeElement).toBe(root.querySelectorAll('[data-waiting-calls] [data-call-panel]')[2]));
+  });
+
+  it.each([
+    ['en', 1, 'Another call is ringing. It will show as missed.'], ['da', 1, 'Et opkald mere ringer. Det står som ubesvaret bagefter.'],
+    ['en', 2, '2 more calls are ringing. They will show as missed.'], ['da', 2, '2 opkald mere ringer. De står som ubesvarede bagefter.'],
+  ] as const)('closing the window with other calls waiting says how many, and each is then a missed call (%s, %i)', async (lang, others, line) => {
+    setLanguagePref(lang);
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    const { SAMPLE_OWN_ID } = await import('../src/control/sample');
+    const { ring, $ } = await shell();
+    ring(robin, '1'.repeat(32));
+    await vi.waitFor(() => expect($('[data-call-panel="incoming"]')).not.toBeNull());
+    const waiting = ([[kim, '2'], ['7'.repeat(64), '3']] as const).slice(0, others);
+    for (const [peer, id] of waiting) { ring(peer, id.repeat(32)); await flush(); }
+    await native.onCloseRequested.mock.calls[0][0]({ preventDefault: () => {} }); await flush();
+    const asked = document.querySelector('[data-quit-confirm]')!;
+    expect(asked.querySelector('[data-quit-others]')!.textContent).toBe(line);
+    asked.querySelector<HTMLButtonElement>('[data-quit-yes]')!.click(); await flush();
+    await vi.waitFor(() => expect($('[data-waiting-calls] [data-call-panel]')).toBeNull());
+    const missed = JSON.parse(localStorage.getItem(`bitsov.missed-calls.${SAMPLE_OWN_ID.toLowerCase()}`) ?? '[]') as { peer: string }[];
+    expect(missed.map(r => r.peer)).toEqual(waiting.map(([peer]) => peer));
+  });
+
   it.each(['en', 'da'] as const)('missed calls from one person close together show as one row with how many (%s)', async lang => {
     setLanguagePref(lang);
     const { SAMPLE_OWN_ID } = await import('../src/control/sample');
