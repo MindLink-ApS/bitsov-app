@@ -148,6 +148,33 @@ pub(crate) fn remote_client(state: &NodeState) -> Result<String, ActionError> {
     Ok(client)
 }
 
+/// Node #820: on a `--local-owner-device` start the box takes, on its local
+/// API, the approvals it marked `self_approval` for the app paired with it on
+/// the same machine. Advertised in `/status`.
+pub(crate) const LOCAL_SELF_CAPABILITY: &str = "owner_device_approval_local_self_v1";
+
+/// The pairing that approves its own self-marked request: over this device's
+/// Noise session, or, on a box that takes it locally (node #820), as the app
+/// paired with its own box. The signature is what authorizes, never the link.
+pub(crate) async fn self_client(state: &NodeState) -> Result<String, ActionError> {
+    if state.remote_mode.load(Ordering::SeqCst) {
+        return remote_client(state);
+    }
+    if !node_offers(state, LOCAL_SELF_CAPABILITY).await {
+        return Err(refusal(
+            403,
+            r#"{"error":"Your box needs an update before this Mac can approve its own requests."}"#,
+        ));
+    }
+    match &*state.auth.lock().unwrap() {
+        AuthMode::Paired(session) => Ok(session.client_id.clone()),
+        _ => Err(refusal(
+            403,
+            r#"{"error":"Owner approval requires a paired device."}"#,
+        )),
+    }
+}
+
 pub(crate) fn registered_key(state: &NodeState) -> Result<(DeviceSigningKey, String), ActionError> {
     let (blob, record) = local_key(state, &device_store(state)?)?
         .ok_or_else(|| device_error(device_key::DeviceKeyError::Invalid))?;

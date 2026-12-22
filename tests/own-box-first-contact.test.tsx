@@ -1,0 +1,109 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { render } from 'solid-js/web';
+import { ControlCenter } from '../src/control/Shell';
+import { sampleSource, SAMPLE_OWN_ID, SAMPLE_PRESETS } from '../src/control/sample';
+import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_SELF } from '../src/control/ownerApproval';
+import type { BudgetView } from '../src/control/types';
+
+// A Mac that runs its own box (paired over the local API, not remote), on a box
+// that takes its only owner device's approval locally (node #820): one press of
+// Send asks for the first contact, signs it, and sends, on the plain path too
+// (no daily budget open, a live spending window).
+
+let dispose: (() => void) | undefined;
+let mount: HTMLElement;
+afterEach(() => { dispose?.(); mount?.remove(); });
+const A = 'a'.repeat(64);
+const element = <T extends HTMLElement = HTMLElement>(s: string) => mount.querySelector<T>(s)!;
+const type = (text: string) => {
+  const input = element<HTMLTextAreaElement>('[data-composer] textarea');
+  input.value = text; input.dispatchEvent(new Event('input', { bubbles: true }));
+};
+const WINDOW = 600_000;
+const budget = (): BudgetView => ({
+  paused: false, waiting_for_owner: false, preset: 'careful',
+  autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null },
+  ceiling_msat: 500000, spent_msat: 0, unsettled_msat: 0, rows: [],
+  presets: SAMPLE_PRESETS, window_ms: WINDOW, max_daily_msat: 100000000,
+  node_grant: { expires_at_ms: Date.now() + WINDOW, budget_msat: 2_500_000, remaining_msat: 2_500_000, per_call_max_msat: 700_000,
+    message_per_payment_max_msat: 6_000, call_per_payment_max_msat: 700_000 },
+});
+const view = (over: Record<string, unknown> = {}) => ({
+  op_id: 'op-fc', node: 'n', client_id: 'this-mac', client_pubkey: 'ef'.repeat(32), epoch: 1, grant_op: 'g-fc',
+  request: { kind: 'first_contact', terms: { recipient: A, max_total_msat: 14000 } },
+  nonce: '22'.repeat(16), expires_at: Math.floor(Date.now() / 1000) + 300, approval_message: 'm', status: 'pending',
+  owner_action: 'Approve these exact terms on a different enrolled owner device', self_approval: true, ...over,
+});
+const armed = { id: 'g-fc', ready: true, expires_at_ms: Date.now() + 120_000, owner_command: '', approval_window_secs: 120,
+  request: { client_id: 'this-mac', grant_op_id: 'g-fc', recipient: A, max_total_msat: 14000, contact_budget_msat: 14000 } };
+const LOCAL = [OWNER_DEVICE_APPROVAL, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_SELF];
+
+function setup(caps: string[]) {
+  const source = sampleSource({ firstLiveMs: 1e9 });
+  source.budgetStatus = async () => budget();
+  source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + WINDOW, pending: null, window_ms: WINDOW });
+  // Someone new: nothing was ever sent to them from here.
+  const messages = source.messages.bind(source);
+  source.messages = async (peer, before) => (await messages(peer, before)).filter((m) => m.sender.toLowerCase() !== SAMPLE_OWN_ID.toLowerCase());
+  const overview = source.nodeOverview.bind(source);
+  source.nodeOverview = async () => ({ ...await overview(), capabilities: caps });
+  source.deviceKeys = async () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null,
+    device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] }) as never;
+  source.deviceKeyStatus = async () => ({ state: 'registered', fingerprint: 'AB' }) as never;
+  source.firstContactRequest = vi.fn(async () => { throw new Error('the console request must not be used'); });
+  source.approvalRequest = vi.fn(async () => view() as never);
+  source.approvalStatus = vi.fn(async () => view() as never);
+  source.firstContactStatus = vi.fn(async () => ({ ...armed, ready: false }) as never);
+  source.firstContactSelfApprove = vi.fn(async () => armed as never);
+  source.relationApprove = vi.fn(async () => { throw new Error('no contact envelope is asked for'); }) as never;
+  source.send = vi.fn(async (recipient: string) => ({ message_id: 'sent-own', recipient, is_room: false, delivered: true, amount_msat: 14000, sent_at_ms: Date.now() })) as never;
+  mount = document.createElement('div'); document.body.appendChild(mount);
+  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+  return source;
+}
+const press = async (text: string) => {
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
+  type(text);
+  await vi.waitFor(() => expect(element('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('14000'));
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
+  element<HTMLButtonElement>('[data-send]').click();
+};
+
+it('own box, plain Send: one press asks the box for the first contact, signs it and sends once', async () => {
+  const source = setup(LOCAL);
+  await press('hello from my own box');
+  await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1));
+  expect(source.approvalRequest).toHaveBeenCalledTimes(1);
+  expect(source.approvalRequest).toHaveBeenCalledWith({ kind: 'first_contact', terms: { recipient: A, max_total_msat: 14000 } });
+  expect(source.firstContactSelfApprove).toHaveBeenCalledTimes(1);
+  expect(source.firstContactSelfApprove).toHaveBeenCalledWith('op-fc', 'm', A, 14000, undefined);
+  const call = vi.mocked(source.send).mock.calls[0];
+  expect(call[2]).toBe('hello from my own box');
+  // Sent under the approval the box armed: its first-contact total and contact budget.
+  expect(call[3]).toBe(14000);
+  expect(call[5]).toBe(14000);
+  expect(source.relationApprove).not.toHaveBeenCalled();
+  expect(source.firstContactRequest).not.toHaveBeenCalled();
+  await new Promise((r) => setTimeout(r, 800));
+  expect(source.send).toHaveBeenCalledTimes(1);
+});
+
+it('own box on a node without the local capability (rc25): nothing is signed here, the plain send goes as today', async () => {
+  const source = setup([OWNER_DEVICE_APPROVAL, OWNER_DEVICE_FIRST_CONTACT_SELF]);
+  await press('older box');
+  await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1));
+  expect(source.firstContactSelfApprove).not.toHaveBeenCalled();
+  expect(source.approvalRequest).not.toHaveBeenCalled();
+  expect(vi.mocked(source.send).mock.calls[0][5]).toBeUndefined();
+});
+
+it('a refused self approval on the plain path sends nothing and keeps the words', async () => {
+  const source = setup(LOCAL);
+  source.firstContactSelfApprove = vi.fn(async () => { throw { code: 'approval_forbidden', message: 'raw' }; });
+  await press('keep me');
+  await vi.waitFor(() => expect(source.firstContactSelfApprove).toHaveBeenCalledTimes(1));
+  await new Promise((r) => setTimeout(r, 300));
+  expect(source.send).not.toHaveBeenCalled();
+  expect(element<HTMLTextAreaElement>('[data-composer] textarea').value).toBe('keep me');
+  expect(mount.textContent).not.toContain('raw');
+});

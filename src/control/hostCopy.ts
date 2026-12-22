@@ -46,6 +46,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Payments are open under your ten-minute approval, but your budget approval was not added to it. Approve the budget again when the ten-minute approval ends.', 'Betalinger er åbne under din ti minutters godkendelse, men din budgetgodkendelse blev ikke føjet til den. Godkend budgettet igen, når din ti minutters godkendelse udløber.'],
   ['You have used {} of {} for {} in the last 24 hours, and this costs {}. Raise the budget to send.', 'Du har brugt {0} af {1} til {2} de seneste 24 timer, og dette koster {3}. Hæv budgettet for at sende.'],
   ['Too many unresolved sends to track another one. Check the pending results first.', 'For mange uafklarede afsendelser til at følge en til. Kontrollér de afventende resultater først.'],
+  ['Your box needs an update before this Mac can approve its own requests.', 'Din boks skal opdateres, før denne Mac kan godkende sine egne anmodninger.'],
   ['Spending was paused or locked while your approval was being opened. Nothing was opened; approve it again.', 'Betalinger blev sat på pause eller låst, mens din godkendelse blev åbnet. Intet blev åbnet; godkend igen.'],
   ['Your budget approval changed while sending. Nothing was sent; approve it again.', 'Din budgetgodkendelse blev ændret under afsendelsen. Intet blev sendt; godkend igen.'],
   ['Payments are paused. Resume them first.', 'Betalinger er sat på pause. Genoptag dem først.'],

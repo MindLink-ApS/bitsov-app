@@ -39,7 +39,7 @@ import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQr
 import { appPlatform, deviceWord, isMobilePlatform } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
-import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
+import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
 import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
@@ -1126,6 +1126,11 @@ export function ControlCenter(props: Props) {
   const [approvals, setApprovals] = createSignal<ApprovalView[]>([]);
   const approvalsCapable = () => props.remote === true && overview()?.capabilities?.includes(OWNER_DEVICE_APPROVAL) === true;
   const canApprove = () => approvalsCapable() && deviceKeys()?.device_approvals === 'enabled';
+  /** Node #820: this app runs its own box (not remote) and the box takes its own self-marked approvals locally. */
+  const localSelf = () => props.remote !== true && overview()?.capabilities?.includes(OWNER_DEVICE_APPROVAL) === true
+    && overview()?.capabilities?.includes(OWNER_DEVICE_LOCAL_SELF) === true;
+  /** This device's own key and the box's owner devices are read: remotely, or locally where the box takes self approvals. */
+  const keysReadable = () => approvalsCapable() || localSelf();
   // A failed read is said, never shown as "nothing is waiting", and stale entries go.
   const [approvalsError, setApprovalsError] = createSignal<string | null>(null);
   // Kept outcomes outlive the Settings panel (Node → Body → Node), until Dismiss.
@@ -1135,7 +1140,7 @@ export function ControlCenter(props: Props) {
   /** A list read that failed in transport says so; a refusal says the node's reason. */
   const listError = (e: ActionError) => (e.code === 'node' ? tr('ownerApprovalReadError') : refusalText(e.code, e));
   const loadApprovals = async () => {
-    if (!approvalsCapable()) { setDeviceKeys(null); setApprovals([]); setApprovalsError(null); return; }
+    if (!keysReadable()) { setDeviceKeys(null); setApprovals([]); setApprovalsError(null); return; }
     const keys = await act(() => source.deviceKeys());
     // A failed discovery keeps what was known, but no entry may be acted on from it.
     if (!keys.ok) { setApprovalsError(listError(keys.error)); setApprovals([]); return; }
@@ -1152,10 +1157,10 @@ export function ControlCenter(props: Props) {
     setApprovals(pending.value.filter(listed));
     return pending.value.some((v) => v.op_id === opId && listed(v)) ? 'pending' : 'gone';
   };
-  createEffect(on(approvalsCapable, (on) => { if (on) void loadApprovals(); else { setDeviceKeys(null); setApprovals([]); setApprovalsError(null); } }));
+  createEffect(on(keysReadable, (on) => { if (on) void loadApprovals(); else { setDeviceKeys(null); setApprovals([]); setApprovalsError(null); } }));
   // Spending now waits on the box: read the owner devices and any pause again,
   // so the weekly budget card (node #696) offers what is true now.
-  createEffect(on(() => spend()?.pending?.op_id, (op) => { if (op && approvalsCapable()) void loadApprovals(); }, { defer: true }));
+  createEffect(on(() => spend()?.pending?.op_id, (op) => { if (op && keysReadable()) void loadApprovals(); }, { defer: true }));
   const approveOwner = async (opId: string, message: string) => {
     const r = await act(() => source.approvalApprove(opId, message));
     void loadApprovals();
@@ -2515,16 +2520,18 @@ export function ControlCenter(props: Props) {
     knownAtNode: (peer) => peerById().get(peer.toLowerCase())?.session === true,
     approvalRequest: (request) => act(() => source.approvalRequest(request)),
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
-    weeklyOffer: () => weeklyOffer(overview()?.capabilities, approvalsCapable() ? deviceKeys() : null, device()?.state === 'registered', now()),
+    weeklyOffer: () => weeklyOffer(overview()?.capabilities, keysReadable() ? deviceKeys() : null, device()?.state === 'registered', now()),
     approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
     weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS } })),
     weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
     firstContactSelfOffered: () => {
       const caps = overview()?.capabilities;
-      return caps?.includes(OWNER_DEVICE_APPROVAL) === true && caps.includes(OWNER_DEVICE_FIRST_CONTACT_SELF);
+      // Remotely over its tunnel; on its own box only where the box takes it locally (node #820).
+      return caps?.includes(OWNER_DEVICE_APPROVAL) === true && caps.includes(OWNER_DEVICE_FIRST_CONTACT_SELF)
+        && (props.remote === true || caps.includes(OWNER_DEVICE_LOCAL_SELF));
     },
     firstContactSelfLikely: () => {
-      const keys = approvalsCapable() ? deviceKeys() : null;
+      const keys = keysReadable() ? deviceKeys() : null;
       return keys?.device_approvals === 'enabled' && keys.owner_device_count === 1 && device()?.state === 'registered';
     },
     firstContactSelfApprove: (opId, message, recipient, maxMsat, budgetMsat) => act(() => source.firstContactSelfApprove(opId, message, recipient, maxMsat, budgetMsat)),
@@ -7074,7 +7081,7 @@ function Composer(props: {
   };
   /** Armed by this device after its press had already ended: the next Send of a message to the same
    *  contact with the same limits uses it (no second approval); nothing sends by itself. */
-  let selfArmed: { peer: string; cap: number; budget: number | undefined; until: number } | null = null;
+  let selfArmed: { peer: string; cap: number; budget: number | undefined; until: number; contact?: number } | null = null;
   /** `leaving`: the owner moved away (another chat, another page); the waiting text is kept on its chat. */
   const cancelOwner = (leaving = false) => {
     if (leaving) leaveGeneration++;
@@ -8697,6 +8704,61 @@ function Composer(props: {
         setRaisedFrom(null);
         const cap = shown().msat!;
         const text = pressed ? pressed.text : draft();
+        // A first message to someone new, with no daily budget open: where this device is the
+        // box's only owner device and the box takes its approval (over the tunnel, or locally on
+        // its own Mac, node #820), this press is that approval, and the message goes under it.
+        let firstMsat: number | undefined;
+        const selfPlain = !room() && pressDoor && !readmit() && props.actions.knownAtNode?.(peer) !== true
+          && props.actions.ownerDeviceApproval?.() === true && props.actions.firstContactSelfOffered?.() === true
+          && props.actions.firstContactSelfLikely?.() === true && props.actions.firstContactSelfApprove !== undefined;
+        if (selfPlain) {
+          const kept = selfArmed;
+          if (kept && kept.until <= Date.now()) selfArmed = null;
+          if (kept && kept.until > Date.now() && kept.peer === peer && kept.cap === cap && kept.budget === undefined && kept.contact !== undefined) {
+            // Armed for an earlier press of this very send that then ended: used now, no second approval.
+            selfArmed = null;
+            firstMsat = kept.contact;
+          } else {
+            // An Approve & send never chains into this approval: it is its own press.
+            if (pressed) { setNote(tr('uiFirstContactPressSendAgain')); setBusy(false); return; }
+            const asked = leaveGeneration;
+            const askedApproval = approvalRevision;
+            const ended = () => asked !== leaveGeneration || !unchanged() || approvalRevision !== askedApproval || props.moneyBlocked;
+            requesting = { track: t, text };
+            const request = await props.actions.approvalRequest({ kind: 'first_contact', terms: { recipient: peer, max_total_msat: cap } });
+            requesting = null;
+            if (ended()) { setBusy(false); return; }
+            if (!request.ok) {
+              setNote(refusalText(request.error.code, { reason: request.error.reason, remaining_msat: request.error.remaining_msat }));
+              setBusy(false);
+              return;
+            }
+            if (request.value.self_approval !== true || request.value.request.kind !== 'first_contact') {
+              setNote(tr('uiThisFirstContactNeedsItsOwnApprovalPress'));
+              setBusy(false);
+              return;
+            }
+            requesting = { track: t, text };
+            selfInFlight = true;
+            const approved = await props.actions.firstContactSelfApprove!(request.value.op_id, request.value.approval_message, peer, cap, undefined);
+            selfInFlight = false;
+            requesting = null;
+            if (ended()) {
+              // As in the budget path: armed after the press ended, it waits for the next Send.
+              if (approved.ok && approved.value.ready) {
+                selfArmed = { peer, cap, budget: undefined, until: approved.value.expires_at_ms, contact: approved.value.request.contact_budget_msat };
+              }
+              setBusy(false);
+              return;
+            }
+            if (!approved.ok || !approved.value.ready) {
+              setNote(!approved.ok && approved.error.code === 'approval_key_cooldown' ? tr('uiFirstContactSelfLater') : tr('uiFirstContactSelfRefused'));
+              setBusy(false);
+              return;
+            }
+            firstMsat = approved.value.request.contact_budget_msat;
+          }
+        }
         // As in the budget path: this press's pass, never a held message's.
         let passed: number | null = pressed ? pressed.doorPass : takePass(peer, cap);
         // Optimistic, as in the budget path: the bubble now, the send in turn.
@@ -8717,7 +8779,7 @@ function Composer(props: {
           if (unbound) { queue.withdraw(t, bubble, text, unbound); return; }
           // As in the budget path: a failed dial never reaches send, which would take the bubble away.
           if (unreachable) props.actions.dropSending(t, bubble);
-          const r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.send(t, text, cap, undefined, bubble);
+          const r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.send(t, text, cap, firstMsat, bubble);
           noteBreaker(r);
           if (unchanged()) {
             paymentResult(r);

@@ -247,7 +247,7 @@ pub async fn self_approve(state: &NodeState, press: Option<&SendPress>, op_id: &
     }
     let _connection = state.remote_recovery.lock().await;
     let _device = state.add_device.lock().await;
-    let client = owner_approval::remote_client(state)?;
+    let client = owner_approval::self_client(state).await?;
     let (blob, key_id) = owner_approval::registered_key(state)?;
     self_approve_with(state, press, &client, &key_id, op_id, displayed, asked, |message, reason| {
         device_sign(blob, message, reason)

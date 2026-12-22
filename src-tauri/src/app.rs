@@ -31948,12 +31948,39 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(do_message_send_with(&node.state, C, false, "again", 10000, None, Some(50_000)).await.is_err());
     }
 
+    /// A box that takes its own app's approval locally (node #820): the app
+    /// paired with its own box is the approving pairing, with no Noise session;
+    /// without the capability it is refused before anything is read or signed.
+    #[tokio::test]
+    async fn self_client_is_the_local_pairing_only_where_the_box_takes_it() {
+        for offered in [false, true] {
+            let route: Routes = Arc::new(move |m, p, _| {
+                if m == "GET" && p == "/status" {
+                    let mut caps = vec!["owner_device_approval_v1", first_contact_self::SELF_CAPABILITY];
+                    if offered { caps.push(owner_approval::LOCAL_SELF_CAPABILITY); }
+                    return (200, serde_json::json!({"api_capabilities": caps}).to_string());
+                }
+                (0, String::new())
+            });
+            let (node, _dir, _) = g1_node_with(&["read", "receive"], Some(route));
+            assert!(!node.state.remote_mode.load(Ordering::SeqCst));
+            let client = owner_approval::self_client(&node.state).await;
+            if offered {
+                assert_eq!(client.unwrap(), "c1");
+            } else {
+                let e = client.unwrap_err();
+                assert_eq!(e.code, "approval_forbidden");
+                assert!(e.message.contains("needs an update"), "{}", e.message);
+            }
+        }
+    }
+
     /// A Mac that runs its own box talks to it locally (paired, not remote).
     /// It can hold the box's enrolled owner key, so the node may mark its first
-    /// contact for self approval; but the box takes an owner approval only over
-    /// the remote (Noise) link, so this app does not try one locally. Send here
-    /// reads no key, signs and posts nothing, and sends nothing. (Letting the
-    /// box take this approval locally is a node change, not made here.)
+    /// contact for self approval. A box without `owner_device_approval_local_self_v1`
+    /// (node #820) takes an owner approval only over the remote (Noise) link, so
+    /// this app does not try one locally there: Send reads no key, signs and
+    /// posts nothing, and sends nothing, and says the box needs an update.
     #[tokio::test]
     async fn first_contact_self_never_runs_on_a_local_owner_mac() {
         let (node, _dir, approved) = fc_self_node(true, &[FC_KEY]);
@@ -31974,7 +32001,8 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let production = first_contact_self::self_approve;
         let e = production(&node.state, Some(&press), FC_OP, &shown, fc_asked()).await.unwrap_err();
         assert_eq!(e.code, "approval_forbidden");
-        assert_eq!(node.targets().len(), before, "nothing read or posted");
+        // Only the box's capabilities are read; no key, approval or send.
+        assert!(node.targets()[before..].iter().all(|t| t == "GET /status"), "{:?}", &node.targets()[before..]);
         assert!(!approved.load(Ordering::SeqCst));
         assert_eq!(fc_approve_posts(&node), 0);
         assert_eq!(do_message_send_with(&node.state, C, false, "hello", 10000, None, Some(50_000)).await.unwrap_err().code, "owner_only");
