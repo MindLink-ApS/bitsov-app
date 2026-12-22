@@ -33,7 +33,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Too many invoices in one read.', 'For mange fakturaer i én læsning.'],
   ['No app storage.', 'Appen har ikke sit lager klar.'],
   // The host shows this one itself, as a Mac notification, in the same two languages.
-  ['BitSov keeps running so you can get messages and calls. Choose Quit BitSov in the menu to stop it.', 'BitSov kører videre, så du kan få beskeder og opkald. Vælg Afslut BitSov i menuen for at stoppe den.'],
+  ['BitSov keeps running while this Mac is on, awake and online. While it sleeps, nobody can call you. Choose Quit BitSov in the menu to stop it.', 'BitSov kører videre, mens din Mac er tændt, vågen og på nettet. Sover den, kan ingen ringe til dig. Vælg Afslut BitSov i menuen for at stoppe den.'],
   ['Could not open System Settings.', 'Systemindstillinger kunne ikke åbnes.'],
   ['Your box’s approval ends before this call could end, and the call would stop there. Nothing was sent or paid. Ask the person who set up your box for a new approval.', 'Godkendelsen fra din boks udløber, før opkaldet kan nå at slutte, så opkaldet ville stoppe der. Intet blev sendt eller betalt. Bed den, der har sat din boks op, om en ny godkendelse.'],
   ['The connection changed during authentication.', 'Forbindelsen ændrede sig under godkendelsen.'],
