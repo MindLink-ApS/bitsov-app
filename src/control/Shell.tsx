@@ -65,7 +65,8 @@ import { AiTrack, createAiSession } from './AiTrack';
 import { amount as fmtAmount, shownTotal, estimatedSats, exactAmount, wholeSats, paidAmount, paidLineAfterRefusal, budgetNote, allIn, clock, day, feeCeiling, routingFee, sats, satsWhole, satUnit, shortId, uptime, type Rounding } from './format';
 import { ambiguousThousands, amountText, inPaymentBounds, MAX_PAYMENT_MSAT, MIN_PAYMENT_MSAT, parseAmount } from './amountInput';
 import { Organism } from './BodyPanel';
-import { SoftError } from './SoftError';
+import { NodeText, plainLine, SoftError } from './SoftError';
+import { inviteProblem } from './inviteProblem';
 import { softenError } from './userFacing';
 import { DiscoverPanel, FrontDoorEditor } from './Discover';
 import { OperatorDetails } from './OperatorDetails';
@@ -6025,8 +6026,9 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
             <article class="msg out unsent" data-unsent={u().why}>
               <div class="bubble">{u().text}</div>
               <div class="stamp">
-                <span class="sats" data-unsent-reason>{u().why === 'held' ? tr('chatWaitingForPaymentCheck') : tr('chatNotSentNothingPaid')}{u().reason}</span>
+                <span class="sats" data-unsent-reason>{u().why === 'held' ? tr('chatWaitingForPaymentCheck') : tr('chatNotSentNothingPaid')}{plainLine(u().reason)}</span>
               </div>
+              <NodeText message={u().reason} />
               <div class="unsent-actions">
                 <button type="button" class="link" data-unsent-restore onClick={() => props.onRestore?.(u().id)}>{tr('chatPutBackInTheBox')}</button>
                 <button type="button" class="link" data-unsent-discard onClick={() => props.onDiscard?.(u().id)}>{tr('chatDiscard')}</button>
@@ -6511,8 +6513,8 @@ function InCallPay(props: {
             : { state: 'unknown', text: tr('uiPaymentInProgressSettlementIsNotConfirmedCheck') });
       } else {
         setResult(provenUnpaid(r.error.code)
-          ? { state: 'failed', text: tr('uiPaymentNotSent', r.error.message) }
-          : { state: 'unknown', text: tr('uiPaymentOutcomeUnknownCheckPendingResultBeforePaying', r.error.message) });
+          ? { state: 'failed', text: tr('uiPaymentNotSent', plainLine(r.error.message)) }
+          : { state: 'unknown', text: tr('uiPaymentOutcomeUnknownCheckPendingResultBeforePaying', plainLine(r.error.message)) });
       }
     } catch {
       setResult({ state: 'unknown', text: tr('uiPaymentOutcomeUnknownCheckPendingResultBeforePaying169') });
@@ -9218,7 +9220,8 @@ function Composer(props: {
         <p class="err-note" data-room-blocked>{blocked()}</p>
       </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
-        <p class="err-note" data-composer-note role="status">{note()}</p>
+        <p class="err-note" data-composer-note role="status">{plainLine(note()!)}</p>
+        <NodeText message={note()!} />
       </Show>
       <Show when={waitShown() && props.paidWaiting}>
         {(w) => (
@@ -10824,7 +10827,7 @@ function NewTrack(props: {
               )}
             </Show>
             <Show when={errs.create && errs.create !== MONEY_NOT_READY ? errs.create : null}>
-              {(e) => <SoftError message={e()} data="invite-create-error" />}
+              {(e) => <SoftError message={e()} summary={inviteProblem(e(), 'create')} data="invite-create-error" />}
             </Show>
           </form>
 
@@ -10860,7 +10863,7 @@ function NewTrack(props: {
               )}
             </Show>
             <Show when={errs.redeem && errs.redeem !== MONEY_NOT_READY ? errs.redeem : null}>
-              {(e) => <SoftError message={e()} data="invite-redeem-error" />}
+              {(e) => <SoftError message={e()} summary={inviteProblem(e(), 'redeem')} data="invite-redeem-error" />}
             </Show>
           </form>
         </div>

@@ -456,6 +456,8 @@ export function createCallMinutes(opts: {
       stopWith(lapsed() ? 'unpaid' : 'node_ended');
       return;
     }
+    // The node's time limit for this call: refused before this minute was paid, and no later minute can be.
+    if (code === 'call_duration_cap') { stopWith('node_ended', r.error.message); return; }
     if (LIMIT_REFUSAL.has(code)) { stopWith('budget_limit', null, r.error); return; }
     if (PASSING_REFUSAL.has(code)) {
       if (++passingAttempts < PASSING_MAX_ATTEMPTS && !lapsed()) { schedule(RETRY_MS, () => void tick()); return; }

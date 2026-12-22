@@ -3073,7 +3073,7 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
     ring('audio');
     // One plain line; the host's own words wait under Details.
-    await vi.waitFor(() => expect(text('[data-call-ended]')).toBe('The call could not be placed.'));
+    await vi.waitFor(() => expect(text('[data-call-ended]')).toBe('The call could not be placed. Nothing was paid. See why under Details.'));
     expect(text('[data-call-end-detail]')).toContain('token lacks required scope: spend');
     expect($('[data-call-panel="calling"]')).toBeNull();
     expect(FakePc.made[0].closed).toBe(true);
@@ -3116,6 +3116,19 @@ describe('calls in the shell', () => {
     expect(seen).toEqual([]);
     expect(host.used('call_signal')).toHaveLength(0);
     expect(host.used('op_end_call')).toHaveLength(0);
+  });
+
+  it.each([
+    ['call_closing_above_limit', 'Hanging up would cost more than your box allows. Nothing was paid. Ask them about their price.'],
+    ['not_dispatched', 'The call could not be placed. Nothing was paid. See why under Details.'],
+    ['spend_unknown', 'The call could not be placed.'],
+  ])('an offer refused with %s says "nothing was paid" only when that is proven', async (code, line) => {
+    stubHost({ call_signal: () => { throw { code, message: 'raw words from the box' }; }, op_end_call: () => { throw { code: 'call_not_found', message: 'No outgoing admission.' }; } });
+    await openShell();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
+    ring('audio');
+    await vi.waitFor(() => expect(text('[data-call-ended]')).toBe(line));
+    expect(text('[data-call-end-detail]')).toContain('raw words from the box');
   });
 
   it.each(['call_id_used', 'call_busy', 'call_signal_in_flight', 'call_signal_invalid', 'call_not_live'])(

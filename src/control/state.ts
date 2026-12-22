@@ -224,9 +224,8 @@ export function peerNotReadyMessage(error: unknown, name: string): string | null
   } else if (typeof error === 'string' && error.startsWith('peer_not_ready:')) {
     reason = error.slice('peer_not_ready:'.length);
   }
-  return reason === 'chain_unavailable' || reason === 'not_synced'
-    ? t('extraSNodeIsnTReadyToReceiveYet', possessive(name))
-    : null;
+  return reason === 'chain_unavailable' ? t('extraTheirBoxCannotReachBitcoin', possessive(name))
+    : reason === 'not_synced' ? t('extraTheirBoxIsCatchingUp', possessive(name)) : null;
 }
 
 /**

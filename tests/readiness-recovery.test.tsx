@@ -278,8 +278,8 @@ it.each([
 });
 
 it.each([
-  ['en', 'Could not get a deposit address. Check that your node is running, then try again.'],
-  ['da', 'Kunne ikke hente en indbetalingsadresse. Tjek at din node kører, og prøv så igen.'],
+  ['en', 'Could not get a deposit address. Check that your box is running, then try again.'],
+  ['da', 'Kunne ikke hente en indbetalingsadresse. Tjek, at din boks kører, og prøv igen.'],
 ] as const)('a failed deposit start shows a plain message, never a deposit address (%s)', async (lang, expected) => {
   setLanguagePref(lang);
   const raw = 'Error: POST /onboarding/start returned 502: {"error":"wallet"}';

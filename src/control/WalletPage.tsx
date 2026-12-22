@@ -5,7 +5,7 @@ import { StarterBalance, type StarterBalanceProps } from './StarterBalance';
 import { activityLabel, onchainMore, spendNow } from './wallet';
 import { t } from '../i18n';
 import { SettledPayment } from './SettledPayment';
-import { SoftError } from './SoftError';
+import { NodeText, plainLine, SoftError } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';
 /**
  * The Wallet page: full screen from the avatar menu. Node-reported balance and
@@ -894,7 +894,8 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
       <Show when={result()}>
         {(r) => <div data-send-result={r().ok ? 'ok' : 'failed'}>
           <Show when={r().settledMsat !== undefined}><SettledPayment direction="sent" msat={r().settledMsat!} /></Show>
-          <p class={r().ok ? 'hint' : 'err-note'} role="status">{r().text}</p>
+          <p class={r().ok ? 'hint' : 'err-note'} role="status">{plainLine(r().text)}</p>
+          <NodeText message={r().text} />
         </div>}
       </Show>
     </section>
