@@ -1,6 +1,7 @@
 import { CallCues, IncomingCallAlerts, OutgoingRingback } from './IncomingCallAlerts';
 import { copyPlainText } from '../assistant/copy';
 import { HelpLink, HelpPage } from './HelpPage';
+import { noteHelpOverview } from './helpFacts';
 import brandMark from '../assets/bitsov-mark.png';
 import { createMissedCalls } from './missedCalls';
 import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab } from './PhoneShell';
@@ -1135,6 +1136,7 @@ export function ControlCenter(props: Props) {
       const recovering = (readinessRefused() || overview()?.money_ready === false) && value.money_ready !== false;
       watchOverviewAt = Date.now();
       setOverview(value);
+      noteHelpOverview(value);
       setReadinessRefused(false);
       if (recovering) {
         void loadWallet(); void loadDoor(); void loadBudget();

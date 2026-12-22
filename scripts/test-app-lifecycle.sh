@@ -44,7 +44,12 @@ if grep_in '/fn stop_supervised_node/,/^}/' -q 'send_signal'; then
 else
   no "stop_supervised_node must signal via SharedChild::send_signal, not a raw pid"
 fi
-if grep -qE 'child: Mutex<Option<Arc<SharedChild>>>' "$APP"; then
+# The slot is shared with the proof behind every request to the box (OwnBox), so it is an
+# Arc around the same lock. Every holder of the child has exactly this type: a second kind of
+# holder could keep a bare pid that is free for reuse while we may still signal it.
+CHILD_SLOT='    child: Arc<Mutex<Option<Arc<SharedChild>>>>,'
+if grep_in '/^struct NodeState {/,/^}/' -qxF "$CHILD_SLOT" \
+  && ! grep -E '^ +child: .*(Mutex|Option)<' "$APP" | grep -qvxF "$CHILD_SLOT"; then
   ok "the node handle is owned as SharedChild, not a bare pid holder"
 else
   no "the supervised child must be held as Arc<SharedChild> for safe signalling"

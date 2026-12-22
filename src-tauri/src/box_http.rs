@@ -126,7 +126,7 @@ impl BoxRequest {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
 
@@ -149,26 +149,71 @@ mod tests {
         assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "not even a connection");
     }
 
-    /// The source without its test modules, comments and strings' own `//` left alone.
-    fn shipped(source: &str) -> String {
-        let mut out = String::new();
-        let mut lines = source.lines().peekable();
-        while let Some(line) = lines.next() {
-            let attr = line.trim_start();
-            if attr.starts_with("#[cfg(") && attr.contains("test") && !attr.contains("not(test") {
-                // The item it is on: skip further attributes, then to the line that closes it.
-                let indent = &line[..line.len() - attr.len()];
-                let mut item = lines.next().unwrap_or("");
-                while item.trim_start().starts_with("#[") || item.trim_start().starts_with("///") { item = lines.next().unwrap_or(""); }
-                if item.trim_end().ends_with('{') {
-                    let close = format!("{indent}}}");
-                    for line in lines.by_ref() { if line == close { break; } }
-                }
+    /// The source with the inside of strings, characters and comments blanked, line by line.
+    fn code(source: &str) -> String {
+        let c: Vec<char> = source.chars().collect();
+        let mut out = String::with_capacity(source.len());
+        let mut at = 0;
+        let blank = |out: &mut String, from: usize, to: usize| out.extend(c[from..to].iter().map(|c| if *c == '\n' { '\n' } else { ' ' }));
+        let find = |from: usize, end: &[char]| (from..c.len()).find(|i| c[*i..].starts_with(end)).map_or(c.len(), |i| i + end.len());
+        while at < c.len() {
+            let word = at > 0 && (c[at - 1].is_alphanumeric() || c[at - 1] == '_');
+            let hashes = c[(at + 1).min(c.len())..].iter().take_while(|c| **c == '#').count();
+            let end = if c[at..].starts_with(&['/', '/']) {
+                (at..c.len()).find(|i| c[*i] == '\n').unwrap_or(c.len())
+            } else if c[at..].starts_with(&['/', '*']) {
+                find(at + 2, &['*', '/'])
+            } else if c[at] == 'r' && c.get(at + 1 + hashes) == Some(&'"') && (!word || c[at - 1] == 'b') {
+                let close: Vec<char> = std::iter::once('"').chain(std::iter::repeat_n('#', hashes)).collect();
+                find(at + 2 + hashes, &close)
+            } else if c[at] == '"' {
+                let mut i = at + 1;
+                while i < c.len() && c[i] != '"' { i += if c[i] == '\\' { 2 } else { 1 }; }
+                (i + 1).min(c.len())
+            } else if c[at] == '\'' && c.get(at + 1) == Some(&'\\') {
+                find(at + 3, &['\''])
+            } else if c[at] == '\'' && c.get(at + 2) == Some(&'\'') {
+                at + 3
+            } else {
+                out.push(c[at]);
+                at += 1;
                 continue;
-            }
-            if !attr.starts_with("//") { out.push_str(line); out.push('\n'); }
+            };
+            blank(&mut out, at, end);
+            at = end;
         }
         out
+    }
+
+    /// The source as it ships: without comment lines and without items that are for tests only.
+    pub(crate) fn shipped(source: &str) -> String {
+        let code = code(source);
+        let mut out = String::new();
+        let mut lines = source.lines().zip(code.lines());
+        while let Some((line, plain)) = lines.next() {
+            let attr = plain.trim_start();
+            // `any(windows, test)` ships on Windows: only what always needs `test` is left out.
+            if !(attr.starts_with("#[cfg(test)]") || attr.starts_with("#[cfg(all(test,")) {
+                if !(plain.trim().is_empty() && !line.trim().is_empty()) { out.push_str(line); out.push('\n'); }
+                continue;
+            }
+            if attr.trim_end().ends_with(';') { continue; }
+            // The item the attribute is on: to the end of its block, or of its line if it has none.
+            let mut depth = 0i32;
+            for (_, plain) in lines.by_ref() {
+                let item = plain.trim();
+                if depth == 0 && (item.is_empty() || item.starts_with("#[")) { continue; }
+                depth += plain.chars().map(|c| match c { '{' | '(' | '[' => 1, '}' | ')' | ']' => -1, _ => 0 }).sum::<i32>();
+                if depth <= 0 && item.ends_with(['}', ';', ',', ')']) { break; }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn shipped_source_has_no_test_item_and_keeps_what_follows_one() {
+        let source = "fn a() {}\n#[cfg(test)]\nmod t {\n    const S: &str = r#\"\n}\n\"#;\n    fn hidden(\n) {\n let _ = '{'; }\nfn at_the_edge() {\n}\n}\n// said\nstruct B {\n    #[cfg(test)]\n    gone: u8,\n    kept: u8,\n}\n#[cfg(all(test, unix))] gone();\n#[cfg(any(windows, test))]\nfn c() {}\n";
+        assert_eq!(shipped(source), "fn a() {}\nstruct B {\n    kept: u8,\n}\n#[cfg(any(windows, test))]\nfn c() {}\n");
     }
 
     fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
@@ -181,7 +226,7 @@ mod tests {
 
     /// Every way out of this app that is not [`BoxRequest::send`]. A new one fails here: send it
     /// through [`BoxHttp`], or list it with the reason it cannot reach the box's port.
-    const OTHER_WAYS_OUT: [(&str, &str, usize, &str); 15] = [
+    const OTHER_WAYS_OUT: [(&str, &str, usize, &str); 16] = [
         ("box_http.rs", "reqwest::Client", 4, "this sender"),
         ("box_http.rs", "Elsewhere", 2, "the proof of a box elsewhere"),
         ("app.rs", "BoxHttp::new(", 1, "the one sender of the app"),
@@ -189,6 +234,7 @@ mod tests {
         ("remote_access.rs", "reqwest::Client", 2, "builds the clients of this sender; sends nothing"),
         ("remote_access.rs", "TcpSocket::new", 1, "holds the port this app's own proxy will listen on"),
         ("remote_access.rs", "TcpStream::connect", 1, "the pinned transport to a box elsewhere"),
+        ("tailscale_mac.rs", "TcpStream::connect", 1, "a contact's address on a shared private network, never loopback; opened and closed, nothing is sent"),
         ("control.rs", "connect_async", 1, "the live feed; its address comes from BoxHttp::socket"),
         ("control/media.rs", "connect_async", 1, "call media; its address comes from BoxHttp::socket"),
         ("jarvis/broker/local_read.rs", "TcpStream::connect", 1, "a read whose BearerToken carries the proof, asked right before"),

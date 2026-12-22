@@ -16415,8 +16415,10 @@ mod control_read_tests {
     /// window by label, never broadcast to every window.
     #[test]
     fn live_events_go_to_the_main_window_only() {
-        let source = include_str!("app.rs");
-        let production = source.split("#[cfg(test)]").next().unwrap();
+        // The whole file as it ships, not what happens to stand before the first test item.
+        let production = &crate::box_http::tests::shipped(include_str!("app.rs"));
+        assert!(production.contains("fn live_bridge(") && !production.contains("mod control_read_tests"));
+        assert_eq!(production.matches("fn emit_live").count(), 1);
         let emitter = production
             .split("fn emit_live")
             .nth(1)
@@ -16425,6 +16427,10 @@ mod control_read_tests {
         assert!(emitter.contains("emit_to(MAIN_WINDOW_LABEL"));
         assert!(!production.contains(".emit(LIVE_EVENT"));
         assert!(!production.contains("emit_all"));
+        // Nobody else names the event, by any other way to emit.
+        for line in production.lines().filter(|line| line.contains("LIVE_EVENT") || line.contains("\"node-live\"")) {
+            assert!(line.contains("emit_to(MAIN_WINDOW_LABEL, LIVE_EVENT") || line.starts_with("const LIVE_EVENT"), "{line}");
+        }
         let mock = production
             .split("fn assistant_mock_builder")
             .nth(1)
