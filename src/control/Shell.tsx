@@ -4560,7 +4560,7 @@ function Conversation(props: {
                 {/* Said once, before the first message: a box on this computer sleeps when it does, and so does theirs. */}
                 {/* Offline with words typed, the composer's "send when they are back" line says it instead. */}
                 <Show when={props.track.kind === 'peer' && !props.actions.remote?.()
-                  && !(props.peer?.connected === false && !!props.actions.keepForBack && !!props.actions.drafts?.text(props.actions.drafts.place(props.track)).trim())}>
+                  && !(props.peer?.connected === false && !!props.actions.keepForBack && !!props.actions.drafts?.text(props.actions.drafts.placeOf(props.track)).trim())}>
                   <p class="hint" data-both-awake>{tr('bothMacsAwake')}</p>
                 </Show>
               </div>
