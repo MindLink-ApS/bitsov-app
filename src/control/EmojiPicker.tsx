@@ -3,6 +3,7 @@
  * emoji first, an optional skin tone. Everything it shows ships with the app; it
  * never fetches, sends or pays anything. Picking only hands the emoji to onPick.
  */
+import { composingKey } from '../composingKey';
 import { createEffect, createMemo, createSignal, For, on, Show, type JSX } from 'solid-js';
 import { t as tr, language, type CopyKey } from '../i18n';
 import { EMOJI_CATEGORIES, emojiName, loadTone, saveTone, searchEmoji, TONE_COUNT, withTone, type EmojiCategoryId } from './emoji';
@@ -108,9 +109,11 @@ export function EmojiPicker(props: {
   const searchKeys = (e: KeyboardEvent) => {
     const first = scroller?.querySelector<HTMLButtonElement>('[data-emoji-pick]');
     if (e.key === 'Enter') {
-      e.preventDefault();
       e.stopPropagation();
-      if (searching() && first && !e.isComposing) first.click();
+      // Enter that confirms a character being composed is the input method's own: left to it, nothing picked.
+      if (composingKey(e)) return;
+      e.preventDefault();
+      if (searching() && first) first.click();
       return;
     }
     // Handled here: the picker's own grid keys must not move it a second time.
