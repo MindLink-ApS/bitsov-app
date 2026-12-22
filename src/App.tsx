@@ -27,7 +27,7 @@ import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type Pairing
 import { amount as fmtAmount } from './control/format';
 import { ControlCenter } from './control/Shell';
 import { markLocalSetupCompleted } from './control/setupSession';
-import { fundingRefusal, markWordsSaved, type FundingGate } from './control/fundingGate';
+import { addressShown, fundingRefusal, markWordsSaved, releaseUnanswered, unansweredStart, type FundingGate } from './control/fundingGate';
 import { CapLines, WordsFirst } from './control/FundingGateNote';
 import { asActionError, INITIAL_PILL_STATUS, pillStatusAfter, transientNodeError, type PillStatus } from './control/state';
 import { hostSource, inHost, sampleRequest, type SampleStart, type Source } from './control/source';
@@ -1009,8 +1009,9 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       if (state !== null) setStartError(null);
       setError(null);
       // The onboarding record carries the address once started; fall back to the
-      // payments endpoint if the node did not include one.
-      if (state && !state.funding_address && !address() && !props.moneyBlocked?.() && !wordsHeld() && !capHeld()) {
+      // payments endpoint if the node did not include one. A deposit under way has its room
+      // already: at the ceiling the guarded source still gives this box its own deposit's address.
+      if (state && !state.funding_address && !address() && !props.moneyBlocked?.() && !wordsHeld()) {
         try {
           const fallback = await props.source.fundingAddress();
           if (stale(id)) return;
@@ -1058,11 +1059,15 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
 
   const start = async (event: Event) => {
     event.preventDefault();
-    if (props.moneyBlocked?.() || wordsHeld() || capHeld()) return;
+    if (capHeld()) return;
+    await startWith(Number(amount()));
+  };
+
+  const startWith = async (value: number) => {
+    if (props.moneyBlocked?.() || wordsHeld()) return;
     // Trying again retires the previous start failure, including a bad amount.
     setStartError(null);
     setRefused(null);
-    const value = Number(amount());
     if (!Number.isInteger(value) || value < 1 || value > 4_294_967_295) {
       setError({ message: t('obWholeSats') });
       return;
@@ -1100,7 +1105,28 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
     return t(summary === 'obFundStateFailed' && fund()?.funded && !confirmHeld ? 'obFundStateStopped' : summary);
   };
 
-  const depositAddress = () => fund()?.funding_address ?? address()?.address ?? null;
+  // Under the ceiling, the box's deposit address is shown only while this app keeps room for it (`addressShown`): one
+  // it kept none for may be a start it let go, written late, and must not be paid.
+  const boxAddress = () => {
+    const a = fund()?.funding_address ?? null;
+    const g = props.gate?.();
+    if (!a || !g || g.capSats === null) return a;
+    return addressShown(g.nodeId, a, fund()?.funding_amount_sats_required ?? null) ? a : null;
+  };
+  const hiddenAddress = () => !!fund()?.funding_address && !fund()?.funded && boxAddress() === null;
+  const depositAddress = () => boxAddress() ?? (fund()?.funding_address ? null : address()?.address ?? null);
+  // A start the box did not answer, or an address the app keeps no room for: one press asks again.
+  const againSats = () => {
+    // The holds live outside the page's signals: a start's end (busy, its error) and each state read re-check them.
+    void busy(); void startError(); void fund();
+    const box = props.gate?.().nodeId;
+    if (!props.gate) return null;
+    return unansweredStart(box) ?? (hiddenAddress() ? fund()?.funding_amount_sats_required ?? null : null);
+  };
+  const tryAgain = async (sats: number) => {
+    releaseUnanswered(props.gate?.().nodeId);
+    await startWith(sats);
+  };
   const qr = createMemo(() => {
     const value = depositAddress();
     if (!value) return null;
@@ -1118,6 +1144,16 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
     <div class="state ready fund">
       <Show when={!wordsHeld()} fallback={<div class="panel"><WordsFirst nodeId={props.gate?.().nodeId ?? ''} /></div>}>
       <Show when={props.gate?.()}>{(g) => <CapLines gate={g()} />}</Show>
+      {/* A start the box did not answer may still have made an address, so its room stays taken. One press lets it go
+          and asks again with the same amount; the answer tells the app which address is the box's now. */}
+      <Show when={againSats()}>{(sats) => (
+        <div class="panel" data-fund-unanswered>
+          <p role="status">{t('fundStartUnanswered')}</p>
+          <button type="button" class="primary money" data-fund-again disabled={busy() || props.moneyBlocked?.()} onClick={() => void tryAgain(sats())}>
+            {busy() ? t('obStarting') : t('fundStartAgain')}
+          </button>
+        </div>
+      )}</Show>
       {/* At the cap only new addresses stop: a deposit already under way keeps its address, progress and confirmation. */}
       <Show when={fund() !== undefined} fallback={<Show when={!error()}><DelayedSpinner label={t('waitFundWallet')} /></Show>}>
         <Show
@@ -1186,6 +1222,8 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                       {t('obSendOnChain')}<Show when={address()?.network}>{` (${address()!.network})`}</Show>{t('obAddressValid')}</p>
                   </Show>
                 </Match>
+                {/* An address the app keeps no room for: the line above says so and offers to ask again. */}
+                <Match when={hiddenAddress()}>{null}</Match>
                 <Match when={addressError()}>
                   <div data-deposit-error><SoftError message={addressError()!} summary={t('obNoDepositAddress')} /></div>
                 </Match>

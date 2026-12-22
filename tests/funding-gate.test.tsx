@@ -243,13 +243,13 @@ describe('beta funding cap', () => {
     mountReceive(gate, wallet);
     await flush();
     expect(host!.querySelector('[data-fund-cap-reached]')).toBeNull();
-    expect(host!.querySelector('[data-fund-cap-open]')!.textContent).toBe('Åbne fakturaer fylder loftet op. Vent, til de er betalt eller udløbet.');
+    expect(host!.querySelector('[data-fund-cap-open]')!.textContent).toBe('Fakturaer, gaver og indbetalinger, der venter, fylder loftet. Fakturaer og gaver frigiver det, når de er betalt eller udløbet, indbetalinger, når de er betalt, erstattet eller aldrig lavet.');
     expect(host!.querySelector('[data-receive-create]')).toBeNull();
     // The guarded call refuses with the same reason.
     logActivity([{ id: 'i:open', at: Date.now(), kind: 'invoice', direction: 'in', msat: 20_000_000, who: null, status: 'waiting', bolt11: 'lnbc1open', expiresAt: Date.now() + 600_000 } as LoggedActivity]);
     const { source, calls } = stubSource(wallet);
     const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
-    await expect(guarded.fundingAddress()).rejects.toMatchObject({ code: BETA_CAP_REACHED, message: 'Åbne fakturaer fylder loftet op. Vent, til de er betalt eller udløbet.' });
+    await expect(guarded.fundingAddress()).rejects.toMatchObject({ code: BETA_CAP_REACHED, message: 'Fakturaer, gaver og indbetalinger, der venter, fylder loftet. Fakturaer og gaver frigiver det, når de er betalt eller udløbet, indbetalinger, når de er betalt, erstattet eller aldrig lavet.' });
     expect(calls.fundingAddress).toBeUndefined();
     resetActivityLog();
   });
@@ -281,10 +281,12 @@ describe('beta funding cap', () => {
     expect(host.querySelector('.progress')).not.toBeNull();
     expect(host.querySelector('[data-fund-cap-reached]')).not.toBeNull();
     dispose(); host.remove();
-    // No address in the record: none is asked for, and no start form is offered.
+    // No address in the record, and no deposit this device holds room for: the guarded source asks the box
+    // for none, and no start form is offered.
     const noAddress = vi.fn(async () => ({ ...state, funding_address: null }));
+    const raw = { wallet: async () => walletOf(50_000, 50_000), fundState: noAddress, fundingAddress, fundStart: vi.fn() } as unknown as Source;
     host = document.createElement('div'); document.body.append(host);
-    dispose = render(() => <Fund source={{ fundState: noAddress, fundingAddress, fundStart: vi.fn() } as unknown as Source} ready={() => true} gate={full} />, host);
+    dispose = render(() => <Fund source={fundingSource(() => raw, () => ({ nodeId: NODE, exempt: false }), () => 50_000)} ready={() => true} gate={full} />, host);
     await flush();
     expect(fundingAddress).not.toHaveBeenCalled();
     expect(host.querySelector('.progress')).not.toBeNull();

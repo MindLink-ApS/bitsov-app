@@ -600,8 +600,11 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
     return m !== null && props.gate.capSats !== null && capInvoiceMsat(m, props.gate) < m ? props.gate.roomMsat! / 1000 : null;
   };
 
-  // A new amount or note is a new request: the shown invoice was for the old one.
-  createEffect(on([amount, note, how], () => { setInvoice(null); setError(null); }, { defer: true }));
+  // A new amount or note typed by the person is a new request: the shown invoice was for the old one. A unit or
+  // language change only rewrites the draft, so the invoice stays (under the ceiling it could not be made again).
+  const edited = () => { setInvoice(null); setError(null); };
+  const typeAmount = (v: string) => { edited(); setAmount(v); };
+  createEffect(on(how, () => setError(null), { defer: true }));
   createEffect(() => {
     addressRetry();
     if (how() !== 'onchain' || address() || props.moneyBlocked || held()) return;
@@ -630,7 +633,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
     if (!inv) return null;
     const logged = received();
     if (check() === 'unknown') return tr('caInvoiceStateUnknown');
-    return logged ? statusWords(logged, props.now) : t('extraWaitingToBePaid');
+    return logged ? statusWords(logged, props.now) : t(inv.expires_at_ms <= props.now ? 'extraExpired' : 'extraWaitingToBePaid');
   };
   const uri = () => {
     const a = address();
@@ -639,16 +642,45 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
     return typed === null && amount().trim() !== '' ? null : bitcoinUri(a.address, typed);
   };
 
+  // A made invoice stays visible and usable until it is paid or expires, even once it takes the last room under the ceiling.
+  // Once expired nobody can pay it: no QR, no invoice text, nothing to copy; only that it expired, and a new request.
+  const expired = () => received()?.status !== 'paid' && (invoice()?.expires_at_ms ?? Infinity) <= props.now;
+  const ShownInvoice = () => (
+    <Show when={invoice()}>
+      {(inv) => (
+        <div class="wallet-request" data-receive-invoice data-receive-status={status() ?? ''}>
+          <Show when={received()?.status === 'paid'} fallback={<>
+            <Show when={!expired()}><QR value={inv().bolt11.toUpperCase()} label={t('receiveInvoiceQR')} /></Show>
+            <span class="wallet-request-amount"><AmountWithExact msat={inv().amount_msat} round="down" /></span>
+          </>}>
+            <SettledPayment direction="received" msat={received()?.msat ?? null} />
+          </Show>
+          <span class="wallet-status" classList={{ ok: received()?.status === 'paid' }} data-receive-state>{status()}</span>
+          <Show when={check() === 'unread'}><p class="hint" role="status" data-receive-unread>{tr('caInvoiceNotChecked')}</p></Show>
+          <Show when={check() === 'unknown'}><p class="hint" role="status" data-receive-unknown>{tr('caInvoiceUnknownHint')}</p></Show>
+          <Show when={!expired()}><code class="address" data-bolt11>{inv().bolt11}</code></Show>
+          <div class="row wallet-request-actions">
+            <Show when={!expired()}><CopyButton text={inv().bolt11} label={t('receiveCopyInvoice')} /></Show>
+            <button type="button" class="link" data-receive-new onClick={() => { setInvoice(null); setAmount(''); setNote(''); }}>{t('receiveNew')}</button>
+          </div>
+          <p class="hint">{t('receiveExpires', clock(inv().expires_at_ms))}</p>
+        </div>
+      )}
+    </Show>
+  );
+
   return (
     <section class="wallet-panel wallet-receive" data-wallet-receive={how()}>
       <Show when={props.gate.words} fallback={<WordsFirst nodeId={props.gate.nodeId} />}>
       <CapLines gate={props.gate} />
-      <Show when={!props.gate.full}>
+      {/* At the ceiling only new requests stop: an invoice already made stays with its QR and copy button,
+          whichever tab was open when the ceiling filled (the tabs go with the new requests). */}
+      <Show when={!props.gate.full} fallback={<ShownInvoice />}>
       <div class="modes soft" role="tablist" aria-label={t('receiveHow')}>
         <button type="button" role="tab" aria-selected={how() === 'lightning'} data-receive-how="lightning" onClick={() => setHow('lightning')}>{t('receiveLightning')}</button>
         <button type="button" role="tab" aria-selected={how() === 'onchain'} data-receive-how="onchain" onClick={() => setHow('onchain')}>{t('receiveOnChain')}</button>
       </div>
-      <AmountInput data="data-receive-amount" label={t('receiveAmount')} value={amount()} onInput={setAmount} cleared={amountCleared()} optional={how() === 'onchain'} />
+      <AmountInput data="data-receive-amount" label={t('receiveAmount')} value={amount()} onInput={typeAmount} cleared={amountCleared()} optional={how() === 'onchain'} />
       <Show
         when={how() === 'lightning'}
         fallback={
@@ -687,7 +719,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
         }
       >
         <form class="wallet-form" onSubmit={create}>
-          <input data-receive-memo placeholder={t('receiveWhatFor')} value={note()} onInput={(e) => setNote(e.currentTarget.value)} aria-label={t('uiWhatItIsFor')} />
+          <input data-receive-memo placeholder={t('receiveWhatFor')} value={note()} onInput={(e) => { edited(); setNote(e.currentTarget.value); }} aria-label={t('uiWhatItIsFor')} />
           <Show when={!invoice()}>
             <button type="submit" class="primary soft money" data-receive-create disabled={props.moneyBlocked || noChannel() || busy() || msat() === null}>
               {busy() ? t('receiveCreating') : t('uiCreateInvoice')}
@@ -698,30 +730,11 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
             </Show>
           </Show>
         </form>
-        <Show when={invoice()}>
-          {(inv) => (
-            <div class="wallet-request" data-receive-invoice data-receive-status={status() ?? ''}>
-              <Show when={received()?.status === 'paid'} fallback={<>
-                <QR value={inv().bolt11.toUpperCase()} label={t('receiveInvoiceQR')} />
-                <span class="wallet-request-amount"><AmountWithExact msat={inv().amount_msat} round="down" /></span>
-              </>}>
-                <SettledPayment direction="received" msat={received()?.msat ?? null} />
-              </Show>
-              <span class="wallet-status" classList={{ ok: received()?.status === 'paid' }} data-receive-state>{status()}</span>
-              <Show when={check() === 'unread'}><p class="hint" role="status" data-receive-unread>{tr('caInvoiceNotChecked')}</p></Show>
-              <Show when={check() === 'unknown'}><p class="hint" role="status" data-receive-unknown>{tr('caInvoiceUnknownHint')}</p></Show>
-              <code class="address" data-bolt11>{inv().bolt11}</code>
-              <div class="row wallet-request-actions">
-                <CopyButton text={inv().bolt11} label={t('receiveCopyInvoice')} />
-                <button type="button" class="link" data-receive-new onClick={() => { setInvoice(null); setAmount(''); setNote(''); }}>{t('receiveNew')}</button>
-              </div>
-              <p class="hint">{t('receiveExpires', clock(inv().expires_at_ms))}</p>
-            </div>
-          )}
-        </Show>
+        <ShownInvoice />
       </Show>
+      </Show>
+      {/* Outside the ceiling's fallback: a request that took the last room and failed still says why. */}
       <Show when={error()}>{(e) => <div data-receive-error><SoftError message={e()} /></div>}</Show>
-      </Show>
       </Show>
     </section>
   );
