@@ -127,6 +127,8 @@ fn main() {
             "owner_approvals_pending",
             "owner_approval_approve",
             "weekly_budget_self_approve",
+            "first_contact_self_approve",
+            "first_contact_self_withdraw",
             "weekly_budget_open",
             "owner_device_keys",
             "add_device",
