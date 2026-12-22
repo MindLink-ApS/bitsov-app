@@ -8827,6 +8827,39 @@ fn do_payment_outcome(state: &NodeState, pending_id: &str) -> Result<act::Paymen
     with_book(state, false, |book| Ok(act::PaymentOutcome { status: budget::payment_outcome(book, pending_id) }))
 }
 
+/// One read of the newest payments answers every card at once. Only when that
+/// page is full is an invoice missing from it asked for by its own hash, which
+/// comes from the host's decode of the invoice. No request at all for no invoice.
+async fn do_payment_records(state: &NodeState, invoices: &[String]) -> Result<Vec<act::PaymentRecord>, ActionError> {
+    if invoices.len() > act::PAYMENT_RECORDS_MAX {
+        return Err(ActionError::invalid("Too many invoices in one read."));
+    }
+    // One body the host cannot read (a contact wrote it) says nothing about the others: it stays unread, unnamed.
+    let hashes: Vec<String> = invoices.iter().map(|text| act::invoice_amount(text).map(|read| read.payment_hash).unwrap_or_default()).collect();
+    if hashes.iter().all(String::is_empty) {
+        return Ok(hashes.iter().map(|hash| act::PaymentRecord::without(hash, "unread")).collect());
+    }
+    let all = |state: &'static str| Ok(hashes.iter().map(|hash| act::PaymentRecord::without(hash, state)).collect());
+    let (status, body) = call_api(state, reqwest::Method::GET, &format!("/payments?limit={}", act::PAYMENT_PAGE), None).await?;
+    if act::payments_hidden(status.as_u16()) { return all("hidden"); }
+    if !status.is_success() { return all("unread"); }
+    let Ok(rows) = serde_json::from_str::<Vec<act::PaymentRow>>(&body) else { return all("unread") };
+    let mut records = Vec::with_capacity(hashes.len());
+    for hash in &hashes {
+        if hash.is_empty() { records.push(act::PaymentRecord::without(hash, "unread")); continue; }
+        let row = rows.iter().find(|row| row.payment_hash.eq_ignore_ascii_case(hash));
+        records.push(if let Some(row) = row {
+            row.record(hash)
+        } else if rows.len() < act::PAYMENT_PAGE {
+            act::PaymentRecord::without(hash, "none")
+        } else {
+            let (status, body) = call_api(state, reqwest::Method::GET, &format!("/payments/{hash}"), None).await?;
+            act::payment_record_by_hash(hash, status.as_u16(), &body)
+        });
+    }
+    Ok(records)
+}
+
 async fn do_payment_pay(state: &NodeState, bolt11: &str, amount_msat: u64, max_msat: u64) -> Result<act::PaymentReceipt, ActionError> {
     let existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = async {
@@ -12000,6 +12033,18 @@ async fn invoice_status(
     Ok(act::invoice_status(status.as_u16(), &body))
 }
 
+/// Read only: what the box's own payment record says about these invoices, in order.
+#[tauri::command(rename_all = "snake_case")]
+async fn payment_records(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    bolt11: Vec<String>,
+) -> Result<Vec<act::PaymentRecord>, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    do_payment_records(state.inner(), &bolt11).await
+}
+
 /// `POST /payments/pay`, only for the amount the owner was shown.
 #[tauri::command(rename_all = "snake_case")]
 async fn payment_pay(
@@ -13762,6 +13807,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             invoice_create,
             invoice_amount,
             invoice_status,
+            payment_records,
             payment_outcome,
             payment_pay,
             payment_keysend,
@@ -34785,6 +34831,143 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(with_pending_id(receipt("pending"), &unreserved, true).pending_id, None, "no reservation, no line");
     }
 
+    /// The payment hash of `act::TEST_INVOICE_1000`.
+    fn test_invoice_hash() -> String { act::invoice_amount(act::TEST_INVOICE_1000).unwrap().payment_hash }
+
+    fn payment_rows(others: usize, own: Option<(&str, &str)>) -> String {
+        let row = |hash: String, direction: &str, status: &str| serde_json::json!({"payment_hash": hash, "preimage": "PREIMAGE",
+            "amount_msat": 1000, "status": status, "direction": direction, "timestamp": 1_700_000_000u64, "memo": "secret", "fee_msat": 0});
+        let mut rows: Vec<_> = (0..others).map(|n| row(format!("{n:064x}"), "outgoing", "settled")).collect();
+        if let Some((direction, status)) = own { rows.push(row(test_invoice_hash(), direction, status)); }
+        serde_json::Value::Array(rows).to_string()
+    }
+
+    /// A request card's state comes from the box's record of exactly its hash:
+    /// one read for all cards, and one more only when the page is full.
+    #[tokio::test]
+    async fn payment_records_come_from_the_box_and_never_guess() {
+        let hash = test_invoice_hash();
+        let not_found = serde_json::json!({"error": format!("payment not found: {hash}"), "code": 502}).to_string();
+        let by_hash = |status: &str, direction: &str| serde_json::json!({"payment_hash": hash, "status": status, "direction": direction, "amount_msat": 1000}).to_string();
+        // (list status, list body, by-hash reply, direction, state, has the time, reads)
+        for (code, list, single, direction, state, timed, reads) in [
+            (200, payment_rows(3, Some(("outgoing", "settled"))), (500, String::new()), Some("sent"), "settled", true, 1),
+            (200, payment_rows(3, Some(("incoming", "settled"))), (500, String::new()), Some("received"), "settled", true, 1),
+            (200, payment_rows(3, Some(("outgoing", "pending"))), (500, String::new()), Some("sent"), "open", false, 1),
+            (200, payment_rows(3, Some(("outgoing", "inflight"))), (500, String::new()), Some("sent"), "open", false, 1),
+            (200, payment_rows(3, Some(("outgoing", "failed"))), (500, String::new()), Some("sent"), "failed", true, 1),
+            (200, payment_rows(3, Some(("outgoing", "novel"))), (500, String::new()), None, "unread", false, 1),
+            (200, payment_rows(3, None), (500, String::new()), None, "none", false, 1),
+            // A full page proves nothing about an older payment: its hash is asked for.
+            (200, payment_rows(100, None), (200, by_hash("Settled", "Outgoing")), Some("sent"), "settled", false, 2),
+            (200, payment_rows(100, None), (200, by_hash("InFlight", "Outgoing")), Some("sent"), "open", false, 2),
+            (200, payment_rows(100, None), (502, not_found.clone()), None, "none", false, 2),
+            // Any other failure is not "not paid".
+            (200, payment_rows(100, None), (502, r#"{"error":"lightning error: timed out","code":502}"#.into()), None, "unread", false, 2),
+            (200, payment_rows(100, None), (503, not_found.clone()), None, "unread", false, 2),
+            (200, payment_rows(100, None), (200, serde_json::json!({"payment_hash": "cd".repeat(32), "status": "Settled", "direction": "Outgoing"}).to_string()), None, "unread", false, 2),
+            (503, "{}".into(), (500, String::new()), None, "unread", false, 1),
+            (200, "not json".into(), (500, String::new()), None, "unread", false, 1),
+            (403, r#"{"code":"missing_scope"}"#.into(), (500, String::new()), None, "hidden", false, 1),
+        ] {
+            let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+                if p == "/payments?limit=100" { (code, list.clone()) }
+                else if p.starts_with("/payments/") { single.clone() }
+                else { happy()(m, p, b) }
+            }));
+            let got = do_payment_records(&node.state, &[act::TEST_INVOICE_1000.to_string()]).await.unwrap();
+            assert_eq!(got.len(), 1);
+            assert_eq!((got[0].payment_hash.as_str(), got[0].direction, got[0].state), (hash.as_str(), direction, state));
+            assert_eq!(got[0].at_ms, timed.then_some(1_700_000_000_000));
+            assert_eq!(node.targets().iter().filter(|t| t.starts_with("GET /payments")).count(), reads, "{state}");
+            let wire = serde_json::to_string(&got).unwrap();
+            assert!(!wire.contains("PREIMAGE") && !wire.contains("secret"), "{wire}");
+        }
+        let idle = fake(AuthMode::Local, happy());
+        assert!(do_payment_records(&idle.state, &[]).await.unwrap().is_empty());
+        assert!(idle.targets().is_empty(), "no invoice, no read");
+        assert_eq!(do_payment_records(&idle.state, &["lnbc1notaninvoice".to_string()]).await.unwrap(), [act::PaymentRecord::without("", "unread")]);
+        assert!(idle.targets().is_empty(), "an unreadable body is asked about nowhere");
+        assert_eq!(do_payment_records(&idle.state, &vec![act::TEST_INVOICE_1000.to_string(); 51]).await.unwrap_err().code, "invalid");
+        // A contact's broken body never hides the state of the other cards.
+        let rows = payment_rows(0, Some(("outgoing", "settled")));
+        let mixed = fake(AuthMode::Local, Arc::new(move |m, p, b| if p == "/payments?limit=100" { (200, rows.clone()) } else { happy()(m, p, b) }));
+        let got = do_payment_records(&mixed.state, &["lnbc1notaninvoice".to_string(), act::TEST_INVOICE_1000.to_string()]).await.unwrap();
+        assert_eq!((got[0].state, got[1].state), ("unread", "settled"));
+    }
+
+    /// A node that pays each payment hash once, as the real one does. A repeat under a
+    /// grant is refused before the wallet (409 `duplicate_payment`, spend_budget.rs); with
+    /// the owner's key the wallet refuses it (ldk-node `DuplicatePayment`, a 502), and the
+    /// same `request_id` asked again is answered from the payment itself (direct.rs `replay`).
+    fn once_per_hash_node(metered: bool) -> (Routes, Arc<Mutex<Vec<String>>>) {
+        let paid: Arc<Mutex<Vec<String>>> = Arc::default();
+        let refused: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = paid.clone();
+        (Arc::new(move |m, p, b| {
+            if p == "/status" {
+                return (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "direct_payment_operations_v1"]}).to_string());
+            }
+            if p != "/payments/pay" { return happy()(m, p, b); }
+            let body: serde_json::Value = serde_json::from_str(b).unwrap();
+            let id = body["request_id"].as_str().unwrap().to_string();
+            let mut paid = seen.lock().unwrap();
+            let mut refused = refused.lock().unwrap();
+            if !paid.is_empty() && !paid.contains(&id) && !refused.contains(&id) {
+                if metered {
+                    return (409, r#"{"code":"budget_exceeded","reason":"duplicate_payment","error":"payment hash already used"}"#.into());
+                }
+                refused.push(id);
+                return (502, r#"{"error":"payment failed: An invoice must not be paid twice.","code":502}"#.into());
+            }
+            if paid.is_empty() { paid.push(id.clone()); }
+            (200, serde_json::json!({"status": "settled", "request_id": id, "operation_id": format!("pay:owner:{id}"), "max_routing_fee_msat": 5000,
+                "fee_paid_msat": 0, "payment_hash": test_invoice_hash(), "amount_msat": 1000, "preimage": "PREIMAGE"}).to_string())
+        }), paid)
+    }
+
+    /// The same request paid again: from a second window at the same moment, and after a
+    /// restart. The box pays it once, and the book counts it once.
+    #[tokio::test]
+    async fn the_same_request_is_paid_once_from_two_windows_and_after_a_restart() {
+        for metered in [true, false] {
+            let (routes, paid) = once_per_hash_node(metered);
+            let node = fake(AuthMode::Local, routes);
+            spend_advance(&node.state, true).await.unwrap();
+            // Two windows of one app share this state: the money lock orders them.
+            let (one, two) = tokio::join!(
+                do_payment_pay(&node.state, act::TEST_INVOICE_1000, 1000, 6000),
+                do_payment_pay(&node.state, act::TEST_INVOICE_1000, 1000, 6000),
+            );
+            let settled = [&one, &two].into_iter().filter(|r| r.as_ref().is_ok_and(|r| r.status == "settled")).count();
+            assert_eq!(settled, 1, "metered {metered}: {one:?} {two:?}");
+            let refused = if let Err(e) = one { e } else { two.unwrap_err() };
+            assert_eq!(paid.lock().unwrap().len(), 1);
+            if metered {
+                // Refused before the wallet: nothing new was paid, and nothing is locked.
+                assert_eq!(refused.code, "grant_refused");
+                assert!(refused.message.contains("Nothing new was paid"), "{}", refused.message);
+                assert!(pending(&node).is_none());
+            } else {
+                // The wallet's refusal is not proof for the app: unknown and locked until checked.
+                assert_eq!(refused.code, "spend_unknown", "{}", refused.message);
+                assert!(pending(&node).is_some());
+                assert!(do_spend_reconcile(&node.state).await.unwrap().contains("settled"));
+                assert!(pending(&node).is_none());
+            }
+            assert_eq!(budget_now(&node.state).spent_msat, 1000, "metered {metered}: counted once");
+
+            // After a restart: the box still has the payment, so the answer is the same.
+            let again = reopen(&node);
+            spend_advance(&again, true).await.unwrap();
+            let refused = do_payment_pay(&again, act::TEST_INVOICE_1000, 1000, 6000).await.unwrap_err();
+            assert_eq!(refused.code, if metered { "grant_refused" } else { "spend_unknown" }, "{}", refused.message);
+            if !metered { assert!(do_spend_reconcile(&again).await.unwrap().contains("settled")); }
+            assert_eq!(paid.lock().unwrap().len(), 1, "metered {metered}: still paid once");
+            assert_eq!(budget_now(&again).spent_msat, 1000);
+        }
+    }
+
     /// A receipt whose result is not final names its ledger id, and the read-only
     /// `payment_outcome` follows that line: open while held, settled once the
     /// check accounts it. The read saves nothing to the book or the journal.
@@ -35561,6 +35744,7 @@ mod assistant_acl_tests {
                 "invoice_create",
                 "invoice_amount",
                 "invoice_status",
+                "payment_records",
                 "payment_outcome",
                 "payment_pay",
                 "payment_keysend",
