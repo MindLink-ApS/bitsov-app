@@ -84,7 +84,7 @@ import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, typ
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
-import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
+import { budgetLeftFor, INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -140,9 +140,9 @@ import {
   type Denom,
   type ThemePref,
 } from './prefs';
-import { markVerified, petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
+import { markVerified, petnameClash, petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
 import { addRequest, addRequestToken, inviteText, pasteKind, readAddRequest, readInviteText, readOwnName, rememberOwnName, type AddRequestProblem } from './addRequest';
-import { ACCEPT_WAIT_MS, meetState } from './meetState';
+import { ACCEPT_WAIT_MS, meetState, quoteCost } from './meetState';
 import { PersonCode } from './CodeToCompare';
 import { addressKind, addressNote, addressRefusal, startAddress, usableAddress } from './inviteAddress';
 import { recipientOffline, refusalLine, type Reach } from './offlineWords';
@@ -3345,6 +3345,8 @@ export function ControlCenter(props: Props) {
                       // The largest single active channel: a message is one payment, and a split is not promised.
                       funds: walletKnown() && !errors.wallet && !moneyBlocked() && wallet() ? Math.max(0, ...wallet()!.channels.filter((c) => c.active).map((c) => c.local_balance_msat)) : null,
                       approved: roomCanSpend() && sendGate() === null,
+                      // A yes that is used up does not let one write: what is left for them is compared with the price.
+                      left: (peer: string) => budgetLeftFor(budget(), peer, now()),
                     })}
                     onWrite={(id) => setTrack({ kind: 'peer', id: id.toLowerCase() })}
                     source={source}
@@ -11067,7 +11069,7 @@ function NewTrack(props: {
   /** An invite was accepted: read the contacts again. */
   onAccepted: () => void;
   /** Most this box can send in one payment now (msat), null when unknown; and whether the owner approved an amount for messages. */
-  payNow: () => { funds: number | null; approved: boolean };
+  payNow: () => { funds: number | null; approved: boolean; left?: (peer: string) => number | null };
   /** Open the conversation with this person. */
   onWrite: (id: string) => void;
   source: Source;
@@ -11872,7 +11874,7 @@ function NewTrack(props: {
     <Show when={ownAsk()?.which === p.which ? ownAsk()!.ask : null}>
       {(a) => {
         const cancels = () => a().kind === 'invite_cancel';
-        const taken = () => !cancels() && !!name().trim() && petnameTakenByOther(a().peer, name());
+        const taken = () => (!cancels() && name().trim() ? petnameClash(a().peer, name()) : null);
         const name = (): string => (cancels() ? made()?.name ?? '' : p.which === 'create' ? inviteeName() : inviterName());
         return (
         <div class="approval" data-invite-own-confirm={a().kind}>
@@ -11902,10 +11904,10 @@ function NewTrack(props: {
           <Show when={cancels() && remaking()}><p class="hint" data-meet-remake-next>{tr('meetRemakeNext')}</p></Show>
           {/* The sheet names the person by this code, for a cancel too. */}
           <Show when={cancels()}><PersonCode id={a().peer} /></Show>
-          <Show when={taken()}><p class="err-note" role="note" data-meet-name-taken>{tr('contactNameClash')}</p></Show>
+          <Show when={taken()}>{(other) => <p class="err-note" role="note" data-meet-name-taken>{tr('contactNameTaken', other())}</p>}</Show>
           <Show when={cancels() || prompts()}><p class="hint">{tr('inviteOwnTouchNext')}</p></Show>
           <div class="meet-choices">
-            <button type="button" class="primary" data-invite-own-approve disabled={busy() || taken() || (!cancels() && !name().trim())} onClick={() => approveOwn(p.which)}>
+            <button type="button" class="primary" data-invite-own-approve disabled={busy() || !!taken() || (!cancels() && !name().trim())} onClick={() => approveOwn(p.which)}>
               {cancels() ? tr('inviteOwnCancel') : tr(prompts() ? 'meetApproveTouch' : 'meetApprove')}
             </button>
             <Show when={!cancels()}>
@@ -11927,7 +11929,7 @@ function NewTrack(props: {
   );
   const waiting = () => props.spend?.state === 'pending' || props.spend?.state === 'unavailable';
   const inviterConnected = () => { const r = redeemed(); return !!r && props.peersKnown && props.connectedNow(r.inviter); };
-  // Their price, read once the secure session is up (a read: it pays and sends nothing), until it is known.
+  // Their price, read once the secure session is up (a read: it pays and sends nothing), every 10 s while it is up.
   const [meetCost, setMeetCost] = createSignal<number | null>(null);
   const redeemedPeer = createMemo(() => { const r = redeemed(); return r ? props.contacts()?.get(r.inviter.toLowerCase()) : undefined; });
   const sessionUp = createMemo(() => (inviterConnected() && redeemedPeer()?.session === true ? redeemed()!.inviter : null));
@@ -11935,10 +11937,9 @@ function NewTrack(props: {
     setMeetCost(null);
     if (!id) return;
     let live = true;
+    // Asked again while the page is open: a stale price is no price (`quoteCost`), and a price can change.
     const read = () => void props.source.priceQuote(id).then((q) => {
-      if (!live || q.send_unavailable || q.peer_msat === null || q.max_routing_fee_msat === undefined) return;
-      setMeetCost(q.peer_msat + q.max_routing_fee_msat);
-      clearInterval(timer);
+      if (live) setMeetCost(quoteCost(q));
     }, () => {});
     const timer = setInterval(read, 10_000);
     onCleanup(() => { live = false; clearInterval(timer); });
@@ -11960,7 +11961,7 @@ function NewTrack(props: {
     waited: props.now - r.at,
     session: redeemedPeer()?.session === true,
     cost: meetCost(),
-    ...props.payNow(),
+    ...(({ left, ...rest }) => ({ ...rest, left: left?.(r.inviter) ?? null }))(props.payNow()),
     keepsDialing: props.ownInvites === true,
     remote: props.remote,
   }, r.name);
@@ -12591,7 +12592,7 @@ function NewTrack(props: {
 function DoorAddContact(props: { id: string }) {
   const [naming, setNaming] = createSignal(false);
   const [draft, setDraft] = createSignal('');
-  const clash = () => !!draft().trim() && petnameTakenByOther(props.id, draft());
+  const clash = () => (draft().trim() ? petnameClash(props.id, draft()) : null);
   const save = () => {
     const name = draft().trim();
     if (!name || clash()) return;
@@ -12618,9 +12619,9 @@ function DoorAddContact(props: { id: string }) {
             onInput={(e) => setDraft(e.currentTarget.value)}
             ref={(el) => queueMicrotask(() => el.focus())}
           />
-          <button type="submit" class="primary" data-door-add-save={props.id} disabled={!draft().trim() || clash()}>{tr('doorAddSave')}</button>
+          <button type="submit" class="primary" data-door-add-save={props.id} disabled={!draft().trim() || !!clash()}>{tr('doorAddSave')}</button>
           <button type="button" class="quiet" onClick={() => { setNaming(false); setDraft(''); }}>{tr('cancel')}</button>
-          <Show when={clash()}><span class="hint" role="note">{tr('contactNameClash')}</span></Show>
+          <Show when={clash()}>{(other) => <span class="hint" role="note" data-door-name-taken>{tr('contactNameTaken', other())}</span>}</Show>
         </form>
       </Show>
     </Show>

@@ -10,6 +10,7 @@
 import { possessive, t as tr } from '../i18n';
 import type { AddressKind } from './inviteAddress';
 import type { ContactReach, TailscaleState } from './source';
+import type { PriceQuote } from './types';
 
 export type MeetFacts = {
   /** The box's contacts list is its current answer. */
@@ -36,10 +37,21 @@ export type MeetFacts = {
   funds: number | null;
   /** The owner has said yes to an amount for messages. */
   approved: boolean;
+  /** What is left of that amount for this contact, msat (`budgetLeftFor`); null or absent when not known. */
+  left?: number | null;
   /** This Mac's own box, which keeps dialing by itself; else reopening the app or asking them is what helps. */
   keepsDialing: boolean;
   remote: boolean;
 };
+
+/**
+ * Most one message costs, with its fee, from a price quote: null while there is no price to go by. A stale
+ * price (`peer_stale`) is no price: the page keeps asking until a fresh one comes.
+ */
+export function quoteCost(q: PriceQuote): number | null {
+  if (q.send_unavailable || q.peer_stale || q.peer_msat === null || q.max_routing_fee_msat === undefined) return null;
+  return q.peer_msat + q.max_routing_fee_msat;
+}
 
 /** How long after an accept the app waits before it says the box has not reached them. */
 export const ACCEPT_WAIT_MS = 60_000;
@@ -53,6 +65,8 @@ export function meetState(f: MeetFacts, name: string): { line: string; next?: st
     if (f.cost > 0 && (f.funds === null || f.funds < f.cost)) return say(line, tr('meetNoFunds'));
     // The page puts the approval right under this line, whatever was pressed on the home screen.
     if (f.cost > 0 && !f.approved) return { ...say(line, tr('meetNoBudget')), needsBudget: true };
+    // A yes that is used up does not cover the message: what is left is compared with the price.
+    if (f.cost > 0 && f.left != null && f.left < f.cost) return { ...say(line, tr('meetBudgetUsed')), needsBudget: true };
     return { line, next: tr('meetCanWrite'), canWrite: true };
   }
   if (!f.usable) return say(tr('inviteAcceptedBadAddress', name), tr('inviteAskForNewOne'));

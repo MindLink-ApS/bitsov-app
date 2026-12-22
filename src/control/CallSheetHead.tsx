@@ -3,7 +3,7 @@ import { t as tr } from '../i18n';
 import { shownPhase, type CallView } from './call';
 import { callEndLine } from './callEnd';
 import { CallLongWait, callWaiting } from './callWait';
-import { petnameOf } from './petnames';
+import { petnameShownOf } from './petnames';
 import { shownSelfName } from './selfName';
 import { duration } from './voice';
 
@@ -13,7 +13,7 @@ import { duration } from './voice';
  * line stays under it); else "Unknown contact". Never the full key or id.
  */
 export function callPersonName(peer: string | null): { name: string; known: boolean; selfNamed?: boolean } {
-  const pet = peer ? petnameOf(peer) : null;
+  const pet = peer ? petnameShownOf(peer) : null;
   if (pet) return { name: pet, known: true };
   const self = peer ? shownSelfName(peer) : null;
   return self ? { name: tr('contactSelfNamed', self), known: false, selfNamed: true } : { name: tr('callUnknownContact'), known: false };

@@ -12,7 +12,8 @@
  */
 
 import { createRoot, createSignal } from 'solid-js';
-import { petnameOf, petnameTakenByOther, setPetname } from './petnames';
+import { t } from '../i18n';
+import { petnameOf, setPetname } from './petnames';
 
 const STORE_KEY = 'bitsov.invites.sent.v1';
 const MAX_PER_BOX = 50;
@@ -71,8 +72,6 @@ function write(s: Store) {
   setRevision((n) => n + 1);
 }
 
-/** A short form of a node key for a name: never the whole key. */
-export const keyShortName = (id: string): string => norm(id).slice(0, 8);
 
 /**
  * Whether the box already had someone, after one more invite. What was settled before stands: a
@@ -132,16 +131,16 @@ export function takeJoined(box: string, key: string, sign: JoinSign = {}): SentI
 
 /**
  * Name a contact that just came through an invite, and return the name to show.
- * The owner's own name wins and is never overwritten; else `wanted`; else a short
- * form of the key. A name another contact already has is not reused.
+ * The owner's own name wins and is never overwritten; else `wanted`. A name another
+ * contact already has, or one like it, is not used: the contact stays unnamed and is
+ * shown as unnamed contacts are, so the thread asks who it is. Never part of the key.
  */
 export function nameInvitedContact(key: string, wanted?: string | null): string {
   const own = petnameOf(key);
   if (own) return own;
   const typed = (wanted ?? '').trim();
-  const name = typed && !petnameTakenByOther(key, typed) ? typed : keyShortName(key);
-  setPetname(key, name);
-  return petnameOf(key) ?? name;
+  if (typed) setPetname(key, typed);
+  return petnameOf(key) ?? t('contactNew');
 }
 
 /*
