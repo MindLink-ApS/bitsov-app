@@ -8,6 +8,9 @@
  * - Counted on the "↓ N new" pill: messages from others that are new and below the place being read.
  *   Older history read in, a message that lands above that place, cards, call lines and clock lines
  *   are never counted.
+ * - An arrival is a message after the newest message shown before. History read in lands among or above
+ *   the messages already shown (it is older than the newest of them): it never moves the view, never
+ *   counts, even when it is one the person sent.
  * - A message of the person's own send from this device is never new: its live echo while its card
  *   still shows, and the sent message that takes the card's place, neither move nor count.
  */
@@ -53,6 +56,11 @@ export function judgeArrivals(seen: ThreadSeen, rows: readonly ThreadRow[], read
   // Older history read in lands above every row seen before: nothing up there is new.
   const firstSeen = rows.findIndex((row) => seen.keys.has(row.key));
   if (firstSeen < 0) return none;
+  // The newest message shown before: only what stands after it has arrived since. History merged in
+  // between (or above) messages already shown is older than it. Without a message shown before, after
+  // the first row seen, as before.
+  let newestSeen = firstSeen - 1;
+  rows.forEach((row, i) => { if (row.kind === 'message' && seen.keys.has(row.key)) newestSeen = i; });
   let place = -1;
   for (const key of reading.place) { const i = index.get(key); if (i !== undefined) { place = i; break; } }
   if (place < 0) place = firstSeen;
@@ -65,7 +73,7 @@ export function judgeArrivals(seen: ThreadSeen, rows: readonly ThreadRow[], read
   let follow = false;
   let count = 0;
   rows.forEach((row, i) => {
-    if (row.kind !== 'message' || seen.keys.has(row.key) || i < firstSeen) return;
+    if (row.kind !== 'message' || seen.keys.has(row.key) || i < firstSeen || i < newestSeen) return;
     if (row.own) {
       if (echoes.has(row.id)) return;
       const was = settled.indexOf(row.text);
