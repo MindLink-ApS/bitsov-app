@@ -94,7 +94,8 @@ export function sendPrecheck(i: SendPrecheckInput): SendPrecheck | null {
   // The box's weekly budget: a payment the open approval cannot take needs a
   // new one inside the box's rolling day. When the day has no room for it but
   // the week has, say so: it is the day, not the week, and nobody is asked.
-  const wk = b?.box_budget;
+  // A request paid with one approval is held to the box's own payment limits, not to this budget.
+  const wk = i.oneApproval ? undefined : b?.box_budget;
   if (wk && !(g && i.allInMsat <= g.remaining_msat)) {
     if (i.allInMsat > wk.week_left_msat) return fail('week_left', t('precheckWeekLeft', satsDown(wk.week_left_msat)));
     if (i.allInMsat > wk.day_left_msat) return fail('day_used', t('precheckDayUsed', satsDown(wk.daily_msat), satsDown(wk.week_left_msat)));

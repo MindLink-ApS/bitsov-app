@@ -721,8 +721,8 @@ pub(crate) fn finish(state: &NodeState, journal: &Journal, pending: &mut spend_j
 
 /// After a restart, or when the owner asks: settle an open attempt from the
 /// box's record of its approval. It may never have reached the wallet, so the
-/// payment list alone cannot prove it. `None`: not known here; the caller
-/// goes on to the payment list.
+/// payment list alone cannot prove it. `None`: not known yet; the caller
+/// keeps the attempt open and never asks the payment list instead.
 pub(crate) async fn settle(state: &NodeState, journal: &Journal, pending: &mut spend_journal::Pending) -> Result<Option<String>, ActionError> {
     let (Some(op_id), Some(spend_journal::Target::Payment { hash })) = (pending.approval_op.clone(), pending.target.clone()) else {
         return Ok(None);

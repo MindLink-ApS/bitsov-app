@@ -7099,11 +7099,16 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
     if finish_unpaid_release(state, &journal, &pending)? {
         return Ok(UNPAID_RELEASE_FINISHED.into());
     }
-    // A request paid by one approval: the box's record of that approval
-    // settles it, also one that never reached the wallet; else the list below.
+    // A request paid by one approval: only the box's record of that approval
+    // settles it, also one that never reached the wallet. Never the payment
+    // list below: an earlier failed try at the same invoice is there too, and
+    // would read as proof while this approval may still go through.
     if pending.approval_op.is_some() {
         if let Some(done) = pay_once::settle(state, &journal, &mut pending).await? {
             return Ok(done);
+        }
+        if pending.accounting_msat.is_none() {
+            return Err(spend_journal::unknown("Your box has not said yet how this payment ended. Only its record of this approval can settle it; check again later. Nothing was dispatched again."));
         }
     }
     if pending.evidence_reservation_msat.is_some() {
@@ -8177,7 +8182,17 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
             // Inside a live weekly budget the node opens it by itself, unless
             // a call's hold is more than one payment there may be.
             let amount = budget["budget_msat"].as_u64().unwrap_or(0);
-            ask["budget"] = weekly_budget::proposal(state, amount, minimum, hold).await.unwrap_or(budget);
+            ask["budget"] = match weekly_budget::proposal(state, amount, minimum, hold).await {
+                Ok(inside) => inside.unwrap_or(budget),
+                // The box's day or week is used: an owner request could not
+                // open more, so none is made. Nothing is left waiting for one.
+                Err(short) => {
+                    if state.spend.lock().unwrap().pending().is_none() {
+                        *state.wants.lock().unwrap() = Wants::default();
+                    }
+                    return Err(short);
+                }
+            };
         }
     }
     dispatch_elevation_request(state, ask, budget_msat, generation).await

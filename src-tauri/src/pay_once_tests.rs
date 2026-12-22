@@ -385,6 +385,48 @@ async fn an_open_attempt_is_settled_from_the_boxs_record_after_a_restart() {
     }
 }
 
+/// An attempt the box's record cannot settle never goes to the old payment
+/// list: there an earlier failed try at the same invoice would read as proof
+/// that nothing was paid, while this approval may still go through.
+#[tokio::test]
+async fn an_open_attempt_is_never_settled_by_an_earlier_failed_row_in_the_payment_list() {
+    let p = payment();
+    let earlier_failed = json!([{"payment_hash": p.payment_hash, "direction": "outgoing", "status": "failed", "amount_msat": 1_000}]);
+    let mut consumed_silent = statement(&p);
+    consumed_silent["status"] = json!("consumed");
+    let cases: Vec<(&str, Vec<(String, u16, Value)>)> = vec![
+        ("still pending", vec![(approval(), 200, statement(&p))]),
+        ("no record, wallet cannot tell", vec![
+            (approval(), 404, json!({"error": "unknown"})),
+            (by_hash_line(&p), 502, json!({"error": "unavailable"})),
+        ]),
+        ("used, no result, the wallet shows only a failure", vec![
+            (approval(), 200, consumed_silent.clone()),
+            (by_hash_line(&p), 200, earlier_failed[0].clone()),
+        ]),
+    ];
+    for (what, reads) in cases {
+        let mut replies = up_to_signature(&p);
+        // The approval's answer is lost.
+        replies.push((approve(), 502, json!({})));
+        replies.push((approval(), 200, statement(&p)));
+        // Check pending (or a restart): the box's record, then the old list, which would hold an earlier failed try.
+        replies.extend(reads);
+        replies.push((line("GET", "/payments?limit=100"), 200, earlier_failed.clone()));
+        let (state, seen, server) = scripted(replies).await;
+        let _dir = with_journal(&state);
+        approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap_err();
+        let err = do_spend_reconcile(&state).await.unwrap_err();
+        server.abort();
+        assert_eq!(err.code, "spend_unknown", "{what}: {}", err.message);
+        assert!(seen.lock().unwrap().iter().all(|(l, _)| !l.contains("/payments?limit")), "{what}: the old list was read");
+        let kept = pending(&state).unwrap_or_else(|| panic!("{what}: the attempt was released"));
+        assert_eq!(kept.approval_op.as_deref(), Some(OP), "{what}");
+        assert_eq!(book(&state), vec![(p.amount_msat + p.max_fee_msat, false)], "{what}");
+        assert!(no_pending_spend(&state).is_err(), "{what}: Pay must stay fenced");
+    }
+}
+
 #[test]
 fn the_record_proves_only_this_payment_at_most_its_cost() {
     let p = payment();
