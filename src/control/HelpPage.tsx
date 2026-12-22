@@ -1,6 +1,7 @@
 import { createSignal, createUniqueId, For, onCleanup, onMount, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { t, type CopyKey } from '../i18n';
+import { currentHelpReport, helpStatusLine } from './helpFacts';
 
 /**
  * Plain answers to the questions people ask whoever set up their box. No links
@@ -21,10 +22,12 @@ export const HELP_KEYS: CopyKey[] = ['helpTitle', 'helpLede', ...HELP_SECTIONS.f
  * In Settings, onDevices opens the Devices page from the lost-phone answer, so the list is one tap
  * away. Over a step (HelpLink) there is no Settings to open, so no button shows there.
  */
-export function HelpPage(props: { headingId?: string; onDevices?: () => void }) {
+export function HelpPage(props: { headingId?: string; onDevices?: () => void; copy?: (text: string) => Promise<void> }) {
   return (
     <section class="panel help-page" data-help-page aria-labelledby={props.headingId}>
       <h3 id={props.headingId}>{t('helpTitle')}</h3>
+      <HelpStatusLine />
+      <HelpDetailsCard copy={props.copy} />
       <p class="hint">{t('helpLede')}</p>
       <For each={HELP_SECTIONS}>
         {(s) => (
@@ -40,6 +43,30 @@ export function HelpPage(props: { headingId?: string; onDevices?: () => void }) 
     </section>
   );
 }
+
+/** Version, day and the box's state in one line, so a photo of the screen carries them. */
+export function HelpStatusLine() {
+  return <p class="hint" data-help-status-line>{helpStatusLine()}</p>;
+}
+
+/** The text for whoever helps (`helpReport`): fixed lines, nothing that names anyone or anything. */
+function HelpDetailsCard(props: { copy?: (text: string) => Promise<void> }) {
+  const [said, setSaid] = createSignal<'helpCopied' | 'helpCopyFailed' | null>(null);
+  const copy = async () => {
+    const write = props.copy ?? ((text: string) => navigator.clipboard.writeText(text));
+    try { await write(currentHelpReport()); setSaid('helpCopied'); } catch { setSaid('helpCopyFailed'); }
+  };
+  return (
+    <div class="help-section" data-help-details>
+      <button type="button" class="soft" data-help-copy onClick={() => void copy()}>{t('helpCopyDetails')}</button>
+      <p class="hint">{t('helpCopyDetailsHint')}</p>
+      <Show when={said()}>{(key) => <p role="status" data-help-copy-said>{t(key())}</p>}</Show>
+    </div>
+  );
+}
+
+/** The card's words: under the same guard as the answers. */
+export const HELP_CARD_KEYS: CopyKey[] = ['helpCopyDetails', 'helpCopyDetailsHint', 'helpCopied', 'helpCopyFailed'];
 
 /**
  * "Help" after a line that says to ask whoever set up the box. It opens the
