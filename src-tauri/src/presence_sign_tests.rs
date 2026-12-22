@@ -7,7 +7,7 @@ use presence::Presence;
 fn first_contact(max_total_msat: u64) -> String {
     format!(
         "bitsov-owner-approval-v1\nnode:fp\nkind:first_contact\nclient:me\nclient_pubkey:AB\nepoch:2\ngrant_op:op-live\nrecipient:{}\nmax_total_msat:{max_total_msat}\nbudget_msat:{max_total_msat}\nper_call_max_msat:-\nwindow_secs:-\nop_id:op\nnonce:ab\nexpires_at:1790000300\nself_approval:true",
-        "02".to_string() + &"ab".repeat(32)
+        "ab".repeat(32)
     )
 }
 
@@ -33,6 +33,11 @@ async fn an_in_ceiling_first_contact_asks_for_no_biometry() {
     let blob = key(0x41);
     assert_eq!(asked(&blob, first_contact(100_000)).await, Presence::Unlocked);
     assert!(!needs_biometry(Presence::Unlocked, None));
+    // A small first payment cannot hide a contact budget over the ceiling.
+    let hidden = first_contact(100_000).replace("budget_msat:100000", "budget_msat:25001000");
+    assert_eq!(asked(&key(0x45), hidden).await, Presence::Biometric);
+    let missing = first_contact(100_000).replace("budget_msat:100000", "budget_msat:-");
+    assert_eq!(asked(&key(0x46), missing).await, Presence::Biometric);
 }
 
 #[tokio::test]
@@ -47,12 +52,14 @@ async fn a_contact_envelope_in_ceiling_asks_for_no_biometry() {
 async fn over_the_weekly_ceiling_still_asks_for_touch_id() {
     let blob = key(0x43);
     assert_eq!(asked(&blob, weekly(presence::WEEKLY_CEILING_MSAT + 1)).await, Presence::Biometric);
-    assert_eq!(asked(&blob, weekly(17_500_000)).await, Presence::Unlocked);
-    // 7,500 sats remain this week; a first contact past them asks.
-    for _ in 0..75 {
-        assert_eq!(asked(&blob, first_contact(100_000)).await, Presence::Unlocked);
+    // The beta card of 25,000 sats is the ceiling itself: approving it does
+    // not use up the contacts' room.
+    assert_eq!(asked(&blob, weekly(25_000_000)).await, Presence::Unlocked);
+    assert_eq!(asked(&blob, first_contact(500_000)).await, Presence::Unlocked);
+    for _ in 0..49 {
+        assert_eq!(asked(&blob, first_contact(500_000)).await, Presence::Unlocked);
     }
-    assert_eq!(asked(&blob, first_contact(100_000)).await, Presence::Biometric);
+    assert_eq!(asked(&blob, first_contact(500_000)).await, Presence::Biometric);
     assert!(needs_biometry(Presence::Biometric, None));
 }
 
