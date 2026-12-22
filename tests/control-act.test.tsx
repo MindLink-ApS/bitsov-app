@@ -1348,7 +1348,11 @@ describe('acting from the track', () => {
     type('[data-request-note]', 'coffee');
     await waitFor(() => expect(text('[data-send]')).toBe('Create invoice'));
     submit();
-    await waitFor(() => expect(text('[data-bolt11]')).toBe('lntb210n1sample'));
+    await waitFor(() => expect(text('[data-artifact="invoice"] [data-own-request]')).toContain('21 sats'));
+    expect(text('[data-artifact="invoice"] [data-request-purpose]')).toBe('For: coffee');
+    // For another wallet there is the QR and a copy button; the text itself is never printed.
+    expect(text('[data-artifact="invoice"]')).not.toContain('lntb210n1sample');
+    expect($('[data-copy-invoice]')).not.toBeNull();
     expect(host.used('invoice_create')[0].args).toEqual({ amount_msat: 21_000, note: 'coffee', expiry_secs: null });
     expect(host.used('spend_request')).toHaveLength(0);
     expect($('[data-artifact="invoice"] svg.qr')).not.toBeNull();
@@ -1792,7 +1796,8 @@ describe('sample source actions', () => {
   it('issues unpayable sample invoices whose amount reads back, and pays only the amount shown', async () => {
     const s = sampleSource({ firstLiveMs: 1e9 });
     const inv = await s.invoiceCreate(21_000, 'coffee');
-    expect(inv.bolt11).toContain('notpayable');
+    // Signed with zeros: no wallet accepts it.
+    expect(inv.bolt11.slice(0, -6).endsWith('q'.repeat(104))).toBe(true);
     expect(sampleInvoiceMsat(inv.bolt11)).toBe(21_000);
     expect(sampleInvoiceMsat('lnbc2500u1x')).toBe(250_000_000);
     expect(sampleInvoiceMsat('lnbc1x')).toBeNull();

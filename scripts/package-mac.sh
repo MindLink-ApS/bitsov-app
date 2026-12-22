@@ -253,6 +253,14 @@ fi
 CARGO_TARGET_DIR="$CARGO_OUTPUT" CI=true TAURI_BUNDLER_DMG_IGNORE_CI=false \
   npm run tauri -- "${BUILD_ARGS[@]}" -- --locked 2>&1 | tee "$BUILD_LOG"
 
+if [ "$WANT_DMG" = 1 ]; then
+  VERSION="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+  if [ "$RELEASE" = 1 ]; then
+    VERSION="$BITSOV_APP_VERSION"
+  fi
+  DMG_PATH="$DMG_DIR/BitSov_${VERSION}_${DMG_ARCH}.dmg"
+fi
+
 echo "== 3. static checks =="
 CHECK_ARGS=(--arch "$ARCH" --app "$APP" --sidecar "$SIDECAR" --dist dist)
 if [ "$REMOTE_ONLY" = 1 ]; then
@@ -264,7 +272,8 @@ bash scripts/check-mac-bundle.sh "${CHECK_ARGS[@]}"
 if [ "$RELEASE" = 1 ]; then
   # Read the finished app before it is signed or imaged: a silent miss stops here.
   BOX_SHA256="$(bash -c 'source scripts/fetch-node-sidecar.sh && pinned_checksum "$1"' _ "bitsov-darwin-$DMG_ARCH")"
-  python3 scripts/release-mac.py inspect --app "$APP" --dist dist --tag "$NODE_TAG" --box-sha256 "$BOX_SHA256"
+  python3 scripts/release-mac.py inspect --app "$APP" --dist dist --tag "$NODE_TAG" --box-sha256 "$BOX_SHA256" \
+    --dmg-name "$(basename "$DMG_PATH")"
 fi
 
 # This byte-for-byte comparison must precede signing: codesign changes the
@@ -272,17 +281,20 @@ fi
 echo "== 4. sign, verify and image =="
 SIGN_APP_ARGS=(--app "$APP" --work-dir "$TARGET_DIR")
 if [ "$WANT_DMG" = 1 ]; then
-  VERSION="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
-  if [ "$RELEASE" = 1 ]; then
-    VERSION="$BITSOV_APP_VERSION"
-  fi
-  DMG_PATH="$DMG_DIR/BitSov_${VERSION}_${DMG_ARCH}.dmg"
   SIGN_APP_ARGS+=(--dmg "$DMG_PATH")
 fi
-bash scripts/sign-mac-app.sh "${SIGN_APP_ARGS[@]}"
 if [ "$RELEASE" = 1 ]; then
+  # A release log is public: never the signing identity or team (pipefail keeps the exit status).
+  bash scripts/sign-mac-app.sh "${SIGN_APP_ARGS[@]}" 2>&1 | python3 scripts/release-mac.py redact
+  # Notarized is what the stapler finds on the finished image and app, nothing else.
+  STAPLED=no
+  if xcrun stapler validate "$DMG_PATH" >/dev/null 2>&1 && xcrun stapler validate "$APP" >/dev/null 2>&1; then
+    STAPLED=yes
+  fi
   python3 scripts/release-mac.py manifest --dmg "$DMG_PATH" --dist dist --arch "$DMG_ARCH" \
-    --tag "$NODE_TAG" --box-sha256 "$BOX_SHA256"
+    --tag "$NODE_TAG" --box-sha256 "$BOX_SHA256" --stapled "$STAPLED"
+else
+  bash scripts/sign-mac-app.sh "${SIGN_APP_ARGS[@]}"
 fi
 
 echo "== 5. inspection (informational) =="
@@ -295,7 +307,12 @@ else
   echo "sidecar Mach-O minimum:"
   otool -l "$APP/Contents/MacOS/konsensus" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print "  " $0; exit}'
 fi
-codesign -dvv "$APP" 2>&1 || true
+if [ "$RELEASE" = 1 ]; then
+  # The signature was verified above; a release log never names who signed it.
+  echo "signature: verified (signing identity not printed in a release)"
+else
+  codesign -dvv "$APP" 2>&1 || true
+fi
 du -sh "$APP"
 
 echo

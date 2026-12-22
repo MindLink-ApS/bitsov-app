@@ -163,6 +163,7 @@ fn main() {
             "invoice_create",
             "invoice_amount",
             "invoice_status",
+            "payment_records",
             "payment_outcome",
             "payment_pay",
             "payment_keysend",

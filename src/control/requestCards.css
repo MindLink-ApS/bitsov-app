@@ -1,0 +1,5 @@
+/* A request the owner made and has not sent: the card is the artifact, not a box inside one. */
+.artifact[data-artifact="invoice"] { border: 0; background: none; padding: 0; }
+.request-card.own .qr { width: 168px; height: 168px; align-self: flex-start; margin: var(--s-1) 0; }
+.request-card [data-spend-reconcile], .request-card [data-copy-invoice] { align-self: flex-start; }
+.artifact[data-artifact="invoice"] .request-card { max-width: none; }
