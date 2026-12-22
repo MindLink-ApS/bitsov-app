@@ -702,4 +702,44 @@ describe('the weekly card shows what it asks, and asks what it shows', () => {
     // Nothing new is offered on an old report.
     expect(mount.querySelector('[data-weekly-ask]')).toBeNull();
   });
+
+  it('one value for the press: after a cancel and a changed offer, every state until the answer shows what is asked', async () => {
+    const { createSignal } = await import('solid-js');
+    const [offer, setOffer] = createSignal<import('../src/control/ownerApproval').WeeklyOffer>({ self: true, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
+    let release: ((v: { ok: true; value: ApprovalView }) => void) | null = null;
+    let releaseSign: ((v: { ok: false; error: ActionError }) => void) | null = null;
+    const asked: unknown[] = [];
+    const states: string[] = [];
+    const look = () => states.push(`${mount.querySelector('[data-weekly-budget]')!.getAttribute('data-weekly-budget')}:${line()}`);
+    await card(offer, {
+      weeklyAsk: (terms) => { asked.push(terms); return new Promise((r) => { release = r as never; }); },
+      weeklySelfApprove: () => new Promise((r) => { releaseSign = r as never; }),
+    });
+    const press = () => (mount.querySelector('[data-weekly-ask]') as HTMLButtonElement).click();
+    // First press, cancelled at Touch ID.
+    press();
+    await waitFor(() => expect(release).not.toBeNull());
+    release!({ ok: true, value: weeklyView(true) });
+    await waitFor(() => expect(releaseSign).not.toBeNull());
+    releaseSign!({ ok: false, error: { code: 'device_cancelled', message: 'Cancelled.' } });
+    await waitFor(() => expect(mount.querySelector('[data-weekly-error]')).not.toBeNull());
+    // The box now allows less; the second press asks it and shows it in every state until the answer.
+    setOffer({ self: true, pausedUntilMs: null, asked: SMALL });
+    await waitFor(() => expect(line()).toContain('1 000 sats a day'));
+    release = null; releaseSign = null;
+    look();
+    press();
+    look();
+    await waitFor(() => expect(release).not.toBeNull());
+    look();
+    release!({ ok: true, value: weeklyView(true, { request: { kind: 'weekly_budget', terms: { ...SMALL } } }) });
+    await waitFor(() => expect(releaseSign).not.toBeNull());
+    look();
+    releaseSign!({ ok: false, error: { code: 'device_cancelled', message: 'Cancelled.' } });
+    await waitFor(() => expect(mount.querySelector('[data-weekly-budget]')!.getAttribute('data-weekly-budget')).toBe('idle'));
+    look();
+    expect(asked[1]).toEqual(SMALL);
+    for (const st of states) expect(st, st).toContain('1 000 sats a day');
+  });
 });
+

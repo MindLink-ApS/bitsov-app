@@ -9,6 +9,9 @@ import {
   WEEKLY_BUDGET_TERMS, type ApprovalView, type WeeklyBudgetTerms, type WeeklyOffer,
 } from './ownerApproval';
 
+/** The four figures a press asks for. */
+type Asked = NonNullable<WeeklyOffer['asked']>;
+
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
 
 export type WeeklyActions = {
@@ -80,8 +83,10 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
   const tap = () => (mobile ? t('biometrics') : t('uiTouchID'));
   const [phase, setPhase] = createSignal<'idle' | 'busy' | 'waiting' | 'opening'>('idle');
   const [view, setView] = createSignal<ApprovalView | null>(null);
-  // The node's request last read: the card states its numbers, not ours.
-  const [shown, setShown] = createSignal<ApprovalView | null>(null);
+  // One value for a press: the terms on the card at that moment, asked for and shown until the
+  // request ends (refused, cancelled or run out: dropped; approved: kept while the box opens it).
+  const [pressed, setPressed] = createSignal<Asked | null>(null);
+  const ended = (message: string) => { setError(message); setPressed(null); setPhase('idle'); };
   const [stillOpening, setStillOpening] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   // Every answer that lands after the card is gone is dropped: nothing is
@@ -95,28 +100,28 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
     setPhase('opening');
     const r = await props.actions.weeklyOpen();
     if (!alive) return;
-    if (!r.ok) { setError(said(r.error)); setPhase('idle'); return; }
+    if (!r.ok) { ended(said(r.error)); return; }
     // The node opens the window by itself; until it does, the card is usable
     // again and says that the approved request still waits.
     if (r.value.state !== 'open') { setStillOpening(true); setPhase('idle'); }
   };
   const ask = async () => {
     if (phase() !== 'idle' || props.offer.pausedUntilMs || props.offer.quiet) return;
+    // What is on the card at this press, taken before anything changes, is what is asked and shown.
+    const onScreen = terms();
+    setPressed(onScreen);
     setError(null);
     setStillOpening(false);
-    // What is on the card at this press is what is asked; a request for anything else is not taken up.
-    const onScreen = terms();
     setPhase('busy');
     const r = await props.actions.weeklyAsk(onScreen);
     if (!alive) return;
-    if (!r.ok) { setError(said(r.error)); setPhase('idle'); return; }
+    if (!r.ok) { ended(said(r.error)); return; }
     // Never prompt for, or wait on, numbers other than the ones this card showed and asked for.
-    if (!asksForOurTerms(r.value, onScreen)) { setError(t('weeklyAskTermsDiffer')); setPhase('idle'); return; }
-    setShown(r.value);
+    if (!asksForOurTerms(r.value, onScreen)) { ended(t('weeklyAskTermsDiffer')); return; }
     if (r.value.self_approval === true) {
       const a = await props.actions.weeklySelfApprove(r.value.op_id, r.value.approval_message);
       if (!alive) return;
-      if (!a.ok) { setError(said(a.error)); setPhase('idle'); return; }
+      if (!a.ok) { ended(said(a.error)); return; }
       await open();
       return;
     }
@@ -132,7 +137,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
     if (phase() !== 'waiting' || !v) return;
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const ranOut = () => { setError(t('weeklyAskExpired')); setView(null); setPhase('idle'); };
+    const ranOut = () => { setView(null); ended(t('weeklyAskExpired')); };
     const read = async (waited: number) => {
       timer = undefined;
       let r: Outcome<ApprovalView>;
@@ -148,17 +153,11 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
     onCleanup(() => { current = false; if (timer !== undefined) clearTimeout(timer); });
   });
 
-  const terms = () => {
-    // The node's request is said only while it is the one under way; when idle the card shows its offer now.
-    const node = phase() !== 'idle' || stillOpening() ? viewTerms(shown()) : null;
-    // Before the node's request: what this card asks on this box, never more than it allows.
-    const ours = props.offer.asked ?? WEEKLY_BUDGET_TERMS;
-    return {
-      daily_msat: node?.daily_msat ?? ours.daily_msat,
-      weekly_msat: node?.weekly_msat ?? ours.weekly_msat,
-      per_call_max_msat: node?.per_call_max_msat ?? ours.per_call_max_msat,
-      days: node?.days ?? ours.days,
-    };
+  // A press under way (or approved and opening): its own terms. Otherwise what this card asks on
+  // this box now, never more than it allows.
+  const terms = (): Asked => {
+    const ours = pressed() ?? props.offer.asked ?? WEEKLY_BUDGET_TERMS;
+    return { daily_msat: ours.daily_msat, weekly_msat: ours.weekly_msat, per_call_max_msat: ours.per_call_max_msat, days: ours.days };
   };
   return (
     <div class="approval weekly-budget" data-weekly-budget={phase()}>
