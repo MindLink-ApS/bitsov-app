@@ -34,13 +34,13 @@ const CASES: Case[] = [
   { name: 'stopped after the third try', reads: [{ ...STATUS, box_stopped: true, box_end: 'tries' }], page: 'stoppet', help: 'stoppet' },
   { name: 'locked', reads: [{ ...STATUS, locked: true }], pairing: PAIRED, page: 'laast', help: 'laast' },
   { name: 'refused', reads: [{ ...STATUS, returning: false, network_refusal: 'mainnet' }], pairing: { ...PAIRING, remote: true }, page: 'net_afvist', help: 'net_afvist' },
-  { name: 'held', phone: true, reads: [{ ...STATUS, returning: null, error: 'Unlock this device and return to BitSov to finish secure setup.' }], page: 'holdt', help: 'holdt' },
+  { name: 'held', phone: true, reads: [{ ...STATUS, returning: null, error: 'Unlock this device and return to BitSov to finish secure setup.' }], page: 'holdt', help: 'telefon_ikke_faerdig' },
   { name: 'box elsewhere, unreachable', reads: [{ ...STATUS, error: 'remote unavailable', retry_after_secs: 42 }], pairing: { ...PAIRED, remote: true }, page: 'svarer_ikke', help: 'svarer_ikke' },
 ];
 
 const WORDS: Record<string, string> = {
   koerer: appDa.helpBoxRunning, starter: appDa.helpBoxStarting, traege: appDa.helpBoxSlow, stoppet: appDa.helpBoxStopped,
-  svarer_ikke: appDa.helpBoxNoAnswer, laast: appDa.helpBoxLocked, net_afvist: appDa.helpBoxNetwork, holdt: appDa.helpBoxHeld,
+  svarer_ikke: appDa.helpBoxNoAnswer, laast: appDa.helpBoxLocked, net_afvist: appDa.helpBoxNetwork, telefon_ikke_faerdig: appDa.helpBoxHeld,
 };
 
 let mount: HTMLElement;

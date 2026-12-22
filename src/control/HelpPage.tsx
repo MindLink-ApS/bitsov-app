@@ -3,7 +3,7 @@ import { Portal } from 'solid-js/web';
 import { t, type CopyKey } from '../i18n';
 import { amount } from './format';
 import type { LiveStoreBackup } from '../onboarding/pairing';
-import { currentHelpReport, helpStatusLine } from './helpFacts';
+import { currentHelpReport, helpStatusLine, refreshHelpMic } from './helpFacts';
 
 /**
  * Plain answers to the questions people ask whoever set up their box. No links
@@ -79,6 +79,8 @@ function HelpDetailsCard(props: { copy?: (text: string) => Promise<void> }) {
   const [said, setSaid] = createSignal<'helpCopied' | 'helpCopyFailed' | null>(null);
   const copy = async () => {
     const write = props.copy ?? ((text: string) => navigator.clipboard.writeText(text));
+    // The system's microphone answer is read now, so the copy says it as it is at this moment.
+    await refreshHelpMic();
     try { await write(currentHelpReport()); setSaid('helpCopied'); } catch { setSaid('helpCopyFailed'); }
   };
   return (
