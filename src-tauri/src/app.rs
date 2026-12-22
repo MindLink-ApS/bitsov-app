@@ -1694,16 +1694,16 @@ async fn wait_for_health_for(state: &NodeState, polls: u32) -> Result<(), String
 /// its API only once the whole node is built, and that includes up to a minute of finding a
 /// chain source: a minute is not enough.
 #[cfg(all(desktop, not(feature = "mobile")))]
-pub(crate) const SETUP_WAIT: Duration = Duration::from_secs(180);
+const SETUP_WAIT: Duration = Duration::from_secs(180);
 /// The box is still running when `SETUP_WAIT` is over. Nothing went wrong that is known.
 #[cfg(all(desktop, not(feature = "mobile")))]
-pub(crate) const SETUP_STILL_STARTING: &str = "Your box is set up and is still starting. BitSov goes on waiting for it.";
+const SETUP_STILL_STARTING: &str = "Your box is set up and is still starting. BitSov goes on waiting for it.";
 
 /// The wait of a setup (`local_owner`): while the box's process lives, up to `SETUP_WAIT`.
 /// A process that ends is told at once; its reason is the keeper's (`box_restart`).
 /// `committed`: its identity is on disk, which the page may say.
 #[cfg(all(desktop, not(feature = "mobile")))]
-pub(crate) async fn wait_for_setup_box(state: &NodeState, committed: bool) -> Result<(), String> {
+async fn wait_for_setup_box(state: &NodeState, committed: bool) -> Result<(), String> {
     state.setup_box_starting.store(committed, Ordering::SeqCst);
     let since = tokio::time::Instant::now();
     let result = loop {
