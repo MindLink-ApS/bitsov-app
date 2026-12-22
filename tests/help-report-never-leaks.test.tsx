@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { render } from 'solid-js/web';
 import { HelpPage, HELP_CARD_KEYS } from '../src/control/HelpPage';
-import { currentHelpReport, followHelpBox, helpOverview, helpReport, helpStatusLine, HELP_REPORT_SHAPES, noteHelpOverview, shownVersion } from '../src/control/helpFacts';
+import { approvalWord, currentHelpReport, followHelpBox, friendsWord, helpOverview, helpReport, helpStatusLine, HELP_REPORT_SHAPES, micWord, noteHelpBoxFacts, noteHelpOverview, paymentWord, refreshHelpMic, shownVersion } from '../src/control/helpFacts';
+import { noteStarterWait } from '../src/control/starterWait';
+import { micSeen, openCapture } from '../src/capture';
+import type { BudgetView } from '../src/control/types';
+import { vi } from 'vitest';
 import { createRoot, createSignal } from 'solid-js';
 import { boxPage, type BoxPageInput } from '../src/control/boxPage';
 import { OfflineNode } from '../src/control/OfflineNode';
@@ -37,8 +41,10 @@ describe('the text for whoever helps', () => {
   afterEach(() => { setLanguagePref('en'); });
 
   it('carries none of the canaries, however they are put in', () => {
-    const text = helpReport({ box: 'koerer', ownBox: true, bundled: loud, overview: overview(), released: true, version: '0.1.4', commit: loud, lang: loud });
+    const text = helpReport({ box: 'koerer', ownBox: true, bundled: loud, overview: overview(), released: true, version: '0.1.4', commit: loud, lang: loud,
+      approval: loud as never, payment: loud as never, friends: loud, mic: loud as never });
     for (const c of CANARIES) expect(text, c).not.toContain(c);
+    for (const key of ['venner', 'godkendelse', 'betaling', 'mikrofon']) expect(text).toContain(`${key}: ukendt\n`);
     expect(text).not.toMatch(/[0-9a-f]{8}/i);
     // No run of six digits outside the time, no path or address signs, nothing outside ASCII.
     const body = text.split('\n').filter((l) => !l.startsWith('tid: ')).join('\n');
@@ -58,7 +64,7 @@ describe('the text for whoever helps', () => {
     const good = helpReport({ box: 'koerer', ownBox: true, bundled: 'v0.3.0-rc25', overview: overview({ version: 'api v2', network: 'signet', connected_peers: 3 }),
       released: true, version: '0.1.4', commit: '0123456789ab', lang: 'da', now: new Date('2026-12-22T10:00:00Z') });
     expect(good).toContain('app_version: 0.1.4\napp_build: 0123456789ab\napp_sprog: da\nbox_version: v0.3.0-rc25 medfoelgende\nbox_net: signet\nbox_tilstand: koerer\nkontakter_forbundet: 3');
-    expect(good).toContain('kontakter_forbundet: 3\nstartpenge: ukendt\ntid: ');
+    expect(good).toContain('kontakter_forbundet: 3\nvenner: ukendt\ngodkendelse: ukendt\nbetaling: ukendt\nmikrofon: ukendt\nstartpenge: ukendt\ntid: ');
     expect(good.endsWith('tid: 2026-12-22T10:00:00.000Z')).toBe(true);
   });
 
@@ -166,8 +172,117 @@ describe('the text for whoever helps', () => {
     expect(page(status({ error: 'the box ended' }))).toBe('stoppet');
     expect(page(status({ error: 'the box ended' }), { remote: true })).toBe('svarer_ikke');
     expect(page(status({ error: 'not finished' }), { held: true })).toBe('holdt');
+    // In the text, the held page is said as what it is: the phone's setup did not finish (not a payment held).
+    expect(helpReport({ box: 'holdt', overview: null })).toContain('box_tilstand: telefon_ikke_faerdig\n');
+    expect(helpReport({ box: 'holdt', overview: null })).not.toMatch(/: holdt\b/);
     // A count of contacts is said only while the box runs.
     expect(helpReport({ box: 'svarer_ikke', overview: overview({ connected_peers: 3 }) })).toContain('kontakter_forbundet: ukendt');
+  });
+});
+
+describe('the lines that tell the likely failures apart', () => {
+  const NOW = 1_800_000_000_000;
+  const grant = (remaining: number, endsIn = 86_400_000) => ({ expires_at_ms: NOW + endsIn, budget_msat: 25_000_000, remaining_msat: remaining, per_call_max_msat: 1 });
+  const view = (over: Partial<BudgetView> = {}): BudgetView => ({
+    paused: false, waiting_for_owner: false, autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null },
+    preset: 'everyday', ceiling_msat: 1, spent_msat: 0, unsettled_msat: 0, rows: [], presets: [], window_ms: 1, max_daily_msat: 1,
+    node_grant: null, ...over,
+  } as unknown as BudgetView);
+  const approval = (over: Partial<Parameters<typeof approvalWord>[0]> = {}) =>
+    approvalWord({ budget: view(), stale: false, deviceApprovals: 'enabled', deviceRefused: false, nowMs: NOW, ...over });
+
+  it('godkendelse: the week\'s approval, in four words, else ukendt', () => {
+    expect(approval({ budget: view({ node_grant: grant(12_000_000) as never }) })).toBe('ok');
+    expect(approval({ budget: view({ node_grant: grant(0) as never }) })).toBe('brugt_op');
+    expect(approval({ budget: view() })).toBe('mangler');
+    // A grant that has ended is no approval.
+    expect(approval({ budget: view({ node_grant: grant(12_000_000, -1) as never }) })).toBe('mangler');
+    // Approvals off on the box, refused for this device, or spending paused: switched off.
+    expect(approval({ deviceApprovals: 'disabled' })).toBe('slaaet_fra');
+    expect(approval({ deviceApprovals: 'unavailable', budget: view({ node_grant: grant(5) as never }) })).toBe('slaaet_fra');
+    expect(approval({ deviceRefused: true })).toBe('slaaet_fra');
+    expect(approval({ budget: view({ paused: true }) })).toBe('slaaet_fra');
+    // Nothing read, or a read that proves nothing: unknown, never a guess.
+    expect(approval({ budget: null })).toBe('ukendt');
+    expect(approval({ stale: true, budget: view({ node_grant: grant(5) as never }) })).toBe('ukendt');
+    expect(approval({ deviceApprovals: null, budget: view({ node_grant: grant(5) as never }) })).toBe('ok');
+  });
+
+  it('betaling: a payment whose outcome is open, else none; unknown without a read', () => {
+    expect(paymentWord(view(), false)).toBe('ingen_aaben');
+    expect(paymentWord(view({ unsettled_msat: 3_000 }), false)).toBe('en_venter');
+    expect(paymentWord(null, false)).toBe('ukendt');
+    expect(paymentWord(view({ unsettled_msat: 3_000 }), true)).toBe('ukendt');
+  });
+
+  it('venner: how many contacts are connected out of how many, so "nobody" is told from "one asleep"', () => {
+    expect(friendsWord([{ connected: false }, { connected: false }, { connected: false }, { connected: false }])).toBe('0_af_4');
+    expect(friendsWord([{ connected: true }, { connected: true }, { connected: true }, { connected: false }])).toBe('3_af_4');
+    expect(friendsWord([])).toBe('0_af_0');
+    expect(friendsWord(null)).toBe('ukendt');
+  });
+
+  it('mikrofon: this run\'s own answer first, then the system\'s, else ukendt', () => {
+    expect(micWord(null, null)).toBe('ukendt');
+    expect(micWord(null, 'granted')).toBe('ok');
+    expect(micWord(null, 'denied')).toBe('naegtet');
+    expect(micWord(null, 'prompt')).toBe('ikke_spurgt');
+    expect(micWord('naegtet', 'prompt')).toBe('naegtet');
+    expect(micWord('ok', null)).toBe('ok');
+  });
+
+  it('the microphone\'s answer is noted where it is asked for, and the system is read when the text is copied', async () => {
+    const deny = Object.assign(new Error('no'), { name: 'NotAllowedError' });
+    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getUserMedia: async () => { throw deny; } } });
+    await expect(openCapture({ audio: true })).rejects.toBe(deny);
+    expect(micSeen()).toBe('naegtet');
+    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } });
+    await openCapture({ audio: true });
+    expect(micSeen()).toBe('ok');
+    // A camera alone says nothing of the microphone.
+    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getUserMedia: async () => { throw deny; } } });
+    await expect(openCapture({ video: true, audio: false })).rejects.toBe(deny);
+    expect(micSeen()).toBe('ok');
+    vi.stubGlobal('navigator', { ...navigator, permissions: { query: async () => ({ state: loud }) } });
+    await refreshHelpMic();
+    vi.unstubAllGlobals();
+  });
+
+  it('every new line takes only its closed words; anything else is ukendt', () => {
+    const line = (k: string, over: Partial<Parameters<typeof helpReport>[0]>) => new RegExp(`${k}: (\\S+)`).exec(helpReport({ box: 'koerer', overview: null, ...over }))![1];
+    for (const w of ['ok', 'mangler', 'brugt_op', 'slaaet_fra']) expect(line('godkendelse', { approval: w as never })).toBe(w);
+    for (const w of ['ingen_aaben', 'en_venter']) expect(line('betaling', { payment: w as never })).toBe(w);
+    for (const w of ['ok', 'naegtet', 'ikke_spurgt']) expect(line('mikrofon', { mic: w as never })).toBe(w);
+    expect(line('venner', { friends: '2_af_5' })).toBe('2_af_5');
+    for (const bad of ['', 'OK', 'ok ', 'Anna', NODE, '1000_af_4', '2_af_', 'a_af_b', '-1_af_2', loud]) {
+      expect(line('godkendelse', { approval: bad as never }), bad).toBe('ukendt');
+      expect(line('betaling', { payment: bad as never }), bad).toBe('ukendt');
+      expect(line('mikrofon', { mic: bad as never }), bad).toBe('ukendt');
+      expect(line('venner', { friends: bad }), bad).toBe('ukendt');
+    }
+  });
+
+  it('the box\'s own lines, the starter word included, are said only for the box connected now', () => {
+    const A = 'aa'.repeat(32);
+    const B = 'bb'.repeat(32);
+    const [connected, setConnected] = createSignal<string | null>(A);
+    createRoot((done) => {
+      followHelpBox(() => 'koerer', () => false, connected);
+      noteHelpBoxFacts({ nodeId: A.toUpperCase(), approval: 'brugt_op', payment: 'en_venter', friends: '0_af_4' });
+      noteStarterWait({ nodeId: A, word: 'venter', late: true });
+      expect(currentHelpReport()).toContain('venner: 0_af_4\ngodkendelse: brugt_op\nbetaling: en_venter\nmikrofon: ');
+      expect(currentHelpReport()).toContain('startpenge: venter efter_30_min\n');
+      // Box B is connected now: A's lines are not B's.
+      setConnected(B);
+      expect(currentHelpReport()).toContain('venner: ukendt\ngodkendelse: ukendt\nbetaling: ukendt\nmikrofon: ');
+      expect(currentHelpReport()).toContain('startpenge: ukendt\n');
+      setConnected(null);
+      expect(currentHelpReport()).toContain('startpenge: ukendt\n');
+      noteHelpBoxFacts(null);
+      noteStarterWait(null);
+      followHelpBox(null);
+      done();
+    });
   });
 });
 

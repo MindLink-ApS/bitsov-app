@@ -1,3 +1,4 @@
+import { createSignal } from 'solid-js';
 import { t } from './i18n';
 
 /** `getUserMedia` is missing here: the OS or this build gives the app no microphone or camera. */
@@ -20,10 +21,25 @@ const stop = (stream: MediaStream) => {
 /** Whether the OS and this build give the app a microphone or camera at all. */
 export const canCapture = () => typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function';
 
+/** The microphone's last answer in this run, where it was asked for: allowed, refused, or not asked yet (null). */
+const [mic, setMic] = createSignal<'ok' | 'naegtet' | null>(null);
+export const micSeen = mic;
+const refused = (error: unknown) => {
+  const name = error && typeof error === 'object' && 'name' in error ? error.name : '';
+  return name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError';
+};
+
 export async function openCapture(constraints: MediaStreamConstraints): Promise<MediaStream> {
   if (!canCapture()) throw Object.assign(new Error(t('caNoMediaDevicesInThisWebview')), { name: NO_MEDIA_DEVICES });
   const at = released;
-  const stream = await navigator.mediaDevices.getUserMedia(constraints);
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia(constraints);
+  } catch (error) {
+    if (constraints.audio && refused(error)) setMic('naegtet');
+    throw error;
+  }
+  if (constraints.audio) setMic('ok');
   if (at !== released) {
     stop(stream);
     throw Object.assign(new Error('The capture was closed before it opened.'), { name: 'AbortError' });

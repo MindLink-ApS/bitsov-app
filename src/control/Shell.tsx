@@ -3,7 +3,7 @@ import { judgeArrivals, seenOf, type ThreadRow, type ThreadSeen } from './thread
 import { CallCues, IncomingCallAlerts, OutgoingRingback } from './IncomingCallAlerts';
 import { copyPlainText } from '../assistant/copy';
 import { HelpLink, HelpPage } from './HelpPage';
-import { noteHelpOverview } from './helpFacts';
+import { approvalWord, friendsWord, noteHelpBoxFacts, noteHelpOverview, paymentWord } from './helpFacts';
 import brandMark from '../assets/bitsov-mark.png';
 import { createMissedCalls } from './missedCalls';
 import { createDoNotRing, createRepeatRings, foldMissed, WAITING_CARDS_SHOWN } from './doNotRing';
@@ -3229,6 +3229,20 @@ export function ControlCenter(props: Props) {
     <Show when={causeNeedsReopen(cause(), props.remote)}><QuitButton onQuit={() => source.appQuit()} /></Show></p>;
   const [streamFrames, setStreamFrames] = createSignal(0);
   const streamNote = { show: () => moneyBlocked() && !phoneShell(), note: moneyNotice, frame: (d: 1 | -1) => setStreamFrames((n) => n + d) };
+
+  // The Help text's lines for this box, in fixed words only (`helpFacts`): the week's approval, a payment
+  // whose outcome is open, and how many contacts are connected now. Tied to this box's id.
+  createEffect(() => {
+    const id = ownId();
+    const stale = grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll));
+    noteHelpBoxFacts(id ? {
+      nodeId: id,
+      approval: approvalWord({ budget: budget(), stale, deviceApprovals: deviceKeys()?.device_approvals, deviceRefused: deviceApprovalRefused(), nowMs: now() }),
+      payment: paymentWord(budget(), stale),
+      friends: friendsWord(peersKnown() ? peers() : null),
+    } : null);
+  });
+  onCleanup(() => noteHelpBoxFacts(null));
 
   return (
     <div class="cc" data-phone-shell={phoneShell() ? "true" : undefined} data-phone-in-chat={phoneShell() && phoneTab() === 'chats' && track() !== null ? 'true' : undefined} classList={{ 'no-context': !props.active }} data-mode={source.mode}
