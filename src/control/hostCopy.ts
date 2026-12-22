@@ -14,6 +14,15 @@ export const UPGRADE_FOR_ALL_IN = 'Upgrade the node to enforce an all-in message
 
 export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ...HOST_COPY_MONEY_DA,
+  // What a friend can meet in the first week (unlocking, an invite, the phone's network, a call, a budget).
+  ['Your node accepted unlock and is still starting. Wait for it to reconnect.', 'Boksen er låst op og starter stadig. Vent lidt, så forbinder den igen.'],
+  ['that does not look like a BitSov invite', 'Det ligner ikke en BitSov-invitation. Indsæt hele linket igen.'],
+  ["Local network access is denied or unavailable. Check BitSov's Local Network permission in Settings and your network connection.", 'BitSov har ikke adgang til det lokale netværk, eller netværket er væk. Tjek BitSov under Lokalt netværk i Indstillinger, og tjek din netværksforbindelse.'],
+  ['Could not reach your node to cancel the request; it may still be approved there. {}', 'Boksen kunne ikke nås, så anmodningen er ikke annulleret og kan stadig blive godkendt dér. {0}'],
+  ['Your node did not cancel the request; it may still be approved there. {}', 'Boksen annullerede ikke anmodningen, så den kan stadig blive godkendt dér. {0}'],
+  ['this node does not support a replacement budget request', 'Din boks kan ikke tage imod et nyt budget endnu. Opdatér boksen.'],
+  ['this call already has agreed minutes; start a new call', 'Opkaldet har allerede aftalte minutter. Start et nyt opkald.'],
+  ['this call has ended; start a new call', 'Opkaldet er slut. Start et nyt opkald.'],
   ['A contact approval requires the exact retry price.', 'En godkendelse af kontakten kræver den præcise pris for det nye forsøg.'],
   ['Too many invoices in one read.', 'For mange fakturaer i én læsning.'],
   ['No app storage.', 'Appen har ikke sit lager klar.'],

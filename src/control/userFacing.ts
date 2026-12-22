@@ -1,5 +1,5 @@
-import { t as tr } from '../i18n';
-import { nodeTail } from './hostCopy';
+import { copy, language, t as tr } from '../i18n';
+import { HOST_COPY_DA, nodeTail } from './hostCopy';
 /**
  * Soften backend refusal codes so the UI never shows raw snake_case strings
  * as the primary message. Details stay available behind a tap.
@@ -23,6 +23,28 @@ export function splitNodeText(message: string): SoftenedError | null {
   return split && { summary: split.line, detail: split.text, money: true };
 }
 
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+let danishLines: { whole: Set<string>; filled: RegExp[] } | undefined;
+/** A line the app has in Danish: its own copy, or the host's sentence translated (`HOST_COPY_DA`). */
+function knownDanishLine(line: string): boolean {
+  if (!danishLines) {
+    const all = [...Object.values(copy.da), ...HOST_COPY_DA.map(([, da]) => da)];
+    const slot = /\{\d*\}/;
+    danishLines = {
+      whole: new Set(all.filter((da) => !slot.test(da))),
+      // A template needs words of its own (three or more) to say a line is Danish: "{0} og {1}" says nothing.
+      filled: all.filter((da) => slot.test(da) && (da.replace(/\{\d*\}/g, '').match(/\p{L}{2,}/gu) ?? []).length >= 3).map((da) => new RegExp(`^${escape(da).replace(/\\\{\d*\\\}/g, '[\\s\\S]+?')}$`)),
+    };
+  }
+  return danishLines.whole.has(line) || danishLines.filled.some((re) => re.test(line));
+}
+/** Danish as a whole, or sentence by sentence as `hostText` joins the host's lines. */
+function knownDanish(message: string): boolean {
+  if (knownDanishLine(message)) return true;
+  const parts = message.split(/(?<=[.!?])\s+/);
+  return parts.length > 1 && parts.every(knownDanishLine);
+}
+
 /**
  * Map host/node error text to a calm summary (+ optional detail).
  * `fallback` replaces only the generic summary for technical text; money text is never replaced.
@@ -33,6 +55,9 @@ export function softenError(raw: unknown, fallback?: string): SoftenedError {
 
   const split = splitNodeText(m);
   if (split) return split;
+  // In Danish a host sentence with no translation is never shown as it came: one honest
+  // general line, the sentence under Details. English is shown as the host wrote it.
+  const untranslated = language() === 'da' && !knownDanish(m);
 
   // Preserve the entire money warning. In particular, transport/address text
   // inside an unknown or settled outcome must not turn it into a connection error.
@@ -41,6 +66,8 @@ export function softenError(raw: unknown, fallback?: string): SoftenedError {
     return { summary: m, detail: null, money: true };
   }
   if (/\b(?:payment|spend)_[a-z_]+\b|\b(?:failed_paid|undelivered_pending|price_cap_exceeded|budget_exceeded|budget_exhausted|ceiling_exhausted|week_exhausted)\b|\b(?:paid|charged|settled)\b|\b(?:payment|spend)(?: status| outcome)? (?:is )?(?:unknown|refused|failed|uncertain)\b/i.test(m)) {
+    // About money, the general line claims neither paid nor unpaid.
+    if (untranslated) return { summary: tr('caHostUntranslatedMoney'), detail: m, money: true };
     return { summary: m.replace(/\b(payment_refused|spend_unknown|payment_unknown|payment_settled_undelivered)\b/g, code => code.replace(/_/g, ' ')), detail: null, money: true };
   }
 
@@ -68,7 +95,7 @@ export function softenError(raw: unknown, fallback?: string): SoftenedError {
   // Known refusals may carry readable advice, but never surface a raw dump.
 
   const coded = /^([a-z][a-z0-9_]+):\s*(.+)$/is.exec(m);
-  if (coded) {
+  if (coded && !untranslated) {
     const [, code, rest] = coded;
     if (/unavailable|not_found|refused|denied|invalid/i.test(code) && !technical(rest)) {
       return { summary: rest.trim() || tr('caThatIsNotAvailableRightNow'), detail: m };
@@ -77,5 +104,5 @@ export function softenError(raw: unknown, fallback?: string): SoftenedError {
 
   return technical(m)
     ? { summary: fallback ?? tr('caThatCouldNotBeCompletedOpenDetailsForMore'), detail: m }
-    : { summary: m, detail: null };
+    : untranslated ? { summary: fallback ?? tr('caHostUntranslated'), detail: m } : { summary: m, detail: null };
 }

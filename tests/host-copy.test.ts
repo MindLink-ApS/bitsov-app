@@ -5,6 +5,7 @@ import { setLanguagePref } from '../src/i18n';
 import { HOST_COPY_DA, hostText } from '../src/control/hostCopy';
 import { asActionError } from '../src/control/state';
 import { softenError } from '../src/control/userFacing';
+import { UNTRANSLATED } from './host-copy-untranslated';
 
 const rust = (dir: string): string[] => readdirSync(dir).flatMap((n) => {
   const p = join(dir, n);
@@ -39,7 +40,20 @@ const directErrors = () => rust('src-tauri/src').filter((f) => !BUILD_ONLY.has(f
     .map((m) => m[1].replace(/\\\s*\n\s*/g, '').replace(/\{[A-Za-z_]*\}/g, '{}'));
 });
 // Not read as they stand: the renderer words these itself (`asActionError`), or they aren't refusals a person sees.
+/** The list's length today; lower it when the list shrinks, never raise it. */
+const UNTRANSLATED_AT_MOST = 51;
 const NOT_SENTENCES = /^(Hanging up this call|Money is not ready|This permission covers|Send a message first|No pending spend|Synthetic fault for this test only)|konsensus /;
+
+/** `ActionError::invalid` and `ActionError::node` text, and the host's `Display` arms (`write!(f, …)`, `f.write_str(…)`). */
+const otherRefusals = () => rust('src-tauri/src')
+  .filter((f) => !BUILD_ONLY.has(f) && !/(?:_tests|[\\/]tests)\.rs$/.test(f))
+  .flatMap((f) => {
+    const source = readFileSync(f, 'utf8').split('#[cfg(test)]')[0];
+    return [...source.matchAll(/ActionError::(?:invalid|node)\(\s*(?:format!\(\s*)?"((?:[^"\\]|\\.)*)"|write!\(\s*f\s*,\s*"((?:[^"\\]|\\.)*)"|f\.write_str\(\s*"((?:[^"\\]|\\.)*)"/g)]
+      .map((m) => (m[1] ?? m[2] ?? m[3]).replace(/\\\s*\n\s*/g, '').replace(/\\"/g, '"').replace(/\{[A-Za-z_0-9]*(?::[^}]*)?\}/g, '{}'));
+  });
+/** Danish for it, with every value filled in as the host would. */
+const hasDanish = (text: string) => { const filled = text.replace(/\{\}/g, 'x5'); return hostText(filled, 'da') !== filled; };
 
 afterEach(() => setLanguagePref('en'));
 
@@ -54,6 +68,13 @@ describe('host refusals in Danish', () => {
   it('has Danish for every sentence in the host\'s plain-text errors', () => {
     const known = new Set(HOST_COPY_DA.map(([en]) => en));
     expect([...new Set([...plainErrors(), ...directErrors()])].filter((m) => !known.has(m) && !NOT_SENTENCES.test(m))).toEqual([]);
+  });
+  it('has Danish for every invalid, node and Display text, or names it with a reason on a list that only shrinks', () => {
+    const scanned = new Set(otherRefusals());
+    expect([...scanned].filter((m) => !hasDanish(m) && !(m in UNTRANSLATED))).toEqual([]);
+    expect(Object.keys(UNTRANSLATED).filter((m) => !scanned.has(m) || hasDanish(m))).toEqual([]);
+    expect(Object.keys(UNTRANSLATED).length).toBeLessThanOrEqual(UNTRANSLATED_AT_MOST);
+    expect(scanned.size).toBeGreaterThan(60);
   });
   it('keeps every value, and says nothing happened wherever the host does', () => {
     for (const [en, da] of HOST_COPY_DA) {
