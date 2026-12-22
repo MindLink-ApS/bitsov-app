@@ -37,6 +37,12 @@ const FOCUS: string[][] = [
   ['gift', 'invoice', 'read', 'learn', 'pay', 'serve', 'answer'],
   ['deposit', 'invoice', 'read', 'serve', 'answer', 'timeout', 'restart', 'time'],
   ['deposit', 'invoice', 'gift', 'read', 'box', 'serve', 'answer'],
+  // Every release the app makes, against stale, reordered, repeated and foreign answers: an earlier target
+  // funded, the funding-seen state of another start, two starts of the same amount.
+  ['deposit', 'same', 'invoice', 'pay', 'check', 'serve', 'answer', 'slow', 'timeout', 'restart', 'time'],
+  ['deposit', 'same', 'invoice', 'pay', 'learn', 'check', 'read', 'serve', 'answer', 'slow', 'timeout', 'box'],
+  ['gift', 'invoice', 'pay', 'learn', 'check', 'read', 'serve', 'answer', 'timeout', 'restart', 'time', 'box'],
+  ['same', 'invoice', 'pay', 'check', 'serve', 'answer', 'slow'],
 ];
 const FOCUS_RUNS = Number(process.env.FUNDING_FOCUS_RUNS ?? 4000);
 const BOXES = ['a'.repeat(64), 'b'.repeat(64)];
@@ -51,7 +57,7 @@ function rng(seed: number) {
 type Payable = { kind: 'invoice' | 'gift' | 'deposit'; id: string; msat: number; expiresAtMs: number; paid: boolean; learned: boolean };
 type Box = { id: string; sats: number; items: Payable[]; source: Source };
 /** A request the box received. `act` is the box working on it; its answer is delivered separately. */
-type Request = { box: Box; run: number; wallet: boolean; act: (ok: (v: unknown) => void, fail: (e: unknown) => void) => void;
+type Request = { box: Box; run: number; wallet: boolean; start?: boolean; act: (ok: (v: unknown) => void, fail: (e: unknown) => void) => void;
   ok: (v: unknown) => void; fail: (e: unknown) => void; done: boolean };
 type Answer = { req: Request; out: { value: unknown } | { error: unknown } };
 
@@ -76,9 +82,9 @@ function world(seed: number, kinds?: string[]) {
   const offerEnds = new Map<string, number>();
   // The box acts when the test lets it, in its own order; the answer travels separately and reaches the app
   // only if it is still the run that asked and has not given up on it (a timeout).
-  const later = <T,>(box: Box, act: (ok: (v: T) => void, fail: (e: unknown) => void) => void, wallet = false) =>
+  const later = <T,>(box: Box, act: (ok: (v: T) => void, fail: (e: unknown) => void) => void, wallet = false, start = false) =>
     new Promise<T>((ok, fail) => {
-      received.push({ box, run, wallet, act: act as Request['act'], ok: ok as (v: unknown) => void, fail, done: false });
+      received.push({ box, run, wallet, start, act: act as Request['act'], ok: ok as (v: unknown) => void, fail, done: false });
     });
   const deliver = (a: Answer) => {
     if (a.req.done || a.req.run !== run) return;
@@ -128,7 +134,7 @@ function world(seed: number, kinds?: string[]) {
         box.items.push(item);
         if (o === 2) return fail('/onboarding/start request failed: operation timed out');
         ok(fundOf(box));
-      }),
+      }, false, true),
       // Answers about payments come late too, from the box that was asked.
       sponsorRequestStatus: (hash: string) => later(box, (ok) => ok(statusOf(box, hash))),
       fundState: () => later(box, (ok) => ok(fundOf(box))),
@@ -164,6 +170,10 @@ function world(seed: number, kinds?: string[]) {
     invoice: () => start(guarded.invoiceCreate((1 + pick(30)) * 1_000_000, '')),
     gift: () => start(guarded.sponsorRequest(`bitsov://introduce#${(5 + pick(20)) * 1_000_000}.${counter += 1}`)),
     deposit: () => start(guarded.fundStart(1_000 * (1 + pick(10)))),
+    // Two starts of the same amount: only the address tells them apart.
+    same: () => start(guarded.fundStart(4_000)),
+    // The app asks the box about its holds, whenever: each answer may be stale, reordered, repeated or another box's.
+    check: () => { const asked = boxes[current]; start(reconcileFundingHolds(live, asked.id, () => boxes[current].id)); },
     // The wallet refresh: what it returns is shown, so it must be the current box's.
     read: () => {
       const asked = boxes[current];
@@ -189,6 +199,14 @@ function world(seed: number, kinds?: string[]) {
       // Only a reading releases (removes) a hold; a call that was waiting for its turn may take one meanwhile.
       const after = ids();
       if (elsewhere && [...before].some((id) => !after.has(id))) foreign.push(`a wallet answer from ${a.req.box.id[0]} released a hold on ${boxes[current].id[0]}`);
+    },
+    // A box slow to record a deposit start: the app gives up on it, and the box records it later (or never).
+    slow: () => {
+      const waiting = received.filter((r) => r.start && !r.done && r.run === run);
+      if (!waiting.length) return;
+      const req = waiting[pick(waiting.length)];
+      req.done = true;
+      req.fail('/onboarding/start request failed: operation timed out');
     },
     // The app gives up on a request (the host's own timeout), before or after the box worked on it. One the box
     // has not worked on yet is worked on just then, or never; its answer is never heard.
@@ -377,6 +395,48 @@ describe('the ceiling under any order of events', () => {
     expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(10_000_000);
     // The box has no deposit record at all: the start was never made.
     state = null;
+    await reconcileFundingHolds(source, BOXES[0]);
+    await guarded.wallet();
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(0);
+  });
+
+  it('an earlier target shown funded says nothing about a later start the box may still record', async () => {
+    let sats = 30_000;
+    let state: Record<string, unknown> | null = null;
+    let answerStart = true;
+    const source = {
+      wallet: async () => walletOf(sats),
+      fundStart: async () => {
+        if (!answerStart) throw { code: 'node', message: '/onboarding/start request failed: operation timed out' };
+        state = { current_step: 'funding', tier: 'full', funding_address: 'bc1qfirst', funding_amount_sats_required: 10_000, funding_amount_sats_received: 0, funding_evidence: null, funded: false };
+        return state;
+      },
+      fundState: async () => state,
+      sponsorRequestStatus: async () => null,
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: BOXES[0], exempt: true }), () => CAP);
+    await guarded.fundStart(10_000);
+    // The first target is paid and the box says so.
+    sats = 40_000;
+    state = { ...state!, current_step: 'funding-seen', funding_amount_sats_received: 10_000, funded: true };
+    await reconcileFundingHolds(source, BOXES[0]);
+    await guarded.wallet();
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(0);
+    // A second start for the rest: the app gives up on it; the box has not recorded it yet.
+    answerStart = false;
+    await expect(guarded.fundStart(10_000)).rejects.toBeTruthy();
+    // A read right away still shows the first target, funded. That is not this start's end.
+    await reconcileFundingHolds(source, BOXES[0]);
+    await guarded.wallet();
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(10_000_000);
+    // Past the request limit, the box shows the second target waiting: still held. Funded at last: free.
+    vi.setSystemTime(Date.now() + START_WORK_MS);
+    state = { current_step: 'funding', tier: 'full', funding_address: 'bc1qsecond', funding_amount_sats_required: 10_000, funding_amount_sats_received: 0, funding_evidence: null, funded: false };
+    await reconcileFundingHolds(source, BOXES[0]);
+    await guarded.wallet();
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(10_000_000);
+    sats = 50_000;
+    state = { ...state, current_step: 'funding-seen', funding_amount_sats_received: 10_000, funded: true };
     await reconcileFundingHolds(source, BOXES[0]);
     await guarded.wallet();
     expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(0);

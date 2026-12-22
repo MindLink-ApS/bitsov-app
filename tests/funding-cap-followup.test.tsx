@@ -755,11 +755,11 @@ describe('an invoice that has expired', () => {
 });
 
 describe('the line when waiting requests fill the ceiling', () => {
-  it('names invoices, gifts and deposits, in both languages', () => {
+  it('names invoices, gifts and deposits, and says a deposit never expires, in both languages', () => {
     try {
-      expect(t('fundCapOpen')).toBe('Invoices, gifts and deposits still waiting fill the ceiling. Wait until they are paid or expire.');
+      expect(t('fundCapOpen')).toBe('Invoices, gifts and deposits still waiting fill the ceiling. Invoices and gifts free it when paid or expired, deposits only when paid.');
       setLanguagePref('da');
-      expect(t('fundCapOpen')).toBe('Fakturaer, gaver og indbetalinger, der stadig venter, fylder loftet op. Vent, til de er betalt eller udløbet.');
+      expect(t('fundCapOpen')).toBe('Fakturaer, gaver og indbetalinger, der venter, fylder loftet. Fakturaer og gaver frigiver det, når de er betalt eller udløbet, indbetalinger kun når de er betalt.');
     } finally { setLanguagePref('en'); }
   });
 });

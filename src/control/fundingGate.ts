@@ -96,14 +96,30 @@ export function heldSats(wallet: WalletOverview | null | undefined): number | nu
  *   release may lack sats whose hold is gone; it is stale and gives no room (`fundingGate` with
  *   its `askedSeq`). The funding calls read again instead.
  * - A hold is taken before its request is sent, one funding call at a time.
- * - A hold is released only together with a wallet reading that was asked after its end was
- *   known: its settlement (gift received, deposit funded, invoice paid or failed) or its expiry.
- *   The one exception is a request the box proved it never made: nothing can come in for it.
- * - Holds are kept on this device for all boxes, so another box's holds can only count too much,
- *   and only until they expire.
+ * - A hold is released only by `release(hold, proof)`, and only when `proves` accepts the proof for
+ *   that hold by its own identity. A proof that nothing was made removes it at once; every other
+ *   proof marks it settled, and the next wallet reading asked after that removes it (the reading
+ *   then holds whatever came in).
+ * - Each hold names its box; it counts only there (`openInvoiceMsat`). A request goes to the box
+ *   that was current as it was sent, so that is where anything for it arrives.
+ *
+ * Every release, and what proves that nothing more can arrive for that hold:
+ *
+ * | Hold | Released when | Proof, by the hold's own identity |
+ * |---|---|---|
+ * | any request not yet sent | the box changed while it waited, or the app stopped before it was sent | `not-sent`: it has no `sentAtMs` (stamped just before sending) |
+ * | any request sent | the host or the box refused it | `refused`: `provenNothingMade` on that request's own error |
+ * | invoice | paid or failed | `invoice-ended`: the activity log row with this invoice's id (its bolt11) |
+ * | invoice | past its expiry | `expired`: a reading asked at or after the expiry the box gave (or 1 h after the failure, past the 3600 s the host asks for) |
+ * | gift | received | `gift-received`: that box's status for this payment hash, asked and answered while it was the box |
+ * | gift | past the offer's end | `expired`: the box never lets a gift invoice outlive its offer; an offer without an end is refused before any request |
+ * | deposit start | the box's deposit state | `box-state`: a read of this box sent once this start cannot still change it (after its answer was applied, or `START_WORK_MS` after it was sent when it had none), showing: no record at all (never answered only), funded, a target with another address than this start's, a target of another answered start, or another amount |
+ * | deposit start, answered | a later start answered | `later-start`: a start sent after this one's answer was applied, and answered: the box worked on it after this one |
+ * | box change, restart | never by themselves | a restart keeps every hold; one whose request was out is kept as sent (`orphan`) |
+ *
+ * A deposit has no expiry: the box waits for its target until it is funded or replaced.
  */
-/** `retired`: a deposit target a newer one replaced; it counts until the next reading. */
-type HoldKind = 'invoice' | 'gift' | 'deposit' | 'sending' | 'retired';
+type HoldKind = 'invoice' | 'gift' | 'deposit' | 'sending';
 /**
  * `gen`: this hold's own generation; a reconciliation marks only the generation it asked about.
  * `settledSeq`: the last reading asked when its settlement became known; only a later reading releases it.
@@ -113,9 +129,10 @@ type HoldKind = 'invoice' | 'gift' | 'deposit' | 'sending' | 'retired';
  * `orphan`: its request was out when an earlier run of the app stopped; its lifetime was restarted once.
  */
 /** `started`: a deposit start the box answered; `address`: the target's address in that answer, if it gave one.
- *  `sentAtMs`: when a deposit start was sent to the box. */
+ *  `sentAtMs`: when its request was sent (none: never sent). `answeredRead`: the deposit-state reads sent in this
+ *  run before its answer was applied; a later one shows this start or a newer one. */
 type Hold = { id: string; kind: HoldKind; msat: number; expiresAtMs: number; hash?: string; nodeId?: string; gen?: string; settledSeq?: number;
-  lifeMs?: number; endMs?: number; orphan?: boolean; started?: true; address?: string; sentAtMs?: number };
+  lifeMs?: number; endMs?: number; orphan?: boolean; started?: true; address?: string; sentAtMs?: number; answeredRead?: number };
 let holdCounter = 0;
 const newGen = () => `${Date.now().toString(36)}.${(holdCounter += 1).toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
 const HOLDS_KEY = 'bitsov.funding-holds';
@@ -127,10 +144,8 @@ const UNKNOWN_HOLD_MS = 3_600_000;
  * So its hold has no expiry; it ends only when the box shows it funded or no longer its target.
  */
 const NEVER = Number.MAX_SAFE_INTEGER;
-/** A deposit hold the box may still wait for (not one saved by an earlier version, which ends at its time). */
-const waitsWithBox = (h: Hold) => h.kind === 'deposit' && h.expiresAtMs === NEVER;
 /** Its start was answered: the box worked on it before any start sent after that answer. */
-const answered = (h: Hold) => h.kind === 'deposit' && (h.started === true || h.expiresAtMs !== NEVER);
+const answered = (h: Hold) => h.kind === 'deposit' && h.started === true;
 const FUND_START_PENDING = 'sending:fundStart:';
 /**
  * How long after it was sent a deposit start may still be worked on at the box: the host gives up on a request
@@ -138,9 +153,50 @@ const FUND_START_PENDING = 'sending:fundStart:';
  * answer "no deposit record" and make the target a moment later, so an empty answer proves nothing.
  */
 export const START_WORK_MS = 30_000;
-/** When a start was sent. One saved before it was stamped was never sent (stamped just before it is), so its
- *  hold's own time, which is earlier, is safe to count from. */
-const sentAt = (h: Hold) => h.sentAtMs ?? (Number(h.id.slice(FUND_START_PENDING.length).split(':')[0]) || 0);
+/** Deposit-state reads sent in this run, in order (`answeredRead`). */
+let stateReads = 0;
+type FundStateAnswer = { funded?: unknown; funding_address?: unknown; funding_amount_sats_required?: unknown } | null | undefined;
+
+/** The only ways a hold may end (see the table above). */
+type Proof =
+  | { kind: 'not-sent' }
+  | { kind: 'refused'; error: unknown }
+  | { kind: 'invoice-ended'; id: string }
+  | { kind: 'gift-received'; box: string; hash: string }
+  | { kind: 'expired'; atMs: number }
+  | { kind: 'box-state'; box: string; read: number; askedAtMs: number; state: FundStateAnswer; answeredAddresses: ReadonlySet<string> }
+  | { kind: 'later-start'; box: string; answeredBefore: ReadonlySet<string | undefined> };
+
+/** Whether this proof shows that nothing more can arrive for this hold. */
+function proves(h: Hold, p: Proof): boolean {
+  switch (p.kind) {
+    case 'not-sent': return h.kind === 'sending' && h.sentAtMs === undefined;
+    case 'refused': return h.kind === 'sending' && provenNothingMade(p.error);
+    case 'invoice-ended': return h.kind === 'invoice' && h.id === p.id;
+    case 'gift-received': return h.kind === 'gift' && !!h.hash && h.hash === p.hash && h.nodeId === p.box;
+    // Deposits have no expiry (`NEVER`), so time alone never ends one.
+    case 'expired': return h.kind !== 'deposit' && h.expiresAtMs !== NEVER && h.expiresAtMs <= p.atMs;
+    case 'later-start': return answered(h) && h.nodeId === p.box && p.answeredBefore.has(h.gen);
+    case 'box-state': {
+      if (h.kind !== 'deposit' || h.nodeId !== p.box) return false;
+      // The read must show this start or a newer one, never an older state: sent after this start's answer was
+      // applied, or (no answer) once the box can no longer be working on it.
+      const shows = h.started ? (h.answeredRead ?? 0) < p.read : h.sentAtMs !== undefined && p.askedAtMs >= h.sentAtMs + START_WORK_MS;
+      if (!shows) return false;
+      const st = p.state;
+      // No record at all: a start never answered was never made. An answered one was made: no proof.
+      if (st === null || st === undefined) return !h.started;
+      // The box's one target is funded: if it is this start's, it is in the balance; if not, this one was replaced.
+      if (st.funded === true) return true;
+      const target = typeof st.funding_address === 'string' && st.funding_address ? st.funding_address : null;
+      if (target !== null && h.address !== undefined && target !== h.address) return true;
+      if (target !== null && h.address === undefined && p.answeredAddresses.has(target)) return true;
+      // The box records the amount it was asked for: another amount is another start's target.
+      const required = st.funding_amount_sats_required;
+      return typeof required === 'number' && required * 1000 !== h.msat;
+    }
+  }
+}
 const [holds, setHolds] = createSignal<Hold[]>(readHolds());
 /**
  * The saved holds, as a run of the app starts.
@@ -156,6 +212,10 @@ function readHolds(): Hold[] {
     return Array.isArray(raw)
       ? raw.filter((h) => h && typeof h.id === 'string' && typeof h.kind === 'string' && known(h.msat) > 0 && known(h.expiresAtMs) > 0)
         .map((h: Hold) => (h.settledSeq === undefined ? h : { ...h, settledSeq: 0 }))
+        // A request never sent when the app stopped: nothing can come in for it (`not-sent`).
+        .filter((h: Hold) => !proves(h, { kind: 'not-sent' }))
+        // Reads are counted again in this run: every read from now on is sent after every answer applied before.
+        .map((h: Hold) => (h.answeredRead === undefined ? h : { ...h, answeredRead: 0 }))
         // A deposit start that was out when the app stopped: the box may wait for it, as for one never answered.
         .map((h: Hold) => (h.kind === 'sending' && h.id.startsWith(FUND_START_PENDING) && h.nodeId ? { ...h, kind: 'deposit' as const, expiresAtMs: NEVER, orphan: true } : h))
         .map((h: Hold) => (h.kind !== 'sending' || h.orphan || !h.lifeMs ? h
@@ -174,16 +234,27 @@ function saveHolds(next: Hold[]): void {
 // What this run read at its start is saved at once, so a restarted lifetime is restarted only once.
 saveHolds(holds());
 const putHold = (hold: Hold) => saveHolds([...holds().filter((h) => h.id !== hold.id), { ...hold, gen: hold.gen ?? newGen() }]);
-/** Only for a request the box proved it never made. */
-const dropProvenNothing = (id: string) => { if (holds().some((h) => h.id === id)) saveHolds(holds().filter((h) => h.id !== id)); };
+
+/**
+ * The one way a hold ends. Only a proof `proves` accepts for that exact hold (id and generation) counts.
+ * Nothing made (`not-sent`, `refused`): removed now. Otherwise settled: the next reading asked after it removes it.
+ */
+function release(h: Hold, proof: Proof): boolean {
+  if (!proves(h, proof)) return false;
+  const same = (x: Hold) => x.id === h.id && x.gen === h.gen;
+  if (proof.kind === 'not-sent' || proof.kind === 'refused') saveHolds(holds().filter((x) => !same(x)));
+  else markSettled(same);
+  return true;
+}
+const releaseId = (id: string, proof: Proof) => { const h = holds().find((x) => x.id === id); return h ? release(h, proof) : false; };
 
 /**
  * One deposit start at a time, from its request until its answer has been applied or the call has
  * failed. Turns are taken in the order the calls took their room. The host gives every request an
  * answer or an error within its own timeout (15 s), so a turn always ends; if the app stops
  * instead, the next run starts with no turn taken and the request's hold is an orphan
- * (`readHolds`). A start that failed without proof keeps its hold, as `sending`, for a day from the
- * failure.
+ * (`readHolds`). A start that failed without a proof that nothing was made becomes a deposit hold
+ * with no answer: it has no end of its own, and ends only by a `box-state` proof (see the table).
  */
 let depositTurn: Promise<void> = Promise.resolve();
 /** Waits for the turn; the returned function ends it. */
@@ -214,7 +285,7 @@ function markSettled(match: (h: Hold) => boolean): void {
 /** An invoice the activity log reports paid or failed is settled: known now. */
 function noteLoggedSettlements(): void {
   const done = new Set(loggedActivity().filter((a) => a.kind === 'invoice' && (a.status === 'paid' || a.status === 'failed')).map((a) => a.id));
-  if (done.size) markSettled((h) => h.kind === 'invoice' && done.has(h.id));
+  for (const id of done) releaseId(id, { kind: 'invoice-ended', id });
 }
 
 /** One wallet reading, with the order it was asked in. */
@@ -241,7 +312,7 @@ export async function readWallet(read: () => Promise<WalletOverview>, sameBox: (
   const wallet = await read().catch((e: unknown) => { error = e; return null; });
   if (wallet && !sameBox()) return { askedSeq, askedAtMs, wallet: null, error: boxChanged() };
   if (wallet) {
-    const ends = (h: Hold) => !inFlight.has(h.id) && ((h.settledSeq !== undefined && h.settledSeq < askedSeq) || h.expiresAtMs <= askedAtMs);
+    const ends = (h: Hold) => !inFlight.has(h.id) && ((h.settledSeq !== undefined && h.settledSeq < askedSeq) || proves(h, { kind: 'expired', atMs: askedAtMs }));
     if (holds().some(ends)) {
       saveHolds(holds().filter((h) => !ends(h)));
       lastReleaseSeq = Math.max(lastReleaseSeq, askedSeq);
@@ -260,6 +331,7 @@ export function resetSponsorAsks(): void { saveHolds([]); lastReleaseSeq = askSe
 export function restartForTests(): void {
   askSeq = 0;
   lastReleaseSeq = 0;
+  stateReads = 0;
   inFlight.clear();
   depositTurn = Promise.resolve();
   saveHolds(readHolds());
@@ -298,15 +370,14 @@ export async function reconcileFundingHolds(
   const box = norm(nodeId);
   if (!box) return;
   const still = () => norm(current()) === box;
-  // Each answer settles only the exact hold (id and generation) it was asked about, so a hold
+  // Each answer settles only the exact hold (id and generation) it was asked about (`release`), so a hold
   // replaced while the read was out is never settled by the older answer.
-  const same = (h: Hold) => (x: Hold) => x.id === h.id && x.gen === h.gen;
   for (const h of holds().filter((x) => x.kind === 'gift' && x.hash && x.nodeId === box)) {
     try {
       if (!still()) return;
       const st = await source.sponsorRequestStatus(h.hash!);
       if (!still()) return;
-      if (st?.state === 'received' && st.payment_hash === h.hash) markSettled(same(h));
+      if (st?.state === 'received' && st.payment_hash === h.hash) release(h, { kind: 'gift-received', box, hash: st.payment_hash });
     } catch { /* unread: the hold stays until it expires */ }
   }
   // The box keeps one deposit target. It answers which (its address) and whether it is funded.
@@ -314,32 +385,13 @@ export async function reconcileFundingHolds(
   if (deposits.length && source.fundState) {
     try {
       if (!still()) return;
-      // When the read is sent: a start it can judge is one the box can no longer be working on by then.
+      // When the read is sent, in time and in order: `proves` judges only starts it can show.
       const askedAtMs = Date.now();
-      const st = await source.fundState();
+      const read = ++stateReads;
+      const state = await source.fundState();
       if (!still()) return;
-      const target = typeof st?.funding_address === 'string' && st.funding_address ? st.funding_address : null;
-      // Asked after every start counted here had ended: an answered one is the box's target or older.
-      const knownTarget = target !== null && deposits.some((h) => h.address === target);
-      for (const h of deposits) {
-        // Funded: the box's target is in the balance now, and every other start of this box is replaced.
-        if (st?.funded === true) markSettled(same(h));
-        // A start never answered: the box has no deposit record (it was never made), its target is one this app
-        // knows the answer to (made after this one, if this one was made at all), or its target waits for another
-        // amount (the box records the amount it was asked for). A target this app never heard of, for this
-        // amount, may be this one: it stays.
-        // Only once the start can no longer be working at the box (`START_WORK_MS`, counted from when it was
-        // sent, before this read was): until then the box may record it after answering this read.
-        else if (waitsWithBox(h) && !h.started) {
-          if (askedAtMs < sentAt(h) + START_WORK_MS) continue;
-          const required = st?.funding_amount_sats_required;
-          const otherAmount = target !== null && typeof required === 'number' && required * 1000 !== h.msat;
-          if (st === null || knownTarget || otherAmount) markSettled(same(h));
-        }
-        // An answered target the box no longer waits for: a newer start replaced it. One answered without an
-        // address cannot be told apart: it stays until funded or replaced by a later answered start.
-        else if (waitsWithBox(h) && h.address !== undefined && target !== null && h.address !== target) markSettled(same(h));
-      }
+      const answeredAddresses = new Set(holds().filter((x) => answered(x) && x.nodeId === box && x.address).map((x) => x.address!));
+      for (const h of deposits) release(h, { kind: 'box-state', box, read, askedAtMs, state, answeredAddresses });
     } catch { /* unread: a deposit hold stays */ }
   }
 }
@@ -478,7 +530,7 @@ export function fundingSource(
           const st = await get().sponsorRequestStatus(hash);
           // An answer that arrives after the box changed may be another box's: it settles nothing.
           if (norm(scope().nodeId) === box && st?.state === 'received' && st.payment_hash === hash) {
-            markSettled((h) => h.kind === 'gift' && h.hash === hash && h.nodeId === box);
+            for (const h of holds().filter((x) => x.kind === 'gift')) release(h, { kind: 'gift-received', box, hash });
           }
           return st;
         };
@@ -523,7 +575,6 @@ export function fundingSource(
         // request was sent. The box worked on them before this one, so this one is the box's target now. A start
         // with no answer is not among them: the box may have worked on it after this one, so it keeps its hold.
         let earlier = new Set<string | undefined>();
-        const replaced = (h: Hold) => key === 'fundStart' && answered(h) && h.nodeId === box && earlier.has(h.gen);
         const pending = `${key === 'fundStart' ? FUND_START_PENDING : `sending:${key}:`}${Date.now()}:${Math.random().toString(36).slice(2)}`;
         // Read the room and take the hold, one call at a time.
         let giftEndsMs: number | null = null;
@@ -555,16 +606,18 @@ export function fundingSource(
             if (gift > room) throw { code: BETA_CAP_REACHED, message: t('fundCapGiftTooBig', capNumber(Math.ceil(gift / 1000)), capNumber(room / 1000)) };
             msat = gift;
             // The box's gift invoice never outlives the offer (node: expiry clamped to the offer's end).
+            // Without an end, nothing would ever prove its invoice over: refused before any request.
             const ends = offer?.starter?.expires_at;
-            giftEndsMs = typeof ends === 'number' && ends > 0 ? ends * 1000 : null;
+            if (typeof ends !== 'number' || !(ends > 0)) throw { code: 'invalid', message: t('fundGiftUnread') };
+            giftEndsMs = ends * 1000;
           }
           // Taken before the request is sent. Without a proven "nothing made" it ends only at its expiry:
           // an invoice's hour (the host asks for 3600 s), the gift offer's end; a deposit target has none (`NEVER`).
           const expiresAtMs = key === 'fundStart' ? NEVER : key === 'sponsorRequest' && giftEndsMs ? giftEndsMs : Date.now() + UNKNOWN_HOLD_MS;
           if (msat > 0) {
             inFlight.add(pending);
-            putHold({ id: pending, kind: 'sending', msat, expiresAtMs,
-              ...(key === 'fundStart' ? { nodeId: box } : { lifeMs: UNKNOWN_HOLD_MS }),
+            putHold({ id: pending, kind: 'sending', msat, expiresAtMs, nodeId: box,
+              ...(key === 'fundStart' ? {} : { lifeMs: UNKNOWN_HOLD_MS }),
               ...(key === 'sponsorRequest' && giftEndsMs ? { endMs: giftEndsMs } : {}) });
           }
           return msat;
@@ -575,20 +628,21 @@ export function fundingSource(
           let result: unknown;
           try {
             // The box changed while this call waited its turn: nothing is sent, and its room goes back.
-            if (!sameBox()) { if (amount > 0) dropProvenNothing(pending); throw changed(); }
+            if (!sameBox()) { if (amount > 0) releaseId(pending, { kind: 'not-sent' }); throw changed(); }
             earlier = new Set(holds().filter((h) => answered(h) && h.nodeId === box).map((h) => h.gen));
-            // Stamped just before it is sent: an empty answer from the box proves nothing until START_WORK_MS after this.
-            if (key === 'fundStart' && amount > 0) { const sentAtMs = Date.now(); saveHolds(holds().map((h) => (h.id === pending ? { ...h, sentAtMs } : h))); }
+            // Stamped just before it is sent: from here on it may have been made (no `not-sent`), and an empty
+            // deposit state proves nothing until START_WORK_MS after this.
+            if (amount > 0) { const sentAtMs = Date.now(); saveHolds(holds().map((h) => (h.id === pending ? { ...h, sentAtMs } : h))); }
             result = await ask(call);
-            // Answered after the box changed: which box made it is unknown. Its hold stays, for no box in particular,
-            // its full time from now, and the answer is not used.
+            // Answered after the box changed: the request was sent to this box (checked as it was sent), so its hold
+            // stays here, its full time from now, and the answer is not used.
             if (!sameBox()) throw changed();
           } catch (e) {
             // Nothing was made: the room goes back. Otherwise the hold stays until it expires, counted from now:
             // the box may have made the request at any point until this answer, so its lifetime starts here at the
             // latest. A gift's hold keeps the offer's end, which the box never goes past. A deposit start becomes a
             // target the box may wait for, with no address: it ends when the box shows it is not waiting for it.
-            if (provenNothingMade(e)) dropProvenNothing(pending);
+            if (releaseId(pending, { kind: 'refused', error: e })) { /* nothing was made */ }
             else if (key === 'fundStart') {
               if (holds().some((h) => h.id === pending)) saveHolds(holds().map((h) => (h.id === pending ? { ...h, kind: 'deposit' as const, nodeId: box, expiresAtMs: NEVER } : h)));
             } else {
@@ -599,13 +653,13 @@ export function fundingSource(
           } finally {
             inFlight.delete(pending);
           }
-          // A new deposit target ends the box's earlier one: settled now, released by the next reading asked after it.
-          const keep: Hold[] = holds().filter((h) => h.id !== pending)
-            .map((h) => (replaced(h) ? { ...h, kind: 'retired' as const, id: `${h.id}:${h.gen ?? ''}`, settledSeq: h.settledSeq ?? askSeq } : h));
+          // A new deposit target ends the box's earlier ones: settled now, released by the next reading asked after it.
+          if (key === 'fundStart' && amount > 0) for (const h of holds()) release(h, { kind: 'later-start', box, answeredBefore: earlier });
+          const keep: Hold[] = holds().filter((h) => h.id !== pending);
           if (key === 'invoiceCreate' && amount > 0) {
             const inv = result as { bolt11?: unknown; amount_msat?: unknown; expires_at_ms?: unknown } | null;
             if (inv && typeof inv.bolt11 === 'string') {
-              keep.push({ gen: newGen(), id: `i:${inv.bolt11.slice(0, 120)}`, kind: 'invoice', msat: known(inv.amount_msat as number) || amount,
+              keep.push({ gen: newGen(), id: `i:${inv.bolt11.slice(0, 120)}`, kind: 'invoice', nodeId: box, msat: known(inv.amount_msat as number) || amount,
                 expiresAtMs: known(inv.expires_at_ms as number) || Date.now() + UNKNOWN_HOLD_MS });
             }
           } else if (key === 'sponsorRequest' && amount > 0) {
@@ -616,8 +670,9 @@ export function fundingSource(
             }
           } else if (key === 'fundStart' && amount > 0) {
             const address = (result as { funding_address?: unknown } | null)?.funding_address;
+            const sentAtMs = holds().find((h) => h.id === pending)?.sentAtMs;
             keep.push({ gen: newGen(), id: `d:${box}:${newGen()}`, kind: 'deposit', nodeId: box, msat: amount, expiresAtMs: NEVER, started: true,
-              ...(typeof address === 'string' && address ? { address } : {}) });
+              answeredRead: stateReads, ...(sentAtMs !== undefined ? { sentAtMs } : {}), ...(typeof address === 'string' && address ? { address } : {}) });
           }
           saveHolds(keep);
           return result;
