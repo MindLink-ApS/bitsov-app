@@ -121,3 +121,26 @@ it('the weekly button promises Touch ID only when the host says a sheet will com
     dispose?.(); mount?.remove();
   }
 });
+
+it('after the one approval on the composer card, the card goes and the field says the next press is Send', async () => {
+  const source = setup();
+  let granted = false;
+  source.budgetStatus = async () => ({ ...budget(), node_grant: granted
+    ? { expires_at_ms: Date.now() + 600_000, budget_msat: 17_500_000, remaining_msat: 17_500_000, per_call_max_msat: 700_000, message_per_payment_max_msat: 6_000 } as never
+    : null });
+  source.weeklyOpen = vi.fn(async () => { granted = true; return { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600_000, pending: null, window_ms: 600_000 }; }) as never;
+  await vi.waitFor(() => expect($('[data-weekly-later]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-weekly-later]')!.click();
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
+  const input = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+  input.value = 'hello'; input.dispatchEvent(new Event('input', { bubbles: true }));
+  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+  $<HTMLButtonElement>('[data-send]')!.click();
+  await vi.waitFor(() => expect($('[data-weekly-composer] [data-weekly-ask]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-weekly-composer] [data-weekly-ask]')!.click();
+  await vi.waitFor(() => expect(source.weeklyOpen).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect($('[data-weekly-composer]')).toBeNull(), { timeout: 4000 });
+  await vi.waitFor(() => expect(text('[data-composer-note]')).toBe('The weekly budget is approved. Press Send to send your message.'));
+  expect(input.value).toBe('hello');
+  expect(source.send).not.toHaveBeenCalled();
+});

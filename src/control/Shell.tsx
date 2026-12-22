@@ -7168,6 +7168,13 @@ function Composer(props: {
   // A request refused for an unsaved recovery phrase: the same line, note and button as Receive.
   const [wordsHeld, setWordsHeld] = createSignal(false);
   const [weeklyHere, setWeeklyHere] = createSignal(false);
+  // The weekly budget asked for here is approved and open: its card goes, and the one thing left
+  // to press is Send (the words stayed in the field). Said once, in the field's own note.
+  createEffect(on(() => weeklyHere() && props.actions.weeklyNeeded?.() === false, (done) => {
+    if (!done) return;
+    setWeeklyHere(false);
+    setNote(tr('weeklyApprovedPressSend'));
+  }, { defer: true }));
   // pay
   const [payKind, setPayKind] = createSignal<'invoice' | 'keysend'>('invoice');
   const [bolt11, setBolt11] = createSignal('');
@@ -8036,6 +8043,8 @@ function Composer(props: {
    * fee ceiling (which stays behind ⓘ). Not while the reply line or a price problem says it.
    */
   const pressMax = (): { msat: number; text: string; first: boolean } | null => {
+    // Said for a message being written: an empty field promises nothing.
+    if (!draft().trim()) return null;
     const first = firstMessageMax();
     if (first) return { ...first, first: true };
     if (room() || readmit() || gatedFirst() || priceProblem() || mode() !== 'message') return null;
@@ -9949,7 +9958,7 @@ function Composer(props: {
       {/* Written to by card: their box does not let them answer until they are listed, and no box can be
           told so by the first message yet (a signed admit-reply line waits on the owner). Said before the
           press, with the one way that works today. Not for someone this box invited. */}
-      <Show when={mode() === 'message' && !room() && doorWanted() && !readmit() && !invitePending(props.ownId, target()) && !notReachedSinceInvite(props.ownId, target()) && props.actions.openInviteFor ? target() : null}>
+      <Show when={mode() === 'message' && draft().trim() !== '' && !room() && doorWanted() && !readmit() && !invitePending(props.ownId, target()) && !notReachedSinceInvite(props.ownId, target()) && props.actions.openInviteFor ? target() : null}>
         {(peer) => <p class="hint" data-card-answer-needs-invite>
           {tr('cardAnswerNeedsInvite', moneyWho())}{' '}
           <button type="button" class="link" data-card-make-invite onClick={() => props.actions.openInviteFor?.(peer())}>{tr('cardMakeInvite')}</button>
