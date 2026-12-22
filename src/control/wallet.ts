@@ -54,6 +54,8 @@ const USABLE_KEY = 'bitsov.channels.usable.v1';
 const MAX_USABLE = 100;
 const MAX_BOXES = 10;
 const boxId = (box: string | null | undefined) => (box ?? '').trim().toLowerCase();
+/** The same box, however its id is written; a box not known yet is no box. */
+export const sameBox = (a: string | null | undefined, b: string | null | undefined): boolean => boxId(a) !== '' && boxId(a) === boxId(b);
 let usable: Map<string, string[]> | null = null;
 const usableByBox = (): Map<string, string[]> => {
   if (usable) return usable;

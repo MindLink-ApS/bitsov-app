@@ -92,7 +92,7 @@ import './payPanel.css';
 import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
-import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, rememberUsable, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
+import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, rememberUsable, sameBox, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
@@ -1240,7 +1240,7 @@ export function ControlCenter(props: Props) {
     return attempt('wallet', () => source.wallet().catch((e: unknown) => {
       if (current() && asActionError(e).code === 'not_ready') setWallet(null);
       throw e;
-    }), value => { watchWalletAt = Date.now(); if (box === ownId()) rememberUsable(value, box); setWallet(value); setWalletKnown(true); },
+    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) rememberUsable(value, box); setWallet(value); setWalletKnown(true); },
       () => setWalletKnown(false), current);
   };
   // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the

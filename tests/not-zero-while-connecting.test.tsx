@@ -199,6 +199,20 @@ describe('on the pages', () => {
     expect(localStorage.getItem('bitsov.channels.usable.v1') ?? '').not.toContain('c1');
   });
 
+  it('the same box with its id written another way is the same box: its read is kept', async () => {
+    let answer: (w: WalletOverview) => void = () => {};
+    const source = sampleSource({ firstLiveMs: 1e9 });
+    source.wallet = () => new Promise((done) => { answer = done; });
+    const [box, setBox] = createSignal(BOX);
+    mount = document.createElement('div'); document.body.appendChild(mount);
+    dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={box()} firstRun={<span />} />, mount);
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-profile]')?.disabled).toBe(false));
+    const asked = answer;
+    setBox(` ${BOX.toUpperCase()} `);
+    asked(up());
+    await vi.waitFor(() => expect(spendNow(away(), false, BOX)).toBe('connecting'));
+  });
+
   it.each([['en', 'Connecting'], ['da', 'Får forbindelse']] as const)('the menu says it is connecting, with no figure (%s)', async (lang, word) => {
     rememberUsable(up(), SAMPLE_OWN_ID);
     now = away();
