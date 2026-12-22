@@ -5642,6 +5642,19 @@ fn do_first_contact_cancel(state: &NodeState, id: &str) {
     if pending.as_ref().is_some_and(|p| p.view.id == id) { *pending = None; }
 }
 
+/// The person cancelled this approval: it goes, and with it this device's "message only" mark
+/// for the same contact, so files to them are not refused until a mark that no longer has an
+/// approval behind it runs out. The internal cleanup after a send attempt
+/// (`do_first_contact_cancel`) keeps the mark.
+fn do_first_contact_cancel_by_person(state: &NodeState, id: &str) {
+    let recipient = state.owner_contact.lock().unwrap().as_ref().filter(|p| p.view.id == id).map(|p| p.view.request.recipient.clone());
+    do_first_contact_cancel(state, id);
+    let Some(recipient) = recipient else { return };
+    if first_contact_self::mark(state).is_some_and(|a| a.recipient.eq_ignore_ascii_case(&recipient)) {
+        first_contact_self::set_mark(state, None);
+    }
+}
+
 /// Our node already holds an active E2EE session with `recipient`: the node,
 /// not this client, admitted that contact, so a send there is no first contact
 /// at the node (it asks for a first-contact grant only without a session). An
@@ -5745,7 +5758,7 @@ async fn do_first_contact_status_for(state: &NodeState, id: &str, recipient: Opt
 #[tauri::command(rename_all = "snake_case")]
 async fn first_contact_cancel(window: WebviewWindow<impl tauri::Runtime>, state: State<'_, NodeState>, id: String) -> Result<(), ActionError> {
     reject_sealed_window(&window)?;
-    do_first_contact_cancel(state.inner(), &id);
+    do_first_contact_cancel_by_person(state.inner(), &id);
     Ok(())
 }
 
@@ -33297,6 +33310,36 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         do_first_contact_cancel(&node.state, &ok.id);
         assert_eq!(do_first_contact_request(&node.state, C, 100_001, Some(200_000)).await.unwrap_err().code, "grant_per_call");
         assert!(!node.posts().iter().any(|(p, _)| p == "/messages/compose"));
+    }
+
+    /// A first-contact approval the person cancels takes this device's "message only" mark with
+    /// it: files to that contact are no longer refused. The internal cleanup after a send attempt
+    /// (the device guard) keeps the mark, so a failed message never frees the box's authority for a file.
+    #[tokio::test]
+    async fn a_cancelled_first_contact_takes_its_message_only_mark_with_it() {
+        let (node, _dir, g1) = g1_node(&["read", "receive"]);
+        let mut grant = g1_grant(3600, 400_000, 400_000);
+        grant["per_call_max_msat"] = 700_000.into();
+        grant["message_per_payment_max_msat"] = grant::MESSAGING_PER_CALL_MAX_MSAT.into();
+        *g1.grant.lock().unwrap() = grant;
+        *g1.first_contact.lock().unwrap() =
+            Some((200, serde_json::json!({"recipient": C, "max_total_msat": 10_000, "expires_at": now_unix() + 120})));
+        g1_approved(&node, 500_000).await;
+        let armed = || owner_contact::Armed { grant_op_id: "g".into(), recipient: C.into(), max_total_msat: 10_000, expires_at_ms: now_ms() + 120_000 };
+        // The internal cleanup keeps it.
+        let ok = do_first_contact_request(&node.state, C, 10_000, Some(10_000)).await.unwrap().unwrap();
+        first_contact_self::set_mark(&node.state, Some(armed()));
+        do_first_contact_cancel(&node.state, &ok.id);
+        assert_eq!(first_contact_self::refuse_file(&node.state, C).unwrap_err().code, "owner_only");
+        // The person's cancel takes it.
+        let ok = do_first_contact_request(&node.state, C, 10_000, Some(10_000)).await.unwrap().unwrap();
+        do_first_contact_cancel_by_person(&node.state, &ok.id);
+        assert!(node.state.owner_contact.lock().unwrap().is_none());
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
+        // A cancel of another id, or for another contact, leaves a mark alone.
+        first_contact_self::set_mark(&node.state, Some(armed()));
+        do_first_contact_cancel_by_person(&node.state, "someone-else");
+        assert_eq!(first_contact_self::refuse_file(&node.state, C).unwrap_err().code, "owner_only");
     }
 
     /// An approved 12-sat first contact whose admission was paid before the
