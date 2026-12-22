@@ -132,6 +132,18 @@ pub(crate) fn not_done(asked: &Asked, cause: &ActionError) -> ActionError {
     error
 }
 
+/// The box refused to state the act. One refusal has plain words: a second
+/// invite for someone who already has an open one (refused before Touch ID).
+fn asked_refusal(asked: &Asked, e: ActionError) -> ActionError {
+    if matches!(asked, Asked::InviteCreate { .. }) && e.message.contains("pending invite already exists") {
+        return ActionError::new(
+            "invite_pending",
+            "This person already has an open invite from you. Send them that link, or cancel it first. Nothing was asked.",
+        );
+    }
+    e
+}
+
 fn changed() -> ActionError {
     ActionError::new("approval_changed", "The invite changed after it was shown. Nothing was signed.")
 }
@@ -251,7 +263,7 @@ pub(crate) async fn ask_with(state: &NodeState, client: &str, asked: Asked) -> R
         Asked::InviteCancel { invite_id } => Some(invitee_of(state, invite_id).await?),
         _ => None,
     };
-    let value = owner_approval::create(state, asked.body()).await?;
+    let value = owner_approval::create(state, asked.body()).await.map_err(|e| asked_refusal(&asked, e))?;
     let view = checked(&value, client, &asked, expected.as_deref())?;
     Ok(Ask {
         op_id: view.op_id,

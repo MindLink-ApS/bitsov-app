@@ -38,6 +38,8 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Invalid approval operation id.', 'Godkendelsen har et ugyldigt id.'],
   ['Invalid owner approval request.', 'Ugyldig anmodning om ejerens godkendelse.'],
   ['Invalid invite request.', 'Ugyldig invitationsanmodning.'],
+  ['This person already has an open invite from you. Send them that link, or cancel it first. Nothing was asked.', 'Denne person har allerede en åben invitation fra dig. Send dem det link, eller annullér det først. Intet blev bedt om.'],
+  ['Your box must approve this contact first, and it needs an update before this Mac can do that. Nothing was sent.', 'Din boks skal godkende denne kontakt først, og den skal opdateres, før denne Mac kan gøre det. Intet blev sendt.'],
   ['No invite was made. Press again to ask your box anew.', 'Der blev ikke lavet nogen invitation. Tryk igen for at spørge din boks på ny.'],
   ['The invite was not accepted. Press again to ask your box anew.', 'Invitationen blev ikke accepteret. Tryk igen for at spørge din boks på ny.'],
   ['The invite was not cancelled. Press again to ask your box anew.', 'Invitationen blev ikke annulleret. Tryk igen for at spørge din boks på ny.'],

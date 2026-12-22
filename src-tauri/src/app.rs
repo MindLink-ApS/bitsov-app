@@ -119,6 +119,7 @@ mod owner_approval;
 mod weekly_budget;
 #[path = "first_contact_self.rs"]
 mod first_contact_self;
+#[path = "own_invite.rs"]
 mod own_invite;
 #[path = "owner_contact.rs"]
 mod owner_contact;
@@ -8447,6 +8448,11 @@ async fn do_message_send_inner(
         // it from the budget only for a contact its grant budgets; this one it
         // does not, so the owner confirms once, on the door card.
         Err(e) if e.code == "grant_first_contact" && node_ok.is_none() => {
+            // A Mac that holds its own box's owner key, on a box that takes
+            // none of its approvals locally: no OK can be given from here.
+            if own_box_mac(state) && !node_offers(state, owner_approval::LOCAL_SELF_CAPABILITY).await {
+                return Err(own_box_first_contact_needs_update().for_operation(e.operation_id.as_deref()));
+            }
             return Err(readmission_needs_ok().for_operation(e.operation_id.as_deref()));
         }
         other => other?,
@@ -8535,6 +8541,18 @@ fn take_readmission_ask(state: &NodeState, peer: &str, max_msat: u64) -> Option<
     let mut ask = state.readmission_ask.lock().unwrap();
     let matches = ask.as_ref().is_some_and(|a| a.node_id == node_id && a.peer == peer && a.total_msat == max_msat && a.expires_at_ms > now_ms());
     if matches { ask.take() } else { None }
+}
+
+/// This Mac runs its own box: paired locally and holding its enrolled owner key.
+fn own_box_mac(state: &NodeState) -> bool {
+    !state.remote_mode.load(Ordering::SeqCst) && owner_approval::registered_key(state).is_ok()
+}
+
+fn own_box_first_contact_needs_update() -> ActionError {
+    ActionError::new(
+        "box_needs_update",
+        "Your box must approve this contact first, and it needs an update before this Mac can do that. Nothing was sent.",
+    )
 }
 
 fn readmission_needs_ok() -> ActionError {
@@ -8772,7 +8790,7 @@ async fn do_payment_keysend(
 /// A refusal for want of the owner, on a Mac that holds its own box's owner
 /// key: "ask the person who set it up" is not true there, the box is too old.
 fn own_box_refusal(state: &NodeState, error: ActionError) -> ActionError {
-    if error.code == "owner_only" && !state.remote_mode.load(Ordering::SeqCst) && owner_approval::registered_key(state).is_ok() {
+    if error.code == "owner_only" && own_box_mac(state) {
         return own_invite::needs_update();
     }
     error
@@ -32124,6 +32142,9 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 "POST" if p == "/pair/approval-request" => {
                     let asked: serde_json::Value = serde_json::from_str(b).unwrap();
                     let terms = &asked["terms"];
+                    if asked["kind"] == "invite_create" && terms["invitee_pubkey"] == D {
+                        return (409, r#"{"error":"pending invite already exists for this invitee; revoke it before re-issuing"}"#.into());
+                    }
                     let (kind, peer, address, expiry, invite) = match asked["kind"].as_str().unwrap() {
                         "invite_create" => ("invite_create", terms["invitee_pubkey"].as_str().unwrap().to_owned(), terms["addr"].as_str().unwrap().to_owned(), terms["expiry_unix"].as_u64().unwrap(), "-".to_owned()),
                         "invite_accept" => ("invite_accept", inviter.to_owned(), INV_ADDR.to_owned(), 1_900_000_000, blake3::hash(terms["token"].as_str().unwrap().as_bytes()).to_hex().to_string()),
@@ -32262,6 +32283,16 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         // The used-up operation is not signed again: a second press on it is refused before Touch ID.
         assert!(own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked, |_, _| -> std::future::Ready<Result<String, ActionError>> { unreachable!("no Touch ID for a used-up operation") }).await.is_err());
         assert_eq!(inv_signed(&node), 1);
+    }
+
+    /// A second invite for someone with an open one: refused when asking,
+    /// before Touch ID, in plain words.
+    #[tokio::test]
+    async fn own_box_second_invite_for_the_same_person_is_said_plainly() {
+        let (node, _dir) = inv_node(true, D, None, false);
+        let e = own_invite::ask_with(&node.state, "c1", own_invite::create_terms(D, INV_ADDR, 72).unwrap()).await.unwrap_err();
+        assert_eq!(e.code, "invite_pending");
+        assert_eq!(inv_signed(&node), 0);
     }
 
     /// Without the capability (today's box) nothing is asked or signed, and
