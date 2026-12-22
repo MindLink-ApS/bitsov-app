@@ -15,6 +15,7 @@ const commands = (raw: string): string[] =>
  */
 const desktopOnly: Record<string, string> = {
   'allow-app-quit': 'quits BitSov, box first, when the box on this computer did not start or has stopped; a phone runs no box',
+  'allow-quit-hold': 'a computer asks about an unsent message before BitSov quits; a phone app is closed by the phone',
 };
 
 /**

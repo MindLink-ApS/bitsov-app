@@ -226,7 +226,7 @@ pub async fn approve(
         }
     };
     let signature = sign_checked(&view, &client, displayed_message, |message, reason| {
-        device_sign(blob, message, reason)
+        device_sign_on_box(state, blob, message, reason)
     })
     .await?;
     // Refresh may occur during the biometric prompt. Never submit under a

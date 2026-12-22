@@ -1,3 +1,4 @@
+import { pageBox } from './helpers/pageBox';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import App from '../src/App';
@@ -351,6 +352,7 @@ function stubHost(overrides: Record<string, Reply> = {}, network: string | null 
   vi.stubGlobal('__TAURI_INTERNALS__', {
     transformCallback: () => 1,
     invoke: (cmd: string, args?: Record<string, unknown>) => {
+      args = pageBox(args);
       calls.push({ cmd, args });
       const reply = REPLIES[cmd];
       if (!reply) return Promise.reject(new Error(`unexpected ${cmd}`));

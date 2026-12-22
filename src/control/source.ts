@@ -87,6 +87,8 @@ export type RemoteImportView = {
 
 export interface Source {
   readonly mode: 'node' | 'sample';
+  /** This source for one box: what it spends or signs is meant for that box and no other. */
+  forBox?(box: string | null): Source;
   // first run
   nodeStatus(): Promise<NodeStatus>;
   nodeUnlock(): Promise<void>;
@@ -97,7 +99,13 @@ export interface Source {
   /** Fresh Mac only: the owner's explicit choice to create a node (recovery phrase and wallet) here. */
   nodeSetupLocal(confirmed: boolean): Promise<void>;
   /** Quit BitSov as Cmd-Q does, box first (a computer only). */
-  appQuit(): Promise<void>;
+  /**
+   * Quit as Cmd-Q does, box first. While something typed is not sent the host asks the page
+   * first (`quit-asked`), unless `anyway`: the owner has answered that question.
+   */
+  appQuit(anyway?: boolean): Promise<void>;
+  /** Tell the host whether quitting would lose typed text. Also this page's answer that it heard `quit-asked`. */
+  quitHold(unsent: boolean): Promise<void>;
   nodeRepairInitialized(confirmed: boolean): Promise<void>;
   nodeRepairPriceFloor(confirmed: boolean): Promise<void>;
   pairingStatus(): Promise<PairingView>;
@@ -312,7 +320,17 @@ export interface Source {
 
 export const LIVE_EVENT = 'node-live';
 
-export const hostSource: Source = {
+/**
+ * The host as one box's page speaks to it. Every command that spends, signs or opens
+ * spending names the box it is meant for, and the host refuses it, unpaid, when the app
+ * is on another one (`other_box`). A page that names none is refused as well.
+ */
+const hostSourceFor = (box: string | null): Source => {
+  const onBox = <T,>(command: string, args: Record<string, unknown> = {}) => invoke<T>(command, { ...args, box_id: box });
+  // The host's own naming: these four take their arguments in camel case.
+  const onBoxCamel = <T,>(command: string, args: Record<string, unknown>) => invoke<T>(command, { ...args, boxId: box });
+  return {
+  forBox: hostSourceFor,
   mode: 'node',
   nodeStatus: () => invoke<NodeStatus>('node_status'),
   nodeUnlock: () => invoke<void>('node_unlock'),
@@ -339,13 +357,14 @@ export const hostSource: Source = {
   },
   remoteAccessReplace: (link) => invoke<RemoteImportView>('remote_access_connect', { link }),
   nodeSetupLocal: (confirmed) => invoke<void>('node_setup_local', { confirmed }),
-  appQuit: () => invoke<void>('app_quit'),
+  appQuit: (anyway = false) => invoke<void>('app_quit', { anyway }),
+  quitHold: (unsent) => invoke<void>('quit_hold', { unsent }),
   nodeRepairInitialized: (confirmed) => invoke<void>('node_repair_initialized', { confirmed }),
   nodeRepairPriceFloor: (confirmed) => invoke<void>('node_repair_price_floor', { confirmed }),
   identityRestore: (mnemonic) => invoke<RestoreOutcome>('identity_restore', { mnemonic }),
   fundState: () => invoke<FundState | null>('fund_state'),
-  fundStart: (sats) => invoke<FundState>('fund_start', { funding_amount_sats: sats }),
-  fundingAddress: () => invoke<FundingAddress>('funding_address'),
+  fundStart: (sats) => onBox<FundState>('fund_start', { funding_amount_sats: sats }),
+  fundingAddress: () => onBox<FundingAddress>('funding_address'),
   nodeOverview: () => invoke<NodeOverview>('node_overview'),
   peers: () => invoke<Peer[]>('peers_list'),
   rooms: () => invoke<Room[]>('rooms_list'),
@@ -362,7 +381,7 @@ export const hostSource: Source = {
   frontDoorRead: (text) => invoke<FrontDoor>('front_door_read', { text }),
   frontDoorOpen: (text, allowLocal) => invoke<FrontDoor>('front_door_open', { text, allow_local: allowLocal }),
   frontDoorPublish: (fields) =>
-    invoke<FrontDoor>('front_door_publish', {
+    onBox<FrontDoor>('front_door_publish', {
       fields: {
         display_name: fields.display_name,
         tagline: fields.tagline ?? '',
@@ -379,17 +398,17 @@ export const hostSource: Source = {
     }),
   frontDoorHashBytes: (bytesB64) => invoke<string>('front_door_hash_bytes', { bytes_b64: bytesB64 }),
   porchQuote: (peer, path) => invoke<PaymentQuote>('porch_quote', { peer, path }),
-  porchRead: (peer, path, maxMsat) => invoke<PorchRead>('porch_read', { peer, path, max_msat: maxMsat }),
+  porchRead: (peer, path, maxMsat) => onBox<PorchRead>('porch_read', { peer, path, max_msat: maxMsat }),
   porchCards: () => invoke<PorchCard[]>('porch_cards'),
   sponsorStatus: () => invoke<SponsorStatus>('sponsor_status'),
-  sponsorOffer: () => invoke<Introduction>('sponsor_offer'),
-  sponsorCandidate: (request) => invoke<SponsorCandidate>('sponsor_candidate', { request }),
-  sponsorOwnerApproval: (candidate, code) => invoke<SponsorOwnerApproval>('sponsor_owner_approval', { candidate, code }),
-  sponsorReconcile: (introId) => invoke<void>('sponsor_reconcile', { intro_id: introId }),
-  sponsorCancel: (introId) => invoke<void>('sponsor_cancel', { intro_id: introId }),
-  sponsorRequest: (text) => invoke<FundingAsk>('sponsor_request', { text }),
+  sponsorOffer: () => onBox<Introduction>('sponsor_offer'),
+  sponsorCandidate: (request) => onBox<SponsorCandidate>('sponsor_candidate', { request }),
+  sponsorOwnerApproval: (candidate, code) => onBox<SponsorOwnerApproval>('sponsor_owner_approval', { candidate, code }),
+  sponsorReconcile: (introId) => onBox<void>('sponsor_reconcile', { intro_id: introId }),
+  sponsorCancel: (introId) => onBox<void>('sponsor_cancel', { intro_id: introId }),
+  sponsorRequest: (text) => onBox<FundingAsk>('sponsor_request', { text }),
   sponsorRequestStatus: (paymentHash) => invoke<FundingStatus>('sponsor_request_status', { payment_hash: paymentHash }),
-  firstContactRequest: (recipient, maxMsat, budgetMsat) => invoke<OwnerContactApproval | null>('first_contact_request', { recipient, max_msat: maxMsat, contact_budget_msat: budgetMsat ?? null }),
+  firstContactRequest: (recipient, maxMsat, budgetMsat) => onBox<OwnerContactApproval | null>('first_contact_request', { recipient, max_msat: maxMsat, contact_budget_msat: budgetMsat ?? null }),
   firstContactStatus: (id, recipient, maxMsat) => invoke<OwnerContactApproval>('first_contact_status', { id, recipient: recipient ?? null, max_msat: maxMsat ?? null }),
   firstContactCancel: (id) => invoke<void>('first_contact_cancel', { id }),
   wallet: () => invoke<WalletOverview>('payments_overview'),
@@ -402,64 +421,64 @@ export const hostSource: Source = {
   // Keep request_id and granted_op exactly as returned by the host.
   spendStatus: () => invoke<SpendView>('spend_status'),
   spendRequest: (proposal) => proposal === undefined
-    ? invoke<SpendView>('spend_request')
-    : invoke<SpendView>('spend_request', typeof proposal === 'string' ? { call_peer: proposal } : { budget_msat: proposal }),
+    ? onBox<SpendView>('spend_request')
+    : onBox<SpendView>('spend_request', typeof proposal === 'string' ? { call_peer: proposal } : { budget_msat: proposal }),
   spendLock: () => invoke<SpendView>('spend_lock'),
   spendCancel: () => invoke<SpendView>('spend_cancel'),
   addDevice: input => invoke<AddView>('add_device', { input }),
   joinDevice: input => invoke<JoinView>('join_device', { input }),
   deviceKeyStatus: () => invoke<DeviceView>('device_key_status'),
-  deviceKeyRegister: () => invoke<DeviceView>('device_key_register'),
-  approvalRequest: (request) => invoke<ApprovalView>('owner_approval_request', { request }),
+  deviceKeyRegister: () => onBox<DeviceView>('device_key_register'),
+  approvalRequest: (request) => onBoxCamel<ApprovalView>('owner_approval_request', { request }),
   approvalStatus: (opId) => invoke<ApprovalView>('owner_approval_status', { opId }),
   approvalsPending: () => invoke<ApprovalView[]>('owner_approvals_pending'),
-  approvalApprove: (opId, approvalMessage) => invoke<ApprovalView>('owner_approval_approve', { opId, approvalMessage }),
+  approvalApprove: (opId, approvalMessage) => onBoxCamel<ApprovalView>('owner_approval_approve', { opId, approvalMessage }),
   deviceKeys: () => invoke<DeviceKeysView>('owner_device_keys'),
-  weeklySelfApprove: (opId, approvalMessage) => invoke<ApprovalView>('weekly_budget_self_approve', { opId, approvalMessage }),
-  weeklyOpen: () => invoke<SpendView>('weekly_budget_open'),
+  weeklySelfApprove: (opId, approvalMessage) => onBoxCamel<ApprovalView>('weekly_budget_self_approve', { opId, approvalMessage }),
+  weeklyOpen: () => onBox<SpendView>('weekly_budget_open'),
   firstContactSelfApprove: (opId, approvalMessage, recipient, maxMsat, budgetMsat) =>
-    invoke<OwnerContactApproval>('first_contact_self_approve', { opId, approvalMessage, recipient, maxMsat, budgetMsat: budgetMsat ?? null }),
+    onBoxCamel<OwnerContactApproval>('first_contact_self_approve', { opId, approvalMessage, recipient, maxMsat, budgetMsat: budgetMsat ?? null }),
   firstContactSelfWithdraw: () => invoke<void>('first_contact_self_withdraw'),
   deviceKeyCancel: () => invoke<DeviceView>('device_key_cancel'),
   relationApprove: (peer, budgetMsat, perActMaxMsat) =>
-    invoke<SpendView>('relation_approve', { peer, budget_msat: budgetMsat, per_act_max_msat: perActMaxMsat }),
-  spendReconcile: () => invoke<string>('spend_reconcile'),
+    onBox<SpendView>('relation_approve', { peer, budget_msat: budgetMsat, per_act_max_msat: perActMaxMsat }),
+  spendReconcile: () => onBox<string>('spend_reconcile'),
   opList: (peer) => invoke<OpList>('op_list', { peer: peer ?? null }),
-  opEndCall: (callId, maxMsat) => invoke<OpView>('op_end_call', { call_id: callId, ...(maxMsat === undefined ? {} : { max_msat: maxMsat }) }),
+  opEndCall: (callId, maxMsat) => onBox<OpView>('op_end_call', { call_id: callId, ...(maxMsat === undefined ? {} : { max_msat: maxMsat }) }),
   opRepairCallIndex: (indexId) => invoke<string | null>('op_repair_call_index', { index_id: indexId }),
   send: (recipient, isRoom, plaintext, maxMsat, maxRecipientMsat, firstContactMsat) =>
-    invoke<SendReceipt>('message_send', { recipient, is_room: isRoom, plaintext, max_msat: maxMsat, max_recipient_msat: maxRecipientMsat ?? null, first_contact_msat: firstContactMsat ?? null }),
-  retry: (recipient, plaintext, approvedMsat) => invoke<SendReceipt>('message_retry', { recipient, plaintext, approved_msat: approvedMsat ?? null }),
+    onBox<SendReceipt>('message_send', { recipient, is_room: isRoom, plaintext, max_msat: maxMsat, max_recipient_msat: maxRecipientMsat ?? null, first_contact_msat: firstContactMsat ?? null }),
+  retry: (recipient, plaintext, approvedMsat) => onBox<SendReceipt>('message_retry', { recipient, plaintext, approved_msat: approvedMsat ?? null }),
   dismissUndelivered: (pendingId) => invoke<string>('spend_dismiss_undelivered', { pending_id: pendingId }),
   paymentOutcome: (pendingId) => invoke<PaymentOutcome>('payment_outcome', { pending_id: pendingId }),
   budgetStatus: () => invoke<BudgetView>('budget_status'),
   // Approval responses include request_id; forward the complete view unchanged.
-  budgetApprove: (ceilingMsat, preset) => invoke<BudgetView>('budget_approve', { ceiling_msat: ceilingMsat, preset }),
-  budgetSet: (target, room, limitMsat) => invoke<BudgetView>('budget_set', { target, room, limit_msat: limitMsat }),
+  budgetApprove: (ceilingMsat, preset) => onBox<BudgetView>('budget_approve', { ceiling_msat: ceilingMsat, preset }),
+  budgetSet: (target, room, limitMsat) => onBox<BudgetView>('budget_set', { target, room, limit_msat: limitMsat }),
   budgetPause: () => invoke<BudgetView>('budget_pause'),
-  budgetResume: () => invoke<BudgetView>('budget_resume'),
+  budgetResume: () => onBox<BudgetView>('budget_resume'),
   roomQuote: (roomId) => invoke<RoomQuote>('room_quote', { room_id: roomId }),
-  invoiceCreate: (amountMsat, note) => invoke<InvoiceView>('invoice_create', { amount_msat: amountMsat, note, expiry_secs: null }),
+  invoiceCreate: (amountMsat, note) => onBox<InvoiceView>('invoice_create', { amount_msat: amountMsat, note, expiry_secs: null }),
   invoiceAmount: (bolt11) => invoke<InvoiceAmount>('invoice_amount', { bolt11 }),
   invoiceStatus: (bolt11) => invoke<InvoiceStatus>('invoice_status', { bolt11 }),
-  pay: (bolt11, amountMsat, maxMsat) => invoke<PaymentReceipt>('payment_pay', { bolt11, amount_msat: amountMsat, max_msat: maxMsat }),
+  pay: (bolt11, amountMsat, maxMsat) => onBox<PaymentReceipt>('payment_pay', { bolt11, amount_msat: amountMsat, max_msat: maxMsat }),
   keysend: (destPubkey, amountMsat, memo, maxMsat) =>
-    invoke<PaymentReceipt>('payment_keysend', { dest_pubkey: destPubkey, amount_msat: amountMsat, memo, max_msat: maxMsat }),
-  inviteCreate: (invitee, addr, hours) => invoke<InviteView>('invite_create', { invitee, addr, hours }),
-  inviteRedeem: (invite) => invoke<RedeemView>('invite_redeem', { invite }),
+    onBox<PaymentReceipt>('payment_keysend', { dest_pubkey: destPubkey, amount_msat: amountMsat, memo, max_msat: maxMsat }),
+  inviteCreate: (invitee, addr, hours) => onBox<InviteView>('invite_create', { invitee, addr, hours }),
+  inviteRedeem: (invite) => onBox<RedeemView>('invite_redeem', { invite }),
   filePrice: () => invoke<PaymentQuote>('file_price'),
   fileSend: (recipient, filename, mimeType, dataB64, maxMsat, firstContactMsat) =>
-    invoke<FileReceipt>('file_send', { recipient, filename, mime_type: mimeType, data_b64: dataB64, max_msat: maxMsat, first_contact_msat: firstContactMsat ?? null }),
+    onBox<FileReceipt>('file_send', { recipient, filename, mime_type: mimeType, data_b64: dataB64, max_msat: maxMsat, first_contact_msat: firstContactMsat ?? null }),
   voiceNote: (messageId) => invoke<VoiceBlob>('voice_note_fetch', { message_id: messageId }),
   fileFetch: (messageId) => invoke<VoiceBlob>('file_fetch', { message_id: messageId }),
   fileSave: (messageId) => invoke<FileSaveResult>('file_save', { message_id: messageId }),
   callQuote: (peer) => invoke<CallQuote>('call_quote', { peer }),
   closeCallAdmission: (operationId, peer, callId) => invoke<void>('op_close_call', { operation_id: operationId, peer, call_id: callId }),
-  callFreeReply: (peer, kind, plaintext) => invoke<CallReceipt>('call_free_reply', { peer, kind, plaintext }),
-  callSignal: (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => invoke<CallReceipt>('call_signal', { peer, kind, plaintext, max_msat: maxMsat, ...(minutes ? { minutes } : {}), ...(maxHangupMsat !== undefined ? { max_hangup_msat: maxHangupMsat } : {}) }),
+  callFreeReply: (peer, kind, plaintext) => onBox<CallReceipt>('call_free_reply', { peer, kind, plaintext }),
+  callSignal: (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => onBox<CallReceipt>('call_signal', { peer, kind, plaintext, max_msat: maxMsat, ...(minutes ? { minutes } : {}), ...(maxHangupMsat !== undefined ? { max_hangup_msat: maxHangupMsat } : {}) }),
   callStatus: (peer, callId) => invoke<CallStatus | null>('call_status', { peer, call_id: callId }),
-  callBlock: (peer, callId, seq) => invoke<CallReceipt>('call_block', { peer, call_id: callId, seq }),
-  callHold: (peer, callId, confirmReservedMsat) => invoke<CallStatus>('call_hold', { peer, call_id: callId, ...(confirmReservedMsat === null ? {} : { confirm_reserved_msat: confirmReservedMsat }) }),
+  callBlock: (peer, callId, seq) => onBox<CallReceipt>('call_block', { peer, call_id: callId, seq }),
+  callHold: (peer, callId, confirmReservedMsat) => onBox<CallStatus>('call_hold', { peer, call_id: callId, ...(confirmReservedMsat === null ? {} : { confirm_reserved_msat: confirmReservedMsat }) }),
   aiRead: (topic, sinceMs, assistant) => invoke<TopicRead>('ai_read', { topic, since_ms: sinceMs, ...(assistant ? { assistant } : {}) }),
   aiLocalTurn: (assistant, question, draftText) => invoke<LocalTurn>('ai_read', { assistant, local_turn: { question, draft_text: draftText } }),
   aiWatchPoll: (assistant, sample, revision) => invoke<WatchUpdate | null>('ai_read', { assistant, watch: { sample, revision } }),
@@ -473,7 +492,10 @@ export const hostSource: Source = {
   aiLocalSelect: (model, port) =>
     invoke<ProviderView[]>('ai_local_select', { model, port: port ?? null }),
   aiLocalClear: () => invoke<ProviderView[]>('ai_local_clear'),
+  };
 };
+export const hostSource: Source = hostSourceFor(null);
+
 
 /** Running inside the Tauri host (vs. a plain browser tab on the Vite server). */
 export const inHost = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;

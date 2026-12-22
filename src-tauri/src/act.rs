@@ -185,6 +185,9 @@ pub struct AdmissionView {
 }
 
 pub const MONEY_NOT_READY: &str = "Money is not ready yet. Your box will retry automatically.";
+/// A command meant for another box than the active one: refused before anything went out.
+pub const OTHER_BOX: &str = "other_box";
+pub const OTHER_BOX_WORDS: &str = "This was for another box. Nothing was sent or paid.";
 pub const CHAIN_UNAVAILABLE: &str = "Your box can't see the Bitcoin chain right now; nothing was paid; try again later.";
 
 pub fn chain_unavailable_refusal(status: u16, body: &str) -> bool {
@@ -568,6 +571,7 @@ impl ActionError {
         let message = message.into();
         if message == "not_ready:chain_unavailable" { Self { reason: Some("chain_unavailable".into()), ..Self::new("not_ready", CHAIN_UNAVAILABLE) } }
         else if message == MONEY_NOT_READY { Self::new("not_ready", message) }
+        else if message == OTHER_BOX_WORDS { Self::new(OTHER_BOX, message) }
         else { Self::new("node", message) }
     }
 }

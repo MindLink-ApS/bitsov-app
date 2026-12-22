@@ -479,7 +479,7 @@ export type ActionError = {
     | 'porch_unsupported' | 'porch_unavailable' | 'porch_needs_contact' | 'porch_readmission'
     // Paid, with no usable answer; never retried:
     | 'porch_timeout' | 'porch_reply_invalid' | 'porch_card_mismatch'
-    | 'not_ready' | 'app_not_ready'
+    | 'not_ready' | 'app_not_ready' | 'other_box'
     // Genome #115: the node proved nothing left the wallet (a room leg it could not bind, a fee ceiling).
     | 'not_dispatched'
     // Owner approval from an enrolled owner device (src/control/ownerApproval.ts has the HTTP mapping).

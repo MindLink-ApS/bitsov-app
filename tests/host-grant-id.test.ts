@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { hostSource } from '../src/control/source';
 import { sampleSource } from '../src/control/sample';
 
+const BOX = 'c'.repeat(64);
+const page = hostSource.forBox!(BOX);
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 afterEach(() => vi.resetAllMocks());
@@ -10,9 +12,9 @@ it('passes node request and armed window identities through each approval comman
   const budget = await sampleSource().budgetStatus();
   const spend = await sampleSource().spendStatus();
   const cases = [
-    { command: 'spend_request', args: undefined, call: () => hostSource.spendRequest(), view: spend },
-    { command: 'budget_approve', args: { ceiling_msat: 500_000, preset: 'careful' }, call: () => hostSource.budgetApprove(500_000, 'careful'), view: budget },
-    { command: 'budget_resume', args: undefined, call: () => hostSource.budgetResume(), view: budget },
+    { command: 'spend_request', args: undefined, call: () => page.spendRequest(), view: spend },
+    { command: 'budget_approve', args: { ceiling_msat: 500_000, preset: 'careful' }, call: () => page.budgetApprove(500_000, 'careful'), view: budget },
+    { command: 'budget_resume', args: undefined, call: () => page.budgetResume(), view: budget },
   ];
   for (const { command, args, call, view } of cases) {
     for (const identity of [
@@ -24,7 +26,7 @@ it('passes node request and armed window identities through each approval comman
       const reply = { ...view, ...identity };
       invoke.mockResolvedValueOnce(reply);
       expect(await call()).toEqual(reply);
-      expect(invoke).toHaveBeenLastCalledWith(command, ...(args ? [args] : []));
+      expect(invoke).toHaveBeenLastCalledWith(command, { ...args, box_id: BOX });
     }
   }
 });
@@ -42,6 +44,6 @@ it('passes the call contact to the host when requesting a call budget', async ()
   const peer = 'ab'.repeat(32);
   const reply = await sampleSource().spendStatus();
   invoke.mockResolvedValueOnce(reply);
-  expect(await hostSource.spendRequest(peer)).toEqual(reply);
-  expect(invoke).toHaveBeenCalledWith('spend_request', { call_peer: peer });
+  expect(await page.spendRequest(peer)).toEqual(reply);
+  expect(invoke).toHaveBeenCalledWith('spend_request', { call_peer: peer, box_id: BOX });
 });

@@ -15,6 +15,8 @@ export const UPGRADE_FOR_ALL_IN = 'Upgrade the node to enforce an all-in message
 export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ...HOST_COPY_MONEY_DA,
   ['A contact approval requires the exact retry price.', 'En godkendelse af kontakten kræver den præcise pris for det nye forsøg.'],
+  ['This was for another box. Nothing was sent or paid.', 'Det var til en anden boks. Intet blev sendt eller betalt.'],
+  ['The app moved to another box while this was under way. Check the pending result.', 'Appen skiftede til en anden boks undervejs. Tjek det afventende resultat.'],
   ['No app storage.', 'Appen har ikke sit lager klar.'],
   ['Your box’s approval ends before this call could end, and the call would stop there. Nothing was sent or paid. Ask the person who set up your box for a new approval.', 'Godkendelsen fra din boks udløber, før opkaldet kan nå at slutte, så opkaldet ville stoppe der. Intet blev sendt eller betalt. Bed den, der har sat din boks op, om en ny godkendelse.'],
   ['The connection changed during authentication.', 'Forbindelsen ændrede sig under godkendelsen.'],
