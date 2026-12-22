@@ -360,7 +360,7 @@ export const needsApproval = (e: ActionError) =>
 
 /** The host stopped a message on a budget rule: explain in the composer, not as a failed send. */
 export const isBudgetStop = (e: ActionError) =>
-  ['budget_paused', 'budget_exhausted', 'ceiling_exhausted', 'week_exhausted', 'first_contact', 'budget_needed'].includes(e.code) || isGrantStop(e);
+  ['budget_paused', 'budget_exhausted', 'ceiling_exhausted', 'week_exhausted', 'box_day_used', 'box_week_used', 'first_contact', 'budget_needed'].includes(e.code) || isGrantStop(e);
 
 /** A G1 node refused under its spend grant before any payment. Nothing was sent. */
 export const isGrantStop = (e: ActionError) => e.code.startsWith('grant_');

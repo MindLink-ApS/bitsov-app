@@ -8004,7 +8004,17 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
             // Inside a live weekly budget the node opens it by itself, unless
             // a call's hold is more than one payment there may be.
             let amount = budget["budget_msat"].as_u64().unwrap_or(0);
-            ask["budget"] = weekly_budget::proposal(state, amount, minimum, hold).await.unwrap_or(budget);
+            ask["budget"] = match weekly_budget::proposal(state, amount, minimum, hold).await {
+                Ok(inside) => inside.unwrap_or(budget),
+                // The box's day or week is used: an owner request could not
+                // open more, so none is made. Nothing is left waiting for one.
+                Err(short) => {
+                    if state.spend.lock().unwrap().pending().is_none() {
+                        *state.wants.lock().unwrap() = Wants::default();
+                    }
+                    return Err(short);
+                }
+            };
         }
     }
     dispatch_elevation_request(state, ask, budget_msat, generation).await

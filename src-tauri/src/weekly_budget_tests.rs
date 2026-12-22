@@ -585,6 +585,37 @@ fn a_proposal_fits_the_weekly_budget_or_takes_the_owner_path() {
 }
 
 #[test]
+fn a_used_day_or_week_is_said_as_such_never_sent_to_the_owner() {
+    use grant::WeeklyShort::{Day, Week};
+    let now = 1_000_000;
+    let short = |amount, minimum, hold, a: &grant::Allowance| grant::weekly_short(amount, minimum, hold, a, now);
+    // The day used, the week not: the day. A call whose minimum the day cannot hold: the day.
+    assert_eq!(short(400_000, None, None, &allowance(0, Some(5_000_000), 86_400)), Some(Day));
+    assert_eq!(short(100_000, Some(921_000), Some(700_000), &allowance(500_000, Some(5_000_000), 86_400)), Some(Day));
+    // The week used: the week, whatever the day.
+    assert_eq!(short(400_000, None, None, &allowance(2_500_000, Some(0), 86_400)), Some(Week));
+    assert_eq!(short(100_000, Some(900_000), None, &allowance(0, Some(800_000), 86_400)), Some(Week));
+    // It fits: nothing to say.
+    assert_eq!(short(400_000, None, None, &allowance(2_500_000, Some(5_000_000), 86_400)), None);
+    // Not the day's or the week's doing: the owner path, as before.
+    assert_eq!(short(100_000, Some(900_000), Some(800_000), &allowance(0, Some(5_000_000), 86_400)), None, "hold above the per-payment limit");
+    assert_eq!(short(400_000, None, None, &allowance(0, None, 86_400)), None, "a console allowance");
+    assert_eq!(short(400_000, None, None, &allowance(0, Some(5_000_000), 30)), None, "ends too soon");
+    assert_eq!(short(400_000, None, None, &allowance(0, Some(5_000_000), 0)), None, "ended");
+    assert_eq!(short(100_000, Some(3_000_000), None, &allowance(0, Some(5_000_000), 86_400)), None, "more than a whole day");
+    // The words: what the box allows, and no time it does not know.
+    let a = allowance(0, Some(0), 86_400);
+    let day = grant::weekly_short_error(Day, &a);
+    assert_eq!(day.code, "box_day_used");
+    assert!(day.message.starts_with("Today’s amount is used: your box pays at most 2"), "{}", day.message);
+    assert!(day.message.contains("as the last 24 hours roll on") && day.message.ends_with("Nothing was sent or paid."), "{}", day.message);
+    assert_eq!(day.opens_at_ms, None);
+    let week = grant::weekly_short_error(Week, &a);
+    assert_eq!(week.code, "box_week_used");
+    assert!(week.message.contains("in any 7 days") && week.message.ends_with("Nothing was sent or paid."), "{}", week.message);
+}
+
+#[test]
 fn a_call_hold_above_the_per_payment_limit_takes_the_owner_path() {
     let now = 1_000_000;
     let a = allowance(2_500_000, Some(10_000_000), 7 * 86_400);

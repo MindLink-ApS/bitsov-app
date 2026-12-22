@@ -212,3 +212,41 @@ describe('the check before Confirm knows the box’s day', () => {
     expect(sendPrecheck(input({ budget: book({ box_budget: undefined }) }))).toBeNull();
   });
 });
+
+describe('the box’s day or week used: said as such, never as a request to the owner', () => {
+  it('the host’s refusal reads in Danish, with the 24 hours', async () => {
+    const { asActionError } = await import('../src/control/state');
+    setLanguagePref('da');
+    const day = asActionError({ code: 'box_day_used', message: 'Today’s amount is used: your box pays at most 12,500 sats in any 24 hours. It opens again as the last 24 hours roll on. Nothing was sent or paid.' });
+    expect(day.message).toBe('Dagens beløb er brugt: din boks betaler højst 12,500 sats på 24 timer. Det åbner igen, efterhånden som de seneste 24 timer går. Intet blev sendt eller betalt.');
+    const week = asActionError({ code: 'box_week_used', message: 'This week’s amount is used: your box pays at most 25,000 sats in any 7 days. It opens again as the days roll on. Nothing was sent or paid.' });
+    expect(week.message).toBe('Ugens beløb er brugt: din boks betaler højst 25,000 sats på 7 dage. Det åbner igen, efterhånden som dagene går. Intet blev sendt eller betalt.');
+  });
+
+  it('both are budget stops, never failed sends', async () => {
+    const { isBudgetStop } = await import('../src/control/state');
+    const { outboundKind } = await import('../src/control/body');
+    for (const code of ['box_day_used', 'box_week_used'] as const) {
+      expect(isBudgetStop({ code, message: 'x' })).toBe(true);
+      expect(outboundKind({ code, message: 'x' })).toBe('setpoint');
+    }
+  });
+
+  it('a call whose approval ran out inside a weekly budget: the day, the week, or Call again; never the owner', async () => {
+    const { grantUsedHint } = await import('../src/control/callEnd');
+    const box = (day: number, week: number) => ({ daily_msat: 12_500_000, day_left_msat: day, weekly_msat: 25_000_000, week_left_msat: week });
+    expect(grantUsedHint(null)).toBe('Ask the owner to approve a new node grant, then call again.');
+    expect(grantUsedHint(box(0, 12_500_000))).toBe('Your box’s amount for the last 24 hours is used. Calls can be paid again as the 24 hours roll on.');
+    expect(grantUsedHint(box(5_000_000, 0))).toBe('Your box’s amount for the last 7 days is used. Calls can be paid again as the days roll on.');
+    expect(grantUsedHint(box(4_000_000, 9_000_000)).replace(/\u202f/g, ' ')).toBe('Your box has 4 000 sats left for the last 24 hours. Call again: it opens a new approval inside the weekly budget by itself.');
+    setLanguagePref('da');
+    expect(grantUsedHint(box(0, 12_500_000))).toBe('Din boks’ beløb for de seneste 24 timer er brugt. Der kan betales for opkald igen, efterhånden som de 24 timer går.');
+  });
+
+  it('a call ended by the box’s day says the day', async () => {
+    const { callEndLine } = await import('../src/control/callEnd');
+    const { IDLE } = await import('../src/control/call');
+    const v = { ...IDLE, phase: 'ended' as const, minutes: { stop: { code: 'payment_failed', message: 'x', limit: { code: 'box_day_used', message: 'y' } } } } as never;
+    expect(callEndLine(v, 'Robin').text).toBe('Your box’s amount for the last 24 hours cannot cover the next minute, so the call ended. Nothing was paid for that minute.');
+  }, 30_000);
+});

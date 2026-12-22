@@ -367,15 +367,20 @@ pub(crate) async fn read_allowance(state: &NodeState) -> Result<Option<grant::Al
 }
 
 /// The elevation proposal for `amount_msat`, shaped to fit this pairing's
-/// live weekly budget so the node opens it without the owner. `None` (the
-/// ordinary owner path) when the node has no such budget for this pairing or
-/// no room is left for this amount.
-pub(crate) async fn proposal(state: &NodeState, amount_msat: u64, minimum: Option<u64>, hold: Option<u64>) -> Option<Value> {
+/// live weekly budget so the node opens it without the owner. `Ok(None)` (the
+/// ordinary owner path) when the node has no such budget for this pairing, or
+/// it cannot take this for another reason. `Err` when the budget's rolling day
+/// or week is used ([`grant::weekly_short`]): no owner request is made then.
+pub(crate) async fn proposal(state: &NodeState, amount_msat: u64, minimum: Option<u64>, hold: Option<u64>) -> Result<Option<Value>, ActionError> {
     if !node_offers(state, CAPABILITY).await {
-        return None;
+        return Ok(None);
     }
-    let allowance = read_allowance(state).await.ok()??;
-    grant::proposal_within(amount_msat, minimum, hold, &allowance, (now_ms() / 1000) as i64)
+    let Some(allowance) = read_allowance(state).await.ok().flatten() else { return Ok(None) };
+    let now_s = (now_ms() / 1000) as i64;
+    if let Some(short) = grant::weekly_short(amount_msat, minimum, hold, &allowance, now_s) {
+        return Err(grant::weekly_short_error(short, &allowance));
+    }
+    Ok(grant::proposal_within(amount_msat, minimum, hold, &allowance, now_s))
 }
 
 /// After a weekly budget was approved: withdraw the console request this
