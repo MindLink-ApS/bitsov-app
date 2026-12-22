@@ -725,7 +725,7 @@ const BOX: &str = "02abababababababababababababababababababababababababababababa
 /// What the host kept from an earlier read, for this box and pairing.
 fn kept_before(state: &NodeState, bounds: Option<grant::SpendBounds>) {
     *state.node_id.lock().unwrap() = Some(BOX.into());
-    *state.spend_bounds.lock().unwrap() = Some(KeptBounds { key: box_terms_key(state).unwrap(), bounds, old: false });
+    *state.spend_bounds.lock().unwrap() = Some(KeptBounds { key: box_terms_key(state).unwrap(), bounds, old: false, weekly: None });
 }
 
 #[tokio::test]
@@ -785,7 +785,7 @@ async fn the_terms_signed_are_the_ones_the_box_reported_for_this_press() {
             kept_before(&state, Some(earlier));
             let out = self_approve_with(&state, "requester", KEY, OP, &shown, |_, _| std::future::ready(Ok("3045".to_string()))).await;
             server.await.unwrap();
-            assert_eq!(kept_bounds(&state).unwrap(), KeptBounds { key: box_terms_key(&state).unwrap(), bounds: Some(now), old: false });
+            assert_eq!(kept_bounds(&state).unwrap(), KeptBounds { key: box_terms_key(&state).unwrap(), bounds: Some(now), old: false, weekly: None });
             out
         }
     };
@@ -808,11 +808,11 @@ fn a_failed_read_keeps_this_box_and_pairings_report_as_old_and_another_ones_is_f
     // Read with bounds: the box's figures, read now.
     keep_box_terms(&state, BoxTermsRead::Read { bounds: Some(grant::SpendBounds::BETA), weekly });
     assert_eq!((view(&state).bounds, view(&state).reported, view(&state).old), (grant::SpendBounds::BETA, true, false));
-    assert_eq!(*state.box_budget.lock().unwrap(), weekly);
+    assert_eq!(box_week(&state), weekly);
     // Read failed: the same box and pairing keep them, marked old; the live day and week are not kept.
     keep_box_terms(&state, BoxTermsRead::Failed);
     assert_eq!((view(&state).bounds, view(&state).reported, view(&state).old), (grant::SpendBounds::BETA, true, true));
-    assert_eq!(*state.box_budget.lock().unwrap(), None);
+    assert_eq!(box_week(&state), None);
     // Read, and no bounds: an older box, the defaults, not old.
     keep_box_terms(&state, BoxTermsRead::Read { bounds: None, weekly: None });
     assert_eq!((view(&state).bounds, view(&state).reported, view(&state).old), (grant::SpendBounds::DEFAULT, false, false));
@@ -828,4 +828,27 @@ fn a_failed_read_keeps_this_box_and_pairings_report_as_old_and_another_ones_is_f
     // A reset (no box): nothing kept.
     *state.node_id.lock().unwrap() = None;
     assert!(kept_bounds(&state).is_none());
+}
+
+#[test]
+fn the_boxs_day_and_week_left_belong_to_the_box_and_pairing_that_read_them() {
+    let state = NodeState::for_api("http://127.0.0.1:1/api/v1");
+    *state.auth.lock().unwrap() = AuthMode::Paired(pairing::PairedSession {
+        client_id: "requester".into(), scopes: vec!["read".into()], token: "t".into(), expires_at: now_unix() + 600,
+    });
+    *state.node_id.lock().unwrap() = Some(BOX.into());
+    let weekly = budget::BoxBudgetView::of(&allowance(0, Some(0), 86_400), 1_000_000);
+    assert!(weekly.is_some());
+    keep_box_terms(&state, BoxTermsRead::Read { bounds: Some(grant::SpendBounds::BETA), weekly });
+    assert_eq!(box_week(&state), weekly);
+    // Another pairing: the last one's used-up day never blocks Confirm here.
+    if let AuthMode::Paired(s) = &mut *state.auth.lock().unwrap() { s.client_id = "renewed".into(); }
+    assert_eq!(box_week(&state), None);
+    if let AuthMode::Paired(s) = &mut *state.auth.lock().unwrap() { s.client_id = "requester".into(); }
+    assert_eq!(box_week(&state), weekly);
+    // Another box, or a reset.
+    *state.node_id.lock().unwrap() = Some("03cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd".into());
+    assert_eq!(box_week(&state), None);
+    *state.node_id.lock().unwrap() = None;
+    assert_eq!(box_week(&state), None);
 }
