@@ -21,6 +21,7 @@ import { isMoneyNotReady } from './control/readiness';
 import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Match, Show, Switch, untrack, type ParentProps } from 'solid-js';
 import { qrSvg } from './qr';
 import { Onboarding, type NodeTarget } from './onboarding/Onboarding';
+import { BoxStarting } from './onboarding/BoxStarting';
 import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type PairingView } from './onboarding/pairing';
 import { amount as fmtAmount } from './control/format';
 import { ControlCenter } from './control/Shell';
@@ -369,7 +370,13 @@ function AppScreen() {
   const [changeNode, setChangeNode] = createSignal(false);
   createEffect(() => { if (!offline()) setChangeNode(false); });
   const repairing = () => !!status().initialization_repair && status().initialization_repair !== 'none';
-  const setupHidden = () => offline() && !changeNode() && !repairing();
+  // Somebody who has a box meets its start, never the setup. The setup returns only for what
+  // it alone can do: a step that was not finished (terms, identity) or a repair to agree to.
+  // Until the host has looked (a moment after launch) neither page is shown.
+  const startUnknown = () => !onPhone && status().returning === null && !status().error;
+  const returningStart = () => status().returning === true && !trustAck() && !showIdentityGate() && !repairing()
+    && !networkRefused() && !status().locked && !offline() && !changeNode();
+  const setupHidden = () => (offline() && !changeNode() && !repairing());
   const phoneOnboarding = () => <PhoneOnboarding
     status={status} pairing={pairing} device={device} platform={platform}
     scan={canScanPairingQr ? scanPairingLink : undefined} cancelScan={cancelPairingScan}
@@ -391,7 +398,12 @@ function AppScreen() {
       <Show when={setupHidden()}>
         <button type="button" class="quiet offline-change" data-offline-change onClick={() => setChangeNode(true)}>{t('obUseDifferentNode')}</button>
       </Show>
-      <div class="setup-steps" data-setup-steps hidden={setupHidden()}>
+      <Show when={returningStart()}>
+        <BoxStarting remote={pairing().remote} slow={!!status().box_slow} stopped={!!status().box_stopped}
+          signInFailed={pairing().state === 'failed'} error={pairing().state === 'failed' ? pairing().reason : status().error}
+          onRetrySignIn={retryPairing} onQuit={() => source().appQuit()} />
+      </Show>
+      <div class="setup-steps" data-setup-steps hidden={setupHidden() || returningStart() || startUnknown()}>
 
       <Show
         when={status().initialization_repair && status().initialization_repair !== 'none'}
@@ -599,7 +611,7 @@ function AppScreen() {
     <Show
       when={trustAck()}
       fallback={
-        <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} />
+        <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} />
       }
     >
       <ControlCenter
@@ -622,6 +634,7 @@ function AppScreen() {
         checkingNode={checkingStatus()}
         nodeLocked={status().locked === true}
         ready={status().ready}
+        boxStopped={status().box_stopped === true}
         error={status().error}
         pillStatus={pillStatus()}
         ownId={status().node_id}

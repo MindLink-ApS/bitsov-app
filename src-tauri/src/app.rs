@@ -399,6 +399,14 @@ struct NodeState {
     /// Config/external_node are still empty while first-run init is awaiting.
     #[cfg(all(desktop, not(feature = "mobile")))]
     local_startup: AtomicBool,
+    /// Whether somebody already has a box behind this app (`has_box`): read once per
+    /// launch, before anything starts. `None` until then. Display only.
+    returning: Mutex<Option<bool>>,
+    /// The box this app started is alive but has not answered for a health budget.
+    box_slow: AtomicBool,
+    /// This app is stopping its own box to start it again: its exit is no surprise.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    box_stop_expected: AtomicBool,
     /// A fresh profile: startup created nothing and waits for the owner to
     /// choose this Mac (`node_setup_local`) or a node at home.
     #[cfg(all(desktop, not(feature = "mobile")))]
@@ -815,6 +823,8 @@ impl NodeState {
         state.remote_mode.store(state.remote_only, Ordering::SeqCst);
         #[cfg(all(desktop, not(feature = "mobile")))]
         state.local_startup.store(!state.remote_only, Ordering::SeqCst);
+        #[cfg(all(desktop, not(feature = "mobile")))]
+        { *state.returning.lock().unwrap() = None; }
         state
     }
 
@@ -965,6 +975,10 @@ impl NodeState {
         let local_setup_needed = self.local_setup_needed.load(Ordering::SeqCst);
         #[cfg(any(mobile, feature = "mobile"))]
         let local_setup_needed = false;
+        #[cfg(all(desktop, not(feature = "mobile")))]
+        let box_stopped = self.box_stopped();
+        #[cfg(any(mobile, feature = "mobile"))]
+        let box_stopped = false;
         let (unlock_state, pending_device) = home_unlock::locked_view(self);
         // A signed Mac package carries the private Keychain entitlement; an
         // unsigned development build does not and says so in owner setup.
@@ -989,8 +1003,12 @@ impl NodeState {
             network_refusal: *self.network_refusal.lock().unwrap(),
             regtest_test_build: crate::network_policy::REGTEST_TEST_BUILD,
             retry_after_secs,
-            // A transport cooldown pauses reads; it does not revoke pairing.
-            ready: *self.ready.lock().unwrap(),
+            returning: *self.returning.lock().unwrap(),
+            box_slow: self.box_slow.load(Ordering::SeqCst),
+            box_stopped,
+            // A transport cooldown pauses reads; it does not revoke pairing. A box whose
+            // process is gone answers nothing, so nothing may be sent through it.
+            ready: *self.ready.lock().unwrap() && !box_stopped,
             node_id: self.node_id.lock().unwrap().clone(),
             error: self.error.lock().unwrap().clone(),
             connection_error: self.remote_retry.connection_error(),
@@ -1039,6 +1057,10 @@ impl NodeState {
             remote_connect_generation: tokio::sync::watch::channel(0).0,
             #[cfg(all(desktop, not(feature = "mobile")))]
             local_startup: AtomicBool::new(false),
+            returning: Mutex::new(Some(false)),
+            box_slow: AtomicBool::new(false),
+            #[cfg(all(desktop, not(feature = "mobile")))]
+            box_stop_expected: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
             local_setup_needed: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
@@ -1139,6 +1161,12 @@ struct Status {
     /// A debug build with the `regtest-test` feature; the app says it is a test build.
     regtest_test_build: bool,
     retry_after_secs: Option<u64>,
+    /// Somebody has a box behind this app; `None` while startup has not looked yet.
+    returning: Option<bool>,
+    /// The box on this computer is starting and has taken longer than a health budget.
+    box_slow: bool,
+    /// The box this app started has ended by itself. Nothing starts it again meanwhile.
+    box_stopped: bool,
     ready: bool,
     node_id: Option<String>,
     error: Option<String>,
@@ -1620,6 +1648,37 @@ async fn wait_for_health(state: &NodeState) -> Result<(), String> {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     Err("node did not become healthy within 60s".into())
+}
+
+/// The same wait for an ordinary launch, without giving up on a box that is still running:
+/// it is this app's one child, so waiting on starts nothing twice. Past the first budget it
+/// is `box_slow`. Ends when the box answers, when its process ends, or when the app quits.
+#[cfg(all(desktop, not(feature = "mobile")))]
+async fn wait_while_starting(state: &NodeState) -> Result<(), String> {
+    let result = loop {
+        match wait_for_health(state).await {
+            Err(_) if state.child_running() && !state.quitting.load(Ordering::SeqCst) =>
+                state.box_slow.store(true, Ordering::SeqCst),
+            ended => break ended,
+        }
+    };
+    state.box_slow.store(false, Ordering::SeqCst);
+    result
+}
+
+/// Whether somebody already has a box behind this app: a saved link to a box at home whose
+/// terms were read here, or a node on this computer that has an identity. A setup that was
+/// only begun is not a box. Reads files' presence only; an unreadable one is somebody's.
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn has_box(app_data_dir: &Path) -> bool {
+    match remote_access::load_persisted(app_data_dir) {
+        Ok(Some(_)) => bitsov_app::trust::any(&app_data_dir.join(PAIRING_STORE_DIR), true),
+        Ok(None) => {
+            let config = app_data_dir.join("konsensus.toml");
+            config.try_exists().unwrap_or(true) && !local_owner::awaiting_identity(&config).unwrap_or(false)
+        }
+        Err(_) => false,
+    }
 }
 
 /// The port of a loopback `http://127.0.0.1:<port>/api/v1` base; `None` otherwise.
@@ -2226,6 +2285,7 @@ async fn attach_remote_with(
 #[cfg(all(desktop, not(feature = "mobile"), not(unix)))]
 async fn bootstrap_node(app: AppHandle) {
     let state = app.state::<NodeState>();
+    *state.returning.lock().unwrap() = Some(app.path().app_data_dir().is_ok_and(|dir| has_box(&dir)));
     if state.signet_only {
         let dir = match app.path().app_data_dir() {
             Ok(dir) => dir,
@@ -2257,6 +2317,7 @@ async fn bootstrap_node(app: AppHandle) {
         Err(e) => {
             let state = app.state::<NodeState>();
             state.local_startup.store(false, Ordering::SeqCst);
+            *state.returning.lock().unwrap() = Some(false);
             return set_error(&state, format!("no app data dir: {e}"));
         }
     };
@@ -2267,6 +2328,7 @@ async fn bootstrap_node(app: AppHandle) {
 async fn bootstrap_node_at(app: &AppHandle<impl tauri::Runtime>, app_data_dir: PathBuf) {
     let state = app.state::<NodeState>();
     let _startup = StartupFinished(&state.local_startup);
+    *state.returning.lock().unwrap() = Some(has_box(&app_data_dir));
     match remote_access::load_persisted(&app_data_dir) {
         Ok(Some(_)) => {
             if let Err(error) = connect_remote_at(&state, &app_data_dir, true).await {
@@ -2403,7 +2465,7 @@ async fn run_local_node(
     if let Err(e) = spawn_node(app, config) {
         return set_error(state, e);
     }
-    if let Err(e) = wait_for_health(state).await {
+    if let Err(e) = wait_while_starting(state).await {
         return set_error(state, e);
     }
     finish_auth(state, data_dir).await;
@@ -3596,6 +3658,22 @@ async fn local_owner_reconcile(
 ) -> Result<(), String> {
     reject_sealed_window(&window)?;
     Err("A phone cannot run the local owner ceremony.".into())
+}
+
+/// The owner's press on a page that says the box did not start or has stopped: quit as
+/// Cmd-Q does, box first (the exit handler), so opening the app again starts it afresh.
+#[tauri::command]
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn app_quit(window: WebviewWindow<impl tauri::Runtime>, app: AppHandle<impl tauri::Runtime>) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    app.exit(0);
+    Ok(())
+}
+#[tauri::command]
+#[cfg(any(mobile, feature = "mobile"))]
+fn app_quit(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    Err("A phone app is closed from the phone.".into())
 }
 
 /// The only initialization-repair entry point; no startup/polling path calls it.
@@ -12804,11 +12882,28 @@ impl NodeState {
         }
         let child =
             Arc::new(SharedChild::spawn(cmd).map_err(|e| format!("node start failed: {e}"))?);
+        self.box_stop_expected.store(false, Ordering::SeqCst);
         self.sidecar_terminated.store(false, Ordering::SeqCst);
         self.initialization_refused.store(false, Ordering::SeqCst);
         self.price_floor_refused.store(false, Ordering::SeqCst);
         *slot = Some(child.clone());
         Ok(child)
+    }
+
+    /// The registered box is a live process. Its exit is recorded by `record_node_exit`.
+    fn child_running(&self) -> bool {
+        self.child.lock().unwrap().is_some() && !self.sidecar_terminated.load(Ordering::SeqCst)
+    }
+
+    /// The box this app started ended by itself: still registered (nothing took it down),
+    /// its exit recorded, no stop of ours under way and no repair waiting for the owner.
+    fn box_stopped(&self) -> bool {
+        self.child.lock().unwrap().is_some()
+            && self.sidecar_terminated.load(Ordering::SeqCst)
+            && !self.box_stop_expected.load(Ordering::SeqCst)
+            && !self.initialization_refused.load(Ordering::SeqCst)
+            && !self.price_floor_refused.load(Ordering::SeqCst)
+            && *self.initialization_repair.lock().unwrap() == InitializationRepair::None
     }
 
     fn record_node_exit(&self, child: &Arc<SharedChild>, initialization_refused: bool, price_floor_refused: bool) {
@@ -12833,6 +12928,7 @@ impl NodeState {
         let Some(child) = self.child.lock().unwrap().as_ref().cloned() else {
             return false;
         };
+        self.box_stop_expected.store(true, Ordering::SeqCst);
         stop_supervised_node(&child, budget);
         let mut slot = self.child.lock().unwrap();
         if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &child)) {
@@ -13524,6 +13620,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             local_owner_cancel,
             local_owner_finalize,
             local_owner_reconcile,
+            app_quit,
             node_setup_local,
             node_repair_initialized,
             node_repair_price_floor,
@@ -35309,6 +35406,7 @@ mod assistant_acl_tests {
                 "local_owner_cancel",
                 "local_owner_finalize",
                 "local_owner_reconcile",
+                "app_quit",
                 "node_setup_local",
                 "node_repair_initialized",
                 "node_repair_price_floor",

@@ -855,3 +855,97 @@ async fn a_home_node_link_import_waits_for_the_setup_lock() {
     drop(held);
     assert!(remote_access::load_persisted(&app_data).unwrap().is_none(), "nothing saved while it waited");
 }
+
+// ---- a returning owner's start ---------------------------------------------
+
+#[cfg(unix)]
+fn box_script(dir: &Path, body: &str) -> std::process::Command {
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join("stand-in-box");
+    std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::process::Command::new(program)
+}
+
+#[test]
+fn only_a_box_with_an_identity_or_an_accepted_link_is_a_returning_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let app_data = dir.path();
+    assert!(!has_box(app_data), "a fresh profile");
+    std::fs::create_dir_all(app_data.join(PAIRING_STORE_DIR)).unwrap();
+    std::fs::write(local_setup_consent_path(app_data), "{}").unwrap();
+    assert!(!has_box(app_data), "the choice of this Mac alone is no box");
+    // What the owner setup writes before the words are confirmed: the config, naming a file not made yet.
+    let named = |file: &str| format!("[identity]\nmnemonic_file = {:?}\n", app_data.join("identity").join(file));
+    std::fs::write(app_data.join("konsensus.toml"), named("mnemonic.txt")).unwrap();
+    assert!(!has_box(app_data), "a setup that was begun but made no identity");
+    std::fs::write(app_data.join("konsensus.toml"), named("mnemonic.enc")).unwrap();
+    assert!(has_box(app_data), "a finished setup names its encrypted identity");
+    std::fs::write(app_data.join("konsensus.toml"), "not a config [").unwrap();
+    assert!(has_box(app_data), "a damaged config is somebody's box, never offered a new one");
+    // Before startup has looked, nobody is told either way.
+    let launching = NodeState::for_profile(crate::profile::AppProfile::for_identifier("com.bitsov.app"));
+    assert_eq!(launching.status_snapshot().returning, None);
+}
+
+#[test]
+fn an_accepted_link_is_known_by_its_own_kind_only() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!bitsov_app::trust::any(dir.path(), true));
+    bitsov_app::trust::acknowledge(dir.path(), "ab", false, false).unwrap();
+    assert!(bitsov_app::trust::any(dir.path(), false));
+    assert!(!bitsov_app::trust::any(dir.path(), true));
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_slow_box_is_waited_for_and_said_slow_and_never_started_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(NodeState::for_api("http://127.0.0.1:1/api/v1"));
+    let child = state.spawn_child(&mut box_script(dir.path(), "exec sleep 600")).unwrap();
+    let waiting = tokio::spawn({ let state = state.clone(); async move { wait_while_starting(&state).await } });
+    while !state.status_snapshot().box_slow { tokio::time::sleep(Duration::from_secs(1)).await; }
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert!(!waiting.is_finished(), "it is still this app's running box");
+    let status = state.status_snapshot();
+    assert!(status.error.is_none() && !status.box_stopped);
+    assert!(Arc::ptr_eq(state.child.lock().unwrap().as_ref().unwrap(), &child));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    state.record_node_exit(&child, false, false);
+    assert!(waiting.await.unwrap().is_err());
+    let status = state.status_snapshot();
+    assert!(!status.box_slow && status.box_stopped);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_box_that_ends_by_itself_is_not_ready_and_a_stop_of_ours_is_no_surprise() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = NodeState::for_api("http://127.0.0.1:1/api/v1");
+    *state.ready.lock().unwrap() = true;
+    assert!(state.status_snapshot().ready, "no box of ours: nothing changes");
+
+    let child = state.spawn_child(&mut box_script(dir.path(), "exit 0")).unwrap();
+    child.wait().unwrap();
+    assert!(!state.status_snapshot().box_stopped, "not before its exit is recorded");
+    state.record_node_exit(&child, false, false);
+    let status = state.status_snapshot();
+    assert!(status.box_stopped);
+    assert!(!status.ready, "nothing may be sent through a box that is gone");
+
+    // A refusal the owner is asked about has its own page.
+    state.record_node_exit(&child, true, false);
+    assert!(!state.status_snapshot().box_stopped);
+
+    // A restart of ours: neither while it stops nor after.
+    let child = state.spawn_child(&mut box_script(dir.path(), "exec sleep 600")).unwrap();
+    assert!(state.status_snapshot().ready);
+    state.box_stop_expected.store(true, Ordering::SeqCst);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    state.record_node_exit(&child, false, false);
+    assert!(!state.status_snapshot().box_stopped);
+    assert!(state.stop_for_restart(Duration::from_secs(1)));
+    assert!(!state.status_snapshot().box_stopped);
+}

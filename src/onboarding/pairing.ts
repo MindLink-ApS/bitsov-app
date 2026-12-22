@@ -60,6 +60,12 @@ export type NodeStatus = {
   /** Debug build with the `regtest-test` feature: it also accepts regtest nodes. */
   regtest_test_build?: boolean;
   retry_after_secs?: number | null;
+  /** Somebody has a box behind this app. Null while startup has not looked yet; absent from an older host. */
+  returning?: boolean | null;
+  /** The box on this computer is starting and has taken longer than a minute. */
+  box_slow?: boolean;
+  /** The box this app started has ended by itself; nothing starts it again meanwhile. */
+  box_stopped?: boolean;
   ready: boolean;
   node_id: string | null;
   error: string | null;
