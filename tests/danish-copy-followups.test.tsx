@@ -53,7 +53,7 @@ it('localizes the provider channel confirmation as well as its cards', () => {
   dispose = render(() => <HubChannelConfirm nodeId="danish-copy-test" onConfirm={() => {}} onCancel={() => {}} />, mount);
   expect(mount.querySelector('[data-hub-channel-ack]')?.textContent).toBe('Jeg forstår — åbn kanalen');
   expect(mount.querySelector('[data-hub-channel-cancel]')?.textContent).toBe('Ikke nu');
-  expect(mount.textContent).toContain('Indstillinger → Node');
+  expect(mount.textContent).toContain('Indstillinger → Boks');
 });
 
 it.each([['Jens', 'Jens’'], ['Lars', 'Lars’'], ['Alex', 'Alex’'], ['Luz', 'Luz’'], ['MAX', 'MAX’'], ['Robin', 'Robins']])('uses the Danish possessive for %s', (name, possessive) => {
