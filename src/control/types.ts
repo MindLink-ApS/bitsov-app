@@ -931,7 +931,8 @@ export type Delivery = { status: 'accepted' | 'sent' | 'queued' | 'delivered' | 
 
 /** A local, inline artifact in a track: the result of an action taken there. */
 export type Artifact =
-  | { id: string; at: number; type: 'missed-call'; peer: string; media: 'audio' | 'video' }
+  /** `count`/`callIds`: missed calls from one person close together, shown as one row (`foldMissed`). */
+  | { id: string; at: number; type: 'missed-call'; peer: string; media: 'audio' | 'video'; count?: number; callIds?: string[] }
   /** One system line per call in the chat, from its call traffic (never the traffic itself). */
   | { id: string; at: number; type: 'call-line'; callId: string; media: 'audio' | 'video'; minutes: number | null }
   | { id: string; at: number; type: 'invoice'; invoice: InvoiceView }
@@ -973,7 +974,8 @@ export type Artifact =
    * `refused` (the send was refused before paying) or `held` (never dispatched
    * because an earlier payment's result is not known yet).
    */
-  | { id: string; at: number; type: 'unsent'; text: string; why: 'refused' | 'held'; reason: string; /** The refusal behind `reason`, when its words depend on what is known now. */ error?: ActionError }
+  // `back`: kept while the contact was offline, to send when they are back (by a press, never by itself); `until` ends its Send.
+  | { id: string; at: number; type: 'unsent'; text: string; why: 'refused' | 'held' | 'back'; reason: string; until?: number; /** The refusal behind `reason`, when its words depend on what is known now. */ error?: ActionError }
   /**
    * A message this app sent whose result its host never saw (a restart, a lost
    * reply), restored from the host's op list. The host keeps no text: only

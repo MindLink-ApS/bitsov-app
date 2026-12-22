@@ -16,6 +16,7 @@
     "allow-local-owner-finalize",
     "allow-local-owner-reconcile",
     "allow-app-quit",
+    "allow-quit-hold",
     "allow-node-setup-local",
     "allow-node-repair-initialized",
     "allow-node-repair-price-floor",
@@ -31,6 +32,7 @@
     "allow-remote-access-import",
     "allow-remote-access-connect",
     "allow-remote-access-forget",
+    "allow-open-privacy-settings",
     "allow-node-overview",
     "allow-live-link",
     "allow-peers-list",
@@ -144,6 +146,8 @@
     "allow-ai-cancel",
     "allow-ai-local-status",
     "allow-ai-local-select",
-    "allow-ai-local-clear"
+    "allow-ai-local-clear",
+    "allow-window-hide",
+    "allow-tray-ring-state"
   ]
 }

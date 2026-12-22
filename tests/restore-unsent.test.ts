@@ -30,7 +30,7 @@ describe('the words go back to the field only once nothing was paid', () => {
     expect(appEn.chatBackInTheMessageField).toBe('Your message is back in the message field. Send asks for the price again.');
     expect(appDa.chatBackInTheMessageField).toBe('Din besked er tilbage i feltet. Når du sender, vises prisen igen.');
     expect(controlEn.caNotSentYourMessageIsBackInTheBox).toBe('Not sent. Your message is back in the message field; press Send to try again.');
-    expect(controlEn.caNotSentNothingWasPaidTheMessageIsKept).toBe('Not sent. Nothing was paid. The message is kept in this chat: put it back to edit and try again.');
+    expect(controlEn.caNotSentNothingWasPaidTheMessageIsKept).toBe('Not sent. Nothing was paid. The message stays in this chat until you quit BitSov: put it back to edit and try again.');
   });
 
   it('no English chat or composer string calls the message field "the box" (there, the box is the node)', () => {

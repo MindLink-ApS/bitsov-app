@@ -657,7 +657,8 @@ describe('accepting and making invites', () => {
     }, 20_000);
 
     it('an unsent card says they are connected now, and its button only puts the words back', async () => {
-      const peers = { list: [robin, inviter(false)] };
+      // Listed as connected at the press: while the list has them away, Send is "Send when they are back".
+      const peers = { list: [robin, inviter(true)] };
       let refuse: () => void = () => {};
       const host = await openInviter({}, false, {
         peers_list: () => peers.list,
@@ -669,6 +670,8 @@ describe('accepting and making invites', () => {
       await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false), { timeout: 8000 });
       $<HTMLButtonElement>('[data-send]')!.click();
       await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5000 });
+      peers.list = [robin, inviter(false)];
+      await vi.advanceTimersByTimeAsync(16_000);
       type('[data-message-draft]', 'second');
       refuse();
       await waitFor(() => expect(text('[data-unsent-reason]')).toBe('They’re offline. Nothing was sent or paid.'));
@@ -838,6 +841,8 @@ describe('accepting and making invites', () => {
       await waitFor(() => expect($('[data-message-draft]')).not.toBeNull());
       type('[data-message-draft]', 'hello');
       await waitFor(() => expect(send().disabled).toBe(false), { timeout: 8000 });
+      // Never reached is not "away": nothing offers to send when they are back.
+      expect($('[data-send-when-back]')).toBeNull();
       send().click();
       await waitFor(() => expect(host.used('message_send')).toHaveLength(1), { timeout: 5000 });
       await waitFor(() => expect(mount.textContent).toContain('Your box has not reached Anna yet. Nothing was sent or paid.'));

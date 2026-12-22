@@ -64,7 +64,11 @@ it.each([
   expect(headLine()).toBe(expected);
   expect(shown + headLine()).not.toMatch(/\/messages|failed \(|\(400\)|Quote unavailable/);
   expect(mount.querySelectorAll('[data-price-retry]').length).toBe(1);
-  expect($<HTMLButtonElement>('[data-send]').disabled).toBe(true);
+  // With words typed, nothing can pay: Send becomes "send when they are back", whose one line names them too.
+  expect($('[data-send]')).toBeNull();
+  expect($('[data-send-when-back]')).not.toBeNull();
+  expect(mount.querySelectorAll('[data-send-when-back-line]')).toHaveLength(1);
+  expect($('[data-send-when-back-line]').textContent).toContain('Robin');
 });
 
 it('says the price cannot be read, never the host text, for any other quote failure', async () => {

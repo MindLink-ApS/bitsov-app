@@ -6,9 +6,11 @@ import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID, SAMPLE_PRESETS } from '../src/control/sample';
+import { appEn } from '../src/appCopy';
 import { setLanguagePref } from '../src/i18n';
 import type { BudgetView, Message } from '../src/control/types';
 
+const AWAKE = appEn.bothMacsAwake;
 const A = 'a'.repeat(64);
 const B = 'b'.repeat(64);
 let dispose: (() => void) | undefined;
@@ -105,7 +107,7 @@ describe('an empty chat says only what is known', () => {
     source.budgetStatus = vi.fn(async () => budget([]));
     await open(source);
     await vi.waitFor(() => expect($('[data-thread-empty]')?.getAttribute('data-thread-empty')).toBe('unknown'));
-    expect($('[data-thread-empty]')!.textContent).toBe('No messages here yet');
+    expect($('[data-thread-empty]')!.textContent).toBe(`No messages here yet${AWAKE}`);
     expect($('[data-thread-empty]')!.textContent).not.toMatch(/first contact/);
   });
 
@@ -115,7 +117,7 @@ describe('an empty chat says only what is known', () => {
     source.budgetStatus = vi.fn(async () => budget([{ target: A, room: false, limit_msat: 50_000, spent_msat: 2_000 }]));
     await open(source);
     await vi.waitFor(() => expect($('[data-thread-empty]')?.getAttribute('data-thread-empty')).toBe('known'));
-    expect($('[data-thread-empty]')!.textContent).toMatch(/^No messages here yetEach message to .+ pays their price\.$/);
+    expect($('[data-thread-empty]')!.textContent).toMatch(/^No messages here yetEach message to .+ pays their price\.Messages only get through when both your /);
     expect($('[data-thread-empty]')!.textContent).not.toMatch(/first contact/);
   });
 

@@ -982,3 +982,17 @@ async fn a_box_that_ends_by_itself_is_not_ready_and_a_stop_of_ours_is_no_surpris
     assert!(state.stop_for_restart(Duration::from_secs(1)));
     assert!(!state.status_snapshot().box_stopped);
 }
+
+#[test]
+fn quitting_asks_the_page_only_while_something_typed_is_not_sent_and_never_waits_for_a_silent_page() {
+    let hold = QuitHold::default();
+    assert_eq!(hold.ask_first(|| panic!("nothing typed: nothing to ask")), None);
+    hold.say(true);
+    assert_eq!(hold.ask_first(|| false), None, "no window to ask in: quit");
+    let heard = hold.ask_first(|| true).expect("the page is asked first");
+    assert!(hold.unanswered(heard), "a page that says nothing is not waited for");
+    hold.say(true);
+    assert!(!hold.unanswered(heard), "the page heard it: only the person quits now");
+    hold.say(false);
+    assert_eq!(hold.ask_first(|| panic!("sent or cleared: nothing to ask")), None);
+}

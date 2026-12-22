@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { ControlCenter, STILL_SENDING_MS } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
@@ -41,8 +42,9 @@ const OUTCOMES: [string, Want, (dest: unknown, msat: number) => Promise<PaymentR
   ['an error with no code', 'unknown', async () => { throw new Error('the bridge broke'); }],
 ];
 
+const [box, setBox] = createSignal(SAMPLE_OWN_ID);
 let dispose: (() => void) | undefined;
-afterEach(() => { dispose?.(); dispose = undefined; document.body.innerHTML = ''; vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); setLanguagePref('en'); });
+afterEach(() => { setBox(SAMPLE_OWN_ID); dispose?.(); dispose = undefined; document.body.innerHTML = ''; vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); setLanguagePref('en'); });
 
 const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel);
 const text = (sel: string) => $(sel)?.textContent ?? '';
@@ -63,7 +65,7 @@ async function openReview(phone: boolean, answer: (dest: unknown, msat: number) 
   source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600_000, pending: null, window_ms: 600_000 });
   const pay = vi.fn(answer);
   source.keysend = pay as unknown as typeof source.keysend;
-  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={null} phone={phone} />, document.body);
+  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={box()} firstRun={null} phone={phone} />, document.body);
   await vi.waitFor(() => expect($('[data-track^="peer:"]')).not.toBeNull());
   $('[data-track^="peer:"]')!.click();
   await vi.waitFor(() => expect($('[data-composer]')).not.toBeNull());
@@ -169,6 +171,27 @@ for (const phone of [true, false]) {
       expect($('[data-composer-paying]')).toBeNull();
       expect($('[data-pay-settled]')).not.toBeNull();
       expect(pay).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['a refusal with no card of its own', 'price_changed', 'Betaling ikke sendt'],
+      ['a refusal with a card', 'invalid', 'Betaling ikke sendt'],
+      ['a result not known', 'node', 'Betal ikke igen'],
+    ])('belongs to the box where Pay was pressed: %s, answered while the app is on another one', async (_name, code, words) => {
+      let fail!: () => void;
+      const { before } = await confirm(phone, () => new Promise((_, no) => { fail = () => no({ code, message: 'x' }); }));
+      expect($('[data-composer-paying]')).not.toBeNull();
+      setBox('9'.repeat(64));
+      await tick();
+      expect($('[data-composer-paying]'), 'not a payment of this box').toBeNull();
+      fail();
+      await tick(50);
+      expect(text(NOTE)).not.toContain(NOTHING);
+      expect(cards(), 'the other box paid and refused nothing').toBe(0);
+      setBox(SAMPLE_OWN_ID);
+      await tick(50);
+      expect(cards()).toBe(before + 1);
+      expect(text('[data-artifact="failed"]')).toContain(words);
     });
 
     it('is said too when the form was edited, the panel closed, or another chat opened meanwhile', async () => {

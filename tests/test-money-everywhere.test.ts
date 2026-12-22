@@ -44,9 +44,11 @@ const EXEMPT: Record<string, [number, string]> = {
   'control/RoomPanel.tsx roomCostCopy': [2, WORDS],
   'control/SettledPayment.tsx SettledPayment': [2, INSIDE],
   'control/Shell.tsx AmountField': [2, WORDS],
-  'control/Shell.tsx ArtifactView': [4, PRICE],
+  // "Send now" on a card that waited for someone among them: the price of that one message, as on Send.
+  'control/Shell.tsx ArtifactView': [5, PRICE],
   'control/Shell.tsx BudgetBar': [13, LIMIT],
-  'control/Shell.tsx CallButtons': [15, PRICE],
+  // The buttons' own words and tooltips, Call back's spoken price among them; the question they open has the mark.
+  'control/Shell.tsx CallButtons': [16, PRICE],
   'control/Shell.tsx CallMinutesLine': [18, INSIDE],
   'control/Shell.tsx CallPanel': [13, INSIDE],
   'control/Shell.tsx Composer': [39, PRICE],

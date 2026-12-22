@@ -397,6 +397,7 @@ export function Onboarding(props: {
                 </div>
               </div>
               <p data-local-awake>{t('obMacAwakeShort')}</p>
+              <p data-both-awake>{t('bothMacsAwake')}</p>
               <p class="hint" data-local-only>{t('obMacOnlyHint')}</p>
             </div>
           </button>

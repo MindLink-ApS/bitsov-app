@@ -38,7 +38,7 @@ it('suppresses outgoing, unpaid and call-signal messages, focused arrivals, mute
   n.message({ ...message, kind: 400 }, 'me', 'Robin');
   native.isFocused.mockResolvedValue(true); n.message(message, 'me', 'Robin'); await flush();
   native.isFocused.mockResolvedValue(false); n.message(message, 'me', 'Robin');
-  n.setMuted(true); n.call('c', 'Robin'); await flush();
+  n.setMuted(true); await flush();
   expect(native.sendNotification).not.toHaveBeenCalled();
   const next = createMessageNotifications(); expect(next.muted()).toBe(true); next.dispose(); n.dispose();
 });
@@ -91,12 +91,14 @@ it('wires live paid messages and validated incoming calls through the real shell
   expect(JSON.stringify(native.sendNotification.mock.calls)).not.toMatch(/SECRET|private-sdp/);
 });
 
-it.each(['mute', 'dispose', 'hangup'] as const)('suppresses a call when %s happens during the final focus check', async action => {
+// "Ring ikke" is what quiets a call; the mute is about messages (UX-RT 467).
+it.each(['do-not-ring', 'dispose', 'hangup'] as const)('suppresses a call when %s happens during the final focus check', async action => {
   let finish!: (focused: boolean) => void;
   let incoming = true;
+  let quiet = false;
   native.isFocused.mockResolvedValueOnce(false).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-  const n = createMessageNotifications(); n.call('c', 'Robin', () => incoming); await flush();
-  if (action === 'mute') n.setMuted(true);
+  const n = createMessageNotifications({ callsQuiet: () => quiet }); n.call('c', 'Robin', () => incoming); await flush();
+  if (action === 'do-not-ring') quiet = true;
   if (action === 'dispose') n.dispose();
   if (action === 'hangup') incoming = false;
   finish(false); await flush(); expect(native.sendNotification).not.toHaveBeenCalled(); n.dispose();
@@ -488,12 +490,13 @@ it.each(['en', 'da'] as const)('%s: a Mac names who called, once, with no call a
   mac.dispose();
 });
 
-it('a Mac in front, or muted, says nothing about a missed call; the chat bubble is enough', async () => {
+it('a Mac in front, or with "Ring ikke" on, says nothing about a missed call; the chat bubble is enough', async () => {
   vi.stubGlobal('__TAURI_INTERNALS__', {});
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Macintosh');
-  const mac = createMessageNotifications();
+  let quiet = false;
+  const mac = createMessageNotifications({ callsQuiet: () => quiet });
   native.isFocused.mockResolvedValue(true); mac.missedCall('peer:f1', 'Robin'); await flush();
-  native.isFocused.mockResolvedValue(false); mac.setMuted(true); mac.missedCall('peer:f2', 'Robin'); await flush();
+  native.isFocused.mockResolvedValue(false); quiet = true; mac.missedCall('peer:f2', 'Robin'); await flush();
   expect(native.sendNotification).not.toHaveBeenCalled();
   mac.dispose();
 });
@@ -594,4 +597,27 @@ it.each([
   expect(bodies.join(' ')).not.toMatch(/(^|\s)gbox1(\s|$)/);
   n.dispose();
   resetSelfNamesForTests();
+});
+
+it.each(['en', 'da'] as const)('on a Mac (%s), a contact with a waiting message is said back once per return, by name, never the message', async lang => {
+  setLanguagePref(lang);
+  const n = createMessageNotifications();
+  n.friendBack('peer:a:1000', 'Robin'); n.friendBack('peer:a:1000', 'Robin'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledExactlyOnceWith({ title: 'BitSov', body: lang === 'en' ? 'Robin is back online.' : 'Robin er online igen.', sound: 'NSUserNotificationDefaultSoundName' });
+  n.friendBack('peer:a:2000', 'Robin'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(2);
+  // Not with the window in front, and not without permission: nothing asks for it.
+  native.isFocused.mockResolvedValue(true); n.friendBack('peer:a:3000', 'Robin'); await flush();
+  native.isFocused.mockResolvedValue(false); native.isPermissionGranted.mockResolvedValue(false); n.friendBack('peer:a:4000', 'Robin'); await flush();
+  expect(native.sendNotification).toHaveBeenCalledTimes(2);
+  expect(native.requestPermission).not.toHaveBeenCalled();
+  n.dispose();
+});
+
+it('on a phone, a contact being back is not announced', async () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  const n = createMessageNotifications({ mobile: true });
+  n.friendBack('peer:a:1000', 'Robin'); await flush();
+  expect(native.sendNotification).not.toHaveBeenCalled();
+  n.dispose();
 });

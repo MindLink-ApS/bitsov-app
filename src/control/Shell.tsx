@@ -4,14 +4,20 @@ import { HelpLink, HelpPage } from './HelpPage';
 import { noteHelpOverview } from './helpFacts';
 import brandMark from '../assets/bitsov-mark.png';
 import { createMissedCalls } from './missedCalls';
+import { BACK_KEEP_MS, BACK_PER_FRIEND, backState, createBackWatch, refusedAsOffline, type BackState } from './sendWhenBack';
+import { createDoNotRing, createRepeatRings, foldMissed, WAITING_CARDS_SHOWN } from './doNotRing';
+import { DoNotRingOn, DoNotRingSettings, linkDoNotRingToMenuBar } from './DoNotRingPanel';
+import { onCaptureRelease, openCapture, releaseCaptures } from '../capture';
+import { askedMicrophone, createMicOffer, MicOfferPanel } from './MicOffer';
 import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab } from './PhoneShell';
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
-import { MicAccessNote } from './MicAccessNote';
+import { macSettingsButton, MicAccessNote } from './MicAccessNote';
 import { currentCallLimit, directChannelTo, knownCallLimit, ringBlockedByContactBudget, ringBudgetShort, ringBudgetText, RingBudgetNote, ringVelocityShort } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { OwnerApprovalSheets } from './OwnerApprovalSheet';
 import { FirstSpendSheet, type FirstSpendChoice } from './FirstSpendSheet';
 import { createAmountDraft } from './amountDraft';
@@ -24,7 +30,9 @@ import { PairWords } from '../onboarding/PairWords';
 import { CALL_STATE_WORD, OnCallPill } from './OnCallPill';
 import { callPersonName, CallSheetHead } from './CallSheetHead';
 import { CallRingingCost, callEndButtonKey } from './callWait';
-import { createCallQuitGuard } from './quitGuard';
+import { CloseNotice, createCloseNotice } from './CloseNotice';
+import { callToEndOnHide, createCallQuitGuard, missedOnHide, unsentQuit } from './quitGuard';
+import { createTypedText, type Place, type TypedText } from './typedText';
 import { QuitConfirm } from './QuitConfirm';
 import { AmountWithExact } from './ExactAmount';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -37,7 +45,7 @@ import { createMessageEntrance } from './messageEntrance';
 import { LocalNodeSwitch } from '../onboarding/LocalNodeSwitch';
 import { PairAnotherNode } from '../onboarding/PairAnotherNode';
 import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQrScanner';
-import { appPlatform, deviceWord, isMacOS, isMobilePlatform } from '../platform';
+import { appPlatform, deviceWord, isMacOS, isMobilePlatform, keepsRunningOnClose } from '../platform';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, weeklyBudgetTerms, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
@@ -89,7 +97,7 @@ import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
-import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
+import { answerCost, callCost, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
 import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANTS, MEETING_IDLE, type LegState, type MeetingView, type ShownQuotes } from './meeting';
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
@@ -275,6 +283,8 @@ type Props = {
   /** The pill's own ready/error, debounced in App so one missed status read does not flip it. */
   pillStatus?: PillStatus;
   ownId: string | null;
+  /** Typed and unsent text, held by App so it outlives this shell; a shell alone holds its own. */
+  typed?: TypedText;
   /** First-run content shown in the centre until `active`. */
   firstRun: JSX.Element;
   /** Receive / fund UI for the Wallet panel. */
@@ -290,16 +300,23 @@ export type Prefill = {
   sats: number | null;
   /** Put back from an Unsent card: only into an empty box; the card ends when applied. */
   unsentId?: string;
+  /** A "send when back" card's Send: the ordinary send runs at once, at this shown price or not at all. */
+  sendAt?: number;
+  /** With `sendAt`: the box and chat of the card. Applied only to a composer on that same place. */
+  place?: Place;
 };
+
+/** What a "send when back" card shows: its state, the contact's name, the price read now. */
+type BackView = { state: (until?: number) => BackState; name: string; msat: number | null; straight: boolean; onSend: (id: string, msat: number) => void };
 
 /**
  * A composer's message box, as the send queue sees it. The queue gives text
  * back only into the same composer instance, on the same track, untouched
  * since the press; anything else becomes an Unsent card on its own track.
  */
-export type SendBox = { id: number; key: () => string; revision: () => number; draft: () => string; setDraft: (text: string) => void; note: () => string | null; setNote: (text: string) => void };
+export type SendBox = { id: number; key: () => string; revision: () => number; draft: () => string; setDraft: (text: string) => void; place: () => Place; note: () => string | null; setNote: (text: string) => void };
 /** Where a press was made: the composer instance and its revision then. */
-export type PressedAt = { box: number; revision: number };
+export type PressedAt = { box: number; revision: number; place: Place };
 export type SendQueue = {
   /** One queue for the whole app, in press order, whichever composer pressed. */
   enqueue: (job: () => Promise<void>) => Promise<void>;
@@ -310,9 +327,9 @@ export type SendQueue = {
   /** One settled message send: the hold, the text's way back, the note, the announcement. */
   settled: (r: Outcome<unknown>, track: TrackRef, text: string, at: PressedAt) => void;
   /** Its turn came while held: its bubble becomes "Waiting for payment check". */
-  holdBack: (track: TrackRef, bubble: string, text: string) => void;
+  holdBack: (track: TrackRef, bubble: string, text: string, place: Place) => void;
   /** Its turn came, but what it was approved for no longer holds: its bubble becomes a "Not sent" card with `reason`. */
-  withdraw: (track: TrackRef, bubble: string, text: string, reason: string) => void;
+  withdraw: (track: TrackRef, bubble: string, text: string, reason: string, place: Place) => void;
   attach: (box: SendBox) => () => void;
   live: () => { text: string; seq: number };
 };
@@ -324,6 +341,18 @@ type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
  * What the conversation can do. Messages pay inside the owner's budget; every
  * other spending call is refused by the host outside the ten-minute window.
  */
+/** One box's drafts, by chat. */
+export type ChatDrafts = {
+  /** This box and that chat, now. Taken at a press or key press; what lands later is written there, never to the box of that moment. */
+  placeOf: (t: TrackRef) => Place;
+  same: (a: Place, b: Place) => boolean;
+  /** Asked right before a send: is the app on the box of that press now? */
+  isLive: (p: Place) => boolean;
+  text: (p: Place) => string;
+  setText: (p: Place, text: string) => void;
+  byAi: (p: Place) => boolean;
+  setByAi: (p: Place, byAi: boolean) => void;
+};
 export type Actions = {
   remote?: () => boolean;
   localApproval?: () => boolean;
@@ -397,14 +426,22 @@ export type Actions = {
    * a reason ends it before anything was dispatched, kept whole as Unsent;
    * an empty reason drops it (its words went back to the box).
    */
-  settleWaiting: (t: TrackRef, id: string, reason: string | null) => void;
+  settleWaiting: (t: TrackRef, id: string, reason: string | null, place: Place) => void;
   /** An Unsent card's text back into its own track's box (empty box only). */
   restoreUnsent: (t: TrackRef, id: string) => void;
   discardUnsent: (t: TrackRef, id: string) => void;
   /** The one app-level send queue (it outlives any composer). */
   queue: SendQueue;
+  /** This box's draft for a chat, kept above the composer (`typedText.ts`). */
+  drafts?: ChatDrafts;
   /** A message that did not go and paid nothing, kept whole on its track. */
-  keepUnsent: (t: TrackRef, text: string, reason: string) => void;
+  keepUnsent: (place: Place, text: string, reason: string) => void;
+  /** Typed while the contact is offline: kept on its card to send when they are back. False when 20 already wait. */
+  keepForBack?: (place: Place, text: string) => boolean;
+  /** Since when this contact has been connected without a break, else null. */
+  backSince?: (peer: string) => number | null;
+  /** A "send when back" card's Send: its text into the box and the ordinary send, at `msat` shown. */
+  sendUnsent?: (t: TrackRef, id: string, msat: number) => void;
   /**
    * Retry a paid, undelivered message through its own journal record. With
    * `approvedMsat`, the owner approved that price because admission may be due again.
@@ -481,8 +518,9 @@ export type Actions = {
   pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
   keysend: (t: TrackRef, pubkey: string, msat: number, memo: string, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
   /** A payment refused with no card, and its chat no longer on screen to say so: a card there after all. */
-  paymentRefusedElsewhere: (t: TrackRef, error: ActionError) => void;
-  file: (t: TrackRef, file: File, maxMsat: number, firstContactMsat?: number) => Promise<Outcome<unknown>>;
+  paymentRefusedElsewhere: (t: TrackRef, error: ActionError, place?: Place) => void;
+  /** `place`: the press's own; the file is not sent once the app is on another box. */
+  file: (t: TrackRef, file: File, maxMsat: number, firstContactMsat?: number, place?: Place) => Promise<Outcome<unknown>>;
   /** Read-only: a playable URL for a voice note in the thread. Never pays. */
   voiceUrl: (messageId: string) => Promise<string>;
   /** Read-only: fetch a received file (refuses over 1.4 MB). */
@@ -531,7 +569,21 @@ export const quoteRetryAfterMs = (error: unknown): number | null => {
 };
 
 export function ControlCenter(props: Props) {
-  const notifications = isTauri() ? createMessageNotifications({ mobile: isMobilePlatform(), ios: appPlatform() === 'ios' }) : null;
+  /** "Ring ikke" on this device, and the limit on repeated calls from one person (UX-RT 467). */
+  const doNotRing = createDoNotRing();
+  const repeatRings = createRepeatRings();
+  /** Asked only for incoming calls: the first ask of a call records it. */
+  const repeatQuiet = (peer: string, callId: string) => repeatRings.quiet(peer, callId);
+  const notifications = isTauri() ? createMessageNotifications({ mobile: isMobilePlatform(), ios: appPlatform() === 'ios', callsQuiet: () => doNotRing.on() }) : null;
+  // The Mac menu-bar item (shown while the window is hidden) can turn it on for an hour, or end it.
+  if (isTauri() && keepsRunningOnClose()) linkDoNotRingToMenuBar(doNotRing, { invoke: (cmd, args) => invoke(cmd, args), listen: (event, handler) => listen(event, handler) });
+  const micOffer = createMicOffer({
+    enabled: macSettingsButton(),
+    getUserMedia: openCapture,
+  });
+  const backWatch = createBackWatch();
+  /** Sends pressed on a "send when back" card, by the card's own id, in press order: refused as offline, the card waits again. */
+  const backPresses = new Map<string, { place: Place; text: string; until?: number }>();
   onMount(() => { void notifications?.checkPermission(); });
   onCleanup(() => notifications?.dispose());
   const phoneLayout = createPhoneLayout();
@@ -809,7 +861,8 @@ export function ControlCenter(props: Props) {
   // The host's one current paid-undelivered record, as its own last answer named it. Only a card for
   // this record holds new sends in the app; anything else lets Send reach the host, which decides.
   const [hostPending, setHostPending] = createSignal<string | null>(null);
-  const [artifacts, setArtifacts] = createStore<Record<string, Artifact[]>>({});
+  /** `place`: the box and chat a payment was pressed in. Its card shows there and nowhere else. */
+  const [artifacts, setArtifacts] = createStore<Record<string, (Artifact & { place?: Place })[]>>({});
   // Rooms (room.ts): what each room send did this session, by room id; the New room picker.
   const [roomSends, setRoomSends] = createStore<Record<string, RoomSend[]>>({});
   const [roomPlan, setRoomPlan] = createSignal(false);
@@ -959,6 +1012,27 @@ export function ControlCenter(props: Props) {
   };
 
   const ownId = () => props.ownId ?? overview()?.node_id ?? '';
+  // Typed and unsent text belongs to the box it was typed on. A box that is briefly nameless is still the
+  // same one. Another box can come into this same shell, so this is read at a press or key press only, and
+  // that place is passed along to whatever lands later.
+  const typed = props.typed ?? createTypedText();
+  const unnamed = typed.unnamedBox();
+  const typedBox = createMemo((last: string) => ownId().toLowerCase() || last, unnamed);
+  createEffect(on(typedBox, (box, before) => { if (before === unnamed && box !== unnamed) typed.nameBox(unnamed, box); }));
+  // What may still be sent for a press asks this at its turn, after every wait: a shell that is gone, another
+  // box, or a box that has stopped saying who it is counts as no. A last overview is no proof of who it is now.
+  let toldId = false;
+  createComputed(() => {
+    const told = props.ownId?.toLowerCase();
+    if (told) toldId = true;
+    typed.setLive(told || (toldId ? '' : typedBox()));
+  });
+  onCleanup(() => typed.setLive(''));
+  const placeOf = (t: TrackRef): Place => ({ box: typedBox(), chat: trackKey(t) });
+  /** An unsent card, on the place its words were pressed on. */
+  const addUnsent = (place: Place, text: string, why: 'refused' | 'held' | 'back', reason: string, until?: number, error?: ActionError) => {
+    typed.addCard(place.box, place.chat, { text, why, reason, at: Date.now(), ...(until !== undefined ? { until } : {}), ...(error ? { error } : {}) });
+  };
   // The hold belongs to one box and one device status: another box (one key can be
   // registered with several) or a new status asks again.
   const deviceStatusKey = createMemo(() => `${ownId().toLowerCase()}|${device()?.state ?? ''}|${device()?.fingerprint ?? ''}`);
@@ -1040,7 +1114,8 @@ export function ControlCenter(props: Props) {
     if (untrack(unreadFrom)?.key !== key) setUnreadFrom(null);
     if (key && seen) readTrack(key);
   }));
-  const unreadTotal = createMemo(() => Object.values(threads.unread).reduce((sum, n) => sum + (n > 0 ? n : 0), 0));
+  // Missed calls count too, until they are seen in their chat: a missed call is something to come back to.
+  const unreadTotal = createMemo(() => [...Object.values(threads.unread), ...Object.values(missedCalls.unread())].reduce((sum, n) => sum + (n > 0 ? n : 0), 0));
   createEffect(() => notifications?.badge(unreadTotal()));
   const readFocusedMissedCalls = () => {
     const key = openKey();
@@ -1693,14 +1768,15 @@ export function ControlCenter(props: Props) {
 
   // ---- actions ------------------------------------------------------------
 
-  const addArtifact = (t: TrackRef, artifact: NewArtifact) => {
+  const addArtifact = (t: TrackRef, artifact: Exclude<NewArtifact, { type: 'unsent' }>, place?: Place) => {
     const key = trackKey(t);
-    const full = { id: `local-${artifactSeq++}`, at: artifact.at ?? Date.now(), ...artifact } as Artifact;
+    const full = { id: `local-${artifactSeq++}`, at: artifact.at ?? Date.now(), ...artifact, ...(place ? { place } : {}) } as Artifact & { place?: Place };
     setArtifacts(key, (old) => [...(old ?? []), full]);
     return full.id;
   };
   const dropArtifact = (t: TrackRef, id: string) => {
     sendingSince.delete(id);
+    typed.dropCard(id);
     setArtifacts(trackKey(t), (old) => (old ?? []).filter((x) => x.id !== id));
   };
   /**
@@ -1859,31 +1935,43 @@ export function ControlCenter(props: Props) {
           : tr('caNotSentNothingPaidAnEarlierMessageWasPaid515');
       }
       const here = box && box.key() === trackKey(t) ? box : null;
+      // Sends go in press order: the earliest card pressed with this chat and text is this one, even with equal texts.
+      const card = [...backPresses].find(([, p]) => typed.same(p.place, at.place) && p.text === text);
+      if (card) backPresses.delete(card[0]);
+      const fromBack = !!card;
+      const until = card?.[1].until;
+      if (!r.ok && outcome === 'refused' && fromBack && refusedAsOffline(r.error)) {
+        // Gone again by the time it went: nothing was paid, and the card waits for them again.
+        // On the box and chat of its press, whichever box the app is on by now.
+        addUnsent(at.place, text, 'back', '', until);
+        announce(tr('caMessageNotSent'));
+        return;
+      }
       if (!r.ok && outcome === 'refused') {
         // Back in the box only where it was typed: the same composer, untouched since the press.
-        if (here && here.id === at.box && here.revision() === at.revision && !here.draft()) {
+        if (here && here.id === at.box && here.revision() === at.revision && typed.same(here.place(), at.place) && !here.draft()) {
           here.setDraft(text);
           if (!here.note()) here.setNote(tr('caNotSentYourMessageIsBackInTheBox'));
         } else {
-          addArtifact(t, { type: 'unsent', text, why: 'refused', reason: r.error.message, error: r.error });
-          if (here && !here.note()) here.setNote(tr('caNotSentNothingWasPaidTheMessageIsKept'));
+          addUnsent(at.place, text, 'refused', r.error.message, undefined, r.error);
+          if (here && typed.same(here.place(), at.place) && !here.note()) here.setNote(tr('caNotSentNothingWasPaidTheMessageIsKept'));
         }
       }
       if (here && outcome === 'unknown') here.setNote(tr('caThePaymentResultIsNotKnownYetCheckPending'));
       announce(outcome === 'sent' ? tr('caMessageSent') : outcome === 'paid' ? (paidUndelivered(r) ? tr('caPaidNotDelivered') : tr('caPaidRefusedByTheirNode')) : outcome === 'unknown' ? tr('caMessagePaymentResultUnknown') : tr('caMessageNotSent'));
     },
-    holdBack: (t, bubble, text) => {
+    holdBack: (t, bubble, text, place) => {
       batch(() => {
         dropArtifact(t, bubble);
-        addArtifact(t, { type: 'unsent', text, why: 'held', reason: untrack(checkFirst) ? tr('caNotSentNothingPaidAnEarlierPaymentSResult') : holdWhy });
+        addUnsent(place, text, 'held', untrack(checkFirst) ? tr('caNotSentNothingPaidAnEarlierPaymentSResult') : holdWhy);
       });
       announce(untrack(checkFirst) ? tr('caMessageHeldAnEarlierPaymentIsNotCheckedYet') : tr('caMessageHeldAnEarlierMessageWasPaidButNot'));
     },
-    withdraw: (t, bubble, text, reason) => {
+    withdraw: (t, bubble, text, reason, place) => {
       // Checked before anything was dispatched: nothing was paid.
       batch(() => {
         dropArtifact(t, bubble);
-        addArtifact(t, { type: 'unsent', text, why: 'refused', reason });
+        addUnsent(place, text, 'refused', reason);
       });
       announce(tr('caMessageNotSent'));
     },
@@ -2114,7 +2202,7 @@ export function ControlCenter(props: Props) {
     if (open) setCheckFirst(true);
   };
   /** A failed action that is not an approval or budget question stays in the track as a record. */
-  const recordFailure = <T,>(t: TrackRef, action: string, unsure: string, outcome: Outcome<T>, text?: string, payment?: true): Outcome<T> => {
+  const recordFailure = <T,>(t: TrackRef, action: string, unsure: string, outcome: Outcome<T>, text?: string, payment?: Place): Outcome<T> => {
     // The host named its current record (a paid send it now waits on, or the one that refused this send).
     if (!outcome.ok && ['payment_settled_undelivered', 'undelivered_pending'].includes(outcome.error.code) && outcome.error.pending_id) setHostPending(outcome.error.pending_id);
     // A send that did not cross (price, setpoint) is also a membrane reading. A
@@ -2123,7 +2211,7 @@ export function ControlCenter(props: Props) {
     // A message whose outcome is not proven unpaid always keeps a card with its words (`text`), whatever its code.
     const keeps = text !== undefined;
     if (!outcome.ok && (keeps || (payment ? paymentRefusalHasCard(outcome.error) : refusalHasCard(outcome.error)))) {
-      addArtifact(t, { type: 'failed', action: failureHeading(outcome.error.code, action, unsure), error: outcome.error, ...(text !== undefined ? { text } : {}), ...(payment ? { payment } : {}) });
+      addArtifact(t, { type: 'failed', action: failureHeading(outcome.error.code, action, unsure), error: outcome.error, ...(text !== undefined ? { text } : {}), ...(payment ? { payment: true as const } : {}) }, payment);
     }
     return outcome;
   };
@@ -2196,7 +2284,10 @@ export function ControlCenter(props: Props) {
   const revealIncoming = (id: string, peer: string) => {
     setWalletTab(null); setContextOpen(false); setPhoneTab('chats');
     setTrack({ kind: 'peer', id: peer });
-    queueMicrotask(() => (waitingPanels.get(`${peer}:${id}`) ?? callPanel)?.focus());
+    // A call behind "more waiting" has no card yet: show them all, so the press lands on that call.
+    const key = `${peer}:${id}`;
+    if (!waitingPanels.has(key) && waitingCalls().some((v) => v.peer === peer && v.callId === id)) setShowAllWaiting(true);
+    queueMicrotask(() => (waitingPanels.get(key) ?? callPanel)?.focus());
   };
   const [callStreams, setCallStreams] = createSignal<{ local: MediaStream | null; remote: MediaStream | null }>({ local: null, remote: null });
   const [callApproval, setCallApproval] = createSignal(false);
@@ -2252,7 +2343,7 @@ export function ControlCenter(props: Props) {
   // A replacement can finish while the original spend window remains open.
   createEffect(on(() => [spendLine(spend(), now()).open, spend()?.pending?.op_id] as const, ([open, pending], previous) => {
     if (open && !pending && previous && (!previous[0] || !!previous[1])) closeCallApproval();
-  }, { defer: true }));
+  }));
   const showCallBudgetRequest = (amountMsat: number | null) => {
     callApprovalFrom = null;
     clearCallApprovalPeer();
@@ -2299,6 +2390,11 @@ export function ControlCenter(props: Props) {
       return r;
     },
   } : undefined;
+  /** The box this shell last knew; a moment with none (a new sign-in) does not change it. */
+  const lastBox = createMemo((last: string) => ownId().toLowerCase() || last, '');
+  /** An offer or an answer never leaves while no box is known: the app may be on its way to another one. */
+  const noBoxNow = (kind: number): ActionError | null => ((kind === CALL_OFFER || kind === CALL_ANSWER) && lastBox() !== '' && ownId() === ''
+    ? { code: 'not_dispatched', message: tr('caSetupStoppedNothingPaid') } : null);
   const calls = createCallEngine({
     // Called only once a call ends, after the shell has mounted and nameOf exists.
     nameOf: (id) => nameOf(id),
@@ -2341,9 +2437,14 @@ export function ControlCenter(props: Props) {
     callContinuity: () => callContinuity(overview()?.capabilities),
     holdRenew: () => holdRenewal(overview()?.capabilities),
     freeReply: (peer) => freeReplies(overview()?.capabilities, peerById().get(peer.toLowerCase())),
-    sendFree: (peer, kind, plaintext) => act(() => source.callFreeReply(peer, kind, plaintext)),
+    sendFree: async (peer, kind, plaintext) => {
+      const none = noBoxNow(kind);
+      return none ? { ok: false, error: none } : act(() => source.callFreeReply(peer, kind, plaintext));
+    },
     quote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
     signal: async (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => {
+      const none = noBoxNow(kind);
+      if (none) return { ok: false, error: none };
       const r = await act(() => source.callSignal(peer, kind, plaintext, maxMsat, minutes, maxHangupMsat));
       // Their box has not opened for a call from this one: said with their name, in the call's own words.
       if (!r.ok && r.error.code === 'call_not_admitted') return { ok: false, error: { ...r.error, message: tr('callNotOpened', peerPlainName(peer)) } };
@@ -2352,9 +2453,8 @@ export function ControlCenter(props: Props) {
       void loadWallet();
       return r;
     },
-    getUserMedia: (c) => navigator.mediaDevices?.getUserMedia
-      ? navigator.mediaDevices.getUserMedia(c)
-      : Promise.reject(Object.assign(new Error(tr('caNoMediaDevicesInThisWebview')), { name: NO_MEDIA_DEVICES })),
+    // Marked as asked, with the system's answer, so the microphone offer does not come again after a call.
+    getUserMedia: (c) => askedMicrophone(openCapture, c),
     peerConnection: routedCalls
       ? () => createNodeRoutedConnection({
           callId: () => callView().callId,
@@ -2399,16 +2499,16 @@ export function ControlCenter(props: Props) {
       const stopping = callStoppingId(view);
       if (stopping) notifications?.callStopping(stopping, () => callStoppingLive(callView(), stopping, Date.now()));
       notifications?.callSettled();
-      if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.peer, view.callId));
+      if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer && !repeatQuiet(view.peer, view.callId)) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.peer, view.callId));
     },
     onMissed: call => {
       missedCalls.add(call, openKey() === `peer:${call.peer}` && document.hasFocus() && !contextOpen() && walletTab() === null);
-      notifications?.missedCall(`${call.peer}:${call.callId}`, callNameOf(call.peer));
+      if (!repeatQuiet(call.peer, call.callId)) notifications?.missedCall(`${call.peer}:${call.callId}`, callNameOf(call.peer));
     },
     onWaiting: views => {
       setWaitingCalls(views);
       notifications?.callSettled();
-      for (const view of views) if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) {
+      for (const view of views) if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer && !repeatQuiet(view.peer, view.callId)) {
         notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.peer, view.callId));
       }
     },
@@ -2459,15 +2559,16 @@ export function ControlCenter(props: Props) {
   const meetings = createMeetingEngine({
     quote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
     signal: async (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => {
+      const none = noBoxNow(kind);
+      if (none) return { ok: false, error: none };
       const r = await act(() => source.callSignal(peer, kind, plaintext, maxMsat, minutes, maxHangupMsat));
       if (!r.ok && r.error.code === 'call_not_admitted') return { ok: false, error: { ...r.error, message: tr('callNotOpened', peerPlainName(peer)) } };
       void loadBudget();
       void loadWallet();
       return r;
     },
-    getUserMedia: (c) => navigator.mediaDevices?.getUserMedia
-      ? navigator.mediaDevices.getUserMedia(c)
-      : Promise.reject(Object.assign(new Error(tr('caNoMediaDevicesInThisWebview')), { name: NO_MEDIA_DEVICES })),
+    // Marked as asked, with the system's answer, so the microphone offer does not come again after a call.
+    getUserMedia: (c) => askedMicrophone(openCapture, c),
     peerConnection: (config) => new RTCPeerConnection(config),
     ownId: () => ownId(),
     canMeet: (peer) => nodeMeets() && peerById().get(peer.toLowerCase())?.meetings === true,
@@ -2478,6 +2579,16 @@ export function ControlCenter(props: Props) {
     provenUnpaid: (code) => provenUnpaid(code),
   });
   onCleanup(() => meetings.endLocal());
+  // The page is locked or goes: whatever else holds the microphone or camera ends with it.
+  onCleanup(releaseCaptures);
+  // The box stopped, or another one was chosen: a call or meeting still being set up on it ends, in every
+  // state until it runs. No microphone opens, a late one is stopped, and nothing more is sent or paid.
+  const cancelSetups = () => { calls.cancelSetup(); meetings.cancelSetup(); };
+  createEffect(() => { if (props.boxStopped) untrack(cancelSetups); });
+  // While no box is known the last one stands: back on the same one, what was being set up is still its own.
+  createEffect(on(lastBox, (_box, before) => { if (before) cancelSetups(); }));
+  /** Who the meeting that is on (or rings) is with, for the question before it ends. */
+  const meetingWith = () => (meetingOn() ? roomName(meetingView().roster.filter((id) => id !== ownId().toLowerCase()).map(callNameOf)) : null);
 
   // Voice notes: one object URL per message, revoked when the shell goes.
   // A just-sent clip plays from its own bytes; a received one is read once.
@@ -2799,8 +2910,23 @@ export function ControlCenter(props: Props) {
     dropSending: (t, id) => {
       if ((artifacts[trackKey(t)] ?? []).find((x) => x.id === id)?.type === 'sending') dropArtifact(t, id);
     },
-    keepUnsent: (t, text, reason) => { addArtifact(t, { type: 'unsent', text, why: 'refused', reason }); },
-    settleWaiting: (t, id, reason) => {
+    keepUnsent: (place, text, reason) => addUnsent(place, text, 'refused', reason),
+    keepForBack: (place, text) => {
+      const waiting = typed.cards(place.box, place.chat).filter((a) => a.why === 'back').length;
+      if (waiting >= BACK_PER_FRIEND) return false;
+      addUnsent(place, text, 'back', '', Date.now() + BACK_KEEP_MS);
+      return true;
+    },
+    backSince: (peer) => backWatch.since(peer),
+    sendUnsent: (t, id, msat) => {
+      // Only a card of the box the app is on now: a card belongs to one box and is sent only through it.
+      const place = placeOf(t);
+      const a = typed.cards(place.box, place.chat).find((x) => x.id === id);
+      if (a?.why !== 'back') return;
+      backPresses.set(id, { place, text: a.text, until: a.until });
+      setPrefill({ seq: ++prefillSeq, key: trackKey(t), mode: 'message', text: a.text, sats: null, unsentId: id, sendAt: msat, place });
+    },
+    settleWaiting: (t, id, reason, place) => {
       const a = (artifacts[trackKey(t)] ?? []).find((x) => x.id === id);
       if (a?.type !== 'sending' || !a.waiting) return;
       if (reason === null) {
@@ -2811,11 +2937,11 @@ export function ControlCenter(props: Props) {
       // An empty reason: its words went back to the box, so no card is kept.
       batch(() => {
         dropArtifact(t, id);
-        if (reason) addArtifact(t, { type: 'unsent', text: a.text, why: 'refused', reason });
+        if (reason) addUnsent(place, a.text, 'refused', reason);
       });
     },
     restoreUnsent: (t, id) => {
-      const a = (artifacts[trackKey(t)] ?? []).find((x) => x.id === id);
+      const a: Artifact | undefined = typed.cards(typedBox(), trackKey(t)).find((x) => x.id === id) ?? (artifacts[trackKey(t)] ?? []).find((x) => x.id === id);
       // An Unsent card, or a failed one whose payment the host has since proven unpaid. Never an open or paid one.
       const text = a?.type === 'unsent' ? a.text : a && restorableFailed(a) ? a.text : undefined;
       if (text === undefined) return;
@@ -2823,6 +2949,15 @@ export function ControlCenter(props: Props) {
     },
     discardUnsent: (t, id) => dropArtifact(t, id),
     queue,
+    drafts: {
+      placeOf,
+      same: typed.same,
+      isLive: typed.isLive,
+      text: (p) => typed.draft(p.box, p.chat),
+      setText: (p, text) => typed.setDraft(p.box, p.chat, text),
+      byAi: (p) => typed.byAi(p.box, p.chat),
+      setByAi: (p, byAi) => typed.setByAi(p.box, p.chat, byAi),
+    },
     send: async (t, text, maxMsat, firstContactMsat, pendingBubble) => {
       if (t.kind !== 'peer' && t.kind !== 'room') return { ok: false, error: { code: 'invalid', message: tr('caNothingToSendTo') } };
       // Optimistic: the message shows at once as "Sending · up to N"; the
@@ -2984,6 +3119,7 @@ export function ControlCenter(props: Props) {
     lastCheck,
     paymentRecords: (bolt11) => source.paymentRecords(bolt11),
     pay: async (t, bolt11, msat, maxMsat) => {
+      const place = placeOf(t); // The press's own: the app may be on another box when the answer comes.
       paymentGeneration++;
       const box = props.ownId;
       const hash = invoicePaymentHash(bolt11);
@@ -2994,30 +3130,32 @@ export function ControlCenter(props: Props) {
       if (hash && box && attempt) endAttempt(box, hash, attempt, (r.ok ? r.value.status === 'failed' : provenUnpaid(r.error.code)) ? 'not_paid' : 'open');
       void loadBudget();
       if (r.ok) {
-        addArtifact(t, { type: 'payment', receipt: r.value, invoice: bolt11, at: r.value.paid_at_ms });
+        addArtifact(t, { type: 'payment', receipt: r.value, invoice: bolt11, at: r.value.paid_at_ms }, place);
         void loadWallet();
       }
       if (r.ok && r.value.status === 'failed') paymentFailures++;
       holdIfOpen(r);
-      return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, true);
+      return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, place);
     },
     keysend: async (t, pubkey, msat, memo, maxMsat) => {
+      const place = placeOf(t);
       paymentGeneration++;
       const r = await act(() => source.keysend(pubkey, msat, memo.trim() || null, maxMsat ?? allIn(msat)));
       void loadBudget();
       if (r.ok) {
-        addArtifact(t, { type: 'payment', receipt: r.value, at: r.value.paid_at_ms });
+        addArtifact(t, { type: 'payment', receipt: r.value, at: r.value.paid_at_ms }, place);
         void loadWallet();
       }
       if (r.ok && r.value.status === 'failed') paymentFailures++;
       holdIfOpen(r);
-      return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, true);
+      return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, place);
     },
-    paymentRefusedElsewhere: (t, error) => addArtifact(t, { type: 'failed', action: failureHeading(error.code, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent')), error: { ...error, message: paymentRefusalLine(error) }, payment: true }),
-    file: async (t, file, maxMsat, firstContactMsat) => {
+    paymentRefusedElsewhere: (t, error, place) => addArtifact(t, { type: 'failed', action: failureHeading(error.code, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent')), error: { ...error, message: paymentRefusalLine(error) }, payment: true }, place),
+    file: async (t, file, maxMsat, firstContactMsat, place = placeOf(t)) => {
       if (t.kind !== 'peer') return { ok: false, error: { code: 'invalid', message: tr('caFilesGoToOnePeerAtATime') } };
       const data = await readBase64(file).catch(() => null);
       if (data === null) return { ok: false, error: { code: 'invalid', message: tr('caTheFileCouldNotBeRead') } };
+      if (!typed.isLive(place)) return { ok: false, error: { code: 'invalid', message: tr('uiBoxChangedBeforeItWasSent') } };
       paymentGeneration++;
       const r = await act(() => source.fileSend(t.id, file.name, file.type, data, maxMsat, firstContactMsat), t);
       void loadBudget();
@@ -3066,18 +3204,62 @@ export function ControlCenter(props: Props) {
   const nameOf = (id: string) => (id.toLowerCase() === ownId().toLowerCase() ? tr('uiYou') : peerName(peerById().get(id.toLowerCase()), id));
   /** Calls name a person as the owner does, or Unknown contact: no id in a call alert, notification or card. */
   const callNameOf = (id: string) => callPersonName(id).name;
+  // Send when back: since when each contact has been connected without a break, from the polled list.
+  createEffect(() => backWatch.observe(peers(), Date.now()));
+  // One Mac banner when a contact with a waiting card is back: their name, never the message.
+  createEffect(() => {
+    const t = now();
+    for (const p of peers()) {
+      const since = backWatch.since(p.node_id);
+      if (since === null) continue;
+      const cards = typed.cards(typedBox(), trackKey({ kind: 'peer', id: p.node_id }));
+      if (cards.some((a) => a.why === 'back' && backState(a.until, since, t) === 'back')) {
+        notifications?.friendBack(`${p.node_id}:${since}`, callNameOf(p.node_id));
+      }
+    }
+  });
   /** Ringtones the owner quieted with Escape on this device, by peer and call id (display and sound only). */
   const [quietRings, setQuietRings] = createSignal<ReadonlySet<string>>(new Set());
   const ringQuiet = (id: string) => quietRings().has(id);
   const setQuietRing = (id: string) => setQuietRings(prev => new Set(prev).add(id));
+  /** Why a ringing call is quiet before anyone pressed anything: "Ring ikke", or the same person just rang. */
+  const quietWhy = (peer: string | null, callId: string | null): 'dnd' | 'repeat' | null =>
+    !peer || !callId ? null : repeatQuiet(peer, callId) ? 'repeat' : doNotRing.on() ? 'dnd' : null;
+  /** The ringtone for one call (`peer:callId`): quieted by hand, by "Ring ikke", or as a repeat. */
+  const ringtoneQuiet = (id: string) => {
+    const at = id.indexOf(':');
+    return ringQuiet(id) || quietWhy(id.slice(0, at), id.slice(at + 1)) !== null;
+  };
+  const [showAllWaiting, setShowAllWaiting] = createSignal(false);
   // Closing the window during a live call asks first (desktop only). Confirming closes
   // exactly as an unguarded close does: the call drops here, nothing is paid to end it.
+  // On the Mac the window hides instead of closing and the box runs on; the
+  // guard decides every close there, and a call that is ringing, connecting,
+  // live or reconnecting asks first (End, then hide).
+  const keepRunning = isTauri() && keepsRunningOnClose();
+  const closeNotice = createCloseNotice(() => notifications?.permission() === 'granted' && !notifications.muted());
+  // A message that is not sent is asked about in the same question, also when quitting.
   const quitGuard = createCallQuitGuard(
     () => {
       const v = callView();
+      if (keepRunning) {
+        const meeting = meetingWith();
+        if (meeting !== null) return meeting;
+        const peer = callToEndOnHide(v, waitingCalls());
+        return peer ? callNameOf(peer) : null;
+      }
+      if (meetingView().phase === 'active') return meetingWith();
       return (v.phase === 'live' || v.phase === 'reconnecting') && v.peer ? callNameOf(v.peer) : null;
     },
     () => (isTauri() && !isMobilePlatform() ? getCurrentWindow() : null),
+    () => (keepRunning ? { hide: () => closeNotice.hide(), endCall: async () => {
+      // The microphone and camera are off, and every ring is stopped, before this returns. The hangups that
+      // tell the others go on by themselves: the window does not wait for a box that answers late.
+      const meeting = meetingOn();
+      meetings.endForClose();
+      void calls.endForClose(meeting).catch(() => { /* End reports on the call card. */ });
+    } } : null),
+    unsentQuit(typed),
   );
   /** Resolve only an unambiguous mapping reported by the node. */
   const channelName = (pubkey: string) => {
@@ -3254,10 +3436,17 @@ export function ControlCenter(props: Props) {
             <CallRepairs source={source} refreshKey={callView().error} blocked={moneyBlocked()}
               onEnded={() => { void loadBudget(); void loadWallet(); }} />
           </Show>
+          {/* Mac: the microphone once, at a calm moment after the first contact, never in the middle of a ring. */}
+          <Show when={props.active && !contextOpen() && walletTab() === null}>
+            <MicOfferPanel offer={micOffer} due={micOffer.due(peers().length,
+              callView().phase === 'idle' && waitingCalls().length === 0 && !(notifications?.offerOnMac() ?? false))} />
+          </Show>
           <Show when={notifications && props.active && !contextOpen() && walletTab() === null}>
             {/* Mac: once at first run (it can be skipped), and when a call needs the OS. Phones: after the first real incoming message, never at launch. */}
             <Show when={(notifications!.calls && (callView().phase !== 'idle' || waitingCalls().length > 0)) || notifications!.offerOnMac() || notifications!.offerOnPhone()}><NotificationSettings notifications={notifications!} offer /></Show>
           </Show>
+          <CloseNotice notice={closeNotice} />
+          <DoNotRingOn doNotRing={doNotRing} />
           <Show when={moneyBlocked() && !phoneShell() && streamFrames() === 0}>
             <div class="money-notice-float">{moneyNotice()}</div>
           </Show>
@@ -3483,7 +3672,7 @@ export function ControlCenter(props: Props) {
                     doorstep={t().kind === 'peer' ? doorstep[(t() as { id: string }).id] : undefined}
                     members={t().kind === 'room' ? members[(t() as { id: string }).id] ?? null : null}
                     messages={threads.t[trackKey(t())] ?? []}
-                    artifacts={[...(artifacts[trackKey(t())] ?? []), ...missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t()))]}
+                    artifacts={[...(artifacts[trackKey(t())] ?? []).filter((a) => !a.place || typed.same(a.place, placeOf(t()))), ...typed.cards(typedBox(), trackKey(t())), ...foldMissed(missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t())))]}
                     paidWaiting={paidWaitingOf(artifacts, hostPending())}
                     noChannel={wallet()?.channels.length === 0}
                     spendableSats={spendNow(wallet(), moneyBlocked() || !!errors.wallet)}
@@ -3591,6 +3780,7 @@ export function ControlCenter(props: Props) {
           <Match when={tab() === 'general'}>
             <SettingsDisplay own={ownStun()} />
             <Show when={notifications}>{n => <NotificationSettings notifications={n()} />}</Show>
+            <DoNotRingSettings doNotRing={doNotRing} />
           </Match>
           <Match when={tab() === 'body'}>
             <Organism
@@ -3689,27 +3879,36 @@ export function ControlCenter(props: Props) {
       </aside>
       </PairingActivityProvider>
       <span class="sr-only" role="status" aria-live="polite" data-send-live data-send-live-seq={sendLive().seq}>{sendLive().text}</span>
-      <IncomingCallAlerts view={callView()} waiting={waitingCalls()} nameOf={callNameOf} quiet={ringQuiet} />
+      <IncomingCallAlerts view={callView()} waiting={waitingCalls()} nameOf={callNameOf} quiet={ringtoneQuiet} />
       <OutgoingRingback view={callView()} />
       <CallCues view={callView()} />
       <div class="waiting-calls" data-waiting-calls>
-        <For each={waitingCalls().map(v => `${v.peer}:${v.callId}`)}>{key => {
+        {/* A cap on waiting cards: the rest wait behind one line, and take their place as cards go. */}
+        <For each={waitingCalls().slice(0, showAllWaiting() ? undefined : WAITING_CARDS_SHOWN).map(v => `${v.peer}:${v.callId}`)}>{key => {
           onCleanup(() => waitingPanels.delete(key));
           const view = () => waitingCalls().find(v => `${v.peer}:${v.callId}` === key)!;
           return <CallPanel waiting answerBlocked={!['idle', 'ended'].includes(callView().phase) || meetingOn() || callView().pendingCount > 0 || callView().unknownCount > 0 || (!!callView().close && callView().close!.status !== 'closed')} view={view()} payment={null} approval={null} approvalOpen={false}
             spendingReady={roomCanSpend()} spendBlock={roomSpendBlock()} approveSpending={() => openCallApproval(key)}
             panelRef={el => { waitingPanels.set(key, el); }} shownCeiling={shownCeiling}
             blocked={moneyBlocked()} streams={{ local: null, remote: null }} nameOf={nameOf} quote={actions.callQuote}
-            answerGate={answerGate(view().peer)}
+            answerGate={answerGate(view().peer)} quietWhy={view().phase === 'incoming' ? quietWhy(view().peer, view().callId) : null}
             accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused' || answerGate(view().peer)) return; void calls.acceptWaiting(key, shown); }} decline={(shown) => void calls.declineWaiting(key, shown)} ignore={() => calls.ignoreWaiting(key)} dismiss={() => calls.dismissWaiting(key)}
             hangup={() => {}} mute={() => {}} camera={() => {}} closeAgain={() => {}} endStuck={() => {}} callAgain={() => {}} />;
         }}</For>
+        <Show when={!showAllWaiting() && waitingCalls().length > WAITING_CARDS_SHOWN}>
+          <p class="hint" role="status" data-waiting-more>
+            {tr(waitingCalls().length - WAITING_CARDS_SHOWN === 1 ? 'waitingMore' : 'waitingMorePlural', waitingCalls().length - WAITING_CARDS_SHOWN)}{' '}
+            <button type="button" class="link" onClick={() => setShowAllWaiting(true)}>{tr('waitingShowAll')}</button>
+          </p>
+        </Show>
       </div>
       <CallPanel
         panelRef={el => { callPanel = el; }}
         shownCeiling={shownCeiling}
         quietRing={() => { const v = callView(); if (v.phase === 'incoming' && v.callId && v.peer) setQuietRing(`${v.peer}:${v.callId}`); }}
         ringQuiet={(() => { const v = callView(); return !!v.callId && !!v.peer && ringQuiet(`${v.peer}:${v.callId}`); })()}
+        quietWhy={callView().phase === 'incoming' && !callView().outgoing ? quietWhy(callView().peer, callView().callId) : null}
+        doNotRingHour={() => doNotRing.set('hour')}
         spendingReady={roomCanSpend()} spendBlock={roomSpendBlock()} approveSpending={openCallApproval}
         boxBudget={budget()?.box_budget ?? null}
         openCallSettings={() => { setTab('general'); setContextOpen(true); }}
@@ -3780,8 +3979,8 @@ export function ControlCenter(props: Props) {
         callGate={callGate()}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
       />
-      <Show when={quitGuard.asking()}>
-        {(name) => <QuitConfirm name={name()} onStay={() => quitGuard.stay()} onClose={() => quitGuard.quit()} />}
+      <Show when={quitGuard.question()}>
+        {(q) => <QuitConfirm name={q().name} unsent={q().unsent} keepRunning={q().hides} others={missedOnHide(callView(), waitingCalls(), meetingOn()).length} onStay={() => quitGuard.stay()} onClose={() => quitGuard.quit()} />}
       </Show>
       <Show when={!routedCalls}>
       <MeetingPanel
@@ -4462,6 +4661,19 @@ function Conversation(props: {
     const t = props.track;
     return t.kind === 'peer' && (props.budget?.rows ?? []).some((r) => !r.room && r.target.toLowerCase() === t.id.toLowerCase());
   };
+  // Send when back: the price Send would cap at now, as the composer shows it; null while it cannot be read.
+  const [shownMsat, setShownMsat] = createSignal<{ msat: number | null; straight: boolean }>({ msat: null, straight: false });
+  const backSince = () => (props.track.kind === 'peer' ? props.actions.backSince?.(props.track.id) ?? null : null);
+  const backView = (): BackView | undefined => props.track.kind !== 'peer' ? undefined : {
+    state: (until) => backState(until, backSince(), props.now),
+    name: moneyWho(),
+    msat: shownMsat().msat,
+    straight: shownMsat().straight,
+    onSend: (id, msat) => props.actions.sendUnsent?.(props.track, id, msat),
+  };
+  // Back, with cards waiting: read their price again now, so the card can show it.
+  createEffect(on(() => props.artifacts.some((a) => a.type === 'unsent' && a.why === 'back' && backState(a.until, backSince(), props.now) === 'back'),
+    (asks) => { if (asks) props.refreshPrice(); }, { defer: true }));
   let stream: HTMLDivElement | undefined;
   // A request card's Pay: hands the invoice to the composer's Pay review. Never pays.
   const [payRequest, setPayRequest] = createSignal<{ seq: number; bolt11: string } | null>(null);
@@ -4515,7 +4727,7 @@ function Conversation(props: {
   // and any older app's `{"call_id":…}` receipt): each call is one system line instead.
   const items = createMemo(() => {
     const own = props.messages.filter((m) => !isPorchKind(m.kind) && !(props.track.kind === 'peer' && roomOf(m, props.ownId)));
-    const missed = new Set(props.artifacts.flatMap((a) => a.type === 'missed-call' ? [a.id.slice(a.id.lastIndexOf(':') + 1)] : []));
+    const missed = new Set(props.artifacts.flatMap((a) => a.type === 'missed-call' ? a.callIds ?? [a.id.slice(a.id.lastIndexOf(':') + 1)] : []));
     const lines = props.track.kind === 'peer' ? callLines(own, (callId) => missed.has(callId)) : [];
     // Sent as a message, a request is that message's card: the one it was made on gives way.
     const sent = new Set(own.flatMap((m) => (isOutgoing(m, props.ownId) ? [invoicePaymentHash(m.plaintext ?? '')] : [])).filter((h) => h !== null));
@@ -4669,6 +4881,12 @@ function Conversation(props: {
                 <Show when={props.track.kind === 'peer' && knownContact()}>
                   <p class="hint">{tr('chatEachMessage', moneyWho())}</p>
                 </Show>
+                {/* Said once, before the first message: a box on this computer sleeps when it does, and so does theirs. */}
+                {/* Offline with words typed, the composer's "send when they are back" line says it instead. */}
+                <Show when={props.track.kind === 'peer' && !props.actions.remote?.()
+                  && !(props.peer?.connected === false && !!props.actions.keepForBack && !!props.actions.drafts?.text(props.actions.drafts.placeOf(props.track)).trim())}>
+                  <p class="hint" data-both-awake>{tr('bothMacsAwake')}</p>
+                </Show>
               </div>
             </Show>
           }
@@ -4715,7 +4933,7 @@ function Conversation(props: {
                     )}
                   </Match>
                   <Match when={artifact()}>
-                    {(a) => <ArtifactView records={records} now={props.now} to={props.track.kind === 'peer' ? props.track.id : null} callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} peer={props.track.kind === 'peer' ? props.track.id : null} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} />}
+                    {(a) => <ArtifactView records={records} now={props.now} to={props.track.kind === 'peer' ? props.track.id : null} callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} peer={props.track.kind === 'peer' ? props.track.id : null} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} back={backView()} />}
                   </Match>
                 </Switch>
               </>
@@ -4768,6 +4986,7 @@ function Conversation(props: {
         pendingKey={pendingKey()}
         headSlot={metaSlot()}
         peerConnected={props.track.kind === 'peer' ? props.peer?.connected : undefined}
+        onShownMsat={setShownMsat}
       />
     </>
   );
@@ -5049,7 +5268,10 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const [armed, setArmed] = createSignal<CallMedia | null>(null);
   let ringBtn: HTMLButtonElement | undefined;
   let wrap: HTMLDivElement | undefined;
-  createEffect(on(() => props.peer, () => setArmed(null), { defer: true }));
+  // Only another contact closes the confirm. A missed-call row hands its peer through a record
+  // that is replaced when it is marked read (the click that opens the confirm can do that, by
+  // focusing the window); the same peer again must not close what that click opened.
+  createEffect(on(peerNow, () => setArmed(null), { defer: true }));
   // Never closes by itself while the price is fetched: only Cancel, outside, Escape, or a read that rules the call out.
   createEffect(() => { if (buttonOff()) setArmed(null); });
   const arm = (media: CallMedia) => {
@@ -5100,7 +5322,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   return (
     <>
     <div class="call-buttons" data-call-buttons ref={wrap}>
-      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} disabled={buttonOff()} aria-describedby={gateDescribed()} title={title()} aria-label={props.callbackMedia ? tr('incomingCallBack') : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) + minuteSpoken() : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
+      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} disabled={buttonOff()} aria-describedby={gateDescribed()} title={title()} aria-label={props.callbackMedia ? (cost() !== null ? tr('incomingCallBackCost', fmtAmount(cost()!, 'up')) + minuteSpoken() : tr('incomingCallBack')) : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) + minuteSpoken() : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" /></svg>
         <Show when={props.callbackMedia}>{tr('incomingCallBack')}</Show>
       </button>
@@ -5122,6 +5344,35 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
       <Show when={armed()}>
         {(media) => (
           <div class="call-confirm" role="dialog" aria-label={`${callWord(media())} ${props.name}?`} data-call-confirm-box={media()}
+            // A missed call's Call back opens under its row in the thread: keep the whole confirm in
+            // view with the thread's own scroll (as the "N new" line does), also when its price and
+            // lines arrive or the thread follows its bottom, until the person scrolls it themselves.
+            ref={(el) => {
+              if (!props.callbackMedia || typeof ResizeObserver === 'undefined') return;
+              let stream: HTMLElement | null = null;
+              let person = false;
+              const fit = () => {
+                if (person || !stream || !el.isConnected || getComputedStyle(el).position === 'fixed') return;
+                const box = el.getBoundingClientRect(), view = stream.getBoundingClientRect();
+                const down = Math.min(box.bottom - view.bottom, box.top - view.top);
+                if (down > 0) stream.scrollTo?.({ top: stream.scrollTop + down });
+              };
+              const byPerson = () => { person = true; };
+              const later = () => requestAnimationFrame(fit);
+              const seen = new ResizeObserver(() => {
+                if (!stream && (stream = el.closest<HTMLElement>('.stream'))) {
+                  for (const type of ['wheel', 'touchmove', 'keydown']) stream.addEventListener(type, byPerson, { passive: true });
+                  stream.addEventListener('scroll', later, { passive: true });
+                }
+                fit();
+              });
+              seen.observe(el);
+              onCleanup(() => {
+                seen.disconnect();
+                for (const type of ['wheel', 'touchmove', 'keydown']) stream?.removeEventListener(type, byPerson);
+                stream?.removeEventListener('scroll', later);
+              });
+            }}
             onKeyDown={(e) => {
               // Tab and Shift-Tab stay inside the confirm and wrap, as in the other sheets: focus starts
               // on Ring, the last control, and leaving the box closes it, so Cancel was out of reach.
@@ -5471,6 +5722,10 @@ export function CallPanel(props: {
   quietRing?: () => void;
   /** This incoming call's ringtone was quieted on this device (display only). */
   ringQuiet?: boolean;
+  /** Why this call rings quietly without a press: "Ring ikke" is on, or the same person just rang. */
+  quietWhy?: 'dnd' | 'repeat' | null;
+  /** The main card only: turn on "Ring ikke" for an hour, from a ring that was just quieted. */
+  doNotRingHour?: () => void;
 }) {
   const [tick, setTick] = createSignal(Date.now());
   const nameId = createUniqueId();
@@ -5509,7 +5764,8 @@ export function CallPanel(props: {
   createEffect(on(() => props.view.phase === 'incoming' ? props.view.callId : null, (callId) => {
     if (!callId) return;
     queueMicrotask(() => {
-      if (props.view.phase === 'incoming' && props.view.callId === callId && panel?.isConnected) panel.focus();
+      // Off the screen first: a waiting card already gone has no view left to read.
+      if (panel?.isConnected && props.view.phase === 'incoming' && props.view.callId === callId) panel.focus();
     });
   }));
   createEffect(() => {
@@ -5623,7 +5879,13 @@ export function CallPanel(props: {
         <Show when={!props.approvalOpen || v().phase !== 'idle'}>
           <CallSheetHead view={v()} name={who()} known={person().known} nameId={nameId} statusId={statusId} now={tick()} />
         </Show>
-        <Show when={props.ringQuiet && v().phase === 'incoming'}><p class="hint" role="status" data-call-ring-quiet>{tr('callRingSilenced')}</p></Show>
+        <Show when={v().phase === 'incoming' && !v().silenced}>
+          <Switch>
+            <Match when={props.quietWhy === 'dnd'}><p class="hint" role="status" data-call-ring-quiet>{tr('callRingQuietDoNotRing')}</p></Match>
+            <Match when={props.quietWhy === 'repeat'}><p class="hint" role="status" data-call-ring-quiet>{tr('callRingQuietRepeat', who())}</p></Match>
+            <Match when={props.ringQuiet}><p class="hint" role="status" data-call-ring-quiet>{tr('callRingSilenced')}</p></Match>
+          </Switch>
+        </Show>
         <Show when={props.waiting && props.answerBlocked && v().phase === 'incoming'}><p class="hint">{tr('incomingWaiting')}</p></Show>
         <Show when={noPrice() && !props.freeReply && v().phase === 'incoming'}><p class="hint" role="status" data-call-answer-price>{tr('caCallAnswerNoPrice')}</p></Show>
         {/* Decline is free: a free reply that tells them when both nodes take one, else the local ignore whose ring runs out by itself. */}
@@ -5634,6 +5896,14 @@ export function CallPanel(props: {
             never set up, paused, or set up but not approved right now. The way to approve sits in the card's one Details,
             after Answer and Decline, never a spending form over the ringing card. Approving cannot lift a pause, so a paused
             card offers none. */}
+        {/* Answer was pressed and the system is asking for the microphone: said, so the card is not just "connecting". */}
+        <Show when={v().phase === 'connecting' && v().micWait}>
+          <p class="hint" role="status" data-call-mic-wait>{tr('callMicWait')}</p>
+        </Show>
+        {/* The microphone was refused while it still rings: where to allow it, then Answer again (or Decline). */}
+        <Show when={v().phase === 'incoming' && v().mediaDenied}>
+          <MicAccessNote media={v().media} />
+        </Show>
         <Show when={v().phase === 'incoming' && props.spendingReady === false}>
           <p class="hint" role="status" data-call-spend-needed>
             {tr(props.spendBlock === 'paused' ? 'callSpendingPaused' : props.spendBlock === 'closed' ? 'caAnswerNeedsSpendingApproval' : 'callNotSetUp')}
@@ -5784,7 +6054,7 @@ export function CallPanel(props: {
             </p>
           )}
         </Show>
-        <Show when={v().phase !== 'ended' && v().error}>
+        <Show when={v().phase !== 'ended' && v().error && !(v().phase === 'incoming' && v().mediaDenied)}>
           {/* Only a recovery that could not start is framed as one (the call still waits); any other error (a camera, say) as it is. */}
           <p class="hint" data-call-error>{v().recoveryError === RECOVERY_CLOSING ? tr('caRecoveryClosing') : v().phase === 'reconnecting' && v().recoveryError !== null ? tr('uiRecoveryCouldNotStartStillWaitingForThe', v().recoveryError ?? '') : v().error}</p>
         </Show>
@@ -5816,6 +6086,13 @@ export function CallPanel(props: {
                 <button type="button" class="danger soft call-decline" data-call-decline data-call-ignore disabled={props.view.silenced} onClick={() => (props.refuse ?? props.ignore)()}>{tr('uiDecline')}</button>
               }>
                 <button type="button" class="soft call-decline" data-call-decline data-call-ignore data-call-dismiss-local disabled={props.view.silenced} onClick={() => props.ignore()}>{tr('phoneCallDismiss')}</button>
+              </Show>
+              {/* The main card, a ring that sounds: Stop the sound is Escape for a mouse (the card stays, nothing is
+                  answered or paid). Once quiet: "Ring ikke" for an hour, for the calls after this one. */}
+              <Show when={props.quietRing && !v().silenced && !props.quietWhy}>
+                <Show when={props.ringQuiet} fallback={<button type="button" class="soft" data-call-stop-sound onClick={() => props.quietRing?.()}>{tr('callStopSound')}</button>}>
+                  <Show when={props.doNotRingHour}><button type="button" class="link" data-call-do-not-ring-hour onClick={() => props.doNotRingHour?.()}>{tr('callDoNotRingHour')}</button></Show>
+                </Show>
               </Show>
             </Match>
             <Match when={v().phase === 'ended'}>
@@ -6468,7 +6745,7 @@ function DoorView(props: { card: DoorCard; at: number; nameOf: (id: string) => s
   );
 }
 
-function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The contact a request made here is for, by id. */ to?: string | null; callActions?: Actions; moneyBlocked: boolean; a: Artifact; /** The person this thread is with; null in a room. */ peer?: string | null; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void }) {
+function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The contact a request made here is for, by id. */ to?: string | null; callActions?: Actions; moneyBlocked: boolean; a: Artifact; /** The person this thread is with; null in a room. */ peer?: string | null; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void; back?: BackView }) {
   const words = (error: ActionError) => {
     const now = reachNow();
     return now ? refusalLine(error, now, peerPlainName(props.peer!)) : error.message;
@@ -6492,7 +6769,9 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
         {a => {
           const call = () => a() as Extract<Artifact, { type: 'missed-call' }>;
           return <article class="msg in" data-missed-call={call().id}>
-            <div class="bubble">{tr('incomingMissed')}</div>
+            <div class="bubble">{(call().count ?? 1) > 1
+              ? tr(call().media === 'video' ? 'incomingMissedVideoTimes' : 'incomingMissedAudioTimes', call().count!)
+              : tr(call().media === 'video' ? 'incomingMissedVideo' : 'incomingMissedAudio')}</div>
             <time class="stamp" datetime={new Date(call().at).toISOString()}>{clock(call().at)}</time>
             <Show when={props.callActions}>{actions => <CallButtons peer={call().peer} name={peerPlainName(call().peer)}
               blocked={props.moneyBlocked} actions={actions()} callbackMedia={call().media} offline={props.offlineOf?.(call().peer) ?? false} />}</Show>
@@ -6502,15 +6781,27 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
       <Match when={props.a.type === 'unsent' && props.a}>
         {(a) => {
           const u = () => a() as Extract<Artifact, { type: 'unsent' }>;
+          // Kept for when they are back: never sent by itself; once they are back, one press at the price read now.
+          const back = () => (u().why === 'back' && props.back ? props.back : null);
+          const state = () => back()?.state(u().until) ?? null;
           return (
-            <article class="msg out unsent" data-unsent={u().why}>
+            <article class="msg out unsent" data-unsent={u().why} data-back={state() ?? undefined}>
               <div class="bubble"><OwnText text={u().text} /></div>
               <div class="stamp">
-                <span class="sats" data-unsent-reason>{/* An offline refusal says itself that nothing was sent or paid. */}
-                  {u().why === 'held' ? tr('chatWaitingForPaymentCheck') : u().error?.recipient_offline ? '' : tr('chatNotSentNothingPaid')}{plainLine(u().error ? words(u().error!) : u().reason)}</span>
+                <Show when={back()} fallback={
+                  <span class="sats" data-unsent-reason>{/* An offline refusal says itself that nothing was sent or paid. */}
+                    {u().why === 'held' ? tr('chatWaitingForPaymentCheck') : u().error?.recipient_offline ? '' : tr('chatNotSentNothingPaid')}{plainLine(u().error ? words(u().error!) : u().reason)}</span>
+                }>{(b) => (
+                  <span class="sats" data-unsent-reason role="status">{state() === 'expired' ? tr('backExpired', b().name)
+                    : state() === 'waiting' ? tr('backWaiting', b().name)
+                    : b().msat === null ? tr('backReadingPrice', b().name) : b().straight ? tr('backReady', b().name) : tr('backReadyApprove', b().name)}</span>
+                )}</Show>
               </div>
-              <NodeText message={u().reason} />
+              <Show when={!back()}><NodeText message={u().reason} /></Show>
               <div class="unsent-actions">
+                <Show when={state() === 'back' && back()!.straight && back()!.msat !== null ? back()!.msat : null}>
+                  {(msat) => <button type="button" class="primary soft money" data-back-send={msat()} onClick={() => back()!.onSend(u().id, msat())}>{tr('backSendNow', fmtAmount(msat(), 'up', true))}</button>}
+                </Show>
                 <button type="button" class="link" data-unsent-restore onClick={() => props.onRestore?.(u().id)}>{tr(backNow(u().error) ? 'offlinePutBackToSend' : 'chatPutBackInTheBox')}</button>
                 <button type="button" class="link" data-unsent-discard onClick={() => props.onDiscard?.(u().id)}>{tr('chatDiscard')}</button>
               </div>
@@ -7273,6 +7564,8 @@ function Composer(props: {
   noChannel?: boolean;
   /** Lightning spendable now, whole sats; null when not known. The pay card checks it before its review. */
   spendableSats?: number | null;
+  /** The message price Send would cap at now (null while it cannot be read), and whether Send would go without an approval first. */
+  onShownMsat?: (shown: { msat: number | null; straight: boolean }) => void;
 }) {
   const [mode, setMode] = createSignal<Mode>('message');
   // UX-RT 27 item 1: the host refuses a new paid send while a paid message has not arrived.
@@ -7283,8 +7576,26 @@ function Composer(props: {
   const sendReasonId = createUniqueId();
   // B2: the owner's pick of starting preset, and of a first contact's budget.
   const [presetPick, setPresetPick] = createSignal<PresetId | null>(readSpendPreset(props.ownId));
-  const [drafted, setDrafted] = createSignal(false);
-  const [draft, setDraft] = createSignal('');
+  // The words in the field live per box and chat above this composer, so switching chat, the settings or a
+  // stopped box never empties it. They leave at the press, not at the answer.
+  const drafts: ChatDrafts = props.actions.drafts ?? (() => {
+    const own = createTypedText();
+    return {
+      placeOf: (t) => ({ box: '', chat: trackKey(t) }), same: own.same, isLive: () => true,
+      text: (p) => own.draft(p.box, p.chat), setText: (p, text) => own.setDraft(p.box, p.chat, text),
+      byAi: (p) => own.byAi(p.box, p.chat), setByAi: (p, byAi) => own.setByAi(p.box, p.chat, byAi),
+    };
+  })();
+  const place = createMemo(() => drafts.placeOf(props.track), undefined, { equals: (a, b) => a.box === b.box && a.chat === b.chat });
+  /** Runs when another chat, or another box, takes this composer. The box saying its name is neither. */
+  const onOtherPlace = (run: () => void) => createEffect(on(place, (now, before) => { if (before && !drafts.same(before, now)) run(); }));
+  const draft = () => drafts.text(place());
+  // What follows an await passes the place of its press; only a key press or a press itself uses the place now.
+  const setDraft = (text: string, at: Place = untrack(place)) => drafts.setText(at, text);
+  // Whether the assistant filled in the message (kept with its words) or the pay or request fields (they go with the chat).
+  const [fieldsByAi, setFieldsByAi] = createSignal(false);
+  const drafted = () => (mode() === 'message' ? drafts.byAi(place()) : fieldsByAi());
+  const setDrafted = (byAi: boolean, at: Place = untrack(place)) => (untrack(mode) === 'message' ? drafts.setByAi(at, byAi) : setFieldsByAi(byAi));
   const [paidLine, setPaidLine] = createSignal<string | null>(null);
   const [raisedFrom, setRaisedFrom] = createSignal<number | null>(null);
   createEffect(on(draft, (text) => { if (text.trim()) setPaidLine(null); }));
@@ -7328,7 +7639,7 @@ function Composer(props: {
   // Any edit, mode, track or denomination change drops it; nothing is paid
   // until its own button is pressed.
   const [review, setReview] = createSignal<PayReview | null>(null);
-  const [paying, setPaying] = createSignal<{ msat: number; track: string } | null>(null);
+  const [paying, setPaying] = createSignal<{ msat: number; place: Place } | null>(null);
   // The invoice a request card handed over: its review opens once its amount is read.
   let reviewWhenRead: string | null = null;
   // The invoice just created here, offered to send in chat as an ordinary message.
@@ -7464,6 +7775,8 @@ function Composer(props: {
   const onVisibility = () => { if (document.visibilityState === 'hidden') onLeave(); };
   window.addEventListener('blur', onLeave);
   document.addEventListener('visibilitychange', onVisibility);
+  // Said by the app itself too, where the window hides: a hidden page is not always told.
+  onCleanup(onCaptureRelease(onLeave));
   onCleanup(() => {
     window.removeEventListener('blur', onLeave);
     document.removeEventListener('visibilitychange', onVisibility);
@@ -7513,7 +7826,7 @@ function Composer(props: {
       setRecordedMs(0);
       setRecording({ rec, startedAt: Date.now() });
     } catch (e) {
-      setNote(e instanceof Error ? e.message : tr('uiThisWindowCannotRecordAudio'));
+      if (generation === voiceGeneration) setNote(e instanceof Error ? e.message : tr('uiThisWindowCannotRecordAudio'));
     } finally {
       setStarting(false);
     }
@@ -7531,16 +7844,16 @@ function Composer(props: {
   // this composer only presses into it and lends it its box.
   const queue = props.actions.queue;
   const boxId = ++composerSeq;
-  onCleanup(queue.attach({ id: boxId, key: () => trackKey(props.track), revision: () => composerRevision, draft, setDraft, note, setNote }));
-  const pressedAt = (revision: number): PressedAt => ({ box: boxId, revision });
+  onCleanup(queue.attach({ id: boxId, key: () => trackKey(props.track), revision: () => composerRevision, draft, setDraft, place, note, setNote }));
+  const pressedAt = (revision: number, at: Place): PressedAt => ({ box: boxId, revision, place: at });
   // Going offline invalidates undispatched approvals, not unchanged inputs
   // belonging to an operation that already reached the host and succeeds.
   let approvalRevision = 0;
   // `recipient`: approved on the owner's other device (owner_device_approval_v1);
   // the wait is for the node's first-contact grant (single use, ≤ 120 s).
-  const [ownerWait, setOwnerWait] = createSignal<{ approval: OwnerContactApproval; revision: number; send: () => Promise<void>; recipient?: string; message?: { track: TrackRef; text: string } } | null>(null);
+  const [ownerWait, setOwnerWait] = createSignal<{ approval: OwnerContactApproval; revision: number; send: () => Promise<void>; recipient?: string; message?: { place: Place; text: string } } | null>(null);
   // Owner approval v1: the request is out; the owner's other device approves it.
-  const [deviceWait, setDeviceWait] = createSignal<{ view: ApprovalView; revision: number; peer: string; cap: number; budget?: number; send: () => Promise<void>; message?: { track: TrackRef; text: string } } | null>(null);
+  const [deviceWait, setDeviceWait] = createSignal<{ view: ApprovalView; revision: number; peer: string; cap: number; budget?: number; send: () => Promise<void>; message?: { place: Place; text: string } } | null>(null);
   const contactWaiting = () => ownerWait() !== null || deviceWait() !== null;
   // A tripped spend breaker: from the last refused send, else the grant's standing pause.
   const [breakerFromSend, setBreakerFromSend] = createSignal<BreakerReason | null>(null);
@@ -7548,7 +7861,7 @@ function Composer(props: {
   const noteBreaker = (r: Outcome<unknown>) => setBreakerFromSend(r.ok ? null : breakerReason(r.error.code));
   usePairingActivity(() => busy() || paying() !== null || review() !== null || contactWaiting());
   /** A first-contact message whose approval request is still being made (no wait object yet). */
-  let requesting: { track: TrackRef; text: string } | null = null;
+  let requesting: { place: Place; text: string } | null = null;
   /** Bumped when the owner leaves: every approval continuation checks it after each await and stops. */
   let leaveGeneration = 0;
   /** A self approval (node #818) is being made for the press in progress. */
@@ -7575,7 +7888,11 @@ function Composer(props: {
     setDeviceWait(null);
     if (pending && !pending.recipient) void props.actions.ownerCancel(pending.approval.id);
     const message = pending?.message ?? device?.message ?? asking;
-    if (leaving && message) props.actions.keepUnsent(message.track, message.text, tr('uiYouLeftBeforeTheOwnerApprovedThisFirst'));
+    if (leaving && message) {
+      // The words move to the card; the same words must not also wait in the field.
+      if (untrack(() => drafts.text(message.place)) === message.text) drafts.setText(message.place, '');
+      props.actions.keepUnsent(message.place, message.text, tr('uiYouLeftBeforeTheOwnerApprovedThisFirst'));
+    }
   };
   /** Approved on the other device: wait for the node's grant for this recipient, then send at once. */
   const deviceApproved = (w: NonNullable<ReturnType<typeof deviceWait>>, view: ApprovalView) => {
@@ -7678,11 +7995,8 @@ function Composer(props: {
 
   const room = () => props.track.kind === 'room';
   const modes = (): Mode[] => (room() ? ['message'] : ['message', 'pay', 'request', 'file']);
-  // A new track starts in message mode with a clean composer.
-  createEffect(
-    on(
-      () => trackKey(props.track),
-      () => {
+  // A new track starts in message mode with a clean composer; only the words typed there are kept.
+  onOtherPlace(() => {
         cancelOwner(true);
         setOwnerExpired(false);
         setBreakerFromSend(null);
@@ -7691,7 +8005,6 @@ function Composer(props: {
         setNote(null);
         // The paid-waiting words answered a Send in the chat that was left.
         setWaitShown(false);
-        setDraft('');
         setPaidLine(null);
         setRaisedFrom(null);
         // A quote already read for the chat just opened is its own: keep it, or its
@@ -7707,11 +8020,8 @@ function Composer(props: {
         setPubkey('');
         setAmount('');
         setMemo('');
-        setDrafted(false);
-      },
-      { defer: true },
-    ),
-  );
+        setFieldsByAi(false);
+  });
   createEffect(on([mode, payKind, bolt11, invoiceRead, pubkey, amount, memo, denom, () => trackKey(props.track)], () => setReview(null), { defer: true }));
   // A draft from the AI track: fill this composer once. Sending is still the
   // owner's press, with the cost shown and the spend approval unchanged.
@@ -7722,12 +8032,16 @@ function Composer(props: {
         const p = props.prefill;
         // AI drafts are for one peer; an Unsent card can be in a room too.
         if (!p || p.key !== trackKey(props.track) || (room() && !p.unsentId)) return;
-        if (p.unsentId && (draft().trim() || mode() !== 'message')) {
-          // Never over a newer message: the Unsent card stays until the box is free.
-          setNote(tr('uiSendOrClearTheMessageInTheBox'));
+        const inTheField = draft();
+        if (p.unsentId ? inTheField.trim() || mode() !== 'message' : p.mode === 'message' && inTheField.trim() && inTheField !== p.text) {
+          // Never over a message already there: the Unsent card, or the assistant's draft, stays where it is until the field is free.
+          setNote(tr(p.unsentId ? 'uiSendOrClearTheMessageInTheBox' : 'uiSendOrClearFirst'));
           props.onPrefillUsed?.();
           return;
         }
+        // Gone again at the press: the card goes on waiting, and nothing is sent or paid.
+        // A card's Send only into a composer on the card's own box and chat; gone again at the press: it waits on.
+        if (p.sendAt !== undefined && (!p.place || !drafts.same(p.place, untrack(place)) || !drafts.isLive(p.place) || offlineNow())) { props.onPrefillUsed?.(); return; }
         cancelOwner();
         setOwnerExpired(false);
         composerRevision++; withdrawSelf();
@@ -7745,9 +8059,12 @@ function Composer(props: {
           setAmount(draftAmount);
           setMemo(p.text);
         }
-        setDrafted(true);
+        // Put back from an Unsent card is the owner's own text, not an AI draft.
+        setDrafted(!p.unsentId);
         if (p.unsentId) props.actions.discardUnsent(props.track, p.unsentId);
         props.onPrefillUsed?.();
+        // The card's Send is the press: the ordinary send, at the price it showed or not at all.
+        if (p.sendAt !== undefined) void submit(p.sendAt);
       },
     ),
   );
@@ -8447,7 +8764,7 @@ function Composer(props: {
     const timer = setTimeout(() => setStillPaying(true), STILL_SENDING_MS);
     onCleanup(() => clearTimeout(timer));
   }, { defer: true }));
-  const payingHere = () => { const p = paying(); return p && p.track === trackKey(props.track) ? p : null; };
+  const payingHere = () => { const p = paying(); return p && drafts.same(p.place, place()) ? p : null; };
   // Opening, reviewing and closing are one short movement of the panel's top edge.
   const payShape = () => (payOpen() ? (review() ? 'review' : 'edit') : 'closed');
   const PAY_MOVE_MS = 160;
@@ -8514,7 +8831,7 @@ function Composer(props: {
    * (hand-off when a fresh grant read names E for this contact); `readsFrom`
    * the first budget read that started after it; `keySeen`: E was seen live.
    */
-  type Pressed = { bubble: string; track: TrackRef; text: string; msat: number; until: number; taken: boolean; kind: ApprovalKind; approved: boolean; key: string | null; requestId: string | null; keySeen: boolean; requestSeen: boolean; envelope: string | null; readsFrom: number; cancelled: boolean; cancelReason: string | null; doorPass: number | null };
+  type Pressed = { bubble: string; track: TrackRef; place: Place; text: string; msat: number; until: number; taken: boolean; kind: ApprovalKind; approved: boolean; key: string | null; requestId: string | null; keySeen: boolean; requestSeen: boolean; envelope: string | null; readsFrom: number; cancelled: boolean; cancelReason: string | null; doorPass: number | null };
   const [consent, setConsent] = createSignal<Pressed | null>(null);
   /** The host names the grant of an open window (#227): only then can grant, preset and resume continue. */
   const bindable = () => props.spend != null && 'granted_op' in props.spend;
@@ -8558,18 +8875,19 @@ function Composer(props: {
     if (!untrack(() => canContinue(kind))) return;
     const text = draft();
     const msat = shown().msat!;
+    const at = untrack(place);
     const bubble = props.actions.beginSending(props.track, text, msat, kind === 'budget' ? 'allowed' : true);
     setDraft('');
     setDrafted(false);
     // The press that waits for its approval takes the pass now; it goes with that message only.
     const doorPass = takePass(untrack(target), msat);
-    setConsent({ bubble, track: props.track, text, msat, until: Date.now() + CONTINUE_MS, taken: false, kind, approved: false, key: null, requestId: null, keySeen: false, requestSeen: false, envelope: null, readsFrom: 0, cancelled: false, cancelReason: null, doorPass });
+    setConsent({ bubble, track: props.track, place: at, text, msat, until: Date.now() + CONTINUE_MS, taken: false, kind, approved: false, key: null, requestId: null, keySeen: false, requestSeen: false, envelope: null, readsFrom: 0, cancelled: false, cancelReason: null, doorPass });
   };
   const dropConsent = (reason: string) => {
     const c = untrack(consent);
     if (!c) return;
     setConsent(null);
-    props.actions.settleWaiting(c.track, c.bubble, reason);
+    props.actions.settleWaiting(c.track, c.bubble, reason, c.place);
   };
   /**
    * Approved, but nothing binds this message to the window that opened: the
@@ -8580,13 +8898,13 @@ function Composer(props: {
     const c = untrack(consent);
     if (!c) return;
     setConsent(null);
-    if (trackKey(untrack(() => props.track)) === trackKey(c.track) && !untrack(draft)) {
-      props.actions.settleWaiting(c.track, c.bubble, '');
-      setDraft(c.text);
+    if (drafts.same(untrack(place), c.place) && !untrack(draft)) {
+      props.actions.settleWaiting(c.track, c.bubble, '', c.place);
+      setDraft(c.text, c.place);
       // The owner's own words, back in the box: never marked as an assistant's draft.
-      setDrafted(false);
+      setDrafted(false, c.place);
       if (noteText !== null) setNote(noteText);
-    } else props.actions.settleWaiting(c.track, c.bubble, reason);
+    } else props.actions.settleWaiting(c.track, c.bubble, reason, c.place);
   };
   const approvalCleared = () => !needsTouch() && (viaBudget() ? stand().kind === 'ok' || stand().kind === 'first' : !spends() || line().open);
   /**
@@ -8779,7 +9097,7 @@ function Composer(props: {
     // Another chat's price is not this message's: leaving is said as leaving (below).
     if (c && trackKey(props.track) === trackKey(c.track) && msat !== c.msat) dropConsent(tr('uiThePriceChangedWhileItWaitedForApproval'));
   }, { defer: true }));
-  createEffect(on(() => trackKey(props.track), () => { cancelHanded(); dropConsent(tr('uiYouLeftThisChatBeforeItWasApproved')); }, { defer: true }));
+  onOtherPlace(() => { cancelHanded(); dropConsent(tr('uiYouLeftThisChatBeforeItWasApproved')); });
   // The reason follows the link: a box that is unreachable, or one that is up with payments not ready (D7, 15 Dec).
   createEffect(() => { if (props.moneyBlocked) dropConsent(tr(props.linkDown ? 'uiBoxWentOfflineBeforeItWasApproved' : 'uiYourNodeWentOfflineBeforeItWasApproved')); });
   createEffect(on(consent, (c) => {
@@ -8819,7 +9137,7 @@ function Composer(props: {
     setConsent(null);
     void (async () => {
       await submit(c.msat, c);
-      if (!c.taken) props.actions.settleWaiting(c.track, c.bubble, untrack(note) ?? tr('uiItCouldNotBeSentAfterTheApproval'));
+      if (!c.taken) props.actions.settleWaiting(c.track, c.bubble, untrack(note) ?? tr('uiItCouldNotBeSentAfterTheApproval'), c.place);
     })();
   });
   /**
@@ -8930,7 +9248,7 @@ function Composer(props: {
     if (!pressed) return props.actions.beginSending(t, text, cap);
     pressed.taken = true;
     setHanded((list) => [...list, pressed]);
-    props.actions.settleWaiting(pressed.track, pressed.bubble, null);
+    props.actions.settleWaiting(pressed.track, pressed.bubble, null, pressed.place);
     return pressed.bubble;
   };
 
@@ -8941,6 +9259,9 @@ function Composer(props: {
    * Approve & send continuing after its approval (its words are in its bubble).
    */
   const submit = async (shownMsat?: number | null, pressed: Pressed | null = null, budgetChoice?: FirstSpendChoice) => {
+    // What "send" means is read here, at the press, for every way in (button, Enter, the form, a sheet's
+    // Allow, a card's Send): offline now means kept for when they are back, unpaid, whatever a label said before.
+    if (!pressed && keepForBack()) { keep(); return; }
     if (!pressed && consent() && mode() === 'message' && !approvalCleared()) {
       setNote(tr('uiAMessageIsAlreadyWaitingForApprovalIn'));
       return;
@@ -9065,6 +9386,7 @@ function Composer(props: {
       const submittedApprovalRevision = approvalRevision;
       const submittedPeer = target();
       const submittedTrack = props.track;
+      const submittedPlace = pressed?.place ?? place();
       const submittedText = pressed ? pressed.text : draft();
       const submittedFile = file();
       const submittedMode = mode();
@@ -9078,7 +9400,7 @@ function Composer(props: {
       const dispatch = async (bubble?: string) => {
       // A message is in the stream as "Sending…" (its bubble) by now; the box
       // was freed when it became a send and is never touched from here.
-      if (submittedMode === 'message' && bubble && queue.held()) { passed = null; queue.holdBack(submittedTrack, bubble, submittedText); return; }
+      if (submittedMode === 'message' && bubble && queue.held()) { passed = null; queue.holdBack(submittedTrack, bubble, submittedText, submittedPlace); return; }
       if (submittedMode === 'message' && bubble && pressed) await followUp(pressed);
       // Dial a read card first (pays nothing). The approval stays watched while
       // it runs, and is checked again after it: leaving the chat or a replaced
@@ -9088,13 +9410,15 @@ function Composer(props: {
         ?? await dialFirst(submittedTrack, atPress.card, atPress.dial)
         ?? (submittedMode === 'message' ? refusedAtSend(submittedPeer, cap, passed) : null);
       const unbound = submittedMode === 'message' && bubble && pressed ? stillBound(pressed) : null;
-      if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound); return; }
+      if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound, submittedPlace); return; }
+      // Nothing waits between this and the send: another box never sends or pays for this press.
+      if (submittedMode === 'message' && bubble && !drafts.isLive(submittedPlace)) { passed = null; queue.withdraw(submittedTrack, bubble, submittedText, tr('uiBoxChangedBeforeItWasSent'), submittedPlace); return; }
       // The dial failed, so send never runs and never replaces the bubble: take it away
       // here, or "Sending" stays forever and holds back restoring the host's open ops.
       if (unreachable && bubble) props.actions.dropSending(submittedTrack, bubble);
       const r = unreachable ? { ok: false as const, error: unreachable }
         : submittedMode === 'file'
-        ? await props.actions.file(submittedTrack, submittedFile!, cap, first)
+        ? await props.actions.file(submittedTrack, submittedFile!, cap, first, submittedPlace)
         : await props.actions.send(submittedTrack, submittedText, cap, first, bubble);
       const unchanged = composerRevision === submittedRevision;
       noteBreaker(r);
@@ -9133,8 +9457,8 @@ function Composer(props: {
         if (submittedMode === 'file') {
           fileGone();
         } else {
-          setDraft('');
-          setDrafted(false);
+          setDraft('', submittedPlace);
+          setDrafted(false, submittedPlace);
         }
       } else if (!r.ok && unchanged && r.error.code === 'owner_contact_expired') {
         setOwnerExpired(true);
@@ -9143,20 +9467,20 @@ function Composer(props: {
       // A file whose card could not be dialled never reached the file send, so no
       // card says why: say it here. The file stays chosen for another try.
       else if (!r.ok && unchanged && submittedMode === 'file' && unreachable) setNote(r.error);
-      if (submittedMode === 'message') queue.settled(r, submittedTrack, submittedText, pressedAt(submittedRevision));
+      if (submittedMode === 'message') queue.settled(r, submittedTrack, submittedText, pressedAt(submittedRevision, submittedPlace));
       };
       // The owner approved (at the node or on another device): the press becomes
       // a send now. The box still holds exactly this text (any edit cancelled the wait).
       const approvedSend = async () => {
         if (submittedMode !== 'message') { setBusy(true); try { await queue.enqueue(() => dispatch()); } finally { setBusy(false); } return; }
         const bubble = props.actions.beginSending(submittedTrack, submittedText, cap);
-        setDraft('');
-        setDrafted(false);
+        setDraft('', submittedPlace);
+        setDrafted(false, submittedPlace);
         // An earlier result is open: approved, but it waits for the check; never sent on its own.
-        if (queue.held()) { queue.holdBack(submittedTrack, bubble, submittedText); return; }
+        if (queue.held()) { queue.holdBack(submittedTrack, bubble, submittedText, submittedPlace); return; }
         await queue.enqueue(() => dispatch(bubble));
       };
-      const waitingText = submittedMode === 'message' ? { message: { track: submittedTrack, text: submittedText } } : {};
+      const waitingText = submittedMode === 'message' ? { message: { place: submittedPlace, text: submittedText } } : {};
       // A contact our node already admitted (it holds their session) is no first
       // contact at the node: no owner approval, only this app's own contact budget.
       // A re-admission still asks, and the node still refuses anything unapproved.
@@ -9273,8 +9597,8 @@ function Composer(props: {
         // free for the next message; the send itself waits its turn.
         const bubble = bubbleFor(submittedTrack, submittedText, cap, pressed);
         if (!pressed) {
-          setDraft('');
-          setDrafted(false);
+          setDraft('', submittedPlace);
+          setDrafted(false, submittedPlace);
         }
         setBusy(false);
         await queue.enqueue(() => dispatch(bubble));
@@ -9314,6 +9638,7 @@ function Composer(props: {
     }
     setBusy(true);
     const t = props.track;
+    const at = pressed?.place ?? place();
     const submittedRevision = composerRevision;
     const unchanged = () => composerRevision === submittedRevision;
     // As in the budget path: whether this send pays a door, and to whom, is
@@ -9349,7 +9674,7 @@ function Composer(props: {
             const asked = leaveGeneration;
             const askedApproval = approvalRevision;
             const ended = () => asked !== leaveGeneration || !unchanged() || approvalRevision !== askedApproval || props.moneyBlocked;
-            requesting = { track: t, text };
+            requesting = { place: at, text };
             const request = await props.actions.approvalRequest({ kind: 'first_contact', terms: { recipient: peer, max_total_msat: cap } });
             requesting = null;
             if (ended()) { setBusy(false); return; }
@@ -9363,7 +9688,7 @@ function Composer(props: {
               setBusy(false);
               return;
             }
-            requesting = { track: t, text };
+            requesting = { place: at, text };
             selfInFlight = true;
             const approved = await props.actions.firstContactSelfApprove!(request.value.op_id, request.value.approval_message, peer, cap, undefined);
             selfInFlight = false;
@@ -9389,19 +9714,21 @@ function Composer(props: {
         // Optimistic, as in the budget path: the bubble now, the send in turn.
         const bubble = bubbleFor(t, text, cap, pressed);
         if (!pressed) {
-          setDraft('');
-          setDrafted(false);
+          setDraft('', at);
+          setDrafted(false, at);
         }
         setBusy(false);
         const atPress = dialAtPress();
         const go = async () => {
-          if (queue.held()) { passed = null; queue.holdBack(t, bubble, text); return; }
+          if (queue.held()) { passed = null; queue.holdBack(t, bubble, text, at); return; }
           if (pressed) await followUp(pressed);
           // As in the budget path: dial, then check the approval again, then send.
           // Checked again after the dial: a refusal another press stored meanwhile counts too.
           const unreachable = refusedAtSend(peer, cap, passed) ?? await dialFirst(t, atPress.card, atPress.dial) ?? refusedAtSend(peer, cap, passed);
           const unbound = pressed ? stillBound(pressed) : null;
-          if (unbound) { queue.withdraw(t, bubble, text, unbound); return; }
+          if (unbound) { queue.withdraw(t, bubble, text, unbound, at); return; }
+          // As in the budget path: another box never sends or pays for this press.
+          if (!drafts.isLive(at)) { passed = null; queue.withdraw(t, bubble, text, tr('uiBoxChangedBeforeItWasSent'), at); return; }
           // As in the budget path: a failed dial never reaches send, which would take the bubble away.
           if (unreachable) props.actions.dropSending(t, bubble);
           const r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.send(t, text, cap, firstMsat, bubble);
@@ -9435,7 +9762,7 @@ function Composer(props: {
             props.actions.doorOpened(peer);
           }
           if (!r.ok && unchanged() && isBudgetStop(r.error)) setNote(r.error.message);
-          queue.settled(r, t, text, pressedAt(submittedRevision));
+          queue.settled(r, t, text, pressedAt(submittedRevision, at));
         };
         await queue.enqueue(go);
         return;
@@ -9463,7 +9790,7 @@ function Composer(props: {
           const frozenCap = shown().msat!;
           const atPress = dialAtPress();
           const unreachable = await dialFirst(t, atPress.card, atPress.dial);
-          r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.file(t, frozenFile, frozenCap);
+          r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.file(t, frozenFile, frozenCap, undefined, at);
           // The file reached them: their card is dialled for good, as after a message.
           if (r.ok && atPress.card && t.kind === 'peer') props.actions.doorOpened(t.id);
         }
@@ -9499,7 +9826,8 @@ function Composer(props: {
     setNote(null);
     setBusy(true);
     const t = props.track;
-    setPaying({ msat: allIn(rv.msat), track: trackKey(t) });
+    const at = untrack(place);
+    setPaying({ msat: allIn(rv.msat), place: at });
     const submittedRevision = composerRevision;
     const r = await (rv.kind === 'invoice'
       ? props.actions.pay(t, rv.bolt11, rv.msat)
@@ -9515,7 +9843,7 @@ function Composer(props: {
     setBusy(false);
     // Every result is said, whatever was edited meanwhile: by its card in the chat, or by one
     // line here when it has none (always a payment proven unpaid).
-    const here = alive && trackKey(props.track) === trackKey(t);
+    const here = alive && drafts.same(at, untrack(place));
     if (r.ok || paymentRefusalHasCard(r.error)) {
       // On a phone the panel covers the chat: step aside, so that card is seen.
       // What was typed for a payment that did not go through stays for a return.
@@ -9524,7 +9852,7 @@ function Composer(props: {
     } else if (here) {
       setNote(paymentRefusalLine(r.error));
       refocusPay();
-    } else props.actions.paymentRefusedElsewhere(t, r.error);
+    } else props.actions.paymentRefusedElsewhere(t, r.error, at);
   };
   /**
    * Send in chat: the created invoice as an ordinary message, through the
@@ -9536,11 +9864,12 @@ function Composer(props: {
     if (!inv || props.moneyBlocked || busy() || contactWaiting()) return;
     // The price on the pressed button is the only price this press may pay.
     const pressedMsat = messageShown().msat;
+    const at = untrack(place);
     setMode('message');
-    setDraft(inv.bolt11);
-    setDrafted(false);
+    setDraft(inv.bolt11, at);
+    setDrafted(false, at);
     await submit(pressedMsat);
-    if (untrack(draft) === '') setCreated(null);
+    if (untrack(() => drafts.text(at)) === '') setCreated(null);
   };
   const chatPrice = () => {
     const c = messageShown();
@@ -9630,6 +9959,23 @@ function Composer(props: {
     return p && p !== tr('uiPriceLoading') ? p : null;
   };
   const headLoading = () => priceProblem() === tr('uiPriceLoading');
+  /** Offline by the peer list or by their node's refusal. */
+  const offlineNow = () => !room() && (props.peerConnected === false || headOffline());
+  /** Typed while they are offline: Send becomes "Send when they are back", which keeps it and pays nothing.
+   *  Not for someone the box has never reached: they cannot be back, and a refused Send says what is true. */
+  const keepForBack = () => mode() === 'message' && props.track.kind === 'peer' && !!props.actions.keepForBack && !!draft().trim()
+    && !props.admissionResume && phoneGate() === null && offlineNow() && reachNow()?.reached !== false;
+  // Only a price Send would pay at once: one that first needs an approval is not offered on the card.
+  createEffect(() => props.onShownMsat?.(mode() === 'message' && !room() ? { msat: messageShown().msat, straight: !needsTouch() && (!viaBudget() || stand().kind === 'ok') } : { msat: null, straight: false }));
+  const keep = () => {
+    // The press's own place: the card belongs to this box and chat.
+    const at = untrack(place);
+    const text = drafts.text(at);
+    if (!props.actions.keepForBack?.(at, text)) { setNote(tr('sendWhenBackFull', moneyWho(), String(BACK_PER_FRIEND))); return; }
+    composerRevision++; withdrawSelf();
+    setDraft('', at);
+    setNote(null);
+  };
   /**
    * The recipient's node refused as offline, and no contacts list read since has them connected:
    * the newest of the two is told, the same as the line behind ⓘ says (`offlineWords`).
@@ -9818,7 +10164,7 @@ function Composer(props: {
   // The budget a pending owner request carries moved: that request no longer stands.
   createEffect(on(firstDefault, (now, before) => {
     if (now !== null && before !== null && before !== undefined && now !== before) { composerRevision++; withdrawSelf(); cancelOwner(); }
-  }, { defer: true }));
+  }));
 
   return (
     <form
@@ -10143,7 +10489,10 @@ function Composer(props: {
             </div>
           </div>
         </Show>
-        <Show when={mode() === 'message'}>
+        <Show when={mode() === 'message' && keepForBack()}>
+          <button type="button" class="primary soft send-btn" data-send-when-back onClick={keep}>{tr('sendWhenBack', moneyWho())}</button>
+        </Show>
+        <Show when={mode() === 'message' && !keepForBack()}>
           <button
             type="submit"
             class="primary soft send-btn money"
@@ -10158,7 +10507,8 @@ function Composer(props: {
           </button>
         </Show>
       </div>
-      <Show when={disabledReason()}>
+      <Show when={keepForBack()}><p class="hint" data-send-when-back-line>{tr('sendWhenBackLine', moneyWho())}</p></Show>
+      <Show when={disabledReason() && !keepForBack()}>
         {/* An empty box needs no telling before anyone has tried anything: only a screen reader hears why Send is off. */}
         {/* Nor said twice: a reason the price line above already shows is for a screen reader only. */}
         {/* The header shows the price and status, and the approval prompt below says what waits: in a message
