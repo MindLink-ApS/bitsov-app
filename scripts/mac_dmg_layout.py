@@ -258,11 +258,28 @@ def read_ds_store(data):
 
 # --- write and check -------------------------------------------------------
 
+def _write_file(path, data):
+    """A new plain file, never through a link that is already there."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
 def write(folder, app_name):
+    """The picture and the layout, inside folder only: a link anywhere on the way is refused."""
     folder = Path(folder)
-    (folder / ".background").mkdir(exist_ok=True)
-    (folder / BACKGROUND).write_bytes(background_png())
-    (folder / ".DS_Store").write_bytes(ds_store(app_name))
+    background = folder / ".background"
+    for path in (folder, background, folder / BACKGROUND, folder / ".DS_Store"):
+        if path.is_symlink():
+            raise ValueError("refused: %s is a link" % path.name)
+    if background.exists() and not background.is_dir():
+        raise ValueError("refused: .background is not a folder")
+    background.mkdir(exist_ok=True)
+    try:
+        _write_file(folder / BACKGROUND, background_png())
+        _write_file(folder / ".DS_Store", ds_store(app_name))
+    except OSError as e:
+        raise ValueError("refused: cannot write the layout without following a link (%s)" % e.strerror) from e
 
 
 # The file system event log macOS keeps on a volume mounted writable: a folder of
@@ -354,7 +371,11 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     if argv[0] == "write":
-        write(argv[1], argv[2])
+        try:
+            write(argv[1], argv[2])
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 1
         return 0
     found = problems(argv[1], argv[2])
     for line in found:

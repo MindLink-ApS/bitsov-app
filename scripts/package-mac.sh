@@ -159,6 +159,33 @@ if [ "$REMOTE_ONLY" = 1 ]; then
 fi
 DMG_DIR="$BUNDLE_DIR/dmg"
 
+# Everything temporary is removed in one place, on any exit. The DMG is built,
+# signed and checked in a private staging folder and moved to its final name,
+# together with its manifest, only as the very last step. A failure or a signal
+# at any point before that leaves neither the DMG nor the manifest behind.
+GPG_TMP=""
+STAGE=""
+MOVED_MANIFEST=""
+MOVED_DMG=""
+FINISHED=0
+cleanup() {
+  if [ "$FINISHED" != 1 ]; then
+    if [ -n "$MOVED_DMG" ]; then rm -f "$MOVED_DMG"; fi
+    if [ -n "$MOVED_MANIFEST" ]; then rm -f "$MOVED_MANIFEST"; fi
+  fi
+  if [ -n "$STAGE" ]; then rm -rf "$STAGE"; fi
+  if [ -n "$GPG_TMP" ]; then rm -rf "$GPG_TMP"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# The image is made under the volume name BitSov: one already mounted under
+# that name would leave the check reading the wrong volume.
+if [ "$WANT_DMG" = 1 ] && hdiutil info 2>/dev/null | awk -F'\t' '$NF == "/Volumes/BitSov" { found = 1 } END { exit !found }'; then
+  echo "A volume named BitSov is already mounted. Eject it, then build again. Nothing was built." >&2
+  exit 2
+fi
+
 # The certificate must already be imported/unlocked by the caller. Keep the
 # default independent of Tauri's APPLE_* environment variables.
 SIGNING_IDENTITY="${BITSOV_MAC_SIGNING_IDENTITY:--}"
@@ -185,7 +212,6 @@ else
   else
     rm -f src-tauri/bin/konsensus-*
     GPG_TMP="$(mktemp -d)"
-    trap 'rm -rf "$GPG_TMP"' EXIT
     GNUPGHOME="$GPG_TMP" bash scripts/fetch-node-sidecar.sh
   fi
   test -x "$SIDECAR"
@@ -210,7 +236,29 @@ echo "== 2. app bundle build =="
 npm ci --ignore-scripts --no-audit --no-fund
 # Never inspect or upload stale artifacts. Build only the app: Tauri's DMG
 # would snapshot it before our final signing and verification.
-rm -rf "$BUNDLE_DIR"
+if [ -d "$BUNDLE_DIR" ]; then
+  for stale in "$BUNDLE_DIR"/* "$BUNDLE_DIR"/.[!.]*; do
+    if [ -e "$stale" ] || [ -L "$stale" ]; then
+      if [ "$stale" != "$DMG_DIR" ]; then rm -rf "$stale"; fi
+    fi
+  done
+fi
+# This build's own name only, also for an app-only build: an earlier DMG under another name is left as it is.
+STALE_VERSION="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+if [ "$RELEASE" = 1 ]; then
+  STALE_VERSION="$BITSOV_APP_VERSION"
+fi
+# Of the dmg folder only earlier DMGs (and their manifests) stay; every other stale output goes.
+if [ -d "$DMG_DIR" ]; then
+  for stale in "$DMG_DIR"/* "$DMG_DIR"/.[!.]*; do
+    case "${stale##*/}" in
+      "BitSov_${STALE_VERSION}_${DMG_ARCH}.dmg"|"BitSov_${STALE_VERSION}_${DMG_ARCH}.dmg.manifest.txt") rm -rf "$stale" ;;
+      BitSov_*.dmg|BitSov_*.dmg.manifest.txt) if [ -L "$stale" ] || [ ! -f "$stale" ]; then rm -rf "$stale"; fi ;;
+      *) if [ -e "$stale" ] || [ -L "$stale" ]; then rm -rf "$stale"; fi ;;
+    esac
+  done
+fi
+rm -rf "$TARGET_DIR"/dmg-stage.*
 BUILD_LOG="$TARGET_DIR/package-mac.log"
 mkdir -p "$TARGET_DIR"
 BUILD_ARGS=(build --bundles app --no-sign --ci)
@@ -259,6 +307,9 @@ if [ "$WANT_DMG" = 1 ]; then
     VERSION="$BITSOV_APP_VERSION"
   fi
   DMG_PATH="$DMG_DIR/BitSov_${VERSION}_${DMG_ARCH}.dmg"
+  # Private to this run (mktemp -d is owner-only), on the same disk as the final name.
+  STAGE="$(mktemp -d "$TARGET_DIR/dmg-stage.XXXXXX")"
+  STAGED_DMG="$STAGE/$(basename "$DMG_PATH")"
 fi
 
 echo "== 3. static checks =="
@@ -281,21 +332,21 @@ fi
 echo "== 4. sign, verify and image =="
 SIGN_APP_ARGS=(--app "$APP" --work-dir "$TARGET_DIR")
 if [ "$WANT_DMG" = 1 ]; then
-  SIGN_APP_ARGS+=(--dmg "$DMG_PATH")
+  SIGN_APP_ARGS+=(--dmg "$STAGED_DMG")
 fi
 if [ "$RELEASE" = 1 ]; then
   # A release log is public: never the signing identity or team (pipefail keeps the exit status).
   bash scripts/sign-mac-app.sh "${SIGN_APP_ARGS[@]}" 2>&1 | python3 scripts/release-mac.py redact
   # Signed by the team every earlier release came from, or an update loses the app's keychain entry.
-  python3 scripts/release-mac.py team --app "$APP"
+  python3 scripts/release-mac.py team --app "$APP" --dmg "$STAGED_DMG"
   # The finished image holds the app, the link to /Applications and its layout: nothing else.
-  python3 scripts/release-mac.py image --dmg "$DMG_PATH" --app-name "$(basename "$APP")" --work-dir "$TARGET_DIR"
+  python3 scripts/release-mac.py image --dmg "$STAGED_DMG" --app-name "$(basename "$APP")" --work-dir "$TARGET_DIR"
   # Notarized is what the stapler finds on the finished image and app, nothing else.
   STAPLED=no
-  if xcrun stapler validate "$DMG_PATH" >/dev/null 2>&1 && xcrun stapler validate "$APP" >/dev/null 2>&1; then
+  if xcrun stapler validate "$STAGED_DMG" >/dev/null 2>&1 && xcrun stapler validate "$APP" >/dev/null 2>&1; then
     STAPLED=yes
   fi
-  python3 scripts/release-mac.py manifest --dmg "$DMG_PATH" --dist dist --arch "$DMG_ARCH" \
+  python3 scripts/release-mac.py manifest --dmg "$STAGED_DMG" --dist dist --arch "$DMG_ARCH" \
     --tag "$NODE_TAG" --box-sha256 "$BOX_SHA256" --stapled "$STAPLED"
 else
   bash scripts/sign-mac-app.sh "${SIGN_APP_ARGS[@]}"
@@ -318,6 +369,19 @@ else
   codesign -dvv "$APP" 2>&1 || true
 fi
 du -sh "$APP"
+
+if [ "$WANT_DMG" = 1 ]; then
+  # The last step: after every check, the manifest and the DMG take their final names.
+  mkdir -p "$DMG_DIR"
+  if [ -f "$STAGED_DMG.manifest.txt" ]; then
+    MOVED_MANIFEST="$DMG_PATH.manifest.txt"
+    mv -f "$STAGED_DMG.manifest.txt" "$MOVED_MANIFEST"
+  fi
+  MOVED_DMG="$DMG_PATH"
+  mv -f "$STAGED_DMG" "$MOVED_DMG"
+  FINISHED=1
+  echo "DMG: $DMG_PATH"
+fi
 
 echo
 echo 'PACKAGE: PASS (structure, source sidecar integrity and final code signature)'

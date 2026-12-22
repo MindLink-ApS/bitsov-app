@@ -92,24 +92,29 @@ elif name == "cargo":
     built.write_bytes(b"fake shim " + args[8].encode())
     built.chmod(0o755)
 elif name == "hdiutil":
+    if args == ["info"]:
+        sys.exit(0)
+    # Made in a private staging folder under the build's own name; moved to dmg only at the end.
+    staged = pathlib.Path(args[-1])
     if args[0] == "create":
         image = pathlib.Path(args[2])
-        assert args == ["create", "-srcfolder", str(image), "-volname", "BitSov", "-format", "UDZO", str(dmg)], args
+        assert args == ["create", "-srcfolder", str(image), "-volname", "BitSov", "-format", "UDZO", str(staged)], args
+        assert staged.name == dmg.name and staged.parent.name.startswith("dmg-stage."), args
         assert sorted(p.name for p in image.iterdir()) == [".DS_Store", ".background", "Applications", app.name], args
         assert os.readlink(image / "Applications") == "/Applications"
         assert pathlib.Path("verified-app").exists()
-        assert not dmg.exists(), "a stale or partial image must be removed before create"
+        assert not dmg.exists() and not staged.exists(), "a stale or partial image must be removed before create"
         tries = pathlib.Path("hdiutil-creates")
         count = int(tries.read_text()) + 1 if tries.exists() else 1
         tries.write_text(str(count))
         if scenario == "dmg-busy-always" or (scenario == "dmg-busy-once" and count == 1):
-            dmg.write_text("partial image")
+            staged.write_text("partial image")
             sys.exit("hdiutil: create failed - Resource busy")
         if scenario == "dmg-other-error":
             sys.exit("hdiutil: create failed - No space left on device")
-        dmg.write_text("verified image")
+        staged.write_text("verified image")
     else:
-        assert args == ["verify", str(dmg)] and dmg.read_text() == "verified image", args
+        assert args == ["verify", str(staged)] and staged.name == dmg.name and staged.read_text() == "verified image", args
 elif name == "plutil":
     data = plistlib.loads(pathlib.Path(args[-1]).read_bytes())
     if args[0] == "-extract":
@@ -188,6 +193,8 @@ class NativePackagingTests(unittest.TestCase):
             result = subprocess.run(command, cwd=root, env=env, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
+            # The check for a mounted volume named BitSov reads, and images nothing.
+            events = [e for e in events if not (e[0] == "hdiutil" and e[1] == ["info"])]
             self.assertEqual(other.read_text(), "other build")
             if implicit_arm64 and result.returncode == 0:
                 self.assertTrue((root / "src-tauri/target/package-mac.log").is_file())
@@ -256,8 +263,9 @@ class NativePackagingTests(unittest.TestCase):
                     self.assertIn("PASS  app executable is native arm64", result.stdout)
                     self.assertIn("PASS  bundled sidecar is native arm64", result.stdout)
                     images = [e[1] for e in events if e[0] == "hdiutil"]
-                    self.assertEqual(images[-1], ["verify",
-                        "src-tauri/target/release/bundle/dmg/BitSov_0.0.1_aarch64.dmg"])
+                    self.assertEqual(images[-1][0], "verify")
+                    self.assertEqual(Path(images[-1][1]).name, "BitSov_0.0.1_aarch64.dmg")
+                    self.assertEqual(image, "verified image")
 
     def test_unsupported_hosts_targets_and_missing_arch_stop_before_build(self):
         for arch, os_name, args in (("x86_64", "Linux", ["--arch", "x86_64"]),
@@ -353,7 +361,9 @@ elif name == "npm":
         assert args == ["run", "tauri", "--", "build", "--bundles", "app", "--no-sign", "--ci",
                         "--target", "x86_64-apple-darwin", "--config",
                         "src-tauri/tauri.remote-only.conf.json", "--", "--locked"], args
-        assert not bundle.exists(), "stale output survived"
+        # Only the dmg folder may stay (an earlier DMG under another name is kept), never this build's own.
+        assert not bundle.exists() or sorted(p.name for p in bundle.iterdir()) == ["dmg"], "stale output survived"
+        assert sorted(p.name for p in (bundle / "dmg").iterdir()) == ["BitSov_0.0.0_x86_64.dmg"], "stale output survived"
         (app / "Contents/MacOS").mkdir(parents=True)
         (app / "Contents/Resources").mkdir()
         exe = app / "Contents/MacOS/bitsov-app"
@@ -397,7 +407,10 @@ elif name == "codesign":
     if "--verify" in args:
         assert (app / "Contents/_CodeSignature/CodeResources").is_file(), args
 elif name == "hdiutil":
+    if args == ["info"]:
+        sys.exit(0)
     if args[0] == "create":
+        assert pathlib.Path(args[-1]).parent.name.startswith("dmg-stage."), args
         image = pathlib.Path(args[args.index("-srcfolder") + 1])
         assert sorted(p.name for p in image.iterdir()) == [".DS_Store", ".background", "Applications", app.name], args
         pathlib.Path(args[-1]).write_bytes(b"verified image")
@@ -415,7 +428,7 @@ elif name == "ditto":
                 archive.write(item, item.relative_to(app.parent))
 elif name == "shasum":
     if "-c" in args and scenario == "checksum-mismatch":
-        next(pathlib.Path(".").glob("*.dmg")).write_bytes(b"changed image")
+        next(p for p in pathlib.Path(".").glob("*.dmg") if p.name != "BitSov_0.0.0_x86_64.dmg").write_bytes(b"changed image")
     sys.exit(subprocess.call(["/usr/bin/shasum", *args]))
 elif name in ("rustc", "cargo", "sw_vers", "xcrun"):
     print(name + " fixture-version")
@@ -464,6 +477,8 @@ class LocalIntelPackagingTests(unittest.TestCase):
             stale = output / "x86_64-apple-darwin/release/bundle/dmg/build-info.txt"
             stale.parent.mkdir(parents=True)
             stale.write_text("stale receipt")
+            # An earlier DMG under another name: kept, and never in this build's checksums.
+            (stale.parent / "BitSov_0.0.0_x86_64.dmg").write_bytes(b"earlier image")
             trace = root / "trace"
             env = dict(os.environ, PATH=f"{fakebin}:{os.environ['PATH']}", TRACE=str(trace),
                        CARGO_TARGET_DIR=str(output), TEST_SCENARIO=scenario,
@@ -475,6 +490,8 @@ class LocalIntelPackagingTests(unittest.TestCase):
             result = subprocess.run(command, cwd=root, env=env, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
+            # The check for a mounted volume named BitSov reads, and images nothing.
+            events = [e for e in events if not (e[0] == "hdiutil" and e[1] == ["info"])]
             receipts = {p.name: p.read_bytes() for p in stale.parent.glob("*") if p.is_file()}
             return result, events, receipts
 
@@ -491,6 +508,8 @@ class LocalIntelPackagingTests(unittest.TestCase):
                     self.assertIn(expected, info)
                 sums = files["SHA256SUMS"].decode().splitlines()
                 self.assertEqual(len(sums), 3)
+                self.assertEqual(files["BitSov_0.0.0_x86_64.dmg"], b"earlier image")
+                self.assertNotIn("BitSov_0.0.0_x86_64.dmg", files["SHA256SUMS"].decode())
                 for line in sums:
                     digest, name = line.split("  ", 1)
                     self.assertEqual(hashlib.sha256(files[name]).hexdigest(), digest)

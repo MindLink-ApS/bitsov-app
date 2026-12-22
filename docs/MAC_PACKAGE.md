@@ -393,8 +393,9 @@ update signed by anyone else from reading the app's own keychain entry, and
 then the box cannot start. So `--release` refuses an ad-hoc or missing
 `BITSOV_MAC_SIGNING_IDENTITY` before anything is built, and needs
 `BITSOV_MAC_EXPECT_TEAM` (the 10-character team). After signing,
-`release-mac.py team` checks the finished app's team against it without
-printing either. The manifest records the team only as `signing_team_sha256`.
+`release-mac.py team` checks the team of the finished app, of every Mach-O
+inside it and of the DMG against it, and names only what differs, by its place
+in the app, without printing either team. The manifest records the team only as `signing_team_sha256`.
 Give the last release's manifest as `BITSOV_PREVIOUS_MANIFEST` and the build is
 refused unless its app version is higher and its signing team the same.
 
@@ -408,7 +409,19 @@ and back has it). It must be a real folder of plain, non-executable files with
 the names macOS gives them (`fseventsd-uuid` and 16-digit hex ids); a link, a
 subfolder, an executable or another name in it fails. `.Trashes`,
 `.Spotlight-V100` and any other name were not seen on such a volume and fail.
-Anything more or other fails the release before the manifest is written. The
+Anything more or other fails the release before the manifest is written.
+An attach that fails is a failed check, and the check never leaves the image
+mounted.
+
+The DMG is built, signed and checked in a private staging folder under the
+target folder. Only after every check do the manifest and the DMG move to
+their final names, as the last step. A failure or a signal at any point before
+that leaves neither behind; an earlier DMG under another name in the output
+folder is never touched (one under this build's own name, and every other
+stale file in that folder, is removed at the start). The local Intel build
+lists only its own DMG in `SHA256SUMS`. A volume named `BitSov` that is already mounted is
+refused before anything is built, and the picture and layout are never
+written through a link. The
 Mac Package job runs these checks on real `hdiutil` images; Linux runs them on
 a copied folder.
 

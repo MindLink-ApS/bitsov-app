@@ -189,14 +189,40 @@ def signing_problems(env, version):
     return out
 
 
-def cmd_team(args):
-    """The finished app is signed by the expected team. Neither team is printed."""
-    shown = subprocess.run(["codesign", "-d", "--verbose=2", args.app], capture_output=True, text=True)
+def signed_team(path):
+    """The team codesign reads on path, or None when it reads none or fails."""
+    shown = subprocess.run(["codesign", "-d", "--verbose=2", str(path)], capture_output=True, text=True)
     found = [line.split("=", 1)[1].strip() for line in (shown.stdout + shown.stderr).splitlines()
              if line.startswith("TeamIdentifier=")]
-    if shown.returncode == 0 and found == [os.environ.get("BITSOV_MAC_EXPECT_TEAM", "")]:
-        print("SIGNING TEAM: as expected")
+    return found[0] if shown.returncode == 0 and len(found) == 1 else None
+
+
+def inner_code(app):
+    """Every Mach-O file inside the app, as the signing script picks them (links are not followed)."""
+    out = []
+    for path in sorted(Path(app, "Contents").rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        kind = subprocess.run(["file", "-b", str(path)], capture_output=True, text=True).stdout
+        if "Mach-O" in kind:
+            out.append(path)
+    return out
+
+
+def cmd_team(args):
+    """The app, every Mach-O inside it and the DMG are signed by the expected team.
+    Neither team is printed; only what differs is named, by its place in the app."""
+    expected = os.environ.get("BITSOV_MAC_EXPECT_TEAM", "")
+    app = Path(args.app)
+    items = [(app.name, app)] + [(str(p.relative_to(app)), p) for p in inner_code(app)]
+    if args.dmg:
+        items.append(("the DMG", Path(args.dmg)))
+    wrong = [label for label, path in items if not expected or signed_team(path) != expected]
+    if not wrong:
+        print(f"SIGNING TEAM: as expected ({len(items)} signed items)")
         return 0
+    for label in wrong:
+        print(f"SIGNING TEAM: not the expected team: {label}")
     print("SIGNING TEAM: not the expected team (an update would lose the app's keychain entry)")
     return 1
 
@@ -360,18 +386,31 @@ def cmd_image(args):
     import tempfile
     Path(args.work_dir).mkdir(parents=True, exist_ok=True)
     mount = tempfile.mkdtemp(prefix="image-check-", dir=args.work_dir)
+    found = None
     try:
-        subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, args.dmg],
-                       check=True, stdout=subprocess.DEVNULL)
+        attached = subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, args.dmg],
+                                  stdout=subprocess.DEVNULL)
         try:
-            found = mac_dmg_layout.problems(mount, args.app_name)
+            if attached.returncode == 0:
+                found = mac_dmg_layout.problems(mount, args.app_name)
         finally:
-            subprocess.run(["hdiutil", "detach", mount], check=True, stdout=subprocess.DEVNULL)
+            # Detach whatever attach left there, also after a failed attach; force if it is busy.
+            if os.path.ismount(mount) or attached.returncode == 0:
+                if subprocess.run(["hdiutil", "detach", mount], stdout=subprocess.DEVNULL).returncode != 0:
+                    subprocess.run(["hdiutil", "detach", "-force", mount], stdout=subprocess.DEVNULL)
     finally:
         try:
             os.rmdir(mount)
         except OSError:
             pass
+    if found is None:
+        print("IMAGE CHECK: the image could not be opened")
+        print("IMAGE CHECK: FAIL")
+        return 1
+    if os.path.ismount(mount):
+        print("IMAGE CHECK: the image is still mounted")
+        print("IMAGE CHECK: FAIL")
+        return 1
     for line in found:
         print("IMAGE CHECK: " + line)
     if found:
@@ -418,6 +457,7 @@ def main():
     p.add_argument("--dmg-name", required=True)
     p = sub.add_parser("team")
     p.add_argument("--app", required=True)
+    p.add_argument("--dmg")
     p = sub.add_parser("image")
     p.add_argument("--dmg", required=True)
     p.add_argument("--app-name", required=True)
@@ -432,7 +472,6 @@ def main():
     sub.add_parser("redact")
     args = parser.parse_args()
     return {"inputs": cmd_inputs, "inspect": cmd_inspect, "team": cmd_team, "image": cmd_image, "manifest": cmd_manifest, "redact": cmd_redact}[args.cmd](args)
-    return {"inputs": cmd_inputs, "inspect": cmd_inspect, "manifest": cmd_manifest, "redact": cmd_redact}[args.cmd](args)
 
 
 if __name__ == "__main__":

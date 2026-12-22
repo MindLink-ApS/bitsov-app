@@ -17,6 +17,7 @@ from sidecar_test_support import PAYLOAD, ReleaseFixture
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path("src-tauri/target/release/bundle/macos/BitSov.app")
 DMG = Path("src-tauri/target/release/bundle/dmg/BitSov_0.0.1_aarch64.dmg")
+EARLIER = Path("src-tauri/target/release/bundle/dmg/BitSov_0.0.0_aarch64.dmg")
 
 # Only external build/macOS commands are replaced. The package script, bundle
 # checker, filesystem operations, and config version lookup are real.
@@ -117,22 +118,31 @@ elif name == "npm":
     if scenario == "other-bundle-fail":
         sys.exit(24)
 elif name == "hdiutil":
-    if args[0] == "create":
+    # The DMG is made in a private staging folder under this build's own name.
+    is_dmg = lambda p: pathlib.Path(p).name == dmg.name
+    if args == ["info"]:
+        print("framework       : 999")
+        if scenario == "volume-mounted":
+            print("/dev/disk9s1\tApple_HFS\t/Volumes/BitSov")
+    elif args[0] == "create":
         image = pathlib.Path(args[args.index("-srcfolder") + 1])
         # The app, the link and the window's picture and layout: nothing else.
         assert sorted(p.name for p in image.iterdir()) == [".DS_Store", ".background", "Applications", app.name], args
         assert os.readlink(image / "Applications") == "/Applications"
         assert args[args.index("-format") + 1] == "UDZO", args
         assert args[args.index("-volname") + 1] == "BitSov", args
-        assert args[-1] == str(dmg), args
+        out = pathlib.Path(args[-1])
+        assert is_dmg(out) and out.parent.name.startswith("dmg-stage."), args
+        assert out.parent.parent.exists() and (out.parent.stat().st_mode & 0o077) == 0, "staging is not private"
+        assert not out.exists(), "stale DMG survived"
         assert not dmg.exists(), "stale DMG survived"
         assert app.is_dir()
         if scenario == "create-fail":
             sys.exit(31)
         assert pathlib.Path("verified-app").exists(), "DMG created before strict verification"
-        dmg.write_text("verified image")
+        out.write_text("verified image")
         # What a mount of this image shows, for the release check.
-        tree = pathlib.Path(str(dmg) + ".tree")
+        tree = pathlib.Path(str(out) + ".tree")
         shutil.copytree(image, tree, symlinks=True)
         if scenario == "image-extra":
             (tree / "Read me.txt").write_text("extra")
@@ -142,17 +152,19 @@ elif name == "hdiutil":
         elif scenario == "image-no-layout":
             (tree / ".DS_Store").unlink()
     elif args[0] == "attach":
-        assert "-readonly" in args and "-nobrowse" in args and args[-1] == str(dmg), args
+        assert "-readonly" in args and "-nobrowse" in args and is_dmg(args[-1]), args
+        if scenario == "attach-fail":
+            sys.exit(1)
         mount = pathlib.Path(args[args.index("-mountpoint") + 1])
-        shutil.copytree(str(dmg) + ".tree", mount, symlinks=True, dirs_exist_ok=True)
+        shutil.copytree(args[-1] + ".tree", mount, symlinks=True, dirs_exist_ok=True)
     elif args[0] == "detach":
         for child in pathlib.Path(args[1]).iterdir():
             if child.is_dir() and not child.is_symlink():
                 shutil.rmtree(child)
             else:
                 child.unlink()
-    elif args == ["verify", str(dmg)]:
-        assert dmg.stat().st_size
+    elif args[0] == "verify" and len(args) == 2 and is_dmg(args[1]):
+        assert pathlib.Path(args[1]).stat().st_size
         if scenario == "verify-fail":
             sys.exit(32)
     else:
@@ -182,10 +194,14 @@ elif name == "codesign":
                 f.write(b"signature")
     elif args == ["-dv", "--verbose=4", str(app)]:
         print("TeamIdentifier=ABCDE12345", file=sys.stderr)
-    elif args == ["-d", "--verbose=2", str(app)]:
-        # The release check's own read of the finished app's team.
+    elif args[:2] == ["-d", "--verbose=2"] and len(args) == 3:
+        # The release check's own read of each signed item's team.
+        target = pathlib.Path(args[2])
+        other = ((scenario == "other-team" and target == app)
+                 or (scenario == "other-team-inner" and target.name == "konsensus")
+                 or (scenario == "other-team-dmg" and target.name == dmg.name))
         print("Identifier=org.example.client", file=sys.stderr)
-        print("TeamIdentifier=" + ("ZYXWV98765" if scenario == "other-team" else "ABCDE12345"), file=sys.stderr)
+        print("TeamIdentifier=" + ("ZYXWV98765" if other else "ABCDE12345"), file=sys.stderr)
     elif args[:1] == ["-dvv"]:
         identity = os.environ.get("BITSOV_MAC_SIGNING_IDENTITY", "-")
         print("Identifier=org.example.client", file=sys.stderr)
@@ -233,6 +249,11 @@ elif name == "ditto":
         assert args[0] == str(app), args
         shutil.copytree(args[0], args[1], symlinks=True)
 elif name == "xcrun":
+    if args[:2] == ["stapler", "validate"] and scenario == "term-before-manifest":
+        # Ctrl-C or a stopped job, after every check and before the manifest.
+        import signal
+        os.kill(os.getppid(), signal.SIGTERM)
+        sys.exit(65)
     if args[:2] == ["stapler", "validate"]:
         # A ticket is there only after a notarization that stapled it.
         stapled = os.environ.get("BITSOV_MAC_NOTARY_PROFILE") and scenario != "not-stapled"
@@ -279,10 +300,15 @@ class PackagingTests(unittest.TestCase):
             sidecar.chmod(0o755)
             if scenario == "extra-sidecar":
                 (sidecar.parent / "konsensus-x86_64-apple-darwin").write_bytes(b"stray binary")
-            # Stale outputs must never let an unsuccessful build pass.
+            # Stale outputs must never let an unsuccessful build pass: this build's own name.
+            own = DMG
+            if release:
+                own = DMG.parent / f"BitSov_{(release_env or {}).get('BITSOV_APP_VERSION', '')}_aarch64.dmg"
             (root / APP).mkdir(parents=True)
-            (root / DMG).parent.mkdir(parents=True)
-            (root / DMG).write_text("stale image")
+            (root / own).parent.mkdir(parents=True)
+            (root / own).write_text("stale image")
+            # An earlier good DMG under another name: never touched by this build.
+            (root / EARLIER).write_text("earlier good image")
             if scenario == "logging-fail":
                 (root / "src-tauri/target/package-mac.log").mkdir()
             fakebin = root / "fakebin"
@@ -334,9 +360,15 @@ class PackagingTests(unittest.TestCase):
                 keep.update({str(p.relative_to(root)): p.read_text() for p in (root / "src-tauri/target/release/bundle/dmg").glob("*.manifest.txt")})
                 keep["dist/build-flags.json"] = (root / "dist/build-flags.json").read_text() if (root / "dist/build-flags.json").exists() else None
             events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
+            # The check for a mounted volume named BitSov reads, and images nothing: kept apart.
+            self.volume_checks = [e for e in events if e[0] == "hdiutil" and e[1] == ["info"]]
+            events = [e for e in events if not (e[0] == "hdiutil" and e[1] == ["info"])]
             self.assertTrue(all(e[0] in ("uname", "npm", "hdiutil", "plutil", "file", "otool", "codesign", "spctl", "ditto", "xcrun", "security", "cargo")
                                 for e in events), events)
-            image = (root / DMG).read_text() if (root / DMG).exists() else None
+            image = (root / own).read_text() if (root / own).exists() else None
+            # Every DMG and manifest anywhere under the output folder, staging included.
+            self.outputs = {str(p.relative_to(root)): p.read_text() for p in (root / "src-tauri/target").rglob("*")
+                            if p.is_file() and (p.name.endswith(".dmg") or p.name.endswith(".manifest.txt"))}
             return result, events, image
 
     def test_unverified_sidecars_stop_before_build_or_package(self):
@@ -428,6 +460,23 @@ class PackagingTests(unittest.TestCase):
         build = next(e for e in events if e[0] == "npm" and "build" in e[1])
         self.assertEqual(build[2:4], ["true", "false"])
         self.assertTrue(build[4].endswith("/src-tauri/target"), build)
+
+    def test_a_volume_named_bitsov_already_mounted_is_refused_before_anything_is_built(self):
+        result, events, image = self.run_package("volume-mounted")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("A volume named BitSov is already mounted. Eject it, then build again. Nothing was built.", result.stdout)
+        self.assertEqual(len(self.volume_checks), 1)
+        self.assertEqual([e[0] for e in events if e[0] != "uname"], [], "nothing fetched, built or imaged")
+
+    def test_a_failed_image_leaves_no_dmg_and_an_earlier_one_untouched(self):
+        for scenario in ("create-fail", "verify-fail"):
+            with self.subTest(scenario=scenario):
+                result, events, image = self.run_package(scenario)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(self.outputs, {str(EARLIER): "earlier good image"})
+        result, events, image = self.run_package("success")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.outputs, {str(EARLIER): "earlier good image", str(DMG): "verified image"})
 
     def test_app_only_never_uses_hdiutil(self):
         result, events, image = self.run_package("success", dmg=False)
@@ -559,6 +608,43 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(words, result.stdout)
         # Refused before anything is fetched, built or imaged.
         self.assertEqual(events, [], result.stdout)
+
+    def assert_nothing_left(self, result, why):
+        """A failed release leaves no DMG and no manifest anywhere in the output folder,
+        staging included; the earlier good DMG under another name is as it was."""
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("PACKAGE: PASS", result.stdout)
+        self.assertEqual(self.outputs, {str(EARLIER): "earlier good image"}, why)
+
+    def test_a_failed_check_after_signing_leaves_no_dmg_and_an_earlier_one_untouched(self):
+        for scenario, words in (("other-team", "SIGNING TEAM: not the expected team: BitSov Beta.app"),
+                                ("other-team-inner", "SIGNING TEAM: not the expected team: Contents/MacOS/konsensus"),
+                                ("other-team-dmg", "SIGNING TEAM: not the expected team: the DMG"),
+                                ("image-extra", "unexpected item in the image: Read me.txt"),
+                                ("attach-fail", "IMAGE CHECK: the image could not be opened"),
+                                ("verify-fail", None)):
+            with self.subTest(scenario=scenario):
+                result, events, kept = self.release(scenario)
+                if words:
+                    self.assertIn(words, result.stdout)
+                self.assertNotIn("ZYXWV98765", result.stdout)
+                self.assertNotIn("ABCDE12345", result.stdout)
+                self.assert_nothing_left(result, scenario)
+
+    def test_a_signal_before_the_last_step_leaves_no_dmg(self):
+        result, events, kept = self.release("term-before-manifest")
+        self.assertEqual(result.returncode, 143, result.stdout)
+        self.assert_nothing_left(result, "TERM")
+
+    def test_the_team_check_reads_every_inner_mach_o_and_the_dmg(self):
+        result, events, kept = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        read = {Path(e[1][2]).name for e in events if e[0] == "codesign" and e[1][:2] == ["-d", "--verbose=2"]}
+        self.assertTrue({"BitSov Beta.app", "bitsov-app", "konsensus", "bitsov-mcp", "Example", "BitSov_0.4.2_aarch64.dmg"} <= read, read)
+        # Only the final names hold the release, and only after every check.
+        self.assertEqual(set(self.outputs), {str(EARLIER), "src-tauri/target/release/bundle/dmg/BitSov_0.4.2_aarch64.dmg",
+                                             "src-tauri/target/release/bundle/dmg/BitSov_0.4.2_aarch64.dmg.manifest.txt"})
+        self.assertEqual(self.outputs[str(EARLIER)], "earlier good image")
 
     def test_release_success_checks_the_app_before_the_image_and_writes_a_manifest(self):
         result, events, kept = self.release()
@@ -874,6 +960,27 @@ class LayoutTests(unittest.TestCase):
         inked = {(x, yy) for yy in range(400) for x in range(640) if pixel(x, yy) != self.m.PAPER}
         self.assertTrue(all(abs(yy - y) <= 24 and 224 < x < 416 for x, yy in inked))
 
+    def test_write_refuses_a_link_out_of_the_image_folder(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            root = Path(tmp)
+            (root / ".background").symlink_to(outside, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                self.m.write(root, "BitSov Beta.app")
+            self.assertEqual(list(Path(outside).iterdir()), [], "written through the link")
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            root = Path(tmp)
+            (root / ".DS_Store").symlink_to(Path(outside) / "x")
+            with self.assertRaises(ValueError):
+                self.m.write(root, "BitSov Beta.app")
+            self.assertEqual(list(Path(outside).iterdir()), [])
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            root = Path(tmp)
+            (root / ".background").mkdir()
+            (root / ".background/background.png").symlink_to(Path(outside) / "x")
+            with self.assertRaises(ValueError):
+                self.m.write(root, "BitSov Beta.app")
+            self.assertEqual(list(Path(outside).iterdir()), [])
+
     def test_check_refuses_anything_more_or_other(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.image(Path(tmp))
@@ -933,6 +1040,16 @@ class LayoutTests(unittest.TestCase):
                 (root / name).mkdir()
                 self.assertIn("unexpected item in the image: %s" % name, self.m.problems(root, app))
 
+    def image_command(self, dmg, app, work):
+        """release-mac.py image on a real image; nothing of it stays mounted."""
+        result = subprocess.run([sys.executable, str(ROOT / "scripts/release-mac.py"), "image", "--dmg", str(dmg),
+                                 "--app-name", app, "--work-dir", str(work)], text=True, capture_output=True)
+        self.assertIn("IMAGE CHECK: PASS" if result.returncode == 0 else "IMAGE CHECK: FAIL", result.stdout)
+        self.assertEqual([p for p in Path(work).iterdir() if p.name.startswith("image-check-")], [], "the mount folder stays")
+        info = subprocess.run(["hdiutil", "info"], text=True, capture_output=True).stdout
+        self.assertNotIn(str(work), info, "a volume stayed mounted")
+        return result.returncode
+
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("hdiutil"), "needs hdiutil (the Mac job)")
     def test_a_real_image_mounted_as_the_check_mounts_it(self):
         """Made with the release's hdiutil arguments, read-only as the check reads it,
@@ -953,11 +1070,7 @@ class LayoutTests(unittest.TestCase):
             (root / app / "Contents/MacOS/stub").write_bytes(b"#!/bin/sh\n")
             (root / app / "Contents/MacOS/stub").chmod(0o755)
             hd("create", "-srcfolder", str(root), "-volname", "BitSov", "-format", "UDZO", str(tmp / "a.dmg"))
-            m = mounted(tmp / "a.dmg", tmp / "m", "-readonly", "-nobrowse")
-            try:
-                self.assertEqual(self.m.problems(m, app), [])
-            finally:
-                hd("detach", str(m))
+            self.assertEqual(self.image_command(tmp / "a.dmg", app, tmp / "work"), 0)
             hd("convert", str(tmp / "a.dmg"), "-format", "UDRW", "-o", str(tmp / "rw.dmg"))
             # As a person's Finder mounts it: the system keeps its event log there.
             w = mounted(tmp / "rw.dmg", tmp / "w")
@@ -970,12 +1083,12 @@ class LayoutTests(unittest.TestCase):
             hd("convert", str(tmp / "rw.dmg"), "-format", "UDZO", "-o", str(tmp / "b.dmg"))
             m = mounted(tmp / "b.dmg", tmp / "m2", "-readonly", "-nobrowse")
             try:
-                found = self.m.problems(m, app)
                 names = sorted(p.name for p in m.iterdir())
             finally:
                 hd("detach", str(m))
             self.assertIn(".fseventsd", names, "the case this test is for")
-            self.assertEqual(found, [], names)
+            # The release's own command, as package-mac.sh runs it: it mounts, checks and detaches.
+            self.assertEqual(self.image_command(tmp / "b.dmg", app, tmp / "work"), 0, names)
             self.assertTrue(set(names) <= {app, "Applications", ".background", ".DS_Store", ".fseventsd"}, names)
 
     def test_the_layout_reads_back_whatever_the_app_is_called(self):
