@@ -288,10 +288,10 @@ describe('a microphone dialog left open for most of the ring', () => {
   };
   const refusal = () => Object.assign(new Error('no'), { name: 'NotAllowedError' });
 
-  // End tells the caller with its own paid hangup, as it did before; the answer itself never goes.
+  // Nothing was answered yet, so End is free too: no paid hangup, and the answer itself never goes.
   it.each([
     ['close', [], (e: ReturnType<typeof engine>) => e.calls.endForClose()],
-    ['End', [403], (e: ReturnType<typeof engine>) => e.calls.hangup()],
+    ['End', [], (e: ReturnType<typeof engine>) => e.calls.hangup()],
     ['the shell going away', [], async (e: ReturnType<typeof engine>) => e.calls.endLocal()],
     ['the caller hanging up', [], (e: ReturnType<typeof engine>) => e.calls.receive({ ...offer(), id: 'h', kind: 403, plaintext: JSON.stringify({ v: 1, call_id: ID, reason: 'hangup' }) } as never, OWN)],
     ['the ring running out', [], async () => { await vi.advanceTimersByTimeAsync(120_000); }],

@@ -3,6 +3,7 @@
 // chat read while nobody looks, groups banners per contact, and rings a call with sound,
 // a Dock bounce and what answering costs at most.
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { resetMicOfferForTests } from '../src/control/MicOffer';
 import { render } from 'solid-js/web';
 import { CALL_PRICE_WAIT_MS, createMessageNotifications, DOCK_BOUNCE_EVERY_MS, PHONE_NOTIFY_COOLDOWN_MS } from '../src/control/messageNotifications';
 import { setLanguagePref } from '../src/i18n';
@@ -17,7 +18,7 @@ let dispose: (() => void) | undefined;
 let mount: HTMLElement | undefined;
 const mac = () => { vi.stubGlobal('__TAURI_INTERNALS__', {}); vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Macintosh'); };
 beforeEach(() => {
-  vi.resetAllMocks(); localStorage.clear();
+  vi.resetAllMocks(); localStorage.clear(); resetMicOfferForTests();
   localStorage.setItem('bitsov.notifications.enabled', 'true'); localStorage.setItem('bitsov.notifications.asked', 'true');
   native.isFocused.mockResolvedValue(false); native.isPermissionGranted.mockResolvedValue(true); native.requestPermission.mockResolvedValue('granted');
   native.onAction.mockResolvedValue({ unregister: vi.fn() }); native.setBadgeCount.mockResolvedValue(undefined); native.requestUserAttention.mockResolvedValue(undefined);
@@ -559,6 +560,29 @@ it('the microphone offer waits for a contact and a calm moment, and an allowed m
     await flush();
     expect(allowed.due(1, true)).toBe(false);
     expect(createMicOffer({ enabled: false, getUserMedia: async () => stream }).due(1, true)).toBe(false); // not a Mac app
+    done();
+  });
+});
+
+it('a call that asked for the microphone settles the offer at once, whatever the system answered', async () => {
+  const { createRoot } = await import('solid-js');
+  const { askedMicrophone, createMicOffer } = await import('../src/control/MicOffer');
+  const stream = { getTracks: () => [{ stop: vi.fn() }] } as unknown as MediaStream;
+  await createRoot(async (done) => {
+    for (const answer of ['granted', 'denied', 'pending'] as const) {
+      localStorage.clear(); resetMicOfferForTests();
+      // Mounted before the call: the system said "not asked yet".
+      const offer = createMicOffer({ enabled: true, getUserMedia: async () => stream, query: async () => 'prompt' });
+      await flush();
+      expect(offer.due(1, true), answer).toBe(true);
+      // The call path asks (Answer or Ring), through the same door.
+      const got = askedMicrophone((c) => answer === 'granted' ? Promise.resolve(stream)
+        : answer === 'denied' ? Promise.reject(Object.assign(new Error('no'), { name: 'NotAllowedError' })) : new Promise<MediaStream>(() => {}), { audio: true });
+      void got.catch(() => {});
+      await flush();
+      expect(offer.due(1, true), answer).toBe(false);
+      expect(localStorage.getItem('bitsov.micAsked'), answer).toBe('1');
+    }
     done();
   });
 });

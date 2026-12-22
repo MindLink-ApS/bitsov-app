@@ -37,7 +37,7 @@ export function DoNotRingSettings(props: { doNotRing: DoNotRing }) {
 /** The line in the app while "Ring ikke" is on, wherever the person is, with one press to end it. */
 export function DoNotRingOn(props: { doNotRing: DoNotRing }) {
   return <Show when={props.doNotRing.state()}>{s =>
-    <p class="ok-note" role="status" data-do-not-ring-on>
+    <p class="ok-note intro-notice" role="status" data-do-not-ring-on>
       {doNotRingLine(s())}{' '}
       <button type="button" class="link" data-do-not-ring-end onClick={() => props.doNotRing.clear()}>{t('doNotRingEnd')}</button>
     </p>}
