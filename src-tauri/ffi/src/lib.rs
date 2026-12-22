@@ -31,6 +31,9 @@ pub mod pairing_link;
 pub mod home_keychain;
 #[cfg(target_os = "macos")]
 pub mod model_launch;
+/// The language macOS draws its own sheets in.
+#[cfg(target_os = "macos")]
+pub mod system_language;
 #[cfg(target_os = "macos")]
 pub mod owner_password;
 #[cfg(any(target_os = "ios", all(target_os = "macos", not(feature = "mobile"))))]

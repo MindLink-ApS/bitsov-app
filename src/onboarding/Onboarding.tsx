@@ -160,6 +160,8 @@ export function Onboarding(props: {
   formOnly?: boolean;
   /** Asked after review, before anything is saved; false leaves everything as it was. */
   confirmImport?: (view: RemotePreviewView) => Promise<boolean>;
+  /** Kept as it is, but out of sight: another step has the page to itself. */
+  hidden?: boolean;
 }) {
   // Runtime, opt-in only. This changes presentation, never node authority.
   const testNodes = (() => {
@@ -187,6 +189,9 @@ export function Onboarding(props: {
     setInternalTarget(t);
     props.onTargetChange?.(t);
   };
+  // This Mac's own setup, before there is anything to be paired with: the setup below is the step,
+  // so pairing is not announced as done here. Its check code stays, folded.
+  const ownSetup = () => !!props.status().local_owner && !!props.pairing().bootstrap && !props.pairing().remote;
   const isEnrolled = () => props.device?.()?.state === 'registered';
   const [approvalsSkipped, setApprovalsSkipped] = createSignal(false);
   const [remoteLink, setRemoteLink] = createSignal('');
@@ -313,7 +318,7 @@ export function Onboarding(props: {
   };
 
   return (
-    <section class="onboarding" aria-label={props.formOnly ? t('obPairAnother') : t('obFirstRun')} data-stage={stage()}>
+    <section class="onboarding" hidden={props.hidden} aria-label={props.formOnly ? t('obPairAnother') : t('obFirstRun')} data-stage={stage()}>
       <Show when={!props.formOnly}>
       <ol class="steps stepper" aria-label={t('obSetupProgress')}>
         <For each={steps()}>
@@ -495,6 +500,7 @@ export function Onboarding(props: {
 
         <Match when={props.pairing().state === 'paired'}>
           <div class="panel pairing" data-pairing="paired">
+            <Show when={!ownSetup()}>
             <div class="touchid-hero paired">
               <Show when={props.pairing().remote} fallback={
                 <div class="touchid-badge ok">
@@ -530,11 +536,11 @@ export function Onboarding(props: {
             <p class="pairing-access" hidden={phone()}>
               {t('obAccess')}{' '}<strong>{scopeWords(props.pairing().scopes)}</strong>
             </p>
+            </Show>
 
-
-            <Show when={props.pairing().bootstrap}>
+            <Show when={props.pairing().bootstrap && !ownSetup()}>
               <p class="hint" data-identity-free>
-                {t('obFreshIdentity')}{' '}{props.status().local_owner && !props.pairing().remote ? t('obCreateOwnerBelow') : props.pairing().remote ? t('obSetupBoxBelow') : t('obCanRestoreMac')} {t('obNothingCreated')}</p>
+                {t('obFreshIdentity')}{' '}{props.pairing().remote ? t('obSetupBoxBelow') : t('obCanRestoreMac')} {t('obNothingCreated')}</p>
             </Show>
 
             {/* Progressive disclosure: technical codes & tripwires kept under summary */}

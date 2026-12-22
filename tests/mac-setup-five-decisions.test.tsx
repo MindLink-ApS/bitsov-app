@@ -5,7 +5,6 @@ import { Onboarding } from '../src/onboarding/Onboarding';
 import { LocalOwnerCeremony, type OwnerApi } from '../src/onboarding/LocalOwnerCeremony';
 import { onboardingDa, onboardingEn } from '../src/onboarding/onboardingCopy';
 import { INITIAL_PAIRING } from '../src/onboarding/pairing';
-import { BACKUP_TOUCH_ID_REASON } from '../src/onboarding/backupSheet';
 
 // A decision is a choice, a confirmation, or an entry the user must make.
 // The three check words are one entry (one form). A preselected default the
@@ -64,7 +63,7 @@ it('a fresh Mac create reaches identity saved in at most five decisions', async 
 
   const offer = mount.querySelector('[data-touch-id-offer]')!;
   expect(mount.querySelectorAll('[data-touch-id-offer]')).toHaveLength(1);
-  expect(offer.textContent).toContain(BACKUP_TOUCH_ID_REASON);
+  expect(offer.textContent).toContain(onboardingEn.obBackupTouchIdAsks);
   // One button: the host always asks for Touch ID here, so nothing may offer to skip it.
   expect([...offer.querySelectorAll('button')].map(b => b.textContent)).toEqual([onboardingEn.obConfirmBackupTouchId]);
   // The sheet is not its own decision: its sentence is already in the offer.
@@ -121,10 +120,10 @@ it.each(['en', 'da'] as const)('the word check shows the typed words and the tru
   expect(sentence.textContent).toBe(copy.obLocalTrustShort);
   const offer = mount.querySelector('[data-touch-id-offer]')!;
   expect(mount.querySelectorAll('[data-touch-id-offer]')).toHaveLength(1);
-  expect(offer.querySelector('[data-touch-id-once]')!.textContent).toBe(copy.obTouchIdOnce);
+  expect(offer.querySelector('[data-backup-sheet-text]')!.textContent).toBe(copy.obBackupTouchIdAsks);
   expect(offer.querySelectorAll('button')).toHaveLength(1);
   expect(offer.querySelector('[data-backup-confirm]')!.textContent).toBe(copy.obConfirmBackupTouchId);
-  expect(`${copy.obTouchIdOnce}${copy.obSetupAdvanced}`).not.toMatch(/[\u2013\u2014]/);
+  expect(`${copy.obBackupTouchIdAsks}${copy.obSetupAdvanced}`).not.toMatch(/[\u2013\u2014]/);
 });
 
 it('the one Touch ID button confirms the words once and records the trust text it showed', async () => {

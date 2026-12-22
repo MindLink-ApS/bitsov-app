@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the real packaging script without builds, downloads, mounts or ports."""
 import datetime
+import hashlib
 import json
 import plistlib
 from pathlib import Path
@@ -30,8 +31,10 @@ with open(os.environ["TRACE"], "a") as f:
                        os.environ.get("BITSOV_BUILD_NETWORK"),
                        os.environ.get("VITE_STARTER_BALANCE"),
                        os.environ.get("VITE_STARTER_AUTO")]) + "\n")
-app = pathlib.Path("src-tauri/target/release/bundle/macos/BitSov.app")
-dmg = pathlib.Path("src-tauri/target/release/bundle/dmg/BitSov_0.0.1_aarch64.dmg")
+app = pathlib.Path(os.environ.get("STUB_APP", "src-tauri/target/release/bundle/macos/BitSov.app"))
+dmg = pathlib.Path(os.environ.get("STUB_DMG", "src-tauri/target/release/bundle/dmg/BitSov_0.0.1_aarch64.dmg"))
+release = os.environ.get("BITSOV_RELEASE") == "1"
+HUB = ("BITSOV_STARTER_HUB_NODE_ID", "BITSOV_STARTER_HUB_ADDR", "BITSOV_STARTER_HUB_LN_PUBKEY", "BITSOV_STARTER_HUB_LN_ADDR")
 if name == "uname":
     print("Darwin" if args == ["-s"] else "arm64")
 elif name == "npm":
@@ -44,7 +47,14 @@ elif name == "npm":
                      "--", "--locked"],
                     ["run", "tauri", "--", "build", "--bundles", "app",
                      "--no-sign", "--ci", "--config", "src-tauri/tauri.beta.conf.json",
+                     "--features", "local-owner-ceremony", "--", "--locked"],
+                    ["run", "tauri", "--", "build", "--bundles", "app",
+                     "--no-sign", "--ci", "--config", "src-tauri/tauri.beta.conf.json",
+                     "--config", "src-tauri/target/release-version.conf.json",
                      "--features", "local-owner-ceremony", "--", "--locked"]), args
+    if release:
+        assert json.loads(pathlib.Path("src-tauri/target/release-version.conf.json").read_text()) == {
+            "version": os.environ["BITSOV_APP_VERSION"]}
     assert not app.exists() and not dmg.exists(), "stale bundle survived"
     if scenario == "compile-fail":
         print("compilation failed", file=sys.stderr)
@@ -52,7 +62,9 @@ elif name == "npm":
     (app / "Contents/MacOS").mkdir(parents=True)
     (app / "Contents/Resources").mkdir()
     binary = app / "Contents/MacOS/bitsov-app"
-    binary.write_text("#!/bin/sh\necho APP_LAUNCHED >> \"$TRACE\"\nexit 99\n")
+    # The Rust build compiles the starter hub in (local_owner.rs option_env!): unless this scenario drops it.
+    carried = "".join(os.environ.get(n, "") + "\n" for n in HUB) if scenario != "hub-miss" else ""
+    binary.write_text("#!/bin/sh\necho APP_LAUNCHED >> \"$TRACE\"\nexit 99\n# " + carried)
     binary.chmod(0o755)
     import shutil
     shutil.copy2("src-tauri/bin/konsensus-aarch64-apple-darwin", app / "Contents/MacOS/konsensus")
@@ -64,6 +76,22 @@ elif name == "npm":
         plistlib.dump({"LSMinimumSystemVersion": "11.0", "CFBundleIdentifier": "org.example.client"}, f)
     pathlib.Path("dist").mkdir(exist_ok=True)
     pathlib.Path("dist/index.html").write_text("release")
+    flags_file = pathlib.Path("dist/build-flags.json")
+    if flags_file.exists():
+        flags_file.unlink()
+    # As vite.config.ts releaseBuildFlags writes it for a release build.
+    if release and scenario != "flags-miss":
+        e = os.environ
+        cap = e.get("VITE_BETA_FUNDING_CAP_SATS", "")
+        flags_file.write_text(json.dumps({
+            "app_version": e.get("BITSOV_APP_VERSION", ""), "network": e.get("BITSOV_BUILD_NETWORK", ""),
+            "starter_balance": "1" if e.get("VITE_STARTER_BALANCE") == "1" else "0",
+            "starter_auto": "1" if e.get("VITE_STARTER_AUTO") == "1" else "0",
+            "spend_limits": "1" if e.get("VITE_BETA_SPEND_LIMITS") == "1" and scenario != "flags-wrong" else "0",
+            "funding_cap_sats": cap if cap.isdigit() and not cap.startswith("0") else "",
+            "call_video": "node" if e.get("VITE_CALL_VIDEO") == "node" else "off",
+            "call_seal": "sealed" if e.get("VITE_CALL_SEAL") == "sealed" else "off",
+            "rail_advanced": "off" if e.get("VITE_RAIL_ADVANCED") in ("0", "off") else "on"}))
     if scenario == "invalid-app":
         binary.unlink()
     framework = app / "Contents/Frameworks/Example.framework/Versions/A"
@@ -177,11 +205,12 @@ class PackagingTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.fixture.close()
 
-    def run_package(self, scenario, dmg=True, signing_env=None, call_seal=False, call_seal_env=None, beta=False, network_env=None, starter_env=None):
+    def run_package(self, scenario, dmg=True, signing_env=None, call_seal=False, call_seal_env=None, beta=False, network_env=None, starter_env=None,
+                    release=False, release_env=None, dirty=False, keep=None):
         with tempfile.TemporaryDirectory(prefix="package mac test ") as tmp:
             root = Path(tmp)
             (root / "scripts").mkdir()
-            for name in ("package-mac.sh", "sign-mac-app.sh", "check-mac-bundle.sh", "mac-keychain-entitlements.py"):
+            for name in ("package-mac.sh", "sign-mac-app.sh", "check-mac-bundle.sh", "mac-keychain-entitlements.py", "release-mac.py"):
                 shutil.copy2(ROOT / "scripts" / name, root / "scripts" / name)
             fixture_env = self.fixture.prepare(root)
             (root / "src-tauri/bin").mkdir(parents=True)
@@ -228,14 +257,32 @@ class PackagingTests(unittest.TestCase):
                 env.pop(name, None)
             if network_env is not None:
                 env["BITSOV_BUILD_NETWORK"] = network_env
+            for name in ("BITSOV_RELEASE", "BITSOV_APP_VERSION", "BITSOV_EXPECT_NODE_TAG", "BITSOV_HUB_PRIVATE_OK",
+                         "VITE_BETA_SPEND_LIMITS", "VITE_BETA_FUNDING_CAP_SATS", "VITE_CALL_VIDEO", "VITE_RAIL_ADVANCED"):
+                env.pop(name, None)
             env.update(starter_env or {})
             env.update(signing_env or {})
+            env.update(release_env or {})
+            if beta:
+                env["STUB_APP"] = "src-tauri/target/release/bundle/macos/BitSov Beta.app"
+            if release:
+                env["STUB_DMG"] = f"src-tauri/target/release/bundle/dmg/BitSov_{env.get('BITSOV_APP_VERSION', '')}_aarch64.dmg"
+            # A release is built from a commit: the copy is one, clean unless the case says otherwise.
+            git = lambda *a: subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)
+            git("init", "-q")
+            git("add", "-A")
+            git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "fixture")
+            if dirty:
+                (root / "src-tauri/tauri.conf.json").write_text((root / "src-tauri/tauri.conf.json").read_text() + "\n")
             result = subprocess.run(
                 ["bash", "scripts/package-mac.sh", "--use-existing-sidecar"]
                 + (["--dmg"] if dmg else []) + (["--call-seal"] if call_seal else [])
-                + (["--beta"] if beta else []),
+                + (["--beta"] if beta else []) + (["--release"] if release else []),
                 cwd=root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             )
+            if keep is not None:
+                keep.update({str(p.relative_to(root)): p.read_text() for p in (root / "src-tauri/target/release/bundle/dmg").glob("*.manifest.txt")})
+                keep["dist/build-flags.json"] = (root / "dist/build-flags.json").read_text() if (root / "dist/build-flags.json").exists() else None
             events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
             self.assertTrue(all(e[0] in ("uname", "npm", "hdiutil", "plutil", "file", "otool", "codesign", "spctl", "ditto", "xcrun", "security", "cargo")
                                 for e in events), events)
@@ -413,6 +460,191 @@ class PackagingTests(unittest.TestCase):
                 self.assertNotIn("PACKAGE: PASS", result.stdout)
                 self.assertEqual([e[1][0] for e in events if e[0] == "hdiutil"], operations)
 
+
+# Release inputs as a builder's environment gives them. Made up for the tests:
+# no real hub, no private address.
+HUB_ID = "5a" * 32
+RELEASE_ENV = {
+    "BITSOV_APP_VERSION": "0.4.2",
+    "BITSOV_EXPECT_NODE_TAG": "v0.3.0-rc25",
+    "BITSOV_STARTER_HUB_NODE_ID": HUB_ID,
+    "BITSOV_STARTER_HUB_ADDR": "11.22.33.44:9736",
+    "BITSOV_STARTER_HUB_LN_PUBKEY": "02" + "7c" * 32,
+    "BITSOV_STARTER_HUB_LN_ADDR": "hub.starter-beta.zz:9735",
+    "VITE_STARTER_BALANCE": "1", "VITE_STARTER_AUTO": "1",
+    "VITE_BETA_SPEND_LIMITS": "1", "VITE_BETA_FUNDING_CAP_SATS": "21000",
+}
+
+
+class ReleaseTests(unittest.TestCase):
+    """scripts/package-mac.sh --release: the signet beta DMG for testers."""
+    run_package = PackagingTests.run_package
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fixture = ReleaseFixture()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.fixture.close()
+
+    def release(self, scenario="success", dirty=False, flags=("--beta", "--dmg"), **changes):
+        env = dict(RELEASE_ENV)
+        for name, value in changes.items():
+            if value is None:
+                env.pop(name, None)
+            else:
+                env[name] = value
+        kept = {}
+        result, events, _ = self.run_package(scenario, dmg="--dmg" in flags, beta="--beta" in flags, release=True,
+                                             release_env=env, dirty=dirty, keep=kept)
+        return result, events, kept
+
+    def refused(self, result, events, words):
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn(words, result.stdout)
+        # Refused before anything is fetched, built or imaged.
+        self.assertEqual(events, [], result.stdout)
+
+    def test_release_success_checks_the_app_before_the_image_and_writes_a_manifest(self):
+        result, events, kept = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("RELEASE INPUTS: OK (app 0.4.2, box v0.3.0-rc25, hub 5a5a5a5a5a5a)", result.stdout)
+        self.assertLess(result.stdout.index("RELEASE CHECK: PASS"), result.stdout.index("== 4. sign"))
+        build = next(e for e in events if e[0] == "npm" and "build" in e[1])
+        self.assertIn("src-tauri/target/release-version.conf.json", build[1])
+        manifest = kept["src-tauri/target/release/bundle/dmg/BitSov_0.4.2_aarch64.dmg.manifest.txt"]
+        rows = dict(line.split(": ", 1) for line in manifest.splitlines())
+        self.assertEqual(rows["file"], "BitSov_0.4.2_aarch64.dmg")
+        self.assertEqual(len(rows["dmg_sha256"]), 64)
+        self.assertEqual(len(rows["app_commit"]), 40)
+        self.assertEqual((rows["app_version"], rows["box_version"], rows["network"], rows["hub_id"]),
+                         ("0.4.2", "v0.3.0-rc25", "signet", HUB_ID[:12]))
+        self.assertEqual(rows["box_sha256"], hashlib.sha256(PAYLOAD).hexdigest())
+        self.assertEqual((rows["starter_balance"], rows["starter_auto"], rows["spend_limits"], rows["funding_cap_sats"]),
+                         ("1", "1", "1", "21000"))
+        self.assertEqual(rows["notarized"], "no")
+        # Nothing private: no hub address or key, in the manifest or the log.
+        for name in ("BITSOV_STARTER_HUB_ADDR", "BITSOV_STARTER_HUB_LN_PUBKEY", "BITSOV_STARTER_HUB_LN_ADDR"):
+            self.assertNotIn(RELEASE_ENV[name], manifest)
+            self.assertNotIn(RELEASE_ENV[name], result.stdout)
+        self.assertNotIn(HUB_ID, result.stdout)
+        self.assertNotIn(HUB_ID, manifest)
+
+    def test_release_needs_beta_and_dmg(self):
+        for flags in (("--dmg",), ("--beta",)):
+            with self.subTest(flags=flags):
+                self.refused(*self.release(flags=flags)[:2], "--release builds the signet beta DMG")
+
+    def test_release_refuses_a_missing_hub(self):
+        for name in ("BITSOV_STARTER_HUB_NODE_ID", "BITSOV_STARTER_HUB_ADDR", "BITSOV_STARTER_HUB_LN_PUBKEY", "BITSOV_STARTER_HUB_LN_ADDR"):
+            with self.subTest(name=name):
+                self.refused(*self.release(**{name: None})[:2], f"the starter hub is not named: {name} not set")
+
+    def test_release_refuses_hubs_nobody_serves(self):
+        cases = [
+            ("BITSOV_STARTER_HUB_ADDR", "192.0.2.1:9736", "a documentation or test address"),  # the CI placeholder
+            ("BITSOV_STARTER_HUB_LN_ADDR", "starter-hub.invalid:9735", "a .invalid name"),  # the CI placeholder
+            ("BITSOV_STARTER_HUB_ADDR", "203.0.113.9:9736", "a documentation or test address"),
+            ("BITSOV_STARTER_HUB_ADDR", "198.51.100.7:9736", "a documentation or test address"),
+            ("BITSOV_STARTER_HUB_ADDR", "[2001:db8::7]:9736", "a documentation or test address"),
+            ("BITSOV_STARTER_HUB_ADDR", "127.0.0.1:9736", "an address no other Mac can reach"),
+            ("BITSOV_STARTER_HUB_ADDR", "0.0.0.0:9736", "an address no other Mac can reach"),
+            ("BITSOV_STARTER_HUB_ADDR", "[::1]:9736", "an address no other Mac can reach"),
+            ("BITSOV_STARTER_HUB_ADDR", "10.1.2.3:9736", "a private address"),
+            ("BITSOV_STARTER_HUB_ADDR", "172.16.4.5:9736", "a private address"),
+            ("BITSOV_STARTER_HUB_ADDR", "hub.starter-beta.zz:9736", "BITSOV_STARTER_HUB_ADDR must be ip:port"),
+            ("BITSOV_STARTER_HUB_ADDR", "11.22.33.44", "BITSOV_STARTER_HUB_ADDR must be host:port"),
+            ("BITSOV_STARTER_HUB_ADDR", "11.22.33.44:0", "BITSOV_STARTER_HUB_ADDR must be host:port"),
+            ("BITSOV_STARTER_HUB_LN_ADDR", "localhost:9735", "BITSOV_STARTER_HUB_LN_ADDR is not a host name"),
+            ("BITSOV_STARTER_HUB_LN_ADDR", "hub.localhost:9735", "a .localhost name"),
+            ("BITSOV_STARTER_HUB_LN_ADDR", "hub.example:9735", "a .example name"),
+            ("BITSOV_STARTER_HUB_LN_ADDR", "hub.test:9735", "a .test name"),
+            ("BITSOV_STARTER_HUB_LN_ADDR", "hub.example.com:9735", "a documentation name"),
+            ("BITSOV_STARTER_HUB_LN_ADDR", "box.local:9735", "a local network name"),
+            ("BITSOV_STARTER_HUB_NODE_ID", "0" * 64, "BITSOV_STARTER_HUB_NODE_ID must be"),
+            ("BITSOV_STARTER_HUB_NODE_ID", HUB_ID.upper(), "BITSOV_STARTER_HUB_NODE_ID must be"),
+            ("BITSOV_STARTER_HUB_LN_PUBKEY", "04" + "7c" * 32, "BITSOV_STARTER_HUB_LN_PUBKEY must be"),
+            ("BITSOV_STARTER_HUB_LN_PUBKEY", "02" + "0" * 64, "BITSOV_STARTER_HUB_LN_PUBKEY must be"),
+        ]
+        for name, value, words in cases:
+            with self.subTest(name=name, value=value):
+                self.refused(*self.release(**{name: value})[:2], words)
+
+    def test_a_private_hub_needs_the_explicit_choice(self):
+        result, _, _ = self.release(BITSOV_STARTER_HUB_ADDR="10.1.2.3:9736", BITSOV_HUB_PRIVATE_OK="1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        # Never what no other Mac can reach, even then.
+        self.refused(*self.release(BITSOV_STARTER_HUB_ADDR="127.0.0.1:9736", BITSOV_HUB_PRIVATE_OK="1")[:2],
+                     "an address no other Mac can reach")
+
+    def test_release_refuses_the_starter_balance_off(self):
+        for name in ("VITE_STARTER_BALANCE", "VITE_STARTER_AUTO"):
+            for value in ("0", None, "true"):
+                with self.subTest(name=name, value=value):
+                    self.refused(*self.release(**{name: value})[:2], f"{name} must be exactly 1")
+
+    def test_release_refuses_spend_limits_not_exactly_on(self):
+        for value in (None, "0", "true", " 1"):
+            with self.subTest(value=value):
+                self.refused(*self.release(VITE_BETA_SPEND_LIMITS=value)[:2], "VITE_BETA_SPEND_LIMITS must be exactly 1")
+
+    def test_release_refuses_a_funding_ceiling_that_is_not_a_whole_number(self):
+        for value in (None, "", "0", "21k", "-5", "21000.5", "021000"):
+            with self.subTest(value=value):
+                self.refused(*self.release(VITE_BETA_FUNDING_CAP_SATS=value)[:2], "VITE_BETA_FUNDING_CAP_SATS must be")
+
+    def test_release_funding_ceiling_is_at_most_the_owner_cap_and_read_as_the_runtime_reads_it(self):
+        # The owner's decision: at most 50 000 sats per friend. Anything the app
+        # would read differently (no cap at all) is refused too: above the safe
+        # integer range, non-ASCII digits, a trailing newline or spaces.
+        ok = self.release(VITE_BETA_FUNDING_CAP_SATS="50000")[0]
+        self.assertEqual(ok.returncode, 0, ok.stdout)
+        for value in ("50001", "9007199254740992", "99999999999999999", "\u0662\u0661\u0660\u0660\u0660",
+                      "21000\n", " 21000", "21000 ", "\uff12\uff11\uff10\uff10\uff10"):
+            with self.subTest(value=value):
+                self.refused(*self.release(VITE_BETA_FUNDING_CAP_SATS=value)[:2], "VITE_BETA_FUNDING_CAP_SATS must be")
+
+    def test_release_refuses_another_box_version(self):
+        self.refused(*self.release(BITSOV_EXPECT_NODE_TAG=None)[:2], "BITSOV_EXPECT_NODE_TAG is not set")
+        self.refused(*self.release(BITSOV_EXPECT_NODE_TAG="v0.3.0-rc28")[:2],
+                     "BITSOV_EXPECT_NODE_TAG is v0.3.0-rc28, but this checkout bundles box v0.3.0-rc25")
+
+    def test_release_refuses_an_app_version_not_named_or_not_bumped(self):
+        self.refused(*self.release(BITSOV_APP_VERSION=None)[:2], "BITSOV_APP_VERSION must be")
+        self.refused(*self.release(BITSOV_APP_VERSION="0.4")[:2], "BITSOV_APP_VERSION must be")
+        self.refused(*self.release(BITSOV_APP_VERSION="0.0.1")[:2], "BITSOV_APP_VERSION is still 0.0.1")
+
+    def test_release_refuses_an_uncommitted_checkout(self):
+        self.refused(*self.release(dirty=True)[:2], "the checkout has uncommitted changes")
+
+    def test_release_refuses_another_network(self):
+        result, events, _ = self.release(BITSOV_BUILD_NETWORK="mainnet")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertFalse(any(e[0] == "npm" for e in events), events)
+
+    def test_a_silent_miss_in_the_built_app_stops_before_the_image(self):
+        for scenario, words in (("hub-miss", "the app binary does not carry BITSOV_STARTER_HUB_NODE_ID"),
+                                ("flags-miss", "the frontend build wrote no build-flags.json"),
+                                ("flags-wrong", "the frontend was built with spend_limits='0', not '1'")):
+            with self.subTest(scenario=scenario):
+                result, events, kept = self.release(scenario)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("RELEASE CHECK: FAIL", result.stdout)
+                self.assertIn(words, result.stdout)
+                self.assertFalse(any(e[0] == "hdiutil" or (e[0] == "codesign" and "--sign" in e[1]) for e in events))
+                self.assertFalse(any(k.endswith(".manifest.txt") for k in kept))
+
+    def test_without_release_a_beta_build_is_as_before(self):
+        # A stray release environment changes nothing: no flags record, no version input.
+        kept = {}
+        result, events, _ = self.run_package("compile-fail", beta=True, keep=kept,
+                                             release_env={"BITSOV_RELEASE": "1", "BITSOV_APP_VERSION": "0.4.2"})
+        self.assertIsNone(kept["dist/build-flags.json"])
+        build = next(e for e in events if e[0] == "npm" and "build" in e[1])
+        self.assertNotIn("src-tauri/target/release-version.conf.json", build[1])
+        self.assertEqual((build[7], build[8]), ("0", "0"), result.stdout)
+        self.assertNotIn("RELEASE", result.stdout)
 
 if __name__ == "__main__":
     unittest.main()

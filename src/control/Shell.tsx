@@ -3910,7 +3910,8 @@ function CallSettings(props: { own: OwnStun | null }) {
             ? tr('extraSTUNIsTurnedOffCallsContactNoThird')
             : tr('extraNoSTUNServerCallsContactNoThirdParty')}
       </p>
-      <p class="hint" data-call-relay-limit>{tr('extraThereIsNoRelayYetSomeNetworksStrict')}</p>
+      {/* With a helper, nothing more can be done for strict networks yet; without one, choosing one is the way. */}
+      <p class="hint" data-call-relay-limit>{using() ? tr('extraThereIsNoRelayYetSomeNetworksStrict') : tr('extraCallHelperGetsThroughMostNetworks')}</p>
       <Show when={ownUrl() && using() !== ownUrl()}>
         <div class="row">
           <button type="button" class="soft" data-stun-own onClick={() => { setDraft(ownUrl()!); setError(null); }}>
