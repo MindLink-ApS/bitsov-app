@@ -141,6 +141,9 @@ it('after the one approval on the composer card, the card goes and the field say
   await vi.waitFor(() => expect(source.weeklyOpen).toHaveBeenCalledTimes(1));
   await vi.waitFor(() => expect($('[data-weekly-composer]')).toBeNull(), { timeout: 4000 });
   await vi.waitFor(() => expect(text('[data-composer-note]')).toBe('The weekly budget is approved. Press Send to send your message.'));
+  // Good news, in the calm text colour: red is for what went wrong.
+  expect($('[data-composer-note]')!.classList.contains('err-note')).toBe(false);
+  expect($('[data-composer-note]')!.classList.contains('calm-note')).toBe(true);
   expect(input.value).toBe('hello');
   expect(source.send).not.toHaveBeenCalled();
 });

@@ -7168,6 +7168,7 @@ function Composer(props: {
   // A request refused for an unsaved recovery phrase: the same line, note and button as Receive.
   const [wordsHeld, setWordsHeld] = createSignal(false);
   const [weeklyHere, setWeeklyHere] = createSignal(false);
+  const noteCalm = () => noteSaid() === tr('weeklyApprovedPressSend');
   // The weekly budget asked for here is approved and open: its card goes, and the one thing left
   // to press is Send (the words stayed in the field). Said once, in the field's own note.
   createEffect(on(() => weeklyHere() && props.actions.weeklyNeeded?.() === false, (done) => {
@@ -9952,7 +9953,8 @@ function Composer(props: {
         <p class="err-note" data-room-blocked>{blocked()}</p>
       </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
-        <p class="err-note" data-composer-note role="status">{plainLine(note()!)}</p>
+        {/* Red only for what went wrong; the weekly budget just approved is good news, said in the calm text colour. */}
+        <p classList={{ 'err-note': !noteCalm(), 'calm-note': noteCalm() }} data-composer-note data-note-calm={noteCalm() ? '' : undefined} role="status">{plainLine(note()!)}</p>
         <NodeText message={note()!} />
       </Show>
       {/* Written to by card: their box does not let them answer until they are listed, and no box can be
