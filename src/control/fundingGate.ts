@@ -107,7 +107,12 @@ type HoldKind = 'invoice' | 'gift' | 'deposit' | 'sending';
  * `gen`: this hold's own generation; a reconciliation marks only the generation it asked about.
  * `settledSeq`: the last reading asked when its settlement became known; only a later reading releases it.
  */
-type Hold = { id: string; kind: HoldKind; msat: number; expiresAtMs: number; hash?: string; nodeId?: string; gen?: string; settledSeq?: number };
+/**
+ * `lifeMs`, `endMs`: for a hold whose request is out, its full lifetime and the latest it may end (a gift's offer end).
+ * `orphan`: its request was out when an earlier run of the app stopped; its lifetime was restarted once.
+ */
+type Hold = { id: string; kind: HoldKind; msat: number; expiresAtMs: number; hash?: string; nodeId?: string; gen?: string; settledSeq?: number;
+  lifeMs?: number; endMs?: number; orphan?: boolean };
 let holdCounter = 0;
 const newGen = () => `${Date.now().toString(36)}.${(holdCounter += 1).toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
 const HOLDS_KEY = 'bitsov.funding-holds';
@@ -116,10 +121,23 @@ const UNKNOWN_HOLD_MS = 3_600_000;
 /** How long a deposit target keeps its room unless the box reports it funded or gone. */
 const DEPOSIT_HOLD_MS = 86_400_000;
 const [holds, setHolds] = createSignal<Hold[]>(readHolds());
+/**
+ * The saved holds, as a run of the app starts.
+ * - Reading order starts again with each run, so a hold saved as settled counts as settled before
+ *   this run's first reading (order 0): that reading, asked after it, releases it.
+ * - A hold whose request was out when the last run stopped: the box may have made the request at any
+ *   point until then, which is before now. Its lifetime starts again from now, once (never past a
+ *   gift offer's end).
+ */
 function readHolds(): Hold[] {
   try {
     const raw = JSON.parse(globalThis.localStorage?.getItem(HOLDS_KEY) ?? '[]');
-    return Array.isArray(raw) ? raw.filter((h) => h && typeof h.id === 'string' && typeof h.kind === 'string' && known(h.msat) > 0 && known(h.expiresAtMs) > 0) : [];
+    return Array.isArray(raw)
+      ? raw.filter((h) => h && typeof h.id === 'string' && typeof h.kind === 'string' && known(h.msat) > 0 && known(h.expiresAtMs) > 0)
+        .map((h: Hold) => (h.settledSeq === undefined ? h : { ...h, settledSeq: 0 }))
+        .map((h: Hold) => (h.kind !== 'sending' || h.orphan || !h.lifeMs ? h
+          : { ...h, orphan: true, expiresAtMs: Math.min(h.endMs ?? Infinity, Math.max(h.expiresAtMs, Date.now() + h.lifeMs)) }))
+      : [];
   } catch { return []; }
 }
 /** Saves the holds as given: an expired hold stays until a reading releases it. */
@@ -130,16 +148,17 @@ function saveHolds(next: Hold[]): void {
     else globalThis.localStorage?.removeItem(HOLDS_KEY);
   } catch { /* this session still counts them */ }
 }
+// What this run read at its start is saved at once, so a restarted lifetime is restarted only once.
+saveHolds(holds());
 const putHold = (hold: Hold) => saveHolds([...holds().filter((h) => h.id !== hold.id), { ...hold, gen: hold.gen ?? newGen() }]);
 /** Only for a request the box proved it never made. */
 const dropProvenNothing = (id: string) => { if (holds().some((h) => h.id === id)) saveHolds(holds().filter((h) => h.id !== id)); };
 
 /**
- * Holds whose request is still out: never released, whatever their expiry, since the box may still
- * make the request. Their saved expiry has a margin for the request itself, in case the app stops.
+ * Holds whose request is still out in this run: never released, whatever their expiry, since the box
+ * may still make the request. If the app stops first, the next run restarts their lifetime (`readHolds`).
  */
 const inFlight = new Set<string>();
-const IN_FLIGHT_MARGIN_MS = 600_000;
 
 /** Order of wallet readings, by when they were asked; and the reading that made the last release. */
 let askSeq = 0;
@@ -185,6 +204,14 @@ export const readingCurrent = (askedSeq: number): boolean => askedSeq >= lastRel
 
 /** Test seam. */
 export function resetSponsorAsks(): void { saveHolds([]); lastReleaseSeq = askSeq; }
+
+/** Test seam: the app stops and starts again. Only what is saved on the device survives. */
+export function restartForTests(): void {
+  askSeq = 0;
+  lastReleaseSeq = 0;
+  inFlight.clear();
+  saveHolds(readHolds());
+}
 
 /**
  * What requests this app made may yet bring in, in msat: every hold still kept (expired or settled
@@ -431,7 +458,11 @@ export function fundingSource(
           // Taken before the request is sent. Without a proven "nothing made" it ends only at its expiry:
           // an invoice's hour (the host asks for 3600 s), the gift offer's end, or a day for a deposit target.
           const expiresAtMs = key === 'fundStart' ? Date.now() + DEPOSIT_HOLD_MS : key === 'sponsorRequest' && giftEndsMs ? giftEndsMs : Date.now() + UNKNOWN_HOLD_MS;
-          if (msat > 0) { inFlight.add(pending); putHold({ id: pending, kind: 'sending', msat, expiresAtMs: expiresAtMs + IN_FLIGHT_MARGIN_MS }); }
+          if (msat > 0) {
+            inFlight.add(pending);
+            putHold({ id: pending, kind: 'sending', msat, expiresAtMs, lifeMs: key === 'fundStart' ? DEPOSIT_HOLD_MS : UNKNOWN_HOLD_MS,
+              ...(key === 'sponsorRequest' && giftEndsMs ? { endMs: giftEndsMs } : {}) });
+          }
           return msat;
         });
         let result: unknown;
