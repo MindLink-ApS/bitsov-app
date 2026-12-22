@@ -255,8 +255,9 @@ it('a finalize that fails still ends on "not confirmed" with the check button', 
   expect(daCopy.obLocalSetupFinishing).toBe('Din boks bliver sat op. Det kan tage op til tre minutter. Hold BitSov åben.');
 });
 
-it('a long wait for the box: a spinner, words that change at 20 s and 70 s, and no counter', async () => {
+it('a long wait for the box: a spinner, words that change, no counter, and the network is blamed only when it is gone', async () => {
   vi.useFakeTimers();
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
   try {
     const { createSignal } = await import('solid-js');
     const [committed, setCommitted] = createSignal(false);
@@ -279,10 +280,19 @@ it('a long wait for the box: a spinner, words that change at 20 s and 70 s, and 
     // Not known to be set up: never said so.
     expect(line()).toBe(enCopy.obLocalSetupLonger);
     setCommitted(true); await step(0);
+    // Set up and slow says nothing about the network: it may as well be the disk.
+    expect(line()).toBe(enCopy.obLocalSetupLonger);
+    const network = async (on: boolean) => { online.mockReturnValue(on); window.dispatchEvent(new Event(on ? 'online' : 'offline')); await step(0); };
+    await network(false);
     expect(line()).toBe(enCopy.obLocalSetupNoChain);
+    setCommitted(false); await step(0);
+    expect(line()).toBe(enCopy.obLocalSetupLonger);
+    setCommitted(true); await network(true);
+    expect(line()).toBe(enCopy.obLocalSetupLonger);
+    await network(false);
     expect(document.querySelector('[data-owner-waiting]')?.textContent).not.toMatch(/\d/);
     expect(document.body.textContent).not.toContain(enCopy.obLocalSetupUncertain);
-  } finally { vi.useRealTimers(); }
+  } finally { vi.useRealTimers(); online.mockRestore(); }
 });
 it('the setup limit running out while the box is being set up does not say to make new words', async () => {
   let finish!: (e: unknown) => void;

@@ -34,7 +34,7 @@ export const ownerApi: OwnerApi = {
 const SETUP_LIMIT_MS = 30 * 60 * 1000;
 /** While the box is waited for: from here the page says it is taking longer. A UI cue, not a result. */
 export const SETUP_LONGER_MS = 20_000;
-/** From here a box whose identity is committed is said to be set up and still finding the network. */
+/** From here a box whose identity is committed is said to miss the network, if the computer is offline. */
 export const SETUP_NO_CHAIN_MS = 70_000;
 
 /** The only renderer surface allowed to receive a newly generated phrase.
@@ -91,7 +91,13 @@ export function LocalOwnerCeremony(props: {
     stopWaiting();
     waitTimers = [setTimeout(() => setWaited(1), SETUP_LONGER_MS), setTimeout(() => setWaited(2), SETUP_NO_CHAIN_MS)];
   };
-  const waitingLine = () => waited() === 2 && props.boxCommitted ? 'obLocalSetupNoChain' as const
+  // The one network failure this page can see: the computer itself says that it is offline. A box
+  // that takes long may as well have a slow disk, so without that the line stays neutral.
+  const [offline, setOffline] = createSignal(navigator.onLine === false);
+  const lookOnline = () => setOffline(navigator.onLine === false);
+  for (const event of ['online', 'offline']) window.addEventListener(event, lookOnline);
+  onCleanup(() => { for (const event of ['online', 'offline']) window.removeEventListener(event, lookOnline); });
+  const waitingLine = () => waited() === 2 && props.boxCommitted && offline() ? 'obLocalSetupNoChain' as const
     : waited() >= 1 ? 'obLocalSetupLonger' as const : 'obLocalSetupFinishing' as const;
   // What is wrong with each typed word, by its place; and that the three are not from this phrase.
   const [wordErrors, setWordErrors] = createSignal<Partial<Record<number, 'missing' | 'misspelt'>>>({});
