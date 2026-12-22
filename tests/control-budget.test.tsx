@@ -1012,7 +1012,7 @@ describe('invisible payments in the composer and the context panel', () => {
     // What "door" means, said once on the card, without "once" (re-admission exists).
     expect(text('[data-door-explained="theirs"]')).toMatch(/^Their door: what .+ charges a new contact to reach them the first time\.$/);
     expect(mount.querySelectorAll('[data-door-explained="theirs"]')).toHaveLength(1);
-    expect(text('[data-first-default]')).toBe('Up to 100 sats a day to Nadia · You can change it under Budget after the first message');
+    expect(text('[data-first-default]')).toBe('After that: up to 100 sats a day to Nadia · You can change it under Budget after the first message');
     type('[data-composer] textarea', 'hello including fees');
     await submit();
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
@@ -1025,7 +1025,7 @@ describe('invisible payments in the composer and the context panel', () => {
     await openShell();
     $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
     await waitFor(() => expect($('[data-first-contact]')).not.toBeNull());
-    expect(text('[data-first-default]')).toBe('Up to 100 sats a day to Nadia · You can change it under Budget after the first message');
+    expect(text('[data-first-default]')).toBe('After that: up to 100 sats a day to Nadia · You can change it under Budget after the first message');
     type('[data-composer] textarea', 'hello Nadia');
     await waitFor(() => expect(text('[data-send-price]')).toBe('up to 2 sats · includes max routing fee'));
     await submit();
@@ -2605,7 +2605,7 @@ describe('invisible payments in the composer and the context panel', () => {
       await openShell();
       await chooseNew();
       expect($('[data-first-budget-change]')).toBeNull();
-      expect(text('[data-first-default]')).toBe('Up to 100 sats a day to Nadia · You can change it under Budget after the first message');
+      expect(text('[data-first-default]')).toBe('After that: up to 100 sats a day to Nadia · You can change it under Budget after the first message');
     });
 
     it('a contact who costs more than 100 sats gets exactly this message\'s all-in cost, not twice it', async () => {
