@@ -1594,8 +1594,8 @@ describe('control center shell', () => {
     // The first Send opens the budget sheet.
     await waitFor(() => expect(mount.querySelector('[data-send]')?.textContent).toBe('Send'));
     click('[data-track="new"]');
-    await waitFor(() => expect(mount.querySelector('[data-new-track]')?.textContent).toContain('Share your node id'));
-    expect(mount.querySelector('[data-new-track]')?.textContent).toContain('Browse');
+    await waitFor(() => expect(mount.querySelector('[data-old-own-id]')?.textContent).toContain('Your id'));
+    expect(mount.querySelector('.send-next')?.textContent).toContain('Advanced');
     expect(mount.querySelector('[data-intro-mine]')).toBeNull();
     expect(mount.querySelector('[data-intro-open]')).toBeNull();
     click('[data-track="ai"]');
