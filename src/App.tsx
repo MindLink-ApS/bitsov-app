@@ -270,7 +270,7 @@ function AppScreen() {
   // cannot be read, a box elsewhere or a box that stopped, it is not known.
   const ownBoxConnected = () => !onPhone && status().local_owner === true && status().ready === true
     && status().box_stopped !== true && !pairing().remote && lastRead()?.link_unreadable !== true;
-  followHelpBox(boxNow, ownBoxConnected);
+  followHelpBox(boxNow, ownBoxConnected, () => status().node_id);
   onCleanup(() => followHelpBox(null));
   const offlineScreen = (level: () => 1 | 2 = () => 2) => <Show when={offline()}><OfflineNode remote={pairing().remote} level={level()}
     lastSeen={!status().node_id || status().node_id === lastSeen()?.nodeId ? lastSeen()?.at : null}
