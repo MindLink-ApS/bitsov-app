@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { EMOJIS, insertEmoji, pickerMove, type PickerCell } from '../src/control/emoji';
 
 describe('emoji set', () => {
-  it('is a fixed built-in list with no empty entries', () => {
-    expect(EMOJIS.length).toBe(24);
+  it('is the built-in Unicode set with no empty entries', () => {
+    // Every old fixed-list emoji is still offered.
+    for (const e of ['😀', '😂', '🙂', '😍', '🙏', '👍', '👎', '❤️', '🔥', '🎉', '✅', '❌', '👀', '💬', '📎', '📸', '☕', '🚀', '⚡', '🫂', '😅', '🫡', '🤝', '✨']) expect(EMOJIS).toContain(e);
     expect(new Set(EMOJIS).size).toBe(EMOJIS.length);
     for (const e of EMOJIS) expect(e.length).toBeGreaterThan(0);
   });
