@@ -11791,6 +11791,16 @@ function NewTrack(props: {
     });
   };
   /** What an approved invite act did, kept and shown. */
+  /**
+   * Another invitation stands on the page than the one an act was about (by its id where known,
+   * else its person): what the act did is kept, but the page is left as it is.
+   */
+  const shownIsOther = (person: string, id?: string) => {
+    const m = made();
+    if (!m) return false;
+    if (id !== undefined && m.id) return m.id !== id;
+    return m.invitee?.toLowerCase() !== person.toLowerCase();
+  };
   const applyDone = (done: InviteOwnDone, at: { ask: InviteOwnAsk; invited: string; inviting: string; form: number; known: boolean | undefined; before: ReadonlyMap<string, unknown> | null | undefined }) => {
     const { ask: a, invited, inviting, form, known, before } = at;
     // The one press said the code matches, for the very id the box stated: kept with that person.
@@ -11799,6 +11809,10 @@ function NewTrack(props: {
       if (done.kind === 'invite_create') {
         rememberInvite(props.ownId, done.invitee, invited, done.expires_at_ms, { made: Date.now(), present: props.connectedNow(done.invitee), known });
         if (known === undefined) decideKnownLater(props.ownId, done.invitee, 'sent', props.askNow());
+        // Kept with the open ones whatever the page shows now; shown only where no other invitation stands.
+        setOpenInvites((list) => [{ invite_id: done.invite_id, invite_link: done.invite_link, invitee: done.invitee, addr: a.address, expires_at_ms: done.expires_at_ms },
+          ...list.filter((i) => i.invite_id !== done.invite_id)]);
+        if (shownIsOther(done.invitee)) return;
         setCancelled(false);
         setUsedBy(null);
         setInviteCopied(null);
@@ -11807,27 +11821,33 @@ function NewTrack(props: {
         const had = before?.has(done.inviter_pubkey.toLowerCase());
         if (had === undefined) decideKnownLater(props.ownId, done.inviter_pubkey, 'accepted', props.askNow());
         else rememberAccepted(props.ownId, done.inviter_pubkey, { known: had });
-        setRedeemed({ inviter: done.inviter_pubkey, addr: done.addr, name: nameInvitedContact(done.inviter_pubkey, inviting), at: Date.now() });
         props.onAccepted();
+        // Shown where the accept field still holds this invitation (or nothing): never over another one.
+        if (form !== askRevision && token().trim()) return;
+        setRedeemed({ inviter: done.inviter_pubkey, addr: done.addr, name: nameInvitedContact(done.inviter_pubkey, inviting), at: Date.now() });
         if (form === askRevision) setToken('');
       } else if (done.kind === 'invite_used') {
         // Used just before the cancel: nothing was cancelled, and they are a contact now.
         // Named as when anyone joins through an invite: the name typed for it, kept with the invite.
         const sent = takeJoined(props.ownId, done.invitee);
         markReached(props.ownId, done.invitee);
+        setOpenInvites((list) => list.filter((i) => i.invite_id !== done.invite_id));
+        // Said where this invitation is (or nothing) is shown; never beside another one.
+        if (shownIsOther(done.invitee, done.invite_id)) return;
         // Nothing was cancelled, so no new invite is made in its place either.
         batch(() => { setMade(null); setRemaking(false); setCancelled(false); });
-        setOpenInvites((list) => list.filter((i) => i.invite_id !== done.invite_id));
         setUsedBy(nameInvitedContact(done.invitee, sent?.name ?? invited));
       } else {
         // A proven cancel: the invite this device kept is gone too, so no later connection is
-        // taken for a join through it, and nobody is waited for.
-        const m = made();
-        if (m?.invitee && (!m.id || m.id === done.invite_id)) forgetInvite(props.ownId, m.invitee);
+        // taken for a join through it, and nobody is waited for. By what was signed (its person
+        // and end), never by what the page shows now.
+        forgetInvite(props.ownId, a.peer, a.expiry_unix * 1000);
+        setOpenInvites((list) => list.filter((i) => i.invite_id !== done.invite_id));
+        // The page moved on to another invitation: it stays, and nothing is said or asked beside it.
+        if (shownIsOther(a.peer, done.invite_id)) { if (!ownAsk()) setRemaking(false); return; }
         const again = remaking();
         // The line about an invitation used before its cancel is about another one: not said beside this.
         batch(() => { setMade(null); setRemaking(false); setCancelled(!again); setUsedBy(null); });
-        setOpenInvites((list) => list.filter((i) => i.invite_id !== done.invite_id));
         // A new question about the same person, as after a paste; its approval is a press of its own.
         askedFor = again ? null : pasteRead();
         if (again) queueMicrotask(askOnce);

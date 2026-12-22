@@ -469,3 +469,46 @@ it('own box: a cancel whose answer was lost, where the box shows the invite was 
   await vi.waitFor(() => expect(text('[data-invite-link] details code')).toBe('bitsov://invite/other'));
   expect($('[data-invite-used]')).toBeNull();
 });
+
+it('a cancel proven after the page moved on to another invitation forgets the cancelled one, by what was signed, and leaves the shown one', async () => {
+  resetSentInvitesForTests();
+  const G = 'a7'.repeat(32);
+  const source = setup(OWN);
+  await openNew(B);
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
+  type('[data-invitee-name]', 'Bo');
+  type('[data-addr]', ADDR);
+  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-link]')).not.toBeNull());
+  expect(invitePending(SAMPLE_OWN_ID, B)).toBe(true);
+  // The cancel's answer is lost.
+  source.inviteOwnApprove = vi.fn(async () => { throw { code: 'invite_unknown', message: 'We do not know whether the invite was cancelled. Check again.' }; }) as never;
+  $<HTMLButtonElement>('[data-invite-own-cancel]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_cancel"]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-lost="invite_cancel"]')).not.toBeNull());
+  // Meanwhile another open invitation is opened from the list.
+  source.invitesOpen = vi.fn(async () => [{ invite_id: 'inv-9', invite_link: 'bitsov://invite/other', invitee: G, addr: ADDR, expires_at_ms: Date.now() + 3_600_000 }]) as never;
+  $<HTMLButtonElement>('[data-meet-back]')!.click();
+  await vi.waitFor(() => expect($('[data-meet-open="inv-9"] [data-meet-open-show]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-meet-open="inv-9"] [data-meet-open-show]')!.click();
+  // The check proves the cancel.
+  source.inviteOwnSettle = vi.fn(async () => ({ kind: 'invite_cancel' as const, invite_id: 'inv-1' })) as never;
+  await vi.waitFor(() => expect($('[data-invite-check]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-invite-check]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-lost]')).toBeNull());
+  expect(invitePending(SAMPLE_OWN_ID, B)).toBe(false);
+  await vi.waitFor(() => expect(text('[data-invite-link] details code')).toBe('bitsov://invite/other'));
+  expect($('[data-invite-cancelled]')).toBeNull();
+});
+
+it('a cancel forgets only the invite it cancelled: a newer one for the same person stays', () => {
+  resetSentInvitesForTests();
+  rememberInvite(SAMPLE_OWN_ID, B, 'Kim', EXPIRY * 1000 + 3_600_000, { made: Date.now(), present: false });
+  forgetInvite(SAMPLE_OWN_ID, B, EXPIRY * 1000);
+  expect(invitePending(SAMPLE_OWN_ID, B)).toBe(true);
+  forgetInvite(SAMPLE_OWN_ID, B, EXPIRY * 1000 + 3_600_000);
+  expect(invitePending(SAMPLE_OWN_ID, B)).toBe(false);
+});
